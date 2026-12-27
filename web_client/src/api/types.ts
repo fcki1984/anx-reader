@@ -1,6 +1,8 @@
 export interface CloudBook {
+  convertedFromTxt?: boolean;
   bookKey: string;
   fileMd5?: string;
+  fileSizeBytes?: number | null;
   fileSha256?: string | null;
   coverSha256?: string | null;
   format: string;
@@ -19,6 +21,8 @@ export interface CloudBook {
   progressHlc: string;
   isDeleted: boolean;
   deletedAtMs?: number | null;
+  daysLeft?: number;
+  deleteHlc?: string;
   serverSeq: number;
   totalReadingSeconds: number;
   noteCount: number;
@@ -36,6 +40,7 @@ export interface ConflictHead {
 }
 
 export interface CloudNote {
+  pendingId?: string;
   noteKey: string;
   bookKey: string;
   cfi: string;
@@ -69,6 +74,8 @@ export interface CloudGroup {
 }
 
 export interface CloudTag {
+  bookCount?: number;
+  usageSeq?: number;
   tagKey: string;
   name: string;
   colorValue?: number | null;
@@ -96,14 +103,19 @@ export interface CloudDevice {
 }
 
 export interface AuthMe {
+  serverTimeMs?: number;
   deviceId: string;
   deviceName: string;
   platform: string;
   libraryId: string;
+  generation: string;
   latestSeq: number;
 }
 
 export interface SyncChangeItem {
+  progressHlc?:string;
+  sourceTab?: string;
+  metadataChanged?: boolean;
   type: string;
   bookKey?: string;
   noteKey?: string;
@@ -130,6 +142,10 @@ export interface ReadingTimeEntry {
 }
 
 export interface ReadingStatistics {
+  latestSeq?: number;
+  totalNotes?: number;
+  thoughts?: number;
+  annotations?: number;
   totalSeconds: number;
   todaySeconds?: number;
   activeDays?: number;
@@ -179,26 +195,61 @@ export interface SearchHit {
   chapter: string;
   locator: string;
   snippet: SearchSnippet;
+  fileSha256?: string | null;
+  format?: string | null;
+  preview?: string;
   sectionIndex: number;
   sectionTotal: number;
   rank: number;
 }
 
+export interface PdfTextGaps {
+  bookKey: string;
+  fileSha256: string;
+  title: string;
+  totalPages: number;
+  gapPages: number;
+  ranges: [number, number, 'empty' | 'sparse' | 'partial'][];
+}
+
 export interface SearchIndexStatus {
+  pdfGapBooks?: number;
+  pdfGapPages?: number;
+  failedBooks?: number;
+  limitedBooks?: number;
+  indexing?: boolean;
+  metadataPending?: boolean;
+  indexError?: boolean;
   totalBooks: number;
   indexedBooks: number;
   totalPassages: number;
   lastIndexedAtMs: number;
 }
 
+export interface ServiceKeySlot {
+  id: string;
+  label?: string;
+  enabled: boolean;
+  hasApiKey?: boolean;
+  key?: string;
+}
+
 export interface AiProviderConfig {
+  enabled?: boolean;
+  available?: boolean;
+  primaryEnabled?: boolean;
+  apiKeys?: ServiceKeySlot[];
+  modelProtocols?: Record<string, AiProviderConfig['protocol']>;
+  modelContextLimits?: Record<string, number>;
   id: string;
   name: string;
-  protocol: 'openai' | 'anthropic' | 'gemini';
+  protocol: 'openai' | 'responses' | 'anthropic' | 'gemini';
   baseUrl: string;
   model: string;
+  models?: string[];
   temperature?: number;
   maxTokens?: number;
+  contextLimit?: number;
   hasApiKey?: boolean;
   apiKeyPreview?: string;
   apiKey?: string;
@@ -220,7 +271,8 @@ export interface TranslateServiceConfig {
 }
 
 export interface TtsServiceConfig {
-  engine: 'browser' | 'openai' | 'custom';
+  engine: 'browser' | 'openai' | 'custom' | 'azure' | 'aliyun';
+  instructions?: string;
   baseUrl: string;
   model: string;
   voice: string;
@@ -231,9 +283,19 @@ export interface TtsServiceConfig {
   clearApiKey?: boolean;
 }
 
+export type AiScene = 'chat' | 'inline' | 'translate' | 'ocr' | 'title';
+export type SceneRoutes = Partial<Record<AiScene, { id: string; model: string } | null>>;
 export interface CloudServicesConfig {
+  revision?: number;
+  mineru?: { baseUrl: string; hasApiKey?: boolean; apiKey?: string; clearApiKey?: boolean };
+  search?: { baseUrl: string; hasApiKey?: boolean; apiKey?: string; clearApiKey?: boolean };
+  semanticModel?: string;
   ai: {
     activeProviderId: string;
+    rpm?: number;
+    scenes?: SceneRoutes;
+    routes?: SceneRoutes;
+    efforts?: Partial<Record<AiScene, string>>;
     providers: AiProviderConfig[];
   };
   translate: TranslateServiceConfig;
@@ -241,6 +303,7 @@ export interface CloudServicesConfig {
 }
 
 export interface AiCitation {
+  nativeRef?: { sessionId: string; revision: number; position: number; number: number };
   index: number;
   bookKey: string;
   bookTitle: string;
@@ -249,7 +312,41 @@ export interface AiCitation {
   excerpt: string;
 }
 
+export interface ToolReceipt {
+  name: string;
+  status: 'pending' | 'success' | 'failed' | 'unknown';
+  expression?: string;
+  result?: number;
+  returned?: number;
+  total?: number;
+  totalEntries?: number;
+  offset?: number;
+  covered?: number;
+  skippedOrShortened?: number;
+  shortened?: number;
+  complete?: boolean;
+  thoughtsDenied?: boolean;
+  requiresConfirmation?: boolean;
+  count?: number;
+  truncated?: boolean;
+  hasMore?: boolean;
+  characters?: number;
+}
+
 export interface AiChatMessage {
+  toolSteps?: ToolReceipt[];
+  quotedSelection?: boolean;
+  /** Write-only. Discard once the server returns immutable attachment references. */
+  upload?: string;
+  reuseImageOf?: string;
+  proposals?: unknown[];
+  visualization?: unknown;
+  parent?: number;
+  internal?: boolean;
+  images?: { sessionId: string; revision: number; position: number; part: number }[];
+  missingImage?: boolean;
+  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number };
+  interruption?: 'stopped' | 'interrupted';
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -259,6 +356,10 @@ export interface AiChatMessage {
 }
 
 export interface AiSession {
+  leaves?: number[];
+  continueFrom?: number;
+  customTags?: string[];
+  generatedTags?: string[];
   id: string;
   bookKey?: string | null;
   title?: string;
@@ -266,7 +367,9 @@ export interface AiSession {
   pinned?: boolean;
   archived?: boolean;
   roleId?: string;
-  skillId?: string;
+  revision?: number;
+  readOnly?: boolean;
+  contextSummary?: { throughId: string; text: string };
   scope?: string;
   messages: AiChatMessage[];
   createdAtMs?: number;
@@ -274,8 +377,9 @@ export interface AiSession {
 }
 
 export interface ReadingDataItem<T = Record<string, unknown>> {
+  revision?: string;
   id: string;
   data: T;
   hasConflict?: boolean;
+  conflictVersions?: Array<{ stamp: string; data: T | null }>;
 }
-

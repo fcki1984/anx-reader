@@ -609,14 +609,14 @@ const makeDirectoryLoader = async entry => {
 }
 
 const isCBZ = ({ name, type }) =>
-  type === 'application/vnd.comicbook+zip' || name.endsWith('.cbz')
+  type === 'application/vnd.comicbook+zip' || name.toLowerCase().endsWith('.cbz')
 
 const isFB2 = ({ name, type }) =>
-  type === 'application/x-fictionbook+xml' || name.endsWith('.fb2')
+  type === 'application/x-fictionbook+xml' || name.toLowerCase().endsWith('.fb2')
 
 const isFBZ = ({ name, type }) =>
   type === 'application/x-zip-compressed-fb2'
-  || name.endsWith('.fb2.zip') || name.endsWith('.fbz')
+  || name.toLowerCase().endsWith('.fb2.zip') || name.toLowerCase().endsWith('.fbz')
 
 const getView = async file => {
   let book
@@ -634,7 +634,7 @@ const getView = async file => {
     } else if (isFBZ(file)) {
       const { makeFB2 } = await import('./fb2.js')
       const { entries } = loader
-      const entry = entries.find(entry => entry.filename.endsWith('.fb2'))
+      const entry = entries.find(entry => entry.filename.toLowerCase().endsWith('.fb2'))
       const blob = await loader.loadBlob((entry ?? entries[0]).filename)
       book = await makeFB2(blob)
     } else {

@@ -1,0 +1,544 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:anx_cloud_server/import/legacy_modules.dart';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:http/http.dart' as http;
+import 'package:shelf/shelf_io.dart' as shelf;
+import 'package:test/test.dart';
+import 'pdf_fixture.dart';
+
+void main() {
+  late Directory dir;
+  late AnxCloudApp app;
+  late HttpServer server;
+  late Uri base;
+  late Map<String, String> headers;
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('display-test-');
+    app = AnxCloudApp(dataDir: dir.path);
+    server = await shelf.serve(app.buildHandler(), '127.0.0.1', 0);
+    base = Uri.parse('http://127.0.0.1:${server.port}/api/');
+    final web =
+        await app.auth.issueDeviceToken(deviceName: 'web', platform: 'web');
+    headers = {
+      'authorization': 'Bearer ${web.token}',
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation,
+      'content-type': 'application/json',
+    };
+  });
+  tearDown(() async {
+    await server.close(force: true);
+    await app.close();
+    await dir.delete(recursive: true);
+  });
+  Future<dynamic> read(String path) async {
+    final res = await http.get(base.resolve(path), headers: headers);
+    expect(res.statusCode, 200, reason: res.body);
+    return jsonDecode(res.body);
+  }
+
+  Future<void> put(String group, Map data) async {
+    final res = await http.put(base.resolve('sync/preferences/$group'),
+        headers: headers, body: jsonEncode({'payload': data}));
+    expect(res.statusCode, 200, reason: res.body);
+  }
+
+  Future<void> patch(String group, Map data, {int status = 200}) async {
+    final res = await http.patch(base.resolve('preferences/$group'),
+        headers: headers, body: jsonEncode(data));
+    expect(res.statusCode, status, reason: res.body);
+  }
+
+  test('local backup reading defaults never override grouped edits or resets',
+      () async {
+    final backup = File('${dir.path}/anx_shared_prefs.json');
+    await backup.writeAsString(jsonEncode({
+      'annotationType': {'value': 'underline'},
+      'annotationColor': {'value': 'FFE122'},
+      'pageTurnStyle': {'value': 'slide'},
+      'pageCurlEnabled': {'value': true},
+      'autoAdjustReadingTheme': {'value': false},
+      'pageTurnMode': {'value': 'custom'},
+      'swapPageTurnArea': {'value': true},
+      'customPageTurnConfig': {'value': '1,0,2,1,3,2,2,0,1'},
+      'readingInfo': {'value': '{"headerRight":"time"}'},
+      'readStyle': {'value': '{bad json'},
+      'bgimg': {
+        'value': jsonEncode({
+          'type': 'assets',
+          'path': 'assets/images/bgimg/paper_clay.jpg',
+          'nightPath': 'assets/images/bgimg/paper_clay_night.jpg',
+          'selectedMode': 'night',
+          'alignment': 'center',
+        })
+      },
+    }));
+    final modules = LegacyModules(dir.path)..readLocal({});
+    expect(modules.errors, isEmpty);
+    await put('legacy_settings', modules.preferences['legacy_settings']!);
+    final seq = app.db.latestSeq;
+    final current = await read('preferences/values/reading');
+    expect(app.db.latestSeq, seq);
+    final values = current['values'];
+    expect(values['pageTurnMode'], 'custom');
+    expect(values['customPageTurnConfig'], '1,0,2,1,3,2,2,0,1');
+    expect(values['swapPageTurnArea'], true);
+    expect(values['pageCurlEnabled'], true);
+    expect(values['autoAdjustReadingTheme'], false);
+    expect(values['annotationColor'], 'FFE122');
+    expect(jsonDecode(values['readingInfo'])['header']['right'], 'time');
+    expect(
+        jsonDecode(values['readingInfo'])['footer']['right'], 'bookProgress');
+    expect(jsonDecode(values['bgimg'])['nightPath'], 'paper_clay_night.jpg');
+    expect(current['conflicts'], ['readStyle']);
+    await patch('reading', {'annotationType': 'highlight'});
+    final stamp = app.db.nextServerHlc(nodeId: 'native');
+    await put('group_reading', {
+      'entries': {
+        'annotationColor': ThoughtVersions.initial(stamp, null).toJson()
+      }
+    });
+    final updated = (await read('preferences/values/reading'))['values'] as Map;
+    expect(updated['annotationType'], 'highlight');
+    expect(updated.containsKey('annotationColor'), false);
+  });
+
+  test('reading controls keep native wire values and reject malformed rows',
+      () async {
+    final old = app.db.nextServerHlc(nodeId: 'native');
+    final fields = {
+      'pageTurnStyle': 'slide',
+      'pageCurlEnabled': true,
+      'pageTurnMode': 'custom',
+      'pageTurningType': 4,
+      'swapPageTurnArea': true,
+      'customPageTurnConfig': '2,0,1,2,3,1,2,3,1',
+      'autoAdjustReadingTheme': false,
+      'annotationType': 'underline',
+      'annotationColor': 'AB12EF',
+      'readingInfo': jsonEncode({
+        'header': {'left': 'chapterTitle', 'fontSize': 23.5},
+        'footer': {'right': 'batteryAndTime', 'verticalMargin': 80},
+      }),
+    };
+    await put('group_reading', {
+      'version': 1,
+      'entries': {
+        for (final e in fields.entries)
+          e.key: ThoughtVersions.initial(old, jsonEncode(e.value)).toJson(),
+      },
+    });
+    final before = app.db.latestSeq;
+    expect((await read('preferences/values/reading'))['values'], fields);
+    expect(app.db.latestSeq, before);
+    for (final invalid in [
+      {'readingInfo': '{"header":{"fontSize":25}}'},
+      {'readingInfo': '{"footer":{"leftMargin":-1}}'},
+      {'readingInfo': '{"header":{"right":"unknown"}}'},
+      {'readingInfo': '{"footer":{"onClick":true}}'},
+      {'readingInfo': '{"footer":"not-a-section"}'},
+      {'pageTurningType': -1},
+      {'pageTurningType': 5},
+      {'pageTurnMode': 'remote'},
+      {'swapPageTurnArea': 1},
+      {'customPageTurnConfig': '1,2,3'},
+      {'customPageTurnConfig': '0,1,2,3,0,1,2,3,4'},
+      {'annotationColor': '#FF1122'},
+    ]) {
+      await patch('reading', invalid, status: 400);
+    }
+    await patch(
+        'reading', {'pageTurnStyle': 'slide', 'pageCurlEnabled': false});
+    await put('group_reading', {
+      'entries': {
+        'pageCurlEnabled': ThoughtVersions.initial(old, 'true').toJson()
+      }
+    });
+    expect((await read('preferences/values/reading'))['values'],
+        {...fields, 'pageCurlEnabled': false});
+    final entries =
+        (await read('sync/preferences/group_reading'))['payload']['entries'];
+    expect(
+        ThoughtVersions.fromJson(entries['pageCurlEnabled']).visible, 'false');
+    expect(ThoughtVersions.fromJson(entries['readingInfo']).visible,
+        jsonEncode(fields['readingInfo']));
+  });
+
+  test(
+      'native snapshots, stale PUT after Web changes, conflicts and limited fields',
+      () async {
+    expect(await read('legacy-reading?summary=1'), {'hasItems': false});
+    await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+        kind: 'topics',
+        incomingRecords: {
+          'saved': ThoughtVersions.initial(
+                  app.db.nextServerHlc(nodeId: 'old'), 'archived')
+              .toJson()
+        },
+        sourceDevice: 'old'));
+    expect(await read('legacy-reading?summary=1'), {'hasItems': true});
+    expect((await read('legacy-reading'))['items'].single['versions'],
+        ['archived']);
+    final before = app.db.latestSeq;
+    expect((await read('preferences/values/shelf'))['values'], isEmpty);
+    expect(app.db.latestSeq, before);
+    final old = app.db.nextServerHlc(nodeId: 'phone');
+    final shelf = {
+      'version': 1,
+      'entries': {
+        'sortField': ThoughtVersions.initial(old, jsonEncode('title')).toJson(),
+        'bookshelfListView': ThoughtVersions.initial(old, 'true').toJson(),
+      }
+    };
+    await put('group_shelf', shelf);
+    await patch(
+        'shelf', {'sortField': 'author', 'bottomNavigatorShowAI': false});
+    await put('group_shelf', shelf);
+    expect((await read('preferences/values/shelf'))['values'], {
+      'sortField': 'author',
+      'bottomNavigatorShowAI': false,
+      'bookshelfListView': true
+    });
+    final updated =
+        (await read('sync/preferences/group_shelf'))['payload']['entries'];
+    expect(ThoughtVersions.fromJson(updated['sortField']).seen['phone'], old);
+    final other = app.db.nextServerHlc(nodeId: 'pc');
+    await put('group_shelf', {
+      'entries': {
+        'sortField':
+            ThoughtVersions.initial(other, jsonEncode('progress')).toJson()
+      }
+    });
+    expect(
+        (await read('preferences/values/shelf'))['conflicts'], ['sortField']);
+    await patch('shelf', {'sortField': 'title'}, status: 409);
+    final legacy = {
+      'entries': {
+        'themeMode': {
+          'hlc': old.encode(),
+          'entry': {'type': 'string', 'value': 'light'}
+        }
+      }
+    };
+    await put('legacy_settings', legacy);
+    await patch('appearance', {'themeMode': 'dark', 'themeColor': 0xff146550});
+    await put('legacy_settings', legacy);
+    final display =
+        (await read('sync/preferences/legacy_settings'))['payload']['entries'];
+    expect(display['themeMode']['entry'], {'type': 'string', 'value': 'dark'});
+    expect(
+        display['themeColor']['entry'], {'type': 'int', 'value': 0xff146550});
+    for (final field in [
+      'enabledAiTools',
+      'autoTranslateSelection',
+      'customCSSEnabled',
+      'apiKey',
+      'enableJsForEpub',
+      'ttsVolume'
+    ]) {
+      await patch('reading', {field: true}, status: 400);
+    }
+    await patch(
+        'reading', {'customCSS': 'p{background:url(https://example.invalid)}'},
+        status: 400);
+    await patch('reading', {'readStyle': '{"apiKey":"test-private"}'},
+        status: 400);
+    await patch('reading', {
+      'readStyle': '{"fontSize":1.5}',
+      'pageTurnStyle': 'curl',
+      'customCSS': 'p { color: red }'
+    });
+    expect(
+        (await read('preferences/values/reading'))['values']['pageTurnStyle'],
+        'curl');
+    await patch('comicPdf', {'comicDefaultWidth': 59}, status: 400);
+    await patch(
+        'comicPdf', {'comicDefaultMode': 'rtl', 'comicDefaultWidth': 80});
+    await patch('narration', {'ttsRate': 1.25, 'ttsPitch': 1});
+    await patch('narration', {'ttsVolume': 1}, status: 400);
+    await patch('narration', {'ttsRate': 4}, status: 400);
+    await patch('narration', {'ttsService': 'openai'}, status: 400);
+    expect((await read('preferences/values/narration'))['values'],
+        {'ttsRate': 1.25, 'ttsPitch': 1});
+    await patch('comicPdf',
+        {'pdfConfig': '{"viewMode":"facingPages","reflowFontSize":18}'});
+    await patch('reading', {'readStyle': '{"enabledAiTools":true}'},
+        status: 400);
+    await patch('reading', {
+      'readTheme':
+          '{"backgroundColor":"FFFFFFFF","textColor":"FF221133","paper":"clay"}',
+      'font': '{"name":"system","label":"system","path":"system"}',
+      'bgimg':
+          '{"type":"assets","path":"paper_pine.jpg","alignment":"center","opacity":0.5}'
+    });
+    await patch(
+        'reading',
+        {
+          'bgimg':
+              '{"type":"assets","path":"https://example.invalid","alignment":"center"}'
+        },
+        status: 400);
+    await patch('notes', {'notesViewSortDirection': 'asc'});
+    await patch('translation', {'translationRequirements': '说明术语'});
+    await patch('translation', {'apiKey': 'forbidden'}, status: 400);
+    expect((await read('preferences/values/translation'))['values'],
+        {'translationRequirements': '说明术语'});
+    final route = ThoughtVersions.initial(old, jsonEncode('low'));
+    final scene = {
+      'entries': {'aiEffort_chat': route.toJson()}
+    };
+    await put('group_ai', scene);
+    await put('group_ai', {
+      'entries': {
+        'aiEffort_chat': route.write(other, jsonEncode('medium')).toJson()
+      }
+    });
+    await put('group_ai', scene);
+    final ai = (await read('sync/preferences/group_ai'))['payload']['entries'];
+    expect(ThoughtVersions.fromJson(ai['aiEffort_chat']).visible,
+        jsonEncode('medium'));
+    expect((await read('preferences')).toString(),
+        isNot(contains('test-private')));
+  });
+
+  test('book preferences require the original, version and safe fields',
+      () async {
+    final imported = await http.post(base.resolve('books/import'),
+        headers: {...headers, 'x-filename': 'sample.pdf'}, body: pdfFixture());
+    expect(imported.statusCode, 201, reason: imported.body);
+    final key = jsonDecode(imported.body)['bookKey'] as String;
+    final path = 'books/${Uri.encodeComponent(key)}/preferences?sha=';
+    final verified = '$path${app.db.getBook(key)!.fileSha256}';
+    Future<void> change(dynamic edits, String revision, int status,
+        {String? url}) async {
+      final result = await http.patch(base.resolve(url ?? verified),
+          headers: headers,
+          body: jsonEncode({'revision': revision, 'patch': edits}));
+      expect(result.statusCode, status, reason: result.body);
+    }
+
+    final before = app.db.latestSeq;
+    expect(await read('${path}changed'), {'verified': false});
+    expect((await read(verified))['revision'], '');
+    await change({'viewMode': 'verticalScroll'}, '', 409,
+        url: '${path}changed');
+    for (final data in [
+      {'viewMode': 'invalid'},
+      {'rotationQuarterTurns': 4},
+      {'mode': 'strip'},
+      {'aiOn': true},
+      {'resume': 'automatic'},
+      {'zoom': 1.4},
+      {},
+    ]) {
+      await change(data, '', 400);
+    }
+    expect(app.db.latestSeq, before);
+    await change(
+        {'viewMode': 'facingPages', 'columnOrder': 'original'}, '', 200);
+    final first = await read(verified);
+    await change({'rotationQuarterTurns': 1}, first['revision'], 200);
+    await change(null, first['revision'], 409);
+    final second = await read(verified);
+    expect(second['values'], {
+      'viewMode': 'facingPages',
+      'rotationQuarterTurns': 1,
+      'columnOrder': 'original'
+    });
+    await change(null, second['revision'], 200);
+    expect((await read(verified))['values'], isNull);
+    final other = app.db.nextServerHlc(nodeId: 'phone');
+    await put('group_books', {
+      'entries': {
+        key: ThoughtVersions.initial(
+            other,
+            jsonEncode({
+              'pdf': {'rotationQuarterTurns': 2}
+            })).toJson()
+      }
+    });
+    expect(await read(verified), {'verified': true, 'conflict': true});
+    await change(null, second['revision'], 409);
+  });
+
+  test('shared languages do not grant, remove or switch providers', () async {
+    final stamp = app.db.nextServerHlc(nodeId: 'phone');
+    final fields = {
+      'translateFrom': 'Auto',
+      'translateTo': 'fr',
+      'fullTextTranslateFrom': 'en',
+      'fullTextTranslateTo': 'de',
+      'translateService': 'googleWeb',
+      'translationServices': ['googleWeb', 'deepl', 'ai'],
+      'fullTextTranslateService': 'deepl',
+    };
+    await put('group_translation', {
+      'entries': {
+        for (final field in fields.entries)
+          field.key:
+              ThoughtVersions.initial(stamp, jsonEncode(field.value)).toJson()
+      }
+    });
+    expect((await read('preferences/values/translation'))['values'], fields);
+    for (final invalid in [
+      {'translateService': 'ai'},
+      {
+        'translationServices': ['ai']
+      },
+      {'fullTextTranslateService': 'ai'},
+      {'translateTo': 'auto'},
+      {'fullTextTranslateTo': 'unknown'},
+      {'autoTranslateSelection': true}
+    ]) {
+      await patch('translation', invalid, status: 400);
+    }
+    await patch(
+        'translation', {'translateTo': 'ja', 'fullTextTranslateFrom': null});
+    expect((await read('preferences/values/translation'))['values'],
+        {...fields, 'translateTo': 'ja'}..remove('fullTextTranslateFrom'));
+  });
+
+  test('old translation prompts are projected once and respect reset',
+      () async {
+    final stamp = app.db.nextServerHlc(nodeId: 'old');
+    await put('group_translation', {
+      'entries': {
+        for (final name in ['aiPrompt_translate', 'aiPrompt_fullTextTranslate'])
+          name: ThoughtVersions.initial(stamp, jsonEncode(' $name ')).toJson(),
+      },
+    });
+    expect((await read('preferences/values/translation'))['values'],
+        {'translationRequirements': 'aiPrompt_fullTextTranslate'});
+    await patch('translation', {'translationRequirements': ''});
+    expect((await read('preferences/values/translation'))['values'],
+        {'translationRequirements': ''});
+  });
+
+  test(
+      'clearing two writers survives stale snapshots and retains only later increments',
+      () async {
+    final imported = await http.post(base.resolve('books/import'),
+        headers: {...headers, 'x-filename': 'test.txt'},
+        body: utf8.encode('Hello reader.'));
+    expect(imported.statusCode, 201, reason: imported.body);
+    final key = jsonDecode(imported.body)['bookKey'];
+    const date = '2024-02-29';
+    Future<void> sync(String device, int seconds) => app.db.writeTxn(() {
+          app.db.upsertReadingCounterInTxn(
+              ReadingTimeCounterRecord(
+                  deviceId: device, bookKey: key, date: date, seconds: seconds),
+              sourceDevice: device);
+        });
+    Future<void> setTime(String day, Object seconds, int expected) async {
+      final result = await http.patch(base.resolve('reading-time'),
+          headers: headers,
+          body: jsonEncode({'bookKey': key, 'date': day, 'seconds': seconds}));
+      expect(result.statusCode, expected, reason: result.body);
+    }
+
+    await sync('phone', 70);
+    await sync('pc', 35);
+    await setTime('2025-02-29', 60, 400);
+    await setTime(date, 60.9, 400);
+    await setTime(date, 61, 200);
+    await sync('phone', 70);
+    await sync('pc', 35);
+    expect((await read('statistics'))['totalSeconds'], 61);
+    final deleted = await http.delete(
+        base.resolve(
+            'reading-time?bookKey=${Uri.encodeQueryComponent(key)}&date=$date'),
+        headers: headers);
+    expect(deleted.statusCode, 200);
+    await sync('pc', 35);
+    await sync('phone', 70);
+    expect((await read('statistics'))['entries'], isEmpty);
+    await sync('phone', 82);
+    await sync('pc', 38);
+    expect((await read('statistics'))['totalSeconds'], 15);
+    await setTime('2024-02-28', 33, 200);
+    await setTime('2024-03-01', 22, 200);
+    Future<Map> period(Map body, {int status = 200}) async {
+      final result = await http.post(base.resolve('reading-time/period'),
+          headers: headers, body: jsonEncode({'bookKey': key, ...body}));
+      expect(result.statusCode, status, reason: result.body);
+      return jsonDecode(result.body);
+    }
+
+    const bounds = {'from': '2024-02-01', 'to': date};
+    await period({...bounds, 'expectedSeconds': 47}, status: 409);
+    expect((await read('statistics'))['totalSeconds'], 70);
+    final receipt = await period({...bounds, 'expectedSeconds': 48});
+    expect(receipt['removed'], {'2024-02-28': 33, date: 15});
+    expect((await read('statistics'))['totalSeconds'], 22);
+    await sync('phone', 92);
+    final undo = {'seq': receipt['seq'], 'undo': receipt['removed']};
+    await period(undo);
+    await period(undo);
+    expect((await read('statistics'))['byDate'],
+        {'2024-02-28': 33, date: 25, '2024-03-01': 22});
+    // Two writers can together exceed the single-entry limit. Restoring
+    // the actual cleared total must work, including a retry after success.
+    await sync('phone', 45092);
+    await sync('pc', 45038);
+    final large = await period({'from': date, 'to': date, 'expectedSeconds': 90025});
+    expect(large['removed'], {date: 90025});
+    await period({'seq': large['seq'], 'undo': {date: 1000000}}, status: 400);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await period({'seq': large['seq'], 'undo': large['removed']});
+    }
+    expect((await read('statistics'))['byDate'][date], 90025);
+    expect((await read('statistics/highlight'))['note'], isNull);
+  });
+  test(
+      'statistics count calendar days across DST and refuse same-total stale edits',
+      () async {
+    final imported = await http.post(base.resolve('books/import'),
+        headers: {...headers, 'x-filename': 'time.txt'},
+        body: utf8.encode('time fixture'));
+    expect(imported.statusCode, 201);
+    final key = jsonDecode(imported.body)['bookKey'];
+    const date = '2026-03-08';
+    Future<void> putDay(String day, int seconds,
+        {int? seen, int status = 200}) async {
+      final result = await http.patch(base.resolve('reading-time'),
+          headers: headers,
+          body: jsonEncode({
+            'bookKey': key,
+            'date': day,
+            'seconds': seconds,
+            if (seen != null) 'observedSeq': seen,
+          }));
+      expect(result.statusCode, status, reason: result.body);
+    }
+
+    for (final d in ['2026-03-07', date, '2026-03-09']) {
+      await putDay(d, 30);
+    }
+    final stats = await read('statistics?today=2026-03-09');
+    expect(stats['longestStreakDays'], 3);
+    expect(stats['currentStreakDays'], 3);
+    final seen = stats['latestSeq'] as int;
+    await putDay(date, 0);
+    await putDay(date, 30);
+    await putDay(date, 5, seen: seen, status: 409);
+    final stale = await http.post(base.resolve('reading-time/period'),
+        headers: headers,
+        body: jsonEncode({
+          'bookKey': key,
+          'from': date,
+          'to': date,
+          'expectedSeconds': 30,
+          'observedSeq': seen,
+        }));
+    expect(stale.statusCode, 409);
+    expect((await read('statistics'))['totalSeconds'], 90);
+    // A different day is independent.
+    await putDay('2026-03-07', 31, seen: seen);
+    for (final d in ['2026-10-31', '2026-11-01', '2026-11-02']) {
+      await putDay(d, 30);
+    }
+    expect((await read('statistics?today=2026-11-02'))['currentStreakDays'], 3);
+  });
+}

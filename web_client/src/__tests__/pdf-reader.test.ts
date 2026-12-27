@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import { correctPage, mergeArea, type OcrPage } from '../reader/PdfOcr';
+import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
+import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
+
+describe('PDF interoperability', () => {
+  it('counts UTF-16 offsets across runs and repeated quotes, including line endings', () => {
+    const root = document.createElement('div');
+    root.dataset.pdfPage = '5';
+    const items = [
+      { str: '甲🙂', hasEOL: false },
+      { str: '明月', hasEOL: true },
+      { str: '明月', hasEOL: false },
+    ];
+    const spans = items.map(({ str }) => {
+      const span = document.createElement('span');
+      span.textContent = str;
+      root.appendChild(span);
+      return span;
+    });
+    const text = pdfText({ items } as PdfTextContent, spans);
+    expect(text).toBe('甲🙂明月\n明月');
+    expect(endpoint(spans[2].firstChild!, 1)).toEqual({ page: 5, offset: 7 });
+    expect(locateQuote(text, 7, 9, '明月')).toEqual({ start: 6, end: 8 });
+  });
+  it('maps all viewer rotations back to page coordinates', () => {
+    const cfi = 'pdf-rect:v1:p=2&r=0.1500,0.2000,0.5500,0.8000';
+    const native = decodePdfRegionAnchor(cfi)!;
+    for (const angle of [0, 90, 180, 270]) {
+      expect(encodePdfRegionAnchor(rotateBox(rotateBox(native, angle), -angle))).toBe(cfi);
+    }
+    expect(rotateBox(native, 90).top).toBe(0.15);
+  });
+  it('preserves geometry for unchanged characters only and keeps unaffected lines outside crops', () => {
+    const source: OcrPage = {
+      lines: [
+        { text: '甲', box: [0.1, 0.1, 0.3, 0.2], charBoxes: [[0.1, 0.1, 0.3, 0.2]] },
+        { text: '乙', box: [0.1, 0.6, 0.3, 0.7], charBoxes: [[0.1, 0.6, 0.3, 0.7]] },
+      ],
+    };
+    const result = correctPage('甲\n丙', source);
+    expect(result.lines[0]).toEqual(source.lines[0]);
+    expect(result.lines[1].charBoxes).toBeUndefined();
+    expect(result.lines[1].box).toEqual(source.lines[1].box);
+    const area = { pageNumber: 3, left: 0, top: 0.55, right: 0.35, bottom: 0.75 };
+    expect(mergeArea(source, area, { lines: [result.lines[1]], partial: true })).toEqual(result);
+    expect(mergeArea(undefined, area, { lines: [result.lines[1]] }).partial).toBe(true);
+    expect(correctPage('一\n二\n三', source).lines[2].box).toEqual([0, 0, 0, 0]);
+  });
+});
+
+import { detectMargins, orderColumns } from '../reader/pdfText';
+
+it('keeps column headers in place, reads columns in the chosen order and skips blank margin noise', () => {
+  const row = (text: string, l: number, t: number, r: number) => ({
+    text,
+    box: [l, t, r, t + 0.04] as [number, number, number, number],
+  });
+  const rows = [
+    row('标题', 0.1, 0.04, 0.9),
+    row('左1', 0.1, 0.2, 0.4),
+    row('右1', 0.6, 0.2, 0.9),
+    row('左2', 0.1, 0.3, 0.4),
+    row('右2', 0.6, 0.3, 0.9),
+  ];
+  expect(orderColumns(rows, 'auto').map((r) => r.text)).toEqual(['标题', '左1', '左2', '右1', '右2']);
+  expect(orderColumns(rows, 'rightFirst').map((r) => r.text)).toEqual(['标题', '右1', '右2', '左1', '左2']);
+  const pixels = new Uint8ClampedArray(4 * 100 * 60).fill(255);
+  pixels.fill(0, 0, 4);
+  expect(detectMargins(pixels, 100, 60)).toEqual([0, 0]);
+  for (let y = 10; y < 50; y++) pixels.fill(0, (y * 100 + 10) * 4, (y * 100 + 80) * 4);
+  const [left, right] = detectMargins(pixels, 100, 60);
+  expect(left).toBeCloseTo(0.082);
+  expect(right).toBeCloseTo(0.182);
+});
+
+import { parsePages, formatPages } from '../reader/pdfOcrBatch';
+import { glyphs } from '../reader/PdfOcrSelection';
+it('matches native OCR ranges, de-duplicates and rejects invalid pages', () => {
+  expect(parsePages('3-5，2,5,8–9', 10)).toEqual([2, 3, 4, 5, 8, 9]);
+  expect(formatPages([2, 3, 4, 5, 8, 9])).toBe('2–5, 8–9');
+  for (const s of ['0', '5-3', '1,', '1-20', '1-2,999', '-1']) expect(parsePages(s, 10)).toEqual([]);
+});
+it('uses provider character boxes and counts Unicode scalars for rotated selections', () => {
+  const text = glyphs(1, {
+    lines: [
+      {
+        text: 'A🙂',
+        box: [0, 0, 1, 0.1],
+        charBoxes: [
+          [0, 0, 0.2, 0.1],
+          [0.2, 0, 1, 0.1],
+        ],
+      },
+      { text: '直书', box: [0.1, 0.2, 0.2, 0.8] },
+      { text: '无定位', box: [0, 0, 0, 0] },
+    ],
+  });
+  expect(text.map((g) => g.text)).toEqual(['A', '🙂', '直', '书']);
+  expect(text[1].box.left).toBe(0.2);
+  expect(text[3].box.top).toBeCloseTo(0.5);
+});

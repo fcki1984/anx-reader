@@ -1,0 +1,135 @@
+[
+  {
+    "id": "unfinished",
+    "serviceId": "offline",
+    "model": "text",
+    "createdAt": 100000,
+    "updatedAt": 101000,
+    "completed": false,
+    "interruption": "interrupted",
+    "bookKey": "md5:cb81497a4290b9132b5689432655242f",
+    "fieldUpdates": {
+      "customTitle": 103000000
+    },
+    "sentAt": {
+      "0": 100000
+    },
+    "customTitle": "读书会 · 1",
+    "messages": [
+      {
+        "content": {
+          "type": "text",
+          "content": "为何远行？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "写下的前半句",
+        "toolCalls": [],
+        "type": "ai"
+      }
+    ]
+  },
+  {
+    "id": "placeholder",
+    "serviceId": "offline",
+    "model": "text",
+    "createdAt": 100000,
+    "updatedAt": 106000,
+    "completed": false,
+    "interruption": "interrupted",
+    "bookKey": "md5:cb81497a4290b9132b5689432655242f",
+    "fieldUpdates": {
+      "customTitle": 103000000
+    },
+    "sentAt": {
+      "0": 100000,
+      "2": 101000,
+      "4": 102000,
+      "6": 103000,
+      "8": 104000,
+      "10": 105000
+    },
+    "usage": {
+      "1": {
+        "inputTokens": 121,
+        "outputTokens": 37
+      }
+    },
+    "customTitle": "读书会 · 6",
+    "messages": [
+      {
+        "content": {
+          "type": "text",
+          "content": "为何远行？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "翻过第1页",
+        "toolCalls": [],
+        "type": "ai"
+      },
+      {
+        "content": {
+          "type": "text",
+          "content": "为什么留下？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "翻过第2页",
+        "toolCalls": [],
+        "type": "ai"
+      },
+      {
+        "content": {
+          "type": "text",
+          "content": "谁在船上？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "翻过第3页",
+        "toolCalls": [],
+        "type": "ai"
+      },
+      {
+        "content": {
+          "type": "text",
+          "content": "如何作答？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "翻过第4页",
+        "toolCalls": [],
+        "type": "ai"
+      },
+      {
+        "content": {
+          "type": "text",
+          "content": "谁在等候？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "翻过第5页",
+        "toolCalls": [],
+        "type": "ai"
+      },
+      {
+        "content": {
+          "type": "text",
+          "content": "再解释一次？"
+        },
+        "type": "human"
+      },
+      {
+        "content": "",
+        "toolCalls": [],
+        "type": "ai"
+      }
+    ]
+  }
+]

@@ -1,0 +1,320 @@
+// Run from the repository root. SafariDriver is part of macOS. No browser download.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createServer as vite } from '../web_client/node_modules/vite/dist/node/index.js';
+import { makeEpub } from './cloud_browser_epub_fixture.mjs';
+
+const host = '127.0.0.1';
+async function freePort() {
+  const socket = createServer().listen(0, host);
+  await once(socket, 'listening');
+  const { port } = socket.address();
+  socket.close();
+  await once(socket, 'close');
+  return port;
+}
+
+async function until(label, check, ms = 25000) {
+  const end = Date.now() + ms;
+  do {
+    const value = await check();
+    if (value) return value;
+    await delay(200);
+  } while (Date.now() < end);
+  throw Error('Timed out waiting for ' + label);
+}
+
+function child(cmd, args, cwd) {
+  return spawn(cmd, args, { cwd, detached: true, stdio: ['ignore', 'ignore', 'inherit'] });
+}
+
+function stop(proc) {
+  if (proc?.pid && proc.exitCode === null) {
+    try {
+      process.kill(-proc.pid, 'SIGTERM');
+    } catch (e) {
+      if (e.code !== 'ESRCH') throw e;
+    }
+  }
+}
+
+// Two distinct PNGs, generated in memory without system fonts or image tools.
+function comic() {
+  return execFileSync('python3', [
+    '-c',
+    `
+import io, struct, sys, zipfile, zlib
+def chunk(tag, data):
+    return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+buf=io.BytesIO()
+with zipfile.ZipFile(buf,'w') as archive:
+    for i, width in enumerate((320, 400), 1):
+        header=struct.pack('>IIBBBBB',width,480,8,2,0,0,0)
+        rows=b''.join(b'\\0'+bytes((80*i, y//2, 200)) * width for y in range(480))
+        png=b'\\x89PNG\\r\\n\\x1a\\n'+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
+        archive.writestr(str(i)+'.png',png)
+sys.stdout.buffer.write(buf.getvalue())
+`,
+  ]);
+}
+
+// The only endpoints are loopback processes created for this invocation.
+export async function checkSafari(port, evidence) {
+  const out = resolve(evidence);
+  await mkdir(out, { recursive: true });
+  const dir = await mkdtemp(join(tmpdir(), 'anx-safari-'));
+  let session = '',
+    server,
+    dev,
+    offline = false,
+    interrupted = 0,
+    authenticated = false;
+  async function wd(path, body, method = body === undefined ? 'GET' : 'POST') {
+    const res = await fetch(`http://${host}:${port}${session}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45000),
+    });
+    const { value } = await res.json();
+    if (!res.ok) throw Error(`WebDriver ${path}: ${value.error} ${value.message}`);
+    return value;
+  }
+  async function run(fn, ...args) {
+    const response = await wd('/execute/async', {
+      script: `const done = arguments[1];
+        Promise.resolve().then(() => (${fn})(...arguments[0]))
+          .then(result => done({ result: result ?? null }), e => done({ error: String(e) }));`,
+      args: [args],
+    });
+    if (response.error) throw Error(response.error);
+    return response.result;
+  }
+  const go = (url) => wd('/url', { url });
+  const screenshot = async (name) =>
+    writeFile(join(out, name + '.png'), Buffer.from(await wd('/screenshot'), 'base64'));
+  async function input(value, text) {
+    const using = value.startsWith('//') ? 'xpath' : 'css selector';
+    const element = await until(value, async () => (await wd('/elements', { using, value }))[0]);
+    const id = element['element-6066-11e4-a52e-4f735466cecf'];
+    await wd(`/element/${id}/${text ? 'value' : 'click'}`, text ? { text } : {});
+  }
+  try {
+    await until('SafariDriver', () =>
+      wd('/status').then(
+        (s) => s.ready,
+        () => false,
+      ),
+    );
+    const { sessionId, capabilities } = await wd('/session', {
+      capabilities: { alwaysMatch: { browserName: 'safari' } },
+    });
+    session = '/session/' + sessionId;
+    assert.equal(capabilities.browserName.toLowerCase(), 'safari');
+    console.log('Driver', capabilities.browserName, capabilities.browserVersion, capabilities.platformName);
+
+    const cwd = resolve('server');
+    const args = ['bin/server.dart', '--data-dir', join(dir, 'library')];
+    // Keep the disposable password out of both process arguments and errors.
+    const init = spawnSync('dart', [...args, 'init-auth'], { cwd, encoding: 'utf8', timeout: 90000 });
+    const password = init.stdout?.match(/Generated password .*: ([A-Za-z0-9_-]{32})\s*$/)?.[1];
+    if (init.status !== 0 || !password) throw Error('Could not initialize the temporary Safari library');
+    const apiPort = await freePort();
+    server = child('dart', [...args, 'serve', '--host', host, '--port', String(apiPort)], cwd);
+    const target = `http://${host}:${apiPort}`;
+    await until(
+      'temporary library',
+      () =>
+        fetch(target + '/api/health').then(
+          (r) => r.ok,
+          () => false,
+        ),
+      120000,
+    );
+    dev = await vite({
+      root: resolve('web_client'),
+      logLevel: 'error',
+      server: { host, port: 0, hmr: false, proxy: { '/api': { target, changeOrigin: false } } },
+      plugins: [
+        {
+          name: 'disconnect-test-library',
+          configureServer(v) {
+            // SafariDriver has no network emulation command. Drop actual requests
+            // to the disposable API, without replacing fetch or the client queue.
+            v.middlewares.use('/api', (req, res, next) => {
+              if (!offline) return next();
+              if (req.url.endsWith('/progress')) interrupted++;
+              req.socket.destroy();
+            });
+          },
+        },
+      ],
+    });
+    await dev.listen();
+    const base = `http://${host}:${dev.httpServer.address().port}`;
+    await go(base);
+    console.log('Browser', await run(() => navigator.userAgent));
+    await input('input[type=password]', password).catch(() => {
+      throw Error('Safari could not enter the temporary library password');
+    });
+    await input('button[type=submit]');
+    await until('authenticated bookshelf', () =>
+      run(() => !!document.querySelector('nav[aria-label="主导航"]')),
+    );
+    authenticated = true;
+    const upload = (bytes, name, type) =>
+      run(
+        async (data, name, type) => {
+          const { api } = await import('/src/api/client.ts');
+          const file = new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type });
+          return (await api.importBookFile(file)).bookKey;
+        },
+        bytes.toString('base64'),
+        name,
+        type,
+      );
+    const key = await upload(
+      makeEpub('渡口潮声。夕阳映着木船，船头站着一只白鹭。海风吹过，远处的灯塔亮了。'),
+      'Progress.epub',
+      'application/epub+zip',
+    );
+    const cbz = await upload(comic(), '画册.cbz', 'application/zip');
+    await go(base);
+    await input('[aria-label="打开Progress"]');
+    const location = () =>
+      run(() => {
+        const view = document.querySelector('iframe')?.contentWindow.reader?.view;
+        if (view?.renderer?.getContents().some((c) => c.doc.body.innerText.includes('渡口潮声')))
+          return view.lastLocation?.cfi;
+      });
+    await until('Chinese EPUB', location);
+    await run(() => {
+      const w = document.querySelector('iframe').contentWindow;
+      const d = w.reader.view.renderer.getContents()[0].doc;
+      const text = d.querySelector('p').firstChild;
+      const start = text.data.indexOf('渡口潮声');
+      const r = d.createRange();
+      r.setStart(text, start);
+      r.setEnd(text, start + 4);
+      const selection = d.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(r);
+      d.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true }));
+    });
+    await input('//button[normalize-space(.)="写想法"]');
+    await input('aside form textarea', '渡口的想法');
+    await input('[aria-label="发送想法"]:not(:disabled)');
+    await until('saved thought', () =>
+      run(async (key) => {
+        const { api } = await import('/src/api/client.ts');
+        const { notes } = await api.listBookNotes(key);
+        return (
+          notes.filter((n) => n.readerNote === '渡口的想法' && n.content === '渡口潮声' && n.cfi).length === 1
+        );
+      }, key),
+    );
+    await screenshot('01-thought');
+    await input('[aria-label="关闭想法面板"]');
+    console.log('PASS login, Chinese EPUB and persisted selection note');
+
+    const before = await until('initial position', location);
+    offline = true;
+    await input('[title="下一页 (→)"]');
+    const after = await until('new page', async () => {
+      const cfi = await location();
+      return cfi !== before && cfi;
+    });
+    await until(
+      'failed request and queued page',
+      () =>
+        interrupted &&
+        run(
+          async (key, cfi) => {
+            const { outbox } = await import('/src/api/client.ts');
+            return outbox
+              .pending()
+              .some((p) => p.kind === 'progress' && p.key === key && p.body.lastReadPosition === cfi);
+          },
+          key,
+          after,
+        ),
+    );
+    await screenshot('02-pending');
+    await go('about:blank');
+    offline = false;
+    await go(base + '/read/' + encodeURIComponent(key));
+    await until('reopened EPUB', location);
+    await until('server receipt and restored page', () =>
+      run(
+        async (key, cfi) => {
+          const { requestJson, outbox } = await import('/src/api/client.ts');
+          if (outbox.pending().some((p) => p.key === key && p.kind === 'progress')) return false;
+          const saved = await requestJson('/api/books/' + encodeURIComponent(key));
+          const w = document.querySelector('iframe').contentWindow;
+          return saved.lastReadPosition === cfi && (await w.__anxBookmark([cfi])) === cfi;
+        },
+        key,
+        after,
+      ),
+    );
+    await screenshot('03-restored');
+    console.log('PASS interrupted progress queued, reopened, acknowledged and visible', before, after);
+
+    await go(base + '/read/' + encodeURIComponent(cbz));
+    const image = (n, width) =>
+      until('decoded comic page ' + n, () =>
+        run(
+          (n, width) => {
+            const image = document.querySelector('[data-comic-page="' + n + '"] img');
+            return (
+              image?.naturalWidth === width &&
+              getComputedStyle(image).visibility === 'visible' &&
+              document.querySelector('[aria-label="漫画页码进度条"]')?.value === String(n)
+            );
+          },
+          n,
+          width,
+        ),
+      );
+    await image(1, 320);
+    await input('[title="下一页"]');
+    await image(2, 400);
+    await until('second page saved', () =>
+      run(async (key) => {
+        const { requestJson } = await import('/src/api/client.ts');
+        return (
+          (await requestJson('/api/books/' + encodeURIComponent(key))).lastReadPosition === 'cbz:1:2:2:0'
+        );
+      }, cbz),
+    );
+    await wd('/refresh', {});
+    await image(2, 400);
+    await screenshot('04-comic');
+    console.log('PASS CBZ decoded, paged and restored');
+  } catch (error) {
+    if (authenticated) await screenshot('failure').catch(() => {});
+    throw error;
+  } finally {
+    if (session) await wd('', undefined, 'DELETE').catch(() => {});
+    stop(server);
+    await dev?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  assert.equal(process.platform, 'darwin', 'Requires macOS Safari');
+  const port = await freePort();
+  const driver = child('/usr/bin/safaridriver', ['-p', String(port)]);
+  try {
+    await checkSafari(port, process.env.EVIDENCE || 'safari-evidence');
+  } finally {
+    stop(driver);
+  }
+}

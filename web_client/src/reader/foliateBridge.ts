@@ -12,6 +12,8 @@ export interface RelocatedPayload {
   seekId?: number;
   chapterTitle?: string;
   chapterHref?: string;
+  originalTitle?: string;
+  originalHref?: string;
   chapterTotalPages?: number;
   chapterCurrentPage?: number;
   bookTotalPages?: number;
@@ -30,6 +32,7 @@ export interface SelectionPayload {
   right: number;
   bottom: number;
   footnote?: boolean;
+  contextText?: string;
 }
 
 export interface SearchResultPayload {
@@ -49,21 +52,23 @@ export interface FoliateAnnotationInput {
   note?: string;
 }
 
-export type FoliateTranslationMode =
-  | 'off'
-  | 'parallel'
-  | 'bilingual'
-  | 'translation-only'
-  | 'sentence';
+export type FoliateTranslationMode = 'off' | 'parallel' | 'bilingual' | 'translation-only' | 'sentence';
 
 export interface TtsDetail {
   text?: string;
   cfi?: string;
 }
 
+interface LoadEndPayload {
+  initialTarget?: { resolved: boolean } | null;
+  fixedLayout?: boolean;
+  chapterNavigation?: boolean;
+}
+
 export interface FoliateEventHandlers {
-  onLoadEnd?: (data: { fixedLayout?: boolean; chapterNavigation?: boolean }) => void;
+  onLoadEnd?: (data: LoadEndPayload) => void;
   onSetToc?: (toc: TocItem[]) => void;
+  onReadingPosition?: (loc: RelocatedPayload) => void;
   onRelocated?: (loc: RelocatedPayload) => void;
   onRenderAnnotations?: () => void;
   onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }) => void;
@@ -72,8 +77,14 @@ export interface FoliateEventHandlers {
   onClick?: (pos: { x: number; y: number }) => void;
   onImageClick?: (base64: string) => void;
   onSearch?: (res: SearchResultPayload) => void;
-  onBookmark?: (data: { remove: boolean; detail: { cfi: string; content: string; percentage: number } }) => void;
+  onBookmark?: (data: {
+    remove: boolean;
+    detail: { cfi: string; content: string; percentage: number };
+  }) => void;
   onKeyDown?: (data: { key: string; code: string }) => void;
+  onFootnote?: (open: boolean) => void;
+  onReadingFocusClosed?: () => void;
+  onExternalLink?: (url: string) => void;
   onFrameError?: (data: { message: string }) => void;
   onReplaceChapterText?: (input: unknown) => Promise<unknown> | unknown;
   onTranslateText?: (text: string, sentences?: string[]) => Promise<unknown> | unknown;
@@ -100,7 +111,7 @@ export class FoliateBridge {
     private readonly handlers: FoliateEventHandlers,
   ) {
     this.listener = (ev: MessageEvent) => {
-      if (ev.origin !== window.location.origin) return;
+      if (ev.origin !== window.location.origin || (ev.source && ev.source !== this.getIframeWindow())) return;
       const msg = ev.data as Record<string, unknown> | null;
       if (!msg || !msg.__anxFoliate || msg.frameToken !== this.frameToken) return;
 
@@ -135,8 +146,7 @@ export class FoliateBridge {
         } else if (name === 'translateText' && this.handlers.onTranslateText) {
           const raw = msg.data;
           const text = Array.isArray(raw) ? String(raw[0] ?? '') : String(raw ?? '');
-          const sentences =
-            Array.isArray(raw) && Array.isArray(raw[1]) ? raw[1].map(String) : undefined;
+          const sentences = Array.isArray(raw) && Array.isArray(raw[1]) ? raw[1].map(String) : undefined;
           Promise.resolve(this.handlers.onTranslateText(text, sentences))
             .then(respond)
             .catch(() => respond(null));
@@ -156,10 +166,13 @@ export class FoliateBridge {
   private dispatchEvent(name: string, data: unknown) {
     switch (name) {
       case 'onLoadEnd':
-        this.handlers.onLoadEnd?.(data as { fixedLayout?: boolean; chapterNavigation?: boolean });
+        this.handlers.onLoadEnd?.(data as LoadEndPayload);
         break;
       case 'onSetToc':
         this.handlers.onSetToc?.((data as TocItem[]) ?? []);
+        break;
+      case 'onReadingPosition':
+        this.handlers.onReadingPosition?.(data as RelocatedPayload);
         break;
       case 'onRelocated':
         this.handlers.onRelocated?.(data as RelocatedPayload);
@@ -167,13 +180,33 @@ export class FoliateBridge {
       case 'renderAnnotations':
         this.handlers.onRenderAnnotations?.();
         break;
+      case 'onThoughtClick':
+        if (typeof data === 'string') this.handlers.onAnnotationClick?.({ cfi: data });
+        break;
       case 'onAnnotationClick':
         this.handlers.onAnnotationClick?.(
-          data as { id?: string; value?: string; cfi?: string; type?: string },
+          ((data as { annotation?: unknown })?.annotation ?? data) as {
+            id?: string;
+            value?: string;
+            cfi?: string;
+            type?: string;
+          },
         );
         break;
-      case 'onSelectionEnd':
-        this.handlers.onSelectionEnd?.(data as SelectionPayload);
+      case 'onSelectionEnd': {
+        const selection = data as SelectionPayload & { pos?: Partial<SelectionPayload> };
+        this.handlers.onSelectionEnd?.({ ...selection, ...selection.pos });
+        break;
+      }
+      case 'onFootnoteOpen':
+      case 'onFootnoteClose':
+        this.handlers.onFootnote?.(name === 'onFootnoteOpen');
+        break;
+      case 'onReadingFocusClosed':
+        this.handlers.onReadingFocusClosed?.();
+        break;
+      case 'onExternalLink':
+        this.handlers.onExternalLink?.((data as { href?: string })?.href ?? '');
         break;
       case 'onSelectionCleared':
         this.handlers.onSelectionCleared?.();
@@ -212,10 +245,13 @@ export class FoliateBridge {
     if (!win) return Promise.reject(new Error('Reader iframe not ready'));
     const id = ++this.callSeq;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Foliate call timeout: ${method}`));
-      }, 15000);
+      const timer = setTimeout(
+        () => {
+          this.pending.delete(id);
+          reject(new Error(`Foliate call timeout: ${method}`));
+        },
+        method === 'scanEpubOutline' ? 120000 : 15000,
+      );
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
@@ -237,37 +273,55 @@ export class FoliateBridge {
   prevPage = () => this.call('prevPage');
   goToCfi = (cfi: string) => this.call('goToCfi', cfi);
   goToHref = (href: string) => this.call('goToHref', href);
-  goToPercent = (percent: number, seekId?: number) =>
-    this.call('goToPercent', percent, seekId);
+  goToPercent = (percent: number, seekId?: number) => this.call('goToPercent', percent, seekId);
   changeStyle = (style: Record<string, unknown>) => this.call('changeStyle', style);
-  renderAnnotations = (annotations: FoliateAnnotationInput[]) =>
-    this.call('renderAnnotations', annotations);
-  addAnnotation = (annotation: FoliateAnnotationInput) =>
-    this.call('addAnnotation', annotation);
+  renderAnnotations = (annotations: FoliateAnnotationInput[]) => this.call('renderAnnotations', annotations);
+  addAnnotation = (annotation: FoliateAnnotationInput) => this.call('addAnnotation', annotation);
   removeAnnotation = (cfi: string, id?: string, type?: string) =>
     this.call('removeAnnotation', cfi, id, type);
   clearSelection = () => this.call('clearSelection');
   search = (text: string) => this.call('search', text, {});
   clearSearch = () => this.call('clearSearch');
   addBookmarkHere = () => this.call('addBookmarkHere');
-  setReadingFocus = (enabled: boolean) => this.call('setReadingFocus', enabled, null);
-  readingFeatures = (rules: Record<string, unknown>) => this.call('readingFeatures', rules);
+  setReadingFocus = (enabled: boolean) =>
+    this.call<boolean>('setReadingFocus', enabled, {
+      help: '阅读聚焦',
+      previous: '上一个',
+      next: '下一个',
+      paragraph: '段落',
+      sentence: '句子',
+      close: '退出聚焦',
+    });
+  readingFeatures = (rules: Record<string, unknown>, cfi?: string) =>
+    this.call('__anxReadingFeatures', rules, cfi);
 
   // M4 Bilingual / Parallel translation controls (zero-fork foliate-js parallel.js & translator.js)
   setTranslationMode = (
     mode: FoliateTranslationMode,
     resetCache = false,
-    options?: { title?: string; stacked?: boolean; loading?: string; retry?: string; empty?: string },
+    options?: {
+      title?: string;
+      stacked?: boolean;
+      loading?: string;
+      retry?: string;
+      empty?: string;
+      menu?: string;
+      close?: string;
+      returnTap?: string;
+      cachedOnly?: boolean;
+      uncached?: string;
+    },
   ) => this.call('__anxSetTranslationMode', mode, resetCache, options);
   clearTranslations = () => this.call('__anxClearTranslations');
   getTranslationMode = () => this.call<FoliateTranslationMode>('__anxGetTranslationMode');
 
   // M4 Chapter text extraction for In-Book AI Ask
-  theChapterContent = (opts?: { maxChars?: number }) =>
-    this.call<string>('theChapterContent', opts ?? {});
+  theChapterContent = (opts?: { maxChars?: number }) => this.call<string>('theChapterContent', opts ?? {});
   previousContent = (count = 3000) => this.call<string>('previousContent', count);
 
   // M4 TTS narration & sentence highlighting (zero-fork foliate-js tts.js)
+  ttsNextSection = () => this.call<string>('ttsNextSection');
+  ttsPrevSection = () => this.call<string>('ttsPrevSection');
   ttsHere = () => this.call<string>('ttsHere');
   ttsFromCfi = (cfi: string) => this.call<string>('ttsFromCfi', cfi);
   ttsNext = (highlight = true) => this.call<string>('ttsNext', highlight);

@@ -1,3 +1,4 @@
+import '../services/conversation_codec.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,6 +12,10 @@ import 'package:uuid/uuid.dart';
 import '../events/event_bus.dart';
 import '../storage/blob_store.dart';
 import 'schema.dart';
+
+class InvalidReadingRecord implements Exception {
+  const InvalidReadingRecord();
+}
 
 class CloudBookRow {
   const CloudBookRow({
@@ -165,8 +170,27 @@ class CloudDatabase {
     );
     db.execute(
       'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
+      ['generation', _uuid.v4()],
+    );
+    db.execute(
+      'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
       ['latest_seq', '0'],
     );
+
+    // A snapshot can be restored multiple times to the same URL. Mint an
+    // incarnation at first open, not only when the snapshot was created.
+    if (getMeta('pending_restore') == '1') {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute("UPDATE server_meta SET value=? WHERE key='generation'",
+            [_uuid.v4()]);
+        db.execute("DELETE FROM server_meta WHERE key='pending_restore'");
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
+      }
+    }
 
     // Ensure root group exists (matching tb_groups id=0).
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -208,14 +232,16 @@ class CloudDatabase {
   Future<T> writeTxn<T>(T Function() action) {
     final completer = Completer<T>();
     _writeTail = _writeTail.then((_) async {
-      db.execute('BEGIN IMMEDIATE;');
+      var started = false;
       try {
+        db.execute('BEGIN IMMEDIATE;');
+        started = true;
         final result = action();
         db.execute('COMMIT;');
         completer.complete(result);
       } catch (e, st) {
         try {
-          db.execute('ROLLBACK;');
+          if (started) db.execute('ROLLBACK;');
         } catch (_) {}
         completer.completeError(e, st);
       }
@@ -252,6 +278,8 @@ class CloudDatabase {
   }
 
   String get libraryId => getMeta('library_id');
+
+  String get generation => getMeta('generation');
 
   int get latestSeq => int.tryParse(getMeta('latest_seq')) ?? 0;
 
@@ -466,6 +494,9 @@ class CloudDatabase {
     String? fileSha256,
     String? coverSha256,
     String? formatOverride,
+    String? baseProgressHlc,
+    String? sourceTab,
+    void Function(Map<String, dynamic>)? onChange,
   }) {
     final existingRows = db.select(
       'SELECT * FROM books WHERE book_key = ?',
@@ -475,19 +506,38 @@ class CloudDatabase {
     final SyncBookRecord finalRec;
     String? resolvedFileSha = fileSha256;
     String? resolvedCoverSha = coverSha256;
-    String resolvedFormat =
-        formatOverride ?? inferFormat(incoming.filePath);
+    String resolvedFormat = formatOverride ?? inferFormat(incoming.filePath);
     bool changed;
+    SyncBookRecord? previous;
 
     if (existingRows.isEmpty) {
       finalRec = incoming;
       changed = true;
     } else {
       final row = existingRows.first;
-      final existing = _bookFromRow(row);
+      final existing = previous = _bookFromRow(row);
+      // A cold start may see both offline progress and a different remote
+      // version, or a retry of an already accepted position. Keep the
+      // confirmed position in both cases and return it for review/undo.
+      if (baseProgressHlc != null &&
+          baseProgressHlc != existing.progressHlc.encode() &&
+          (existing.progressHlc.nodeId != sourceDevice ||
+              existing.progressEquals(incoming))) {
+        incoming = incoming.copyWith(
+            progressHlc: existing.progressHlc,
+            lastReadPosition: existing.lastReadPosition,
+            readingPercentage: existing.readingPercentage,
+            progressUpdateTimeIso: existing.progressUpdateTimeIso);
+      }
       finalRec = SyncRecordMerger.mergeBook(existing, incoming);
       resolvedFileSha ??= row['file_sha256'] as String?;
-      resolvedCoverSha ??= row['cover_sha256'] as String?;
+      // Never attach a losing offline edit to the winning cover path.
+      if (incoming.coverPath != finalRec.coverPath ||
+          incoming.metaHlc < existing.metaHlc) {
+        resolvedCoverSha = row['cover_sha256'] as String?;
+      } else if (existing.coverPath == finalRec.coverPath) {
+        resolvedCoverSha ??= row['cover_sha256'] as String?;
+      }
       if (formatOverride == null && (row['format'] as String).isNotEmpty) {
         resolvedFormat = row['format'] as String;
       }
@@ -513,19 +563,44 @@ class CloudDatabase {
       return (finalRec, false, existingRows.first['server_seq'] as int);
     }
 
+    // A compact progress response is safe only when absolutely nothing
+    // else changed, including the edition, cover binding and deletion state.
+    final progressOnly = previous != null &&
+        !previous.isDeleted &&
+        !finalRec.isDeleted &&
+        previous.metaHlc == finalRec.metaHlc &&
+        previous.deleteHlc == finalRec.deleteHlc &&
+        previous.metaEquals(finalRec) &&
+        previous.createTimeIso == finalRec.createTimeIso &&
+        resolvedFileSha == existingRows.first['file_sha256'] &&
+        resolvedCoverSha == existingRows.first['cover_sha256'] &&
+        resolvedFormat == existingRows.first['format'];
+    // A rename or deletion must not offer a spurious jump. When the same
+    // transaction also advances reading, retain both signals on replay.
+    final positionChanged = previous != null &&
+        !previous.isDeleted &&
+        !finalRec.isDeleted &&
+        !previous.progressEquals(finalRec);
+    final summary = {
+      'type': positionChanged ? 'book.progress' : 'book.updated',
+      if (!progressOnly && positionChanged) 'metadataChanged': true,
+      'bookKey': finalRec.bookKey,
+      'title': finalRec.title,
+      if (positionChanged) ...{
+        'readingPercentage': finalRec.readingPercentage,
+        'progressHlc': finalRec.progressHlc.encode(),
+        if (sourceTab != null) 'sourceTab': sourceTab,
+        'lastReadPosition': finalRec.lastReadPosition,
+      },
+      'isDeleted': finalRec.isDeleted,
+    };
     final seq = _recordChange(
-      entityType: 'book',
+      entityType: progressOnly ? 'book_progress' : 'book',
       entityKey: finalRec.bookKey,
       sourceDevice: sourceDevice,
-      summary: {
-        'type': 'book.updated',
-        'bookKey': finalRec.bookKey,
-        'title': finalRec.title,
-        'percentage': finalRec.readingPercentage,
-        'lastReadPosition': finalRec.lastReadPosition,
-        'isDeleted': finalRec.isDeleted,
-      },
+      summary: summary,
     );
+    onChange?.call(summary);
 
     db.execute(
       '''
@@ -564,7 +639,18 @@ class CloudDatabase {
       ],
     );
 
+    if (resolvedFileSha?.isNotEmpty == true)
+      _markFileAvailable(finalRec.bookKey);
     return (finalRec, true, seq);
+  }
+
+  // Once an original has been recovered a later storage error must never
+  // be mistaken for an intentionally metadata-only comic.
+  void _markFileAvailable(String key) {
+    final raw = getMeta('catalogue_only');
+    if (raw.isEmpty) return;
+    final known = jsonDecode(raw) as Map;
+    if (known.remove(key) != null) setMeta('catalogue_only', jsonEncode(known));
   }
 
   // ---- Notes ----
@@ -577,8 +663,9 @@ class CloudDatabase {
       try {
         versions = ThoughtVersions.fromJson(
           jsonDecode(rawVersions) as Map,
-          excerptSources:
-              rawSources != null && rawSources.isNotEmpty ? jsonDecode(rawSources) : null,
+          excerptSources: rawSources != null && rawSources.isNotEmpty
+              ? jsonDecode(rawSources)
+              : null,
         );
       } catch (_) {}
     }
@@ -604,11 +691,11 @@ class CloudDatabase {
   }
 
   CloudNoteRow? getNote(String noteKey) {
-    final rows =
-        db.select('SELECT * FROM notes WHERE note_key = ?', [noteKey]);
+    final rows = db.select('SELECT * FROM notes WHERE note_key = ?', [noteKey]);
     if (rows.isEmpty) return null;
     final r = rows.first;
-    return CloudNoteRow(record: _noteFromRow(r), serverSeq: r['server_seq'] as int);
+    return CloudNoteRow(
+        record: _noteFromRow(r), serverSeq: r['server_seq'] as int);
   }
 
   List<CloudNoteRow> listNotes({
@@ -638,7 +725,8 @@ class CloudDatabase {
         'SELECT * FROM notes ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY update_time_iso DESC';
     return [
       for (final r in db.select(sql, args))
-        CloudNoteRow(record: _noteFromRow(r), serverSeq: r['server_seq'] as int),
+        CloudNoteRow(
+            record: _noteFromRow(r), serverSeq: r['server_seq'] as int),
     ];
   }
 
@@ -749,8 +837,8 @@ class CloudDatabase {
     SyncGroupRecord incoming, {
     required String sourceDevice,
   }) {
-    final rows = db
-        .select('SELECT * FROM groups WHERE group_key = ?', [incoming.groupKey]);
+    final rows = db.select(
+        'SELECT * FROM groups WHERE group_key = ?', [incoming.groupKey]);
     final SyncGroupRecord finalRec;
     bool changed;
     if (rows.isEmpty) {
@@ -759,7 +847,8 @@ class CloudDatabase {
     } else {
       final existing = _groupFromRow(rows.first);
       finalRec = SyncRecordMerger.mergeGroup(existing, incoming);
-      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+      changed =
+          !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
     }
     if (!changed && rows.isNotEmpty) {
       return (finalRec, false, rows.first['server_seq'] as int);
@@ -821,7 +910,8 @@ class CloudDatabase {
     } else {
       final existing = _tagFromRow(rows.first);
       finalRec = SyncRecordMerger.mergeTag(existing, incoming);
-      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+      changed =
+          !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
     }
     if (!changed && rows.isNotEmpty) {
       return (finalRec, false, rows.first['server_seq'] as int);
@@ -872,7 +962,8 @@ class CloudDatabase {
     } else {
       final existing = _bookTagFromRow(rows.first);
       finalRec = SyncRecordMerger.mergeBookTag(existing, incoming);
-      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+      changed =
+          !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
     }
     if (!changed && rows.isNotEmpty) {
       return (finalRec, false, rows.first['server_seq'] as int);
@@ -922,8 +1013,8 @@ class CloudDatabase {
     SyncThemeRecord incoming, {
     required String sourceDevice,
   }) {
-    final rows =
-        db.select('SELECT * FROM themes WHERE theme_key = ?', [incoming.themeKey]);
+    final rows = db.select(
+        'SELECT * FROM themes WHERE theme_key = ?', [incoming.themeKey]);
     final SyncThemeRecord finalRec;
     bool changed;
     if (rows.isEmpty) {
@@ -932,7 +1023,8 @@ class CloudDatabase {
     } else {
       final existing = _themeFromRow(rows.first);
       finalRec = SyncRecordMerger.mergeTheme(existing, incoming);
-      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+      changed =
+          !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
     }
     if (!changed && rows.isNotEmpty) {
       return (finalRec, false, rows.first['server_seq'] as int);
@@ -975,8 +1067,7 @@ class CloudDatabase {
       ''',
       [counter.deviceId, counter.bookKey, counter.date],
     );
-    final existingSeconds =
-        rows.isEmpty ? 0 : (rows.first['seconds'] as int);
+    final existingSeconds = rows.isEmpty ? 0 : (rows.first['seconds'] as int);
     final merged = max<int>(existingSeconds, counter.seconds);
     if (rows.isNotEmpty && merged == existingSeconds) {
       return (rows.first['server_seq'] as int, false);
@@ -1175,7 +1266,8 @@ class CloudDatabase {
     final cleared = <String, Map<String, int>>{};
 
     final counterRows = bookKeyFilter == null
-        ? db.select('SELECT device_id, book_key, date, seconds FROM reading_time_counters')
+        ? db.select(
+            'SELECT device_id, book_key, date, seconds FROM reading_time_counters')
         : db.select(
             'SELECT device_id, book_key, date, seconds FROM reading_time_counters WHERE book_key = ?',
             [bookKeyFilter],
@@ -1272,7 +1364,9 @@ class CloudDatabase {
     var run = 0;
     DateTime? prevDate;
     for (final iso in sortedDates) {
-      final dt = DateTime.tryParse(iso);
+      // These are calendar labels, not server-local instants. A DST switch
+      // must not turn adjacent dates into a gap or count one date twice.
+      final dt = DateTime.tryParse('${iso}T00:00:00Z');
       if (dt == null) continue;
       if (prevDate != null && dt.difference(prevDate).inDays == 1) {
         run++;
@@ -1284,7 +1378,7 @@ class CloudDatabase {
     }
 
     final today = todayIso ?? DateTime.now().toIso8601String().substring(0, 10);
-    final todayDt = DateTime.tryParse(today) ?? DateTime.now();
+    final todayDt = DateTime.parse('${today}T00:00:00Z');
     var currentStreak = 0;
     var probe = byDate.containsKey(today)
         ? todayDt
@@ -1300,7 +1394,19 @@ class CloudDatabase {
       }
     }
 
+    // Match the native dashboard. Trashing a book hides its rank and
+    // excerpts, but keeps historical totals. Each conflict is one row.
+    final notes = db.select('''
+      SELECT COUNT(*) AS total,
+             COUNT(CASE WHEN type GLOB 'thought:v1:*' THEN 1 END) AS thoughts,
+             COUNT(CASE WHEN type IN ('highlight','underline','bookmark') THEN 1 END) AS annotations
+      FROM notes WHERE is_deleted = 0
+    ''').single;
     return {
+      'latestSeq': latestSeq,
+      'totalNotes': notes['total'],
+      'thoughts': notes['thoughts'],
+      'annotations': notes['annotations'],
       'totalSeconds': totalSeconds,
       'todaySeconds': byDate[today] ?? 0,
       'activeDays': byDate.length,
@@ -1339,19 +1445,45 @@ class CloudDatabase {
 
   Map<String, List<String>> _tagKeysByBook({String? bookKeyFilter}) {
     final rows = bookKeyFilter == null
-        ? db.select('SELECT book_key, tag_key FROM book_tags WHERE is_deleted = 0')
+        ? db.select(
+            'SELECT book_key, tag_key FROM book_tags WHERE is_deleted = 0')
         : db.select(
             'SELECT book_key, tag_key FROM book_tags WHERE is_deleted = 0 AND book_key = ?',
             [bookKeyFilter],
           );
     final out = <String, List<String>>{};
     for (final r in rows) {
-      out.putIfAbsent(r['book_key'] as String, () => []).add(r['tag_key'] as String);
+      out
+          .putIfAbsent(r['book_key'] as String, () => [])
+          .add(r['tag_key'] as String);
     }
     return out;
   }
 
   // ---- Delta Pull & Replay ----
+
+  // Called in the same writer transaction as the proposed progress change.
+  // A truncated log or any other kind of edit needs the normal paged pull.
+  Map<String, SyncBookRecord>? progressSinceInTxn(int since, String? localKey) {
+    final current = latestSeq;
+    if (since <= 0 || since > current || current - since > 64) return null;
+    final rows = db.select(
+        'SELECT entity_type, entity_key FROM change_log WHERE seq > ?',
+        [since]);
+    if (rows.length != current - since ||
+        rows.any((r) => r['entity_type'] != 'book_progress')) return null;
+    final keys = {
+      for (final row in rows) row['entity_key'] as String,
+      if (localKey != null) localKey,
+    };
+    final books = <String, SyncBookRecord>{};
+    for (final key in keys) {
+      final rows = db.select('SELECT * FROM books WHERE book_key=?', [key]);
+      if (rows.isEmpty || rows.single['is_deleted'] == 1) return null;
+      books[key] = _bookFromRow(rows.single);
+    }
+    return books;
+  }
 
   Map<String, dynamic> pullChanges({required int since, int limit = 500}) {
     final safeLimit = limit.clamp(1, 2000);
@@ -1477,6 +1609,22 @@ class CloudDatabase {
   }
 
   List<CloudSyncEvent> replayEventsSince(int since, {int limit = 100}) {
+    final latest = latestSeq;
+    // Do not hand out only the first page of a long gap. EventSource would
+    // stay connected and the next live frame would skip the missing suffix.
+    if (latest - since > limit) {
+      return [
+        CloudSyncEvent(
+          seq: latest,
+          sourceDevice: '',
+          sourceName: '',
+          changes: const [
+            {'type': 'sync.reconcile'}
+          ],
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      ];
+    }
     final rows = db.select(
       '''
       SELECT c.seq, c.entity_type, c.entity_key, c.source_device, c.summary_json, c.created_at_ms,
@@ -1548,6 +1696,7 @@ class CloudDatabase {
         ''',
         [blob.sha256, blob.md5, seq, bookKey],
       );
+      _markFileAvailable(bookKey);
       return seq;
     }
     if (kind == 'cover') {
@@ -1573,6 +1722,13 @@ class CloudDatabase {
   }
 
   // ---- Preferences & Optional Modules ----
+
+  // Opening an older installation seals the existing row before serving HTTP.
+  void setPrivateServiceConfig(Map<String, dynamic> sealed) {
+    db.execute(
+        "UPDATE user_preferences SET payload_json=? WHERE pref_group='_cloud_services'",
+        [jsonEncode(sealed)]);
+  }
 
   Map<String, dynamic> getAllPreferences() {
     final rows =
@@ -1644,18 +1800,39 @@ class CloudDatabase {
     return seq;
   }
 
-  Map<String, dynamic> getAiHistoryBundle() {
-    final sessionRows = db.select(
-      'SELECT payload_json FROM ai_sessions WHERE is_deleted = 0 ORDER BY server_seq DESC',
+  int get historyRevision {
+    final row =
+        db.select("SELECT MAX(server_seq) AS seq FROM ai_sessions").single;
+    return max(row['seq'] as int? ?? 0,
+        getPreferenceGroup('_ai_history_meta')?['serverSeq'] as int? ?? 0);
+  }
+
+  Map<String, dynamic> getAiHistoryBundle({bool web = false}) {
+    final rows = db.select(
+      'SELECT payload_json, server_seq FROM ai_sessions WHERE is_deleted = 0 ORDER BY server_seq DESC',
     );
-    final conversations = <dynamic>[
-      for (final r in sessionRows) jsonDecode(r['payload_json'] as String),
-    ];
+    final conversations = <dynamic>[];
+    for (final r in rows) {
+      final original = jsonDecode(r['payload_json'] as String) as Document;
+      if (web) {
+        conversations
+            .add(ConversationCodec.web(original, r['server_seq'] as int));
+      } else {
+        final data = ConversationCodec.forClient(original);
+        conversations.add({
+          for (final e in data.entries)
+            if (!{'contextSummary', '_webMeta', 'skillId', 'scope'}
+                .contains(e.key))
+              e.key: e.value
+        });
+      }
+    }
     final meta = getPreferenceGroup('_ai_history_meta');
     final metaPayload =
         (meta?['payload'] as Map?)?.cast<String, dynamic>() ?? const {};
     return {
       'schemaVersion': syncV2SchemaVersion,
+      'revision': historyRevision,
       'conversations': conversations,
       'tombstones': metaPayload['tombstones'] ?? const <String, dynamic>{},
       if (metaPayload['deletedMessages'] != null)
@@ -1669,6 +1846,8 @@ class CloudDatabase {
     required Map<String, dynamic> bundle,
     required String sourceDevice,
   }) {
+    if (bundle['baseRevision'] != historyRevision)
+      throw const ConversationConflict();
     final seq = _recordChange(
       entityType: 'ai_history',
       entityKey: 'bundle',
@@ -1676,14 +1855,48 @@ class CloudDatabase {
     );
     final hlc = nextServerHlc(nodeId: sourceDevice);
     final conversations = bundle['conversations'] as List? ?? const [];
-    final tombstones =
-        (bundle['tombstones'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final meta = getPreferenceGroup('_ai_history_meta')?['payload'] as Map?;
+    final tombstones = <String, dynamic>{
+      ...?(meta?['tombstones'] as Map?)?.cast<String, dynamic>(),
+      ...?(bundle['tombstones'] as Map?)?.cast<String, dynamic>(),
+    };
+    Map<String, List<String>> versionUnion(String name) {
+      final sets = <String, Set<String>>{};
+      for (final source in [meta?[name], bundle[name]]) {
+        if (source == null) continue;
+        if (source is! Map) throw const ConversationConflict();
+        for (final e in source.entries) {
+          if (e.value is! List || !(e.value as List).every((v) => v is String))
+            throw const ConversationConflict();
+          (sets[e.key] ??= <String>{}).addAll(List<String>.from(e.value));
+        }
+      }
+      return {for (final e in sets.entries) e.key: e.value.toList()..sort()};
+    }
+
+    final deleted = versionUnion('deletedMessages');
+    final cleared = versionUnion('ordinaryClears');
     final keepIds = <String>{};
     for (final raw in conversations) {
       if (raw is! Map) continue;
-      final map = raw.map((k, v) => MapEntry(k.toString(), v));
+      var map = Document.from(raw);
       final id = map['id']?.toString() ?? '';
-      if (id.isEmpty) continue;
+      if (id.isEmpty || tombstones.containsKey(id)) continue;
+      if (map['updatedAt'] is! int || map['messages'] is! List)
+        throw const ConversationConflict();
+      final previous = db.select(
+          'SELECT payload_json,is_deleted FROM ai_sessions WHERE session_id=?',
+          [id]);
+      if (previous.isNotEmpty) {
+        if (previous.single['is_deleted'] == 1) continue;
+        final existing =
+            jsonDecode(previous.single['payload_json'] as String) as Document;
+        map = ConversationCodec.mergeNative(existing, map);
+        if (jsonEncode(existing) == jsonEncode(map)) {
+          keepIds.add(id);
+          continue;
+        }
+      }
       keepIds.add(id);
       db.execute(
         '''
@@ -1712,28 +1925,27 @@ class CloudDatabase {
         [seq, id],
       );
     }
-    if (keepIds.isNotEmpty) {
-      // Remove any rows cleared via ordinaryClears that were not kept.
-      final ordinaryClears = bundle['ordinaryClears'] as Map?;
-      if (ordinaryClears != null) {
-        for (final id in ordinaryClears.keys) {
-          if (!keepIds.contains(id.toString())) {
-            db.execute(
-              'DELETE FROM ai_sessions WHERE session_id = ?',
-              [id.toString()],
-            );
-          }
-        }
+    final requested = bundle['ordinaryClears'] as Map? ?? const {};
+    for (final id in requested.keys) {
+      if (keepIds.contains(id) || tombstones.containsKey(id)) continue;
+      final rows = db.select(
+        'SELECT payload_json FROM ai_sessions WHERE session_id=? AND pinned=0 AND archived=0 AND is_deleted=0',
+        [id],
+      );
+      if (rows.isEmpty) continue;
+      final current =
+          jsonDecode(rows.single['payload_json'] as String) as Document;
+      final version = ConversationCodec.cleanupVersion(current);
+      if ((requested[id] as List).contains(version)) {
+        db.execute('DELETE FROM ai_sessions WHERE session_id=?', [id]);
       }
     }
     upsertPreferenceInTxn(
       prefGroup: '_ai_history_meta',
       payload: {
         'tombstones': tombstones,
-        if (bundle['deletedMessages'] != null)
-          'deletedMessages': bundle['deletedMessages'],
-        if (bundle['ordinaryClears'] != null)
-          'ordinaryClears': bundle['ordinaryClears'],
+        if (deleted.isNotEmpty) 'deletedMessages': deleted,
+        if (cleared.isNotEmpty) 'ordinaryClears': cleared,
       },
       hlc: hlc,
       sourceDevice: sourceDevice,
@@ -1765,6 +1977,19 @@ class CloudDatabase {
     required Map<String, dynamic> incomingRecords,
     required String sourceDevice,
   }) {
+    if (ReadingRecord.kinds.contains(kind)) {
+      for (final entry in incomingRecords.entries) {
+        try {
+          final versions = ThoughtVersions.fromJson(entry.value as Map);
+          if (versions.heads.isEmpty) throw const FormatException();
+          for (final raw in versions.heads.values) {
+            ReadingRecord.validate(kind, entry.key, raw);
+          }
+        } on Object {
+          throw const InvalidReadingRecord();
+        }
+      }
+    }
     final seq = _recordChange(
       entityType: 'reading_data',
       entityKey: kind,
@@ -1827,6 +2052,23 @@ class CloudDatabase {
     _writeTail = _writeTail.then((_) async {
       try {
         db.execute("VACUUM INTO '$escaped'");
+        // Every backup is a different incarnation when opened. Existing
+        // sessions and device tokens must never resume against an older copy.
+        final copy = sqlite3.open(targetPath);
+        try {
+          copy.execute('BEGIN IMMEDIATE');
+          copy.execute("UPDATE server_meta SET value=? WHERE key='generation'",
+              [_uuid.v4()]);
+          copy.execute(
+              "INSERT OR REPLACE INTO server_meta(key,value) VALUES ('pending_restore','1')");
+          copy.execute('DELETE FROM web_sessions');
+          copy.execute('UPDATE devices SET revoked_at_ms = ?',
+              [DateTime.now().millisecondsSinceEpoch]);
+          copy.execute('COMMIT');
+          copy.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+        } finally {
+          copy.dispose();
+        }
         completer.complete();
       } catch (e, st) {
         completer.completeError(e, st);

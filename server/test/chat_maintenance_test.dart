@@ -1,0 +1,276 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/conversation_codec.dart';
+import 'package:http/http.dart' as http;
+import 'package:shelf/shelf_io.dart' as io;
+import 'package:test/test.dart';
+
+void main() {
+  late Directory dir;
+  late AnxCloudApp app;
+  late HttpServer server, model;
+  late Map<String, String> headers;
+  late Document destination;
+  final seen = <Document>[];
+  Completer<void>? release, entered;
+  const good = '{"title":"江面","tags":["#山水","山水","风景"]}';
+  var reply = good;
+  const messages = [
+    {'role': 'user', 'id': 'q', 'content': '「不应发送」\n> 引文\n[标记]\n原问题'},
+    {'role': 'assistant', 'id': 'a', 'content': '<think>隐藏</think>原回答'},
+    {'role': 'user', 'id': 'q2', 'content': '不要发后续问题'},
+    {'role': 'assistant', 'id': 'a2', 'content': '不要发后续回答'},
+  ];
+  Future<http.Response> call(String method, String path, [Object? data]) async {
+    final req = http.Request(
+        method, Uri.parse('http://127.0.0.1:${server.port}/api/$path'))
+      ..headers.addAll(headers);
+    if (data != null) req.body = jsonEncode(data);
+    return http.Response.fromStream(await req.send());
+  }
+
+  Future<Document> ok(String method, String path, [Object? data]) async {
+    final r = await call(method, path, data);
+    expect(r.statusCode, 200, reason: r.body);
+    return jsonDecode(utf8.decode(r.bodyBytes));
+  }
+
+  Future<Document> save(String id, [Document? data]) async => (await ok(
+      'PUT',
+      'ai/sessions/$id',
+      {'title': '原名', 'messages': messages, ...?data}))['session'];
+  Future<List> list() async =>
+      (await ok('GET', 'ai/sessions?archived=true'))['sessions'];
+  Document target(Document s) => {'id': s['id'], 'revision': s['revision']};
+  Document generate(Document s) => {
+        ...target(s),
+        'tip': 3,
+        'action': 'generate',
+        'confirmed': true,
+        'destination': destination
+      };
+  Document clear(List<Document> rows) =>
+      {'targets': rows.map(target).toList(), 'confirmed': true};
+  const title = 'ai/maintenance/title', remove = 'ai/maintenance/clear';
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('chat_maintenance_');
+    app = AnxCloudApp(dataDir: dir.path);
+    server = await io.serve(app.buildHandler(), '127.0.0.1', 0);
+    final d =
+        await app.auth.issueDeviceToken(deviceName: 'web', platform: 'web');
+    headers = {
+      'authorization': 'Bearer ${d.token}',
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation,
+      'content-type': 'application/json'
+    };
+    model = await HttpServer.bind('127.0.0.1', 0);
+    reply = good;
+    seen.clear();
+    entered = release = null;
+    model.listen((req) async {
+      seen.add(jsonDecode(await utf8.decoder.bind(req).join()));
+      entered?.complete();
+      await release?.future;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'choices': [
+          {
+            'message': {'content': reply}
+          }
+        ]
+      }));
+      await req.response.close();
+    });
+    final url = 'http://127.0.0.1:${model.port}/v1';
+    await ok('PUT', 'services/config', {
+      'ai': {
+        'activeProviderId': 'demo',
+        'providers': [
+          {
+            'id': 'demo',
+            'protocol': 'openai',
+            'model': 'chat',
+            'models': ['chat', 'title'],
+            'baseUrl': url,
+            'name': '模拟'
+          }
+        ],
+        'routes': {
+          'title': {'id': 'demo', 'model': 'title'}
+        },
+      }
+    });
+    destination = {
+      'id': 'demo',
+      'model': 'title',
+      'protocol': 'openai',
+      'baseUrl': url,
+      'revision': app.servicesConfig.revision
+    };
+  });
+  tearDown(() async {
+    if (release != null && !release!.isCompleted) release!.complete();
+    await server.close(force: true);
+    await model.close(force: true);
+    await app.close();
+    await dir.delete(recursive: true);
+  });
+
+  test(
+      'manual title uses only visible first pair and retains hand-written metadata',
+      () async {
+    final original = await save('s');
+    await ok('POST', title, generate(original));
+    final named = (await list()).single;
+    expect(named['title'], '江面');
+    expect(named['generatedTags'], ['山水', '风景']);
+    expect(named['messages'], original['messages']);
+    expect(seen.single['model'], 'title');
+    expect(jsonDecode(seen.single['messages'].last['content']),
+        {'question': '原问题', 'answer': '原回答'});
+    expect(seen.single.containsKey('tools'), isFalse);
+    final edited = await save('s', {...named, 'customTitle': '手改'});
+    await ok('POST', title, generate(edited));
+    final tagged = (await list()).single;
+    expect(tagged['customTitle'], '手改');
+    await ok('POST', title, {...target(tagged), 'action': 'reset'});
+    final reset = (await list()).single;
+    expect(reset['title'], '江面');
+    expect(reset['customTitle'], isNull);
+    expect(seen, hasLength(2));
+    final emptyTags = await save('s', {...reset, 'customTags': []});
+    await ok('POST', title, generate(emptyTags));
+    expect((await list()).single['customTags'], isEmpty);
+    final both =
+        await save('s', {...(await list()).single, 'customTitle': '固定'});
+    expect((await call('POST', title, generate(both))).statusCode, 409);
+    expect(seen, hasLength(3));
+  });
+  test(
+      'no request without consent, correct model, exact branch and library revision',
+      () async {
+    final s = await save('s');
+    for (final patch in [
+      {'confirmed': false},
+      {'tip': 1},
+      {'revision': 0},
+      {
+        'destination': {...destination, 'revision': 0}
+      },
+      {
+        'destination': {...destination, 'baseUrl': 'http://127.0.0.1:1/v1'}
+      },
+    ]) {
+      expect((await call('POST', title, {...generate(s), ...patch})).statusCode,
+          anyOf(400, 409));
+    }
+    headers['x-anx-generation'] = 'other';
+    expect((await call('POST', title, generate(s))).statusCode, 409);
+    expect((await call('POST', remove, clear([s]))).statusCode, 409);
+    headers['x-anx-generation'] = app.db.generation;
+    expect((await list()).single['title'], '原名');
+    expect(seen, isEmpty);
+  });
+  test('no text is sent after an RPM wait if the confirmed session changed',
+      () async {
+    await ok('PUT', 'services/config', {
+      'ai': {'rpm': 1}
+    });
+    destination['revision'] = app.servicesConfig.revision;
+    final s = await save('waiting');
+    final provider = app.servicesConfig.forScene('title')!;
+    await app.servicesConfig.acquire(provider);
+    final op = call('POST', title, generate(s));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await save('waiting', {...s, 'archived': true});
+    expect((await op.timeout(const Duration(seconds: 5))).statusCode, 409);
+    expect(seen, isEmpty);
+  });
+
+  test(
+      'another browser regenerating an answer is protected even before its revision changes',
+      () async {
+    final s = await save('retry');
+    entered = Completer();
+    release = Completer();
+    reply = '回复乙';
+    final pending = call('POST', 'ai/chat/stream', {
+      'sessionId': 'retry',
+      'revision': s['revision'],
+      'retryMessageId': 'a2',
+      'messages': [
+        {'role': 'user', 'content': 'question'}
+      ],
+    });
+    await entered!.future.timeout(const Duration(seconds: 5));
+    final other =
+        await app.auth.issueDeviceToken(deviceName: 'other', platform: 'web');
+    headers['authorization'] = 'Bearer ${other.token}';
+    expect((await call('POST', remove, clear([s]))).statusCode, 409);
+    expect((await call('POST', title, generate(s))).statusCode, 409);
+    expect((await list()).single['revision'], s['revision']);
+    release!.complete();
+    expect((await pending).body, contains('event: done'));
+    final latest = (await list()).single;
+    expect(latest['messages'], hasLength(5));
+    expect((await ok('POST', remove, clear([latest])))['count'], 1);
+  });
+
+  test('a malformed reply does not change the title or revision, retry works',
+      () async {
+    final s = await save('broken');
+    reply = '{"title":""}';
+    expect((await call('POST', title, generate(s))).statusCode, 502);
+    expect((await list()).single, s);
+    reply = good;
+    await ok('POST', title, generate(s));
+    expect((await list()).single['title'], '江面');
+  });
+
+  test('a late response cannot overwrite another device’s rename', () async {
+    final s = await save('s');
+    entered = Completer();
+    release = Completer();
+    final pending = call('POST', title, generate(s));
+    await entered!.future.timeout(const Duration(seconds: 5));
+    await save('s', {...s, 'customTitle': '另一端'});
+    release!.complete();
+    expect((await pending).statusCode, 409);
+    expect((await list()).single['customTitle'], '另一端');
+    expect((await list()).single['title'], '原名');
+  });
+  test(
+      'bulk clear rechecks every version atomically and emits only exact native cleanup versions',
+      () async {
+    final a = await save('a'), b = await save('b');
+    final pinned = await save('p', {'pinned': true});
+    final archived = await save('r', {'archived': true});
+    final pending = await save('w', {
+      'messages': [messages.first]
+    });
+    for (final protected in [pinned, archived, pending]) {
+      expect(
+          (await call('POST', remove, clear([a, protected]))).statusCode, 409);
+    }
+    expect((await call('POST', remove, clear([a, a]))).statusCode, 400);
+    final changed = await save('b', {...b, 'pinned': true});
+    expect((await call('POST', remove, clear([a, b]))).statusCode, 409);
+    expect(await list(), hasLength(5));
+    final c = await save('c');
+    final live = await save('b', {...changed, 'pinned': false});
+    final hash = ConversationCodec.cleanupVersion(jsonDecode(app.db.db
+        .select("SELECT payload_json FROM ai_sessions WHERE session_id='a'")
+        .single['payload_json']));
+    expect((await ok('POST', remove, clear([a, live])))['count'], 2);
+    final bundle = app.db.getAiHistoryBundle();
+    expect(bundle['ordinaryClears']['a'], [hash]);
+    expect(bundle['tombstones'], isEmpty);
+    expect((await list()).map((e) => e['id']),
+        unorderedEquals(['p', 'r', 'w', c['id']]));
+    expect((await call('PUT', 'ai/sessions/a', a)).statusCode, 409);
+    expect(seen, isEmpty);
+  });
+}

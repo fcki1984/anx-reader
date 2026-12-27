@@ -24,7 +24,9 @@ import 'search_settings.dart';
 /// There is no tool registry, memory, history or compression in the child.
 class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
   DelegatedSearchTool(this.context, this.agent)
-      : route = agent.route!,
+      : _searchScope =
+            agent == SearchAgent.web ? TavilySettings.load().cloudScope : null,
+        route = agent.route!,
         provider = agent.provider!,
         super(
           name: agent == SearchAgent.web
@@ -66,6 +68,7 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
   final AiToolContext context;
   final SearchAgent agent;
   final AiRoute route;
+  final String? _searchScope;
   final AiProvider provider;
 
   SearchIssue? get _blocked {
@@ -74,7 +77,7 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
         session.id!.isEmpty ||
         session.allOff ||
         (agent == SearchAgent.web
-            ? !session.web
+            ? !session.web || TavilySettings.load().cloudScope != _searchScope
             : !session.enabled.contains(name))) {
       return SearchIssue.permission;
     }

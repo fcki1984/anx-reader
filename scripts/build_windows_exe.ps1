@@ -1,3 +1,4 @@
+$ErrorActionPreference = "Stop"
 $innoSetupDir = "C:\Program Files (x86)\Inno Setup 6"
 
 # Inno Setup should already be installed by the CI workflow
@@ -19,6 +20,7 @@ New-Item -ItemType Directory -Force -Path "D:\inno-result"
 Copy-Item "scripts\ChineseSimplified.isl" "$innoSetupDir\Languages\"
 Copy-Item "scripts\ChineseTraditional.isl" "$innoSetupDir\Languages\"
 & "$innoSetupDir\ISCC.exe" ".\scripts\compile_windows_setup-inno.iss"
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 
 Copy-Item "D:\inno-result\app.exe" "build\windows\unsigned\app.exe"
 

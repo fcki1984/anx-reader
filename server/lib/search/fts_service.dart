@@ -1,9 +1,41 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:sqlite3/sqlite3.dart';
+
 import '../db/cloud_database.dart';
+import '../services/conversation_codec.dart';
 import '../storage/blob_store.dart';
 import '../storage/book_text_extractor.dart';
+import '../storage/pdf_corrections.dart';
+import 'local_semantic.dart';
+
+typedef _PassageBatch = ({
+  List<List<Object>> rows,
+  bool limited,
+  _PdfGaps? gaps,
+  SendPort? next
+});
+
+// Compact runs of physical page numbers only, never a second text layer.
+class _PdfGaps {
+  final ranges = <List<Object>>[];
+  int pages = 0, total = 0;
+
+  void add(int page, int pageCount, String reason) {
+    total = pageCount;
+    pages++;
+    if (ranges.isNotEmpty &&
+        ranges.last[1] == page - 1 &&
+        ranges.last[2] == reason) {
+      ranges.last[1] = page;
+    } else {
+      ranges.add([page, page, reason]);
+    }
+  }
+}
 
 class SearchHit {
   const SearchHit({
@@ -19,6 +51,9 @@ class SearchHit {
     required this.sectionIndex,
     required this.sectionTotal,
     required this.rank,
+    this.fileSha256,
+    this.format,
+    this.preview,
   });
 
   final String entityType; // book | passage | note | ai_session
@@ -33,6 +68,7 @@ class SearchHit {
   final int sectionIndex;
   final int sectionTotal;
   final double rank;
+  final String? fileSha256, format, preview;
 
   Map<String, dynamic> toJson() => {
         'entityType': entityType,
@@ -49,6 +85,9 @@ class SearchHit {
         'sectionIndex': sectionIndex,
         'sectionTotal': sectionTotal,
         'rank': rank,
+        'fileSha256': fileSha256,
+        'format': format,
+        'preview': preview,
       };
 }
 
@@ -58,11 +97,84 @@ class FtsSearchService {
   FtsSearchService({
     required this.db,
     required this.blobStore,
-  });
+  }) {
+    _initialize();
+  }
+
+  final semantic = LocalSemantic.configured();
+
+  /// Fuse by rank, without comparing incompatible BM25 and cosine scores.
+  /// Only the currently attached, active book can provide evidence.
+  Future<List<SearchHit>> searchBook(String book, String query,
+      {String? model, Future<void>? abort}) async {
+    if (db.db.select('SELECT 1 FROM books WHERE book_key=? AND is_deleted=0',
+        [book]).isEmpty) return [];
+    await indexBookIfNeeded(book);
+    final words = search(
+        query: query,
+        scope: 'passages',
+        bookKey: book,
+        relaxed: true,
+        limit: model == null ? 5 : 10);
+    if (model == null) return words;
+    if (semantic?.model != model) throw StateError('Local model unavailable');
+    final rows = db.db.select('''
+      SELECT p.entity_key,b.title AS title_raw,p.chapter_raw,p.locator,p.body_raw,p.section_index,p.section_total,b.file_sha256,s.revision
+      FROM fts_passages p JOIN books b ON p.book_key=b.book_key JOIN fts_current s ON s.book_key=b.book_key AND p.rowid BETWEEN s.first_row AND s.last_row
+      WHERE p.entity_type='passage' AND p.book_key=? AND b.is_deleted=0 AND s.file_sha256=b.file_sha256
+      ORDER BY p.rowid
+    ''', [book]);
+    if (rows.isEmpty) return [];
+    final ranked = await semantic!.query(db.libraryId, book,
+        [for (final r in rows) r['body_raw'] as String], query,
+        abort: abort);
+    if (db.db.select(
+        'SELECT 1 FROM fts_current WHERE book_key=? AND file_sha256=? AND revision IS ?',
+        [
+          book,
+          rows.first['file_sha256'],
+          rows.first['revision']
+        ]).isEmpty) return [];
+    final scores = <String, double>{}, hits = <String, SearchHit>{};
+    void add(SearchHit hit, int rank) {
+      scores[hit.entityKey] = (scores[hit.entityKey] ?? 0) + 1 / (60 + rank);
+      hits.putIfAbsent(hit.entityKey, () => hit);
+    }
+
+    for (final (i, word) in words.indexed) {
+      add(word, i);
+    }
+    for (final (i, index) in ranked.indexed) {
+      final r = rows[index];
+      add(
+          SearchHit(
+              entityType: 'passage',
+              entityKey: r['entity_key'],
+              bookKey: book,
+              title: r['title_raw'],
+              chapter: r['chapter_raw'],
+              locator: r['locator'],
+              snippetPre: '',
+              snippetMatch: '',
+              snippetPost: r['body_raw'],
+              sectionIndex: r['section_index'],
+              sectionTotal: r['section_total'],
+              rank: i.toDouble()),
+          i);
+    }
+    final ids = hits.keys.toList();
+    final order = {for (final (i, id) in ids.indexed) id: i};
+    ids.sort((a, b) {
+      final c = scores[b]!.compareTo(scores[a]!);
+      return c == 0 ? order[a]!.compareTo(order[b]!) : c;
+    });
+    return [for (final key in ids.take(5)) hits[key]!];
+  }
 
   final CloudDatabase db;
   final BlobStore blobStore;
 
+  static final _separator = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
   static final RegExp _cjkCharRe = RegExp(
     r'[\u2E80-\u2EFF\u2F00-\u2FDF\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]',
   );
@@ -81,7 +193,7 @@ class FtsSearchService {
         out.write(ch);
         out.write(' ');
         prevSpace = true;
-      } else if (RegExp(r'[\s\p{P}\p{S}]', unicode: true).hasMatch(ch)) {
+      } else if (_separator.hasMatch(ch)) {
         if (!prevSpace) {
           out.write(' ');
           prevSpace = true;
@@ -103,9 +215,11 @@ class FtsSearchService {
     final cleaned = rawQuery.trim();
     if (cleaned.isEmpty) return '';
 
-    final tokenRe = RegExp(
-      r'[\u2E80-\u2EFF\u2F00-\u2FDF\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]+|[A-Za-z0-9_]+',
-    );
+    // Match the index's Unicode words (including Cyrillic FB2 text).
+    // Keep an adjacent CJK run separate so it still forms an exact phrase.
+    final cjk = _cjkCharRe.pattern;
+    final tokenRe =
+        RegExp('$cjk+|(?:(?!$cjk)' r'[\p{L}\p{M}\p{N}_])+', unicode: true);
     if (!relaxed) {
       final parts = <String>[];
       for (final m in tokenRe.allMatches(cleaned)) {
@@ -122,12 +236,42 @@ class FtsSearchService {
     }
 
     const enStop = {
-      'the', 'and', 'for', 'that', 'this', 'with', 'from', 'what', 'why',
-      'how', 'who', 'where', 'when', 'does', 'mean', 'about', 'into', 'are',
+      'the',
+      'and',
+      'for',
+      'that',
+      'this',
+      'with',
+      'from',
+      'what',
+      'why',
+      'how',
+      'who',
+      'where',
+      'when',
+      'does',
+      'mean',
+      'about',
+      'into',
+      'are',
     };
     const cjkStop = {
-      '什么', '怎么', '为什么', '如何', '意思', '意味', '请问', '一下',
-      '这个', '那个', '这里', '那里', '关于', '以及', '可以', '是否',
+      '什么',
+      '怎么',
+      '为什么',
+      '如何',
+      '意思',
+      '意味',
+      '请问',
+      '一下',
+      '这个',
+      '那个',
+      '这里',
+      '那里',
+      '关于',
+      '以及',
+      '可以',
+      '是否',
     };
     final orTerms = <String>{};
     for (final m in tokenRe.allMatches(cleaned)) {
@@ -171,10 +315,8 @@ class FtsSearchService {
     var matchLen = qClean.length;
 
     if (idx < 0 && qClean.isNotEmpty) {
-      final subTokens = qClean
-          .split(RegExp(r'\s+'))
-          .where((s) => s.isNotEmpty)
-          .toList();
+      final subTokens =
+          qClean.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toList();
       for (final tok in subTokens) {
         final i = lower.indexOf(tok);
         if (i >= 0) {
@@ -196,272 +338,488 @@ class FtsSearchService {
     final end = math.min(compact.length, idx + matchLen + radius);
     final pre = (start > 0 ? '…' : '') + compact.substring(start, idx);
     final hit = compact.substring(idx, idx + matchLen);
-    final post =
-        compact.substring(idx + matchLen, end) + (end < compact.length ? '…' : '');
+    final post = compact.substring(idx + matchLen, end) +
+        (end < compact.length ? '…' : '');
     return (pre: pre, match: hit, post: post);
   }
 
-  /// Syncs lightweight metadata rows (books, notes, AI sessions) into FTS5.
-  Future<void> syncMetadataIndex() async {
-    await db.writeTxn(() {
-      db.db.execute(
-        "DELETE FROM fts_passages WHERE entity_type IN ('book', 'note', 'ai_session')",
-      );
-
-      final books = db.db.select(
-        'SELECT book_key, title, author, description FROM books WHERE is_deleted = 0',
-      );
-      final titleByBook = <String, String>{};
-      final stmt = db.db.prepare('''
-        INSERT INTO fts_passages (
-          entity_type, entity_key, book_key, title_raw, chapter_raw,
-          locator, body_raw, section_index, section_total,
-          search_title, search_body
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ''');
-      try {
-        for (final b in books) {
-          final key = b['book_key'] as String;
-          final title = b['title'] as String? ?? '';
-          final author = b['author'] as String? ?? '';
-          final desc = b['description'] as String? ?? '';
-          titleByBook[key] = title;
-          final bodyRaw = [
-            if (author.isNotEmpty) '作者：$author',
-            if (desc.isNotEmpty) desc,
-          ].join(' · ');
-          stmt.execute([
-            'book',
-            key,
-            key,
-            title,
-            author,
-            '',
-            bodyRaw.isEmpty ? title : bodyRaw,
-            0,
-            1,
-            tokenizeForFts('$title $author'),
-            tokenizeForFts('$title $author $desc'),
-          ]);
-        }
-
-        final notes = db.db.select(
-          '''
-          SELECT note_key, book_key, cfi, chapter, content, reader_note
-          FROM notes WHERE is_deleted = 0
-          ''',
-        );
-        for (final n in notes) {
-          final nKey = n['note_key'] as String;
-          final bKey = n['book_key'] as String;
-          final cfi = n['cfi'] as String? ?? '';
-          final chapter = n['chapter'] as String? ?? '';
-          final content = n['content'] as String? ?? '';
-          final thought = n['reader_note'] as String? ?? '';
-          final combined = [
-            if (content.isNotEmpty) content,
-            if (thought.isNotEmpty) thought,
-          ].join('\n');
-          if (combined.trim().isEmpty) continue;
-          final bookTitle = titleByBook[bKey] ?? bKey;
-          stmt.execute([
-            'note',
-            nKey,
-            bKey,
-            bookTitle,
-            chapter,
-            cfi,
-            combined,
-            0,
-            1,
-            tokenizeForFts('$bookTitle $chapter'),
-            tokenizeForFts(combined),
-          ]);
-        }
-
-        final sessions = db.db.select(
-          'SELECT session_id, book_key, title, payload_json FROM ai_sessions WHERE is_deleted = 0',
-        );
-        for (final s in sessions) {
-          final sid = s['session_id'] as String;
-          final bKey = s['book_key'] as String? ?? '';
-          final title = s['title'] as String? ?? 'AI 对话';
-          var textBuf = StringBuffer(title);
-          try {
-            final payload =
-                jsonDecode(s['payload_json'] as String) as Map<String, dynamic>;
-            final messages = payload['messages'] as List? ?? const [];
-            for (final m in messages) {
-              if (m is Map) {
-                final c = m['content']?.toString() ?? '';
-                if (c.isNotEmpty) {
-                  textBuf.write('\n');
-                  textBuf.write(c);
-                }
-              }
-            }
-          } catch (_) {}
-          final bodyRaw = textBuf.toString();
-          stmt.execute([
-            'ai_session',
-            sid,
-            bKey,
-            title,
-            bKey.isNotEmpty ? (titleByBook[bKey] ?? '') : '全局伴读',
-            sid,
-            bodyRaw,
-            0,
-            1,
-            tokenizeForFts(title),
-            tokenizeForFts(bodyRaw),
-          ]);
-        }
-      } finally {
-        stmt.dispose();
+  // Legacy indexes have no source-to-row mapping and predate PDF corrections.
+  // Initialize once, keeping the pending list across restarts and hot backups.
+  void _initialize() {
+    final version = db.getMeta('fts_sources_version');
+    if (version == '4') return;
+    if (version == '3' || version == '1' || version == '2') {
+      // FB2 was formerly excluded. Retry any empty status left by an older
+      // indexer once without rescheduling valid EPUB and PDF indexes.
+      db.db.execute("""
+        DELETE FROM fts_book_status WHERE passage_count=0 AND book_key IN (
+          SELECT book_key FROM books WHERE lower(format) IN ('fb2','fb2.zip')
+        )
+      """);
+      if (version == '3') {
+        db.setMeta('fts_sources_version', '4');
+        return;
       }
-    });
+    }
+    if (version == '1' || version == '2') {
+      // Old indexes did not record empty physical pages at all.
+      db.db.execute("""
+        DELETE FROM fts_book_status WHERE book_key IN (
+          SELECT id FROM fts_sources WHERE kind='passage' AND format='pdf'
+        )
+      """);
+      if (version == '1') {
+        // Only old partial/failed EPUBs need another scan. Their existing
+        // ranges remain addressable by _remove when the first batch arrives.
+        db.db.execute('''
+        DELETE FROM fts_book_status WHERE EXISTS (
+          SELECT 1 FROM fts_sources x WHERE x.kind='passage'
+            AND x.id=fts_book_status.book_key AND x.format='epub'
+            AND (x.limited=1 OR fts_book_status.passage_count=0)
+        )
+      ''');
+      }
+      db.setMeta('fts_sources_version', '4');
+      return;
+    }
+    db.db.execute('BEGIN IMMEDIATE');
+    try {
+      db.db.execute('''
+        DELETE FROM fts_passages;
+        DELETE FROM fts_book_status;
+        DELETE FROM fts_sources;
+      ''');
+      _queueAllMetadata();
+      db.setMeta('fts_sources_version', '4');
+      db.db.execute('COMMIT');
+    } catch (_) {
+      db.db.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
-  /// Extracts & indexes full text for one book if missing or SHA-256 changed.
-  Future<int> indexBookIfNeeded(String bookKey, {bool force = false}) async {
+  void _queueAllMetadata() {
+    db.db.execute('''
+        INSERT OR IGNORE INTO fts_dirty SELECT 'book',book_key FROM books;
+        INSERT OR IGNORE INTO fts_dirty SELECT 'note',note_key FROM notes;
+        INSERT OR IGNORE INTO fts_dirty SELECT 'ai_session',session_id FROM ai_sessions;
+    ''');
+  }
+
+  static const _insert = '''
+    INSERT INTO fts_passages (
+      entity_type, entity_key, book_key, title_raw, chapter_raw,
+      locator, body_raw, section_index, section_total, search_title, search_body
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ''';
+
+  void _remove(String kind, String id) {
     final rows = db.db.select(
-      '''
-      SELECT b.book_key, b.title, b.format, b.file_sha256, bl.rel_path
-      FROM books b
-      LEFT JOIN blobs bl ON bl.sha256 = b.file_sha256
-      WHERE b.book_key = ? AND b.is_deleted = 0
-      ''',
-      [bookKey],
-    );
-    if (rows.isEmpty) return 0;
+        'SELECT first_row,last_row FROM fts_sources WHERE kind=? AND id=?',
+        [kind, id]);
+    if (rows.isEmpty) return;
     final row = rows.first;
-    final sha = row['file_sha256'] as String?;
-    final relPath = row['rel_path'] as String?;
-    final format = (row['format'] as String? ?? 'epub').toLowerCase();
-    final title = row['title'] as String? ?? bookKey;
-
-    if (sha == null || sha.isEmpty || relPath == null || relPath.isEmpty) {
-      return 0;
+    // Other books or notes can be committed between two passage batches.
+    db.db.execute('''DELETE FROM fts_passages WHERE rowid BETWEEN ? AND ?
+      AND entity_type=? AND CASE WHEN ?='passage' THEN book_key ELSE entity_key END=?
+    ''', [row['first_row'], row['last_row'], kind, kind, id]);
+    db.db.execute('DELETE FROM fts_sources WHERE kind=? AND id=?', [kind, id]);
+    if (kind == 'passage') {
+      db.db.execute('DELETE FROM fts_book_status WHERE book_key=?', [id]);
     }
+  }
 
-    if (!force) {
-      final status = db.db.select(
-        'SELECT file_sha256, passage_count FROM fts_book_status WHERE book_key = ?',
-        [bookKey],
-      );
-      if (status.isNotEmpty && status.first['file_sha256'] == sha) {
-        return status.first['passage_count'] as int? ?? 0;
-      }
+  bool get _dirty => db.db.select('SELECT 1 FROM fts_dirty LIMIT 1').isNotEmpty;
+  Future<void>? _metadata;
+  Future<void> syncMetadataIndex() {
+    if (_closed || !_dirty) return Future.value();
+    return _metadata ??= _syncMetadata().whenComplete(() => _metadata = null);
+  }
+
+  Future<void> _syncMetadata() async {
+    while (!_closed && _dirty) {
+      await db.writeTxn(() {
+        final rows = db.db.select('SELECT kind,id FROM fts_dirty LIMIT 48');
+        final stmt = db.db.prepare(_insert);
+        try {
+          for (final item in rows) {
+            final kind = item['kind'] as String, id = item['id'] as String;
+            _remove(kind, id);
+            db.db.execute(
+                'DELETE FROM fts_dirty WHERE kind=? AND id=?', [kind, id]);
+            String key, title = '', chapter = '', locator = '', body;
+            if (kind == 'book') {
+              final book = db.db.select(
+                  'SELECT title,author,description FROM books WHERE book_key=? AND is_deleted=0',
+                  [id]).firstOrNull;
+              if (book == null) {
+                _remove('passage', id);
+                continue;
+              }
+              key = id;
+              title = book['title'];
+              chapter = book['author'];
+              body = [
+                if (chapter.isNotEmpty) '作者：$chapter',
+                book['description'] ?? ''
+              ].join(' ').trim();
+              if (body.isEmpty) body = title;
+            } else if (kind == 'note') {
+              final note = db.db.select(
+                  'SELECT book_key,cfi,chapter,content,reader_note FROM notes WHERE note_key=? AND is_deleted=0',
+                  [id]).firstOrNull;
+              if (note == null) continue;
+              key = note['book_key'];
+              locator = note['cfi'];
+              chapter = note['chapter'];
+              body = [note['content'], note['reader_note'] ?? '']
+                  .join('\n')
+                  .trim();
+              if (body.isEmpty) continue;
+            } else {
+              final session = db.db.select(
+                  'SELECT book_key,title,payload_json FROM ai_sessions WHERE session_id=? AND is_deleted=0',
+                  [id]).firstOrNull;
+              if (session == null) continue;
+              key = session['book_key'] ?? '';
+              title = session['title'];
+              locator = id;
+              body = title;
+              try {
+                final payload =
+                    jsonDecode(session['payload_json']) as Map<String, dynamic>;
+                body = [title, ...ConversationCodec.searchableText(payload)]
+                    .join('\n');
+              } catch (_) {
+                // A damaged conversation can still be located by title.
+              }
+            }
+            stmt.execute([
+              kind,
+              id,
+              key,
+              title,
+              chapter,
+              locator,
+              body,
+              0,
+              1,
+              tokenizeForFts('$title $chapter'),
+              tokenizeForFts(body)
+            ]);
+            final rowid = db.db.lastInsertRowId;
+            db.db.execute(
+                'INSERT INTO fts_sources(kind,id,first_row,last_row) VALUES(?,?,?,?)',
+                [kind, id, rowid, rowid]);
+          }
+        } finally {
+          stmt.dispose();
+        }
+      });
+      if (_dirty) await Future<void>.delayed(Duration.zero);
     }
+  }
 
-    final passages = await BookTextExtractor.extractFile(
-      filePath: blobStore.absolutePath(relPath),
-      format: format,
-    );
+  static const _formats =
+      "lower(b.format) IN ('pdf','epub','fb2','fb2.zip','mobi','azw3','txt','md','markdown')";
+  static const _eligible =
+      "b.is_deleted=0 AND $_formats AND COALESCE(b.file_sha256,'')!=''";
+  final _running = <String, Future<int>>{};
+  bool _closed = false;
+  Future<Map<String, dynamic>>? _library;
+  bool _forcing = false;
+  bool _error = false;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    await db.writeTxn(() {
-      db.db.execute(
-        "DELETE FROM fts_passages WHERE entity_type = 'passage' AND book_key = ?",
-        [bookKey],
-      );
-      final stmt = db.db.prepare('''
-        INSERT INTO fts_passages (
-          entity_type, entity_key, book_key, title_raw, chapter_raw,
-          locator, body_raw, section_index, section_total,
-          search_title, search_body
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ''');
-      try {
-        for (var i = 0; i < passages.length; i++) {
-          final p = passages[i];
-          stmt.execute([
-            'passage',
-            '$bookKey#$i',
-            bookKey,
-            title,
+  Future<void> close() async {
+    _closed = true;
+    semantic?.dispose();
+    await _metadata;
+    await _library;
+    await Future.wait(_running.values);
+  }
+
+  // One batch in flight. Ack only after SQLite has committed it, so a long
+  // book never builds a second full copy of the text in either isolate.
+  static Future<_PassageBatch> _produce(String path, String format,
+          Map<int, String> edits, Set<int> partial, SendPort send) =>
+      Isolate.run(() async {
+        final batch = <List<Object>>[];
+        final gaps = format == 'pdf' ? _PdfGaps() : null;
+        var limited = false, chars = 0;
+        await for (final p in BookTextExtractor.passages(
+          filePath: path,
+          format: format,
+          pdfCorrections: edits,
+          partialPages: partial,
+          onLimit: () => limited = true,
+          onPdfGap: gaps?.add,
+        )) {
+          chars += p.body.length;
+          batch.add([
             p.chapter,
             p.locator,
             p.body,
             p.sectionIndex,
             p.sectionTotal,
-            tokenizeForFts('$title ${p.chapter}'),
-            tokenizeForFts(p.body),
+            '',
+            tokenizeForFts(p.body)
           ]);
+          if (batch.length == 48) {
+            final ack = ReceivePort();
+            send.send(
+                (rows: batch, limited: false, gaps: null, next: ack.sendPort));
+            if (await ack.first != true) break;
+            batch.clear();
+          }
         }
-      } finally {
-        stmt.dispose();
-      }
-      db.db.execute(
-        '''
-        INSERT OR REPLACE INTO fts_book_status
-          (book_key, file_sha256, passage_count, indexed_at_ms)
-        VALUES (?, ?, ?, ?)
-        ''',
-        [bookKey, sha, passages.length, nowMs],
-      );
-    });
-    return passages.length;
+        if (!const {'epub', 'fb2', 'fb2.zip', 'mobi', 'azw3'}
+            .contains(format)) {
+          limited = chars >= BookTextExtractor.maxTotalChars;
+        }
+        return (rows: batch, limited: limited, gaps: gaps, next: null);
+      });
+
+  Future<int> indexBookIfNeeded(String bookKey, {bool force = false}) {
+    if (_closed) return Future.value(0);
+    return _running.putIfAbsent(
+        bookKey,
+        () => _index(bookKey, force).whenComplete(() {
+              _running.remove(bookKey);
+            }));
   }
 
-  /// Indexes all unindexed (or forced all) books plus fresh metadata rows.
-  Future<Map<String, dynamic>> reindexLibrary({bool force = false}) async {
-    final books = db.db.select(
-      '''
-      SELECT book_key FROM books
-      WHERE is_deleted = 0 AND file_sha256 IS NOT NULL AND file_sha256 != ''
-      ''',
-    );
-    var booksProcessed = 0;
-    var passagesIndexed = 0;
-    for (final b in books) {
-      final key = b['book_key'] as String;
-      final count = await indexBookIfNeeded(key, force: force);
-      booksProcessed++;
-      passagesIndexed += count;
+  Future<int> _index(String bookKey, bool force) async {
+    if (!force) {
+      final current = db.db.select(
+          '''SELECT s.passage_count,g.gap_pages FROM fts_current s
+          LEFT JOIN fts_pdf_coverage g ON g.book_key=s.book_key WHERE s.book_key=?''',
+          [bookKey]).firstOrNull;
+      if (current != null &&
+          (current['passage_count'] > 0 || current['gap_pages'] != null))
+        return current['passage_count'];
     }
-    // Remove passages of deleted books
-    await db.writeTxn(() {
-      db.db.execute('''
-        DELETE FROM fts_passages
-        WHERE entity_type = 'passage'
-          AND book_key NOT IN (SELECT book_key FROM books WHERE is_deleted = 0)
-      ''');
-      db.db.execute('''
-        DELETE FROM fts_book_status
-        WHERE book_key NOT IN (SELECT book_key FROM books WHERE is_deleted = 0)
-      ''');
-    });
+    final row = db.db.select('''
+      SELECT b.title,lower(b.format) AS format,b.file_sha256,b.file_md5,bl.rel_path
+      FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+      WHERE b.book_key=? AND $_eligible
+    ''', [bookKey]).firstOrNull;
+    if (row == null) return 0;
+    final sha = row['file_sha256'] as String, format = row['format'] as String;
+    final md5 = row['file_md5'] as String?;
+    final pdf = format == 'pdf' ? PdfCorrections.read(db, md5) : null;
+    final inbox = ReceivePort();
+    final work = _produce(blobStore.absolutePath(row['rel_path']), format,
+        pdf?.pages ?? const {}, pdf?.partialPages ?? const {}, inbox.sendPort);
+    final done = work.then<void>(inbox.sendPort.send,
+        onError: (Object _) => inbox.sendPort.send(null));
+    int? first, last;
+    var count = 0;
+    try {
+      await for (final message in inbox) {
+        final batch = message as _PassageBatch?;
+        var current = false;
+        try {
+          current = await db.writeTxn(() {
+            if (db.db.select('''
+              SELECT 1 FROM books WHERE book_key=? AND is_deleted=0
+              AND file_sha256=? AND lower(format)=? AND file_md5 IS ?
+            ''', [bookKey, sha, format, md5]).isEmpty) return false;
+            if (count == 0 || batch == null) {
+              _remove('passage', bookKey);
+              count = 0;
+              first = last = null;
+            }
+            final stmt = db.db.prepare(_insert);
+            try {
+              if (batch != null) {
+                for (final passage in batch.rows) {
+                  stmt.execute([
+                    'passage',
+                    '$bookKey#${count++}',
+                    bookKey,
+                    row['title'],
+                    ...passage
+                  ]);
+                  last = db.db.lastInsertRowId;
+                  first ??= last;
+                }
+              }
+            } finally {
+              stmt.dispose();
+            }
+            db.db.execute('''
+              INSERT OR REPLACE INTO fts_sources(kind,id,first_row,last_row,format,md5,ocr_id,revision,limited)
+              VALUES('passage',?,?,?,?,?,?,?,?)
+            ''', [
+              bookKey,
+              first,
+              last,
+              format,
+              md5,
+              pdf?.id,
+              pdf?.revision,
+              batch?.limited == true ? 1 : 0
+            ]);
+            // Ranges remain private until the final batch is committed.
+            if (batch?.next == null) {
+              if (pdf != null &&
+                  PdfCorrections.read(db, md5).revision != pdf.revision)
+                return false;
+              db.db.execute('''
+                INSERT OR REPLACE INTO fts_book_status(book_key,file_sha256,passage_count,indexed_at_ms)
+                VALUES(?,?,?,?)
+              ''',
+                  [bookKey, sha, count, DateTime.now().millisecondsSinceEpoch]);
+              final gaps = batch?.gaps;
+              if (gaps != null && gaps.pages > 0) {
+                db.db.execute('''
+                  INSERT INTO fts_pdf_coverage(book_key,total_pages,gap_pages,ranges_json) VALUES(?,?,?,?)
+                ''',
+                    [bookKey, gaps.total, gaps.pages, jsonEncode(gaps.ranges)]);
+              }
+            }
+            return true;
+          });
+        } finally {
+          batch?.next?.send(current && !_closed);
+        }
+        if (!current || _closed) return 0;
+        if (batch?.next == null) return count;
+      }
+      return 0;
+    } finally {
+      inbox.close();
+      await done;
+    }
+  }
+
+  // GET returns the indexed portion immediately. One shared background scan
+  // per library avoids starting a second extractor on each keystroke.
+  Future<void> prepare(String scope, String? bookKey) async {
+    if (scope != 'passages' && _dirty) {
+      if (db.db.select('SELECT 1 FROM fts_dirty LIMIT 1 OFFSET 48').isEmpty) {
+        await syncMetadataIndex();
+      } else {
+        unawaited(syncMetadataIndex().catchError((Object error) {
+          _error = true;
+        }));
+      }
+    }
+    if (scope != 'all' && scope != 'passages') return;
+    if (bookKey != null && bookKey.isNotEmpty) {
+      await indexBookIfNeeded(bookKey);
+      return;
+    }
+    // A changed OCR layer on an already indexed PDF takes priority. For a
+    // large import, let the regular background scan handle the remaining books.
+    final corrections = db.db.select('''
+      SELECT b.book_key FROM books b
+      JOIN fts_sources x ON x.kind='passage' AND x.id=b.book_key
+      JOIN fts_book_status s ON s.book_key=b.book_key AND s.file_sha256=b.file_sha256
+      WHERE lower(b.format)='pdf' AND b.is_deleted=0
+        AND NOT EXISTS (SELECT 1 FROM fts_current c WHERE c.book_key=b.book_key)
+      LIMIT 2
+    ''');
+    if (corrections.length == 1)
+      await indexBookIfNeeded(corrections.single['book_key']);
+    if (_library == null && db.db.select('''
+      SELECT 1 FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+      WHERE $_eligible AND NOT EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=b.book_key) LIMIT 1
+    ''').isNotEmpty) {
+      unawaited(reindexLibrary().then<void>((_) {}, onError: (Object error) {
+        _error = true;
+      }));
+    }
+  }
+
+  Future<Map<String, dynamic>> reindexLibrary({bool force = false}) async {
+    if (_library != null) {
+      if (!force || _forcing) {
+        final report = await _library!;
+        return {...report, ...getStatus()};
+      }
+      await _library;
+      if (_closed) return getStatus();
+      return reindexLibrary(force: true);
+    }
+    _forcing = force;
+    _error = false;
+    final report =
+        await (_library = _scan(force).whenComplete(() => _library = null));
+    return {...report, ...getStatus()};
+  }
+
+  Future<Map<String, dynamic>> _scan(bool force) async {
+    final books = db.db.select('''
+      SELECT b.book_key FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+      WHERE $_eligible AND (? OR NOT EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=b.book_key))
+    ''', [force ? 1 : 0]);
+    var processed = 0, passages = 0;
+    for (final b in books) {
+      if (_closed) break;
+      try {
+        passages += await indexBookIfNeeded(b['book_key'], force: force);
+        processed++;
+      } catch (_) {
+        _error = true;
+      }
+    }
+    if (force && !_closed) await db.writeTxn(_queueAllMetadata);
     await syncMetadataIndex();
+    return {'booksProcessed': processed, 'passagesIndexed': passages};
+  }
+
+  // The modal loads page details on demand, separate from ordinary searches.
+  Map<String, dynamic> pdfGaps(int offset) {
+    const limit = 5;
+    final rows = db.db.select('''
+      SELECT b.book_key,b.title,s.file_sha256,g.total_pages,g.gap_pages,g.ranges_json
+      FROM fts_pdf_coverage g JOIN fts_current s ON s.book_key=g.book_key
+        JOIN books b ON b.book_key=s.book_key
+      ORDER BY g.book_key LIMIT ? OFFSET ?
+    ''', [limit + 1, offset]);
     return {
-      'booksProcessed': booksProcessed,
-      'passagesIndexed': passagesIndexed,
-      ...getStatus(),
+      'books': [
+        for (final row in rows.take(limit))
+          {
+            'bookKey': row['book_key'],
+            'title': row['title'],
+            'fileSha256': row['file_sha256'],
+            'totalPages': row['total_pages'],
+            'gapPages': row['gap_pages'],
+            'ranges': jsonDecode(row['ranges_json'] as String),
+          }
+      ],
+      'hasMore': rows.length > limit,
     };
   }
 
   Map<String, dynamic> getStatus() {
-    final totalBooks = db.db.select(
-          'SELECT COUNT(*) AS c FROM books WHERE is_deleted = 0',
-        ).first['c'] as int? ??
-        0;
-    final indexedBooks = db.db.select(
-          'SELECT COUNT(*) AS c FROM fts_book_status',
-        ).first['c'] as int? ??
-        0;
-    final totalPassages = db.db.select(
-          "SELECT COUNT(*) AS c FROM fts_passages WHERE entity_type = 'passage'",
-        ).first['c'] as int? ??
-        0;
-    final lastIndexedAtMs = db.db.select(
-          'SELECT MAX(indexed_at_ms) AS m FROM fts_book_status',
-        ).first['m'] as int? ??
-        0;
+    final row = db.db.select('''
+      WITH catalog AS (
+        SELECT COUNT(*) AS total,COUNT(*) FILTER(WHERE bl.sha256 IS NULL) AS missing
+        FROM books b LEFT JOIN blobs bl ON b.file_sha256=bl.sha256
+        WHERE b.is_deleted=0 AND $_formats
+      )
+      SELECT (SELECT total FROM catalog) AS total,
+        COUNT(*) FILTER(WHERE s.passage_count>0) AS ready,
+        COUNT(*) FILTER(WHERE s.passage_count=0)+(SELECT missing FROM catalog) AS failed,
+        SUM(s.limited) AS limited,SUM(s.passage_count) AS passages,MAX(s.indexed_at_ms) AS stamp
+        ,COUNT(g.book_key) AS pdf_books, SUM(g.gap_pages) AS pdf_pages
+      FROM fts_current s LEFT JOIN fts_pdf_coverage g ON g.book_key=s.book_key
+    ''').single;
     return {
-      'totalBooks': totalBooks,
-      'indexedBooks': indexedBooks,
-      'totalPassages': totalPassages,
-      'lastIndexedAtMs': lastIndexedAtMs,
+      'totalBooks': row['total'],
+      'indexedBooks': row['ready'],
+      'failedBooks': row['failed'],
+      'limitedBooks': row['limited'] ?? 0,
+      'pdfGapBooks': row['pdf_books'],
+      'pdfGapPages': row['pdf_pages'] ?? 0,
+      'totalPassages': row['passages'] ?? 0,
+      'lastIndexedAtMs': row['stamp'] ?? 0,
+      'indexing': _library != null || _running.isNotEmpty || _metadata != null,
+      'metadataPending': _dirty,
+      'indexError': _error,
     };
   }
 
@@ -475,11 +833,58 @@ class FtsSearchService {
     double? maxProgressRatio,
     bool relaxed = false,
     int limit = 40,
+  }) =>
+      _search(db.db,
+          query: query,
+          scope: scope,
+          bookKey: bookKey,
+          limit: limit,
+          relaxed: relaxed,
+          maxProgressRatio: maxProgressRatio);
+
+  static Future<List<SearchHit>> searchPage(String path,
+          {required String query,
+          required String scope,
+          String? bookKey,
+          required int offset,
+          required int limit}) =>
+      Isolate.run(() {
+        final connection = sqlite3.open(path, mode: OpenMode.readOnly);
+        try {
+          return _search(connection,
+              query: query,
+              scope: scope,
+              bookKey: bookKey,
+              offset: offset,
+              limit: limit + 1);
+        } finally {
+          connection.dispose();
+        }
+      });
+
+  static String _preview(String raw, String query) {
+    final snippet = extractSnippet(raw, query, radius: 700);
+    return '${snippet.pre}${snippet.match}${snippet.post}';
+  }
+
+  static List<SearchHit> _search(
+    Database connection, {
+    required String query,
+    required String scope,
+    String? bookKey,
+    double? maxProgressRatio,
+    bool relaxed = false,
+    int limit = 40,
+    int offset = 0,
   }) {
     final ftsExpr = buildFtsMatchQuery(query, relaxed: relaxed);
     if (ftsExpr.isEmpty) return const [];
 
-    final where = <String>['fts_passages MATCH ?'];
+    final where = <String>[
+      'fts_passages MATCH ?',
+      "(b.is_deleted=0 OR (entity_type='ai_session' AND p.book_key=''))",
+      "CASE WHEN entity_type='passage' THEN EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=p.book_key AND p.rowid BETWEEN s.first_row AND s.last_row) ELSE NOT EXISTS (SELECT 1 FROM fts_dirty d WHERE d.kind=p.entity_type AND d.id=p.entity_key) END"
+    ];
     final params = <Object?>[ftsExpr];
 
     final normalizedScope = scope.toLowerCase().trim();
@@ -487,6 +892,14 @@ class FtsSearchService {
       where.add("entity_type = 'book'");
     } else if (normalizedScope == 'passages') {
       where.add("entity_type = 'passage'");
+    } else if (normalizedScope == 'annotations') {
+      // Filter before ranking. A discussion with many matching replies must
+      // not displace a permitted annotation, or reveal a private match.
+      where.add(
+          "entity_type = 'note' AND EXISTS (SELECT 1 FROM notes n WHERE n.note_key=p.entity_key AND n.book_key=p.book_key AND n.is_deleted=0 AND n.type IN ('highlight','underline','bookmark'))");
+    } else if (normalizedScope == 'reader_notes') {
+      where.add(
+          "entity_type = 'note' AND EXISTS (SELECT 1 FROM notes n WHERE n.note_key=p.entity_key AND n.book_key=p.book_key AND n.is_deleted=0 AND (n.type IN ('highlight','underline','bookmark') OR n.type GLOB 'thought:v1:user:*' OR n.type GLOB 'thought:v1:me:*'))");
     } else if (normalizedScope == 'notes') {
       where.add("entity_type = 'note'");
     } else if (normalizedScope == 'ai') {
@@ -494,27 +907,56 @@ class FtsSearchService {
     }
 
     if (bookKey != null && bookKey.isNotEmpty) {
-      where.add('book_key = ?');
+      where.add('p.book_key = ?');
       params.add(bookKey);
     }
 
-    final safeLimit = limit.clamp(1, 100);
+    final safeLimit = limit.clamp(1, 101);
     // Fetch slightly more when spoiler filtering so we still return up to safeLimit.
     final fetchLimit = maxProgressRatio != null ? safeLimit * 3 : safeLimit;
-    params.add(fetchLimit);
+    params.addAll([fetchLimit, offset]);
 
-    final rows = db.db.select(
-      '''
-      SELECT entity_type, entity_key, book_key, title_raw, chapter_raw,
-             locator, body_raw, section_index, section_total,
-             bm25(fts_passages, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2.0, 1.0) AS score
-      FROM fts_passages
+    const score = 'bm25(fts_passages,0,0,0,0,0,0,0,0,0,2.0,1.0)';
+    const fields = """
+      entity_type, entity_key, p.book_key,b.file_sha256,b.format,
+      CASE WHEN entity_type='ai_session' THEN title_raw ELSE b.title END AS title_raw,
+      CASE WHEN entity_type='ai_session' THEN COALESCE(b.title,'全局伴读') ELSE chapter_raw END AS chapter_raw,
+      locator, body_raw, section_index, section_total
+    """;
+    // Ranking only needs FTS postings and document lengths. For common terms
+    // avoid reading every matching body and joining it to the catalog. Keep
+    // a small margin for stale rows, then retry with all filters before the
+    // limit if the requested page might otherwise be incomplete.
+    ResultSet? rows;
+    if (normalizedScope == 'all' &&
+        (bookKey == null || bookKey.isEmpty) &&
+        maxProgressRatio == null &&
+        offset < 1000) {
+      final window = offset + fetchLimit + 32;
+      final ranked = connection.select('''
+        WITH top AS MATERIALIZED (
+          SELECT rowid AS id, $score AS score FROM fts_passages
+          WHERE fts_passages MATCH ? ORDER BY score, rowid LIMIT ?
+        )
+        SELECT $fields, top.score, (SELECT count(*) FROM top) AS candidates
+        FROM top CROSS JOIN fts_passages p ON p.rowid=top.id
+        LEFT JOIN books b ON p.book_key=b.book_key
+        WHERE ${where.skip(1).join(' AND ')}
+        ORDER BY top.score,top.id LIMIT ? OFFSET ?
+      ''', [ftsExpr, window, fetchLimit, offset]);
+      if (ranked.length == fetchLimit ||
+          (ranked.isNotEmpty && ranked.first['candidates'] < window)) {
+        rows = ranked;
+      }
+    }
+    rows ??= connection.select('''
+      SELECT $fields, $score AS score
+      FROM fts_passages p
+      LEFT JOIN books b ON p.book_key=b.book_key
       WHERE ${where.join(' AND ')}
-      ORDER BY score ASC
-      LIMIT ?
-      ''',
-      params,
-    );
+      ORDER BY score ASC,p.rowid
+      LIMIT ? OFFSET ?
+    ''', params);
 
     final hits = <SearchHit>[];
     for (final r in rows) {
@@ -531,6 +973,9 @@ class FtsSearchService {
       hits.add(
         SearchHit(
           entityType: eType,
+          fileSha256: r['file_sha256'],
+          format: r['format'],
+          preview: bodyRaw.length <= 1600 ? bodyRaw : _preview(bodyRaw, query),
           entityKey: r['entity_key'] as String,
           bookKey: r['book_key'] as String? ?? '',
           title: r['title_raw'] as String? ?? '',

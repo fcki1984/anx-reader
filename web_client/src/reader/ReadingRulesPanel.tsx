@@ -1,0 +1,472 @@
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import type { ReadingDataItem } from '../api/types';
+import { digest } from './useEpubStyle';
+import { ruleEnabled, enableRule } from './ruleSelection';
+import type { DisplayRule } from './replaceNodes';
+import { previewEdits } from './displayRules';
+import { presets, type ChapterRule, type Outline, type OutlineRow } from './epubOutline';
+import type { FoliateBridge } from './foliateBridge';
+
+const field =
+  'w-full min-w-0 rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] px-3 py-2';
+const action =
+  'rounded-xl bg-[var(--anx-primary-container)] px-3 py-2 text-[var(--anx-on-primary-container)] disabled:opacity-50';
+const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+type Rule = ChapterRule | DisplayRule;
+type Draft = ReadingDataItem<Rule>;
+type Props = {
+  bookKey?: string;
+  bridge?: FoliateBridge | null;
+  selection?: string;
+  replacementsOnly?: boolean;
+  outline?: Outline;
+  onOutline?: (outline?: Outline) => void;
+  onRefresh?: () => void;
+  start?: 'chapters' | 'replacements';
+  targetId?: string;
+};
+
+export function ReadingRulesPanel({
+  bookKey,
+  bridge,
+  onRefresh,
+  selection,
+  replacementsOnly,
+  outline,
+  onOutline,
+  start = 'replacements',
+  targetId,
+}: Props) {
+  const [kind, setKind] = useState(start);
+  const client = useQueryClient();
+  const chapter = kind === 'chapters';
+  const query = useQuery({ queryKey: ['readingData', kind], queryFn: () => api.listReadingData<Rule>(kind) });
+  const scope = useQuery({
+    queryKey: ['ruleScope', bookKey],
+    queryFn: () => digest(JSON.stringify(bookKey)),
+    enabled: !!bookKey && !!crypto.subtle,
+  });
+  const books = useQuery({
+    queryKey: ['ruleBooks'],
+    enabled: !bookKey && !chapter && !!crypto.subtle,
+    queryFn: async () =>
+      Promise.all(
+        (await api.listBooks()).books.map(async (b) => ({
+          title: b.title,
+          id: await digest(JSON.stringify(b.bookKey)),
+        })),
+      ),
+  });
+  const [draft, setDraft] = useState<Draft>();
+  const [note, setNote] = useState('');
+  const [sample, setSample] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<Outline>();
+  const [, refresh] = useState(0);
+  const [choice, setChoice] = useState(start === 'chapters' && targetId ? targetId : 'supplement');
+  const items = (query.data?.items ?? []).filter(
+    (i) => !bookKey || !('book' in i.data) || i.data.book === null || i.data.book === scope.data,
+  );
+  const target = kind === start && targetId ? items.find((i) => i.id === targetId) : undefined;
+  if (target) items.sort((a, b) => Number(b === target) - Number(a === target));
+  const candidates = [
+    ...presets,
+    ...items.filter((i) => !i.hasConflict && 'pattern' in i.data).map((i) => i.data as ChapterRule),
+  ];
+  const rule = draft?.data;
+  const edit = (patch: Partial<Rule>) => {
+    if (draft) setDraft({ ...draft, data: { ...draft.data, ...patch } as Rule });
+    setPreview(undefined);
+    setNote('');
+  };
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setNote('');
+    try {
+      await fn();
+    } catch (err) {
+      setNote((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const create = () => {
+    const id = newId();
+    setNote('');
+    setSample(selection ?? '');
+    setPreview(undefined);
+    setDraft({
+      id,
+      data: chapter
+        ? { id, name: '', pattern: '', caseSensitive: false, multiLine: true, isBuiltin: false, samples: [] }
+        : {
+            find: selection ?? '',
+            replacement: '',
+            book: scope.data ?? null,
+            regex: false,
+            translation: false,
+          },
+    });
+  };
+  const commit = async (item: Draft, remove = false) => {
+    const { id, revision, data } = item;
+    if (remove && !confirm('从云库删除这条规则？已经应用的分章目录仍会保留。')) return;
+    if (remove) await api.deleteReadingData(kind, id, revision);
+    else {
+      if ('pattern' in data) {
+        if (!data.name.trim() || !data.pattern.trim()) throw Error('请填写名称和分章表达式。');
+        if (new RegExp(data.pattern, data.caseSensitive ? '' : 'i').test(''))
+          throw Error('分章表达式不能匹配空行。');
+      } else if (!data.find) throw Error('请填写查找内容。');
+      await api.upsertReadingData(kind, id, data, revision);
+    }
+    if (!chapter && (remove || !revision)) enableRule(id, !remove);
+    setDraft(undefined);
+    setPreview(undefined);
+    await client.invalidateQueries({ queryKey: ['readingData', kind] });
+    if (!chapter) onRefresh?.();
+    else if (!remove) setChoice(id);
+  };
+  const scan = async (proposal?: ChapterRule) => {
+    const selected = proposal ?? candidates.find((r) => r.id === choice);
+    if (!bridge || (!selected && choice !== 'supplement' && choice !== 'headings'))
+      throw Error('请选择可用的分章规则。');
+    if (selected && (!selected.pattern || new RegExp(selected.pattern).test('')))
+      throw Error('分章表达式不能匹配空行。');
+    const rows: OutlineRow[] = JSON.parse(
+      await bridge.call<string>(
+        'scanEpubOutline',
+        selected ?? (choice === 'supplement' ? { supplement: true } : null),
+      ),
+    );
+    if (!rows.length) throw Error('没有匹配的标题，已保留原目录。');
+    setPreview({ name: selected?.name || (choice === 'supplement' ? '补齐目录' : '正文标题'), rows });
+  };
+  const test = async (r: DisplayRule) => {
+    const lines = sample ? [sample] : await bridge?.call<string[]>('cleanupSample');
+    if (!lines?.length) throw Error('请填写一段试用文字。');
+    const edits = await previewEdits(lines, [r]);
+    setNote(
+      edits.length
+        ? '匹配 ' +
+            edits.length +
+            ' 段。' +
+            edits
+              .slice(0, 3)
+              .map(([i, v]) => lines[i] + ' → ' + (v || '移除'))
+              .join('\n')
+              .slice(0, 500)
+        : '未匹配到内容。',
+    );
+  };
+  return (
+    <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm">
+      {!replacementsOnly && (
+        <div className="flex items-center gap-2">
+          {(['replacements', 'chapters'] as const).map((k, i) => (
+            <button
+              key={k}
+              className={kind === k ? action : 'px-3 py-2'}
+              disabled={!!draft}
+              onClick={() => {
+                setKind(k);
+                setPreview(undefined);
+                setNote('');
+              }}
+            >
+              {i ? '分章规则' : '正文替换'}
+            </button>
+          ))}
+        </div>
+      )}
+      {query.isError && <p role="alert">无法读取云端规则。</p>}
+      {kind === start && targetId && !draft && query.isSuccess && (chapter || !scope.isLoading) && (
+        <p role="status">{target && !target.hasConflict ? '已定位会话中的规则，请核对后再应用。' : '原规则已变化或不可用，请核对当前列表。'}</p>
+      )}
+      {chapter && bridge && !draft && (
+        <>
+          <p>当前目录 · {outline?.name ?? '原书目录'}</p>
+          <select
+            aria-label="目录来源"
+            className={field}
+            value={choice}
+            onChange={(e) => {
+              setChoice(e.target.value);
+              setPreview(undefined);
+              setNote('');
+            }}
+          >
+            <option value="supplement">补齐原目录</option>
+            <option value="headings">正文标题</option>
+            {candidates.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+          <div className="flex gap-3">
+            <button className={action} onClick={() => void run(() => scan())}>
+              预览目录
+            </button>
+            {outline && (
+              <button
+                onClick={() =>
+                  void run(async () => {
+                    onOutline?.();
+                    setPreview(undefined);
+                  })
+                }
+              >
+                恢复原目录
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {!chapter && (
+        <p className="text-xs leading-relaxed opacity-75">
+          仅修改显示，原书和译文缓存保持原样。规则随库同步，启用状态保留在此浏览器。
+        </p>
+      )}
+      {!chapter && !crypto.subtle && <p>单书规则需要 HTTPS 或本机地址。</p>}
+      {!draft && query.isSuccess && (
+        <button className={action} disabled={!!bookKey && !chapter && !scope.data} onClick={create}>
+          {chapter ? '新建分章规则' : selection ? '替换选文' : '新增替换'}
+        </button>
+      )}
+      {rule && draft && (
+        <div className="space-y-3">
+          {'pattern' in rule ? (
+            <>
+              <input
+                className={field}
+                placeholder="规则名称"
+                value={rule.name}
+                onChange={(e) => edit({ name: e.target.value })}
+              />
+              <input
+                className={field}
+                placeholder="分章表达式"
+                value={rule.pattern}
+                onChange={(e) => edit({ pattern: e.target.value })}
+              />
+              <div className="flex gap-4">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rule.caseSensitive}
+                    onChange={(e) => edit({ caseSensitive: e.target.checked })}
+                  />{' '}
+                  区分大小写
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rule.multiLine}
+                    onChange={(e) => edit({ multiLine: e.target.checked })}
+                  />{' '}
+                  多行
+                </label>
+              </div>
+              <textarea
+                className={field}
+                placeholder="每行一条标题样例"
+                value={rule.samples.join('\n')}
+                onChange={(e) => edit({ samples: e.target.value.split('\n') })}
+              />
+              <button
+                className={action}
+                onClick={() =>
+                  void run(async () => {
+                    const re = new RegExp(
+                      rule.pattern,
+                      (rule.caseSensitive ? '' : 'i') + (rule.multiLine ? 'm' : ''),
+                    );
+                    setNote(
+                      rule.samples.map((t) => (re.test(t) ? '✓ ' : '× ') + t).join('\n') ||
+                        '请填写标题样例。',
+                    );
+                  })
+                }
+              >
+                测试样例
+              </button>
+              {bridge && (
+                <button className="ml-3" onClick={() => void run(() => scan(rule))}>
+                  预览本书目录
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <select
+                aria-label="替换范围"
+                className={field}
+                value={rule.book ?? ''}
+                onChange={(e) => edit({ book: e.target.value || null })}
+              >
+                <option value="">全库</option>
+                {scope.data && <option value={scope.data}>仅本书</option>}
+                {books.data?.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title} · {b.id.slice(0, 6)}
+                  </option>
+                ))}
+                {rule.book && rule.book !== scope.data && !books.data?.some((b) => b.id === rule.book) && (
+                  <option value={rule.book}>原书 · {rule.book.slice(0, 6)}</option>
+                )}
+              </select>
+              <input
+                className={field}
+                placeholder="查找内容"
+                value={rule.find}
+                onChange={(e) => edit({ find: e.target.value })}
+              />
+              <input
+                className={field}
+                placeholder="替换为，留空即移除"
+                value={rule.replacement}
+                onChange={(e) => edit({ replacement: e.target.value })}
+              />
+              <div className="flex flex-wrap gap-4">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rule.regex}
+                    onChange={(e) => edit({ regex: e.target.checked })}
+                  />{' '}
+                  正则表达式
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rule.translation}
+                    onChange={(e) => edit({ translation: e.target.checked })}
+                  />{' '}
+                  仅替换译文
+                </label>
+              </div>
+              <textarea
+                className={field}
+                placeholder={bridge ? '试用文字，留空用本章样例' : '试用文字'}
+                value={sample}
+                onChange={(e) => setSample(e.target.value)}
+              />
+              <button className={action} onClick={() => void run(() => test(rule))}>
+                预览替换
+              </button>
+            </>
+          )}
+          <div className="flex gap-4">
+            <button className={action} onClick={() => void run(() => commit(draft))}>
+              保存规则
+            </button>
+            <button
+              onClick={() => {
+                setDraft(undefined);
+                setNote('');
+                setPreview(undefined);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+      {preview && (
+        <div className="space-y-2">
+          <p>匹配 {preview.rows.length} 项 · 仅在本机应用</p>
+          <ol className="max-h-52 overflow-auto">
+            {preview.rows.map((r, i) => (
+              <li className="py-1" key={i}>
+                {r.label}
+              </li>
+            ))}
+          </ol>
+          <button
+            className={action}
+            onClick={() =>
+              void run(async () => {
+                onOutline?.(preview);
+                setPreview(undefined);
+              })
+            }
+          >
+            应用到本书
+          </button>
+        </div>
+      )}
+      {note && (
+        <p role="status" className="whitespace-pre-wrap break-all">
+          {note}
+        </p>
+      )}
+      {!draft &&
+        items.map((item) => (
+          <div
+            key={item.id}
+            aria-current={item === target ? 'true' : undefined}
+            className="aria-[current=true]:bg-[var(--anx-primary-container)] flex flex-wrap items-center gap-2 border-t border-[var(--anx-outline-variant)] py-2"
+          >
+            {'find' in item.data && (
+              <input
+                type="checkbox"
+                aria-label={'启用 ' + item.data.find}
+                disabled={item.hasConflict}
+                checked={ruleEnabled(item.id)}
+                onChange={(e) => {
+                  enableRule(item.id, e.target.checked);
+                  refresh((n) => n + 1);
+                  onRefresh?.();
+                }}
+              />
+            )}
+            <span className="min-w-0 flex-1 break-all">
+              {'pattern' in item.data ? (
+                item.data.name
+              ) : (
+                <>
+                  {item.data.find} → {item.data.replacement || '移除'}
+                  <small className="block opacity-70">
+                    {item.data.translation ? '译文' : '原文'} ·{' '}
+                    {item.data.book === null
+                      ? '全库'
+                      : bookKey
+                        ? '本书'
+                        : (books.data?.find((b) => b.id === (item.data as DisplayRule).book)?.title ??
+                          '单书')}
+                  </small>
+                </>
+              )}
+            </span>
+            {item.hasConflict ? (
+              <span>请先在原生端核对冲突</span>
+            ) : (
+              <>
+                {item === target && 'find' in item.data && bridge && (
+                  <button className="p-1" onClick={() => void run(() => test(item.data as DisplayRule))}>预览替换</button>
+                )}
+                <button
+                  className="p-1"
+                  onClick={() => {
+                    setDraft(item);
+                    setNote('');
+                    setPreview(undefined);
+                    setSample('');
+                  }}
+                >
+                  编辑
+                </button>
+                <button className="p-1" onClick={() => void run(() => commit(item, true))}>
+                  删除
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+    </fieldset>
+  );
+}

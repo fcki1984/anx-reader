@@ -20,6 +20,8 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
 
   TavilySettings get _config => TavilySettings(
         enabled: _enabled,
+        cloudScope: _initial.cloudScope,
+        cloudHasKey: _initial.cloudHasKey,
         url: _url.text.trim(),
         apiKey: _key.text.trim(),
       );
@@ -104,51 +106,57 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
               Text(l.tavilyPrivacy,
                   style: Theme.of(context).textTheme.bodyMedium),
               const SizedBox(height: 24),
-              TextFormField(
-                controller: _url,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: l.tavilyUrl,
-                  hintText: TavilySettings.defaultUrl,
-                  border: const OutlineInputBorder(),
-                  errorMaxLines: 4,
+              if (_initial.cloudScope != null) ...[
+                Text(l.cloudServicesManaged),
+                if (_initial.endpoint case final endpoint?)
+                  Text('${l.tavilyRecipient}  ${endpoint.authority}'),
+              ] else ...[
+                TextFormField(
+                  controller: _url,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: l.tavilyUrl,
+                    hintText: TavilySettings.defaultUrl,
+                    border: const OutlineInputBorder(),
+                    errorMaxLines: 4,
+                  ),
+                  onChanged: (value) {
+                    // A saved key must never follow a change of service.
+                    _key.clear();
+                    setState(() => _enabled = false);
+                  },
+                  validator: (_) =>
+                      _config.endpoint == null ? l.tavilyInvalidUrl : null,
                 ),
-                onChanged: (value) {
-                  // A saved key must never follow a change of service.
-                  _key.clear();
-                  setState(() => _enabled = false);
-                },
-                validator: (_) =>
-                    _config.endpoint == null ? l.tavilyInvalidUrl : null,
-              ),
-              const SizedBox(height: 6),
-              if (_config.endpoint case final endpoint?)
-                Text('${l.tavilyRecipient}  ${endpoint.authority}'),
-              Text(l.serviceAddressKeyWarning,
-                  style: Theme.of(context).textTheme.bodySmall),
-              const SizedBox(height: 18),
-              TextFormField(
-                controller: _key,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: l.tavilyKey,
-                  border: const OutlineInputBorder(),
-                  errorMaxLines: 3,
+                const SizedBox(height: 6),
+                if (_config.endpoint case final endpoint?)
+                  Text('${l.tavilyRecipient}  ${endpoint.authority}'),
+                Text(l.serviceAddressKeyWarning,
+                    style: Theme.of(context).textTheme.bodySmall),
+                const SizedBox(height: 18),
+                TextFormField(
+                  controller: _key,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: l.tavilyKey,
+                    border: const OutlineInputBorder(),
+                    errorMaxLines: 3,
+                  ),
+                  validator: (_) =>
+                      _enabled && !_config.validKey ? l.tavilyMissingKey : null,
                 ),
-                validator: (_) =>
-                    _enabled && !_config.validKey ? l.tavilyMissingKey : null,
-              ),
-              const SizedBox(height: 18),
-              Text(l.tavilyTestHint,
-                  style: Theme.of(context).textTheme.bodySmall),
-              OutlinedButton(
-                onPressed: _saving || _testing ? null : _test,
-                child: Text(l.commonTest),
-              ),
+                const SizedBox(height: 18),
+                Text(l.tavilyTestHint,
+                    style: Theme.of(context).textTheme.bodySmall),
+                OutlinedButton(
+                  onPressed: _saving || _testing ? null : _test,
+                  child: Text(l.commonTest),
+                ),
+              ],
             ],
           ),
         ),

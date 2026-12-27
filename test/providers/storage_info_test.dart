@@ -35,6 +35,16 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('local cleanup cannot erase a cloud reading cache', () async {
+    final other =
+        File('${cache.path}/anx-cloud/other/${ReadingCache.fileName}');
+    await other.create(recursive: true);
+    await other.writeAsString('offline');
+    final notifier = container.read(storageInfoProvider.notifier);
+    expect(await notifier.clearCache(), 0);
+    expect(await other.readAsString(), 'offline');
+  });
+
   test('cleanup survives leaving storage and runs once across a quick reopen',
       () async {
     final temp = File('${cache.path}/temporary.bin');

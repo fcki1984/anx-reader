@@ -14,7 +14,6 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/service/ai/follow_up_suggestions.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
@@ -28,7 +27,7 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -39,6 +38,78 @@ part 'ai_chat.g.dart';
 @Riverpod(keepAlive: true)
 class AiChat extends _$AiChat {
   String? _currentSessionId;
+  int? _tip;
+  int? get branchTip => _tip;
+  bool _branchChanged = false;
+  bool get branchChanged => _branchChanged;
+  final _selected = <String, String>{};
+  final _pendingParents = <String, Map<int, int>>{};
+
+  List<int>? branchPath(AiChatHistoryEntry? entry, int length) {
+    final parents = _pendingParents[_currentSessionId] ?? entry?.messageParents;
+    if (parents == null || parents.isEmpty) return null;
+    return activePath(length, parents, tip: _tip);
+  }
+
+  List<ChatMessage> branchMessages(
+      AiChatHistoryEntry? entry, List<ChatMessage> all) {
+    final indices = branchPath(entry, all.length);
+    return indices == null ? all : [for (final index in indices) all[index]];
+  }
+
+  bool canContinue(AiChatHistoryEntry entry) {
+    if (_branchChanged) return false;
+    if (entry.messageParents.isEmpty) return true;
+    final tip = _tip ?? entry.messages.length - 1;
+    if (tip < 0 || tip >= entry.messages.length) return false;
+    final question = entry.messageParents[tip] ?? tip - 1;
+    return entry.messages[tip] is AIChatMessage &&
+        question >= 0 &&
+        entry.messages[question] is HumanChatMessage &&
+        (entry.completed ||
+            entry.interruption != null && tip == entry.messages.length - 1);
+  }
+
+  bool selectBranch(AiChatHistoryEntry entry, int tip) {
+    if (isReplying ||
+        _currentSessionId != entry.id ||
+        !identical(
+            ref.read(aiHistoryProvider.notifier).findById(entry.id), entry) ||
+        !entry.branchTips.contains(tip)) {
+      return false;
+    }
+    _selected[entry.id] = entry.messageVersions[tip];
+    _tip = tip;
+    _branchChanged = false;
+    _revision++;
+    _forgetBranch(entry.id);
+    ref.notifyListeners();
+    return true;
+  }
+
+  void _forgetBranch(String id) {
+    SearchAgent.delegates.forget(id);
+    ConversationCompaction.forgetRecall(id);
+    _suggestions.clear(id);
+    _usedMemories.remove(id);
+  }
+
+  void _restoreBranch(AiChatHistoryEntry entry) {
+    final selection = _selected[entry.id];
+    _tip = null;
+    _branchChanged = false;
+    if (selection == null) return;
+    final tips = entry.branchTips;
+    final index = entry.messageVersions.indexOf(selection);
+    if (tips.contains(index)) {
+      _tip = index;
+    } else {
+      _forgetBranch(entry.id);
+      _branchChanged = tips.length > 1;
+      if (!_branchChanged) _selected.remove(entry.id);
+    }
+  }
+
   int _revision = 0;
   int get revision => _revision;
   final _naming = <String>{};
@@ -176,6 +247,8 @@ class AiChat extends _$AiChat {
   void _switchSession(String? id) {
     flushReply();
     _revision++;
+    _tip = null;
+    _branchChanged = false;
     _currentSessionId = id;
     _sessionRoute = null;
   }
@@ -187,6 +260,7 @@ class AiChat extends _$AiChat {
     unawaited(SessionTools(sessionId).clear());
     unawaited(SessionRole(sessionId).select(null));
     _usedMemories.remove(sessionId);
+    _selected.remove(sessionId);
     _deletedSessionIds.add(sessionId);
     _jobs[sessionId]?.stop();
   }
@@ -224,10 +298,18 @@ class AiChat extends _$AiChat {
       if (before == null ||
           after == null ||
           before.messages.length != live.length ||
-          listEquals(before.messages, after.messages)) {
+          (listEquals(before.messages, after.messages) &&
+              mapEquals(before.messageParents, after.messageParents))) {
         return;
       }
 
+      _revision++;
+      if (before.messageParents.isNotEmpty || after.messageParents.isNotEmpty) {
+        if (before.messages.isNotEmpty) {
+          _selected.putIfAbsent(id, () => before.messageVersions.last);
+        }
+        _restoreBranch(after);
+      }
       // Sync can reorder branches. Match cached attachments by message,
       // retaining their decoded local images for display.
       final hydrated = {
@@ -279,6 +361,9 @@ class AiChat extends _$AiChat {
     final sessionId = _ensureSessionId();
     ConversationCompaction.forgetRecall(sessionId);
     _suggestions.clear(sessionId);
+    // Saving a question can yield before the runner captures its destination.
+    // A provider with the same ID in a different grant is a different target.
+    final scope = CloudAi.scope;
     final followRoute = isAiScenarioEnabled(AiScenario.followUp)
         ? getAiRoute(AiScenario.followUp)
         : null;
@@ -308,10 +393,35 @@ class AiChat extends _$AiChat {
               )
             : ChatMessage.humanText(message);
 
-    List<ChatMessage> messages = [
-      ...state.whenOrNull(data: (data) => data) ?? [],
-      humanMessage,
+    final previous = state.valueOrNull ?? const <ChatMessage>[];
+    final branched = entry != null && entry.messageParents.isNotEmpty;
+    final tip = _tip ?? previous.length - 1;
+    if (_branchChanged ||
+        (branched &&
+            (previous.length != entry.messages.length ||
+                !entry.branchTips.contains(tip) ||
+                !canContinue(entry)))) {
+      return Stream.error(StateError('Branch changed or still pending'));
+    }
+    // A regenerated answer to a branched question is a new sibling. When a
+    // stopped request is retried, replace only its unfinished checkpoint.
+    final retry = branched && isRegenerate;
+    final replaceCheckpoint =
+        retry && !entry.completed && tip == previous.length - 1;
+    final parent = retry ? entry.messageParents[tip] ?? tip - 1 : tip;
+    final retained = previous.length - (replaceCheckpoint ? 1 : 0);
+    final messages = [
+      ...previous.take(retained),
+      if (!retry) humanMessage,
     ];
+    final pathHistory = branched
+        ? [
+            for (final i in activePath(previous.length, entry.messageParents,
+                tip: retry ? entry.messageParents[parent] ?? parent - 1 : tip))
+              previous[i]
+          ]
+        : previous;
+    final thisBranch = [...pathHistory, humanMessage];
 
     // Check the minimum required input before saving a draft or queuing any
     // service call. The final fit also includes the selected tools and system
@@ -322,15 +432,13 @@ class AiChat extends _$AiChat {
       final window = AiContextWindow.forProvider(provider);
       try {
         final required =
-            ChatPins(sessionId).protect(messages, [humanMessage], window, 0);
+            ChatPins(sessionId).protect(thisBranch, [humanMessage], window, 0);
         window.fit(required);
       } on AiContextTooLong catch (error, stack) {
         if (isRegenerate && entry != null) loadHistoryEntry(entry);
         return Stream.error(error, stack);
       }
     }
-
-    state = AsyncData(messages);
 
     List<ChatMessage> updatedMessages = [
       ...messages,
@@ -364,36 +472,54 @@ class AiChat extends _$AiChat {
       evidence: {
         if (entry != null)
           for (final pair in entry.evidence.entries)
-            if (pair.key < messages.length - 1) pair.key: pair.value,
+            if (pair.key < retained) pair.key: pair.value,
       },
       sentAt: {
         if (entry != null)
           for (final pair in entry.sentAt.entries)
-            if (pair.key < messages.length - 1) pair.key: pair.value,
+            if (pair.key < retained) pair.key: pair.value,
         if (!isRegenerate)
           messages.length - 1: now
-        else if (entry?.sentAt[messages.length - 1] case final previous?)
-          messages.length - 1: previous,
+        else if (!retry && entry?.sentAt[messages.length - 1] != null)
+          messages.length - 1: entry!.sentAt[messages.length - 1]!,
       },
       usage: {
         if (entry != null)
           for (final pair in entry.usage.entries)
-            if (pair.key < messages.length - 1) pair.key: pair.value,
+            if (pair.key < retained) pair.key: pair.value,
+      },
+      attachmentHashes: {
+        if (entry != null)
+          for (final pair in entry.attachmentHashes.entries)
+            if (pair.key < retained) pair.key: pair.value,
       },
       messageParents: {
         if (entry != null)
           for (final pair in entry.messageParents.entries)
-            if (pair.key < messages.length - 1) pair.key: pair.value,
+            if (pair.key < retained) pair.key: pair.value,
+        if (parent != retained - 1) retained: parent,
       },
       customTitle: entry?.customTitle,
     );
+
+    _selected.remove(sessionId);
+    _tip = null;
+    if (branched) {
+      SearchAgent.delegates.forget(sessionId);
+      _pendingParents[sessionId] = draftEntry.messageParents;
+    }
+    state = AsyncData(retry ? updatedMessages : messages);
 
     Stream<List<ChatMessage>> run() async* {
       final job = _jobs[sessionId] ?? _ReplyJob(route);
       bool current() => !job.stopped && !_deletedSessionIds.contains(sessionId);
       if (!_deletedSessionIds.contains(sessionId)) {
         ChatMeasurement.record?.call('draft');
-        await historyNotifier.upsert(draftEntry);
+        try {
+          await historyNotifier.upsert(draftEntry);
+        } finally {
+          _pendingParents.remove(sessionId);
+        }
       }
 
       yield updatedMessages;
@@ -437,10 +563,10 @@ class AiChat extends _$AiChat {
       try {
         Stream<String> generate() async* {
           if (!current()) return;
+          if (CloudAi.scope != scope) throw AiFailure.stopped;
           // Keep the transcript intact for display and editing. Only a new
           // attachment passed by the composer can send image data.
-          final earlier = ConversationCompaction.textHistory(
-              messages.sublist(0, messages.length - 1));
+          final earlier = ConversationCompaction.textHistory(pathHistory);
           var input = [...earlier, humanMessage];
           // Resolve only selected, still valid notes after compression. Never
           // place one-turn material in saved messages, titles or summaries.
@@ -478,8 +604,8 @@ class AiChat extends _$AiChat {
               scenario == AiScenario.chat &&
               imageBytes == null &&
               entry != null &&
-              entry.messageParents.isEmpty &&
-              messages.length > 1;
+              earlier.isNotEmpty;
+          if (CloudAi.scope != scope) throw AiFailure.stopped;
           yield* aiGenerateStream(
             input,
             sessionId: sessionId,
@@ -489,7 +615,7 @@ class AiChat extends _$AiChat {
               replyOverhead = overhead;
               final fixedOverhead = overhead;
               List<ChatMessage> withPins(List<ChatMessage> prepared) =>
-                  ChatPins(sessionId).protect(messages, prepared,
+                  ChatPins(sessionId).protect(thisBranch, prepared,
                       AiContextWindow.forProvider(provider), fixedOverhead);
               if (!canPrepareHistory) return withPins(input);
               final compact =
@@ -518,7 +644,7 @@ class AiChat extends _$AiChat {
             regenerate: isRegenerate,
             useAgent: scenario == AiScenario.chat,
             sources: sources,
-            isCurrent: current,
+            isCurrent: () => current() && CloudAi.scope == scope,
             runner: job.runner,
             ref: widgetRef,
           );
@@ -572,6 +698,7 @@ class AiChat extends _$AiChat {
           );
           ChatMeasurement.record?.call('final');
           await historyNotifier.upsert(completedEntry);
+          if (CloudAi.scope != scope) return;
           if (completedEntry.completed &&
               !_deletedSessionIds.contains(sessionId) &&
               scenario == AiScenario.chat &&
@@ -587,19 +714,18 @@ class AiChat extends _$AiChat {
               unawaited(MemoryBackground.schedule(
                   sessionId, completedEntry.messages));
             }
-            if (allowCompaction &&
-                completedEntry.messageParents.isEmpty &&
-                replyProvider != null) {
-              unawaited(ConversationCompaction(
-                      sessionId, replyProvider!, completedEntry.messages)
-                  .schedule(
-                      current: () => !_deletedSessionIds.contains(sessionId),
-                      overhead: replyOverhead,
-                      inputTokens: job.runner.lastInputTokens));
+            if (allowCompaction && replyProvider != null) {
+              unawaited(ConversationCompaction(sessionId, replyProvider!, [
+                ...thisBranch,
+                updatedMessages.last
+              ]).schedule(
+                  current: () => !_deletedSessionIds.contains(sessionId),
+                  overhead: replyOverhead,
+                  inputTokens: job.runner.lastInputTokens));
             }
           }
           if (completedEntry.completed &&
-              Prefs().autoChatTitles &&
+              automaticAiTitles &&
               !isRegenerate &&
               entry?.generatedTitle == null &&
               (entry?.customTitle == null || entry?.customTags == null) &&
@@ -652,6 +778,10 @@ class AiChat extends _$AiChat {
         }
       }
     }
+    // A hydrated image contains bytes where the stored transcript uses a
+    // cache URI. Match the selection against the same stored representation.
+    _restoreBranch(
+        ref.read(aiHistoryProvider.notifier).findById(entry.id) ?? entry);
     state = AsyncData(
         List<ChatMessage>.from(_jobs[entry.id]?.latest ?? entry.messages));
   }

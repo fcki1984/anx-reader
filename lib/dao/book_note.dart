@@ -599,7 +599,9 @@ class BookNoteDao extends BaseDao {
     DateTime? from,
     DateTime? to,
   }) async {
-    const thoughts = "type GLOB 'thought:v1:user:*'";
+    // Cloud posts use me. Existing device posts use user. Neither includes AI.
+    const thoughts =
+        "(type GLOB 'thought:v1:user:*' OR type GLOB 'thought:v1:me:*')";
     const discussion = "($thoughts OR type GLOB 'thought:v1:ai:*')";
     final where = [
       'book_id IN (SELECT id FROM tb_books WHERE is_deleted=0)',

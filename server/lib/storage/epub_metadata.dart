@@ -27,9 +27,23 @@ abstract final class EpubMetadataExtractor {
     Uint8List epubBytes, {
     required String fallbackFileName,
   }) {
+    return _extract(InputMemoryStream(epubBytes), fallbackFileName);
+  }
+
+  static ExtractedEpubMetadata fromFile(String path, String fallbackFileName) {
+    final stream = InputFileStream(path);
+    try {
+      return _extract(stream, fallbackFileName);
+    } finally {
+      stream.closeSync();
+    }
+  }
+
+  static ExtractedEpubMetadata _extract(
+      InputStream input, String fallbackFileName) {
     final fallbackTitle = p.basenameWithoutExtension(fallbackFileName);
     try {
-      final archive = ZipDecoder().decodeBytes(epubBytes);
+      final archive = ZipDecoder().decodeStream(input);
       final filesByPath = <String, ArchiveFile>{};
       for (final file in archive.files) {
         if (!file.isFile) continue;
@@ -39,9 +53,9 @@ abstract final class EpubMetadataExtractor {
       }
 
       String? opfPath;
-      final containerFile =
-          filesByPath['META-INF/container.xml'] ?? filesByPath['meta-inf/container.xml'];
-      if (containerFile != null) {
+      final containerFile = filesByPath['META-INF/container.xml'] ??
+          filesByPath['meta-inf/container.xml'];
+      if (containerFile != null && containerFile.size <= 1024 * 1024) {
         final doc = XmlDocument.parse(
           utf8.decode(containerFile.content as List<int>, allowMalformed: true),
         );
@@ -62,8 +76,9 @@ abstract final class EpubMetadataExtractor {
         return ExtractedEpubMetadata(title: fallbackTitle, author: '');
       }
 
-      final opfFile = filesByPath[opfPath] ?? filesByPath[opfPath.toLowerCase()];
-      if (opfFile == null) {
+      final opfFile =
+          filesByPath[opfPath] ?? filesByPath[opfPath.toLowerCase()];
+      if (opfFile == null || opfFile.size > 8 * 1024 * 1024) {
         return ExtractedEpubMetadata(title: fallbackTitle, author: '');
       }
 
@@ -110,7 +125,8 @@ abstract final class EpubMetadataExtractor {
       for (final el in opfDoc.descendants.whereType<XmlElement>()) {
         if (el.name.local.toLowerCase() != 'item') continue;
         final id = el.getAttribute('id')?.trim();
-        final props = (el.getAttribute('properties') ?? '').split(RegExp(r'\s+'));
+        final props =
+            (el.getAttribute('properties') ?? '').split(RegExp(r'\s+'));
         final href = el.getAttribute('href')?.trim();
         final mediaType = el.getAttribute('media-type')?.trim();
         if (href == null || href.isEmpty) continue;
@@ -147,7 +163,7 @@ abstract final class EpubMetadataExtractor {
             : p.posix.normalize(p.posix.join(opfDir, decodedHref));
         final coverFile =
             filesByPath[resolved] ?? filesByPath[resolved.toLowerCase()];
-        if (coverFile != null) {
+        if (coverFile != null && coverFile.size <= 16 * 1024 * 1024) {
           coverBytes = Uint8List.fromList(coverFile.content as List<int>);
           coverExt = _coverExtFrom(decodedHref, coverMediaType);
         }

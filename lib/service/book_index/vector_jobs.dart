@@ -342,6 +342,10 @@ class VectorJobs extends ChangeNotifier {
         stats.bytes += archive.length;
         return;
       }
+      if (cloud.deleted.contains(id)) {
+        _skip(book, VectorSkip.cleared);
+        return;
+      }
     } else if (!complete && remote != null && receive) {
       if (await _index.ensure(book) != key)
         throw const FormatException('Book changed');

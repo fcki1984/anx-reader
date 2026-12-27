@@ -76,7 +76,7 @@ class FollowUpSuggestions {
       if (input.isEmpty) return;
       final provider = resolveAiProvider(loadAiProviders(), AiScenario.followUp,
           override: route);
-      if (provider == null || !provider.hasValidKey) return;
+      if (provider == null || !CloudAi.available(provider)) return;
       bool stillSelected() =>
           current() &&
           sameAiDestination(

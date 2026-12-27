@@ -1,3 +1,5 @@
+import { pdfAssets } from './src/reader/pdfAssets';
+import { readerPaper } from './src/reader/readerPaperPlugin';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +32,7 @@ function serveRepoFoliateJs(): Plugin {
         const cleanUrl = (req.url ?? '/').split('?')[0];
         const rel = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
         const resolved = path.resolve(foliateRoot, rel);
-        if (!resolved.startsWith(foliateRoot) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+        if (!resolved.startsWith(foliateRoot + path.sep) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
           next();
           return;
         }
@@ -43,7 +45,7 @@ function serveRepoFoliateJs(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), serveRepoFoliateJs()],
+  plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), serveRepoFoliateJs()],
   server: {
     proxy: {
       '/api': {

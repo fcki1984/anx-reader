@@ -1,0 +1,176 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:anx_cloud_server/import/anx_dir_importer.dart';
+import 'package:anx_cloud_server/import/book_importer.dart';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/service_vault.dart';
+import 'package:anx_cloud_server/storage/library_backup.dart';
+import 'package:crypto/crypto.dart';
+import 'package:archive/archive.dart';
+import 'package:path/path.dart' as p;
+import 'package:shelf/shelf.dart';
+import 'package:test/test.dart';
+
+void main() {
+  late Directory root;
+  late AnxCloudApp app;
+  late String live, recovery, target;
+  File member(String name) => File(p.join(recovery, name));
+  setUp(() async {
+    root = Directory.systemTemp.createTempSync('anx-full-backup-');
+    live = p.join(root.path, 'live');
+    recovery = p.join(root.path, 'snapshot');
+    target = p.join(root.path, 'restored');
+    app = AnxCloudApp(dataDir: live);
+    final raw =
+        jsonDecode(File('test/fixtures/frozen/export.json').readAsStringSync());
+    final source = p.join(root.path, 'input');
+    for (final e in raw.entries) {
+      if (!e.key.startsWith('anx/')) continue;
+      final f = File(p.join(source, e.key))..parent.createSync(recursive: true);
+      f.writeAsBytesSync(e.value is String
+          ? base64Decode(e.value)
+          : utf8.encode(jsonEncode(e.value)));
+    }
+    final archive =
+        ZipDecoder().decodeBytes(base64Decode(raw['AnxReader-Backup.zip']));
+    File(p.join(source, 'anx', 'database7.db')).writeAsBytesSync(archive.files
+        .singleWhere((f) => f.name.endsWith('app_database.db'))
+        .content);
+    for (final name in ['font/test.ttf', 'bgimg/test.jpg']) {
+      final f = File(p.join(source, 'anx', 'data', name))
+        ..parent.createSync(recursive: true);
+      f.writeAsStringSync(name);
+    }
+    final result = await AnxDirImporter(db: app.db, blobStore: app.blobStore)
+        .importDirectory(source);
+    expect(result.applied, isTrue, reason: result.errors.toString());
+    await app.auth.setMasterPassword('synthetic only');
+    await app.servicesConfig.updateConfig(incoming: {
+      'tts': {'apiKey': 'synthetic-tts'}
+    }, sourceDevice: 'admin');
+  });
+  tearDown(() async {
+    await app.close();
+    root.deleteSync(recursive: true);
+  });
+  test(
+      'restore twice without original data, recover services and assets, revoke old sign-ins',
+      () async {
+    final text = utf8.encode('第一章 合成数据\n原文正文。\n第二章 对照\n测试。');
+    final added = await BookImporter(app.db, app.blobStore, app.comics)
+        .add(fileName: '原件.txt', bytes: text, device: 'browser');
+    expect(added.added, isTrue);
+    final device = await app.auth
+        .issueDeviceToken(deviceName: 'phone', platform: 'android');
+    await app.auth.createWebSession(deviceName: 'web', userAgent: 'test');
+    final req = Request('GET', Uri.parse('http://localhost/'),
+        headers: {'authorization': 'Bearer ${device.token}'});
+    final id = app.db.libraryId;
+    final generations = {app.db.generation};
+    final seq = app.db.latestSeq;
+    await LibraryBackup.create(app.db, recovery);
+    expect(app.auth.authenticateRequest(req, touch: false), isNotNull);
+    expect(member('manifest.json').readAsStringSync(),
+        isNot(contains('synthetic-tts')));
+    expect(member('db/anx_cloud.db').existsSync(), isTrue);
+    await app.close();
+    Directory(live).deleteSync(recursive: true);
+    app = AnxCloudApp(dataDir: p.join(root.path, 'unused'));
+    for (final dest in [target, '$target-b']) {
+      await LibraryBackup.restore(recovery, dest);
+      final next = AnxCloudApp(dataDir: dest);
+      try {
+        expect(next.db.libraryId, id);
+        expect(generations.add(next.db.generation), isTrue);
+        expect(next.db.latestSeq, seq);
+        expect(next.auth.authenticateRequest(req, touch: false), isNull);
+        expect(next.db.db.select('SELECT * FROM web_sessions'), isEmpty);
+        expect(
+            await next.auth
+                .verifyMasterPassword('synthetic only', clientIp: '127.0.0.1'),
+            isTrue);
+        expect(next.servicesConfig.loadRawConfig()['tts']['apiKey'],
+            'synthetic-tts');
+        expect(next.db.getAiHistoryBundle()['conversations'], hasLength(1));
+        expect(next.db.listBooks(), hasLength(2));
+        final source = next.db.db
+            .select('SELECT * FROM book_sources JOIN blobs USING(sha256)')
+            .single;
+        expect(source['filename'], '原件.txt');
+        expect(
+            File(next.blobStore.absolutePath(source['rel_path'] as String))
+                .readAsBytesSync(),
+            text);
+        expect(next.db.getBook(added.book.record.bookKey)!.format, 'epub');
+        expect(next.db.listNotes(), hasLength(1));
+        expect(
+            next.db.db.select('SELECT * FROM assets_registry'), hasLength(2));
+        final files = next.db.db.select('SELECT * FROM blobs');
+        expect(files, hasLength(5));
+        for (final row in files) {
+          final f =
+              File(next.blobStore.absolutePath(row['rel_path'] as String));
+          expect(sha256.convert(f.readAsBytesSync()).toString(), row['sha256']);
+        }
+      } finally {
+        await next.close();
+      }
+    }
+  });
+  test(
+      'missing or wrong service key prevents recovery and never fabricates a new one',
+      () async {
+    const key = 'secrets/services.key';
+    await LibraryBackup.create(app.db, recovery);
+    final k = member(key)..deleteSync();
+    await expectLater(
+        LibraryBackup.restore(recovery, target), throwsFormatException);
+    expect(k.existsSync(), isFalse);
+    k.writeAsBytesSync(List.filled(32, 42));
+    final manifest = member('manifest.json');
+    final doc = jsonDecode(manifest.readAsStringSync());
+    doc['files'][key]['sha256'] =
+        sha256.convert(k.readAsBytesSync()).toString();
+    manifest.writeAsStringSync(jsonEncode(doc));
+    await expectLater(LibraryBackup.restore(recovery, target),
+        throwsA(isA<ServiceKeyUnavailable>()));
+    expect(Directory(target).existsSync(), isFalse);
+    expect(root.listSync().where((d) => d.path.contains('.anx-staging-')),
+        isEmpty);
+  });
+  test(
+      'same-size damaged original, omitted manifest entry and missing source cannot pass',
+      () async {
+    await LibraryBackup.create(app.db, recovery);
+    final manifest = member('manifest.json');
+    final doc = jsonDecode(manifest.readAsStringSync());
+    final String name = (doc['files'] as Map<String, dynamic>)
+        .keys
+        .firstWhere((s) => s.startsWith('blobs/book/'));
+    final f = member(name);
+    final bytes = f.readAsBytesSync();
+    bytes[0] ^= 1;
+    f.writeAsBytesSync(bytes);
+    await expectLater(
+        LibraryBackup.restore(recovery, target), throwsFormatException);
+    doc['files'].remove(name);
+    manifest.writeAsStringSync(jsonEncode(doc));
+    await expectLater(
+        LibraryBackup.restore(recovery, target), throwsFormatException);
+    File(p.join(live, name)).deleteSync();
+    await expectLater(
+        LibraryBackup.create(app.db, target), throwsFormatException);
+    expect(Directory(target).existsSync(), isFalse);
+  });
+  test('cannot overwrite live data or nest a new library inside the snapshot',
+      () async {
+    await LibraryBackup.create(app.db, recovery);
+    await expectLater(LibraryBackup.restore(recovery, live), throwsStateError);
+    await expectLater(
+        LibraryBackup.restore(recovery, p.join(recovery, 'nested')),
+        throwsStateError);
+    await expectLater(LibraryBackup.create(app.db, recovery), throwsStateError);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+}

@@ -27,7 +27,7 @@
     </queries>
 
     <application
-        android:name="${applicationName}"
+        android:name=".AnxApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/title"

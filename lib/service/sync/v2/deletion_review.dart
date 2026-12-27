@@ -47,8 +47,14 @@ class DeletionReview {
     await store.setKv(_pending, null);
   }
 
-  static Future<void> check(SyncMetaStore store, RawSqliteSnapshot before,
-      DeviceStateSnapshot local, SyncV2MergeOutcome merged, HlcClock clock,
+  /// A non-null result identifies a completed decision. Carry the original
+  /// deletion versions to the cloud so a later edit cannot reuse consent.
+  static Future<Map<String, HlcTimestamp>?> check(
+      SyncMetaStore store,
+      RawSqliteSnapshot before,
+      DeviceStateSnapshot local,
+      SyncV2MergeOutcome merged,
+      HlcClock clock,
       {Map<String, String> writerNames = const {}}) async {
     final books = merged.books.values
         .where((b) =>
@@ -71,7 +77,7 @@ class DeletionReview {
       ..sort((a, b) => a.noteKey.compareTo(b.noteKey));
     if (books.isEmpty && notes.isEmpty) {
       await clear(store);
-      return;
+      return null;
     }
     final digest = sha256
         .convert(utf8.encode(jsonEncode([
@@ -143,5 +149,6 @@ class DeletionReview {
               sourcesJson: original.excerptSourcesJson))
           : original.copyWith(deleteHlc: clock.tick());
     }
+    return {for (final book in books) book.bookKey: book.deleteHlc};
   }
 }

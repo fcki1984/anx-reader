@@ -1,6 +1,6 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
-import 'package:anx_reader/enums/sync_protocol.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -18,11 +18,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   const account = {
     'url': 'https://example.test/books',
+    'deviceId': 'phone',
+    'generation': 'test',
     'libraryId': 'lib-a',
     'token': 'tok-a',
   };
   const other = {
     'url': 'https://example.test/books',
+    'deviceId': 'phone',
+    'generation': 'test',
     'libraryId': 'lib-b',
     'token': 'tok-b',
   };
@@ -37,11 +41,16 @@ void main() {
     });
   }
 
+  Future<void> switchTo(Map<String, dynamic> account) async {
+    await LibraryWorkspace.scheduleCloud(account);
+    LibraryWorkspace.simulateRestart();
+    await prefs.initPrefs();
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     prefs = Prefs();
-    await prefs.initPrefs();
-    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
+    await switchTo(account);
     prefs.saveCloudSyncEnabled(true);
     prefs.syncGeneralSettings = true;
     calls = 0;
@@ -71,14 +80,14 @@ void main() {
     expect(tracker.changedChats.single.title, 'First');
     prefs.saveCloudSyncEnabled(false);
     tracker.markCoreDirty(bookId: 9);
-    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
+    await switchTo(other);
     expect(tracker.hasUnsyncedChanges, isFalse);
     expect(tracker.changedBooks, isEmpty);
     expect(tracker.changedChats, isEmpty);
     prefs.saveCloudSyncEnabled(true);
     tracker.markCoreDirty(bookId: 11);
     tracker.markSyncedUpTo(tracker.localRevision, clearAiHistory: true);
-    prefs.setSyncInfo(SyncProtocol.anxCloud, {...account, 'token': 'rotated'});
+    await switchTo({...account, 'token': 'rotated'});
     expect(tracker.changedBooks.keys, [9]);
     expect(tracker.changedChats.single.title, 'First');
     monitor.stop();
@@ -129,7 +138,7 @@ void main() {
     await tester.pump(delay);
     expect(calls, 1);
     prefs.ttsVolume = 0.1;
-    prefs.annotationColor = 'device-only';
+    await prefs.prefs.setString('deviceOnlyPreference', 'local');
     await prefs.prefs.setString('aiConfig_test', 'private');
     await tester.pump(delay);
     expect(monitor.capture().hasChanges, false);
@@ -197,6 +206,7 @@ void main() {
       'direct store changes debounce and disabled definitions stay local',
       (tester) async {
     final scope = ReadingData.account!;
+    await ReadingData.roles.enable(scope, false);
     for (final kind in [
       ReadingData.skills,
       ReadingData.replacements,
@@ -235,19 +245,21 @@ void main() {
 
   testWidgets('a timer and a late success cannot cross accounts',
       (tester) async {
-    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
+    await switchTo(other);
     prefs.syncGeneralSettings = true;
     acknowledge();
-    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
+    await switchTo(account);
     watch();
     prefs.aiCustomSystemPrompt = 'changed under A';
     final uploading = monitor.capture();
-    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
+    await switchTo(other);
+    prefs.autoSync = false;
+    prefs.aiCustomSystemPrompt = 'separate change under B';
     acknowledge(uploading);
     await tester.pump(delay);
     expect(calls, 0);
     expect(monitor.capture().hasChanges, true);
-    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
+    await switchTo(account);
     expect(monitor.capture().hasChanges, true);
     prefs.aiCustomSystemPrompt = 'later edit';
     prefs.autoSync = false;
@@ -296,7 +308,7 @@ void main() {
     prefs.aiCustomSystemPrompt = 'another edit';
     monitor.refreshPendingChanges();
     expect(monitor.pendingChanges.value.keys, [SyncV2Module.settings]);
-    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
+    await switchTo(other);
     expect(monitor.pendingChanges.value, isEmpty);
     await tester.pump(delay);
     expect(calls, 0);

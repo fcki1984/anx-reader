@@ -17,6 +17,7 @@ class BookCitation {
   const BookCitation(
       {required this.number,
       this.source,
+      this.snapshot,
       required this.locator,
       required this.digest,
       required this.chapter,
@@ -24,6 +25,9 @@ class BookCitation {
       required this.end});
   final int number;
   final CitationBook? source;
+
+  /// Saved web excerpts have no verified native index offsets.
+  final String? snapshot;
   final String locator;
   final String digest;
   final String chapter;
@@ -78,6 +82,7 @@ class BookCitation {
         'number': number,
         if (source case final s?)
           'source': {'fingerprint': s.fingerprint, 'title': s.title},
+        if (snapshot != null) 'snapshot': snapshot,
         'locator': locator,
         'digest': digest,
         'chapter': chapter,
@@ -111,7 +116,20 @@ class BookCitation {
           RegExp(r'^[a-f0-9]{64}$').hasMatch(d) &&
           a >= 0 &&
           a < b) {
+        final text = map['snapshot'];
+        if (text != null &&
+            (text is! String ||
+                source == null ||
+                text.isEmpty ||
+                text.length > 8192 ||
+                a != 0 ||
+                b != text.length ||
+                l != 'anx-web:$d' ||
+                d != sha256.convert(utf8.encode(text)).toString())) {
+          throw const FormatException('Invalid web citation');
+        }
         return BookCitation(
+            snapshot: text as String?,
             source: source,
             number: n,
             locator: l,

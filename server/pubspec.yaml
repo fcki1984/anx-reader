@@ -9,10 +9,14 @@ environment:
 dependencies:
   anx_sync_core:
     path: ../packages/anx_sync_core
-  archive: ^4.0.7
+  archive: ^4.8.0
+  charset: ^2.0.1
   args: ^2.6.0
+  collection: ^1.19.0
   crypto: ^3.0.6
-  http: ^1.3.0
+  cryptography: ^2.9.0
+  http: ^1.6.0
+  image: ^4.13.1
   mime: ^2.0.0
   path: ^1.9.0
   shelf: ^1.4.2

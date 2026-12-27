@@ -1,3 +1,24 @@
+import { CustomPalette } from '../components/CustomPalette';
+import { ReaderHelp } from '../components/ReaderHelp';
+import { CloudStoragePanel } from '../components/CloudStoragePanel';
+import { SharedTranslationSettings } from '../components/SharedTranslationSettings';
+import { ProviderDetails, clearKeys } from '../components/ProviderDetails';
+import { AutomaticMemory } from '../components/PersonalMemory';
+import { ShelfAppearance } from '../components/ShelfAppearance';
+import { MessageInputSetting } from '../components/MessageInput';
+import { TranslationLanguages } from '../components/TranslationLanguages';
+import { useSharedPreferences } from '../theme/sharedPreferences';
+import { memorySettings } from '../api/personalMemory';
+import { compressionOptions } from '../api/compaction';
+import { assistanceOptions } from '../components/TurnAssistance';
+import { ModelRoutes, dependentUses, modelList, type Routes, type Efforts } from '../components/ModelRoutes';
+import { MineruSettings } from '../reader/MineruSettings';
+import { SpeechSettings } from '../components/SpeechSettings';
+import { CompanionSettings } from '../components/CompanionSettings';
+import { CompressionSettings } from '../components/CompressionSettings';
+import { ReadingRulesPanel } from '../reader/ReadingRulesPanel';
+import { EpubStylePanel } from '../reader/EpubStylePanel';
+import { ComicDefaults } from '../reader/ComicSettings';
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,7 +33,6 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  Replace,
   Search,
   ShieldOff,
   Smartphone,
@@ -20,10 +40,10 @@ import {
   Trash2,
   Type,
   Upload,
-  Volume2,
 } from 'lucide-react';
-import { api } from '../api/client';
-import type { AiProviderConfig, TranslateServiceConfig, TtsServiceConfig } from '../api/types';
+import { api, ApiError, requestJson } from '../api/client';
+import { triggerDownload } from '../reader/locators';
+import type { AiProviderConfig, CloudServicesConfig, TranslateServiceConfig } from '../api/types';
 import { READER_PALETTES, type PaletteId, type ThemeModePref } from '../theme/readerPalette';
 import { useAnxTheme } from '../theme/ThemeContext';
 
@@ -31,37 +51,49 @@ interface SettingsPageProps {
   onLoggedOut: () => void;
 }
 
-interface ReplacementRule {
-  pattern: string;
-  replacement: string;
-  isRegex: boolean;
-  enabled: boolean;
-}
-
 export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
-  const { prefs, updatePrefs, syncFromCloud } = useAnxTheme();
+  const { prefs, updatePrefs: applyPrefs, syncFromCloud, saving, failed } = useAnxTheme();
   const queryClient = useQueryClient();
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const archiveSummary = useQuery({
+    queryKey: ['legacyReading', 'summary'],
+    queryFn: () => requestJson<{ hasItems: boolean }>('/api/legacy-reading?summary=1'),
+  });
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [serviceNotice, setServiceNotice] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
+  const updatePrefs = (patch: Parameters<typeof applyPrefs>[0]) => {
+    setSyncNotice(null);
+    applyPrefs(patch);
+  };
+
   // Local editable drafts for M4 Cloud Services (API keys are masked on load and write-only!)
   const [providers, setProviders] = useState<AiProviderConfig[]>([]);
+  const [rpm, setRpm] = useState(0);
+  const [routes, setRoutes] = useState<Routes>({});
+  const [efforts, setEfforts] = useState<Efforts>({});
   const [activeProviderId, setActiveProviderId] = useState('');
+  const translation = useSharedPreferences('translation');
+  const [requirements, setRequirements] = useState<string>();
   const [translateDraft, setTranslateDraft] = useState<TranslateServiceConfig | null>(null);
-  const [ttsDraft, setTtsDraft] = useState<TtsServiceConfig | null>(null);
-  const [newRulePattern, setNewRulePattern] = useState('');
-  const [newRuleReplacement, setNewRuleReplacement] = useState('');
-  const [newRuleRegex, setNewRuleRegex] = useState(false);
-
+  const [searchDraft, setSearchDraft] = useState({ baseUrl: '', apiKey: '', clearApiKey: false });
+  const [section, setSection] = useState('外观');
+  const scroller = useRef<HTMLDivElement>(null);
+  const archive = useQuery({
+    queryKey: ['legacyReading'],
+    queryFn: api.legacyReading,
+    enabled: section === '历史资料',
+  });
   const devicesQuery = useQuery({
     queryKey: ['devices'],
     queryFn: () => api.listDevices(),
+    enabled: section === '设备',
   });
   const fontsQuery = useQuery({
     queryKey: ['assets', 'font'],
     queryFn: () => api.listAssets('font'),
+    enabled: section === '阅读',
   });
   const servicesQuery = useQuery({
     queryKey: ['servicesConfig'],
@@ -70,30 +102,57 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   const searchStatusQuery = useQuery({
     queryKey: ['searchStatus'],
     queryFn: () => api.getSearchStatus(),
+    refetchInterval: (q) => (q.state.data?.indexing ? 1000 : false),
+    enabled: section === '服务',
   });
-  const replacementsQuery = useQuery({
-    queryKey: ['readingData', 'replacements'],
-    queryFn: () => api.listReadingData<ReplacementRule>('replacements'),
-  });
-  const prefsQuery = useQuery({
-    queryKey: ['cloudPreferences'],
-    queryFn: () => api.getAllPreferences(),
-  });
-
-  useEffect(() => {
-    if (!servicesQuery.data) return;
-    setProviders(servicesQuery.data.ai.providers.map((p) => ({ ...p, apiKey: '' })));
-    setActiveProviderId(servicesQuery.data.ai.activeProviderId);
-    setTranslateDraft({ ...servicesQuery.data.translate, apiKey: '' });
-    setTtsDraft({ ...servicesQuery.data.tts, apiKey: '' });
-  }, [servicesQuery.data]);
+  // Secret fields are write-only. Pin the version the reader was editing.
+  // SSE/refocus must never replace a half-entered key or rebase it onto a
+  // different destination. A save for one section leaves the others intact.
+  type Section = 'ai' | 'translate' | 'search' | 'tts' | 'mineru';
+  const dirty = useRef(new Set<Section>());
+  const [basis, setBasis] = useState<CloudServicesConfig>();
+  const [reloadId, setReloadId] = useState(0);
+  const mark = (key: Section) => {
+    setServiceNotice(null);
+    dirty.current.add(key);
+  };
+  const adopt = (data: CloudServicesConfig, reset = false) => {
+    if (reset) {
+      dirty.current.clear();
+      setReloadId((n) => n + 1);
+      setRequirements(undefined);
+    }
+    setBasis(data);
+    if (!dirty.current.has('ai')) {
+      setProviders(
+        data.ai.providers.map((p) => ({
+          ...p,
+          apiKey: '',
+          models: p.models?.filter((m) => m !== p.model),
+        })),
+      );
+      setActiveProviderId(data.ai.activeProviderId);
+      setRpm(data.ai.rpm ?? 0);
+      setRoutes({});
+      setEfforts({});
+    }
+    if (!dirty.current.has('translate')) setTranslateDraft({ ...data.translate, apiKey: '' });
+    if (!dirty.current.has('search')) {
+      setSearchDraft({ baseUrl: data.search?.baseUrl ?? '', apiKey: '', clearApiKey: false });
+    }
+  };
 
   const revokeMut = useMutation({
     mutationFn: (id: string) => api.revokeDevice(id),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['devices'] }),
   });
 
+  const rename = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => api.renameDevice(id, name),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['devices'] }),
+  });
   const backupMut = useMutation({
+    onMutate: () => setBackupNotice(null),
     mutationFn: () => api.createBackup(),
     onSuccess: (res) => {
       setBackupNotice(
@@ -102,18 +161,54 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     },
   });
 
-  const saveServicesMut = useMutation({
-    mutationFn: (payload: Parameters<typeof api.updateServicesConfig>[0]) =>
-      api.updateServicesConfig(payload),
+  const resetLocked = useMutation({
+    mutationFn: api.resetLockedServices,
     onSuccess: () => {
-      setServiceNotice('服务配置已加密托管至云端服务端（密钥不会返回前端）。');
-      void queryClient.invalidateQueries({ queryKey: ['servicesConfig'] });
+      void servicesQuery.refetch();
     },
-    onError: (e) => setServiceNotice(`保存失败：${String(e)}`),
+  });
+  const locked =
+    servicesQuery.error instanceof ApiError && servicesQuery.error.code === 'service_key_unavailable';
+  const saveServicesMut = useMutation({
+    mutationFn: (payload: Partial<CloudServicesConfig>) => {
+      if (!basis) throw new Error('请先读取服务设置。');
+      return api.updateServicesConfig({ ...payload, revision: basis.revision });
+    },
+    onSuccess: ({ config }, patch) => {
+      for (const key of dirty.current) {
+        if (key in patch) dirty.current.delete(key);
+      }
+      adopt(config);
+      queryClient.setQueryData<CloudServicesConfig>(['servicesConfig'], (current) =>
+        (current?.revision ?? 0) > (config.revision ?? 0) ? current : { ...current, ...config },
+      );
+      setServiceNotice('已保存到当前云库。密钥仅由服务器保管。');
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'services_changed') {
+        void servicesQuery.refetch();
+        setServiceNotice('另一端已更新服务设置。当前草稿已保留。');
+      } else setServiceNotice('保存失败：' + String(e));
+    },
+  });
+  const latest = servicesQuery.data;
+  const newer = !!basis && !!latest && (latest.revision ?? 0) > (basis.revision ?? 0);
+  useEffect(() => {
+    if (latest && (!basis || (newer && !dirty.current.size && !saveServicesMut.isPending))) {
+      adopt(latest);
+    }
+  }, [latest, basis, newer, saveServicesMut.isPending]);
+  const conflict = newer && !saveServicesMut.isPending && !!dirty.current.size;
+  const cannotSave = saveServicesMut.isPending || conflict || !basis || servicesQuery.isError;
+  const editing = (key: Section) => ({
+    onChangeCapture: () => {
+      mark(key);
+    },
+    disabled: saveServicesMut.isPending || !basis,
   });
 
   const testAiMut = useMutation({
-    mutationFn: (providerId?: string) => api.testAiProvider(providerId),
+    mutationFn: (providerId?: string) => api.testAiProvider(providerId, basis?.revision),
     onSuccess: (res) =>
       setServiceNotice(`AI 连通测试成功：${res.model}（${res.latencyMs} ms）· ${res.preview}`),
     onError: (e) => setServiceNotice(`AI 连通测试失败：${String((e as Error).message || e)}`),
@@ -121,33 +216,24 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
 
   const clearTranslateCacheMut = useMutation({
     mutationFn: () => api.clearTranslateCache(),
-    onSuccess: () => setServiceNotice('云端译文 SQLite 缓存已清空。'),
+    onSuccess: () => setServiceNotice('云库译文缓存已清空。'),
+    onError: () => setServiceNotice('暂时无法清除译文缓存，请重试。'),
   });
 
   const reindexMut = useMutation({
     mutationFn: () => api.reindexSearch(true),
+    onMutate: () => {
+      queryClient.setQueryData(['searchStatus'], { ...searchStatusQuery.data, indexing: true });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['searchStatus'] });
+      void queryClient.invalidateQueries({ queryKey: ['globalSearch'] });
+    },
     onSuccess: (res) => {
       setServiceNotice(
-        `FTS5 全库索引已重建：已索引 ${res.indexedBooks}/${res.totalBooks} 本书，共 ${res.totalPassages} 个正文段落。`,
+        `已索引 ${res.indexedBooks}/${res.totalBooks} 本书，共 ${res.totalPassages} 个正文段落。`,
       );
-      void queryClient.invalidateQueries({ queryKey: ['searchStatus'] });
     },
-  });
-
-  const saveRuleMut = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: ReplacementRule }) =>
-      api.upsertReadingData('replacements', id, data),
-    onSuccess: () => {
-      setNewRulePattern('');
-      setNewRuleReplacement('');
-      setNewRuleRegex(false);
-      void queryClient.invalidateQueries({ queryKey: ['readingData', 'replacements'] });
-    },
-  });
-
-  const deleteRuleMut = useMutation({
-    mutationFn: (id: string) => api.deleteReadingData('replacements', id),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['readingData', 'replacements'] }),
   });
 
   const deleteFontMut = useMutation({
@@ -156,20 +242,43 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   });
 
   const handleUploadFont = async (file: File) => {
-    await api.uploadAsset('font', file);
+    try {
+      await api.uploadAsset('font', file);
+    } catch {
+      setServiceNotice('字体上传失败，请检查文件类型和网络。');
+      return;
+    }
     void queryClient.invalidateQueries({ queryKey: ['assets', 'font'] });
   };
 
   const handleLogout = async () => {
     try {
       await api.logout();
-    } finally {
       onLoggedOut();
+    } catch {
+      setServiceNotice('退出失败，请联网后重试。');
     }
   };
 
+  const providerImpact = (id: string) => {
+    const memory = memorySettings();
+    const uses = dependentUses(
+      id,
+      activeProviderId,
+      { ...basis?.ai.routes, ...routes },
+      {
+        智能追问: assistanceOptions().followUp,
+        自动记忆: memory.enabled ? memory.route : '',
+        会话压缩: compressionOptions().route,
+      },
+    );
+    return uses.length
+      ? '当前用于' + uses.join('、') + '。保存后这些用途需重新配置，也请检查单独指定过模型的会话。'
+      : '';
+  };
   const handleAddProvider = () => {
-    const id = `provider_${Date.now()}`;
+    mark('ai');
+    const id = 'provider_' + crypto.randomUUID();
     setProviders((prev) => [
       ...prev,
       {
@@ -183,24 +292,20 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         apiKey: '',
       },
     ]);
-    setActiveProviderId(id);
+    if (!activeProviderId) setActiveProviderId(id);
   };
 
-  const syncedGroupNames = Object.keys(prefsQuery.data?.preferences ?? {});
-
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="anx-settings mx-auto flex h-full w-full max-w-5xl flex-col overflow-hidden">
       <header className="flex items-center justify-between px-5 pb-3 pt-4">
-        <div>
+        <div className="flex items-center">
           <h1 className="font-semibold text-[24px]">设置</h1>
-          <div className="text-[12.5px] opacity-65">
-            外观、AI / 翻译 / 朗读服务端托管代理、正文替换与全量跨端偏好同步
-          </div>
+          <ReaderHelp />
         </div>
         <button
           type="button"
           onClick={() => void handleLogout()}
-          className="flex items-center gap-1.5 rounded-full border px-4 py-2 text-[13.5px] font-medium"
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 py-2 text-[13.5px] font-medium"
           style={{
             borderColor: 'var(--anx-outline-variant)',
             backgroundColor: 'var(--anx-surface-container)',
@@ -211,158 +316,306 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         </button>
       </header>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-5 pb-10">
-        {serviceNotice && (
-          <div
-            data-testid="settings-service-notice"
-            className="rounded-2xl border px-4 py-2.5 text-[13px]"
-            style={{
-              backgroundColor: 'var(--anx-primary-container)',
-              color: 'var(--anx-on-primary-container)',
-              borderColor: 'var(--anx-primary)',
+      <div className="flex flex-wrap gap-1 px-3 pb-3" role="group" aria-label="设置分类">
+        {[
+          '外观',
+          '阅读',
+          'AI',
+          '服务',
+          '设备',
+          ...(archiveSummary.data?.hasItems || archiveSummary.isError || section === '历史资料'
+            ? ['历史资料']
+            : []),
+        ].map((name) => (
+          <button
+            type="button"
+            className="rounded-full px-3 text-sm"
+            key={name}
+            aria-pressed={section === name}
+            onClick={() => {
+              setSection(name);
+              setServiceNotice(null);
+              scroller.current?.scrollTo(0, 0);
             }}
           >
-            {serviceNotice}
-          </div>
+            {name}
+          </button>
+        ))}
+      </div>
+      {conflict && (section === 'AI' || section === '服务') && (
+        <div
+          role="alert"
+          className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm"
+        >
+          <span>另一端更新了服务设置。已保留当前输入，保存前请重新核对。</span>
+          <button
+            type="button"
+            className="font-semibold underline"
+            onClick={() => {
+              if (latest && window.confirm('重新读取会丢弃本页尚未保存的服务设置及密钥。继续吗？')) {
+                adopt(latest, true);
+                setServiceNotice(null);
+              }
+            }}
+          >
+            重新读取服务设置
+          </button>
+        </div>
+      )}
+      {serviceNotice && !conflict && (
+        <div
+          role="status"
+          data-testid="settings-service-notice"
+          className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border px-4 text-sm sm:mx-5"
+          style={{
+            backgroundColor: 'var(--anx-primary-container)',
+            color: 'var(--anx-on-primary-container)',
+            borderColor: 'var(--anx-primary)',
+          }}
+        >
+          <span>{serviceNotice}</span>
+          <button type="button" onClick={() => setServiceNotice(null)}>
+            关闭
+          </button>
+        </div>
+      )}
+
+      <div ref={scroller} className="flex-1 space-y-4 overflow-y-auto px-3 pb-10 sm:px-5">
+        {servicesQuery.isError && !locked && (
+          <p role="alert">
+            服务设置读取失败。<button onClick={() => void servicesQuery.refetch()}>重试</button>
+          </p>
         )}
-
-        {/* 1. Appearance (1:1 ReaderPalette + OLED + E-Ink + Reduce Motion + Cloud Sync) */}
-        <section className="anx-panel p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold text-[16px]">
-              <Palette size={18} style={{ color: 'var(--anx-primary)' }} />
-              外观与阅读配色（与设备端 1:1 同步规范）
+        {locked && (
+          <section role="alert" className="anx-panel space-y-3 p-4">
+            <h2 className="text-base font-semibold">服务配置无法解锁</h2>
+            <p className="text-sm leading-relaxed">
+              书籍和笔记仍可使用。请先在服务器恢复 <code className="inline-block">secrets/services.key</code>
+              ，再重新检查。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="rounded-xl px-4 py-2.5 text-sm font-medium"
+                style={{ background: 'var(--anx-primary)', color: 'var(--anx-on-primary)' }}
+                disabled={servicesQuery.isFetching || resetLocked.isPending}
+                onClick={() => void servicesQuery.refetch()}
+              >
+                重新检查
+              </button>
+              <button
+                type="button"
+                className="px-2 py-2.5 text-sm underline"
+                disabled={servicesQuery.isFetching || resetLocked.isPending}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      '重新配置将停用原有的 AI、翻译与朗读设置。旧密文仍保留在服务器上，确定继续？',
+                    )
+                  )
+                    resetLocked.mutate();
+                }}
+              >
+                重新配置服务
+              </button>
             </div>
-            <button
-              type="button"
-              data-testid="settings-sync-prefs-btn"
-              onClick={async () => {
-                const ok = await syncFromCloud();
-                void queryClient.invalidateQueries({ queryKey: ['cloudPreferences'] });
-                setSyncNotice(ok ? '已从云端拉取最新偏好设置。' : '当前云端暂无覆盖配置，已保持本机偏好。');
-              }}
-              className="flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px]"
-              style={{ borderColor: 'var(--anx-outline-variant)' }}
-            >
-              <Cloud size={14} style={{ color: 'var(--anx-primary)' }} />
-              从云端同步偏好
-            </button>
-          </div>
-
-          {syncNotice && (
-            <div className="mb-3 rounded-xl px-3 py-1.5 text-[12.5px] opacity-80" style={{ backgroundColor: 'var(--anx-surface)' }}>
-              {syncNotice} · 云端已同步分组：{syncedGroupNames.length > 0 ? syncedGroupNames.join('、') : 'web_appearance'}
+            {resetLocked.isError && <p>未重置，请检查服务器密钥文件或刷新页面。</p>}
+          </section>
+        )}
+        {section === '外观' && (
+          <section className="anx-panel p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-[16px]">
+                <Palette size={18} style={{ color: 'var(--anx-primary)' }} />
+                外观与导航
+              </div>
+              <button
+                type="button"
+                data-testid="settings-sync-prefs-btn"
+                onClick={async () => {
+                  const state = await syncFromCloud();
+                  setSyncNotice(
+                    {
+                      applied: '已应用当前书库的网页外观。',
+                      empty: '云端还没有网页外观设置，已保留本机设置。',
+                      failed: '暂时无法读取云端设置，请稍后重试。',
+                    }[state],
+                  );
+                }}
+                className="flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px]"
+                style={{ borderColor: 'var(--anx-outline-variant)' }}
+              >
+                <Cloud size={14} style={{ color: 'var(--anx-primary)' }} />
+                从云端读取
+              </button>
             </div>
-          )}
 
-          <div className="mb-4">
-            <div className="mb-2 text-[13px] opacity-75">主题色板</div>
-            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
-              {(Object.keys(READER_PALETTES) as PaletteId[]).map((id) => {
-                const p = READER_PALETTES[id];
-                const active = prefs.paletteId === id;
-                return (
+            <p role="status" className="mb-3 text-sm">
+              {failed
+                ? '设置未能同步。请检查网络或在原生端核对冲突。'
+                : saving
+                  ? '正在保存…'
+                  : '外观与导航随云库同步。减少动画和选文操作标签仅在此浏览器生效。'}
+            </p>
+            {syncNotice && (
+              <div
+                className="mb-3 rounded-xl px-3 py-1.5 text-[12.5px] opacity-80"
+                style={{ backgroundColor: 'var(--anx-surface)' }}
+              >
+                {syncNotice}
+              </div>
+            )}
+
+            <div className="mb-4">
+              <div className="mb-2 text-[13px] opacity-75">主题色板</div>
+              <div className="grid grid-cols-3 gap-2 lg:grid-cols-6">
+                {(Object.keys(READER_PALETTES) as PaletteId[]).map((id) => {
+                  const p = READER_PALETTES[id];
+                  const active = prefs.paletteId === id;
+                  return (
+                    <button
+                      key={id}
+                      aria-pressed={active}
+                      type="button"
+                      onClick={() => updatePrefs({ paletteId: id })}
+                      className="flex items-center justify-center gap-1 rounded-xl border px-1 py-2 text-[13px] font-medium"
+                      style={{
+                        backgroundColor: active ? 'var(--anx-primary-container)' : 'var(--anx-surface)',
+                        borderColor: active ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
+                      }}
+                    >
+                      <span
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
+                        style={{ backgroundColor: p.seed }}
+                      >
+                        {active && <Check size={12} />}
+                      </span>
+                      <span>{p.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <CustomPalette
+                key={prefs.paletteId}
+                id={prefs.paletteId}
+                disabled={prefs.eInk || saving}
+                apply={(paletteId) => updatePrefs({ paletteId })}
+              />
+            </div>
+
+            <div className="mb-4">
+              <div className="mb-2 text-[13px] opacity-75">明暗模式</div>
+              <div
+                className="inline-flex rounded-full p-0.5 text-[13px]"
+                style={{ backgroundColor: 'var(--anx-surface)' }}
+              >
+                {(
+                  [
+                    ['system', '跟随系统'],
+                    ['light', '浅色'],
+                    ['dark', '深色'],
+                  ] as Array<[ThemeModePref, string]>
+                ).map(([mode, label]) => (
                   <button
-                    key={id}
+                    key={mode}
+                    aria-pressed={prefs.themeMode === mode}
                     type="button"
-                    onClick={() => updatePrefs({ paletteId: id })}
-                    className="flex items-center gap-2 rounded-xl border px-3 py-2 text-[13px] font-medium"
+                    onClick={() => updatePrefs({ themeMode: mode })}
+                    className="rounded-full px-3 py-1.5 font-medium"
                     style={{
-                      backgroundColor: active
-                        ? 'var(--anx-primary-container)'
-                        : 'var(--anx-surface)',
-                      borderColor: active
-                        ? 'var(--anx-primary)'
-                        : 'var(--anx-outline-variant)',
+                      backgroundColor:
+                        prefs.themeMode === mode ? 'var(--anx-primary-container)' : 'transparent',
+                      color:
+                        prefs.themeMode === mode
+                          ? 'var(--anx-on-primary-container)'
+                          : 'var(--anx-on-surface-variant)',
                     }}
                   >
-                    <span
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
-                      style={{ backgroundColor: p.seed }}
-                    >
-                      {active && <Check size={12} />}
-                    </span>
-                    <span>{p.label}</span>
+                    {label}
                   </button>
-                );
-              })}
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div className="mb-4">
-            <div className="mb-2 text-[13px] opacity-75">明暗模式</div>
-            <div className="inline-flex rounded-full p-0.5 text-[13px]" style={{ backgroundColor: 'var(--anx-surface)' }}>
-              {(
-                [
-                  ['system', '跟随系统'],
-                  ['light', '浅色'],
-                  ['dark', '深色'],
-                ] as Array<[ThemeModePref, string]>
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => updatePrefs({ themeMode: mode })}
-                  className="rounded-full px-4 py-1.5 font-medium"
-                  style={{
-                    backgroundColor:
-                      prefs.themeMode === mode
-                        ? 'var(--anx-primary-container)'
-                        : 'transparent',
-                    color:
-                      prefs.themeMode === mode
-                        ? 'var(--anx-on-primary-container)'
-                        : 'var(--anx-on-surface-variant)',
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <ToggleRow
+                label="纯黑 OLED 深色模式"
+                desc="深色主题下背景使用纯黑 #000000"
+                checked={prefs.trueDark}
+                onChange={(v) => updatePrefs({ trueDark: v })}
+              />
+              <ToggleRow
+                label="墨水屏 E-Ink 模式"
+                desc="纯白底黑字、高对比边框、关闭全部过渡动画"
+                checked={prefs.eInk}
+                onChange={(v) => updatePrefs({ eInk: v })}
+              />
+              <ToggleRow
+                label="开书动画"
+                desc="从书架打开时显示。墨水屏或减少动画时暂停。"
+                checked={prefs.openBookAnimation}
+                onChange={(v) => updatePrefs({ openBookAnimation: v })}
+              />
+              <ToggleRow
+                label="减少动画"
+                desc="关闭界面与翻页附加过渡"
+                checked={prefs.reduceMotion}
+                onChange={(v) => updatePrefs({ reduceMotion: v })}
+              />
+              <ToggleRow
+                label="选文操作标签"
+                desc="在选文菜单的图标旁显示操作名称"
+                checked={prefs.showActionLabels}
+                onChange={(v) => updatePrefs({ showActionLabels: v })}
+              />
+              <ToggleRow
+                label="滚动时隐藏底栏"
+                desc="在窄屏上向上滚动即可恢复"
+                checked={prefs.autoHideBottomBar}
+                onChange={(v) => updatePrefs({ autoHideBottomBar: v })}
+              />
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <ToggleRow
-              label="纯黑 OLED 深色模式"
-              desc="深色主题下背景使用纯黑 #000000"
-              checked={prefs.trueDark}
-              onChange={(v) => updatePrefs({ trueDark: v })}
-            />
-            <ToggleRow
-              label="墨水屏 E-Ink 模式"
-              desc="纯白底黑字、高对比边框、关闭全部过渡动画"
-              checked={prefs.eInk}
-              onChange={(v) => updatePrefs({ eInk: v })}
-            />
-            <ToggleRow
-              label="减少动画"
-              desc="关闭界面与翻页附加过渡"
-              checked={prefs.reduceMotion}
-              onChange={(v) => updatePrefs({ reduceMotion: v })}
-            />
-            <ToggleRow
-              label="显示统计 / AI / 笔记导航栏"
-              desc="与设备端导航栏定制一致"
-              checked={prefs.showStatisticsTab && prefs.showNotesTab}
-              onChange={(v) =>
-                updatePrefs({
-                  showStatisticsTab: v,
-                  showAiTab: v,
-                  showNotesTab: v,
-                })
-              }
-            />
-          </div>
-        </section>
-
-        {/* 2. M4 AI Providers (Server-side Secret Proxy) */}
-        <section className="anx-panel p-5">
+            <div className="mt-4 grid grid-cols-1 gap-2 lg:grid-cols-3">
+              <ToggleRow
+                label="显示统计"
+                checked={prefs.showStatisticsTab}
+                onChange={(v) => updatePrefs({ showStatisticsTab: v })}
+              />
+              <ToggleRow
+                label="显示 AI"
+                checked={prefs.showAiTab}
+                onChange={(v) => updatePrefs({ showAiTab: v })}
+              />
+              <ToggleRow
+                label="显示笔记"
+                checked={prefs.showNotesTab}
+                onChange={(v) => updatePrefs({ showNotesTab: v })}
+              />
+            </div>
+            <ShelfAppearance />
+          </section>
+        )}
+        {section === '阅读' && (
+          <>
+            <section className="anx-panel p-4">
+              <h2 className="font-semibold">默认排版与阅读主题</h2>
+              <EpubStylePanel />
+            </section>
+            <ComicDefaults />
+            <ReadingRulesPanel />
+          </>
+        )}
+        {section === 'AI' && <MessageInputSetting />}
+        {section === 'AI' && <CompanionSettings />}
+        {section === 'AI' && <AutomaticMemory />}
+        {section === 'AI' && <CompressionSettings />}
+        <fieldset {...editing('ai')} hidden={section !== 'AI' || locked} className="anx-panel min-w-0 p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-[16px]">
               <Sparkles size={18} style={{ color: 'var(--anx-primary)' }} />
-              AI 供应商与模型代理（API Key 仅存于服务端）
+              AI 服务与模型
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleAddProvider}
@@ -375,8 +628,19 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               <button
                 type="button"
                 data-testid="settings-test-ai-btn"
-                disabled={testAiMut.isPending}
-                onClick={() => testAiMut.mutate(activeProviderId)}
+                disabled={
+                  !activeProviderId ||
+                  dirty.current.has('ai') ||
+                  testAiMut.isPending ||
+                  cannotSave ||
+                  !servicesQuery.data?.ai.providers.some(
+                    (p) => p.id === activeProviderId && p.available !== false,
+                  )
+                }
+                onClick={() => {
+                  if (window.confirm('向已保存的供应商发送一条测试消息，可能产生费用。继续？'))
+                    testAiMut.mutate(activeProviderId);
+                }}
                 className="rounded-full border px-3 py-1 text-[12.5px]"
                 style={{ borderColor: 'var(--anx-outline-variant)' }}
               >
@@ -385,10 +649,23 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               <button
                 type="button"
                 data-testid="settings-save-ai-btn"
-                disabled={saveServicesMut.isPending}
+                disabled={
+                  locked ||
+                  cannotSave ||
+                  !Number.isInteger(rpm) ||
+                  rpm < 0 ||
+                  rpm > 100000 ||
+                  providers.some((p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim())
+                }
                 onClick={() =>
                   saveServicesMut.mutate({
-                    ai: { activeProviderId, providers },
+                    ai: {
+                      activeProviderId,
+                      rpm,
+                      providers: providers.map((p) => ({ ...p, models: modelList(p) })),
+                      routes,
+                      efforts,
+                    },
                   })
                 }
                 className="rounded-full px-4 py-1 text-[12.5px] font-medium"
@@ -403,9 +680,33 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
           </div>
 
           <div className="space-y-3">
+            <p className="text-sm">
+              {providers.length
+                ? '切换协议或更改接口地址时，请重新填写密钥。保存后可以测试连通性。'
+                : '添加服务后即可按用途选择模型。'}
+            </p>
+            {providers.length > 0 && (
+              <label className="flex flex-wrap gap-2 items-center text-sm">
+                云端每分钟生成次数上限
+                <input
+                  aria-label="云端每分钟生成次数上限"
+                  className="w-24 rounded-xl border p-2"
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={rpm}
+                  onChange={(e) => setRpm(Number(e.target.value))}
+                />
+                <span className="text-xs opacity-70">
+                  0 表示不限。所有使用此云库服务的设备共享额度，超出时按顺序等待。
+                </span>
+              </label>
+            )}
             {providers.map((prov, idx) => {
               const isActive = prov.id === activeProviderId;
+              const impact = providerImpact(prov.id);
               const patchProv = (patch: Partial<AiProviderConfig>) => {
+                mark('ai');
                 setProviders((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
               };
               return (
@@ -421,12 +722,15 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                     <label className="flex items-center gap-2 font-medium">
                       <input
                         type="radio"
+                        aria-label="设为默认供应商"
                         name="activeAiProvider"
                         checked={isActive}
+                        disabled={prov.enabled === false}
                         onChange={() => setActiveProviderId(prov.id)}
                         className="accent-[var(--anx-primary)]"
                       />
                       <input
+                        aria-label="供应商名称"
                         value={prov.name}
                         onChange={(e) => patchProv({ name: e.target.value })}
                         className="rounded-lg border px-2 py-1 font-medium outline-none"
@@ -443,26 +747,49 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           已存密钥 {prov.apiKeyPreview}
                         </span>
                       )}
-                      {providers.length > 1 && (
+                      {
                         <button
                           type="button"
-                          onClick={() =>
-                            setProviders((prev) => prev.filter((_, i) => i !== idx))
-                          }
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                '移除“' + prov.name + '”？保存后该服务及其密钥会被移除。' + impact,
+                              )
+                            )
+                              return;
+                            mark('ai');
+                            if (isActive) setActiveProviderId('');
+                            setProviders((prev) => prev.filter((_, i) => i !== idx));
+                            // Drop unpublished selections only. Keep the saved
+                            // dependencies as unavailable until the user resets them.
+                            setRoutes((prev) =>
+                              Object.fromEntries(
+                                Object.entries(prev).filter(([, choice]) => choice?.id !== prov.id),
+                              ),
+                            );
+                          }}
                           className="text-red-500 hover:opacity-80"
                           title="删除供应商"
                         >
                           <Trash2 size={14} />
                         </button>
-                      )}
+                      }
                     </div>
                   </div>
 
+                  {prov.enabled === false && impact && (
+                    <p role="status" className="text-sm" style={{ color: 'var(--anx-primary)' }}>
+                      {impact}
+                    </p>
+                  )}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                     <select
                       value={prov.protocol}
                       onChange={(e) =>
-                        patchProv({ protocol: e.target.value as AiProviderConfig['protocol'] })
+                        patchProv({
+                          protocol: e.target.value as AiProviderConfig['protocol'],
+                          ...clearKeys(prov),
+                        })
                       }
                       className="h-9 rounded-xl border px-2.5 outline-none"
                       style={{
@@ -470,13 +797,15 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         borderColor: 'var(--anx-outline-variant)',
                       }}
                     >
-                      <option value="openai">OpenAI 兼容</option>
+                      <option value="openai">OpenAI Chat Completions</option>
+                      <option value="responses">OpenAI Responses</option>
                       <option value="anthropic">Anthropic Claude</option>
                       <option value="gemini">Google Gemini</option>
                     </select>
                     <input
+                      aria-label="模型接口地址"
                       value={prov.baseUrl}
-                      onChange={(e) => patchProv({ baseUrl: e.target.value })}
+                      onChange={(e) => patchProv({ baseUrl: e.target.value, ...clearKeys(prov) })}
                       placeholder="Base URL（如 https://api.openai.com/v1）"
                       className="h-9 rounded-xl border px-2.5 outline-none sm:col-span-2"
                       style={{
@@ -484,7 +813,19 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         borderColor: 'var(--anx-outline-variant)',
                       }}
                     />
+                    <label className="flex items-center gap-2 text-sm">
+                      上下文上限
+                      <input
+                        type="number"
+                        min={1024}
+                        max={10000000}
+                        className="w-28 rounded-xl border p-2"
+                        value={prov.contextLimit ?? 256000}
+                        onChange={(e) => patchProv({ contextLimit: Number(e.target.value) })}
+                      />
+                    </label>
                     <input
+                      aria-label="默认模型"
                       value={prov.model}
                       onChange={(e) => patchProv({ model: e.target.value })}
                       placeholder="模型名（如 gpt-4o-mini）"
@@ -496,9 +837,31 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                     />
                   </div>
 
+                  <label className="block">
+                    其他模型（每行一个）
+                    <textarea
+                      className="anx-field"
+                      rows={2}
+                      value={(prov.models ?? []).join('\n')}
+                      onChange={(e) => patchProv({ models: e.target.value.split('\n') })}
+                    />
+                  </label>
+                  <ProviderDetails provider={prov} onPatch={patchProv} />
+                  {prov.hasApiKey && (
+                    <label className="block">
+                      <input
+                        type="checkbox"
+                        checked={!!prov.clearApiKey}
+                        onChange={(e) => patchProv({ clearApiKey: e.target.checked, apiKey: '' })}
+                      />{' '}
+                      清除已保存的密钥
+                    </label>
+                  )}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <input
                       type="password"
+                      aria-label="模型密钥"
+                      autoComplete="new-password"
                       value={prov.apiKey ?? ''}
                       onChange={(e) => patchProv({ apiKey: e.target.value, clearApiKey: false })}
                       placeholder={
@@ -533,315 +896,285 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               );
             })}
           </div>
-        </section>
-
-        {/* 3. M4 Translation & Online TTS Proxy Settings */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* Translation */}
-          {translateDraft && (
-            <section className="anx-panel space-y-3 p-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 font-semibold text-[16px]">
-                  <Languages size={18} style={{ color: 'var(--anx-primary)' }} />
-                  翻译与平行双语
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => clearTranslateCacheMut.mutate()}
-                    className="rounded-full border px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: 'var(--anx-outline-variant)' }}
-                  >
-                    清缓存
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="settings-save-translate-btn"
-                    onClick={() => saveServicesMut.mutate({ translate: translateDraft })}
-                    className="rounded-full px-3.5 py-1 text-[12.5px] font-medium"
-                    style={{
-                      backgroundColor: 'var(--anx-primary)',
-                      color: 'var(--anx-on-primary)',
-                    }}
-                  >
-                    保存
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 text-[13px]">
-                <label className="space-y-1">
-                  <span className="text-[12px] opacity-70">翻译引擎</span>
-                  <select
-                    value={translateDraft.provider}
-                    onChange={(e) =>
-                      setTranslateDraft({
-                        ...translateDraft,
-                        provider: e.target.value as TranslateServiceConfig['provider'],
-                      })
-                    }
-                    className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  >
-                    <option value="ai">复用当前 AI 模型（支持译名表）</option>
-                    <option value="deepl">DeepL API</option>
-                    <option value="google">Google Translate</option>
-                    <option value="microsoft">Microsoft Translator</option>
-                    <option value="custom">自定义 HTTP 接口</option>
-                  </select>
-                </label>
-
-                <label className="space-y-1">
-                  <span className="text-[12px] opacity-70">目标语言</span>
-                  <select
-                    value={translateDraft.targetLang}
-                    onChange={(e) =>
-                      setTranslateDraft({ ...translateDraft, targetLang: e.target.value })
-                    }
-                    className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  >
-                    <option value="zh-CN">简体中文 (zh-CN)</option>
-                    <option value="zh-TW">繁體中文 (zh-TW)</option>
-                    <option value="en-US">English (en-US)</option>
-                    <option value="ja">日本語 (ja)</option>
-                  </select>
-                </label>
-              </div>
-
-              {translateDraft.provider !== 'ai' && (
-                <div className="space-y-2 text-[13px]">
-                  <input
-                    value={translateDraft.baseUrl}
-                    onChange={(e) =>
-                      setTranslateDraft({ ...translateDraft, baseUrl: e.target.value })
-                    }
-                    placeholder="接口地址（留空使用官方默认地址）"
-                    className="h-9 w-full rounded-xl border px-3 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  />
-                  <input
-                    type="password"
-                    value={translateDraft.apiKey ?? ''}
-                    onChange={(e) =>
-                      setTranslateDraft({
-                        ...translateDraft,
-                        apiKey: e.target.value,
-                        clearApiKey: false,
-                      })
-                    }
-                    placeholder={
-                      translateDraft.hasApiKey
-                        ? `已保存密钥 (${translateDraft.apiKeyPreview})，留空不变`
-                        : '翻译服务 API Key'
-                    }
-                    className="h-9 w-full rounded-xl border px-3 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  />
-                </div>
-              )}
-            </section>
+          {basis && (providers.length > 0 || Object.keys(basis.ai.routes ?? {}).length > 0) && (
+            <ModelRoutes
+              providers={providers}
+              active={activeProviderId}
+              initial={basis.ai}
+              routes={routes}
+              efforts={efforts}
+              onRoutes={setRoutes}
+              onEfforts={setEfforts}
+            />
           )}
+        </fieldset>
 
-          {/* TTS */}
-          {ttsDraft && (
-            <section className="anx-panel space-y-3 p-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 font-semibold text-[16px]">
-                  <Volume2 size={18} style={{ color: 'var(--anx-primary)' }} />
-                  TTS 语音朗读引擎
-                </div>
-                <button
-                  type="button"
-                  data-testid="settings-save-tts-btn"
-                  onClick={() => saveServicesMut.mutate({ tts: ttsDraft })}
-                  className="rounded-full px-3.5 py-1 text-[12.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--anx-primary)',
-                    color: 'var(--anx-on-primary)',
-                  }}
-                >
-                  保存
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 text-[13px]">
-                <label className="space-y-1">
-                  <span className="text-[12px] opacity-70">朗读模式</span>
-                  <select
-                    value={ttsDraft.engine}
-                    onChange={(e) =>
-                      setTtsDraft({
-                        ...ttsDraft,
-                        engine: e.target.value as TtsServiceConfig['engine'],
-                      })
-                    }
-                    className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  >
-                    <option value="browser">浏览器系统语音（零配置）</option>
-                    <option value="openai">在线 TTS（OpenAI 兼容）</option>
-                    <option value="custom">自定义在线 TTS 接口</option>
-                  </select>
-                </label>
-
-                <label className="space-y-1">
-                  <span className="text-[12px] opacity-70">音色 Voice</span>
-                  <input
-                    value={ttsDraft.voice}
-                    onChange={(e) => setTtsDraft({ ...ttsDraft, voice: e.target.value })}
-                    placeholder="alloy / nova / shimmer"
-                    className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  />
-                </label>
-              </div>
-
-              {ttsDraft.engine !== 'browser' && (
-                <div className="space-y-2 text-[13px]">
-                  <input
-                    value={ttsDraft.baseUrl}
-                    onChange={(e) => setTtsDraft({ ...ttsDraft, baseUrl: e.target.value })}
-                    placeholder="TTS Base URL（如 https://api.openai.com/v1）"
-                    className="h-9 w-full rounded-xl border px-3 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  />
-                  <input
-                    type="password"
-                    value={ttsDraft.apiKey ?? ''}
-                    onChange={(e) =>
-                      setTtsDraft({ ...ttsDraft, apiKey: e.target.value, clearApiKey: false })
-                    }
-                    placeholder={
-                      ttsDraft.hasApiKey
-                        ? `已保存密钥 (${ttsDraft.apiKeyPreview})，留空不变`
-                        : '在线 TTS API Key'
-                    }
-                    className="h-9 w-full rounded-xl border px-3 outline-none"
-                    style={{
-                      backgroundColor: 'var(--anx-surface)',
-                      borderColor: 'var(--anx-outline-variant)',
-                    }}
-                  />
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-
-        {/* 4. M4 Text Replacement Rules & FTS5 Search Index Maintenance */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <section className="anx-panel space-y-3 p-5">
-            <div className="flex items-center gap-2 font-semibold text-[16px]">
-              <Replace size={18} style={{ color: 'var(--anx-primary)' }} />
-              正文替换规则（跨端 CRDT 同步）
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newRulePattern.trim()) return;
-                saveRuleMut.mutate({
-                  id: `rep_${Date.now()}`,
-                  data: {
-                    pattern: newRulePattern,
-                    replacement: newRuleReplacement,
-                    isRegex: newRuleRegex,
-                    enabled: true,
-                  },
-                });
-              }}
-              className="flex flex-wrap items-center gap-2 text-[13px]"
-            >
-              <input
-                value={newRulePattern}
-                onChange={(e) => setNewRulePattern(e.target.value)}
-                placeholder="查找原文 / 正则"
-                className="h-9 min-w-[120px] flex-1 rounded-xl border px-2.5 outline-none"
-                style={{
-                  backgroundColor: 'var(--anx-surface)',
-                  borderColor: 'var(--anx-outline-variant)',
-                }}
-              />
-              <input
-                value={newRuleReplacement}
-                onChange={(e) => setNewRuleReplacement(e.target.value)}
-                placeholder="替换为"
-                className="h-9 min-w-[120px] flex-1 rounded-xl border px-2.5 outline-none"
-                style={{
-                  backgroundColor: 'var(--anx-surface)',
-                  borderColor: 'var(--anx-outline-variant)',
-                }}
-              />
-              <label className="flex items-center gap-1 text-[12px]">
-                <input
-                  type="checkbox"
-                  checked={newRuleRegex}
-                  onChange={(e) => setNewRuleRegex(e.target.checked)}
-                />
-                正则
-              </label>
-              <button
-                type="submit"
-                disabled={!newRulePattern.trim()}
-                className="rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
-                style={{
-                  backgroundColor: 'var(--anx-primary)',
-                  color: 'var(--anx-on-primary)',
-                }}
-              >
-                添加
-              </button>
-            </form>
-            <div className="space-y-1.5 text-[12.5px]">
-              {(replacementsQuery.data?.items ?? []).length === 0 ? (
-                <div className="opacity-60">暂无正文替换规则。</div>
-              ) : (
-                (replacementsQuery.data?.items ?? []).map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between rounded-xl px-3 py-2"
-                    style={{ backgroundColor: 'var(--anx-surface)' }}
-                  >
-                    <span>
-                      <code>{item.data.pattern}</code> → <code>{item.data.replacement || '(删除)'}</code>
-                      {item.data.isRegex && (
-                        <span className="ml-1.5 rounded bg-black/10 px-1 text-[10px]">RegExp</span>
-                      )}
-                    </span>
+        <div hidden={section !== '服务' || locked} className="space-y-4">
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            {/* Translation */}
+            {translateDraft && (
+              <fieldset {...editing('translate')} className="anx-panel min-w-0 space-y-3 p-5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-semibold text-[16px]">
+                    <Languages size={18} style={{ color: 'var(--anx-primary)' }} />
+                    翻译与平行双语
+                  </div>
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => deleteRuleMut.mutate(item.id)}
-                      className="text-red-500 hover:opacity-80"
+                      onClick={() => {
+                        if (window.confirm('清除整个云库的译文缓存？再次翻译可能产生费用。'))
+                          clearTranslateCacheMut.mutate();
+                      }}
+                      className="rounded-full border px-2.5 py-1 text-[12px]"
+                      style={{ borderColor: 'var(--anx-outline-variant)' }}
                     >
-                      <Trash2 size={14} />
+                      清缓存
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-save-translate-btn"
+                      disabled={cannotSave || translation.saving}
+                      onClick={() =>
+                        saveServicesMut.mutate(
+                          { translate: translateDraft },
+                          {
+                            onSuccess: async () => {
+                              if (requirements === undefined || translateDraft.provider !== 'ai') return;
+                              try {
+                                await translation.save({ translationRequirements: requirements });
+                                setRequirements(undefined);
+                              } catch {
+                                setServiceNotice('翻译服务已保存，翻译要求尚未同步，请重试。');
+                              }
+                            },
+                          },
+                        )
+                      }
+                      className="rounded-full px-3.5 py-1 text-[12.5px] font-medium"
+                      style={{
+                        backgroundColor: 'var(--anx-primary)',
+                        color: 'var(--anx-on-primary)',
+                      }}
+                    >
+                      保存
                     </button>
                   </div>
-                ))
-              )}
-            </div>
-          </section>
+                </div>
 
+                <div className="grid grid-cols-2 gap-2.5 text-[13px]">
+                  <label className="space-y-1">
+                    <span className="text-[12px] opacity-70">翻译引擎</span>
+                    <select
+                      value={translateDraft.provider}
+                      onChange={(e) =>
+                        setTranslateDraft({
+                          ...translateDraft,
+                          apiKey: '',
+                          baseUrl: '',
+                          hasApiKey: false,
+                          provider: e.target.value as TranslateServiceConfig['provider'],
+                        })
+                      }
+                      className="h-9 w-full rounded-xl border px-2.5 outline-none"
+                      style={{
+                        backgroundColor: 'var(--anx-surface)',
+                        borderColor: 'var(--anx-outline-variant)',
+                      }}
+                    >
+                      <option value="ai">
+                        AI 翻译 · {servicesQuery.data?.ai.scenes?.translate?.model || '待配置'}
+                      </option>
+                      <option value="deepl">DeepL API</option>
+                      <option value="google">Google Translate</option>
+                      <option value="microsoft">Microsoft Translator</option>
+                      <option value="custom">自定义 HTTP 接口</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[12px] opacity-70">目标语言</span>
+                    <select
+                      value={translateDraft.targetLang}
+                      onChange={(e) => setTranslateDraft({ ...translateDraft, targetLang: e.target.value })}
+                      className="h-9 w-full rounded-xl border px-2.5 outline-none"
+                      style={{
+                        backgroundColor: 'var(--anx-surface)',
+                        borderColor: 'var(--anx-outline-variant)',
+                      }}
+                    >
+                      <TranslationLanguages value={translateDraft.targetLang} />
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block text-sm">
+                  源语言
+                  <select
+                    className="anx-field"
+                    value={translateDraft.sourceLang}
+                    onChange={(e) => setTranslateDraft({ ...translateDraft, sourceLang: e.target.value })}
+                  >
+                    <TranslationLanguages source value={translateDraft.sourceLang} />
+                  </select>
+                </label>
+                {translateDraft.provider === 'ai' && (
+                  <label className="block text-sm">
+                    翻译要求
+                    <textarea
+                      className="anx-field"
+                      maxLength={32768}
+                      placeholder="可选，例如保留人物称谓"
+                      value={requirements ?? String(translation.values.translationRequirements ?? '')}
+                      disabled={!translation.ready || translation.saving || translation.conflicts.length > 0}
+                      onChange={(e) => setRequirements(e.target.value)}
+                    />
+                    {translation.failed && <span role="alert">无法同步翻译要求，请重试。</span>}
+                    {translation.conflicts.length > 0 && (
+                      <span role="alert">请先在设备端解决翻译要求冲突。</span>
+                    )}
+                  </label>
+                )}
+                {translateDraft.provider === 'microsoft' && (
+                  <label className="block text-sm">
+                    服务区域
+                    <input
+                      className="anx-field"
+                      value={translateDraft.region ?? ''}
+                      onChange={(e) =>
+                        setTranslateDraft({
+                          ...translateDraft,
+                          region: e.target.value,
+                          apiKey: '',
+                          hasApiKey: false,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+                {translateDraft.hasApiKey && (
+                  <label className="block text-sm">
+                    <input
+                      type="checkbox"
+                      checked={!!translateDraft.clearApiKey}
+                      onChange={(e) =>
+                        setTranslateDraft({ ...translateDraft, clearApiKey: e.target.checked, apiKey: '' })
+                      }
+                    />{' '}
+                    清除已保存的翻译密钥
+                  </label>
+                )}
+                {translateDraft.provider !== 'ai' && (
+                  <div className="space-y-2 text-[13px]">
+                    <input
+                      value={translateDraft.baseUrl}
+                      onChange={(e) =>
+                        setTranslateDraft({
+                          ...translateDraft,
+                          baseUrl: e.target.value,
+                          apiKey: '',
+                          hasApiKey: false,
+                        })
+                      }
+                      placeholder="接口地址（留空使用官方默认地址）"
+                      className="h-9 w-full rounded-xl border px-3 outline-none"
+                      style={{
+                        backgroundColor: 'var(--anx-surface)',
+                        borderColor: 'var(--anx-outline-variant)',
+                      }}
+                    />
+                    <input
+                      type="password"
+                      value={translateDraft.apiKey ?? ''}
+                      onChange={(e) =>
+                        setTranslateDraft({
+                          ...translateDraft,
+                          apiKey: e.target.value,
+                          clearApiKey: false,
+                        })
+                      }
+                      placeholder={
+                        translateDraft.hasApiKey
+                          ? `已保存密钥 (${translateDraft.apiKeyPreview})，留空不变`
+                          : '翻译服务 API Key'
+                      }
+                      className="h-9 w-full rounded-xl border px-3 outline-none"
+                      style={{
+                        backgroundColor: 'var(--anx-surface)',
+                        borderColor: 'var(--anx-outline-variant)',
+                      }}
+                    />
+                  </div>
+                )}
+              </fieldset>
+            )}
+            <SharedTranslationSettings />
+            <fieldset {...editing('search')} className="anx-panel min-w-0 space-y-3 p-5">
+              <div className="flex items-center justify-between">
+                <strong>联网搜索 · Tavily 兼容</strong>
+                <button
+                  type="button"
+                  className="rounded-full px-3 py-1 text-sm"
+                  style={{ background: 'var(--anx-primary)', color: 'var(--anx-on-primary)' }}
+                  disabled={locked || cannotSave}
+                  onClick={() => saveServicesMut.mutate({ search: searchDraft })}
+                >
+                  保存搜索设置
+                </button>
+              </div>
+              <p className="text-sm">在对话中单独允许联网。更换地址会清除旧密钥。</p>
+              <input
+                className="w-full rounded-lg border p-2"
+                aria-label="搜索接口地址"
+                placeholder="https://api.tavily.com/search"
+                value={searchDraft.baseUrl}
+                onChange={(e) => setSearchDraft({ ...searchDraft, baseUrl: e.target.value, apiKey: '' })}
+              />
+              <input
+                className="w-full rounded-lg border p-2"
+                aria-label="搜索密钥"
+                type="password"
+                autoComplete="new-password"
+                placeholder={basis?.search?.hasApiKey ? '已保存，留空保留' : '可选密钥'}
+                value={searchDraft.apiKey}
+                onChange={(e) =>
+                  setSearchDraft({ ...searchDraft, apiKey: e.target.value, clearApiKey: false })
+                }
+              />
+              {basis?.search?.hasApiKey && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={searchDraft.clearApiKey}
+                    onChange={(e) =>
+                      setSearchDraft({ ...searchDraft, apiKey: '', clearApiKey: e.target.checked })
+                    }
+                  />{' '}
+                  清除已保存的搜索密钥
+                </label>
+              )}
+            </fieldset>
+            {basis && (
+              <>
+                <fieldset key={'ocr' + reloadId} {...editing('mineru')} className="min-w-0">
+                  <MineruSettings
+                    saved={basis.mineru}
+                    pending={cannotSave}
+                    onSave={(mineru) => saveServicesMut.mutateAsync({ mineru })}
+                  />
+                </fieldset>
+                <fieldset key={'tts' + reloadId} {...editing('tts')} className="min-w-0">
+                  <SpeechSettings
+                    initial={basis.tts}
+                    busy={cannotSave}
+                    save={async (tts) => {
+                      await saveServicesMut.mutateAsync({ tts });
+                    }}
+                  />
+                </fieldset>
+              </>
+            )}
+          </div>
           <section className="anx-panel space-y-3 p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-[16px]">
@@ -851,7 +1184,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               <button
                 type="button"
                 data-testid="settings-reindex-btn"
-                disabled={reindexMut.isPending}
+                disabled={reindexMut.isPending || searchStatusQuery.data?.indexing}
                 onClick={() => reindexMut.mutate()}
                 className="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium"
                 style={{
@@ -865,21 +1198,31 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             </div>
             <div className="rounded-xl p-3.5 text-[13px]" style={{ backgroundColor: 'var(--anx-surface)' }}>
               <div>
-                已索引书籍：<strong>{searchStatusQuery.data?.indexedBooks ?? 0}</strong> /{' '}
+                {(searchStatusQuery.isError || reindexMut.isError || searchStatusQuery.data?.indexError) && (
+                  <p role="alert">未能更新索引状态，请检查云库连接后重试。</p>
+                )}
+                {!!searchStatusQuery.data?.limitedBooks && (
+                  <p>{searchStatusQuery.data.limitedBooks} 本达到提取上限，可能只包含部分正文。</p>
+                )}
+                {!!searchStatusQuery.data?.failedBooks && (
+                  <p>{searchStatusQuery.data.failedBooks} 本未提取到正文，请检查原件和文字层。</p>
+                )}
+                {searchStatusQuery.data?.indexing ? '正在整理正文' : '已索引书籍'}：
+                <strong>{searchStatusQuery.data?.indexedBooks ?? 0}</strong> /{' '}
                 {searchStatusQuery.data?.totalBooks ?? 0} 本
               </div>
               <div className="mt-1">
                 全文检索段落总数：<strong>{searchStatusQuery.data?.totalPassages ?? 0}</strong> 段
               </div>
               <div className="mt-1.5 text-[12px] opacity-65">
-                按 <kbd className="rounded border px-1">Ctrl+K</kbd> 随时唤起全库检索，同时支持 AI 伴读防剧透 RAG 召回。
+                按 <kbd className="rounded border px-1">Ctrl+K</kbd> 随时唤起全库检索。
               </div>
             </div>
           </section>
         </div>
 
-        {/* 5. Custom Cloud Fonts */}
-        <section className="anx-panel p-5">
+        <section hidden={section !== '阅读'} className="anx-panel p-5">
+          {deleteFontMut.isError && <p role="alert">未能移除字体，请检查是否仍在使用。</p>}
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 font-semibold text-[16px]">
               <Type size={18} style={{ color: 'var(--anx-primary)' }} />
@@ -918,7 +1261,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               {(fontsQuery.data?.items ?? []).map((f) => (
                 <div
                   key={f.name}
-                  className="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[13.5px]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-[13.5px]"
                   style={{ backgroundColor: 'var(--anx-surface)' }}
                 >
                   <span>
@@ -926,7 +1269,9 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   </span>
                   <button
                     type="button"
-                    onClick={() => deleteFontMut.mutate(f.name)}
+                    onClick={() => {
+                      if (window.confirm('从云库移除字体“' + f.name + '”？')) deleteFontMut.mutate(f.name);
+                    }}
                     className="p-1 text-red-500 hover:opacity-80"
                     title="移除字体"
                   >
@@ -938,8 +1283,80 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
           )}
         </section>
 
-        {/* 6. Connected Cloud Devices & Token Revocation + Hot Backup */}
-        <section className="anx-panel p-5">
+        {section === '历史资料' && archive.isPending && <p>正在读取历史资料…</p>}
+        {section === '历史资料' && archive.data?.items.length === 0 && <p>当前云库没有历史资料。</p>}
+        {section === '历史资料' && archive.data && archive.data.items.length > 0 && (
+          <section className="anx-panel p-5">
+            <h2 className="font-semibold">历史资料</h2>
+            <p className="my-2 text-sm opacity-75">仅供回看和导出，不会自动加入 AI 对话。</p>
+            {archive.data.items.map((row) => (
+              <details
+                key={row.kind + '/' + row.id}
+                className="border-t py-3"
+                style={{ borderColor: 'var(--anx-outline-variant)' }}
+              >
+                <summary className="cursor-pointer break-words">
+                  {
+                    { topics: '旧主题记录', book_methods: '旧读法记录', book_memories: '旧书籍记忆' }[
+                      row.kind
+                    ]
+                  }{' '}
+                  · {row.id}
+                </summary>
+                {row.versions.map((version, index) => {
+                  let text = version;
+                  try {
+                    const data = JSON.parse(version);
+                    if (data && typeof data === 'object') {
+                      text =
+                        [
+                          data.bookTitle ?? data.bookKey,
+                          data.name ?? data.title,
+                          data.body ?? data.text ?? data.content,
+                        ]
+                          .filter((v) => typeof v === 'string')
+                          .join('\n') || JSON.stringify(data, null, 2);
+                    }
+                  } catch {
+                    /* Older entries also contain plain text. */
+                  }
+                  return (
+                    <p key={index} className="mt-2 whitespace-pre-wrap break-words">
+                      {text}
+                    </p>
+                  );
+                })}
+              </details>
+            ))}
+            <button
+              type="button"
+              className="rounded-full px-4 py-2 text-sm"
+              style={{ background: 'var(--anx-primary-container)', color: 'var(--anx-on-primary-container)' }}
+              onClick={() =>
+                triggerDownload('Anx-history.json', JSON.stringify(archive.data, null, 2), 'application/json')
+              }
+            >
+              导出原始记录
+            </button>
+          </section>
+        )}
+        {section === '历史资料' && archive.isError && (
+          <p role="alert">
+            历史资料暂时无法读取。<button onClick={() => void archive.refetch()}>重试</button>
+          </p>
+        )}
+
+        <section hidden={section !== '设备'} className="anx-panel p-5">
+          <CloudStoragePanel />
+          {devicesQuery.isError && (
+            <p role="alert">
+              设备列表读取失败。<button onClick={() => void devicesQuery.refetch()}>重试</button>
+            </p>
+          )}
+          {(revokeMut.isError || rename.isError) && (
+            <p role="alert">设备操作失败，请重新检查连接和设备状态。</p>
+          )}
+          {backupMut.isError && <p role="alert">未能创建备份，请检查服务器空间与连接。</p>}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-[16px]">
               <Monitor size={18} style={{ color: 'var(--anx-primary)' }} />
@@ -959,6 +1376,10 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               {backupMut.isPending ? '正在热备份…' : '立即 SQLite 热备份'}
             </button>
           </div>
+
+          <p className="mb-3 text-[14px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
+            热备份只保存数据库。换机恢复还需要书籍原件、附件和服务密钥，请在服务器上创建整库备份。
+          </p>
 
           {backupNotice && (
             <div
@@ -984,7 +1405,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               return (
                 <div
                   key={dev.deviceId}
-                  className="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[13.5px]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-[13.5px]"
                   style={{ backgroundColor: 'var(--anx-surface)' }}
                 >
                   <div className="flex items-center gap-3">
@@ -1009,18 +1430,35 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           </span>
                         )}
                       </div>
-                      <div
-                        className="text-[12px]"
-                        style={{ color: 'var(--anx-on-surface-variant)' }}
-                      >
+                      <div className="text-[12px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
                         {dev.platform} · 最近活跃 {new Date(dev.lastSeenMs).toLocaleString()}
                       </div>
                     </div>
                   </div>
+                  {!dev.revoked && (
+                    <button
+                      className="ml-auto px-2"
+                      disabled={rename.isPending}
+                      onClick={() => {
+                        const name = window.prompt('设备名称（最多 80 个字符）', dev.deviceName)?.trim();
+                        if (name && name !== dev.deviceName) rename.mutate({ id: dev.deviceId, name });
+                      }}
+                    >
+                      重命名
+                    </button>
+                  )}
                   {!dev.revoked && !isCurrent && (
                     <button
                       type="button"
-                      onClick={() => revokeMut.mutate(dev.deviceId)}
+                      disabled={revokeMut.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            '撤销“' + dev.deviceName + '”的访问权限？该设备需重新登录才能继续同步。',
+                          )
+                        )
+                          revokeMut.mutate(dev.deviceId);
+                      }}
                       className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12.5px] text-red-500 hover:bg-red-500/10"
                     >
                       <ShieldOff size={14} />
@@ -1044,7 +1482,7 @@ function ToggleRow({
   onChange,
 }: {
   label: string;
-  desc: string;
+  desc?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
@@ -1064,6 +1502,7 @@ function ToggleRow({
       </div>
       <input
         type="checkbox"
+        aria-label={label}
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
         className="h-5 w-5 accent-[var(--anx-primary)]"

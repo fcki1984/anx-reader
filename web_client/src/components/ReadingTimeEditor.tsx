@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, ApiError } from '../api/client';
+import type { CloudBook, ReadingTimeEntry } from '../api/types';
+
+export function exactDuration(seconds: number) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+}
+
+export function ReadingTimeEditor({
+  books,
+  entries,
+  initial,
+  today,
+  observedSeq,
+  close,
+}: {
+  books: CloudBook[];
+  entries: ReadingTimeEntry[];
+  initial: ReadingTimeEntry;
+  today: string;
+  observedSeq?: number;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const client = useQueryClient();
+  const [bookKey, setBook] = useState(initial.bookKey);
+  const [date, setDate] = useState(initial.date);
+  const [minutes, setMinutes] = useState(String(Math.floor(initial.seconds / 60)));
+  const [seconds, setSeconds] = useState(String(initial.seconds % 60));
+  const target = Number(minutes) * 60 + Number(seconds);
+  // The target and revision belong to the same snapshot. A background
+  // refresh must not silently authorize overwriting someone else's reading.
+  const [snapshot] = useState(() => ({ entries, observedSeq }));
+  const old = snapshot.entries.find((e) => e.bookKey === bookKey && e.date === date)?.seconds ?? 0;
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const save = useMutation({
+    mutationFn: () =>
+      api.setReadingTime({ bookKey, date, seconds: target, observedSeq: snapshot.observedSeq }),
+    onSettled: async (_, error) => {
+      await Promise.all(
+        [['statistics'], ['books'], ['book', bookKey]].map((queryKey) =>
+          client.invalidateQueries({ queryKey }),
+        ),
+      );
+      if (!error) close();
+    },
+  });
+  const changed = save.error instanceof ApiError && save.error.status === 409;
+  return (
+    <dialog
+      ref={ref}
+      className="anx-panel m-auto w-[min(94vw,420px)] p-5 backdrop:bg-black/40"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!save.isPending) close();
+      }}
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (changed || target > 86400 || !target || save.isPending) return;
+          if (
+            old &&
+            !window.confirm(
+              '将这一天的总时长从 ' + exactDuration(old) + ' 改为 ' + exactDuration(target) + '？',
+            )
+          )
+            return;
+          save.mutate();
+        }}
+      >
+        <h2 className="text-lg font-semibold">设置单日阅读时长</h2>
+        <label className="block">
+          书籍
+          <select required className="anx-field" value={bookKey} onChange={(e) => setBook(e.target.value)}>
+            {books.map((b) => (
+              <option key={b.bookKey} value={b.bookKey}>
+                {b.title}
+                {b.author ? ' · ' + b.author : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          日期
+          <input
+            required
+            type="date"
+            className="anx-field"
+            value={date}
+            max={today}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </label>
+        <p className="text-sm">当前合计 {exactDuration(old)}，保存后替换当天总时长。</p>
+        <div className="grid grid-cols-2 gap-3">
+          <label>
+            分钟
+            <input
+              required
+              type="number"
+              min={0}
+              max={1440}
+              value={minutes}
+              className="anx-field"
+              onChange={(e) => setMinutes(e.target.value)}
+            />
+          </label>
+          <label>
+            秒
+            <input
+              required
+              type="number"
+              min={0}
+              max={59}
+              value={seconds}
+              className="anx-field"
+              onChange={(e) => setSeconds(e.target.value)}
+            />
+          </label>
+        </div>
+        {(target <= 0 || target > 86400) && (
+          <p role="alert">请输入 1 秒至 24 小时。清除记录请使用删除按钮。</p>
+        )}
+        {save.isError && (
+          <p role="alert">
+            {changed ? '时长已更新，请关闭后重新核对记录。' : '未能保存时长，请检查网络或书籍状态后重试。'}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-3">
+          <button type="button" disabled={save.isPending} onClick={close}>
+            取消
+          </button>
+          <button
+            className="anx-save"
+            data-testid="stats-save-time-btn"
+            disabled={changed || save.isPending || target <= 0 || target > 86400 || target === old}
+          >
+            {save.isPending ? '正在保存…' : '保存并同步'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

@@ -14,7 +14,7 @@ enum SearchAgent {
   book,
   web;
 
-  String get _key => 'localChatScene.searchAgent.$name';
+  String get _key => CloudAi.scopedKey('localChatScene.searchAgent.$name');
 
   AiRoute? get route {
     final raw = Prefs().prefs.get(_key);
@@ -38,7 +38,11 @@ enum SearchAgent {
     if (choice == null || choice.model.isEmpty) return null;
     final p =
         resolveAiProvider(loadAiProviders(), AiScenario.chat, override: choice);
-    if (p == null || !validServiceAddress(p.url) || !p.hasValidKey) return null;
+    if (p == null ||
+        (!CloudAi.isVirtual(p) && !validServiceAddress(p.url)) ||
+        !CloudAi.available(p)) {
+      return null;
+    }
     return p.copyWith(reasoningEffort: AiReasoningEffort.auto);
   }
 

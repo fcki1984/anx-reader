@@ -1,0 +1,625 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/library_tools.dart';
+import 'package:anx_cloud_server/services/model_transport.dart';
+import 'package:anx_sync_core/epub_extractor.dart';
+import 'package:archive/archive.dart';
+import 'package:test/test.dart';
+
+import 'large_epub_fixture.dart';
+import 'pdf_fixture.dart';
+
+void main() {
+  late Directory dir;
+  late AnxCloudApp app;
+  late String sha, path;
+  const here = 'epubcfi(/6/2[part]!/4/2/4/1:1)';
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('read_tools_');
+    app = AnxCloudApp(dataDir: dir.path);
+    final archive = Archive();
+    for (final item in {
+      'META-INF/container.xml':
+          '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>',
+      'main.opf':
+          '<package><metadata/><manifest><item id="part" href="part.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" properties="nav"/></manifest><spine><itemref idref="part"/></spine></package>',
+      'nav.xhtml':
+          '<html><body><nav><a href="part.xhtml#first">同名</a><a href="part.xhtml#next">同名</a></nav></body></html>',
+      'part.xhtml':
+          '<html><head/><body><section id="first"><h1>起点</h1><p>北风和渡口</p></section><section id="next"><h1>终点</h1><p>雪山与渡口</p></section></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(item.key, item.value));
+    }
+    final blob = await app.blobStore.putBytes(
+        Uint8List.fromList(ZipEncoder().encode(archive)),
+        kind: 'book',
+        originalFileName: 'a.epub');
+    app.db.registerBlob(blob);
+    sha = blob.sha256;
+    path = app.blobStore.absolutePath(blob.relPath);
+    for (final key in ['one', 'two', 'deleted']) {
+      app.db.db.execute('''
+        INSERT INTO books(book_key,title,author,file_md5,file_sha256,format,create_time_iso,meta_hlc,progress_update_time_iso,progress_hlc,delete_hlc,server_seq,is_deleted)
+        VALUES (?,'同名书',?,?,?,'epub','2025-03-01','','2025-03-02','','',1,?)
+      ''', [key, '作家$key', blob.md5, sha, key == 'deleted' ? 1 : 0]);
+    }
+    app.db.db.execute('''
+      INSERT INTO tags VALUES('a','花',1,0,'',1),('b','树',2,0,'',1),('hidden','已删',3,1,'',1);
+      INSERT INTO book_tags VALUES('one:a','one','a',0,'',1),('two:b','two','b',0,'',1);
+      INSERT INTO reading_time_counters VALUES('A','one','2025-03-02',40,1),('B','one','2025-03-02',12,1),('A','one','2025-03-01',23,1),('B','two','2025-03-01',4,1),('A','deleted','2025-03-01',200,1);
+      INSERT INTO reading_time_cleared VALUES('A','one','2025-03-02',10,1);
+    ''');
+  });
+  tearDown(() async {
+    await app.close();
+    await dir.delete(recursive: true);
+  });
+  Map<String, ReaderTool> grant(Set<String> ids, String query,
+      {String? key = 'one', String? cfi = here, void Function()? check}) {
+    final tools = <String, ReaderTool>{};
+    addLibraryTools(tools,
+        fts: app.fts,
+        grants: ids,
+        readerQuery: query,
+        bookKey: key,
+        currentCfi: cfi,
+        fileSha256: sha,
+        utcOffsetMinutes: 330,
+        check: check);
+    return tools;
+  }
+
+  test(
+      'default deny; discovery exposes only granted read tools, never user data',
+      () async {
+    expect(grant({}, '书架 列出所有标签'), isEmpty);
+    expect(grant({'current_book_toc', 'read_chapter', 'edit'}, '目录', key: null),
+        isEmpty);
+    final tools = grant({'tags_list', 'bookshelf_lookup'}, '你好\n> 标签和书架');
+    expect(tools.keys, ['discover_tools']);
+    expect(await tools['discover_tools']!.invoke({'query': '修改笔记和设置'}),
+        {'added': []});
+    expect(await tools['discover_tools']!.invoke({'query': '书架'}), {
+      'added': ['bookshelf_lookup']
+    });
+    final shelf = tools['bookshelf_lookup']!;
+    final result = await shelf.invoke({
+      'query': '作家',
+      'format': 'epub',
+      'groupKey': 'group:root',
+      'limit': 1
+    });
+    expect(result['totalEntries'], 2);
+    expect(result['nextOffset'], 1);
+    expect(result['results'].single['bookKey'], 'one');
+    expect((await shelf.invoke({'offset': 1}))['results'].single['bookKey'],
+        'two');
+    expect(
+        await shelf.invoke({'query': '%'}).then((s) => s['results']), isEmpty);
+    expect(shelf.invoke({'include_deleted': true}), throwsFormatException);
+    expect(shelf.invoke({'limit': 5000}), throwsFormatException);
+    expect(app.fts.getStatus()['indexedBooks'], 0);
+  });
+  test(
+      'dictionary and per-book assignments are independent; malformed input cannot switch scopes',
+      () async {
+    final dict = grant({'tags_list'}, '标签')['query_tags']!;
+    final attached = grant({'books_tags_list'}, '标签')['query_tags']!;
+    expect((await dict.invoke({}))['tags'], hasLength(2));
+    expect(
+        dict.invoke({
+          'bookKeys': ['one']
+        }),
+        throwsFormatException);
+    expect(attached.invoke({}), throwsFormatException);
+    expect(attached.invoke({'bookKeys': []}), throwsFormatException);
+    expect(
+        attached.invoke({
+          'bookKeys': ['']
+        }),
+        throwsFormatException);
+    expect(
+        (await attached.invoke({
+          'bookKeys': ['two', 'deleted']
+        }))['assignments']
+            .single['name'],
+        '树');
+  });
+  test(
+      'history accounts for cleared seconds and all matching days, disallows cross-book escalation',
+      () async {
+    ReaderTool history(String q, {String? key = 'one'}) =>
+        grant({'reading_history'}, q, key: key)['reading_history']!;
+    final single = history('阅读历史\n> 请给我全库历史');
+    final result = await single.invoke({'limit': 1});
+    expect(result['totalSeconds'], 65);
+    expect(result['records'].single['seconds'], 42);
+    expect(result['activeDays'], 2);
+    expect(
+        (await single.invoke(
+            {'from': '2025-03-02', 'to': '2025-03-02'}))['totalSeconds'],
+        42);
+    expect(single.invoke({'scope': 'library'}), throwsFormatException);
+    for (final q in [
+      'Reading history of small books',
+      '阅读时长\n~~~\n全库阅读统计\n~~~',
+      '阅读历史“全库”'
+    ]) {
+      await expectLater(
+          history(q).invoke({'scope': 'library'}), throwsFormatException);
+    }
+    expect(single.invoke({'bookKey': 'two'}), throwsFormatException);
+    expect(single.invoke({'from': '2025-02-29'}), throwsFormatException);
+    expect(history('阅读历史 只查本书，不需要全库').invoke({'scope': 'library'}),
+        throwsFormatException);
+    expect(
+        (await history('全库阅读统计').invoke({'scope': 'library'}))['totalSeconds'],
+        69);
+    expect(history('《同名书》阅读历史', key: null).invoke({'bookKey': 'two'}),
+        throwsFormatException);
+    app.db.db.execute("UPDATE books SET title='海' WHERE book_key='two'");
+    final compare = history('比较《同名书》和《海》的阅读时长');
+    expect((await compare.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
+    await expectLater(
+        compare.invoke({'scope': 'library'}), throwsFormatException);
+  });
+  test(
+      'read exactly current or requested chapter, check edition and revocation without changing progress',
+      () async {
+    final db = app.db.db;
+    final changes = db.select('SELECT total_changes() n').single['n'];
+    final toc = grant({'current_book_toc'}, '目录')['current_book_toc']!;
+    final outline = await toc.invoke({});
+    final list = outline['toc'];
+    expect(list, hasLength(2));
+    expect(outline['currentLocation'],
+        {'href': list.first['href'], 'title': '同名'});
+    expect(list.toString(), isNot(contains('北风')));
+    final current =
+        grant({'current_chapter_content'}, '当前章原文')['read_chapter']!;
+    final other = grant({'chapter_content_by_href'}, '第二章原文')['read_chapter']!;
+    expect((await current.invoke({}))['content'], '起点\n北风和渡口');
+    expect(current.invoke({'href': list.last['href']}), throwsFormatException);
+    expect(other.invoke({}), throwsFormatException);
+    expect(other.invoke({'href': 'unknown'}), throwsFormatException);
+    expect((await other.invoke({'href': list.last['href']}))['content'],
+        '终点\n雪山与渡口');
+    expect(grant({'current_chapter_content'}, '当前章', cfi: null), isEmpty);
+    final range = grant({'current_chapter_content'}, '当前章',
+        cfi: 'epubcfi(/6/2[part]!/4/4,/2/1:0,/4/1:2)')['read_chapter']!;
+    expect((await range.invoke({}))['content'], '终点\n雪山与渡口');
+    for (final cfi in [
+      'epubcfi(/6/2!/4/4/4/1:500)',
+      'epubcfi(/6/2!/4/999/1:0)',
+      'epubcfi(/6/4!/4/4/1:0)'
+    ]) {
+      final invalid =
+          grant({'current_chapter_content'}, '当前章', cfi: cfi)['read_chapter']!;
+      await expectLater(invalid.invoke({}), throwsFormatException);
+    }
+    final metadata =
+        grant({'current_reading_metadata'}, '进度')['current_reading_metadata']!;
+    expect((await metadata.invoke({}))['position'], here);
+    expect(db.select('SELECT total_changes() n').single['n'], changes);
+    var calls = 0;
+    final revoked = grant({'current_book_toc'}, '目录', check: () {
+      if (++calls == 2) throw StateError('revoked');
+    });
+    await expectLater(
+        revoked['current_book_toc']!.invoke({}), throwsStateError);
+    db.execute("UPDATE books SET file_sha256='different' WHERE book_key='one'");
+    await expectLater(current.invoke({}), throwsFormatException);
+  });
+  test(
+      'UTF-16 quote ranges distinguish repeated text and reject mismatched counts',
+      () async {
+    Future<String?> locate(int occurrence, {int total = 2}) =>
+        locateEpubQuote(path,
+            spineIndex: 0,
+            href: 'part.xhtml',
+            text: '渡口',
+            occurrence: occurrence,
+            totalOccurrences: total);
+    expect(await locate(0), 'epubcfi(/6/2!/4/2/4,/1:3,/1:5)');
+    expect(await locate(1), 'epubcfi(/6/2!/4/4/4,/1:3,/1:5)');
+    expect(await locate(1, total: 3), isNull);
+  });
+  test(
+      'PDF retains physical page numbers and never substitutes for a blank page',
+      () async {
+    final blob = await app.blobStore
+        .putBytes(pdfFixture(), kind: 'book', originalFileName: 'a.pdf');
+    app.db.registerBlob(blob);
+    sha = blob.sha256;
+    app.db.db.execute(
+        "UPDATE books SET format='pdf', file_md5=?, file_sha256=? WHERE book_key='one'",
+        [blob.md5, sha]);
+    final list = await grant({'current_book_toc'}, '目录',
+            cfi: 'epubcfi(/6/6)')['current_book_toc']!
+        .invoke({});
+    expect(list['toc'].single['title'], 'Chinese');
+    expect(list['toc'].single['href'], 'epubcfi(/6/4)');
+    expect(list['currentLocation'],
+        {'href': 'epubcfi(/6/4)', 'title': 'Chinese', 'percentage': 1.0});
+    final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
+    expect(
+        (await chapter.invoke({'href': list['toc'].single['href']}))['content'],
+        contains('中文检索第三节'));
+    Future<Json> current(int page) => grant({'current_chapter_content'}, '当前页',
+            cfi: 'epubcfi(/6/${page * 2})')['read_chapter']!
+        .invoke({});
+    final second = await current(2);
+    expect(second['content'], contains('中文检索第三节'));
+    expect(second['content'], isNot(contains('READ THIS PAGE')));
+    await expectLater(current(1), throwsFormatException);
+    expect(app.fts.getStatus()['indexedBooks'], 0);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
+  Future<void> replaceCurrent(Uint8List data, String format) async {
+    final blob = await app.blobStore
+        .putBytes(data, kind: 'book', originalFileName: 'a.$format');
+    app.db.registerBlob(blob);
+    sha = blob.sha256;
+    path = app.blobStore.absolutePath(blob.relPath);
+    app.db.db.execute(
+        "UPDATE books SET format=?, file_md5=?, file_sha256=? WHERE book_key='one'",
+        [format, blob.md5, sha]);
+  }
+
+  test('large EPUB keeps the last TOC entry, current chapter and exact CFI',
+      () async {
+    final imageMiB =
+        int.parse(Platform.environment['ANX_SEARCH_EPUB_MIB'] ?? '129');
+    final source = File('${dir.path}/large.epub');
+    writeLargeEpub(source, imageMiB: imageMiB);
+    final blob = await app.blobStore.putStream(source.openRead(),
+        kind: 'book', originalFileName: 'large.epub');
+    await source.delete();
+    expect(blob.sizeBytes, greaterThan(128 << 20));
+    app.db.registerBlob(blob);
+    sha = blob.sha256;
+    path = app.blobStore.absolutePath(blob.relPath);
+    app.db.db.execute(
+        "UPDATE books SET file_md5=?, file_sha256=? WHERE book_key='one'",
+        [blob.md5, sha]);
+
+    const href = 'epubcfi(/6/6406!/4/2)';
+    const cfi = 'epubcfi(/6/6406!/4/6,/1:4,/1:8)';
+    final watch = Stopwatch()..start();
+    expect(
+        await locateEpubQuote(path,
+            spineIndex: largeEpubChapters - 1,
+            href: 'OPS/ch 3203.xhtml',
+            text: '末章潮声',
+            occurrence: 0,
+            totalOccurrences: 1),
+        cfi);
+    final nav = grant({'current_book_toc'}, '目录', cfi: cfi);
+    expect(nav.containsKey('read_chapter'), isFalse);
+    final outline = await nav['current_book_toc']!
+        .invoke({'offset': largeEpubChapters - 1});
+    expect(outline['totalEntries'], largeEpubChapters);
+    expect(outline['toc'].single['href'], href);
+    expect(outline.toString(), isNot(contains('末章潮声')));
+    expect(outline['currentLocation'], {'href': href, 'title': '第3203章'});
+    final current =
+        grant({'current_chapter_content'}, '当前章', cfi: cfi)['read_chapter']!;
+    final result = await current.invoke({});
+    expect(result['href'], href);
+    expect(result['content'], contains('海面上，末章潮声响起。'));
+    expect(result['content'], isNot(contains('第3202章')));
+    await expectLater(current.invoke({'href': href}), throwsFormatException);
+    final byHref =
+        grant({'chapter_content_by_href'}, '第3203章原文')['read_chapter']!;
+    expect(await byHref.invoke({'href': href}), result);
+    expect(app.fts.getStatus()['indexedBooks'], 0);
+    print('EPUB ${blob.sizeBytes} bytes, ${outline['totalEntries']} entries, '
+        'last: ${result['title']}, CFI: $cfi, ${watch.elapsedMilliseconds} ms');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('targeted EPUB reads bound uncompressed metadata and chapter bytes',
+      () async {
+    for (final large in ['META-INF/container.xml', 'main.opf', 'part.xhtml']) {
+      final archive = Archive();
+      for (final item in {
+        'META-INF/container.xml':
+            '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>',
+        'main.opf':
+            '<package><metadata/><manifest><item id="c" href="part.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>',
+        'part.xhtml': '<html><body><p>正文</p></body></html>',
+      }.entries) {
+        final padding = large == item.key ? ' ' * (8 << 20) : '';
+        archive.addFile(ArchiveFile.string(item.key, item.value + padding));
+      }
+      await replaceCurrent(
+          Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
+      final read = grant({'current_chapter_content'}, '当前章',
+          cfi: 'epubcfi(/6/2!/4)')['read_chapter']!;
+      await expectLater(read.invoke({}), throwsFormatException, reason: large);
+      await expectLater(
+          locateEpubQuote(path,
+              spineIndex: 0,
+              href: 'part.xhtml',
+              text: '正文',
+              occurrence: 0,
+              totalOccurrences: 1),
+          throwsFormatException,
+          reason: large);
+    }
+  });
+
+  Future<void> epubWithOutline({String? nav, String? ncx}) async {
+    final archive = Archive();
+    for (final item in {
+      'META-INF/container.xml':
+          '<container><rootfiles><rootfile full-path="Book/main.opf"/></rootfiles></container>',
+      'Book/main.opf': '''
+        <package><metadata/><manifest>
+          <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+          <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="nav" href="nav/index.xhtml" properties="nav"/>
+        </manifest><spine toc="ncx"><itemref idref="a"/><itemref idref="b"/></spine></package>''',
+      if (nav != null)
+        'Book/nav/index.xhtml': '''
+        <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+          <nav epub:type="page-list"><ol><li><a href="../b.xhtml">非目录页码</a></li></ol></nav>
+          <nav epub:type="toc"><ol>$nav</ol></nav>
+        </body></html>''',
+      if (ncx != null) 'Book/toc.ncx': '<ncx><navMap>$ncx</navMap></ncx>',
+      'Book/a.xhtml':
+          '<html><body><p id="one">首段正文</p><p id="二">第二段正文</p><p id="empty">无标题正文</p></body></html>',
+      'Book/b.xhtml': '<html><body><img src="local.jpg"/></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(item.key, item.value));
+    }
+    await replaceCurrent(
+        Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
+  }
+
+  test('quote matching does not join text across TOC anchors', () async {
+    Future<String?> locate() => locateEpubQuote(path,
+        spineIndex: 0,
+        href: 'Book/a.xhtml',
+        text: '正文 第二段',
+        occurrence: 0,
+        totalOccurrences: 1);
+    await epubWithOutline();
+    expect(await locate(), 'epubcfi(/6/2!/4,/2/1:2,/4/1:3)');
+    await epubWithOutline(
+        nav: '<li><a href="../a.xhtml#one">一</a></li>'
+            '<li><a href="../a.xhtml#二">二</a></li>');
+    expect(await locate(), isNull);
+  });
+
+  test(
+      'EPUB3 preserves groups, blank titles, duplicate labels, duplicate targets and image-only sections',
+      () async {
+    await epubWithOutline(
+        nav: '''
+      <li><span>上卷</span><ol>
+        <li><a href="../a.xhtml#one">同名</a><ol>
+          <li><a href="../a.xhtml#%E4%BA%8C">同名</a></li>
+          <li><a href="../a.xhtml#empty"></a></li>
+        </ol></li>
+        <li><a href="../a.xhtml#one" title="回到开头"></a></li>
+        <li><a href="https://invalid.invalid/a.xhtml">站外链接</a></li>
+        <li><a href="../a.xhtml#absent">未解析位置</a></li>
+      </ol></li>
+      <li><a href="../b.xhtml">插图</a></li>''',
+        ncx:
+            '<navPoint><navLabel><text>旧目录</text></navLabel><content src="b.xhtml"/></navPoint>');
+    final tools =
+        grant({'current_book_toc'}, '目录', cfi: 'epubcfi(/6/2[a]!/4/4/1:1)');
+    expect(tools.keys, ['current_book_toc']);
+    final toc = tools['current_book_toc']!;
+    final result = await toc.invoke({});
+    expect(result['totalEntries'], 8);
+    final tree = result['toc'] as List;
+    expect(tree, hasLength(2));
+    expect(tree.first['href'], '');
+    expect(tree.first['title'], '上卷');
+    expect(tree.first['level'], 1);
+    expect(tree.last['level'], 1);
+    expect(tree.last['title'], '插图');
+    expect(tree.last['href'], 'epubcfi(/6/4!/4)');
+    expect(tree.last['formattedPercentage'], isNot('0.00%'));
+    final nodes = tree.first['children'] as List;
+    expect(nodes, hasLength(4));
+    final first = nodes.first,
+        second = first['children'].first,
+        untitled = first['children'].last;
+    expect(first['title'], '同名');
+    expect(second['title'], '同名');
+    expect(second['level'], 3);
+    expect(second['parentId'], first['id']);
+    expect(second['href'], 'epubcfi(/6/2!/4/4)');
+    expect(untitled['title'], '');
+    expect(untitled['href'], 'epubcfi(/6/2!/4/6)');
+    expect(nodes[1]['href'], first['href']);
+    expect(nodes[1]['id'], isNot(first['id']));
+    expect(nodes[1]['title'], '回到开头');
+    expect(nodes[2]['href'], '');
+    expect(nodes[3]['href'], '');
+    for (final hidden in ['正文', 'invalid.invalid', '非目录页码', '旧目录', path]) {
+      expect(result.toString(), isNot(contains(hidden)));
+    }
+    expect(result['currentLocation']['href'], second['href']);
+    final firstPage = await toc.invoke({'limit': 2});
+    expect(firstPage['toc'].single['children'].single['children'], isEmpty);
+    expect(firstPage['nextOffset'], 2);
+    final next = await toc.invoke({'limit': 2, 'offset': 2});
+    expect(next['toc'], [second, untitled]);
+    expect(next['nextOffset'], 4);
+    await expectLater(toc.invoke({'bookKey': 'two'}), throwsFormatException);
+    final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
+    for (final (node, text) in [
+      (first, '首段正文'),
+      (second, '第二段正文'),
+      (untitled, '无标题正文')
+    ]) {
+      expect((await chapter.invoke({'href': node['href']}))['content'], text);
+    }
+    for (final node in [tree.first, nodes[2], tree.last]) {
+      await expectLater(
+          chapter.invoke({'href': node['href']}), throwsFormatException);
+    }
+    app.db.db.execute("UPDATE books SET is_deleted=1 WHERE book_key='one'");
+    await expectLater(toc.invoke({}), throwsFormatException);
+  });
+
+  test('EPUB2 NCX nesting, same names and no publisher TOC fallback', () async {
+    await epubWithOutline(ncx: '''
+      <navPoint><navLabel><text>卷</text></navLabel>
+        <navPoint><navLabel><text>同名</text></navLabel><content src="a.xhtml#one"/></navPoint>
+        <navPoint><navLabel><text>同名</text></navLabel><content src="a.xhtml#二"/></navPoint>
+      </navPoint>''');
+    final outline =
+        await grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!
+            .invoke({});
+    final tree = outline['toc'].single;
+    expect(tree['title'], '卷');
+    expect(tree['href'], '');
+    expect(tree['children'], hasLength(2));
+    expect(tree['children'].last['href'], 'epubcfi(/6/2!/4/4)');
+    expect(outline.containsKey('currentLocation'), isFalse);
+    await epubWithOutline();
+    final fallback =
+        await grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!
+            .invoke({});
+    expect(fallback['source'], 'inferred headings');
+    expect(fallback['toc'].single['href'], 'epubcfi(/6/2!/4)');
+    expect(fallback.toString(), isNot(contains('首段正文')));
+  });
+
+  test('a stale position cannot select a group or hide the outline', () async {
+    await epubWithOutline(
+        nav:
+            '<li><span>卷</span><ol><li><a href="../a.xhtml#one">开头</a></li></ol></li>');
+    for (final cfi in [
+      '[unknown]',
+      'epubcfi(/6/6!/4/4)',
+      'epubcfi(/6/2!/4/999/1:0)'
+    ]) {
+      final result =
+          await grant({'current_book_toc'}, '目录', cfi: cfi)['current_book_toc']!
+              .invoke({});
+      expect(result['totalEntries'], 2);
+      expect(result.containsKey('currentLocation'), isFalse);
+    }
+    await epubWithOutline(
+        nav: '${'<li><span>层</span><ol>' * 33}${'</ol></li>' * 33}');
+    await expectLater(
+        grant({'current_book_toc'}, '目录')['current_book_toc']!.invoke({}),
+        throwsFormatException);
+  });
+
+  test('one oversized subtree cannot bypass limits or break continuation',
+      () async {
+    final title = '图' * 179 + '😀' * 90;
+    await epubWithOutline(
+        nav:
+            '<li><span>总卷</span><ol>${'<li><a href="../a.xhtml#one">$title</a></li>' * 80}</ol></li>');
+    final tool =
+        grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!;
+    final first = await tool.invoke({'limit': 50});
+    expect(first['totalEntries'], 81);
+    expect(first['nextOffset'], lessThan(50));
+    expect(utf8.encode(jsonEncode(first)).length, lessThan(25000));
+    final child = first['toc'].first['children'].first;
+    expect(child['title'], '图' * 179);
+    final next = await tool.invoke({'offset': first['nextOffset']});
+    expect(next['toc'].first['id'], first['nextOffset'].toString());
+    expect(next['toc'].first['parentId'], '0');
+  });
+  test(
+      'PDF uses native bookmarks, including blank pages and an untargeted group, no text or OCR',
+      () async {
+    await replaceCurrent(_outlinePdf(), 'pdf');
+    final toc = grant({'current_book_toc'}, '目录',
+        cfi: 'epubcfi(/6/4)')['current_book_toc']!;
+    final db = app.db.db;
+    final changes = db.select('SELECT total_changes() n').single['n'];
+    final result = await toc.invoke({});
+    expect(result['totalEntries'], 4);
+    final tree = result['toc'] as List;
+    expect(tree, hasLength(2));
+    expect(tree.first['href'], '');
+    expect(tree.first['id'], 'pdf_toc_0');
+    expect(tree.first['level'], 0);
+    final first = tree.first['children'].first,
+        second = tree.first['children'].last;
+    expect(first['level'], 1);
+    expect(first['title'], '同名');
+    expect(first['href'], 'epubcfi(/6/2)');
+    expect(second['title'], '');
+    expect(second['href'], 'epubcfi(/6/4)');
+    expect(second['formattedPercentage'], '50.00%');
+    expect(tree.last['title'], '同名');
+    expect(tree.last['id'], 'pdf_toc_3');
+    expect(result['currentLocation'],
+        {'href': 'epubcfi(/6/4)', 'title': 'Page 2', 'percentage': 1.0});
+    expect(db.select('SELECT total_changes() n').single['n'], changes);
+    expect(app.fts.getStatus()['indexedBooks'], 0);
+    await replaceCurrent(_outlinePdf(empty: true), 'pdf');
+    await expectLater(toc.invoke({}), throwsFormatException);
+    final none = await grant({'current_book_toc'}, '目录',
+            cfi: 'epubcfi(/6/2)')['current_book_toc']!
+        .invoke({});
+    expect(none['toc'], isEmpty);
+    expect(none['currentLocation']['title'], 'Page 1');
+    expect(none['currentLocation']['percentage'], 0.5);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test('arithmetic is bounded and clock uses the browser offset', () async {
+    final tools = grant({'calculator', 'current_time'}, '计算，现在几点');
+    final calc = tools['calculator']!;
+    expect((await calc.invoke({'expression': '-2^2 + (3 * 2) / .5'}))['result'],
+        '8.0');
+    expect((await calc.invoke({'expression': '2^3^2'}))['result'], '512.0');
+    for (final s in ['1/0', 'sqrt(4)', '2 +', '1e9', '(-2)^0.5']) {
+      await expectLater(calc.invoke({'expression': s}), throwsFormatException);
+    }
+    final clock = await tools['current_time']!.invoke({});
+    expect(clock['offsetMinutes'], 330);
+    final parsed = DateTime.parse("${clock['localIso']}Z");
+    expect(parsed.difference(DateTime.parse(clock['utcIso'])).inMinutes, 330);
+  });
+}
+
+bool _hasPoppler() {
+  try {
+    return Process.runSync('pdftotext', ['-v']).exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
+Uint8List _outlinePdf({bool empty = false}) {
+  final objects = [
+    '<< /Type /Catalog /Pages 2 0 R ${empty ? "" : "/Outlines 5 0 R"} >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>',
+    '<< /Type /Page /Parent 2 0 R >>',
+    '<< /Type /Page /Parent 2 0 R >>',
+    if (!empty) ...[
+      '<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>',
+      '<< /Title (Volume) /Parent 5 0 R /First 7 0 R /Last 8 0 R /Count 2 /Next 9 0 R >>',
+      '<< /Title <FEFF540C540D> /Parent 6 0 R /Dest [3 0 R /Fit] /Next 8 0 R >>',
+      '<< /Title () /Parent 6 0 R /Dest [4 0 R /Fit] /Prev 7 0 R >>',
+      '<< /Title <FEFF540C540D> /Parent 5 0 R /Dest [3 0 R /Fit] /Prev 6 0 R >>',
+    ],
+  ];
+  final pdf = StringBuffer('%PDF-1.6\n');
+  final xref =
+      StringBuffer('xref\n0 ${objects.length + 1}\n0000000000 65535 f \n');
+  for (final (i, value) in objects.indexed) {
+    xref.writeln('${pdf.length.toString().padLeft(10, "0")} 00000 n ');
+    pdf.writeln('${i + 1} 0 obj\n$value\nendobj');
+  }
+  final start = pdf.length;
+  pdf.write(
+      '${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$start\n%%EOF\n');
+  return ascii.encode(pdf.toString());
+}

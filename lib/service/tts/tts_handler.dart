@@ -7,6 +7,7 @@ import 'package:anx_reader/service/tts/narration.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/android_media_session.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/cloud_tts_backend.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -99,7 +100,7 @@ class TtsHandler extends BaseAudioHandler
 
   Future<void> switchTtsType(String serviceId) async {
     final active = _engine != null;
-    if (Prefs().ttsService == serviceId &&
+    if (CloudTtsProvider.currentId == serviceId &&
         (!active || tts == _currentEngine())) {
       return;
     }
@@ -108,7 +109,11 @@ class TtsHandler extends BaseAudioHandler
     _engine?.detachReader();
     final pending = _engine?.stop();
     _wasPlaying = false;
-    Prefs().ttsService = serviceId;
+    if (CloudTtsProvider.scope != null) {
+      await CloudTtsProvider.select(serviceId);
+    } else {
+      Prefs().ttsService = serviceId;
+    }
     if (active) {
       _engine = _currentEngine();
       _state(TtsStateEnum.paused);

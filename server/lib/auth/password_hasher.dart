@@ -9,9 +9,11 @@ abstract final class PasswordHasher {
   static const int defaultIterations = 120000;
   static const int keyLength = 32;
 
-  static String hashPassword(String password, {int iterations = defaultIterations}) {
+  static String hashPassword(String password,
+      {int iterations = defaultIterations}) {
     final rng = Random.secure();
-    final salt = Uint8List.fromList(List<int>.generate(16, (_) => rng.nextInt(256)));
+    final salt =
+        Uint8List.fromList(List<int>.generate(16, (_) => rng.nextInt(256)));
     final derived = _pbkdf2(utf8.encode(password), salt, iterations, keyLength);
     return 'pbkdf2_sha256\$$iterations\$${base64UrlEncode(salt)}\$${base64UrlEncode(derived)}';
   }
@@ -24,7 +26,9 @@ abstract final class PasswordHasher {
     try {
       final salt = base64Url.decode(parts[2]);
       final expected = base64Url.decode(parts[3]);
-      final actual = _pbkdf2(utf8.encode(password), salt, iterations, expected.length);
+      if (salt.length != 16 || expected.length != keyLength) return false;
+      final actual =
+          _pbkdf2(utf8.encode(password), salt, iterations, keyLength);
       return constantTimeEquals(actual, expected);
     } catch (_) {
       return false;
@@ -33,7 +37,8 @@ abstract final class PasswordHasher {
 
   static String randomToken({int bytes = 32, String prefix = ''}) {
     final rng = Random.secure();
-    final raw = Uint8List.fromList(List<int>.generate(bytes, (_) => rng.nextInt(256)));
+    final raw =
+        Uint8List.fromList(List<int>.generate(bytes, (_) => rng.nextInt(256)));
     return '$prefix${base64UrlEncode(raw).replaceAll('=', '')}';
   }
 

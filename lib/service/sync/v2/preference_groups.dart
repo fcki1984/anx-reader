@@ -106,21 +106,12 @@ class PreferenceAccess {
         continue;
       }
       final v = choice(g.name);
-      if (v != null) configured.add(g);
-      if (v == true) active.add(g);
+      if (scope != null) configured.add(g);
+      if (scope != null && v != false) active.add(g);
       if (choice('follow.${g.name}') == false) paused.add(g);
     }
-    if (scope != null && p.syncGeneralSettings && p.syncAiApiKeys) {
-      active.add(PreferenceGroup.credentials);
-    }
-    return PreferenceAccess._(
-        scope,
-        Set.unmodifiable(active),
-        configured,
-        paused,
-        choice('includeKeys') == true,
-        p.syncGeneralSettings,
-        p.syncAppearanceSettings);
+    return PreferenceAccess._(scope, Set.unmodifiable(active), configured,
+        paused, false, p.syncGeneralSettings, p.syncAppearanceSettings);
   }
 
   bool enabled(PreferenceGroup g) => active.contains(g);
@@ -137,6 +128,13 @@ class PreferenceAccess {
         _ => false,
       };
   bool legacyAllows(String key) {
+    if (scope != null) {
+      // The former broad switches now grant only these two independent groups.
+      return general && key == 'locale' ||
+          appearance &&
+              const {'themeMode', 'themeColor', 'trueDarkMode', 'eInkMode'}
+                  .contains(key);
+    }
     // Older backups could contain arbitrary task-specific prompts and effort
     // settings. Only grant the live, explicitly supported fields on upgrade.
     if ((key.startsWith('aiPrompt_') || key.startsWith('aiEffort_')) &&
@@ -145,7 +143,7 @@ class PreferenceAccess {
       return false;
     }
     if (PreferenceGroup.credentials.matches(key)) {
-      return !enabled(PreferenceGroup.credentials);
+      return false;
     }
     if (_configured.any((g) => g.matches(key))) {
       return false;

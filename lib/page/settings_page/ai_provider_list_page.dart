@@ -22,6 +22,51 @@ class AiProviderListPage extends ConsumerWidget {
     final selectedId =
         ref.watch(aiProvidersProvider.notifier).getSelectedProvider()?.id;
 
+    if (CloudAi.active) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l10n.settingsAiProviders)),
+        body: ListView(children: [
+          ListTile(
+            leading: const Icon(Icons.cloud_outlined),
+            title: Text(l10n.cloudServicesTitle),
+            subtitle: Text(CloudAi.changed
+                ? l10n.cloudServicesChanged
+                : !CloudAi.connected
+                    ? l10n.cloudServicesFailed
+                    : l10n.cloudServicesManaged),
+          ),
+          if (providers.isEmpty) ListTile(title: Text(l10n.aiSceneUnavailable)),
+          for (final p in providers)
+            ExpansionTile(
+              leading: p.id == selectedId
+                  ? Tooltip(
+                      message: l10n.settingsAiProviderDefault,
+                      child: const Icon(Icons.star_rounded))
+                  : null,
+              title: Text(p.title),
+              subtitle: Text([
+                Uri.parse(p.url).host,
+                p.model,
+                if (!p.enabled)
+                  l10n.aiSceneDisabled
+                else if (!CloudAi.connected)
+                  l10n.aiSceneUnavailable,
+              ].join(' · ')),
+              children: [
+                for (final model in p.availableModels)
+                  ListTile(
+                    title: Text(model),
+                    subtitle: Text([
+                      CloudAi.wireProtocol(p.protocolFor(model)),
+                      if (p.modelContextLimits[model] case final limit?)
+                        '$limit tokens',
+                    ].join(' · ')),
+                  ),
+              ],
+            ),
+        ]),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.settingsAiProviders),

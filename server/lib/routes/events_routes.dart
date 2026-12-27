@@ -2,6 +2,7 @@ import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../auth/auth_service.dart';
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import 'api_helpers.dart';
@@ -9,11 +10,13 @@ import 'api_helpers.dart';
 class EventsAndAdminRoutes {
   EventsAndAdminRoutes({
     required this.db,
+    required this.auth,
     required this.eventBus,
     required this.dataDir,
   });
 
   final CloudDatabase db;
+  final AuthService auth;
   final CloudEventBus eventBus;
   final String dataDir;
 
@@ -27,12 +30,20 @@ class EventsAndAdminRoutes {
   Response _sseEvents(Request req) {
     final sinceRaw =
         req.headers['last-event-id'] ?? req.url.queryParameters['since'];
-    final since = int.tryParse(sinceRaw ?? '') ?? db.latestSeq;
-    final replay = since < db.latestSeq ? db.replayEventsSince(since) : const <CloudSyncEvent>[];
-    final stream = eventBus.subscribe(
-      replayEvents: replay,
-      currentSeq: db.latestSeq,
-    );
+    final since =
+        (int.tryParse(sinceRaw ?? '') ?? db.latestSeq).clamp(0, db.latestSeq);
+    final replay = since < db.latestSeq
+        ? db.replayEventsSince(since)
+        : const <CloudSyncEvent>[];
+    final stream = eventBus
+        .subscribe(
+          replayEvents: replay,
+          currentSeq: db.latestSeq,
+          resumeFrom: since,
+          // Check an existing stream before every event and heartbeat as well.
+          // Logout, revocation or expiry must also stop previously opened tabs.
+        )
+        .takeWhile((_) => auth.authenticateRequest(req, touch: false) != null);
     return Response.ok(
       stream,
       headers: {

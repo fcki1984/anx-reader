@@ -1,9 +1,13 @@
-import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'dart:convert';
 
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:http/http.dart' as http;
 import 'package:langchain_anthropic/langchain_anthropic.dart';
 import 'package:langchain_google/langchain_google.dart';
 import 'package:langchain_openai/langchain_openai.dart';
+
+import 'cloud_ai_client.dart';
 
 /// Normalized configuration for LangChain-backed chat providers.
 class LangchainAiConfig {
@@ -12,6 +16,7 @@ class LangchainAiConfig {
     required this.model,
     required this.apiKey,
     this.baseUrl,
+    this.client,
     Map<String, String>? headers,
     this.temperature,
     this.topP,
@@ -25,6 +30,7 @@ class LangchainAiConfig {
   final String model;
   final String apiKey;
   final String? baseUrl;
+  final http.Client? client;
   final Map<String, String> headers;
   final double? temperature;
   final double? topP;
@@ -58,6 +64,20 @@ class LangchainAiConfig {
       temperature: temperature,
       topP: topP,
       maxOutputTokens: maxOutputTokens,
+    );
+  }
+
+  // The SDK uses this URL only to build the operation name. The injected
+  // client sends the body to the authorized library and discards all headers.
+  factory LangchainAiConfig.fromCloud(AiProvider provider,
+      {String? sessionId}) {
+    return LangchainAiConfig(
+      identifier: provider.id,
+      model: provider.model,
+      apiKey: '',
+      baseUrl: 'https://anx-cloud.invalid',
+      client: CloudAiClient(provider, sessionId: sessionId),
+      reasoningEffort: provider.reasoningEffort,
     );
   }
 
@@ -137,6 +157,7 @@ class LangchainAiConfig {
       model: model ?? this.model,
       apiKey: apiKey ?? this.apiKey,
       baseUrl: baseUrl ?? this.baseUrl,
+      client: client,
       headers: headers ?? this.headers,
       temperature: temperature ?? this.temperature,
       topP: topP ?? this.topP,

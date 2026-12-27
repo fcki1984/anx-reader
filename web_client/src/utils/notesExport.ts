@@ -1,11 +1,7 @@
 import type { CloudBook, CloudNote } from '../api/types';
-import {
-  decodePdfRegionAnchor,
-  extractPdfPageNumber,
-  parseComicProgress,
-} from '../reader/locators';
+import { decodePdfRegionAnchor, extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
-export function describeNoteLocation(note: CloudNote, book?: CloudBook): string {
+export function describeNoteLocation(note: Pick<CloudNote, 'cfi' | 'chapter'>, book?: CloudBook): string {
   const fmt = book?.format?.toLowerCase();
   if (fmt === 'pdf' || note.cfi.startsWith('pdf-')) {
     const page = extractPdfPageNumber(note.cfi);
@@ -24,6 +20,8 @@ export function describeNoteLocation(note: CloudNote, book?: CloudBook): string 
 export function exportNotesAsMarkdown(
   notes: CloudNote[],
   bookMap: Map<string, CloudBook>,
+  mergeChapters = false,
+  plain = false,
 ): string {
   const grouped = new Map<string, CloudNote[]>();
   for (const n of notes) {
@@ -33,9 +31,9 @@ export function exportNotesAsMarkdown(
   }
 
   const lines: string[] = [
-    '# Anx Reader 笔记导出',
+    (plain ? '' : '# ') + 'Anx Reader 笔记导出',
     '',
-    `> 导出时间：${new Date().toLocaleString()} · 共 ${notes.length} 条`,
+    (plain ? '' : '> ') + `导出时间：${new Date().toLocaleString()} · 共 ${notes.length} 条`,
     '',
   ];
 
@@ -43,9 +41,14 @@ export function exportNotesAsMarkdown(
     const book = bookMap.get(bookKey);
     const title = book?.title ?? bookKey;
     const author = book?.author ? ` — ${book.author}` : '';
-    lines.push(`## ${title}${author}`, '');
+    lines.push((plain ? '' : '## ') + title + author, '');
 
+    let previousChapter = '';
     for (const n of list) {
+      if (mergeChapters && n.chapter && n.chapter !== previousChapter) {
+        lines.push((plain ? '' : '### ') + n.chapter, '');
+        previousChapter = n.chapter;
+      }
       const loc = describeNoteLocation(n, book);
       const badge =
         n.type === 'bookmark'
@@ -55,14 +58,26 @@ export function exportNotesAsMarkdown(
             : n.isThought || n.readerNote
               ? '想法'
               : '划线';
-      const meta = [badge, loc, n.updateTimeIso?.slice(0, 10)].filter(Boolean).join(' · ');
-      lines.push(`### ${meta || '笔记'}`);
+      const meta = [
+        badge,
+        mergeChapters && loc === n.chapter ? '' : loc,
+        n.isThought && (n.isAiThought ? 'AI' : '我'),
+        n.thoughtId && '#' + n.thoughtId,
+        n.replyTo && '回复 #' + n.replyTo,
+        n.updateTimeIso?.slice(0, 10),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      lines.push((plain ? '' : mergeChapters ? '#### ' : '### ') + meta);
       if (n.content) {
-        lines.push(`> ${n.content.replace(/\n/g, '\n> ')}`);
+        lines.push(plain ? n.content : `> ${n.content.replace(/\n/g, '\n> ')}`);
       }
       if (n.readerNote) {
         lines.push('', n.readerNote);
       }
+      if (n.referenceJson) lines.push('', '出处 ' + n.referenceJson);
+      for (const head of n.conflictHeads ?? [])
+        lines.push('', '待核对版本 · ' + head.nodeId + ' · ' + head.hlc, head.text ?? '（已删除）');
       lines.push('');
     }
   }
@@ -70,30 +85,41 @@ export function exportNotesAsMarkdown(
   return lines.join('\n');
 }
 
-export function exportNotesAsJson(
-  notes: CloudNote[],
-  bookMap: Map<string, CloudBook>,
-): string {
+export function exportNotesAsJson(notes: CloudNote[], bookMap: Map<string, CloudBook>): string {
+  const first = bookMap.get(notes[0]?.bookKey);
+  const single = first && notes.every((n) => n.bookKey === first.bookKey && !n.hasConflict);
   const payload = {
+    ...(single
+      ? {
+          version: 1,
+          book: {
+            fileMd5: first.fileMd5 ?? null,
+            title: first.title,
+            author: first.author ?? '',
+            fileSize: first.fileSizeBytes ?? null,
+            fileName: first.filePath?.split(/[\\/]/).pop() || null,
+          },
+        }
+      : {}),
     exportedAt: new Date().toISOString(),
     count: notes.length,
-    notes: notes.map((n) => {
+    notes: notes.map(({ pendingId, ...n }) => {
       const book = bookMap.get(n.bookKey);
       return {
-        noteKey: n.noteKey,
-        bookKey: n.bookKey,
+        ...n,
+        type:
+          n.type === 'thought' && n.thoughtId
+            ? ['thought', 'v1', n.isAiThought ? 'ai' : 'me', n.thoughtId, n.replyTo].filter(Boolean).join(':')
+            : n.type,
+        reference: n.referenceJson ? parseReference(n.referenceJson) : undefined,
+        createTime: n.createTimeIso || null,
+        updateTime: n.updateTimeIso,
+        ...(pendingId ? { pending: true } : {}),
         bookTitle: book?.title ?? n.bookKey,
         bookAuthor: book?.author ?? '',
         format: book?.format ?? '',
-        type: n.type,
-        color: n.color,
-        chapter: n.chapter,
-        cfi: n.cfi,
-        content: n.content,
         readerNote: n.readerNote ?? '',
-        hasConflict: n.hasConflict,
         createTimeIso: n.createTimeIso ?? '',
-        updateTimeIso: n.updateTimeIso,
       };
     }),
   };
@@ -101,16 +127,14 @@ export function exportNotesAsJson(
 }
 
 function escapeCsvCell(value: string): string {
+  if (/^\s*[=+@-]/.test(value)) value = "'" + value;
   if (/[",\r\n]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`;
   }
   return value;
 }
 
-export function exportNotesAsCsv(
-  notes: CloudNote[],
-  bookMap: Map<string, CloudBook>,
-): string {
+export function exportNotesAsCsv(notes: CloudNote[], bookMap: Map<string, CloudBook>): string {
   const header = [
     'Book Title',
     'Author',
@@ -121,6 +145,13 @@ export function exportNotesAsCsv(
     'Thought',
     'CFI',
     'Updated At',
+    'Book Key',
+    'Note Key',
+    'Identity',
+    'Thought ID',
+    'Reply To',
+    'Reference',
+    'Conflict Versions',
   ];
   const rows = [header.map(escapeCsvCell).join(',')];
   for (const n of notes) {
@@ -130,14 +161,53 @@ export function exportNotesAsCsv(
       book?.author ?? '',
       n.type,
       describeNoteLocation(n, book),
-      `#${n.color.replace(/^#/, '')}`,
+      n.type === 'bookmark' ? n.color : `#${n.color.replace(/^#/, '')}`,
       n.content,
       n.readerNote ?? '',
       n.cfi,
       n.updateTimeIso,
+      n.bookKey,
+      n.noteKey,
+      n.isAiThought ? 'AI' : '我',
+      n.thoughtId,
+      n.replyTo,
+      n.referenceJson,
+      n.hasConflict ? JSON.stringify(n.conflictHeads) : '',
     ];
     rows.push(cols.map((c) => escapeCsvCell(String(c ?? ''))).join(','));
   }
   // UTF-8 BOM for Excel CJK compatibility
   return `\uFEFF${rows.join('\r\n')}`;
+}
+
+function parseReference(value: string) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    // Older malformed fields stay available in the raw archive.
+    return undefined;
+  }
+}
+
+export function matchNoteFile(raw: string, target: CloudBook) {
+  const { book, notes, version = 1 } = JSON.parse(raw);
+  if (
+    !book ||
+    version !== 1 ||
+    !Array.isArray(notes) ||
+    !notes.length ||
+    notes.some((n) => !n || typeof n !== 'object')
+  )
+    throw new Error('请选择单书笔记 JSON（版本 1）。跨书归档不能导入一本书。');
+  if (notes.some((n) => n.hasConflict)) throw new Error('文件中还有未核对的版本。请先解决冲突再导出。');
+  const norm = (value?: string) => (value ?? '').trim().toLowerCase();
+  const exact = !!norm(book.fileMd5) && norm(book.fileMd5) === norm(target.fileMd5);
+  if (
+    !exact &&
+    (!norm(book.title) ||
+      norm(book.title) !== norm(target.title) ||
+      norm(book.author) !== norm(target.author))
+  )
+    throw new Error('文件指纹和书名作者都不匹配。请检查所选书籍。');
+  return { book, notes, version, exact };
 }

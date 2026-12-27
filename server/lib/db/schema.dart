@@ -1,6 +1,6 @@
 const int cloudSchemaVersion = 1;
 
-const List<String> cloudSchemaStatements = [
+final List<String> cloudSchemaStatements = [
   '''
   CREATE TABLE IF NOT EXISTS server_meta (
     key   TEXT PRIMARY KEY,
@@ -41,6 +41,13 @@ const List<String> cloudSchemaStatements = [
   ''',
   'CREATE INDEX IF NOT EXISTS idx_blobs_md5 ON blobs(md5)',
   'CREATE INDEX IF NOT EXISTS idx_blobs_kind ON blobs(kind)',
+  '''
+  CREATE TABLE IF NOT EXISTS book_sources (
+    book_key TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    filename TEXT NOT NULL
+  )
+  ''',
   '''
   CREATE TABLE IF NOT EXISTS books (
     book_key                 TEXT PRIMARY KEY,
@@ -178,6 +185,13 @@ const List<String> cloudSchemaStatements = [
   )
   ''',
   '''
+  CREATE TABLE IF NOT EXISTS web_note_receipts (
+    operation_id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    note_key TEXT NOT NULL
+  )
+  ''',
+  '''
   CREATE TABLE IF NOT EXISTS push_idempotency (
     idempotency_key TEXT PRIMARY KEY,
     device_id       TEXT NOT NULL,
@@ -251,6 +265,62 @@ const List<String> cloudSchemaStatements = [
     search_title,
     search_body,
     tokenize='unicode61 remove_diacritics 2'
+  )
+  ''',
+  // Only derived data. A range lets us replace one source without walking
+  // every UNINDEXED book_key in the FTS virtual table.
+  '''
+  CREATE TABLE IF NOT EXISTS fts_sources (
+    kind TEXT NOT NULL, id TEXT NOT NULL,
+    first_row INTEGER, last_row INTEGER,
+    format TEXT, md5 TEXT, ocr_id TEXT, revision TEXT,
+    limited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(kind,id)
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS fts_pdf_coverage (
+    book_key TEXT PRIMARY KEY REFERENCES fts_book_status(book_key) ON DELETE CASCADE,
+    total_pages INTEGER NOT NULL,
+    gap_pages INTEGER NOT NULL,
+    ranges_json TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS fts_dirty (
+    kind TEXT NOT NULL, id TEXT NOT NULL,
+    PRIMARY KEY(kind,id)
+  )
+  ''',
+  for (final (table, kind, key) in const [
+    ('books', 'book', 'book_key'),
+    ('notes', 'note', 'note_key'),
+    ('ai_sessions', 'ai_session', 'session_id'),
+  ])
+    for (final event in ['INSERT', 'UPDATE', 'DELETE'])
+      '''
+      CREATE TRIGGER IF NOT EXISTS fts_${table}_$event AFTER $event ON $table
+      BEGIN
+        INSERT INTO fts_dirty(kind,id)
+          VALUES ('$kind', ${event == 'DELETE' ? 'OLD' : 'NEW'}.$key)
+          ON CONFLICT DO NOTHING;
+      END
+      ''',
+  // Keep the content digest intact for semantic retrieval. A PDF edit (or
+  // tombstone) changes its own revision even if the original file is unchanged.
+  '''
+  CREATE VIEW IF NOT EXISTS fts_current AS
+  SELECT b.book_key,s.passage_count,s.indexed_at_ms,s.file_sha256,
+         x.first_row,x.last_row,x.revision,x.limited
+  FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+  JOIN fts_book_status s ON s.book_key=b.book_key AND s.file_sha256=b.file_sha256
+  JOIN fts_sources x ON x.kind='passage' AND x.id=b.book_key
+    AND x.format=lower(b.format) AND x.md5 IS b.file_md5
+  WHERE b.is_deleted=0 AND (
+    x.format!='pdf' OR x.revision='pdf-v2:' || COALESCE((
+      SELECT MAX(server_seq) FROM reading_data_items
+      WHERE kind='corrections' AND item_key>=x.ocr_id||'/' AND item_key<x.ocr_id||'0'
+    ),0)
   )
   ''',
   '''

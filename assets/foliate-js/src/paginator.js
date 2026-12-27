@@ -66,7 +66,8 @@ const getVisibleRange = (doc, start, end, mapRect) => {
     if (name === 'script' || name === 'style') return FILTER_REJECT
     if (node.nodeType === 1) {
       if (doc.defaultView.getComputedStyle(node).display === 'none') return FILTER_REJECT
-      if (node.hasAttribute('data-anx-translation-position')) return FILTER_REJECT
+      if (node.hasAttribute('data-anx-translation-position') ||
+        node.hasAttribute('data-anx-layout-break')) return FILTER_REJECT
       const { left, right } = mapRect(node.getBoundingClientRect())
       // no need to check child nodes if it's completely out of view
       if (right < start || left > end) return FILTER_REJECT
@@ -108,9 +109,13 @@ const getVisibleRange = (doc, start, end, mapRect) => {
     if (owner) nodes.push(owner)
   }
 
-  // we're only interested in the first and last visible nodes
-  const from = nodes[0] ?? doc.body
-  const to = nodes[nodes.length - 1] ?? from
+  // Chromium reports BR boxes relative to the first column of their
+  // block, even when the adjacent text is many pages away. Only anchor
+  // to a line break on pages with no other visible content.
+  const content = nodes.filter(node => node.localName !== 'br')
+  const visible = content.length ? content : nodes
+  const from = visible[0] ?? doc.body
+  const to = visible[visible.length - 1] ?? from
 
   // find the offset at which visibility changes
   const startOffset = from.nodeType === 1 ? 0
@@ -199,6 +204,32 @@ const setStylesImportant = (el, styles) => {
   for (const [k, v] of Object.entries(styles)) style.setProperty(k, v, 'important')
 }
 
+// A chapter made from thousands of text/BR siblings can take minutes to
+// paint in Chromium as a single fragmented inline formatting context.
+// End that context at an existing hard break. Keep every original text
+// node and BR in place, including the empty lines in a BR pair.
+const boundInlineLayout = doc => {
+  const breaks = doc.body.querySelectorAll('br')
+  if (breaks.length < 512) return
+  const byParent = new Map()
+  for (const br of breaks) {
+    const parent = br.parentElement
+    if (!byParent.has(parent)) byParent.set(parent, [])
+    byParent.get(parent).push(br)
+  }
+  for (const siblings of byParent.values()) {
+    if (siblings.length < 512) continue
+    for (let i = 127; i < siblings.length - 1; i += 128) {
+      const spacer = doc.createElement('span')
+      spacer.setAttribute('data-anx-layout-break', '')
+      spacer.setAttribute('aria-hidden', 'true')
+      spacer.style.cssText = 'all: unset !important; display: block !important; ' +
+        'height: 0 !important; width: 0 !important; overflow: hidden !important'
+      siblings[i].after(spacer)
+    }
+  }
+}
+
 class View {
   #observer = new ResizeObserver(() => this.expand())
   #destroyed = false
@@ -262,6 +293,7 @@ class View {
       catch { console.warn('Using unmodified chapter text') }
     }
     if (this.#destroyed || !afterLoad(doc)) return
+    boundInlineLayout(doc)
 
     // Firefox needs a visible iframe to read the writing direction.
     this.#iframe.style.display = 'block'
@@ -470,7 +502,7 @@ export class Paginator extends HTMLElement {
   #margin = 0
   #index = -1
   #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
-  #justAnchored = false
+  #anchorScrollOffset = null
   #motion
   #loading
   #batch = false
@@ -644,9 +676,13 @@ export class Paginator extends HTMLElement {
         return
       }
       if (!this.scrolled && this.#touchState) return
-      if (this.#justAnchored) {
-        this.#justAnchored = false
-        return
+      // Reflow can assign the existing offset and emit no scroll event.
+      // Ignore only a matching programmatic echo, never the reader's next
+      // wheel/touch movement (even if the browser coalesced both events).
+      if (this.#anchorScrollOffset != null) {
+        const expected = this.#anchorScrollOffset
+        this.#anchorScrollOffset = null
+        if (this.#container[this.scrollProp] === expected) return
       }
       if (this.#pendingScrollFrame)
         cancelAnimationFrame(this.#pendingScrollFrame)
@@ -1132,7 +1168,7 @@ export class Paginator extends HTMLElement {
       this.#motion = null
     }
     element[scrollProp] = offset
-    this.#justAnchored = true
+    this.#anchorScrollOffset = element[scrollProp]
     this.#afterScroll(reason)
   }
   #scrollToPage(page, reason) {
@@ -1146,8 +1182,25 @@ export class Paginator extends HTMLElement {
     if (rects) {
       // when the start of the range is immediately after a hyphen in the
       // previous column, there is an extra zero width rect in that column
-      const rect = Array.from(rects)
-        .find(r => r.width > 0 && r.height > 0) || rects[0]
+      const visible = r => r.width > 0 && r.height > 0
+      let rect = Array.from(rects).find(visible)
+      // A cover CFI can run from a wrapper to offset 0 *inside* the
+      // image. That range excludes the image itself, so the browser
+      // returns no boxes. Use the actual endpoint in this document;
+      // otherwise the viewport stays on the leading padding column.
+      if (!rect && anchor.endContainer?.ownerDocument === this.#view?.document) {
+        const { startContainer: start, endContainer: end } = anchor
+        for (const node of [end, start]) {
+          if (!node?.matches?.('img, svg, image, object, video, canvas')) continue
+          rect = Array.from(node.getClientRects()).find(visible)
+          if (rect) break
+        }
+        if (!rect && !rects.length) {
+          const parent = start.nodeType === 1 ? start : start.parentElement
+          rect = Array.from(parent?.getClientRects() ?? []).find(visible)
+        }
+      }
+      rect ??= rects[0]
       if (!rect) return
       await this.#scrollToRect(rect, 'anchor')
       if (select) this.#selectAnchor()
@@ -1204,7 +1257,7 @@ export class Paginator extends HTMLElement {
     const range = this.#getVisibleRange()
     // don't set new anchor if relocation was to scroll to anchor
     if (reason !== 'anchor') this.#anchor = range
-    else this.#justAnchored = true
+    else this.#anchorScrollOffset = this.#container[this.scrollProp]
 
     const index = this.#index
     const detail = { reason, range, index }
@@ -1237,6 +1290,7 @@ export class Paginator extends HTMLElement {
     this.#stopMotion()
     this.#clearCurl()
     this.#touchState = null
+    this.#anchorScrollOffset = null
     this.#loading = request
     let view
     try {

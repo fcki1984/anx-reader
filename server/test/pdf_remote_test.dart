@@ -1,0 +1,217 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as img;
+import 'package:shelf/shelf_io.dart' as io;
+import 'package:test/test.dart';
+
+import 'pdf_fixture.dart';
+
+void main() {
+  late Directory dir;
+  late AnxCloudApp app;
+  late HttpServer server;
+  late Map<String, String> headers;
+  late String key, id;
+  Uri url(String subpath) =>
+      Uri.parse('http://127.0.0.1:${server.port}/api/$subpath');
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('reader_pdf_remote_');
+    app = AnxCloudApp(dataDir: dir.path);
+    server = await io.serve(app.buildHandler(), '127.0.0.1', 0);
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-pdf', platform: 'web');
+    headers = {
+      'authorization': 'Bearer ${device.token}',
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation
+    };
+    final raw = pdfFixture();
+    final digest = md5.convert(raw).toString();
+    id = sha256.convert(utf8.encode(digest)).toString();
+    key = Uri.encodeComponent('md5:$digest');
+    expect(
+        (await http.post(url('books/import'),
+                headers: {...headers, 'x-filename': 'reader.pdf'}, body: raw))
+            .statusCode,
+        201);
+  });
+  tearDown(() async {
+    await server.close(force: true);
+    await app.close();
+    await dir.delete(recursive: true);
+  });
+  test('concurrent OCR edits, deletion, stale resolution and final merge',
+      () async {
+    String data(String text) => jsonEncode({
+          'lines': [
+            {
+              'text': text,
+              'box': [0.0, 0.0, 1.0, 1.0]
+            }
+          ]
+        });
+    Future<void> put(String node, String? text) async {
+      await app.db.writeTxn(() {
+        final version = ThoughtVersions.initial(
+            app.db.nextServerHlc(nodeId: node),
+            text == null ? null : data(text));
+        return app.db.putReadingDataRecordsInTxn(
+            kind: 'corrections',
+            incomingRecords: {'$id/1': version.toJson()},
+            sourceDevice: node);
+      });
+    }
+
+    Future<Map> list() async => jsonDecode(
+            (await http.get(url('pdf/$key/corrections'), headers: headers))
+                .body)['items']
+        .single;
+    Future<http.Response> resolve(String version) => http.post(
+        url('pdf/$key/resolve/1'),
+        headers: headers,
+        body:
+            jsonEncode({'revision': version, 'data': jsonDecode(data('整合'))}));
+    await put('A', '第一条');
+    await put('B', '第二条');
+    final initial = await list();
+    expect(initial['hasConflict'], isTrue);
+    expect(initial['versions'], hasLength(2));
+    await put('C', null);
+    expect((await resolve(initial['revision'])).statusCode, 409);
+    final latest = await list();
+    expect(latest['versions'], contains(null));
+    expect((await resolve(latest['revision'])).statusCode, 200);
+    final result = await list();
+    expect(result['hasConflict'], isFalse);
+    expect(result['data']['lines'].single['text'], '整合');
+    expect((await resolve(latest['revision'])).statusCode, 409);
+  });
+  bool render = false;
+  try {
+    render = Process.runSync('pdftoppm', ['-v']).exitCode == 0;
+  } on ProcessException {/* tested in the Poppler environment */}
+  test(
+      'only the confirmed image crop reaches mock OCR, without hidden text or other pages',
+      () async {
+    final remote = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final endpoint = 'http://127.0.0.1:${remote.port}';
+    addTearDown(() => remote.close(force: true));
+    final observed = <String>[];
+    remote.listen((req) async {
+      final bytes =
+          await req.fold<List<int>>([], (all, chunk) => all..addAll(chunk));
+      observed.add(req.uri.path);
+      final reply = req.response;
+      reply.headers.contentType = ContentType.json;
+      if (req.uri.path == '/file_parse') {
+        expect(req.headers.value('authorization'), 'Bearer miner-token');
+        final data = latin1.decode(bytes);
+        final start = data.indexOf('\x89PNG');
+        final end = data.indexOf('IEND', start) + 8;
+        final png = img.decodePng(latin1.encode(data.substring(start, end)))!;
+        expect(png.width, 720);
+        expect(png.height, 480);
+        reply.write(jsonEncode([
+          {
+            'text': '区域',
+            'bbox': [0, 0, 1000, 1000]
+          }
+        ]));
+      } else {
+        expect(req.headers.value('authorization'), 'Bearer ai-token');
+        final body = jsonDecode(utf8.decode(bytes));
+        expect(body['model'], 'pdf-reader');
+        final content = body['messages'].last['content'] as List;
+        expect(content, hasLength(2));
+        final encoded = content.last['image_url']['url'] as String;
+        final image = img.decodePng(base64Decode(encoded.split(',').last))!;
+        expect(image.width, 720);
+        expect(image.height, 480);
+        expect(utf8.decode(bytes), isNot(contains('LOCAL READER')));
+        reply.write(jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': (content.first['text'] as String).contains('错字')
+                    ? jsonEncode({'text': '改字'})
+                    : jsonEncode([
+                        {
+                          'text': '框选',
+                          'box': [0, 0, 1000, 1000]
+                        }
+                      ])
+              }
+            }
+          ]
+        }));
+      }
+      await reply.close();
+    });
+    final config = await http.put(url('services/config'),
+        headers: headers,
+        body: jsonEncode({
+          'ai': {
+            'activeProviderId': 'unused',
+            'providers': [
+              {
+                'id': 'one',
+                'model': 'pdf-reader',
+                'baseUrl': '$endpoint/v1',
+                'apiKey': 'ai-token'
+              }
+            ],
+            'routes': {
+              'ocr': {'id': 'one', 'model': 'pdf-reader'}
+            }
+          },
+          'mineru': {'baseUrl': '$endpoint/file_parse', 'apiKey': 'miner-token'}
+        }));
+    expect(config.statusCode, 200, reason: config.body);
+    expect(config.body, isNot(contains('miner-token')));
+    final profile = (await http.get(url('pdf/engines'), headers: headers)).body;
+    expect(profile, isNot(contains('ai-token')));
+    final engines = jsonDecode(profile)['engines'] as List;
+    expect(engines, hasLength(2));
+    expect(observed, isEmpty);
+    for (final engine in engines) {
+      Future<http.Response> call(String scope) =>
+          http.post(url('pdf/$key/ocr/3'),
+              headers: headers,
+              body: jsonEncode({
+                'engine': engine['name'],
+                'scope': scope,
+                'area': [0.25, 0, 0.75, 0.25]
+              }));
+      expect((await call('changed')).statusCode, 409);
+      final result = await call(engine['scope']);
+      expect(result.statusCode, 200, reason: result.body);
+      final body = jsonDecode(result.body);
+      expect(body['partial'], isTrue);
+      expect(body['lines'].single['box'], [0.25, 0, 0.75, 0.25]);
+    }
+    final proof = {
+      'engine': 'vision',
+      'scope': engines.first['scope'],
+      'proofread': '错字'
+    };
+    expect(
+        (await http.post(url('pdf/$key/ocr/3'),
+                headers: headers, body: jsonEncode(proof)))
+            .statusCode,
+        400);
+    final fixed = await http.post(url('pdf/$key/ocr/3'),
+        headers: headers,
+        body: jsonEncode({
+          ...proof,
+          'area': [0.25, 0, 0.75, 0.25]
+        }));
+    expect(fixed.statusCode, 200, reason: fixed.body);
+    expect(jsonDecode(fixed.body)['lines'].single['text'], '改字');
+    expect(observed,
+        ['/v1/chat/completions', '/file_parse', '/v1/chat/completions']);
+  }, skip: render ? false : 'Requires pdftoppm');
+}

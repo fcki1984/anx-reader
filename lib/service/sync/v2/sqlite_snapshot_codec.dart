@@ -404,6 +404,7 @@ class SqliteSnapshotCodec {
   static Future<RawSqliteSnapshot> extractRawSnapshot(
     Database db, {
     bool computeMissingLocalMd5 = false,
+    Future<String?> Function(String path)? resolveMissingMd5,
   }) async {
     // 1. Groups
     final groupRows = await _safeQuery(db, 'tb_groups');
@@ -468,9 +469,11 @@ class SqliteSnapshotCodec {
       var fileMd5 = row['file_md5']?.toString().trim();
       if ((fileMd5 == null || fileMd5.isEmpty) &&
           row['is_deleted'] != 1 &&
-          computeMissingLocalMd5 &&
+          (computeMissingLocalMd5 || resolveMissingMd5 != null) &&
           filePath.isNotEmpty) {
-        fileMd5 = await _tryBackfillLocalBookMd5(db, id, filePath);
+        fileMd5 = resolveMissingMd5 != null
+            ? await resolveMissingMd5(filePath)
+            : await _tryBackfillLocalBookMd5(db, id, filePath);
       }
       final title = row['title']?.toString() ?? '';
       final bookKey = SyncKeyBuilder.bookKey(

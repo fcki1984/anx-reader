@@ -1,12 +1,17 @@
 """Upgrade a signed release in place on the disposable API 34 CI emulator."""
 
+import io
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+import uuid
+import zipfile
 import xml.etree.ElementTree as ET
+
+from upgrade_fixture import COLORS, png
 
 PACKAGE = "com.anxcye.anx_reader"
 
@@ -38,8 +43,11 @@ def wait_screen(name, *expected, retry_after_update=None):
         # A failed dump must never reuse the previous screen.
         remote = "/sdcard/anx-upgrade.xml"
         adb("shell", "rm", "-f", remote)
-        adb("shell", "uiautomator", "dump", remote)
-        raw = adb("exec-out", "cat", remote)
+        try:
+            adb("shell", "uiautomator", "dump", remote)
+            raw = adb("exec-out", "cat", remote)
+        except subprocess.CalledProcessError:
+            continue
         if b"<hierarchy" not in raw:
             continue
         path.write_bytes(raw)
@@ -49,6 +57,11 @@ def wait_screen(name, *expected, retry_after_update=None):
             if node.get("package") == PACKAGE
             for label in (node.get("content-desc") or node.get("text") or "").splitlines()
         }
+        # Flutter may merge the page label into the jump button semantics.
+        for label, bounds in list(nodes.items()):
+            match = re.fullmatch(r"Go to page, (Page \d+ of \d+)", label)
+            if match:
+                nodes[match[1]] = bounds
         # Older releases can announce a newer version while their shelf
         # remains visible to UIAutomator behind the modal.
         if {"New version!", "Cancel"} <= nodes.keys() and (
@@ -71,11 +84,112 @@ def tap(bounds):
     adb("shell", "input", "tap", str((x + right) // 2), str((y + bottom) // 2))
 
 
+def import_comic(pages=1):
+    if not adb("get-serialno").startswith(b"emulator-"):
+        raise RuntimeError("Cold share requires the disposable Android emulator")
+
+    title = "share-" + uuid.uuid4().hex[:8]
+    name = title + ".cbz"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as cbz:
+        for page in range(pages):
+            cbz.writestr(f"{page}.png", png(COLORS[page]))
+
+    downloads = "content://media/external/downloads"
+    mime = "application/vnd.comicbook+zip"
+    adb("shell", "content", "insert", "--uri", downloads,
+        "--bind", f"_display_name:s:{name}", "--bind", f"mime_type:s:{mime}",
+        "--bind", "relative_path:s:Download/")
+    rows = adb("shell", "content", "query", "--uri", downloads,
+               "--projection", "_id", "--where", f"\"_display_name='{name}'\"")
+    ids = re.findall(rb"\b_id=(\d+)\b", rows)
+    if len(ids) != 1:
+        raise RuntimeError(f"MediaStore did not create one share fixture: {rows!r}")
+    uri = downloads + "/" + ids[0].decode()
+
+    def send():
+        adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity",
+            "-a", "android.intent.action.SEND", "-t", mime,
+            "--grant-read-uri-permission", "-d", uri,
+            "--eu", "android.intent.extra.STREAM", uri)
+
+    def check_shelf(stage):
+        nodes = wait_screen(stage, title)
+        if "Cancel" in nodes or "Import 1 book" in nodes:
+            raise RuntimeError(f"{stage} still has a pending import")
+        tree = ET.parse(f"android-upgrade-{stage}.xml")
+        count = sum(
+            title in (node.get("content-desc") or node.get("text") or "").splitlines()
+            for node in tree.iter("node") if node.get("package") == PACKAGE
+        )
+        if count != 1:
+            raise RuntimeError(f"{stage} expected one imported comic, found {count}")
+
+    try:
+        subprocess.run(["adb", "shell", "-T", "content", "write", "--uri", uri],
+                       input=archive.getvalue(), check=True, timeout=30)
+        assert adb("exec-out", "content", "read", "--uri", uri) == archive.getvalue()
+        adb("shell", "am", "force-stop", PACKAGE)
+        send()
+        cold = wait_screen("share-cold", name, "1 book selected", "Import 1 book")
+        tap(cold["Import 1 book"])
+        check_shelf("share-imported")
+        # A user-initiated repeat after the dialog closed is a separate intent.
+        send()
+        repeat = wait_screen("share-repeat", name, "Duplicate File", "Cancel")
+        tap(repeat["Cancel"])
+        check_shelf("share-cancelled")
+        assert adb("exec-out", "content", "read", "--uri", uri) == archive.getvalue()
+        print("Android signed cold share: PASS one import, explicit repeat, original retained")
+    finally:
+        adb("shell", "content", "delete", "--uri", uri)
+    return title
+
+
+def open_comic(name, title, page):
+    tap(wait_screen(f"{name}-shelf", title)[title])
+    # The reader hides its controls. A centre tap reveals the semantic page label.
+    time.sleep(4)
+    sizes = re.findall(rb"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    width, height = map(int, sizes[-1])
+    adb("shell", "input", "tap", str(width // 2), str(height // 2))
+    action = "Previous Page" if page == 3 else "Next Page"
+    controls = wait_screen(f"{name}-read", f"Page {page} of 3", action)
+    if "Couldn’t load this page" in controls:
+        raise RuntimeError(f"{name}: unreadable comic")
+    Path(f"android-upgrade-{name}-read.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    return controls
+
+
+def require_offline():
+    if adb("shell", "settings", "get", "global", "airplane_mode_on").strip() != b"1":
+        raise RuntimeError("Airplane mode was not enabled")
+    connectivity = adb("shell", "dumpsys", "connectivity")
+    if not re.search(rb"Active default network:\s*none\b", connectivity, re.I):
+        raise RuntimeError("Cannot verify absence of an active Android network")
+
+
 def main(old, new, version):
     if os.environ.get("GITHUB_ACTIONS") != "true" or not adb(
         "get-serialno"
     ).startswith(b"emulator-"):
         raise RuntimeError("This test requires the disposable CI emulator")
+
+    if old == "stable2017.apk":
+        try:
+            adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+            adb("shell", "svc", "wifi", "disable")
+            adb("shell", "svc", "data", "disable")
+            time.sleep(3)
+            require_offline()
+            upgrade_path("stable2017", old, [(new, version)], previous="2.0.17")
+            require_offline()
+        finally:
+            adb("shell", "am", "force-stop", PACKAGE)
+            adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+            adb("shell", "svc", "wifi", "enable")
+            adb("shell", "svc", "data", "enable")
+        return
 
     # Test the direct upgrade separately from the preview chain. Each
     # fixture starts from a clean install on this disposable emulator.
@@ -113,6 +227,19 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
                     retry_after_update="Skip")["Switch to list view"])
     wait_screen(f"{name}-saved", "Switch to cover view",
                 retry_after_update="Switch to list view")
+    title = None
+    if name == "stable2017":
+        if installed_build() != 6865:
+            raise RuntimeError("Incorrect 2.0.17 baseline")
+        title = import_comic(pages=3)
+        controls = open_comic("before", title, 1)
+        tap(controls["Next Page"])
+        wait_screen("before-progress", "Page 2 of 3")
+        # First back dismisses reader controls, second returns to the shelf.
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(1)
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_screen("before-close", title, "Switch to cover view")
     # The bundled version in reading.16 omitted the preview suffix.
     final_version = upgrades[-1][1]
     for index, (apk, version) in enumerate(upgrades):
@@ -120,6 +247,8 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
         old_build = installed_build()
         adb("install", "-r", apk)
         new_build = installed_build()
+        if name == "stable2017" and new_build != int(os.environ["EXPECTED_BUILD"]):
+            raise RuntimeError("Installed APK does not match the candidate build number")
         if new_build <= old_build:
             raise RuntimeError(f"{name} did not upgrade from {old_build} to {new_build}")
         print(f"Android {name} versionCode: {old_build} -> {new_build}")
@@ -149,6 +278,9 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     home = wait_screen(f"{name}-reopen", "Switch to cover view", "Import books")
     if "OK" in home or "Skip" in home or f"What's New · {final_version}" in home:
         raise RuntimeError("Upgrade notice reappeared on second launch")
+    if title:
+        open_comic("after", title, 2)
+        print("Android offline upgrade: PASS retained private comic and resumed page 2 of 3")
     print(f"Android signed upgrade: PASS {name} from {old} to {previous}, saved shelf and relaunch")
 
 

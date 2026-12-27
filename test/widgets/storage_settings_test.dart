@@ -4,7 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/main.dart' show navigatorKey, LibraryRestartGate;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/page/settings_page/advanced.dart';
@@ -12,6 +12,8 @@ import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/page/settings_page/settings_page.dart';
 import 'package:anx_reader/page/settings_page/storege.dart';
+import 'package:anx_reader/page/settings_page/sync.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/page/settings_page/subpage/log_page.dart';
 import 'package:anx_reader/providers/storage_info.dart';
 import 'package:anx_reader/service/reading_cache.dart';
@@ -73,6 +75,17 @@ void main() {
     await cache.write(key, 'a', 'saved', revision: cache.revision);
     await cache.write('missing', 'b', 'retained', revision: cache.revision);
   });
+  test('local cache usage does not include other libraries', () async {
+    final storage = StorageInfo();
+    final dir = testCacheDirOverride!;
+    final before = await storage.calculatePathSize(dir, recursive: true);
+    expect(before, greaterThan(0));
+    final other = File('${dir.path}/anx-cloud/other/img')
+      ..createSync(recursive: true);
+    other.writeAsStringSync('private cache for another library');
+    expect(await storage.calculatePathSize(dir, recursive: true), before);
+  });
+
   tearDown(() async {
     await cache.close();
     await DBHelper.close();
@@ -319,9 +332,68 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('本版数据去向'));
     await t.pumpAndSettle();
-    expect(find.textContaining('明文密钥'), findsOneWidget);
+    expect(find.textContaining('设备权限和本机服务密钥不会上传'), findsOneWidget);
     expect(find.textContaining('接收设置不会打开联网搜索'), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+      'restart required hides the entire old navigator and offline logout is visible',
+      (t) async {
+    await t.pumpWidget(app(const LibraryRestartGate(
+        child: Scaffold(body: Text('old workspace')))));
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.byType(LibraryRestartGate)));
+    expect(find.text('old workspace'), findsOneWidget);
+    LibraryWorkspace.revokePending = true;
+    await LibraryWorkspace.scheduleLocal();
+    addTearDown(() async {
+      LibraryWorkspace.simulateRestart();
+      await Prefs().initPrefs();
+    });
+    await t.pumpAndSettle();
+    expect(find.text('old workspace'), findsNothing);
+    expect(find.text(l.cloudReopen), findsOneWidget);
+    expect(find.text(l.cloudRevokePending), findsOneWidget);
+  });
+
+  testWidgets(
+      'cloud settings expose a working local Wi-Fi switch and no ZIP restore',
+      (t) async {
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://example.test',
+      'libraryId': 'widget',
+      'generation': 'initial',
+      'deviceId': 'phone',
+      'token': 'fixture'
+    });
+    LibraryWorkspace.simulateRestart();
+    await Prefs().initPrefs();
+    addTearDown(() async {
+      await LibraryWorkspace.scheduleLocal();
+      LibraryWorkspace.simulateRestart();
+      await Prefs().initPrefs();
+    });
+    await t.binding.setSurfaceSize(const Size(320, 480));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(app(const Scaffold(body: SyncSetting())));
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.byType(SyncSetting)));
+    expect(find.text(l.cloudReturnLocal), findsOneWidget);
+    final target = find.text(l.webdavOnlyWifi);
+    await t.scrollUntilVisible(target, 160,
+        scrollable: find.byType(Scrollable).first);
+    await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
+    await t.pumpAndSettle();
+    final enabled = Prefs().onlySyncWhenWifi;
+    final row =
+        find.ancestor(of: target, matching: find.byType(SettingsTile)).first;
+    await t.tap(find.descendant(of: row, matching: find.byType(Switch)).first);
+    await t.pumpAndSettle();
+    expect(Prefs().onlySyncWhenWifi, !enabled);
+    await t.scrollUntilVisible(find.text(l.exportAndImportExport), 190,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text(l.exportAndImportImport), findsNothing);
   });
 
   testWidgets(
@@ -393,7 +465,6 @@ void main() {
           l.readingPageAutoMarkSelection,
           () => Prefs().autoMarkSelection
         ),
-        l.settingsSync: (l.webdavOnlyWifi, () => Prefs().onlySyncWhenWifi),
         l.settingsNarrate: (
           l.allowMixing,
           () => Prefs().allowMixWithOtherAudio
@@ -408,6 +479,10 @@ void main() {
           () => Prefs().clearLogWhenStart
         ),
       };
+      if (title == l.settingsSync) {
+        expect(find.text(l.cloudConnect), findsOneWidget);
+        expect(find.text(l.webdavOnlyWifi), findsNothing);
+      }
       if (changes[title] case (final label, final read)) {
         final before = read();
         final row = find

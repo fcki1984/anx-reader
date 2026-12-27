@@ -2,10 +2,12 @@
 
 ## 当前版本规划
 
+2.1 分支按[云书库与单机接手计划](reading-2.1-takeover.md)执行。当前进展见[第二阶段开发与自审](reading-2.1-phase2.md)、[离线副本和原件保护复核](reading-2.1-phase2-recheck.md)及[旧库恢复与跨端续读](reading-2.1-phase3.md) · [第三阶段复核与跨端讨论](reading-2.1-phase3-recheck.md) · [会话、检索和跨端自审](reading-2.1-phase3-ai.md)。下文 WebDAV 和主从授权仅记录 2.0.x 历史。
+
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
 | [2.0.16 正式版](reading-2.0.16-plan.md) | 统一 Sync v2，退出 Manager 兼容，[轻量自托管 WebDAV](../deploy/webdav/README.md)，设备与主从设置，阅读交互 | [下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614) · [分项验证](reading-2.0.16-verification.md) · [250 本书的同步对照](reading-2.0.16-webdav.md) |
-| [2.0.17 开发中](reading-2.0.17-plan.md) | 连续操作、中途反向和全应用交互，覆盖阅读器、会话、书架、统计、设置和后台任务 | [两轮独立审查与复现](reading-2.0.17-cross-check.md) · [编译前核对](reading-2.0.17-verification.md) · 19 项分别验收，候选包先实机对比 |
+| [2.0.17 已冻结](reading-2.0.17-plan.md) | 连续操作、中途反向和全应用交互，覆盖阅读器、会话、书架、统计、设置和后台任务 | [两轮独立审查与复现](reading-2.0.17-cross-check.md) · [编译前核对](reading-2.0.17-verification.md) · 19 项分别验收，候选包先实机对比 |
 | 2.0.18 预留 | 根据实机反馈继续迭代，随后转入 2.1.x Web | 不预排新功能，按实际需要使用版号 |
 | 2.0.15 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.15-5c02fb2) · AI 会话、工具、本机检索、设置和两端回归 | [发布记录](reading-2.0-release.md) |
 | 2.0.14 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.14-4feb9bc) · EPUB 与翻译、PDF 与漫画、书架与统计 | [发布记录](reading-2.0-release.md) |

@@ -27,7 +27,6 @@ import 'package:anx_reader/models/reading_rules.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/image_viewer.dart';
-import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/book_toc.dart';
@@ -41,7 +40,9 @@ import 'package:anx_reader/service/convert_to_epub/txt/txt_outline.dart';
 import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/utils/epub_js.dart';
+import 'package:anx_reader/utils/js/epub_progress.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/epub_narration.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
@@ -603,6 +604,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   void goToCfi(String cfi) =>
       webViewController.execute('goToCfi(${jsonEncode(cfi)})');
 
+  void continueAt(String target, double fraction) {
+    if (!_pageReady || widget.reference) return;
+    webViewController.execute(
+        'window.anxContinueAt(${jsonEncode(target)}, ${jsonEncode(fraction)})');
+  }
+
   Future<bool> _resumeVerifiedTarget(dynamic result) async {
     if (!mounted || result is! Map || result['resolved'] != true) return false;
     final targetCfi = result['cfi'];
@@ -614,7 +621,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _resumeTargetAccepted = true;
     cfi = targetCfi;
     percentage = fraction.clamp(0.0, 1.0);
-    await saveReadingProgress(cacheChapter: false);
+    await _recordPosition(cfi, percentage);
     return true;
   }
 
@@ -671,12 +678,21 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       ''');
   }
 
+  void removeBookmarkHere() {
+    if (bookmarkCfi.isEmpty) return;
+    ref.read(BookmarkProvider(widget.book.id).notifier).removeBookmark(
+          cfi: bookmarkCfi,
+        );
+  }
+
   void removeAnnotation(String cfi, {Object? id, String? type}) {
-    final command =
-        'removeAnnotation(${jsonEncode(cfi)}, ${jsonEncode(id)}, ${jsonEncode(type)})';
+    final command = type == 'bookmark'
+        ? removeBookmarkAnnotationCommand(cfi: cfi, id: id)
+        : 'removeAnnotation(${jsonEncode(cfi)}, ${jsonEncode(id)}, ${jsonEncode(type)})';
     webViewController.execute(command);
-    if (cfi != bookmarkCfi)
+    if (type == 'bookmark' || cfi != bookmarkCfi) {
       readingPageKey.currentState?.mirrorMark(this, command);
+    }
   }
 
   void clearSearch() {
@@ -1089,6 +1105,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         handlerName: 'onLoadEnd',
         callback: (args) async {
           if (!mounted || controller != webViewController) return;
+          if (!widget.reference) {
+            await controller.execute(watchEpubProgress);
+            if (!mounted || controller != webViewController) return;
+          }
           final capabilities = args.isEmpty ? null : args.first;
           if (capabilities is Map) {
             fixedLayout = capabilities['fixedLayout'] == true;
@@ -1098,19 +1118,52 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             if (widget.resumeAtCfi &&
                 !widget.reference &&
                 _displayRevision == 0) {
-              await _resumeVerifiedTarget(capabilities['initialTarget']);
+              final target = capabilities['initialTarget'];
+              if (widget.cfi == null) {
+                // A comparison pane was promoted to the main reading view.
+                // Keep its exact start and fraction across the new layout.
+                if (target is Map && target['resolved'] == true) {
+                  await _recordPosition(
+                      book.lastReadPosition, book.readingPercentage);
+                }
+              } else {
+                await _resumeVerifiedTarget(target);
+              }
               if (!mounted || controller != webViewController) return;
             }
           }
           _applyTranslationMode();
           _pageReady = true;
-          if (!widget.reference) _registerChapterContentBridge();
+          if (!widget.reference) {
+            _recordOpen();
+            _registerChapterContentBridge();
+          }
           if (_pendingStyle.isNotEmpty) _queueStyle(const {});
           unawaited(refreshThoughts());
           widget.onLoadEnd();
           if (!widget.reference) widget.updateParent();
         });
 
+    controller.addJavaScriptHandler(
+        handlerName: 'onReadingPosition',
+        callback: (args) async {
+          if (!mounted ||
+              controller != webViewController ||
+              !_pageReady ||
+              args.isEmpty ||
+              args.first is! Map) {
+            return;
+          }
+          final location = args.first as Map;
+          final seek = location['seekId'];
+          if (seek != null && seek != _seekId) return;
+          final position = location['cfi'];
+          final fraction = location['percentage'];
+          if (position is String && fraction is num && fraction.isFinite) {
+            await _recordPosition(
+                position, fraction.clamp(0.0, 1.0).toDouble());
+          }
+        });
     controller.addJavaScriptHandler(
         handlerName: 'onRelocated',
         callback: (args) {
@@ -1171,7 +1224,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
                 chapterTotalPages: chapterTotalPages,
               );
           widget.updateParent();
-          saveReadingProgress(cacheChapter: false);
+          if (_pageReady) _recordOpen();
           readingPageKey.currentState?.resetAwakeTimer();
         });
     controller.addJavaScriptHandler(
@@ -1365,6 +1418,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       },
     );
     controller.addJavaScriptHandler(
+      handlerName: 'onBookmarkRendered',
+      callback: (args) {
+        if (!mounted || controller != webViewController) return;
+        bookmarkCfi = args[0]['cfi'] ?? '';
+        bookmarkExists = args[0]['exists'] == true;
+        widget.updateParent();
+      },
+    );
+    controller.addJavaScriptHandler(
       handlerName: 'handleBookmark',
       callback: (args) async {
         Map<String, dynamic> detail = args[0]['detail'];
@@ -1498,6 +1560,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _translation = EpubTranslationSession(book.id,
         bookKey: glossaryBookKey(book), cache: ReadingCache.instance);
     Prefs().addListener(_onTranslationSettingsChanged);
+    CloudServiceProfile.changes.addListener(_onTranslationSettingsChanged);
     _registeredBookHandle = Server().registerBookFile(widget.book.fileFullPath);
 
     contextMenu = ContextMenu(
@@ -1531,15 +1594,52 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     if (_initialUrl != null || _pageReady) changeBgimgEffect();
   }
 
-  Future<void> saveReadingProgress({bool cacheChapter = true}) async {
+  bool _opened = false;
+  Future<void>? _lastWrite;
+  String? _readingChapter;
+
+  void _recordOpen() {
+    if (_opened ||
+        widget.reference ||
+        widget.cfi != null ||
+        widget.resumeAtCfi ||
+        cfi.isEmpty) {
+      return;
+    }
+    _opened = true;
+    _readingChapter = chapterTitle;
+    if (book.lastReadPosition.isEmpty) {
+      // A one-page book may be finished without a single page turn.
+      _lastWrite = _writePosition(cfi, percentage, onlyIfUnread: true);
+    } else {
+      _lastWrite = _touchBook();
+    }
+  }
+
+  Future<void> _touchBook() async {
+    final now = DateTime.now();
+    if (!await bookDao.recordReadingOpen(book, now)) return;
+    book.updateTime = now;
+    if (mounted) ref.read(bookListProvider.notifier).scheduleProgressRefresh();
+  }
+
+  // Write the confirmed target immediately. A later layout, background or
+  // system-back callback must never substitute the screen's current range.
+  Future<void> _recordPosition(String position, double fraction) async {
     if (widget.reference ||
         _checkingPassage ||
-        cfi == '' ||
-        (widget.cfi != null && !_resumeTargetAccepted)) return;
-    final book = widget.book;
-    final position = cfi;
-    final fraction = percentage;
-    final chapter = chapterTitle;
+        position.isEmpty ||
+        (widget.cfi != null && !_resumeTargetAccepted)) {
+      return;
+    }
+    _opened = true;
+    _readingChapter = chapterTitle;
+    _lastWrite = _writePosition(position, fraction);
+    await _lastWrite;
+  }
+
+  Future<void> _writePosition(String position, double fraction,
+      {bool onlyIfUnread = false}) async {
     final now = DateTime.now();
     final saved = await bookDao.updateReadingProgress(
       bookId: book.id,
@@ -1547,15 +1647,29 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       expectedMd5: book.md5,
       lastReadPosition: position,
       readingPercentage: fraction,
+      onlyIfUnread: onlyIfUnread,
       updateTime: now,
     );
     if (!saved) return;
     book.lastReadPosition = position;
     book.readingPercentage = fraction;
     book.updateTime = now;
-    if (cacheChapter) unawaited(LocalBookChapter.save(book, chapter));
+
     if (mounted) {
       ref.read(bookListProvider.notifier).scheduleProgressRefresh();
+    }
+  }
+
+  Future<void> saveReadingProgress({bool cacheChapter = true}) async {
+    Future<void>? pending;
+    do {
+      pending = _lastWrite;
+      if (pending == null) return;
+      await pending;
+    } while (pending != _lastWrite);
+    final chapter = _readingChapter;
+    if (cacheChapter && chapter != null) {
+      await LocalBookChapter.save(book, chapter);
     }
   }
 
@@ -1566,6 +1680,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _outlineChanges?.cancel();
     _epubChanges?.cancel();
     Prefs().removeListener(_onTranslationSettingsChanged);
+    CloudServiceProfile.changes.removeListener(_onTranslationSettingsChanged);
     _translation.close();
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
@@ -1838,7 +1953,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
     final webView = EpubWebView(
       url: generatedUrl,
-      webViewEnvironment: webViewEnvironment,
       initialSettings: initialSettings,
       contextMenu: contextMenu,
       onWebViewCreated: onWebViewCreated,

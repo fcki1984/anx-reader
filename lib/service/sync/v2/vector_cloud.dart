@@ -8,6 +8,8 @@ import 'package:anx_reader/service/book_index/passage_store.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
+import 'package:uuid/uuid.dart';
 
 /// Consent belongs to this device and this Anx Cloud library. Never restore it
 /// from a preferences backup or carry it over to a different cloud library.
@@ -119,7 +121,8 @@ class VectorCloud {
   static const assetKind = 'vector';
 
   final files = <String, CloudIndex>{};
-  final deleted = <String>{};
+  final _markers = <String, String>{};
+  Iterable<String> get deleted => _markers.keys;
   final _byFingerprint = <String, String>{};
 
   bool get currentSession => identical(client, SyncClientFactory.currentClient);
@@ -134,7 +137,7 @@ class VectorCloud {
     await check();
     final list = await client.listAssets(assetKind);
     files.clear();
-    deleted.clear();
+    _markers.clear();
     final prefix = 'v${VectorArchive.version}_';
     for (final asset in list) {
       if (!asset.name.startsWith(prefix)) continue;
@@ -148,7 +151,7 @@ class VectorCloud {
       final id = rest.substring(0, rest.length - ext.length);
       if (!CloudIndex._idPattern.hasMatch(id)) continue;
       if (ext == '.deleted') {
-        deleted.add(id);
+        _markers[id] = asset.sha256;
       } else {
         files[id] = CloudIndex._(id, asset.sizeBytes);
       }
@@ -167,15 +170,27 @@ class VectorCloud {
     if (bytes.length != index.bytes || bytes.length > VectorArchive.maxBytes) {
       throw const FormatException('Invalid vector length');
     }
-    final removed = deleted.contains(index.id);
-    if (!restore && (removed || files.containsKey(index.id))) return false;
-    await check();
-    await client.uploadAsset(assetKind, index.assetName, bytes);
-    if (removed && restore) {
-      await check();
-      await client.deleteAsset(assetKind, index.markerName);
-      deleted.remove(index.id);
+    final marker = _markers[index.id];
+    if (!restore && (marker != null || files.containsKey(index.id))) {
+      return false;
     }
+    // A batch can spend minutes encoding books after its initial listing.
+    // Avoid sending any vector bytes if another device already cleared it.
+    final latest = await client.downloadAsset(assetKind, index.markerName);
+    final current = latest == null ? null : sha256.convert(latest).toString();
+    if (current != marker) {
+      await refresh();
+      return false;
+    }
+    await check();
+    try {
+      await client.uploadAsset(assetKind, index.assetName, bytes,
+          restoreVectorMarker: restore ? marker : null);
+    } on CloudVectorCleared {
+      await refresh();
+      return false;
+    }
+    _markers.remove(index.id);
     files[index.id] = index;
     _byFingerprint[index.fingerprint] = index.modelName;
     return true;
@@ -197,14 +212,12 @@ class VectorCloud {
 
   Future<void> remove(CloudIndex index) async {
     await check();
-    await client.uploadAsset(
-      assetKind,
-      index.markerName,
-      Uint8List.fromList(utf8.encode(DateTime.now().toIso8601String())),
-    );
-    await client.deleteAsset(assetKind, index.assetName);
+    final marker = utf8.encode(const Uuid().v4());
+    // The server removes the binding in the same transaction. A second
+    // DELETE could otherwise erase another user's subsequent restore.
+    await client.uploadAsset(assetKind, index.markerName, marker);
     files.remove(index.id);
-    deleted.add(index.id);
+    _markers[index.id] = sha256.convert(marker).toString();
     _byFingerprint.remove(index.fingerprint);
   }
 }

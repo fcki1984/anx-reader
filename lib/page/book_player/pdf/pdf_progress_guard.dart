@@ -11,7 +11,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 ///    page while **preserving** the stored DB value until the user actively
 ///    navigates to a valid page.
 /// 4. Failed DB writes leave [hasPendingRetry] true so the caller can retry
-///    without uploading stale state to WebDAV.
+///    without uploading stale state to the cloud library.
 class PdfProgressSaveGuard {
   PdfProgressSaveGuard({
     required String rawLastReadPosition,

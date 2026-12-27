@@ -9,6 +9,7 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
@@ -205,7 +206,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     // explicit action before translating or creating a synced note.
     if (!widget.isOcr &&
         widget.existingNoteId == null &&
-        Prefs().autoTranslateSelection) {
+        CloudTranslateProvider.autoSelection) {
       _selectionMode = SelectionMode.translate;
     }
     _initNote();
@@ -416,11 +417,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                     }
                                   });
                                 case SearchDisplayMode.fullScreen:
+                                  openFullScreenSearch(context, widget.selectedText);
                                   widget.onDismiss();
-                                  launchUrl(
-                                    Uri.parse(url),
-                                    mode: LaunchMode.inAppWebView,
-                                  );
                                 case SearchDisplayMode.external:
                                   widget.onDismiss();
                                   launchUrl(

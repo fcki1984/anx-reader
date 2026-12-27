@@ -1,0 +1,232 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'package:image/image.dart' as img;
+import 'package:anx_sync_core/pdf_ocr_geometry.dart';
+import 'dart:typed_data';
+
+/// Local tools only. No shell, original file upload or vendor credentials.
+/// Limit both output and wall time, drain stderr and reap the child on error.
+abstract final class PdfTools {
+  static int _active = 0;
+
+  static Future<Uint8List> _run(String command, List<String> args,
+      {int limit = 12 << 20, Uint8List? input}) async {
+    if (_active >= 4) throw const PdfBusy();
+    _active++;
+    try {
+      final process = await Process.start(command, args,
+          environment: {'OMP_THREAD_LIMIT': '1'});
+      final timer = Timer(const Duration(seconds: 45),
+          () => process.kill(ProcessSignal.sigkill));
+      final errors = process.stderr.drain<void>();
+      final output = BytesBuilder(copy: false);
+      try {
+        final read = process.stdout.forEach((chunk) {
+          if (output.length + chunk.length > limit) {
+            process.kill(ProcessSignal.sigkill);
+            throw const FormatException('PDF tool output limit exceeded');
+          }
+          output.add(chunk);
+        });
+        if (input != null) process.stdin.add(input);
+        await Future.wait(
+            [read, process.stdin.close().then<void>((_) {}), errors]);
+        if (await process.exitCode != 0)
+          throw const FormatException('PDF tool failed');
+        return output.takeBytes();
+      } finally {
+        timer.cancel();
+        process.kill(ProcessSignal.sigkill);
+        await process.exitCode;
+      }
+    } finally {
+      _active--;
+    }
+  }
+
+  /// Poppler emits the entire bookmark tree even when only page one
+  /// is selected. Ignore page text, images and links outside the outline.
+  static Future<(int, String?)> outline(String path) async {
+    final file = File(path).absolute.path;
+    final info = utf8.decode(await _run('pdfinfo', [file], limit: 256 << 10),
+        allowMalformed: true);
+    final match =
+        RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true).firstMatch(info);
+    final pages = int.tryParse(match?[1] ?? '');
+    if (pages == null || pages < 1)
+      throw const FormatException('Invalid PDF page count');
+    final bytes = await _run(
+        'pdftohtml',
+        [
+          '-q',
+          '-xml',
+          '-i',
+          '-stdout',
+          '-enc',
+          'UTF-8',
+          '-f',
+          '1',
+          '-l',
+          '1',
+          file
+        ],
+        limit: 4 << 20);
+    final output = utf8.decode(bytes, allowMalformed: true);
+    final start =
+        output.indexOf('<outline>', output.lastIndexOf('</page>') + 1);
+    final end = output.lastIndexOf('</outline>');
+    if (start < 0) return (pages, null);
+    if (end < start) throw const FormatException('Invalid PDF outline');
+    return (pages, output.substring(start, end + '</outline>'.length));
+  }
+
+  static Future<List<String>> text(String path) async {
+    // Poppler emits an FF for every physical page, including empty scans.
+    final bytes = await _run('pdftotext',
+        ['-enc', 'UTF-8', '-eol', 'unix', File(path).absolute.path, '-']);
+    final pages = utf8.decode(bytes, allowMalformed: true).split('\f');
+    if (pages.isNotEmpty && pages.last.isEmpty) pages.removeLast();
+    return pages;
+  }
+
+  static Future<Uint8List> _render(String path, int page, int size,
+          {bool jpeg = false}) =>
+      _run('pdftoppm', [
+        '-f',
+        '$page',
+        '-l',
+        '$page',
+        '-singlefile',
+        '-cropbox',
+        '-hide-annotations',
+        '-scale-to',
+        '$size',
+        if (jpeg) '-jpeg',
+        File(path).absolute.path,
+      ]);
+
+  static Future<Uint8List> thumbnail(String path, int page) =>
+      _render(path, page, 768, jpeg: true);
+
+  static Future<List<Map<String, dynamic>>> recognize(
+      String path, int page, List<double>? area,
+      {Future<List<OcrLine>> Function(Uint8List)? external}) async {
+    // Crop before OCR. P6 is an uncompressed, row-major RGB raster from
+    // pdftoppm. Never accept a client-supplied raster or tool arguments.
+    final rgb = await _render(path, page, 1920);
+    final header = RegExp(r'^P6\s+(\d+)\s+(\d+)\s+255\n')
+        .firstMatch(latin1.decode(rgb.sublist(0, rgb.length.clamp(0, 40))));
+    if (header == null) throw const FormatException('Invalid raster');
+    final w = int.parse(header[1]!), h = int.parse(header[2]!);
+    final x = area == null ? 0 : (area[0] * w).ceil();
+    final y = area == null ? 0 : (area[1] * h).ceil();
+    final width = (area == null ? w : (area[2] * w).floor()) - x;
+    final height = (area == null ? h : (area[3] * h).floor()) - y;
+    if (width < 2 || height < 2 || rgb.length != header.end + w * h * 3) {
+      throw const FormatException('Invalid crop');
+    }
+    var input = rgb;
+    if (area != null) {
+      final out = BytesBuilder()
+        ..add(ascii.encode('P6\n$width $height\n255\n'));
+      for (var i = 0; i < height; i++) {
+        final offset = header.end + ((y + i) * w + x) * 3;
+        out.add(Uint8List.sublistView(rgb, offset, offset + width * 3));
+      }
+      input = out.takeBytes();
+    }
+    // Only the cropped, newly encoded image is ever given to a remote engine.
+    // It has no document metadata or hidden pixels outside the region.
+    final raster = _Raster(input, x, y, width, height, w, h);
+    if (external != null) {
+      final result = await external(await raster.png());
+      return raster.mapLines(result);
+    }
+    final result = await _run(
+        'tesseract',
+        [
+          'stdin',
+          'stdout',
+          '-l',
+          'chi_sim+chi_tra+eng',
+          '--psm',
+          area == null ? '3' : '6',
+          'tsv'
+        ],
+        input: input,
+        limit: 2 << 20);
+    final lines = <Map<String, dynamic>>[];
+    Map<String, dynamic>? line;
+    for (final raw in const LineSplitter().convert(utf8.decode(result))) {
+      final fields = raw.split('\t');
+      if (fields.length < 12) continue;
+      if (fields[0] == '4') {
+        final left = int.parse(fields[6]), top = int.parse(fields[7]);
+        line = {
+          'text': '',
+          'box': [
+            left / width,
+            top / height,
+            (left + int.parse(fields[8])) / width,
+            (top + int.parse(fields[9])) / height
+          ]
+        };
+        lines.add(line);
+      } else if (fields[0] == '5' && line != null) {
+        final word = fields[11].trim();
+        if (word.isEmpty) continue;
+        final before = line['text'] as String;
+        final space = RegExp(r'[A-Za-z0-9]$').hasMatch(before) &&
+            RegExp(r'^[A-Za-z0-9]').hasMatch(word);
+        line['text'] = '$before${space ? ' ' : ''}$word';
+      }
+    }
+    return raster.mapLines([
+      for (final l in lines)
+        if (l['text'] != '')
+          OcrLine(
+              text: l['text'],
+              box: Rect.fromLTRB(
+                  l['box'][0], l['box'][1], l['box'][2], l['box'][3]))
+    ]);
+  }
+}
+
+class PdfBusy implements Exception {
+  const PdfBusy();
+}
+
+class _Raster {
+  final Uint8List ppm;
+  final int x, y, width, height, pageWidth, pageHeight;
+  const _Raster(this.ppm, this.x, this.y, this.width, this.height,
+      this.pageWidth, this.pageHeight);
+  img.Image _image() => img.Image.fromBytes(
+      width: width,
+      height: height,
+      bytes: ppm.buffer,
+      bytesOffset: ppm.offsetInBytes + ppm.length - width * height * 3,
+      numChannels: 3);
+  Future<Uint8List> png() =>
+      Isolate.run(() => img.encodePng(_image(), level: 3));
+  List<double> _box(Rect box) => box.isEmpty
+      ? [0, 0, 0, 0]
+      : [
+          (x + box.left * width) / pageWidth,
+          (y + box.top * height) / pageHeight,
+          (x + box.right * width) / pageWidth,
+          (y + box.bottom * height) / pageHeight,
+        ];
+  Future<List<Map<String, dynamic>>> mapLines(List<OcrLine> lines) =>
+      Isolate.run(() => [
+            for (final line in locateOnImage(_image(), lines))
+              <String, dynamic>{
+                'text': line.text,
+                'box': _box(line.box),
+                if (line.charBoxes.isNotEmpty)
+                  'charBoxes': line.charBoxes.map(_box).toList()
+              }
+          ]);
+}

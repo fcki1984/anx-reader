@@ -1,35 +1,13 @@
+import 'package:anx_sync_core/epub.dart' show mixedChapterHeadings;
 import 'package:anx_reader/models/chapter_split_rule.dart';
 
 const String kDefaultChapterSplitRuleId = 'default_chapter_rule';
-
-// Foliate tests one normalized block at a time. TXT runs the same expression
-// over the whole file, so spaces around a number must never consume a newline.
-const _space = r'[ \t\u00a0　]';
-const _number = r'[0-9０-９一二三四五六七八九十零〇百千万萬两兩壹貳贰參叁肆伍陸陆柒捌玖拾佰仟]+';
-const _eastAsian =
-    '第$_space*$_number$_space*[章卷巻回节節部篇编編话話幕]|[卷巻]$_space*$_number|'
-    r'[上中下][卷巻篇部]|序章?|序言|序幕|前言|前[记記]|楔子|引子|引言|导言|導言|'
-    r'[后後][记記]|尾[声聲]|[终終]章|跋|附[录錄]|'
-    r'まえがき|あとがき|プロローグ|エピローグ|'
-    '(?:제$_space*)?[0-9０-９일이삼사오육칠팔구십백천]+$_space*[장절부권화]|'
-    r'프롤로그|에필로그|머리말|맺음말';
-const _western = r'chap(?:ter)?\.?|ch\.|vol(?:ume)?\.?|book|bk\.?|part|section|'
-    r'chapitre|partie|livre|tome|kapitel|teil|band|buch|'
-    r'cap[ií]tulo|capitolo|parte|libro|livro|глава|часть|том|книга|hoofdstuk|rozdział';
-const _westernNumber =
-    r'[0-9０-９]+|[ivxlcdm]{1,15}|[Ⅰ-Ⅻⅰ-ⅻ]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
-const _mixedHeadings =
-    '^$_space*(?:(?:$_eastAsian|(?:$_western)$_space*(?:$_westernNumber))'
-    r'(?:[ \t\u00a0　：:、.．·—–-].*)?|'
-    r'(?:prologue|epilogue|foreword|preface|introduction|afterword)'
-    '$_space*(?:[:：—–-].*)?)'
-    r'$';
 
 final List<ChapterSplitRule> builtinChapterSplitRules = [
   ChapterSplitRule(
     id: kDefaultChapterSplitRuleId,
     name: 'Default (mixed languages)',
-    pattern: _mixedHeadings,
+    pattern: mixedChapterHeadings,
     samples: [
       '第一章 起始之地',
       '第１２節：歸途',

@@ -1,5 +1,11 @@
+import { enabledSkills } from './skillSelection';
+import { localMemory, memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
+import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
+import { branchOf } from './threads';
+import { readingOutbox } from './readingOutbox';
 import type {
   AiCitation,
+  ToolReceipt,
   AiSession,
   AuthMe,
   CloudAssetItem,
@@ -13,9 +19,25 @@ import type {
   ComicManifest,
   ReadingDataItem,
   ReadingStatistics,
+  PdfTextGaps,
   SearchHit,
   SearchIndexStatus,
 } from './types';
+
+export const libraryChangeEvent = 'anx:library-changed';
+export const authChangeKey = 'anx:session-change';
+// Cookies are shared across tabs. Signal a recheck, never publish session data.
+function notifyOtherTabs() {
+  try {
+    localStorage.setItem(authChangeKey, String(Date.now()) + '-' + Math.random());
+  } catch {
+    // When storage is disabled, focus, SSE and the per-request checks still apply.
+  }
+}
+export function libraryUrl(path: string) {
+  const params = new URLSearchParams(currentLibrary);
+  return path + (path.includes('?') ? '&' : '?') + params.toString();
+}
 
 export class ApiError extends Error {
   constructor(
@@ -24,15 +46,52 @@ export class ApiError extends Error {
     message: string,
   ) {
     super(message);
+    if (status === 401) cancelCompression();
+    if (status === 409 && code === 'library_changed') {
+      window.dispatchEvent(new Event(libraryChangeEvent));
+    }
   }
 }
 
-async function requestJson<T>(
-  url: string,
-  init: RequestInit = {},
-): Promise<T> {
+export function checkUploadSize(file: File, book = true) {
+  const max = book && /\.txt$/i.test(file.name) ? 32 * 1024 ** 2 : 2 * 1024 ** 3;
+  if (!file.size) throw new ApiError(400, 'invalid_book', '文件为空。');
+  if (file.size > max) throw new ApiError(413, 'file_too_large', '文件过大。');
+}
+
+let serverOffsetMs = 0;
+let currentLibrary: { libraryId: string; generation: string } | undefined;
+export function libraryStorageKey(key: string) {
+  return JSON.stringify([key, currentLibrary?.libraryId, currentLibrary?.generation]);
+}
+
+// Like native LocalBookChapter, a label belongs only to an exact edition
+// and locator. A remote move or replacement must not show an old chapter.
+const openedFiles = new Map<string, string>();
+const chapterKey = (key: string) => libraryStorageKey('localBookChapter.' + key);
+export function shelfChapter(book: CloudBook): string {
+  if (!book.fileSha256 || !book.lastReadPosition) return '';
+  try {
+    const cached = JSON.parse(localStorage.getItem(chapterKey(book.bookKey)) || 'null');
+    if (cached?.file === book.fileSha256 && cached.position === book.lastReadPosition &&
+        typeof cached.title === 'string') return cached.title;
+  } catch {
+    // An unavailable or malformed optional label must never block the shelf.
+  }
+  return '';
+}
+
+function libraryHeaders() {
+  return {
+    'X-Anx-Library': currentLibrary?.libraryId ?? '',
+    'X-Anx-Generation': currentLibrary?.generation ?? '',
+  };
+}
+
+export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
+  if (currentLibrary) for (const [k, v] of Object.entries(libraryHeaders())) headers.set(k, v);
   if (method !== 'GET' && method !== 'HEAD') {
     headers.set('X-Anx-Client', 'web');
     if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
@@ -63,35 +122,65 @@ async function requestJson<T>(
 export function bookFileUrl(book: CloudBook): string {
   const rawBase = book.filePath.split('/').pop() || `book.${book.format || 'epub'}`;
   const safeBase = rawBase.includes('.') ? rawBase : `${rawBase}.${book.format || 'epub'}`;
-  return `/api/books/${encodeURIComponent(book.bookKey)}/file/${encodeURIComponent(safeBase)}`;
+  return libraryUrl(`/api/books/${encodeURIComponent(book.bookKey)}/file/${encodeURIComponent(safeBase)}`);
 }
 
 export function bookCoverUrl(book: CloudBook): string {
-  return `/api/books/${encodeURIComponent(book.bookKey)}/cover?v=${encodeURIComponent(book.coverSha256 ?? '')}`;
+  return libraryUrl(
+    `/api/books/${encodeURIComponent(book.bookKey)}/cover?v=${encodeURIComponent(book.coverSha256 ?? '')}`,
+  );
 }
 
 export function comicPageUrl(bookKey: string, index: number): string {
-  return `/api/comics/${encodeURIComponent(bookKey)}/page/${index}`;
+  return libraryUrl(`/api/comics/${encodeURIComponent(bookKey)}/page/${index}`);
 }
 
+export const outbox = readingOutbox(
+  () => currentLibrary && libraryStorageKey('reading.outbox.v1'),
+  requestJson,
+);
+
 export const api = {
-  health: () =>
-    requestJson<{ status: string; version: string; configured: boolean; libraryId: string }>(
-      '/api/health',
-    ),
+  health: () => requestJson<{ status: string; version: string; configured: boolean }>('/api/health'),
 
-  me: () => requestJson<AuthMe>('/api/auth/me'),
+  me: async () => {
+    const started = Date.now();
+    const me = await requestJson<AuthMe>('/api/auth/me');
+    if (!me.libraryId || !me.generation) throw new ApiError(409, 'library_changed', '云端需要先升级。');
+    if (
+      currentLibrary &&
+      (currentLibrary.libraryId !== me.libraryId || currentLibrary.generation !== me.generation)
+    ) {
+      throw new ApiError(409, 'library_changed', '书库已切换，请刷新页面。');
+    }
+    // Offline progress must keep the time it was read, even across a reload.
+    serverOffsetMs = me.serverTimeMs == null ? 0 : me.serverTimeMs - Math.round((started + Date.now()) / 2);
+    currentLibrary = { libraryId: me.libraryId, generation: me.generation };
+    return me;
+  },
 
-  login: (password: string) =>
-    requestJson<{ mode: string; deviceId: string; libraryId: string }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ password, mode: 'web' }),
-    }),
+  login: async (password: string) => {
+    const result = await requestJson<{ mode: string; deviceId: string; libraryId: string }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password, mode: 'web' }),
+      },
+    );
+    notifyOtherTabs();
+    return result;
+  },
 
-  logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  logout: async () => {
+    cancelCompression();
+    const result = await requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    currentLibrary = undefined;
+    openedFiles.clear();
+    notifyOtherTabs();
+    return result;
+  },
 
-  listDevices: () =>
-    requestJson<{ currentDeviceId: string; devices: CloudDevice[] }>('/api/devices'),
+  listDevices: () => requestJson<{ currentDeviceId: string; devices: CloudDevice[] }>('/api/devices'),
 
   renameDevice: (deviceId: string, deviceName: string) =>
     requestJson<{ ok: boolean }>(`/api/devices/${encodeURIComponent(deviceId)}`, {
@@ -120,24 +209,54 @@ export const api = {
     if (params?.q) sp.set('q', params.q);
     if (params?.sort) sp.set('sort', params.sort);
     const qs = sp.toString();
-    return requestJson<{ latestSeq: number; books: CloudBook[] }>(
-      `/api/books${qs ? `?${qs}` : ''}`,
-    );
+    return requestJson<{ latestSeq: number; books: CloudBook[] }>(`/api/books${qs ? `?${qs}` : ''}`);
   },
 
-  getBook: (bookKey: string) =>
-    requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}`),
+  getBook: async (bookKey: string) => {
+    const key = chapterKey(bookKey);
+    const book = await requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}`);
+    if (book.fileSha256) openedFiles.set(key, book.fileSha256);
+    else openedFiles.delete(key);
+    try {
+      const pending = outbox
+        .pending()
+        .filter((r) => r.kind === 'progress' && r.key === bookKey)
+        .at(-1);
+      if (!pending) outbox.observeProgress(bookKey, book);
+      const readAt = pending?.body?.readAt;
+      if (
+        pending &&
+        (typeof readAt === 'string' ? Date.parse(readAt) : pending.created) >
+          Date.parse(book.progressUpdateTimeIso)
+      ) {
+        book.lastReadPosition = String(pending.body?.lastReadPosition);
+        book.readingPercentage = Number(pending.body?.readingPercentage);
+      }
+    } catch {
+      /* The outbox panel reports storage failures. */
+    }
+    return book;
+  },
 
-  importBookFile: async (file: File, groupKey?: string): Promise<CloudBook> => {
-    const sp = groupKey ? `?groupKey=${encodeURIComponent(groupKey)}` : '';
-    const buf = await file.arrayBuffer();
+  importBookFile: async (
+    file: File,
+    groupKey?: string,
+    repairKey?: string,
+  ): Promise<CloudBook & { alreadyExists?: boolean }> => {
+    checkUploadSize(file);
+    const sp = repairKey
+      ? '?repairKey=' + encodeURIComponent(repairKey)
+      : groupKey
+        ? `?groupKey=${encodeURIComponent(groupKey)}`
+        : '';
     return requestJson<CloudBook>(`/api/books/import${sp}`, {
       method: 'POST',
       headers: {
         'X-Filename': encodeURIComponent(file.name),
+        'X-Anx-File-Size': String(file.size),
         'Content-Type': file.type || 'application/octet-stream',
       },
-      body: buf,
+      body: file,
     });
   },
 
@@ -150,40 +269,40 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  deleteBook: (bookKey: string) =>
+  deleteBook: (bookKey: string, version?: string) =>
     requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}`, {
+      headers: version ? { 'X-Anx-Delete-Version': encodeURIComponent(version) } : {},
       method: 'DELETE',
     }),
 
-  restoreBook: (bookKey: string) =>
+  restoreBook: (bookKey: string, version?: string) =>
     requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}/restore`, {
+      headers: version ? { 'X-Anx-Delete-Version': encodeURIComponent(version) } : {},
       method: 'POST',
     }),
 
-  updateProgress: (
+  updateProgress: async (
     bookKey: string,
     payload: { lastReadPosition: string; readingPercentage: number; chapterTitle?: string },
-    opts?: { keepalive?: boolean },
-  ) =>
-    requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}/progress`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      keepalive: opts?.keepalive,
-    }),
+  ) => {
+    const key = chapterKey(bookKey);
+    const file = openedFiles.get(key);
+    await outbox.save({
+      kind: 'progress',
+      key: bookKey,
+      body: { ...payload, readAt: new Date(Date.now() + serverOffsetMs).toISOString() },
+    });
+    const title = payload.chapterTitle?.trim().slice(0, 256);
+    if (!file || !title || !payload.lastReadPosition) return;
+    try {
+      localStorage.setItem(key, JSON.stringify({ file, position: payload.lastReadPosition, title }));
+    } catch {
+      // The durable reading queue takes priority over an optional label.
+    }
+  },
 
-  addReadingTime: (
-    bookKey: string,
-    payload: { deltaSeconds: number; date?: string; idempotencyKey?: string },
-    opts?: { keepalive?: boolean },
-  ) =>
-    requestJson<{ ok: boolean; seq: number; totalReadingSeconds: number }>(
-      `/api/books/${encodeURIComponent(bookKey)}/reading-time`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        keepalive: opts?.keepalive,
-      },
-    ),
+  addReadingTime: (bookKey: string, payload: { deltaSeconds: number; date: string }) =>
+    outbox.save({ kind: 'reading-time', key: bookKey, body: payload }),
 
   listBookNotes: (bookKey: string) =>
     requestJson<{ bookKey: string; latestSeq: number; notes: CloudNote[] }>(
@@ -196,9 +315,7 @@ export const api = {
     if (params?.q) sp.set('q', params.q);
     if (params?.typePrefix) sp.set('typePrefix', params.typePrefix);
     const qs = sp.toString();
-    return requestJson<{ latestSeq: number; notes: CloudNote[] }>(
-      `/api/notes${qs ? `?${qs}` : ''}`,
-    );
+    return requestJson<{ latestSeq: number; notes: CloudNote[] }>(`/api/notes${qs ? `?${qs}` : ''}`);
   },
 
   createNote: (
@@ -211,13 +328,47 @@ export const api = {
       color: string;
       readerNote?: string;
       replyTo?: string;
+      isAi?: boolean;
       referenceJson?: string;
     },
-  ) =>
-    requestJson<CloudNote>(`/api/books/${encodeURIComponent(bookKey)}/notes`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    notes: CloudNote[] = [],
+  ): Promise<void> => {
+    if (payload.type === 'bookmark') {
+      const earlier = outbox
+        .pending()
+        .find(
+          (w) =>
+            (w.kind === 'notes' &&
+              w.key === bookKey &&
+              w.body?.type === 'bookmark' &&
+              w.body.cfi === payload.cfi) ||
+            (w.kind === 'delete' &&
+              w.unsent &&
+              w.original?.type === 'bookmark' &&
+              w.original.bookKey === bookKey &&
+              w.original.cfi === payload.cfi),
+        );
+      if (earlier && !outbox.rejected.has(earlier.id) && !earlier.followUp) {
+        if (earlier.kind === 'delete') outbox.discard(earlier.id);
+        return Promise.resolve();
+      }
+    }
+    if (payload.cfi && (payload.type === 'highlight' || payload.type === 'underline')) {
+      const current = notes.find(
+        (n) =>
+          !n.isDeleted &&
+          n.bookKey === bookKey &&
+          n.type === payload.type &&
+          n.cfi.trim() === payload.cfi.trim(),
+      );
+      if (current) {
+        if (current.color.toUpperCase() === payload.color.toUpperCase()) return Promise.resolve();
+        if (current.pendingId) return outbox.reviseMark(current.pendingId, payload.color);
+        return api.updateNote(current.noteKey, { bookKey, color: payload.color }, current.serverSeq, notes);
+      }
+    }
+    return outbox.save({ kind: 'notes', key: bookKey, body: payload });
+  },
 
   updateNote: (
     noteKey: string,
@@ -226,30 +377,43 @@ export const api = {
       color?: string;
       content?: string;
       chapter?: string;
+      referenceJson?: string | null;
       readerNote?: string;
     },
-  ) =>
-    requestJson<CloudNote>(`/api/notes/${encodeURIComponent(noteKey)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
+    serverSeq: number,
+    notes: CloudNote[] = [],
+  ) => {
+    const branch = payload.readerNote != null ? branchOf(noteKey, notes) : undefined;
+    return outbox.save({
+      kind: 'edit',
+      original: notes.find((n) => n.noteKey === noteKey),
+      key: noteKey,
+      body: branch ? { ...payload, branch } : payload,
+      base: serverSeq,
+    });
+  },
 
   resolveNoteConflict: (
     noteKey: string,
-    payload: { readerNote?: string; delete?: boolean },
+    payload: { serverSeq: number; readerNote?: string; delete?: boolean },
   ) =>
-    requestJson<CloudNote>(
-      `/api/notes/${encodeURIComponent(noteKey)}/resolve-conflict`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
-
-  deleteNote: (noteKey: string) =>
-    requestJson<{ ok: boolean }>(`/api/notes/${encodeURIComponent(noteKey)}`, {
-      method: 'DELETE',
+    requestJson<CloudNote>(`/api/notes/${encodeURIComponent(noteKey)}/resolve-conflict`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
+
+  deleteNote: (noteKey: string, serverSeq: number, notes: CloudNote[] = []) => {
+    const original = notes.find((n) => n.noteKey === noteKey);
+    if (original?.pendingId) return outbox.reviseMark(original.pendingId);
+    const branch = branchOf(noteKey, notes);
+    return outbox.save({
+      kind: 'delete',
+      original: original?.type === 'bookmark' ? original : undefined,
+      key: noteKey,
+      base: serverSeq,
+      body: branch ? { branch } : undefined,
+    });
+  },
 
   listGroups: () => requestJson<{ groups: CloudGroup[] }>('/api/groups'),
 
@@ -285,7 +449,7 @@ export const api = {
     return requestJson<ReadingStatistics>(`/api/statistics${qs}`);
   },
 
-  setReadingTime: (payload: { bookKey: string; date: string; seconds: number }) =>
+  setReadingTime: (payload: { bookKey: string; date: string; seconds: number; observedSeq?: number }) =>
     requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number }>(
       '/api/reading-time',
       {
@@ -307,14 +471,15 @@ export const api = {
     requestJson<{ kind: string; items: CloudAssetItem[] }>(`/api/assets/${kind}`),
 
   uploadAsset: async (kind: 'font' | 'bgimg', file: File) => {
-    const buf = await file.arrayBuffer();
+    checkUploadSize(file, false);
     return requestJson<CloudAssetItem>(`/api/assets/${kind}`, {
       method: 'POST',
       headers: {
         'X-Filename': encodeURIComponent(file.name),
+        'X-Anx-File-Size': String(file.size),
         'Content-Type': file.type || 'application/octet-stream',
       },
-      body: buf,
+      body: file,
     });
   },
 
@@ -330,9 +495,13 @@ export const api = {
     ),
 
   // ---- M4: Full-Library FTS5 Search ----
-  searchLibrary: (params: { q: string; scope?: string; bookKey?: string; limit?: number }) => {
+  searchLibrary: (
+    params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number },
+    signal?: AbortSignal,
+  ) => {
     const sp = new URLSearchParams();
     sp.set('q', params.q);
+    if (params.offset) sp.set('offset', String(params.offset));
     if (params.scope) sp.set('scope', params.scope);
     if (params.bookKey) sp.set('bookKey', params.bookKey);
     if (params.limit) sp.set('limit', String(params.limit));
@@ -340,12 +509,34 @@ export const api = {
       query: string;
       scope: string;
       count: number;
+      hasMore?: boolean;
       hits: SearchHit[];
       status: SearchIndexStatus;
-    }>(`/api/search?${sp.toString()}`);
+    }>(`/api/search?${sp.toString()}`, { signal });
   },
 
+  previewSearchEpub: (hit: SearchHit, query: string, signal?: AbortSignal) =>
+    requestJson<{
+      cfi: string | null;
+      before: string;
+      after: string;
+      hasEarlier: boolean;
+      hasLater: boolean;
+    }>('/api/search/epub', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        bookKey: hit.bookKey,
+        fileSha256: hit.fileSha256,
+        entityKey: hit.entityKey,
+        query,
+      }),
+    }),
+
   getSearchStatus: () => requestJson<SearchIndexStatus>('/api/search/status'),
+
+  getPdfTextGaps: (offset: number, signal?: AbortSignal) =>
+    requestJson<{ books: PdfTextGaps[]; hasMore: boolean }>(`/api/search/pdf-gaps?offset=${offset}`, { signal }),
 
   reindexSearch: (force = false) =>
     requestJson<{ ok: boolean; booksProcessed: number; passagesIndexed: number } & SearchIndexStatus>(
@@ -354,6 +545,11 @@ export const api = {
     ),
 
   // ---- M4: Masked Services Config & Cross-Device Preferences ----
+  resetLockedServices: () =>
+    requestJson<{ ok: boolean }>('/api/services/config/reset-locked', {
+      method: 'POST',
+      body: JSON.stringify({ confirmReset: true }),
+    }),
   getServicesConfig: () => requestJson<CloudServicesConfig>('/api/services/config'),
 
   updateServicesConfig: (patch: Partial<CloudServicesConfig>) =>
@@ -362,16 +558,14 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  testAiProvider: (providerId?: string) =>
-    requestJson<{ ok: boolean; latencyMs: number; model: string; preview: string }>(
-      '/api/services/test-ai',
-      { method: 'POST', body: JSON.stringify({ providerId }) },
-    ),
+  testAiProvider: (providerId?: string, revision?: number) =>
+    requestJson<{ ok: boolean; latencyMs: number; model: string; preview: string }>('/api/services/test-ai', {
+      method: 'POST',
+      body: JSON.stringify({ providerId, revision }),
+    }),
 
-  getAllPreferences: () =>
-    requestJson<{ preferences: Record<string, { payload: Record<string, unknown>; hlc: string }> }>(
-      '/api/preferences',
-    ),
+  getWebAppearance: () =>
+    requestJson<{ payload: Record<string, unknown> }>('/api/sync/preferences/web_appearance'),
 
   patchPreferenceGroup: (group: string, payload: Record<string, unknown>) =>
     requestJson<{ ok: boolean; prefGroup: string; seq: number }>(
@@ -380,6 +574,8 @@ export const api = {
     ),
 
   // ---- M4: AI Sessions, Companion Reading Data & SSE Streaming Proxy ----
+  resolveCitation: (ref: NonNullable<AiCitation['nativeRef']>) =>
+    requestJson<AiCitation>('/api/ai/citation', { method: 'POST', body: JSON.stringify(ref) }),
   listAiSessions: (params?: { bookKey?: string; archived?: boolean }) => {
     const sp = new URLSearchParams();
     if (params?.bookKey) sp.set('bookKey', params.bookKey);
@@ -394,18 +590,34 @@ export const api = {
       { method: 'PUT', body: JSON.stringify(session) },
     ),
 
-  deleteAiSession: (sessionId: string) =>
-    requestJson<{ ok: boolean; seq: number; sessionId: string }>(
-      `/api/ai/sessions/${encodeURIComponent(sessionId)}`,
-      { method: 'DELETE' },
-    ),
-
-  compressAiContext: (messages: Array<{ role: string; content: string }>, providerId?: string) =>
-    requestJson<{ ok: boolean; summary: string }>('/api/ai/compress', {
+  markProposal: (
+    sessionId: string,
+    proposalId: string,
+    state: 'applied' | 'cancelled',
+    grant?: string,
+    bookKey?: string,
+    revision?: number,
+  ) =>
+    requestJson<{ ok: boolean; memoryRevisions?: Record<string, string>; memoryTarget?: string }>('/api/ai/proposals', {
       method: 'POST',
-      body: JSON.stringify({ messages, providerId }),
+      body: JSON.stringify({ sessionId, proposalId, state, grant, bookKey, revision }),
     }),
 
+  deleteAiSession: (sessionId: string, revision: number) => {
+    cancelSessionCompression(sessionId);
+    return requestJson<{ ok: boolean; seq: number; sessionId: string }>(
+      `/api/ai/sessions/${encodeURIComponent(sessionId)}?revision=${revision}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  compressAiContext: requestCompression,
+
+  stopReply: (requestId: string) =>
+    requestJson<{ ok: boolean }>('/api/ai/chat/stop', {
+      method: 'POST',
+      body: JSON.stringify({ requestId }),
+    }),
   streamAiChat: async (
     payload: {
       sessionId?: string;
@@ -416,41 +628,93 @@ export const api = {
       chapterText?: string;
       selectedText?: string;
       selectedCfi?: string;
-      rolePrompt?: string;
-      skillPrompt?: string;
+      thought?: { operationId: string; cfi: string };
+      roleId?: string;
+      useSkills?: boolean;
+      searchBook?: boolean;
+      searchNotes?: boolean;
+      discussionGrant?: string;
+      replyGrant?: string;
+      webSearch?: string;
+      webAgent?: string;
+      semanticModel?: string;
+      grants?: string[];
+      additionalMemories?: { id: string; text: string }[];
+      utcOffsetMinutes?: number;
+      currentCfi?: string;
+      fileSha256?: string | null;
+      bookAgent?: string;
+      memoryAgent?: string;
+      memory?: { id: string; text: string };
+      revision?: number;
       providerId?: string;
       model?: string;
       messages: Array<{ role: string; content: string }>;
+      pinnedReferences?: string[];
+      sendImage?: boolean;
+      retryMessageId?: string;
       persistMessages?: unknown[];
     },
     handlers: {
+      onMemory?: (added: number | null) => void;
+      onTrim?: (removed: number) => void;
+      onToolSteps?: (steps: ToolReceipt[]) => void;
+      onStarted?: (requestId: string) => void;
       onCitations?: (citations: AiCitation[]) => void;
       onDelta?: (chunk: string) => void;
-      onDone?: (data: { text: string; citations: AiCitation[]; model?: string }) => void;
+      onDone?: (data: {
+        revision?: number;
+        messageId?: string;
+        interruption?: 'stopped' | 'interrupted';
+        text: string;
+        citations: AiCitation[];
+        model?: string;
+      }) => void;
       onError?: (message: string) => void;
     },
     signal?: AbortSignal,
   ): Promise<void> => {
+    const compression = payload.sessionId && payload.revision && !payload.thought
+      ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model},
+          payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
+      : undefined;
+    const memoryLibrary = settingsKey();
+    const attached = payload.memory ? [payload.memory, ...(payload.additionalMemories ?? [])] : [];
+    if (attached.some(m => localMemory(m.id).paused))
+      throw new Error('所选记忆已暂停，请重新选择。');
+    const capture = payload.sessionId && payload.revision && !payload.thought &&
+      !payload.sendImage && !payload.memory && !payload.retryMessageId && !payload.selectedText
+      ? memoryRequest(payload.memoryAgent) : {memoryAgent: undefined};
+    const customSkills=payload.useSkills?enabledSkills():undefined;
     const res = await fetch('/api/ai/chat/stream', {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'X-Anx-Client': 'web',
+        ...libraryHeaders(),
       },
-      body: JSON.stringify(payload),
+      // The service reconstructs committed history from the exact revision.
+      // Avoid uploading a whole transcript and a second copy of this image.
+      body: JSON.stringify(
+        payload.revision
+          ? { ...payload, ...capture, recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
+          : { ...payload, customSkills, memoryAgent: undefined },
+      ),
       signal,
     });
     if (!res.ok) {
       let message = `HTTP ${res.status}`;
+      let code = 'chat_failed';
       try {
-        const err = (await res.json()) as { message?: string };
+        const err = (await res.json()) as { error?: string; message?: string };
+        if (err.error) code = err.error;
         if (err.message) message = err.message;
       } catch {
         // ignore
       }
       handlers.onError?.(message);
-      throw new Error(message);
+      throw new ApiError(res.status, code, message);
     }
     const reader = res.body?.getReader();
     if (!reader) {
@@ -479,12 +743,30 @@ export const api = {
           if (!raw) continue;
           try {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (currentEvent === 'citations') {
+            if (currentEvent === 'started' && typeof parsed.requestId === 'string') {
+              handlers.onStarted?.(parsed.requestId);
+            } else if (currentEvent === 'memory') {
+              if (memoryLibrary === settingsKey() && payload.sessionId) reportMemory(payload.sessionId, parsed);
+              if (!parsed.skipped) handlers.onMemory?.(typeof parsed.added === 'number' ? parsed.added : null);
+            } else if (currentEvent === 'context' && typeof parsed.removed === 'number') {
+              handlers.onTrim?.(parsed.removed);
+            } else if (currentEvent === 'toolSteps' && Array.isArray(parsed.steps)) {
+              handlers.onToolSteps?.(parsed.steps as ToolReceipt[]);
+            } else if (currentEvent === 'citations') {
               handlers.onCitations?.((parsed.citations as AiCitation[]) ?? []);
             } else if (currentEvent === 'delta') {
               handlers.onDelta?.(String(parsed.text ?? ''));
-            } else if (currentEvent === 'done') {
+            } else if (currentEvent === 'done' || currentEvent === 'stopped') {
+              if (currentEvent === 'done' && !signal?.aborted) compression?.done(parsed);
+              if (memoryLibrary === settingsKey() && payload.sessionId)
+                recordLastUse(payload.sessionId, attached.map(m => m.id));
               handlers.onDone?.({
+                interruption:
+                  parsed.interruption === 'interrupted' || parsed.interruption === 'stopped'
+                    ? parsed.interruption
+                    : undefined,
+                revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
+                messageId: typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
                 text: String(parsed.text ?? ''),
                 citations: (parsed.citations as AiCitation[]) ?? [],
                 model: parsed.model ? String(parsed.model) : undefined,
@@ -500,26 +782,58 @@ export const api = {
     }
   },
 
+  legacyReading: () =>
+    requestJson<{
+      libraryId: string;
+      items: Array<{
+        kind: 'book_methods' | 'book_memories' | 'topics';
+        id: string;
+        versions: string[];
+        source: string;
+      }>;
+    }>('/api/legacy-reading'),
+
   listReadingData: <T = Record<string, unknown>>(kind: string) =>
     requestJson<{ kind: string; items: Array<ReadingDataItem<T>> }>(
       `/api/reading-data/${encodeURIComponent(kind)}`,
     ),
 
-  upsertReadingData: <T = Record<string, unknown>>(kind: string, itemKey: string, data: T) =>
-    requestJson<{ ok: boolean; seq: number; kind: string; id: string; data: T }>(
-      `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
-      { method: 'PUT', body: JSON.stringify({ data }) },
+  resolveGlossary: (itemKey: string, revision: string, stamp: string) =>
+    requestJson<{ ok: boolean; seq: number }>(
+      `/api/reading-data/glossaries/${encodeURIComponent(itemKey)}/resolve`,
+      {
+        method: 'POST',
+        headers: { 'X-Anx-Item-Revision': revision },
+        body: JSON.stringify({ stamp }),
+      },
     ),
 
-  deleteReadingData: (kind: string, itemKey: string) =>
+  upsertReadingData: <T = Record<string, unknown>>(
+    kind: string,
+    itemKey: string,
+    data: T,
+    revision?: string,
+  ) =>
+    requestJson<{ ok: boolean; seq: number; kind: string; id: string; data: T }>(
+      `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
+      {
+        method: 'PUT',
+        headers: revision ? { 'X-Anx-Item-Revision': revision } : {},
+        body: JSON.stringify({ data }),
+      },
+    ),
+
+  deleteReadingData: (kind: string, itemKey: string, revision?: string) =>
     requestJson<{ ok: boolean; seq: number; kind: string; id: string }>(
       `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', headers: revision ? { 'X-Anx-Item-Revision': revision } : {} },
     ),
 
   // ---- M4: Translation & Online TTS Proxies ----
   translateTexts: (payload: {
     texts: string[];
+    cachedOnly?: boolean;
+    scope?: string;
     bookKey?: string;
     sourceLang?: string;
     targetLang?: string;
@@ -539,21 +853,37 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  clearTranslateCache: () =>
-    requestJson<{ ok: boolean }>('/api/translate/cache', { method: 'DELETE' }),
+  clearTranslateCache: (bookKey?: string) =>
+    requestJson<{ ok: boolean }>(
+      '/api/translate/cache' + (bookKey === undefined ? '' : '?bookKey=' + encodeURIComponent(bookKey)),
+      { method: 'DELETE' },
+    ),
 
-  synthesizeTts: async (payload: {
-    text: string;
-    voice?: string;
-    speed?: number;
-    format?: string;
-  }): Promise<Blob> => {
+  explainSelection: (text: string, bookKey: string, context?: string) =>
+    requestJson<{ explanation: string }>('/api/translate/explain', {
+      method: 'POST',
+      body: JSON.stringify({ text, bookKey, context, language: document.documentElement.lang || 'zh-CN' }),
+    }),
+
+  synthesizeTts: async (
+    payload: {
+      target?: { engine: string; baseUrl: string; model: string };
+      text: string;
+      voice?: string;
+      speed?: number;
+      pitch?: number;
+      format?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<Blob> => {
     const res = await fetch('/api/tts/synthesize', {
+      signal,
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'X-Anx-Client': 'web',
+        ...libraryHeaders(),
       },
       body: JSON.stringify(payload),
     });

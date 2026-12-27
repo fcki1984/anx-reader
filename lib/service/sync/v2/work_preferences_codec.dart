@@ -86,6 +86,10 @@ abstract final class WorkPreferencesCodec {
     'showAuthorOnDefaultCover',
     'openBookAnimation',
     'statisticsDashboardTiles',
+    'bottomNavigatorShowStatistics',
+    'bottomNavigatorShowAI',
+    'bottomNavigatorShowNote',
+    'autoHideBottomBar',
   };
   static const Set<String> notesKeys = {
     'notesLayout',

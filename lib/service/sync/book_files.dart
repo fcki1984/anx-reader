@@ -47,9 +47,9 @@ class SyncFileSession {
     if (!isCurrent) throw StateError('Cloud sync account changed');
   }
 
-  String _digestKey(Book book) {
+  static String _digestKey(Book book, String? scope) {
     final key = jsonEncode([
-      CloudSyncClient.computeAccountScope(client.config),
+      scope,
       book.id,
       syncFilePath(book.filePath, 'file'),
       book.md5,
@@ -57,9 +57,16 @@ class SyncFileSession {
     return 'localReadingCache.releasedBook.${sha256.convert(utf8.encode(key))}';
   }
 
+  // A local import can restore a released file while signed out or offline.
+  static String? releasedDigest(Book book, String scope) =>
+      Prefs().prefs.getString(_digestKey(book, scope));
+
+  String _sessionDigestKey(Book book) =>
+      _digestKey(book, CloudSyncClient.computeAccountScope(client.config));
+
   Future<void> rememberCopy(Book book, String digest) async {
     check();
-    if (!await Prefs().prefs.setString(_digestKey(book), digest)) {
+    if (!await Prefs().prefs.setString(_sessionDigestKey(book), digest)) {
       throw const FileSystemException('Could not retain book checksum');
     }
   }
@@ -67,7 +74,7 @@ class SyncFileSession {
   /// Verifies a local or downloaded book file against its recorded SHA-256 or
   /// MD5 checksum (including TXT-to-EPUB conversions).
   Future<String?> verifyCopy(Book book, File file) async {
-    final released = Prefs().prefs.getString(_digestKey(book));
+    final released = Prefs().prefs.getString(_sessionDigestKey(book));
     if (released != null) {
       final actual = (await sha256.bind(file.openRead()).first).toString();
       if (actual != released) {
@@ -95,15 +102,18 @@ class SyncFileSession {
 }
 
 /// Checks whether a local [file] matches the [book]'s MD5 or TXT source marker.
-Future<bool> matchesLibraryEdition(Book book, File file) async {
-  final expected = book.md5?.trim().toLowerCase();
+Future<bool> matchesLibraryEdition(Book book, File file) =>
+    matchesEditionDigest(book.md5, file);
+
+Future<bool> matchesEditionDigest(String? sourceMd5, File file) async {
+  final expected = sourceMd5?.trim().toLowerCase();
   if (expected == null || !RegExp(r'^[a-f0-9]{32}$').hasMatch(expected)) {
     return false;
   }
   if ((await md5.bind(file.openRead()).first).toString() == expected) {
     return true;
   }
-  return book.filePath.toLowerCase().endsWith('.epub') &&
+  return file.path.toLowerCase().endsWith('.epub') &&
       await _textSource(file.path) == expected;
 }
 

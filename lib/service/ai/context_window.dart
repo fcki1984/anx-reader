@@ -9,6 +9,8 @@ import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/tools.dart';
 
+import 'cloud_ai.dart';
+
 enum AiContextPart { images, pins, input, tools }
 
 class AiContextTooLong implements Exception {
@@ -32,7 +34,9 @@ class AiContextWindow {
   const AiContextWindow([this.limit = defaultLimit]);
 
   factory AiContextWindow.forProvider(AiProvider provider) {
-    final value = localLimit(provider.id, provider.model) ??
+    final value = (CloudAi.isVirtual(provider)
+            ? null
+            : localLimit(provider.id, provider.model)) ??
         provider.modelContextLimits[provider.model] ??
         Prefs().prefs.getInt('$localChatBudgetPrefix${target(provider)}');
     return AiContextWindow(
@@ -67,15 +71,7 @@ class AiContextWindow {
   int get replyTokens => math.min(limit ~/ 4, 8192);
   int get inputTokens => limit - replyTokens;
 
-  static int _units(int rune) => rune < 128 ? 1 : (rune > 65535 ? 6 : 3);
-
-  static int estimate(String text) {
-    var units = 0;
-    for (final rune in text.runes) {
-      units += _units(rune);
-    }
-    return (units + 2) ~/ 3;
-  }
+  static int estimate(String text) => estimateChatTokens(text);
 
   static int imageCost(ChatMessage message) =>
       1024 * chatImageParts(message).length;
@@ -143,7 +139,7 @@ class AiContextWindow {
       var units = 0;
       var end = 0;
       for (final rune in original.content.runes) {
-        units += _units(rune);
+        units += chatRuneUnits(rune);
         if (units > available * 3) break;
         end += rune > 65535 ? 2 : 1;
       }

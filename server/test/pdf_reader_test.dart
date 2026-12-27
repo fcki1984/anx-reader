@@ -1,0 +1,177 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/storage/book_text_extractor.dart';
+import 'package:anx_cloud_server/storage/pdf_tools.dart';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:shelf/shelf_io.dart' as io;
+import 'package:test/test.dart';
+
+import 'pdf_fixture.dart';
+
+bool _has(String tool) {
+  try {
+    return Process.runSync(tool, [tool == 'tesseract' ? '--version' : '-v'])
+            .exitCode ==
+        0;
+  } on ProcessException {
+    return false;
+  }
+}
+
+void main() {
+  final available = _has('pdftotext') && _has('pdftoppm');
+  late Directory dir;
+  late File file;
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('reader_pdf_');
+    file = await File('${dir.path}/test.pdf').writeAsBytes(pdfFixture());
+  });
+  tearDown(() => dir.delete(recursive: true));
+  test('Chinese CID text keeps physical pages; edits override, crops append',
+      () async {
+    Future<List<ExtractedPassage>> read(Map<int, String> edits) =>
+        BookTextExtractor.extractFile(
+            filePath: file.path,
+            format: 'pdf',
+            pdfCorrections: edits,
+            partialPages: {3});
+    final initial = await read({});
+    expect(initial.first.body, contains('中文检索第三节'));
+    expect(initial.first.locator, 'epubcfi(/6/4)');
+    expect(initial.first.sectionTotal, 3);
+    expect((await read({2: ' '})).first.body, contains('中文检索第三节'));
+    final edited = await read({1: '扫描封面', 2: '订正', 3: '局部'});
+    expect(edited.map((item) => item.locator),
+        ['epubcfi(/6/2)', 'epubcfi(/6/4)', 'epubcfi(/6/6)']);
+    expect(edited[1].body, '订正');
+    expect(edited.last.body, contains('LOCAL READER'));
+    expect(edited.last.body, contains('局部'));
+  }, skip: available ? false : 'Install poppler-utils and poppler-data');
+  test('Local OCR and page crop retain normalized page coordinates', () async {
+    final lines = await PdfTools.recognize(file.path, 3, null);
+    expect(lines.first['text'], contains('READ'));
+    expect(lines.last['text'], contains('LOCAL'));
+    final crop =
+        await PdfTools.recognize(file.path, 3, [0.05, 0.12, 0.9, 0.27]);
+    expect(crop.single['text'], contains('READ'));
+    expect(crop.single['box'][1], closeTo(lines.first['box'][1], 0.02));
+  },
+      skip: available && _has('tesseract')
+          ? false
+          : 'Install poppler-utils and Tesseract');
+  test('PDF import, edits, conflict and deletion against temporary cloud',
+      () async {
+    final app = AnxCloudApp(dataDir: dir.path);
+    final server = await io.serve(app.buildHandler(), '127.0.0.1', 0);
+    addTearDown(() async {
+      await server.close(force: true);
+      await app.close();
+    });
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-pdf', platform: 'web');
+    final headers = {
+      'authorization': 'Bearer ${device.token}',
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation
+    };
+    Uri url(String subpath) =>
+        Uri.parse('http://127.0.0.1:${server.port}/api/$subpath');
+    final raw = await file.readAsBytes();
+    final digest = md5.convert(raw).toString();
+    final id = sha256.convert(utf8.encode(digest)).toString();
+    final key = Uri.encodeComponent('md5:$digest');
+    final imported = await http.post(url('books/import'),
+        headers: {...headers, 'x-filename': 'reader.pdf'}, body: raw);
+    expect(imported.statusCode, 201, reason: imported.body);
+    if (available) {
+      expect(app.db.getBook('md5:$digest')?.coverSha256, isNotNull);
+      final thumb =
+          await http.get(url('pdf/$key/thumbnail/2'), headers: headers);
+      expect(thumb.bodyBytes.take(2), [255, 216]);
+    }
+    final bad = await http.post(url('pdf/$key/ocr/2'),
+        headers: headers, body: '{"area":[0,0,2,2]}');
+    expect(bad.statusCode, 400);
+    Future<Map> list() async => jsonDecode(
+        (await http.get(url('pdf/$key/corrections'), headers: headers))
+            .body) as Map;
+    expect((await list())['id'], id);
+    final edit =
+        url('reading-data/corrections/${Uri.encodeComponent('$id/1')}');
+    Future<http.Response> put(String text, [String? version]) => http.put(edit,
+        headers: {
+          ...headers,
+          if (version != null) 'x-anx-item-revision': version
+        },
+        body: jsonEncode({
+          'data': {
+            'lines': [
+              {
+                'text': text,
+                'box': [0, 0, 1, 1]
+              }
+            ]
+          }
+        }));
+    Future<List> search(String query, {bool all = false}) async {
+      final result = await http.get(
+          url('search?scope=passages&q=${Uri.encodeQueryComponent(query)}${all ? '' : '&bookKey=$key'}'),
+          headers: headers);
+      expect(result.statusCode, 200, reason: result.body);
+      return jsonDecode(result.body)['hits'] as List;
+    }
+
+    if (available) {
+      final native = await search('中文检索');
+      expect(native.single['locator'], 'epubcfi(/6/4)');
+    }
+    final created = await put('初校');
+    expect(created.statusCode, 200, reason: created.body);
+    if (available)
+      expect((await search('初校')).single['locator'], 'epubcfi(/6/2)');
+    final version = (await list())['items'].single['revision'] as String;
+    expect((await put('复校', version)).statusCode, 200);
+    expect((await put('误覆盖', version)).statusCode, 409);
+    if (available) {
+      expect(await search('初校'), isEmpty);
+      expect(
+          (await search('复校', all: true)).single['locator'], 'epubcfi(/6/2)');
+    }
+    final latest = (await list())['items'].single;
+    expect(latest['data']['lines'].single['text'], '复校');
+    expect(
+        (await http.delete(edit, headers: {
+          ...headers,
+          'x-anx-item-revision': latest['revision']
+        }))
+            .statusCode,
+        200);
+    expect((await list())['items'], isEmpty);
+    if (available) {
+      expect(await search('复校'), isEmpty);
+      final many = pdfFixture(pages: 1200);
+      final other = await http.post(url('books/import'),
+          headers: {...headers, 'x-filename': 'many.pdf'}, body: many);
+      expect(other.statusCode, 201);
+      final watch = Stopwatch()..start();
+      final first = await search('中文检索', all: true);
+      final firstMs = watch.elapsedMilliseconds;
+      final samples = <int>[];
+      do {
+        final sw = Stopwatch()..start();
+        final books = await http.get(url('books'), headers: headers);
+        expect(books.statusCode, 200);
+        samples.add(sw.elapsedMilliseconds);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      } while (app.fts.getStatus()['indexing'] == true &&
+          watch.elapsed.inSeconds < 25);
+      final all = await search('中文检索', all: true);
+      expect(all.any((hit) => hit['sectionTotal'] == 1200), isTrue);
+      samples.sort();
+      print(
+          '1200 pages, first response $firstMs ms (${first.length} hits), index and requery ${watch.elapsedMilliseconds} ms, ${samples.length} concurrent books requests, maximum ${samples.last} ms');
+    }
+  });
+}

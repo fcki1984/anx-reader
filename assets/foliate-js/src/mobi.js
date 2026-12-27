@@ -1026,7 +1026,7 @@ class KF8 {
             console.warn(e)
         }
 
-        const { exth } = this.mobi.headers
+        const exth = this.mobi.headers.exth ?? {}
         this.dir = exth.pageProgressionDirection
         this.rendition = {
             layout: exth.fixedLayout === 'true' ? 'pre-paginated' : 'reflowable',

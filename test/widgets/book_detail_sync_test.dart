@@ -1,5 +1,8 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/book.dart' show resetBookCover;
 import 'package:archive/archive.dart';
+import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -87,7 +90,15 @@ void main() {
   late Directory root;
   late Book book;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'cloudSyncEnabled': true});
+    SharedPreferences.setMockInitialValues({});
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://example.test',
+      'libraryId': 'widget',
+      'generation': 'original',
+      'deviceId': 'device',
+      'token': 'fixture'
+    });
+    LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
     root = await Directory.systemTemp.createTemp('book-detail-');
     testDocumentsPathOverride = root.path;
@@ -107,6 +118,36 @@ void main() {
     testTempDirOverride = null;
     await root.delete(recursive: true);
   });
+  testWidgets(
+      'a mislabeled SVG renders and a damaged cover falls back to the title',
+      (tester) async {
+    for (final svg in [true, false]) {
+      final item =
+          book.copyWith(coverPath: svg ? 'cover/svg.png' : 'cover/broken.jpg');
+      final file = File(item.coverFullPath);
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(svg
+          ? '<?xml version="1.0"?>\n<!-- cover --><svg xmlns="http://www.w3.org/2000/svg" width="50" height="70"><rect width="50" height="70" fill="green"/></svg>'
+          : 'not a supported cover');
+      await tester.pumpWidget(MaterialApp(
+          home: Center(child: BookCover(book: item, height: 100, width: 75))));
+      for (var retry = 0; retry < 60; retry++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 10));
+        if (svg
+            ? find.byType(SvgPicture).evaluate().isNotEmpty &&
+                find.byType(GeneratedBookCover).evaluate().isEmpty
+            : find.byType(GeneratedBookCover).evaluate().isNotEmpty) break;
+      }
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SvgPicture), svg ? findsOneWidget : findsNothing);
+      expect(
+          find.byType(GeneratedBookCover), svg ? findsNothing : findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   test(
       'restoring a CBZ cover keeps newer progress, an outdated restore rolls back',
       () async {

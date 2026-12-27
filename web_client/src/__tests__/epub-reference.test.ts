@@ -1,0 +1,168 @@
+import {
+  uniqueSource,
+  parseReference,
+  matchesSource,
+  notePassage,
+  stagePassage,
+  stagedPassages,
+} from '../reader/noteReference';
+import { afterEach, expect, it, vi } from 'vitest';
+import { api } from '../api/client';
+import type { CloudBook } from '../api/types';
+import { availableEpub, referencePosition, sameEdition } from '../reader/referencePosition';
+
+const book = {
+  bookKey: 'book',
+  filePath: 'book.epub',
+  fileSha256: 'v1',
+  format: 'EPUB',
+  hasFile: true,
+  isDeleted: false,
+} as CloudBook;
+const cfi = 'epubcfi(/6/2!/4/2,/1:10,/1:30)';
+
+afterEach(() => {
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('limits the reference picker to available EPUBs and rechecks the exact edition before continuing', () => {
+  expect(availableEpub(book)).toBe(true);
+  for (const change of [{ format: 'pdf' }, { format: 'cbz' }, { isDeleted: true }, { hasFile: false }]) {
+    expect(availableEpub({ ...book, ...change })).toBe(false);
+    expect(sameEdition(book, { ...book, ...change })).toBe(false);
+  }
+  for (const change of [{ fileSha256: 'v2' }, { filePath: 'replacement.epub' }, { bookKey: 'other' }])
+    expect(sameEdition(book, { ...book, ...change })).toBe(false);
+  expect(sameEdition(book, { ...book, title: 'Renamed' })).toBe(true);
+});
+
+it('keeps reference positions local to a single file, library and generation, including late messages', async () => {
+  let libraryId = 'a',
+    generation = '1';
+  vi.stubGlobal('fetch', async () => Response.json({ libraryId, generation }));
+  await api.me();
+  const first = referencePosition(book);
+  first.save(cfi);
+  expect(referencePosition(book).read('')).toBe(cfi);
+  for (const change of [{ fileSha256: 'v2' }, { filePath: 'replacement.epub' }, { bookKey: 'other' }])
+    expect(referencePosition({ ...book, ...change }).read('')).toBe('');
+  await api.logout();
+  libraryId = 'b';
+  await api.me();
+  expect(referencePosition(book).read('')).toBe('');
+  await api.logout();
+  libraryId = 'a';
+  generation = '2';
+  await api.me();
+  first.save('epubcfi(/6/4)');
+  expect(referencePosition(book).read('')).toBe('');
+  expect(first.read('')).toBe('epubcfi(/6/4)');
+  await api.logout();
+});
+
+it('ignores malformed cursors, and storage failure never writes reading progress', () => {
+  const pos = referencePosition(book);
+  const write = vi.spyOn(api, 'updateProgress');
+  localStorage.setItem(pos.key, 'invalid');
+  expect(pos.read(cfi)).toBe(cfi);
+  pos.save(cfi);
+  pos.save('');
+  expect(pos.read('')).toBe(cfi);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw Error('Quota');
+  });
+  expect(() => pos.save(cfi)).not.toThrow();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('accepts native v1 note references and refuses stale, ambiguous or non-book locators', () => {
+  const native = {
+    v: 1,
+    bookKey: 'md5:abc',
+    bookTitle: 'Original',
+    cfi,
+    chapter: 'First',
+    content: 'Line',
+  };
+  const passage = parseReference(JSON.stringify(native))!;
+  expect(passage.author).toBe('');
+  const current = { ...book, bookKey: native.bookKey, title: 'Renamed' };
+  expect(matchesSource(passage, current)).toBe(true);
+  for (const key of ['title:abc', 'other'])
+    expect(matchesSource({ ...passage, bookKey: key }, { ...current, bookKey: key })).toBe(false);
+  for (const locator of ['https://example.test/', 'epubcfi(', 'pdf:1'])
+    expect(matchesSource({ ...passage, cfi: locator }, current)).toBe(false);
+  const old = { ...passage, bookKey: 'path:book.epub', author: 'A' };
+  const byPath = { ...book, bookKey: old.bookKey, title: old.bookTitle, author: old.author };
+  expect(matchesSource(old, byPath)).toBe(true);
+  const migrated = { ...byPath, bookKey: 'md5:new', filePath: 'local/BOOK.epub' };
+  expect(uniqueSource(old, [migrated])).toBe(migrated);
+  expect(uniqueSource(old, [migrated, byPath])).toBeUndefined();
+  expect(matchesSource(passage, { ...current, fileMd5: 'different' })).toBe(false);
+  expect(matchesSource(old, { ...byPath, author: 'B' })).toBe(false);
+  expect(matchesSource(old, { ...byPath, title: 'New' })).toBe(false);
+  const attached = notePassage(current, passage);
+  expect(matchesSource(attached, { ...current, fileSha256: 'v2' })).toBe(false);
+  for (const raw of [
+    '{',
+    null,
+    JSON.stringify({ ...native, v: 2 }),
+    JSON.stringify({ ...native, content: '' }),
+  ])
+    expect(parseReference(raw)).toBeUndefined();
+});
+
+it('stages the newest snapshot once per book and locator without writing it to site storage', () => {
+  const original = notePassage(book, { chapter: 'One', cfi, content: 'Line' });
+  stagePassage(original);
+  stagePassage({ ...original, bookKey: 'other' });
+  stagePassage({ ...original, content: 'Updated' });
+  expect(stagedPassages().map((p) => p.content)).toEqual(['Updated', 'Line']);
+  expect(localStorage.length).toBe(0);
+});
+
+it('accepts available PDF page, text and rectangle sources only in the cited edition', () => {
+  const pdf = { ...book, format: 'PDF', filePath: 'book.pdf' };
+  const passage = notePassage(pdf, { chapter: 'Two', cfi: 'pdf-sel:v1:p=2&s=4&e=8', content: '海上明月' });
+  expect(matchesSource(passage, pdf)).toBe(true);
+  for (const change of [
+    { fileSha256: 'changed' },
+    { hasFile: false },
+    { isDeleted: true },
+    { format: 'epub' },
+  ])
+    expect(matchesSource(passage, { ...pdf, ...change })).toBe(false);
+  for (const cfi of ['pdf-rect:v1:p=2&r=0.1,0.2,0.5,0.7', 'epubcfi(/6/4)', 'pdf-page:2'])
+    expect(matchesSource({ ...passage, cfi }, pdf)).toBe(true);
+  for (const cfi of ['pdf-sel:v1:p=0&s=4&e=8', 'pdf-rect:v1:p=2&r=0.1', 'https://test.invalid'])
+    expect(matchesSource({ ...passage, cfi }, pdf)).toBe(false);
+});
+
+it('distinguishes keeping, replacing and removing a reference in the offline overlay', async () => {
+  const { overlayNotes } = await import('../reader/usePendingThoughts');
+  const note = {
+    noteKey: 'note',
+    bookKey: 'book',
+    serverSeq: 5,
+    referenceJson: 'saved',
+  } as import('../api/types').CloudNote;
+  for (const referenceJson of [undefined, 'new', null]) {
+    const [result] = overlayNotes(
+      [note],
+      [
+        {
+          id: 'id',
+          created: 1,
+          kind: 'edit',
+          key: 'note',
+          base: 5,
+          body: { referenceJson },
+        },
+      ],
+    );
+    expect(result.referenceJson).toBe(referenceJson === undefined ? 'saved' : referenceJson);
+    expect(note.referenceJson).toBe('saved');
+  }
+});

@@ -1,0 +1,181 @@
+/* The native textarea owns the caret, selection, clipboard, IME and focus.
+   Paint the formatted runs on its text grid, with exactly the same wrapping. */
+.anx-message-input {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  flex: 1;
+  background: var(--anx-surface);
+  border: 1px solid var(--anx-outline-variant);
+  border-radius: 16px;
+  font-size: 16px;
+  line-height: 27px;
+  overflow: hidden;
+}
+.anx-message-input:focus-within {
+  border-color: var(--anx-primary);
+}
+.anx-message-input:has(textarea:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--anx-primary);
+}
+.anx-message-input textarea,
+.anx-message-format {
+  display: block;
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  min-height: 70px;
+  max-height: min(154px, 32dvh);
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  text-align: start;
+  tab-size: 4;
+}
+.anx-message-input[data-filled='true'] :is(textarea, .anx-message-format) {
+  padding-inline-end: 41px;
+}
+.anx-message-input textarea {
+  position: relative;
+  resize: none;
+  height: 100%;
+  overflow: auto;
+  color: var(--anx-on-surface);
+  caret-color: var(--anx-on-surface);
+  outline: none !important;
+}
+/* Chromium 138 can leave the inner text node read-only when the library
+   finishes loading. Changing field sizing rebuilds that node on enable. */
+.anx-message-input textarea:disabled {
+  field-sizing: content;
+}
+.anx-message-input textarea[data-decorated='true'] {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+.anx-message-input textarea::selection {
+  background: color-mix(in srgb, var(--anx-primary) 30%, transparent);
+}
+.anx-message-input textarea::placeholder {
+  color: var(--anx-on-surface-variant);
+  opacity: 0.8;
+  font-size: 14px;
+}
+.anx-message-input[data-source='true'] :is(textarea, .anx-message-format) {
+  font-family: ui-monospace, monospace;
+}
+.anx-message-format {
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+.anx-message-input textarea[data-decorated='false'] + .anx-message-format {
+  visibility: hidden;
+}
+.anx-message-format::after {
+  content: '\200b';
+}
+.anx-message-format [data-format='code'] {
+  background: var(--anx-primary-container);
+  border-radius: 3px;
+}
+.anx-message-format [data-format='marker'] {
+  color: var(--anx-primary);
+}
+.anx-message-format [data-format='italic'],
+.anx-message-format [data-quote] {
+  font-style: italic;
+}
+.anx-message-format [data-quote] {
+  color: var(--anx-on-surface-variant);
+}
+.anx-message-format [data-format='strike'] {
+  text-decoration: line-through;
+}
+/* A stroke adds weight without moving the caret in proportional fonts. */
+.anx-message-format :is([data-format='bold'], [data-format='marker'], [data-heading]) {
+  -webkit-text-stroke: 0.75px;
+}
+.anx-message-input[data-heading] {
+  font-weight: 700;
+  line-height: 1.35;
+}
+.anx-message-input[data-heading='1'] {
+  font-size: 1.65rem;
+}
+.anx-message-input[data-heading='2'] {
+  font-size: 1.4rem;
+}
+.anx-message-input[data-heading='3'] {
+  font-size: 1.25rem;
+}
+.anx-message-input[data-heading='4'] {
+  font-size: 1.15rem;
+}
+.anx-message-input[data-heading='5'] {
+  font-size: 1.1rem;
+}
+.anx-message-input[data-heading='6'] {
+  font-size: 1.05rem;
+}
+.anx-message-input:not([data-heading]) .anx-message-format [data-heading] {
+  color: var(--anx-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+.anx-message-hint {
+  position: fixed;
+  z-index: 50;
+  transform: translateY(calc(-100% - 8px));
+  pointer-events: none;
+  background: var(--anx-on-surface);
+  color: var(--anx-surface);
+  width: max-content;
+  max-width: min(420px, 100vw - 24px);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font:
+    normal 13px/1.5 system-ui,
+    sans-serif;
+}
+.anx-source-toggle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: grid;
+  place-items: center;
+  height: 40px;
+  width: 40px;
+  color: var(--anx-on-surface-variant);
+  border-radius: 50%;
+}
+.anx-source-toggle:hover {
+  background: var(--anx-primary-container);
+}
+[data-keyboard='true'] {
+  position: relative;
+  top: var(--anx-keyboard-top);
+  height: var(--anx-keyboard-height) !important;
+}
+[data-keyboard='true'] .anx-home > nav {
+  display: none;
+}
+[data-keyboard='true'] .anx-message-input :is(textarea, .anx-message-format) {
+  max-height: max(70px, calc(var(--anx-keyboard-height) * 0.32));
+}
+@media (forced-colors: active) {
+  .anx-message-format {
+    visibility: hidden;
+  }
+  .anx-message-input textarea[data-decorated='true'] {
+    color: CanvasText;
+    -webkit-text-fill-color: CanvasText;
+  }
+}

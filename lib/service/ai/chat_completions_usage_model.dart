@@ -117,14 +117,15 @@ class ChatCompletionsUsageModel extends ChatOpenAI {
     required String? apiKey,
     required String baseUrl,
     required String serviceId,
+    http.Client? client,
     Map<String, String>? headers,
     required ChatOpenAIOptions defaultOptions,
   }) {
-    final client = ChatCompletionsUsageClient(
-      inner: CertificateTrustService.client(serviceId),
+    final usage = ChatCompletionsUsageClient(
+      inner: client ?? CertificateTrustService.client(serviceId),
     );
     return ChatCompletionsUsageModel._(
-      client,
+      usage,
       apiKey: apiKey,
       baseUrl: baseUrl,
       headers: headers,
@@ -147,6 +148,12 @@ class ChatCompletionsUsageModel extends ChatOpenAI {
         );
 
   final ChatCompletionsUsageClient usageClient;
+
+  @override
+  void close() {
+    usageClient.close();
+    super.close();
+  }
 
   @override
   Stream<ChatResult> stream(PromptValue input, {ChatOpenAIOptions? options}) {

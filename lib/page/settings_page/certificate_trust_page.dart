@@ -68,7 +68,7 @@ class _CertificateTrustPageState extends State<CertificateTrustPage> {
         url: _httpsOrigin(provider.url),
       ));
     }
-    final tavily = TavilySettings.load();
+    final tavily = TavilySettings.load(localOnly: true);
     services.add(_TrustService(
       id: 'tavily-search',
       label: L10n.of(context).certificateTrustTavily,

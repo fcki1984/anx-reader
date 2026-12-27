@@ -17,6 +17,11 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'sync_status.g.dart';
 
+// Visible comics and the resume card need a local answer independently of
+// the account and its transfer switch, including while offline.
+final localBookFileProvider = Provider.autoDispose
+    .family<bool, String>((_, path) => File(path).existsSync());
+
 @Riverpod(keepAlive: true)
 class SyncStatus extends _$SyncStatus {
   List<Book> allBooksInBookShelf = [];
@@ -116,6 +121,27 @@ class SyncStatus extends _$SyncStatus {
       downloading: _activeBooks(sync, SyncDirection.download),
       uploading: _activeBooks(sync, SyncDirection.upload),
     );
+  }
+
+  // A verified local import leaves the known remote side unchanged. Avoid
+  // reloading the entire remote directory for every volume in a batch.
+  void recordLocalBook(Book book) {
+    final current = state.asData?.value;
+    if (state.isLoading) {
+      ref.invalidateSelf();
+      return;
+    }
+    if (current == null || !current.directoryKnown) return;
+    final id = book.id;
+    final remote = current.remoteOnly.contains(id);
+    if (!remote && !current.nonExistent.contains(id)) return;
+    state = AsyncData(current.copyWith(
+      localOnly: remote ? current.localOnly : [...current.localOnly, id],
+      both: remote ? [...current.both, id] : current.both,
+      nonExistent: [...current.nonExistent]..remove(id),
+      remoteOnly: [...current.remoteOnly]..remove(id),
+      remoteDetails: {...current.remoteDetails}..remove(id),
+    ));
   }
 
   Future<void> refresh() async {

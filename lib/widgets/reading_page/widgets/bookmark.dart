@@ -126,7 +126,10 @@ class BookmarkItem extends StatelessWidget {
                             color:
                                 Theme.of(context).colorScheme.onSurfaceVariant,
                           )),
-                      Text('${(bookmark.percentage * 100).toStringAsFixed(2)}%',
+                      Text(
+                          bookmark.percentage.isFinite
+                              ? '${(bookmark.percentage * 100).toStringAsFixed(2)}%'
+                              : '—',
                           style: TextStyle(
                             color:
                                 Theme.of(context).colorScheme.onSurfaceVariant,

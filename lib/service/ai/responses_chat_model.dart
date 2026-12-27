@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'package:http/http.dart' as http;
 
 import 'package:langchain/langchain.dart';
 import 'package:langchain_openai/langchain_openai.dart';
@@ -60,44 +61,63 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
     required bool streaming,
   }) {
     return Stream.multi((controller) async {
-      final client = CertificateTrustService.createClient(
-        'ai-provider:${_config.identifier}',
-      );
-      _clients.add(client);
+      final proxy = _config.client;
+      final client = proxy == null
+          ? CertificateTrustService.createClient(
+              'ai-provider:${_config.identifier}',
+            )
+          : null;
+      if (client != null) _clients.add(client);
       void dispose() {
-        if (_clients.remove(client)) client.close(force: true);
+        if (client != null && _clients.remove(client)) {
+          client.close(force: true);
+        }
       }
 
       // An async* generator alone can wait indefinitely for the next byte
       // when the user stops a request before the server sends any headers.
-      controller.onCancel = dispose;
+      controller.onCancel = () {
+        dispose();
+        proxy?.close();
+      };
       try {
         final base = Uri.parse(_config.baseUrl ?? 'https://api.openai.com/v1');
         final path = base.path.replaceFirst(RegExp(r'/+$'), '');
         final uri = base.replace(
           path: path.endsWith('/responses') ? path : '$path/responses',
         );
-        late HttpClientResponse response;
+        late Stream<List<int>> response;
+        late int status;
         while (!controller.isClosed) {
-          final request = await client.postUrl(uri);
-          request.headers
-            ..contentType = ContentType.json
-            ..set(
-                HttpHeaders.acceptHeader,
-                streaming
-                    ? 'text/event-stream, application/json'
-                    : 'application/json');
-          if (_config.apiKey.isNotEmpty) {
-            request.headers.set(
-                HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
-          }
-          _config.headers.forEach(request.headers.set);
           final payload =
               _body(input, defaultOptions.merge(options), streaming);
-          request.add(utf8.encode(jsonEncode(payload)));
-          response = await request.close();
-          if (response.statusCode < 200 || response.statusCode >= 300) {
-            if (response.statusCode == 400 || response.statusCode == 413) {
+          final data = utf8.encode(jsonEncode(payload));
+          if (proxy != null) {
+            final request = http.Request('POST', uri)..bodyBytes = data;
+            final received = await proxy.send(request);
+            response = received.stream;
+            status = received.statusCode;
+          } else {
+            final request = await client!.postUrl(uri);
+            request.headers
+              ..contentType = ContentType.json
+              ..set(
+                  HttpHeaders.acceptHeader,
+                  streaming
+                      ? 'text/event-stream, application/json'
+                      : 'application/json');
+            if (_config.apiKey.isNotEmpty) {
+              request.headers.set(
+                  HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
+            }
+            _config.headers.forEach(request.headers.set);
+            request.add(data);
+            final received = await request.close();
+            response = received;
+            status = received.statusCode;
+          }
+          if (status < 200 || status >= 300) {
+            if (status == 400 || status == 413) {
               // Gateways sometimes echo the prompt. Surface only a known code.
               final bytes = <int>[];
               await for (final part
@@ -109,7 +129,7 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
                 final body = jsonDecode(utf8.decode(bytes));
                 // Retry once only when the gateway explicitly rejects this
                 // optional parameter, never on a timeout or a generation error.
-                if (response.statusCode == 400 &&
+                if (status == 400 &&
                     promptCacheKey != null &&
                     body is Map &&
                     body['error'] is Map) {
@@ -142,7 +162,7 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
                 // Otherwise report only the HTTP status.
               }
             }
-            throw _ResponsesError('HTTP ${response.statusCode}');
+            throw _ResponsesError('HTTP $status');
           }
           break;
         }
@@ -178,6 +198,9 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
           );
         }
       } finally {
+        // Stream.multi also invokes onCancel after normal completion. Keep
+        // the shared cloud client open for subsequent tool rounds.
+        controller.onCancel = null;
         dispose();
         controller.close();
       }
@@ -321,6 +344,7 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
 
   @override
   void close() {
+    _config.client?.close();
     for (final client in _clients) {
       client.close(force: true);
     }
@@ -330,7 +354,7 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
 }
 
 /// Gateways may ignore stream=true and send a single JSON response instead.
-Stream<_Json> _events(HttpClientResponse response) async* {
+Stream<_Json> _events(Stream<List<int>> response) async* {
   final data = StringBuffer();
   var isJson = false;
   var event = '';

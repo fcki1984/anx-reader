@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:convert';
 import 'dart:core';
 
@@ -48,7 +49,6 @@ import 'package:anx_reader/utils/get_current_language_code.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
-import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String prefsBackupVersionKey = '__prefsBackupVersion';
@@ -69,6 +69,9 @@ const String removedProviderKeys = 'localRemovedProviderKeys';
 const String aiDefaultModelPrefix = 'aiDefaultModel_';
 
 bool _localOnly(String key) =>
+    LibraryWorkspace.reserved(key) ||
+    key == 'anxCloudInfo' ||
+    key == 'cloudSyncEnabled' ||
     _isLocalCertificatePreference(key) ||
     key == 'enableJsForEpub' ||
     key == 'lastAppVersion' ||
@@ -201,7 +204,7 @@ class Prefs extends ChangeNotifier {
   static const int _maxStoredPdfBookConfigs = 200;
 
   Future<void> initPrefs() async {
-    prefs = await SharedPreferences.getInstance();
+    prefs = LibraryWorkspace.open(await SharedPreferences.getInstance());
     saveBeginDate();
     notifyListeners();
   }
@@ -500,23 +503,9 @@ class Prefs extends ChangeNotifier {
   Map<String, dynamic> get cloudSyncConfig =>
       getSyncInfo(SyncProtocol.anxCloud);
 
-  void saveCloudSyncConfig({
-    required String url,
-    required String deviceId,
-    required String token,
-    String libraryId = '',
-  }) {
-    setSyncInfo(SyncProtocol.anxCloud, {
-      'url': url.trim(),
-      'deviceId': deviceId.trim(),
-      'token': token.trim(),
-      'libraryId': libraryId.trim(),
-    });
-  }
-
-  void clearCloudSyncSession() {
-    prefs.remove('${SyncProtocol.anxCloud.name}Info');
-    prefs.setBool('cloudSyncEnabled', false);
+  Future<void> clearCloudSyncSession() async {
+    await prefs.remove('${SyncProtocol.anxCloud.name}Info');
+    await prefs.setBool('cloudSyncEnabled', false);
     notifyListeners();
   }
 
@@ -526,39 +515,17 @@ class Prefs extends ChangeNotifier {
   }
 
   bool get cloudSyncEnabled {
-    return prefs.getBool('cloudSyncEnabled') ?? false;
+    return LibraryWorkspace.owns(cloudSyncConfig) &&
+        prefs.getBool('cloudSyncEnabled') == true;
   }
 
   String get cloudServerUrl => cloudSyncConfig['url']?.toString().trim() ?? '';
 
   /// Stable scope hash identifying one Anx Cloud library destination.
-  String? cloudAccountId(Map<String, dynamic> config) {
-    var rawUrl = config['url']?.toString().trim() ?? '';
-    while (rawUrl.endsWith('/')) {
-      rawUrl = rawUrl.substring(0, rawUrl.length - 1);
-    }
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null ||
-        !uri.hasAuthority ||
-        uri.host.isEmpty ||
-        (uri.scheme.toLowerCase() != 'https' &&
-            uri.scheme.toLowerCase() != 'http')) {
-      return null;
-    }
-    final libId = config['libraryId']?.toString().trim() ?? '';
-    return sha256.convert(utf8.encode(jsonEncode([rawUrl, libId]))).toString();
-  }
+  String? cloudAccountId(Map<String, dynamic> config) =>
+      LibraryWorkspace.identity(config);
 
-  /// Turning sync off does not forget which Anx Cloud library owns offline edits.
-  String? get syncAccountScope {
-    try {
-      return cloudAccountId(getSyncInfo(SyncProtocol.anxCloud));
-    } on FormatException {
-      return null;
-    } on TypeError {
-      return null;
-    }
-  }
+  String? get syncAccountScope => LibraryWorkspace.scope;
 
   /// Pass the account captured before an asynchronous operation. An
   /// unconfigured installation has no authority over a configured account.
@@ -1709,18 +1676,22 @@ class Prefs extends ChangeNotifier {
       prefs.get(syncRecordKey(key, syncAccountScope)) == true;
 
   set syncAiHistory(bool status) => _setSyncPermission('syncAiHistory', status);
-  bool get syncAiHistory => _syncPermission('syncAiHistory');
+  bool get syncAiHistory =>
+      prefs.getBool(syncRecordKey('syncAiHistory', syncAccountScope)) ??
+      LibraryWorkspace.cloud;
 
   set syncGeneralSettings(bool status) =>
       _setSyncPermission('syncGeneralSettings', status);
   bool get syncGeneralSettings => _syncPermission('syncGeneralSettings');
 
   set syncAiApiKeys(bool status) => _setSyncPermission('syncAiApiKeys', status);
-  bool get syncAiApiKeys => _syncPermission('syncAiApiKeys');
+  bool get syncAiApiKeys => false;
 
   set syncAppearanceSettings(bool status) =>
       _setSyncPermission('syncAppearanceSettings', status);
-  bool get syncAppearanceSettings => _syncPermission('syncAppearanceSettings');
+  bool get syncAppearanceSettings =>
+      prefs.getBool(syncRecordKey('syncAppearanceSettings', syncAccountScope)) ??
+      LibraryWorkspace.cloud;
 
   set readingInfo(ReadingInfoModel info) {
     prefs.setString('readingInfo', jsonEncode(info.toJson()));

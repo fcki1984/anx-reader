@@ -248,7 +248,11 @@ void main() {
     expect(comics, findsOneWidget);
     expect(resume(), 'Comic 3');
     expect(find.text('Page 99 of 100'), findsOneWidget);
-    expect(find.text('Not downloaded'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(ContinueReadingCard),
+            matching: find.text('Missing original')),
+        findsOneWidget);
     expect(find.text('3 volumes'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('shelf-books')));

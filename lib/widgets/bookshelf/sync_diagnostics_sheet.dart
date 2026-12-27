@@ -40,6 +40,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
   List<SyncDiagnosticEntry> _logs = const [];
   bool _loading = true;
   bool _failed = false;
+  bool _offline = false;
   int _load = 0;
 
   @override
@@ -57,9 +58,17 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
     if (_failed) setState(() => _loading = true);
     try {
       final devId = await notifier.getLocalDeviceId();
-      final devName = await notifier.getLocalDeviceName();
       if (!current()) return;
-      final devices = await notifier.listKnownDevices();
+      List<SyncKnownDeviceInfo> devices;
+      var offline = false;
+      try {
+        devices = await notifier.listKnownDevices(requireOnline: true);
+      } catch (_) {
+        devices = const [];
+        offline = true;
+      }
+      if (!current()) return;
+      final devName = await notifier.getLocalDeviceName();
       if (!current()) return;
       final logs = await notifier.listSyncLogs(limit: 40);
       if (!current()) return;
@@ -67,6 +76,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
         _deviceId = devId;
         _deviceName = devName;
         _devices = devices;
+        _offline = offline;
         _logs = logs;
         _loading = false;
         _failed = false;
@@ -113,38 +123,70 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
   }
 
   Future<void> _editDeviceName() async {
-    final l10n = L10n.of(context);
+    final t = L10n.of(context);
+    final client = SyncClientFactory.currentClient;
     var name = _deviceName;
-    final saved = await showDialog<String>(
+    var saving = false;
+    String? error;
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.syncV2DeviceNameTitle),
-        content: TextFormField(
-          initialValue: _deviceName,
-          onChanged: (value) => name = value,
-          autofocus: true,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(l10n.commonCancel),
+      builder: (context) => StatefulBuilder(builder: (ctx, update) {
+        Future<void> save() async {
+          if (saving || !mounted) return;
+          final value = name.trim();
+          if (value.isEmpty || value.length > 80) {
+            update(() => error = t.cloudDeviceNameLength);
+            return;
+          }
+          update(() {
+            saving = true;
+            error = null;
+          });
+          try {
+            if (client == null ||
+                !identical(client, SyncClientFactory.currentClient)) {
+              throw StateError('Cloud session changed');
+            }
+            await ref.read(syncProvider.notifier).setLocalDeviceName(value);
+            if (ctx.mounted) Navigator.pop(ctx, true);
+          } catch (_) {
+            if (!ctx.mounted) return;
+            update(() {
+              saving = false;
+              error = mounted && ref.read(cloudAuthRevokedProvider)
+                  ? t.cloudAccessLost
+                  : t.cloudDeviceRenameFailed;
+            });
+          }
+        }
+
+        return AlertDialog(
+          scrollable: true,
+          title: Text(t.syncV2DeviceNameTitle),
+          content: TextFormField(
+            initialValue: _deviceName,
+            onChanged: (value) => name = value,
+            autofocus: true,
+            enabled: !saving,
+            decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                errorText: error,
+                errorMaxLines: 5),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, name.trim()),
-            child: Text(l10n.commonSave),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(ctx),
+              child: Text(t.commonCancel),
+            ),
+            FilledButton(
+              onPressed: saving ? null : save,
+              child: Text(t.commonSave),
+            ),
+          ],
+        );
+      }),
     );
-    if (mounted && saved != null && saved.isNotEmpty) {
-      try {
-        await ref.read(syncProvider.notifier).setLocalDeviceName(saved);
-        if (mounted) await _reload();
-      } catch (_) {
-        if (mounted) AnxToast.show(l10n.commonFailed);
-      }
-    }
+    if (mounted && saved == true) await _reload();
   }
 
   Future<void> _confirmReset() async {
@@ -196,6 +238,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
     ref.watch(syncProvider.select((state) => state.isSyncing));
+    final revoked = ref.watch(cloudAuthRevokedProvider);
     final sync = ref.read(syncProvider.notifier);
 
     final activeDevices =
@@ -257,7 +300,9 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                 subtitle: Text('ID: $_deviceId'),
                 trailing: IconButton(
                   icon: const Icon(Icons.edit_outlined),
-                  onPressed: _editDeviceName,
+                  onPressed: !revoked && sync.canRunDiagnosticAction
+                      ? _editDeviceName
+                      : null,
                 ),
               ),
             ),
@@ -268,7 +313,9 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                   ?.copyWith(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 6),
-            if (activeDevices.isEmpty)
+            if (revoked || _offline)
+              Text(revoked ? l10n.cloudAccessLost : l10n.cloudDevicesUnavailable)
+            else if (activeDevices.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(

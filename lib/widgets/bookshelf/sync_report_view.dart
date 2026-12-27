@@ -383,15 +383,6 @@ class _CurrentPermissions extends StatelessWidget {
             permission(preferenceGroupLabel(group, t), true),
           const SizedBox(height: 4),
           Text(t.syncReportThemeScope, style: theme.textTheme.bodySmall),
-          const SizedBox(height: 12),
-          Text(t.syncGroupSecrets, style: theme.textTheme.titleMedium),
-          permission(t.syncSecretsGroup,
-              prefs.syncGeneralSettings && prefs.syncAiApiKeys),
-          permission(
-              t.syncPreferenceServiceKeys,
-              access.includeServiceKeys &&
-                  (groups.contains(PreferenceGroup.search) ||
-                      groups.contains(PreferenceGroup.narration))),
         ]);
       },
     );

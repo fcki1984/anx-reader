@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""End-to-end M1–M4 verification against real AOT Anx Cloud Server + React Web Reader."""
+"""Run the 15 cloud checks with --dev or --binary FILE [--web-dir DIR --foliate-dir DIR].
+Requires Node Playwright Core (PLAYWRIGHT=/path/to/index.mjs) and CHROME=/path/to/chromium.
+E2E_SCREENSHOT_DIR stores synthetic screenshots. All services are private loopback fixtures.
+"""
 
 from __future__ import annotations
 
+import argparse
 import http.server
 import json
 import os
 import pathlib
-import shutil
+import secrets
 import socket
 import struct
 import subprocess
@@ -19,7 +23,6 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
-from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SERVER_DIR = REPO_ROOT / "server"
@@ -27,9 +30,11 @@ WEB_DIST = REPO_ROOT / "web_client" / "dist"
 FOLIATE_DIR = REPO_ROOT / "assets" / "foliate-js"
 
 
-def find_free_port() -> int:
+def find_free_port(port: int = 0) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
         return s.getsockname()[1]
 
 
@@ -227,19 +232,6 @@ def build_sample_cbz(target: pathlib.Path) -> None:
         z.writestr("__MACOSX/._page_1.png", b"ignored")
 
 
-def api_json(base_url: str, path: str, method: str = "GET", body: dict | None = None, token: str | None = None) -> dict:
-    headers = {}
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode("utf-8")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
 def make_silent_wav(duration_ms: int = 200, sample_rate: int = 8000) -> bytes:
     num_samples = int(sample_rate * duration_ms / 1000)
     data = b"\x00\x00" * num_samples
@@ -264,7 +256,7 @@ def make_silent_wav(duration_ms: int = 200, sample_rate: int = 8000) -> bytes:
 
 def start_mock_m4_upstream() -> tuple[http.server.ThreadingHTTPServer, str, dict]:
     stats = {"ai_calls": 0, "translate_calls": 0, "tts_calls": 0}
-    wav_bytes = make_silent_wav(180)
+    wav_bytes = make_silent_wav(1200)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:
@@ -326,700 +318,690 @@ def start_mock_m4_upstream() -> tuple[http.server.ThreadingHTTPServer, str, dict
     return srv, f"http://127.0.0.1:{port}", stats
 
 
+# Use the same Node Playwright driver as scripts/cloud_browser_*.mjs in both modes.
+BROWSER = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+const cfg = JSON.parse(process.env.SMOKE_RUN);
+const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const root = path.resolve('web_client');
+const site = 'http://127.0.0.1:' + cfg.port;
+const http = async (endpoint, body, method = body ? 'POST' : 'GET') => {
+  const res = await fetch(cfg.api + '/api/' + endpoint, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok)
+    throw Error(method + ' ' + endpoint + ' returned ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  return res.json();
+};
+const headers = { 'content-type': 'application/json' };
+const phone = await http('auth/login', {
+  mode: 'device',
+  password: cfg.password,
+  platform: 'android',
+  deviceName: 'Pixel 9',
+});
+Object.assign(headers, {
+  authorization: 'Bearer ' + phone.token,
+  'x-anx-library': phone.libraryId,
+  'x-anx-generation': phone.generation,
+});
+const books = (await http('books')).books;
+assert.equal(books.length, 3);
+const keys = Object.fromEntries(books.map((b) => [b.format.toLowerCase(), encodeURIComponent(b.bookKey)]));
+const { epub, pdf, cbz } = keys;
+const book = (key) => http('books/' + key);
+const notes = async (key) => (await http('books/' + key + '/notes')).notes;
+assert((await book(cbz)).hasCover);
+const until = async (test, desc) => {
+  for (let i = 0; i < 100; i++) {
+    if (await test()) return;
+    await delay(150);
+  }
+  throw Error('Timed out: ' + desc);
+};
+let vite, browser, page;
+const errors = [],
+  ranges = [],
+  archive = [],
+  pages = [],
+  streams = [];
+try {
+  if (cfg.dev) {
+    const { createServer } = await import(path.join(root, 'node_modules/vite/dist/node/index.js'));
+    vite = await createServer({
+      root,
+      cacheDir: cfg.tmp + '/cache',
+      configFile: path.join(root, 'vite.config.ts'),
+      server: {
+        host: '127.0.0.1',
+        port: cfg.port,
+        strictPort: true,
+        hmr: false,
+        watch: null,
+        proxy: { '/api': { target: cfg.api } },
+      },
+      logLevel: 'error',
+    });
+    await vite.listen();
+  }
+  browser = await chromium.launch({
+    executablePath: process.env.CHROME,
+    headless: true,
+    args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+  });
+  console.log('Chromium', browser.version(), cfg.dev ? 'Dart CLI + Vite' : 'prebuilt', site);
+  page = await browser.newPage({ viewport: { width: 1280, height: 820 }, acceptDownloads: true });
+  page.setDefaultTimeout(18000);
+  await page.route(
+    (u) => /^https?:$/.test(u.protocol) && u.origin !== site,
+    (route) => route.abort(),
+  );
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('401 (Unauthorized)')) errors.push(m.text());
+  });
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (/^https?:$/.test(u.protocol) && u.origin !== site) errors.push('external request ' + u.origin);
+    if (decodeURIComponent(u.pathname).startsWith('/api/books/' + decodeURIComponent(cbz) + '/file'))
+      archive.push(u.pathname);
+    if (u.pathname.startsWith('/api/comics/') && u.pathname.includes('/page/')) pages.push(u.pathname);
+  });
+  page.on('response', (r) => {
+    if (
+      r.status() === 206 &&
+      decodeURIComponent(r.url()).includes('/api/books/' + decodeURIComponent(pdf) + '/file')
+    )
+      ranges.push(r.headers()['content-range']);
+    const endpoint = new URL(r.url()).pathname;
+    if (endpoint === '/api/ai/chat/stream' && r.ok()) streams.push(r.headers()['content-type']);
+    if (r.status() >= 400 && !(r.status() === 401 && endpoint === '/api/auth/me'))
+      errors.push('HTTP ' + r.status() + ' ' + endpoint);
+  });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const test = (id) => page.getByTestId(id);
+  const title = (title) => page.getByTitle(title, { exact: true });
+  const nav = (name) =>
+    page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click();
+  const shot = async (name) => {
+    if (cfg.evidence) await page.screenshot({ path: path.join(cfg.evidence, name + '.png') });
+  };
+  const shelf = async () => {
+    await page.getByRole('heading', { name: '书架', exact: true }).waitFor();
+    await page.getByText('山中来信', { exact: true }).first().waitFor();
+  };
+  const open = async (name) => {
+    await page.getByText(name, { exact: true }).first().click();
+    await page.waitForURL('**/read/**');
+  };
+  const prose = async (text) =>
+    page.waitForFunction((text) => {
+      const r = document.querySelector('iframe')?.contentWindow.reader?.view;
+      return (
+        !!r?.lastLocation?.cfi && r.renderer.getContents().some((c) => c.doc.body.innerText.includes(text))
+      );
+    }, text);
+  const position = () =>
+    page.evaluate(() => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi);
+  console.log('[2/15] Login and five navigation tabs');
+  await page.goto(site);
+  await page.locator('input[type=password]').fill(cfg.password);
+  await button('进入书库').click();
+  await shelf();
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    const rail = page.getByRole('navigation', { name: '主导航' });
+    for (const name of ['书架', '统计', 'AI', '笔记', '设置'])
+      await rail.getByRole('link', { name, exact: true }).waitFor();
+    const box = await rail.boundingBox();
+    assert.equal(box.width > box.height, width === 390);
+  }
+  for (const name of ['architecture_guide', 'starlight_manga'])
+    await page.getByText(name, { exact: true }).first().waitFor();
+  await shot('01_bookshelf');
+  console.log('[3/15] Live Foliate EPUB text');
+  await open('山中来信');
+  await prose('他把信折好');
+  await shot('02_reader_epub');
+  console.log('[4/15] EPUB page turns and persisted resume');
+  const initial = await position();
+  for (let i = 0; i < 2; i++) {
+    const previous = await position();
+    await title('下一页 (→)').click();
+    await until(async () => (await position()) !== previous, 'page turn');
+    await delay(350);
+  }
+  const saved = await position();
+  assert.notEqual(saved, initial);
+  await until(async () => {
+    const b = await book(epub);
+    return b.lastReadPosition === saved && b.readingPercentage > 0;
+  }, 'persist EPUB');
+  await page.reload();
+  await until(
+    async () =>
+      page.evaluate(
+        (cfi) => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi === cfi,
+        saved,
+      ),
+    'restored CFI ' + saved,
+  );
+  console.log('[5/15] TOC, paper color, progress SSE and concurrent thought');
+  await title('目录与书签').click();
+  await page.locator('aside').getByText('第二章 渡口回音').click();
+  await prose('渡口的木船');
+  await title('排版与主题').click();
+  await button('羊皮纸').click();
+  await page.getByText('自定义主题与背景', { exact: true }).click();
+  await until(
+    async () => (await page.getByLabel('纸色', { exact: true }).inputValue()) === '#fbfbf3',
+    'paper color',
+  );
+  await shot('03_reader_style');
+  await button('关闭排版').click();
+  // A chapter jump stores its original target. The current visible range
+  // can change when opening the style panel, even without turning a page.
+  await until(async () => (await book(epub)).lastReadPosition?.includes('/6/4'), 'chapter two save');
+  console.log('Chapter 2 anchor', (await book(epub)).lastReadPosition, 'viewport', await position());
+  const current = await book(epub);
+  const now = Date.now(),
+    stamp = (t, n) => String(t).padStart(15, '0') + '-0000-' + n;
+  const seed = stamp(now - 5000, 'web_seed'),
+    prior = stamp(now - 2000, 'web_tab'),
+    mobile = stamp(now, phone.deviceId);
+  const when = new Date(now).toISOString();
+  const noteKey = 'note_e2e_conflict_1';
+  const pushTime = performance.now();
+  const push = await http('sync/push', {
+    idempotencyKey: crypto.randomUUID(),
+    books: [
+      {
+        ...current,
+        baseProgressHlc: current.progressHlc,
+        lastReadPosition: initial,
+        readingPercentage: 0.77,
+        progressUpdateTimeIso: when,
+        progressHlc: mobile,
+      },
+    ],
+    notes: [
+      {
+        noteKey,
+        bookKey: current.bookKey,
+        cfi: initial,
+        type: 'thought:v1:me:th1',
+        content: '他把信折好，又放回抽屉。',
+        chapter: '第一章 初雪与旧信',
+        color: '66CCFF',
+        styleHlc: seed,
+        readerNote: '手机离线写的版本',
+        readerNoteHlc: mobile,
+        updateTimeIso: when,
+        isDeleted: false,
+        deleteHlc: seed,
+        thoughtVersions: {
+          heads: { [mobile]: '手机离线写的版本', [prior]: '网页离线写的版本' },
+          seen: [seed],
+        },
+      },
+    ],
+  });
+  assert.equal(push.changedBooks, 1);
+  const jump = button('跳转');
+  await jump.waitFor();
+  assert.match(await jump.locator('..').textContent(), /Pixel 9.*77%/);
+  const elapsed = Math.ceil(performance.now() - pushTime);
+  console.log('SSE push to prompt (ms)', elapsed);
+  assert(elapsed <= 1000);
+  await prose('渡口的木船');
+  await shot('04_sse_live_banner');
+  await jump.click();
+  await button('回到原位置').waitFor();
+  await prose('他把信折好');
+  await button('回到原位置').click();
+  await prose('渡口的木船');
+  await title('笔记与想法').click();
+  await page.getByText('存在冲突').first().click();
+  const conflict = page.getByText(/检测到跨端离线并发修改/);
+  await conflict.waitFor();
+  assert.equal(await button('采用此版').count(), 2);
+  await shot('05_thought_conflict');
+  await button('采用此版').first().click();
+  await conflict.waitFor({ state: 'hidden' });
+  await until(
+    async () => (await notes(epub)).some((n) => n.noteKey === noteKey && !n.hasConflict),
+    'resolved thought',
+  );
+  console.log('[6/15] Indigo palette, devices and SQLite hot backup');
+  await button('返回书架').click();
+  await shelf();
+  await nav('设置');
+  await button('靛蓝').click();
+  await page.waitForFunction(
+    () =>
+      getComputedStyle(document.documentElement).getPropertyValue('--anx-primary').trim().toUpperCase() ===
+      '#4055A1',
+  );
+  await button('设备').click();
+  await page.getByText('Pixel 9', { exact: true }).waitFor();
+  await button('立即 SQLite 热备份').click();
+  await page.getByText(/热备份已完成/).waitFor();
+  await shot('06_settings_indigo');
+  await button('外观').click();
+  await button('松绿').click();
+  console.log('[7/15] PDF byte ranges, selection text, resume and region');
+  await nav('书架');
+  await shelf();
+  await open('architecture_guide');
+  const rendered = (n) =>
+    page.waitForFunction((n) => {
+      const c = document.querySelector('[data-pdf-page="' + n + '"] canvas');
+      return c?.width > 100 && document.querySelector('[aria-label="跳转页码"]').value === String(n);
+    }, n);
+  await rendered(1);
+  await page.waitForFunction(() =>
+    document.querySelector('.anx-pdf-text-layer')?.innerText.includes('Anx Cloud PDF Range Streaming'),
+  );
+  assert(
+    ranges.some((r) => /^bytes \d+-\d+\/\d+$/.test(r)),
+    'expected real 206 byte ranges',
+  );
+  await title('下一页').click();
+  await rendered(2);
+  await until(async () => (await book(pdf)).lastReadPosition === 'epubcfi(/6/4)', 'PDF progress');
+  await page.reload();
+  await rendered(2);
+  await test('pdf-region-mode-btn').click();
+  const layer = test('pdf-region-layer-2');
+  await layer.waitFor();
+  const box = await layer.boundingBox();
+  assert(box.width > 100 && box.height > 100);
+  await page.mouse.move(box.x + box.width * 0.14, box.y + box.height * 0.28);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.86, box.y + box.height * 0.54, { steps: 8 });
+  await page.mouse.up();
+  await page.getByPlaceholder('区域标题/摘录摘要').fill('核心架构框选');
+  await page.getByPlaceholder(/写下你的想法/).fill('扫描页公式与图示批注');
+  await test('pdf-region-save-btn').click();
+  const overlays = page.locator('[data-pdf-region-note]');
+  await overlays.first().waitFor();
+  await until(async () => (await notes(pdf)).length === 1, 'PDF region');
+  const [region] = await notes(pdf);
+  assert.match(region.cfi, /^pdf-rect:v1:p=2&r=/);
+  assert.equal(region.content, '核心架构框选');
+  assert.equal(region.readerNote, '扫描页公式与图示批注');
+  await title('笔记与批注').click();
+  await page.getByText('核心架构框选', { exact: true }).first().waitFor();
+  await shot('07_pdf_reader');
+  // Leave the book on a different page so reopening from Notes cannot pass by resuming.
+  await title('笔记与批注').click();
+  await title('上一页').click();
+  await rendered(1);
+  await until(async () => (await book(pdf)).lastReadPosition === 'epubcfi(/6/2)', 'leave PDF on first page');
+  console.log('PDF 206 responses', ranges.length, 'region', region.cfi);
+
+  console.log('[8/15] CBZ streaming, RTL, split, pair, strip and resume');
+  await title('返回书架').click();
+  await shelf();
+  await open('starlight_manga');
+  const comic = (n, w) =>
+    page.waitForFunction(
+      ([n, w]) => {
+        const img = document.querySelector('[data-comic-page="' + n + '"] img');
+        return img?.complete && img.naturalWidth === w && img.naturalHeight === 720;
+      },
+      [n, w],
+    );
+  await comic(1, 480);
+  assert(pages.length > 0);
+  assert.deepEqual(archive, []);
+  await title('漫画阅读设置').click();
+  await test('comic-mode-rtl').click();
+  await page.locator('[data-testid="comic-mode-rtl"][aria-pressed="true"]').waitFor();
+  await title('关闭').click();
+  assert.equal(await page.locator('footer button[title]').first().getAttribute('title'), '下一页');
+  await title('下一页').click();
+  await comic(2, 1200);
+  await title('漫画阅读设置').click();
+  await test('comic-split-btn').click();
+  await page.locator('[data-comic-page="2"][data-comic-split="right"]').waitFor();
+  await shot('08_comic_reader');
+  await test('comic-mode-double').click();
+  await page.locator('[data-testid="comic-mode-double"][aria-pressed="true"]').waitFor();
+  await test('comic-mode-webtoon').click();
+  await comic(3, 480);
+  await test('comic-mode-ltr').click();
+  await test('comic-mode-single').click();
+  await page.locator('[data-testid="comic-mode-single"][aria-pressed="true"]').waitFor();
+  await title('关闭').click();
+  await comic(2, 1200);
+  await until(async () => (await book(cbz)).lastReadPosition?.startsWith('cbz:1:2:3:'), 'CBZ position');
+  await page.reload();
+  await comic(2, 1200);
+  assert.deepEqual(archive, []);
+  console.log('CBZ page requests', pages.length, 'archive downloads', archive.length);
+  console.log('[9/15] Statistics chart, periods, heatmap and daily time');
+  await title('返回书架').click();
+  await shelf();
+  await nav('统计');
+  await page.getByRole('heading', { name: '阅读统计' }).waitFor();
+  await page.locator('.recharts-wrapper svg').first().waitFor();
+  await page
+    .getByText(/年阅读热力图/)
+    .first()
+    .waitFor();
+  for (const period of ['month', 'year', 'all', 'week']) await test('stats-period-' + period).click();
+  await test('stats-add-time-btn').click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel('分钟').fill('45');
+  await editor.getByLabel('秒', { exact: true }).fill('0');
+  const confirmTime = (d) => d.accept();
+  page.once('dialog', confirmTime);
+  await test('stats-save-time-btn').click();
+  page.off('dialog', confirmTime);
+  const day = page.locator('[data-testid^="rt-row-"]').filter({ hasText: '00:45:00' });
+  await day.first().waitFor();
+  await page.reload();
+  await day.first().waitFor();
+  await shot('09_statistics_dashboard');
+  console.log('[10/15] Notes filter and Markdown, JSON, CSV downloads');
+  await nav('笔记');
+  await page.getByRole('heading', { name: '笔记中心' }).waitFor();
+  await page
+    .getByText(/他把信折好/)
+    .first()
+    .waitFor();
+  await page.getByText('核心架构框选', { exact: true }).first().waitFor();
+  await test('notes-filter-regions').click();
+  await test('note-card-' + region.noteKey).waitFor();
+  assert.equal(await page.getByText(/他把信折好/).count(), 0);
+  await shot('10_notes_center');
+  const download = async (fmt) => {
+    await button('导出').click();
+    const [dl] = await Promise.all([page.waitForEvent('download'), test('notes-export-' + fmt).click()]);
+    return fs.readFile(await dl.path());
+  };
+  const md = (await download('md')).toString();
+  assert(md.includes('# Anx Reader 笔记导出') && md.includes(region.content));
+  const json = JSON.parse((await download('json')).toString());
+  assert.equal(json.count, 1);
+  assert.equal(json.notes[0].cfi, region.cfi);
+  const csv = (await download('csv')).toString();
+  assert(csv.startsWith('\uFEFFBook Title,Author,Type') && csv.includes(region.content));
+
+  console.log('[11/15] Preview PDF note and open the exact region');
+  await test('note-jump-' + region.noteKey).click();
+  await button('从这里继续读').click();
+  await page.waitForURL((u) => u.searchParams.get('cfi') === region.cfi);
+  await rendered(2);
+  await overlays.first().waitFor();
+  assert.equal(await overlays.first().getAttribute('data-pdf-region-note'), region.noteKey);
+  const base = cfg.upstream + '/v1';
+  const secrets = ['sk-e2e-secret-key-9999', 'tr-e2e-secret-7777', 'tts-e2e-secret-8888'];
+  await http(
+    'services/config',
+    {
+      ai: {
+        activeProviderId: 'e2e-openai',
+        providers: [
+          {
+            id: 'e2e-openai',
+            name: 'E2E Mock OpenAI',
+            protocol: 'openai',
+            baseUrl: base,
+            apiKey: secrets[0],
+            model: 'mock-gpt-4o',
+          },
+        ],
+      },
+      translate: {
+        provider: 'custom',
+        sourceLang: 'auto',
+        targetLang: 'en-US',
+        baseUrl: cfg.upstream + '/translate',
+        apiKey: secrets[1],
+      },
+      tts: { engine: 'openai', baseUrl: base, apiKey: secrets[2], model: 'tts-1', voice: 'alloy', speed: 1 },
+    },
+    'PUT',
+  );
+  console.log('[12/15] Masked credentials, Ctrl+K, preview and chapter jump');
+  await title('返回书架').click();
+  await shelf();
+  await nav('设置');
+  await page.locator('[aria-label="设置分类"]').getByRole('button', { name: 'AI', exact: true }).click();
+  await page.getByText('已存密钥 ••••••', { exact: true }).first().waitFor();
+  const masked =
+    JSON.stringify(await http('services/config')) +
+    (await page.content()) +
+    (await page.locator('input').evaluateAll((fields) => fields.map((f) => f.value).join('|')));
+  assert(
+    secrets.every((value) => !masked.includes(value)),
+    'unmasked fixture secret',
+  );
+  await page.keyboard.press('Control+k');
+  await test('global-search-modal').waitFor();
+  await test('global-search-input').fill('渡口');
+  const hit = page.locator('[data-testid^="global-search-hit-"]').filter({ hasText: '山中来信' }).first();
+  await hit.waitFor();
+  await shot('11_global_fts5_search');
+  await hit.click();
+  await test('global-search-preview').waitFor();
+  await test('global-search-continue').click();
+  await prose('渡口的木船');
+  console.log('[13/15] Foliate parallel translation and online TTS');
+  await test('epub-translate-btn').click();
+  await test('epub-translate-mode-parallel').click();
+  await page.waitForFunction(() => {
+    const panel = document
+      .querySelector('iframe')
+      ?.contentWindow.reader?.view?.shadowRoot?.querySelector('#anx-parallel');
+    return panel && !panel.hidden && panel.innerText.includes('[Parallel EN]');
+  });
+  await shot('12_epub_parallel_bilingual');
+  await test('epub-translate-btn').click();
+  await test('epub-translate-mode-off').click();
+  await test('epub-tts-btn').click();
+  await test('tts-control-bar').waitFor();
+  await page.getByLabel('朗读引擎').selectOption('online');
+  await test('tts-play-btn').click();
+  await test('tts-current-sentence').waitFor();
+  await page.waitForFunction(() => {
+    const view = document.querySelector('iframe').contentWindow.reader.view;
+    const current = view.tts?.currentDetail();
+    return (
+      current?.cfi?.startsWith('epubcfi(/6/4') &&
+      current.cfi === view.oldValue &&
+      current.text.trim() === document.querySelector('[data-testid="tts-current-sentence"]')?.innerText.trim()
+    );
+  });
+  await test('tts-control-bar')
+    .getByText(/本次音频 · [1-9]/)
+    .waitFor();
+  await test('tts-stop-btn').click();
+  await title('关闭朗读').click();
+
+  console.log('[14/15] In-book AI with streamed answer and citation');
+  await test('epub-ai-btn').click();
+  await test('inbook-ai-scope-whole_book').click();
+  await test('inbook-ai-input').fill('渡口回音有什么象征意义？');
+  await test('inbook-ai-send-btn').click();
+  await page
+    .locator('[data-chat-answer]')
+    .getByText(/渡口的木船与钟声呼应了旧信中的回忆/)
+    .first()
+    .waitFor();
+  await test('inbook-ai-citation-1').waitFor();
+  await shot('13_inbook_ai_tts');
+  await test('inbook-ai-citation-1').click();
+  const preview = page.getByRole('dialog', { name: '出处预览' });
+  await preview.waitFor();
+  await preview.getByRole('button', { name: '关闭', exact: true }).click();
+
+  console.log('[15/15] Saved session, new global chat, knowledge and citation jump');
+  await button('返回书架').click();
+  await shelf();
+  await nav('AI');
+  const conversations = async () => (await http('ai/sessions')).sessions;
+  await until(async () => (await conversations()).length === 1, 'committed in-book session');
+  await test('ai-new-session-btn').click();
+  await test('ai-book-select').selectOption(decodeURIComponent(epub));
+  await test('ai-scope-select').selectOption('whole_book');
+  await test('ai-chat-input').fill('请结合渡口一章分析全书意象');
+  await test('ai-chat-send-btn').click();
+  await page
+    .locator('[data-chat-answer]')
+    .getByText(/构成了全书静谧克制的叙事基调/)
+    .first()
+    .waitFor();
+  await test('ai-citation-1').waitFor();
+  await test('ai-knowledge-btn').click();
+  await button('关闭伴读设置').waitFor();
+  await shot('14_ai_workbench');
+  await button('关闭伴读设置').click();
+  await until(async () => (await conversations()).length === 2, 'second committed session');
+  assert.equal(streams.length, 2);
+  assert(streams.every((s) => s?.startsWith('text/event-stream')));
+  await test('ai-citation-1').click();
+  await preview.getByRole('button', { name: '从这里继续读' }).click();
+  await prose('渡口的木船');
+  assert.match(await position(), /^epubcfi\(\/6\/4/);
+  assert.deepEqual(archive, []);
+  assert.deepEqual(errors, []);
+  console.log('PASS no page or console errors');
+} catch (error) {
+  console.error('Browser errors:', errors);
+  if (page) {
+    console.error(
+      (
+        await page
+          .locator('body')
+          .innerText()
+          .catch(() => '')
+      ).slice(0, 1300),
+    );
+    if (cfg.evidence) await page.screenshot({ path: path.join(cfg.evidence, 'error.png') }).catch(() => {});
+  }
+  throw error;
+} finally {
+  await browser?.close();
+  await vite?.close();
+}
+"""
+
+
 def main() -> int:
-    screenshot_dir = pathlib.Path(os.environ.get("E2E_SCREENSHOT_DIR", "")) if os.environ.get("E2E_SCREENSHOT_DIR") else None
-    if screenshot_dir:
-        screenshot_dir.mkdir(parents=True, exist_ok=True)
-
-    assert WEB_DIST.exists(), f"Missing built web_client/dist at {WEB_DIST}"
-    assert FOLIATE_DIR.exists(), f"Missing assets/foliate-js at {FOLIATE_DIR}"
-
-    work_dir = pathlib.Path(tempfile.mkdtemp(prefix="anx_m4_e2e_"))
-    mock_srv, mock_base, mock_stats = start_mock_m4_upstream()
-    proc = None
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dev", action="store_true", help="Dart CLI and a private Vite development server")
+    mode.add_argument("--binary", type=pathlib.Path, help="already-built server executable, with packaged web assets")
+    parser.add_argument("--web-dir", type=pathlib.Path, default=WEB_DIST)
+    parser.add_argument("--foliate-dir", type=pathlib.Path, default=FOLIATE_DIR)
+    parser.add_argument("--origin", default="http://127.0.0.1:0",
+                        help="loopback origin to bind, not a running site (default: random port)")
+    args = parser.parse_args()
     try:
-        binary = work_dir / "anx_cloud_server"
-        data_dir = work_dir / "data"
-        epub_file = work_dir / "sample_book.epub"
-        pdf_file = work_dir / "architecture_guide.pdf"
-        cbz_file = work_dir / "starlight_manga.cbz"
-        build_sample_epub(epub_file)
-        build_sample_pdf(pdf_file)
-        build_sample_cbz(cbz_file)
-
-        print("[1/15] Compiling Dart AOT server binary & importing EPUB + PDF + CBZ...")
-        subprocess.run(
-            ["dart", "compile", "exe", "bin/server.dart", "-o", str(binary)],
-            cwd=SERVER_DIR,
-            check=True,
-        )
-
-        password = "E2E-Test-Password-21!"
-        subprocess.run(
-            [str(binary), "--data-dir", str(data_dir), "init-auth", "--password", password],
-            check=True,
-        )
-
-        def cli_import(f: pathlib.Path) -> dict:
-            res = subprocess.run(
-                [str(binary), "--data-dir", str(data_dir), "import-file", "--file", str(f)],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            return json.loads(res.stdout.strip().splitlines()[-1])
-
-        imported_epub = cli_import(epub_file)
-        imported_pdf = cli_import(pdf_file)
-        imported_cbz = cli_import(cbz_file)
-        book_key = imported_epub["bookKey"]
-        pdf_key = imported_pdf["bookKey"]
-        cbz_key = imported_cbz["bookKey"]
-        print(f"       EPUB={book_key}, PDF={pdf_key}, CBZ={cbz_key}")
-
-        port = find_free_port()
-        base_url = f"http://127.0.0.1:{port}"
-        proc = subprocess.Popen(
-            [
-                str(binary),
-                "--data-dir",
-                str(data_dir),
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--web-dir",
-                str(WEB_DIST),
-                "--foliate-dir",
-                str(FOLIATE_DIR),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-
-        # Wait for health endpoint
-        for _ in range(40):
-            try:
-                health = api_json(base_url, "/api/health")
-                if health.get("status") == "ok":
-                    break
-            except Exception:
-                time.sleep(0.15)
-        else:
-            raise RuntimeError("Server failed to start")
-
-        # Register a simulated Android phone device for cross-device SSE & API assertions
-        phone_auth = api_json(
-            base_url,
-            "/api/auth/login",
-            method="POST",
-            body={
-                "password": password,
-                "mode": "device",
-                "deviceName": "Pixel 9",
-                "platform": "android",
-            },
-        )
-        phone_token = phone_auth["token"]
-        phone_device_id = phone_auth["deviceId"]
-
-        # Verify CBZ auto cover extraction succeeded on import
-        cbz_meta = api_json(
-            base_url,
-            f"/api/books/{urllib.parse.quote(cbz_key, safe='')}",
-            token=phone_token,
-        )
-        assert cbz_meta.get("hasCover") is True, f"Expected CBZ auto cover extracted, got {cbz_meta}"
-
-        console_errors: list[str] = []
-        page_errors: list[str] = []
-        pdf_206_responses: list[str] = []
-        cbz_full_file_requests: list[str] = []
-        cbz_page_requests: list[str] = []
-
-        cbz_encoded_key = urllib.parse.quote(cbz_key, safe="")
-        pdf_encoded_key = urllib.parse.quote(pdf_key, safe="")
-
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={"width": 1280, "height": 820},
-                accept_downloads=True,
-            )
-            page = context.new_page()
-            page.on(
-                "console",
-                lambda msg: console_errors.append(msg.text)
-                if msg.type == "error" and "401 (Unauthorized)" not in msg.text
-                else None,
-            )
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
-
-            def on_request(req):
-                url = req.url
-                if f"/api/books/{cbz_encoded_key}/file" in url or f"/api/books/{cbz_key}/file" in url:
-                    cbz_full_file_requests.append(url)
-                if "/api/comics/" in url and "/page/" in url:
-                    cbz_page_requests.append(url)
-
-            def on_response(resp):
-                url = resp.url
-                if (f"/api/books/{pdf_encoded_key}/file" in url or f"/api/books/{pdf_key}/file" in url) and resp.status == 206:
-                    pdf_206_responses.append(url)
-
-            page.on("request", on_request)
-            page.on("response", on_response)
-
-            # Step 2: Login via real browser UI
-            print("[2/15] Testing Web Login & 5-tab Bookshelf (EPUB + PDF + CBZ)...")
-            page.goto(base_url, wait_until="networkidle")
-            page.get_by_placeholder("请输入主密码").fill(password)
-            page.get_by_role("button", name="进入书库").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-
-            for tab_name in ["书架", "统计", "AI", "笔记", "设置"]:
-                assert page.get_by_role("link", name=tab_name).first.is_visible(), f"Missing nav tab {tab_name}"
-            assert page.get_by_text("山中来信").first.is_visible()
-            assert page.get_by_text("architecture_guide").first.is_visible()
-            assert page.get_by_text("starlight_manga").first.is_visible()
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "01_bookshelf.png"))
-
-            # Step 3: Open EPUB Reader and verify foliate-js renders actual chapter prose
-            print("[3/15] Opening EPUB in foliate-js iframe and verifying prose rendering...")
-            page.get_by_text("山中来信").first.click()
-            page.wait_for_url("**/read/**", timeout=10000)
-
-            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
-            time.sleep(0.5)
-
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "02_reader_epub.png"))
-
-            diag = page.evaluate(
-                """() => {
-                  const outer = document.querySelector("iframe[title='山中来信']");
-                  const win = outer?.contentWindow;
-                  const reader = win?.reader;
-                  const contents = reader?.view?.renderer?.getContents?.() ?? [];
-                  const text = contents.map(c => c?.doc?.body?.innerText || '').join('\\n');
-                  return { hasOuter: Boolean(outer), hasReader: Boolean(reader), text };
-                }"""
-            )
-            rendered_text = diag["text"]
-            assert "初雪与旧信" in rendered_text or "他把信折好" in rendered_text, (
-                f"Expected Chinese EPUB prose to render inside foliate-js, diag={diag}"
-            )
-            print("       Verified live EPUB prose rendered inside foliate-js!")
-
-            # Step 4: Turn pages, wait for debounced save, reload and assert restored position
-            print("[4/15] Turning EPUB pages, persisting progress, and verifying reload resume...")
-            next_btn = page.get_by_title("下一页 (→)")
-            next_btn.click()
-            time.sleep(0.4)
-            next_btn.click()
-            time.sleep(2.2)
-
-            book_after_turn = api_json(
-                base_url,
-                f"/api/books/{urllib.parse.quote(book_key, safe='')}",
-                token=phone_token,
-            )
-            saved_cfi = book_after_turn["lastReadPosition"]
-            saved_pct = book_after_turn["readingPercentage"]
-            assert saved_cfi and saved_pct > 0, f"Progress not persisted: cfi={saved_cfi}, pct={saved_pct}"
-            print(f"       Persisted EPUB progress: {round(saved_pct * 100)}% ({saved_cfi[:36]}...)")
-
-            page.reload(wait_until="networkidle")
-            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
-            time.sleep(0.6)
-
-            # Step 5: TOC navigation + Style panel + Live SSE push + Conflict thought resolution
-            print("[5/15] Testing EPUB TOC, Style panel, live SSE push banner, and thought conflict resolution...")
-            page.get_by_title("目录与书签").click()
-            page.get_by_text("第二章 渡口回音").click()
-            time.sleep(0.8)
-            ch2_text = page.evaluate(
-                """() => {
-                  const outer = document.querySelector("iframe[title='山中来信']");
-                  const contents = outer?.contentWindow?.reader?.view?.renderer?.getContents?.() ?? [];
-                  return contents.map(c => c?.doc?.body?.innerText || '').join('\\n');
-                }"""
-            )
-            assert "渡口回音" in ch2_text or "渡口的木船" in ch2_text, (
-                f"Expected Chapter 2 text after TOC click, got: {ch2_text[:200]!r}"
-            )
-
-            page.get_by_title("排版与主题").click()
-            assert page.get_by_text("阅读纸色").is_visible()
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "03_reader_style.png"))
-
-            future_ms = int(time.time() * 1000) + 60_000
-            hlc_base = f"{future_ms - 5000:015d}-0000-web_seed"
-            hlc_web = f"{future_ms - 2000:015d}-0000-web_tab"
-            hlc_phone = f"{future_ms:015d}-0000-{phone_device_id}"
-            note_key = "note_e2e_conflict_1"
-            api_json(
-                base_url,
-                "/api/sync/push",
-                method="POST",
-                token=phone_token,
-                body={
-                    "idempotencyKey": "e2e-push-1",
-                    "books": [
-                        {
-                            **book_after_turn,
-                            "lastReadPosition": saved_cfi,
-                            "readingPercentage": 0.77,
-                            "progressUpdateTimeIso": "2026-12-25T16:10:00Z",
-                            "progressHlc": hlc_phone,
-                        }
-                    ],
-                    "notes": [
-                        {
-                            "noteKey": note_key,
-                            "bookKey": book_key,
-                            "cfi": saved_cfi,
-                            "type": "thought:v1:me:th1",
-                            "content": "他把信折好，又放回抽屉。",
-                            "chapter": "第一章 初雪与旧信",
-                            "color": "66CCFF",
-                            "styleHlc": hlc_base,
-                            "readerNote": "手机离线写的版本",
-                            "readerNoteHlc": hlc_phone,
-                            "updateTimeIso": "2026-12-25T16:10:00Z",
-                            "isDeleted": False,
-                            "deleteHlc": hlc_base,
-                            "thoughtVersions": {
-                                "heads": {
-                                    hlc_phone: "手机离线写的版本",
-                                    hlc_web: "网页离线写的版本",
-                                },
-                                "seen": [hlc_base],
-                            },
-                        }
-                    ],
-                },
-            )
-
-            page.get_by_text("Pixel 9").wait_for(timeout=5000)
-            assert page.get_by_text("77%").is_visible()
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "04_sse_live_banner.png"))
-
-            page.get_by_role("button", name="跳转").click()
-            page.get_by_text("回到原位置").wait_for(timeout=5000)
-
-            page.get_by_title("笔记与想法").click()
-            page.get_by_text("存在冲突").first.click()
-            page.get_by_text("检测到跨端离线并发修改").wait_for(timeout=5000)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "05_thought_conflict.png"))
-            page.get_by_role("button", name="采用此版").first.click()
-            page.get_by_text("检测到跨端离线并发修改").wait_for(state="hidden", timeout=5000)
-            print("       Verified live SSE banner & multi-version conflict resolution!")
-
-            # Step 6: Settings palette switch, Device list & SQLite Hot Backup
-            print("[6/15] Testing Settings theme switch (Indigo), devices, and SQLite hot backup...")
-            page.get_by_label("返回书架").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-            page.get_by_role("link", name="设置").first.click()
-            page.get_by_role("heading", name="设置").wait_for(timeout=10000)
-
-            page.get_by_role("button", name="靛蓝").click()
-            primary_color = page.evaluate(
-                "() => getComputedStyle(document.documentElement).getPropertyValue('--anx-primary').trim()"
-            )
-            assert primary_color.upper() == "#4055A1", f"Expected Indigo #4055A1, got {primary_color}"
-            assert page.get_by_text("Pixel 9").is_visible()
-
-            page.get_by_role("button", name="立即 SQLite 热备份").click()
-            page.get_by_text("热备份已完成：").wait_for(timeout=10000)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "06_settings_indigo.png"))
-
-            # Switch back to Pine palette for clean M3 screenshots
-            page.get_by_role("button", name="松绿").click()
-
-            # Step 7: M3 PDF Reader — HTTP 206 Range Streaming, Page Resume, and Region Box Annotation (pdf-rect:v1)
-            print("[7/15] Testing M3 PDF Reader (HTTP 206 Range streaming, text layer, region annotation)...")
-            page.get_by_role("link", name="书架").first.click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-            page.get_by_text("architecture_guide").first.click()
-            page.wait_for_url("**/read/**", timeout=10000)
-
-            page.locator('[data-pdf-page="1"] canvas').wait_for(timeout=15000)
-            page.wait_for_function(
-                """() => {
-                  const c = document.querySelector('[data-pdf-page="1"] canvas');
-                  const t = document.querySelector('[data-pdf-page="1"] .anx-pdf-text-layer');
-                  return c && c.width > 100 && t && t.innerText.includes('Anx Cloud PDF Range Streaming');
-                }""",
-                timeout=15000,
-            )
-            assert len(pdf_206_responses) >= 1, (
-                f"Expected HTTP 206 Partial Content Range streaming for >72KB PDF, got {pdf_206_responses}"
-            )
-            print(f"       Verified PDF.js HTTP 206 Range streaming ({len(pdf_206_responses)} range chunks) & selectable text layer!")
-
-            # Turn to Page 2, wait for debounced save, verify Flutter-compatible epubcfi(/6/4)
-            page.get_by_title("下一页").click()
-            page.wait_for_function(
-                """() => {
-                  const c = document.querySelector('[data-pdf-page="2"] canvas');
-                  return c && c.width > 100;
-                }""",
-                timeout=10000,
-            )
-            time.sleep(1.8)
-            pdf_after_turn = api_json(
-                base_url,
-                f"/api/books/{pdf_encoded_key}",
-                token=phone_token,
-            )
-            assert pdf_after_turn["lastReadPosition"] == "epubcfi(/6/4)", (
-                f"Expected Flutter-compatible PDF page 2 CFI epubcfi(/6/4), got {pdf_after_turn['lastReadPosition']!r}"
-            )
-
-            # Reload and verify Page 2 resume
-            page.reload(wait_until="networkidle")
-            page.wait_for_function(
-                """() => {
-                  const inp = document.querySelector('input[aria-label="跳转页码"]');
-                  const c = document.querySelector('[data-pdf-page="2"] canvas');
-                  return inp && inp.value === '2' && c && c.width > 100;
-                }""",
-                timeout=15000,
-            )
-
-            # Draw a region box annotation (pdf-rect:v1:p=2&r=...)
-            page.get_by_test_id("pdf-region-mode-btn").click()
-            layer = page.get_by_test_id("pdf-region-layer-2")
-            layer.wait_for(timeout=5000)
-            box = layer.bounding_box()
-            assert box is not None and box["width"] > 100 and box["height"] > 100
-            page.mouse.move(box["x"] + box["width"] * 0.14, box["y"] + box["height"] * 0.28)
-            page.mouse.down()
-            page.mouse.move(box["x"] + box["width"] * 0.86, box["y"] + box["height"] * 0.54, steps=8)
-            page.mouse.up()
-
-            page.get_by_placeholder("区域标题/摘录摘要").fill("核心架构框选")
-            page.get_by_placeholder("写下你的想法（可选，支持与 Android/Windows 同步）…").fill("扫描页公式与图示批注")
-            page.get_by_test_id("pdf-region-save-btn").click()
-
-            region_overlay = page.locator("[data-pdf-region-note]").first
-            region_overlay.wait_for(timeout=8000)
-            pdf_notes_resp = api_json(
-                base_url,
-                f"/api/books/{pdf_encoded_key}/notes",
-                token=phone_token,
-            )
-            region_notes = [n for n in pdf_notes_resp["notes"] if n["cfi"].startswith("pdf-rect:v1:p=2&r=")]
-            assert len(region_notes) == 1, f"Expected 1 persisted pdf-rect:v1 note, got {pdf_notes_resp}"
-            region_note_key = region_notes[0]["noteKey"]
-            print(f"       Verified PDF region annotation saved & rendered ({region_notes[0]['cfi']})!")
-
-            # Open Notes sidebar in PDF reader before screenshot so both overlay + note panel are visible
-            page.get_by_title("笔记与批注").click()
-            time.sleep(0.3)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "07_pdf_reader.png"))
-
-            # Step 8: M3 CBZ Comic Reader — Per-Page Streaming (NEVER downloads full CBZ!), RTL, Split-Wide, Modes
-            print("[8/15] Testing M3 CBZ Comic Reader (per-page streaming, RTL, half-page split, modes)...")
-            page.get_by_title("返回书架").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-            page.get_by_text("starlight_manga").first.click()
-            page.wait_for_url("**/read/**", timeout=10000)
-
-            page.wait_for_function(
-                """() => {
-                  const img = document.querySelector('img[alt="第 1 页"]');
-                  return img && img.complete && img.naturalWidth === 480 && img.naturalHeight === 720;
-                }""",
-                timeout=15000,
-            )
-            assert len(cbz_page_requests) >= 1, "Expected per-page /api/comics/.../page/:index requests"
-            assert len(cbz_full_file_requests) == 0, (
-                f"CBZ reader must NEVER download full archive /file, got: {cbz_full_file_requests}"
-            )
-
-            # Turn to Page 2 (wide 1200x720 spread; default direction is RTL so left button advances forward)
-            page.get_by_title("下一页（左翻）").click()
-            page.wait_for_function(
-                """() => {
-                  const img = document.querySelector('img[alt="第 2 页"]');
-                  return img && img.complete && img.naturalWidth === 1200 && img.naturalHeight === 720;
-                }""",
-                timeout=10000,
-            )
-
-            # Enable half-page split on wide spread, verify split mode + modes switch
-            page.get_by_test_id("comic-split-btn").click()
-            time.sleep(0.3)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "08_comic_reader.png"))
-
-            # Toggle Double-page, Webtoon, Direction, then return to Single on Page 2
-            page.get_by_test_id("comic-mode-double").click()
-            time.sleep(0.25)
-            page.get_by_test_id("comic-mode-webtoon").click()
-            page.locator('[data-comic-page="3"] img').wait_for(timeout=8000)
-            page.get_by_test_id("comic-dir-btn").click()
-            page.get_by_test_id("comic-mode-single").click()
-            time.sleep(1.8)  # allow debounced CBZ progress save
-
-            cbz_after_turn = api_json(
-                base_url,
-                f"/api/books/{cbz_encoded_key}",
-                token=phone_token,
-            )
-            assert cbz_after_turn["lastReadPosition"].startswith("cbz:1:"), (
-                f"Expected Flutter-compatible cbz:1: progress, got {cbz_after_turn['lastReadPosition']!r}"
-            )
-            page.reload(wait_until="networkidle")
-            page.locator('img[alt^="第 "]').first.wait_for(timeout=10000)
-            assert len(cbz_full_file_requests) == 0, (
-                f"CBZ reader downloaded full archive during mode switches/reload: {cbz_full_file_requests}"
-            )
-            print(
-                f"       Verified CBZ per-page streaming ({len(cbz_page_requests)} page fetches, 0 full-CBZ fetches) & progress={cbz_after_turn['lastReadPosition']}!"
-            )
-
-            # Step 9: M3 Statistics Dashboard — Recharts, Period Switch, Heatmap, Daily Reading-Time Editor
-            print("[9/15] Testing M3 Statistics Dashboard (Recharts, periods, CRDT reading-time edit)...")
-            page.get_by_title("返回书架").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-            page.get_by_role("link", name="统计").first.click()
-            page.get_by_role("heading", name="阅读统计").wait_for(timeout=10000)
-
-            page.locator(".recharts-wrapper svg").first.wait_for(timeout=10000)
-            for period in ["month", "year", "all", "week"]:
-                page.get_by_test_id(f"stats-period-{period}").click()
-                time.sleep(0.15)
-
-            # Add 45 minutes reading time for today via UI modal (PATCH /api/reading-time)
-            page.get_by_test_id("stats-add-time-btn").click()
-            page.locator('input[type="number"]').fill("45")
-            page.get_by_test_id("stats-save-time-btn").click()
-            page.get_by_text("45分钟").first.wait_for(timeout=8000)
-
-            # Reload and confirm persistence from SQLite CRDT counters
-            page.reload(wait_until="networkidle")
-            page.get_by_text("45分钟").first.wait_for(timeout=10000)
-            page.locator('[data-testid^="rt-row-"]').first.wait_for(timeout=10000)
-            time.sleep(0.3)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "09_statistics_dashboard.png"))
-            print("       Verified Statistics Recharts dashboard + CRDT daily duration persistence!")
-
-            # Step 10: M3 Notes Center — Multi-dimensional Filter + Markdown/JSON/CSV Downloads
-            print("[10/15] Testing M3 Notes Center (region filter + Markdown/JSON/CSV exports)...")
-            page.get_by_role("link", name="笔记").first.click()
-            page.get_by_role("heading", name="笔记中心").wait_for(timeout=10000)
-
-            assert page.get_by_text("他把信折好").first.is_visible()
-            assert page.get_by_text("核心架构框选").first.is_visible()
-
-            # Filter to PDF region annotations only
-            page.get_by_test_id("notes-filter-regions").click()
-            assert page.get_by_text("核心架构框选").first.is_visible()
-            assert not page.get_by_text("他把信折好").is_visible()
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "10_notes_center.png"))
-
-            # Verify Markdown, JSON, and BOM-prefixed CSV exports actually download valid content
-            with page.expect_download() as md_dl:
-                page.get_by_test_id("notes-export-md").click()
-            md_content = pathlib.Path(md_dl.value.path()).read_text(encoding="utf-8")
-            assert "# Anx Reader 笔记导出" in md_content and "核心架构框选" in md_content
-
-            with page.expect_download() as json_dl:
-                page.get_by_test_id("notes-export-json").click()
-            json_data = json.loads(pathlib.Path(json_dl.value.path()).read_text(encoding="utf-8"))
-            assert json_data["count"] == 1 and json_data["notes"][0]["cfi"].startswith("pdf-rect:v1:p=2")
-
-            with page.expect_download() as csv_dl:
-                page.get_by_test_id("notes-export-csv").click()
-            csv_raw = pathlib.Path(csv_dl.value.path()).read_bytes()
-            assert csv_raw.startswith(b"\xef\xbb\xbfBook Title,Author,Type"), "CSV should start with UTF-8 BOM"
-            assert "核心架构框选" in csv_raw.decode("utf-8-sig")
-            print("       Verified Notes Center region filter & Markdown/JSON/CSV exports!")
-
-            # Step 11: Exact-Location Deep Jump from Notes Center -> PDF Page 2 + Focused Region Overlay
-            print("[11/15] Testing exact-location deep jump from Notes Center to PDF Page 2 region...")
-            page.get_by_test_id(f"note-jump-{region_note_key}").click()
-            page.wait_for_url("**/read/**?cfi=*", timeout=10000)
-            page.wait_for_function(
-                """() => {
-                  const inp = document.querySelector('input[aria-label="跳转页码"]');
-                  const c = document.querySelector('[data-pdf-page="2"] canvas');
-                  const overlay = document.querySelector('[data-pdf-region-note]');
-                  return inp && inp.value === '2' && c && c.width > 100 && Boolean(overlay);
-                }""",
-                timeout=15000,
-            )
-            print("       Verified Notes Center deep jump lands directly on PDF Page 2 with region overlay!")
-
-            # Configure M4 server-side AI / Translate / TTS proxies against local mock upstream
-            api_json(
-                base_url,
-                "/api/services/config",
-                method="PUT",
-                token=phone_token,
-                body={
-                    "ai": {
-                        "activeProviderId": "e2e-openai",
-                        "providers": [
-                            {
-                                "id": "e2e-openai",
-                                "name": "E2E Mock OpenAI",
-                                "protocol": "openai",
-                                "baseUrl": f"{mock_base}/v1",
-                                "apiKey": "sk-e2e-secret-key-9999",
-                                "model": "mock-gpt-4o",
-                            }
-                        ],
-                    },
-                    "translate": {
-                        "provider": "custom",
-                        "sourceLang": "auto",
-                        "targetLang": "en-US",
-                        "baseUrl": f"{mock_base}/translate",
-                        "apiKey": "tr-e2e-secret-7777",
-                    },
-                    "tts": {
-                        "engine": "openai",
-                        "baseUrl": f"{mock_base}/v1",
-                        "apiKey": "tts-e2e-secret-8888",
-                        "model": "tts-1",
-                        "voice": "alloy",
-                        "speed": 1.0,
-                    },
-                },
-            )
-
-            # Step 12: M4 Masked Settings Check & Global FTS5 Search (Ctrl+K) + Deep Jump
-            print("[12/15] Testing M4 masked API key settings & Ctrl+K full-library FTS5 search...")
-            page.get_by_title("返回书架").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-
-            page.get_by_role("link", name="设置").first.click()
-            page.get_by_text("已存密钥 sk-••••9999").wait_for(timeout=10000)
-            settings_html = page.content()
-            assert "sk-e2e-secret-key-9999" not in settings_html, "Raw AI API key must NEVER appear in browser DOM!"
-            assert "tr-e2e-secret-7777" not in settings_html, "Raw Translate API key must NEVER appear in browser DOM!"
-            assert "tts-e2e-secret-8888" not in settings_html, "Raw TTS API key must NEVER appear in browser DOM!"
-
-            # Open Global FTS5 Search modal, search CJK term "渡口", screenshot & deep-jump into Chapter 2
-            page.get_by_test_id("global-search-btn").click()
-            page.get_by_test_id("global-search-modal").wait_for(timeout=5000)
-            page.get_by_test_id("global-search-input").fill("渡口")
-            page.get_by_test_id("global-search-hit-0").wait_for(timeout=10000)
-            assert page.get_by_text("山中来信").first.is_visible()
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "11_global_fts5_search.png"))
-            page.get_by_test_id("global-search-hit-0").click()
-            page.wait_for_url("**/read/**", timeout=10000)
-            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
-            time.sleep(0.6)
-            print("       Verified masked settings & Ctrl+K FTS5 search deep jump into EPUB Chapter 2!")
-
-            # Step 13: M4 EPUB Parallel Bilingual Translation (foliate-js parallel.js) + TTS Read-Aloud (tts.js)
-            print("[13/15] Testing M4 EPUB Parallel Bilingual (foliate-js) & TTS sentence highlighting...")
-            page.get_by_test_id("epub-translate-btn").click()
-            page.get_by_test_id("epub-translate-mode-parallel").click()
-            page.wait_for_function(
-                """() => {
-                  const outer = document.querySelector("iframe[title='山中来信']");
-                  const view = outer?.contentWindow?.reader?.view;
-                  const panel = view?.shadowRoot?.querySelector('#anx-parallel');
-                  return panel && !panel.hidden && (panel.innerText || '').includes('[Parallel EN]');
-                }""",
-                timeout=15000,
-            )
-            assert mock_stats["translate_calls"] >= 1, "Expected server translation proxy call"
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "12_epub_parallel_bilingual.png"))
-
-            # Turn off parallel translation before TTS test
-            page.get_by_test_id("epub-translate-btn").click()
-            page.get_by_test_id("epub-translate-mode-off").click()
-            time.sleep(0.3)
-
-            # Start TTS and verify foliate-js tts.js highlights sentence + calls server online TTS proxy
-            page.get_by_test_id("epub-tts-btn").click()
-            page.get_by_test_id("tts-control-bar").wait_for(timeout=5000)
-            page.get_by_test_id("tts-play-btn").click()
-            page.get_by_test_id("tts-current-sentence").wait_for(timeout=10000)
-            time.sleep(0.4)
-            assert mock_stats["tts_calls"] >= 1, "Expected server online TTS proxy call"
-            print(
-                f"       Verified EPUB parallel bilingual ({mock_stats['translate_calls']} batch calls) & TTS highlighting ({mock_stats['tts_calls']} audio calls)!"
-            )
-
-            # Step 14: M4 In-Book AI Ask Panel with SSE Streaming + Clickable FTS5 Citation
-            print("[14/15] Testing M4 In-Book AI Ask panel (SSE streaming + clickable book citation)...")
-            page.get_by_test_id("epub-ai-btn").click()
-            page.get_by_test_id("inbook-ai-scope-whole_book").click()
-            page.get_by_test_id("inbook-ai-input").fill("渡口回音有什么象征意义？")
-            page.get_by_test_id("inbook-ai-send-btn").click()
-            page.get_by_text("渡口的木船与钟声呼应了旧信中的回忆").wait_for(timeout=10000)
-            page.get_by_test_id("inbook-ai-citation-1").wait_for(timeout=10000)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "13_inbook_ai_tts.png"))
-            page.get_by_test_id("tts-stop-btn").click()
-            print("       Verified In-Book AI SSE streaming reply & clickable citation chip!")
-
-            # Step 15: M4 Global AI Companion Workbench (Persisted Session + New Chat + Knowledge Drawer + Citation Jump)
-            print("[15/15] Testing M4 Global AI Companion Workbench & citation jump back to EPUB...")
-            page.get_by_label("返回书架").click()
-            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
-            page.get_by_role("link", name="AI").first.click()
-            page.get_by_test_id("ai-new-session-btn").wait_for(timeout=10000)
-
-            # Start a fresh global chat bound to 山中来信 with whole_book scope
-            page.get_by_test_id("ai-new-session-btn").click()
-            page.get_by_test_id("ai-book-select").select_option(book_key)
-            page.get_by_test_id("ai-scope-select").select_option("whole_book")
-            page.get_by_test_id("ai-chat-input").fill("请结合渡口一章分析全书意象")
-            page.get_by_test_id("ai-chat-send-btn").click()
-            page.get_by_text("构成了全书静谧克制的叙事基调").wait_for(timeout=10000)
-            page.get_by_test_id("ai-citation-1").wait_for(timeout=10000)
-            page.get_by_test_id("ai-knowledge-btn").click()
-            time.sleep(0.3)
-            if screenshot_dir:
-                page.screenshot(path=str(screenshot_dir / "14_ai_workbench.png"))
-
-            # Click citation chip -> deep jump straight back into EPUB reader
-            page.get_by_test_id("ai-citation-1").click()
-            page.wait_for_url("**/read/**", timeout=10000)
-            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
-            assert mock_stats["ai_calls"] >= 2, f"Expected >=2 AI proxy calls, got {mock_stats}"
-            print("       Verified Global AI Workbench, knowledge drawer & citation deep jump!")
-
-            browser.close()
-
-        assert not page_errors, f"Unhandled page errors: {page_errors}"
-        assert not console_errors, f"Console errors: {console_errors}"
-        print("\nALL 15 E2E CHECKS PASSED WITH 0 CONSOLE/PAGE ERRORS!")
-        return 0
-    finally:
-        mock_srv.shutdown()
-        mock_srv.server_close()
-        if proc is not None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        shutil.rmtree(work_dir, ignore_errors=True)
+        origin = urllib.parse.urlsplit(args.origin)
+    except ValueError as error:
+        parser.error(str(error))
+    if (origin.scheme != "http" or origin.hostname != "127.0.0.1" or origin.username is not None
+            or origin.password is not None or origin.path not in ("", "/") or origin.query or origin.fragment):
+        parser.error("Use http://127.0.0.1:PORT. This script starts its own disposable library.")
+    if not args.dev and not (
+        args.binary.is_file() and os.access(args.binary, os.X_OK)
+        and (args.web_dir / "index.html").is_file()
+        and (args.foliate_dir / "src" / "book.js").is_file()
+    ):
+        parser.error("Supply existing --binary, --web-dir and --foliate-dir artifacts. No builds are performed.")
+    evidence = os.environ.get("E2E_SCREENSHOT_DIR") or os.environ.get("EVIDENCE")
+    if evidence:
+        evidence = str(pathlib.Path(evidence).resolve())
+        pathlib.Path(evidence).mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANX_")}
+    password = "smoke-" + secrets.token_urlsafe(24)
+    try:
+        port = find_free_port(origin.port or 0)
+    except (OSError, ValueError) as error:
+        parser.error(f"Cannot bind requested loopback port: {error}")
+    server_port = find_free_port() if args.dev else port
+    while args.dev and port == server_port:
+        server_port = find_free_port()
+    base_url = f"http://127.0.0.1:{server_port}"
+    with tempfile.TemporaryDirectory(prefix="anx-cloud-smoke-") as tmp:
+        work = pathlib.Path(tmp)
+        mock, mock_url, calls = start_mock_m4_upstream()
+        proc = None
+        try:
+            print("[1/15] Temporary library, CLI import of EPUB, PDF and CBZ", flush=True)
+            data = ["--data-dir", str(work / "data")]
+            commands = [[*data, "init-auth", "--password", password]]
+            for filename, build in [
+                ("sample_book.epub", build_sample_epub), ("architecture_guide.pdf", build_sample_pdf),
+                ("starlight_manga.cbz", build_sample_cbz),
+            ]:
+                book = work / filename
+                build(book)
+                commands.append([*data, "import-file", "--file", str(book)])
+            serve = [*data, "serve", "--host", "127.0.0.1", "--port", str(server_port)]
+            if args.dev:
+                # The CLI closes each import before returning. Load the SDK once
+                # for all five invocations, just like running each command in turn.
+                driver = work / "smoke.dart"
+                driver.write_text(
+                    "import 'dart:convert'; import 'dart:io';\n"
+                    f"import '{(SERVER_DIR / 'bin/server.dart').as_uri()}' as cli;\n"
+                    "Future<void> main(List<String> args) async {\n"
+                    "  for (final argv in jsonDecode(args.single)) {\n"
+                    "    await cli.main(List<String>.from(argv)); if (exitCode != 0) return;\n"
+                    "  }\n}\n", encoding="utf-8")
+                cmd = ["dart", f"--packages={SERVER_DIR / '.dart_tool/package_config.json'}",
+                       str(driver), json.dumps([*commands, serve])]
+            else:
+                binary = str(args.binary.resolve())
+                for command in commands:
+                    subprocess.run([binary, *command], check=True, env=env, cwd=work)
+                cmd = [binary, *serve, "--web-dir", str(args.web_dir.resolve()),
+                       "--foliate-dir", str(args.foliate_dir.resolve())]
+            proc = subprocess.Popen(cmd, cwd=work, env=env)
+            health = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            end = time.monotonic() + 180
+            while proc.poll() is None and time.monotonic() < end:
+                try:
+                    with health.open(base_url + "/api/health", timeout=2) as res:
+                        if json.load(res).get("status") == "ok":
+                            break
+                except OSError:
+                    pass
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(f"Local server startup failed, status {proc.poll()}")
+            env["SMOKE_RUN"] = json.dumps(dict(
+                dev=args.dev, port=port, api=base_url, password=password, upstream=mock_url,
+                evidence=evidence, tmp=tmp,
+            ))
+            subprocess.run(["node", "--input-type=module"], input=BROWSER, text=True,
+                           cwd=REPO_ROOT, env=env, check=True, timeout=420)
+            print("Local fixture calls", calls)
+            if calls["ai_calls"] < 2 or not calls["translate_calls"] or not calls["tts_calls"]:
+                raise RuntimeError("One or more local model, translation or speech proxies were not exercised")
+            print("PASS all 15 stages", "Dart CLI + Vite" if args.dev else "existing server + web artifacts")
+        finally:
+            mock.shutdown()
+            mock.server_close()
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

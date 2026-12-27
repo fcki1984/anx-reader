@@ -1,0 +1,84 @@
+import { expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { AiCitation, CloudNote } from '../api/types';
+import { ToolSteps } from '../components/ConversationDetails';
+import { quotedMark } from '../components/SaveReplyNote';
+import { isIndependentNote } from '../reader/locators';
+import { toFoliateAnnotations } from '../reader/useEpubAnnotations';
+
+const quote: AiCitation = {
+  index: 1,
+  bookKey: 'same',
+  locator: 'epubcfi(/6/4)',
+  excerpt: '选段',
+  bookTitle: '书名',
+  chapter: '章节',
+};
+const mark = {
+  bookKey: 'same',
+  cfi: quote.locator,
+  content: quote.excerpt,
+  type: 'highlight',
+  serverSeq: 7,
+  noteKey: 'mark',
+  color: 'FFEB3B',
+} as CloudNote;
+
+it('offers append only to one live, identical mark in this book', () => {
+  expect(quotedMark('same', quote, [mark])).toBe(mark);
+  expect(quotedMark('same', quote, [mark, { ...mark, isDeleted: true }])).toBe(mark);
+  expect(quotedMark('other', quote, [mark])).toBeUndefined();
+  expect(quotedMark('same', undefined, [mark])).toBeUndefined();
+  expect(quotedMark('same', quote, [mark, { ...mark, type: 'underline' }])).toBeUndefined();
+  for (const patch of [
+    { bookKey: 'other' },
+    { cfi: 'other' },
+    { content: '改过' },
+    { isDeleted: true },
+    { type: 'bookmark' },
+    { isThought: true },
+    { hasConflict: true },
+    { pendingId: 'waiting' },
+    { serverSeq: 0 },
+  ])
+    expect(quotedMark('same', quote, [{ ...mark, ...patch }])).toBeUndefined();
+});
+
+it('does not render a standalone note ID as a location on the page', () => {
+  const independent = { ...mark, cfi: 'ai-note:10855235' };
+  expect(isIndependentNote(independent.cfi)).toBe(true);
+  expect(isIndependentNote(mark.cfi)).toBe(false);
+  expect(toFoliateAnnotations([independent, mark]).map((a) => a.value)).toEqual([mark.cfi]);
+});
+
+it('read-only summaries distinguish partial coverage, failed and unfinished receipts', () => {
+  const html = renderToStaticMarkup(
+    <ToolSteps
+      steps={[
+        {
+          name: 'search_notes',
+          status: 'success',
+          returned: 0,
+          total: 3,
+          covered: 1,
+          complete: false,
+          thoughtsDenied: true,
+        },
+        { name: 'calculator', status: 'failed' },
+        { name: 'create_book_note', status: 'pending' },
+        { name: 'other', status: 'unknown' },
+      ]}
+    />,
+  );
+  for (const part of [
+    '工具过程 · 4 步',
+    '返回 0 条',
+    '仅部分结果',
+    '未获准读取想法',
+    '计算器 · 失败',
+    '写笔记 · 未确认完成',
+    '其他工具',
+  ])
+    expect(html).toContain(part);
+  expect(html).not.toContain('<button');
+});

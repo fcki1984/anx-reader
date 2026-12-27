@@ -1,5 +1,9 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:anx_sync_core/cover_format.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
@@ -46,8 +50,12 @@ class BookCover extends StatelessWidget {
               : ResizeImage(source,
                   width: w, height: h, policy: ResizeImagePolicy.fit),
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) =>
-              GeneratedBookCover(title: book.title, author: book.author),
+          errorBuilder: (_, __, ___) => _VectorOrTitleCover(
+            key: ValueKey(file.path),
+            file: file,
+            fallback:
+                GeneratedBookCover(title: book.title, author: book.author),
+          ),
         );
       });
     } else {
@@ -77,6 +85,47 @@ class BookCover extends StatelessWidget {
       ),
     );
   }
+}
+
+// Keep FileImage's normal thumbnail cache. Probe only failed raster images.
+// flutter_svg uses a local vector parser (no WebView and no network loader).
+class _VectorOrTitleCover extends StatefulWidget {
+  const _VectorOrTitleCover(
+      {super.key, required this.file, required this.fallback});
+  final File file;
+  final Widget fallback;
+  @override
+  State<_VectorOrTitleCover> createState() => _VectorOrTitleCoverState();
+}
+
+class _VectorOrTitleCoverState extends State<_VectorOrTitleCover> {
+  late final _data = _load();
+  Future<Uint8List?> _load() async {
+    final file = widget.file;
+    try {
+      final length = await file.length();
+      if (length <= 0 || length > 4 * 1024 * 1024) return null;
+      final data = await file.readAsBytes();
+      return hasSvgRoot(data) ? data : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
+        future: _data,
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          if (bytes == null) return widget.fallback;
+          return SvgPicture.memory(
+            bytes,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => widget.fallback,
+            placeholderBuilder: (_) => widget.fallback,
+          );
+        },
+      );
 }
 
 class GeneratedBookCover extends StatelessWidget {

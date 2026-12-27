@@ -465,9 +465,11 @@ void main() {
       expect(prefs.prefs.getString('locale'), 'zh-CN');
       expect(prefs.prefs.getStringList('statisticsDashboardTiles'), ['keep']);
       if (legacy) expect(prefs.prefs.getString('themeMode'), 'dark');
-      expect(prefs.cloudSyncEnabled, isTrue);
+      // A local ZIP and a pre-isolation login cannot grant access to a cloud workspace.
+      expect(prefs.cloudSyncEnabled, isFalse);
+      expect(prefs.syncAccountScope, isNull);
       expect(prefs.syncGeneralSettings, isTrue);
-      expect(prefs.syncAiApiKeys, !legacy);
+      expect(prefs.syncAiApiKeys, isFalse);
       expect(prefs.syncAiHistory, isFalse);
       expect(prefs.autoTranslateSelection, isFalse);
       expect(prefs.bookTranslationModes, {'8': TranslationModeEnum.bilingual});

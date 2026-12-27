@@ -50,5 +50,5 @@ if step == 'send':
     for name in ('cloud', 'local'):
         pathlib.Path(f'handoff/android-{name}.json').write_text(
             json.dumps(data[name], ensure_ascii=False), encoding='utf-8')
-print(f'Android Sync v2 handoff {step}: PASS')
+print(f'Android cloud record handoff {step}: PASS')
 PY

@@ -86,7 +86,7 @@ Stream<String> aiGenerateStream(
   }
 
   if (provider == null ||
-      !provider.hasValidKey ||
+      !CloudAi.available(provider) ||
       provider.url.trim().isEmpty ||
       provider.model.trim().isEmpty) {
     unavailable();
@@ -94,30 +94,39 @@ Stream<String> aiGenerateStream(
   if (!await _queue.enter(() {
     checkEnabled();
     if (!current()) return false;
-    if (Prefs().aiRpm > 0 && !sameAiDestination(resolve(), provider)) {
+    if (Prefs().aiRpm > 0 &&
+        (!CloudAi.available(provider) ||
+            !sameAiDestination(resolve(), provider))) {
       unavailable();
     }
     return true;
-  })) return;
+  })) {
+    return;
+  }
   checkEnabled();
   if (!current()) return;
   // Never redirect a queued question when the active default changes, or
   // send using a provider or key removed while the request was waiting.
-  if (!sameAiDestination(resolve(), provider)) unavailable();
+  if (!CloudAi.available(provider) || !sameAiDestination(resolve(), provider)) {
+    unavailable();
+  }
   final window = AiContextWindow.forProvider(provider);
   final output = (maxOutputTokens ?? window.replyTokens)
       .clamp(1, window.replyTokens)
       .toInt();
-  final config = LangchainAiConfig.fromProvider(
-    providerId: provider.id,
-    model: provider.model,
-    apiKey: explicitProvider == null
-        ? AiKeyRotator.getNextKey(provider,
-            sessionId: useAgent ? sessionId : null)!
-        : provider.currentApiKey!,
-    url: provider.url,
-    reasoningEffort: provider.reasoningEffort,
-  ).copyWith(maxTokens: output, maxOutputTokens: output);
+  final config = (CloudAi.isVirtual(provider)
+          ? LangchainAiConfig.fromCloud(provider, sessionId: sessionId)
+          : LangchainAiConfig.fromProvider(
+              providerId: provider.id,
+              model: provider.model,
+              apiKey: explicitProvider == null
+                  ? AiKeyRotator.getNextKey(provider,
+                      sessionId: useAgent ? sessionId : null)!
+                  : provider.currentApiKey!,
+              url: provider.url,
+              reasoningEffort: provider.reasoningEffort,
+            ))
+      .copyWith(maxTokens: output, maxOutputTokens: output);
   final query =
       toolQuery ?? _latestHumanMessage(messages)?.contentAsString ?? '';
   final agent = useAgent && (discussion || scenario == AiScenario.chat);
@@ -181,7 +190,7 @@ Stream<String> aiGenerateStream(
     pipeline.model.close();
     checkEnabled();
   }
-  if (!sameAiDestination(resolve(), provider)) {
+  if (!CloudAi.available(provider) || !sameAiDestination(resolve(), provider)) {
     pipeline.model.close();
     unavailable();
   }

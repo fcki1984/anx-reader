@@ -4,8 +4,8 @@
 /// 1. Page-level reading progress (`tb_books.last_read_position`) and page-level
 ///    bookmarks (`tb_notes.cfi` with `type = 'bookmark'`) continue using the
 ///    legacy foliate-js `fake.fromIndex` format: `epubcfi(/6/<N>)` where
-///    `N = pageNumber * 2` (1-based). This preserves bidirectional WebDAV sync
-///    compatibility with older clients without DB migration.
+///    `N = pageNumber * 2` (1-based). This keeps imported positions and
+///    bookmarks usable without a database migration.
 /// 2. Runtime TOC destinations use `pdf-dest:p=<page>[&y=<y>]`.
 /// 3. Persistent text annotations (Phase 2) use structured-text offsets:
 ///    - Single page: `pdf-sel:v1:p=<page>&s=<start>&e=<end>`

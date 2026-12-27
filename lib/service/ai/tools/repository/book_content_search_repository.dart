@@ -6,7 +6,6 @@ import 'dart:io';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
-import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/toc_search.dart';
@@ -426,13 +425,6 @@ class _HeadlessSearchSession {
   bool get isActive => _webView != null;
 
   Future<void> ensureInitialized() async {
-    if (Platform.isWindows && webViewEnvironment == null) {
-      throw StateError(
-        'WebViewEnvironment is not initialized. '
-        'WebView2 Runtime may not be installed.',
-      );
-    }
-
     final ready = _readyCompleter;
     if (_webView != null &&
         _controller != null &&
@@ -447,7 +439,6 @@ class _HeadlessSearchSession {
     _readyCompleter = Completer<void>();
 
     final headless = AnxHeadlessWebView(
-      webViewEnvironment: webViewEnvironment,
       initialUrl: url,
       initialSettings: InAppWebViewSettings(
         supportZoom: false,

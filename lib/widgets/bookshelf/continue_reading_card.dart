@@ -16,6 +16,7 @@ class ContinueReadingCard extends StatelessWidget {
     required this.downloading,
     this.comic = false,
     this.canDownload = true,
+    this.missing = false,
   });
 
   final Widget cover;
@@ -26,6 +27,7 @@ class ContinueReadingCard extends StatelessWidget {
   final bool downloading;
   final bool comic;
   final bool canDownload;
+  final bool missing;
 
   @override
   Widget build(BuildContext context) {
@@ -97,7 +99,7 @@ class ContinueReadingCard extends StatelessWidget {
                               ? Icons.downloading
                               : local
                                   ? Icons.menu_book_outlined
-                                  : canDownload
+                                  : canDownload && !missing
                                       ? Icons.file_download_outlined
                                       : Icons.cloud_off_outlined,
                           size: AnxUi.auxiliaryIcon,
@@ -111,9 +113,11 @@ class ContinueReadingCard extends StatelessWidget {
                                       ? comic
                                           ? l10n.shelfComicContinue
                                           : l10n.bookshelfContinue
-                                      : canDownload
-                                          ? l10n.bookshelfDownload
-                                          : l10n.shelfComicNotLocal,
+                                      : missing
+                                          ? l10n.bookCardComicMissing
+                                          : canDownload
+                                              ? l10n.bookshelfDownload
+                                              : l10n.shelfComicNotLocal,
                               style: TextStyle(
                                   color: colors.onPrimary,
                                   fontSize: 14,

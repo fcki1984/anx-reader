@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:io';
 import 'package:anx_reader/utils/platform_utils.dart';
 
@@ -6,6 +7,10 @@ import 'package:sqflite/sqflite.dart';
 import 'get_base_path.dart';
 
 Future<String> getAnxDataBasesPath() async {
+  if (LibraryWorkspace.cloud) {
+    final dir = Directory('${await getAnxDocumentsPath()}/databases');
+    return (await dir.create(recursive: true)).path;
+  }
   switch (AnxPlatform.type) {
     case AnxPlatformEnum.android:
     case AnxPlatformEnum.ohos:

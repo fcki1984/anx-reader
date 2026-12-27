@@ -7,6 +7,7 @@ import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -90,6 +91,8 @@ bool _isLegacyPlaceholder(AiProvider provider, AiServiceOption option) {
 
 /// Both background tasks and the settings screen use the same migration.
 List<AiProvider> loadAiProviders() {
+  final cloud = CloudAi.providers();
+  if (cloud != null) return cloud;
   final prefs = Prefs();
   final legacy = !prefs.prefs.containsKey('aiProviders');
   final providers = effectiveAiProviders(legacy
@@ -149,9 +152,25 @@ List<AiProvider> _readLegacyProviders(List<AiServiceOption> defaults) {
 @Riverpod(keepAlive: true)
 class AiProviders extends _$AiProviders {
   @override
-  List<AiProvider> build() => loadAiProviders();
+  List<AiProvider> build() {
+    void refreshCatalog() => ref.invalidateSelf();
+    CloudServiceProfile.changes.addListener(refreshCatalog);
+    ref.onDispose(
+        () => CloudServiceProfile.changes.removeListener(refreshCatalog));
+    return loadAiProviders();
+  }
+
+  void _requireLocal() {
+    if (CloudAi.active || state.any(CloudAi.isVirtual)) {
+      throw StateError('Cloud providers are read-only');
+    }
+  }
 
   void _save(List<AiProvider> providers) {
+    _requireLocal();
+    if (providers.any(CloudAi.isVirtual)) {
+      throw StateError('Cannot store a cloud provider');
+    }
     // Preserve malformed records locally. Never silently replace a broken
     // top-level value with defaults or revive an old aiConfig_* credential.
     final prefs = Prefs();
@@ -195,6 +214,7 @@ class AiProviders extends _$AiProviders {
   }
 
   AiProvider? getSelectedProvider() {
+    if (CloudAi.active) return getProviderById(CloudAi.defaultId);
     final id = Prefs().selectedAiService;
     return getProviderById(id) ??
         (Prefs().prefs.containsKey('selectedAiService')
@@ -213,6 +233,7 @@ class AiProviders extends _$AiProviders {
 
   /// Set the selected provider
   void setSelectedProvider(String providerId) {
+    _requireLocal();
     Prefs().selectedAiService = providerId;
     ref.notifyListeners();
   }
@@ -261,6 +282,7 @@ class AiProviders extends _$AiProviders {
   // A previously inferred default must not move to a different site after
   // a disable, deletion or a later addition. Only an explicit choice moves it.
   void _pinImplicitDefault(String id) {
+    _requireLocal();
     if (!Prefs().prefs.containsKey('selectedAiService') &&
         getSelectedProvider()?.id == id) {
       Prefs().selectedAiService = id;

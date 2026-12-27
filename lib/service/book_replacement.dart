@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/book_original.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/epub_extractor.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
@@ -72,6 +73,7 @@ Map<String, dynamic>? _translationModes(Object? raw) {
 /// and never report a failed replacement just because cleanup was blocked.
 Future<int> replaceBookFile(Book book, File source, String extension,
     {bool? keepOriginal,
+    String? missingSourceMd5,
     String Function(String)? editionTitle,
     bool Function()? syncBusy,
     SyncMetaStore? metaStore}) async {
@@ -83,6 +85,19 @@ Future<int> replaceBookFile(Book book, File source, String extension,
   if (await source.length() == 0) throw const FormatException('Empty file');
 
   final original = File(getBasePath(syncFilePath(book.filePath, 'file')));
+  if (missingSourceMd5 != null && await original.exists()) {
+    throw ReplacementChanged();
+  }
+  if (needsBookOriginal(book, extension)) {
+    final selected =
+        missingSourceMd5 ?? await MD5Service.calculateFileMd5(source.path);
+    if (selected == book.md5?.toLowerCase()) {
+      // The confirmed copy must still match. Never fall through to replacing
+      // the book or creating a new edition if it changed after the preview.
+      await restoreBookOriginal(book, source, extension, syncBusy: syncBusy);
+      return book.id;
+    }
+  }
   final format = extension == 'txt' ? 'epub' : extension;
   final title = String.fromCharCodes(book.title.runes.take(20))
       .replaceAll(RegExp(r'[<>:"/\\|?*#%&@$^+=\[\]{}`~;!\x00-\x1f\x7f]'), '_')
@@ -106,6 +121,11 @@ Future<int> replaceBookFile(Book book, File source, String extension,
     }
     final digest = await MD5Service.calculateFileMd5(candidate.path);
     if (digest == null) throw const FileSystemException('Unreadable file');
+    if (missingSourceMd5 != null &&
+        extension != 'txt' &&
+        digest != missingSourceMd5) {
+      throw ReplacementChanged();
+    }
     // A legacy path-only row may acquire its digest during the next sync.
     // Do not create two editions which would then become the same book.
     var originalDigest = book.md5?.trim().toLowerCase();
@@ -131,7 +151,9 @@ Future<int> replaceBookFile(Book book, File source, String extension,
           where:
               "id = ? AND is_deleted = 0 AND file_path = ? AND COALESCE(file_md5, '') = ?",
           whereArgs: [book.id, book.filePath, book.md5 ?? '']);
-      if (current.isEmpty || syncBusy?.call() == true) {
+      if (current.isEmpty ||
+          syncBusy?.call() == true ||
+          (missingSourceMd5 != null && original.existsSync())) {
         throw ReplacementChanged();
       }
       // Sync identifies editions by digest. A second active row with this

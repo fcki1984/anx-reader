@@ -1,0 +1,40 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+
+export function ReferenceDialog({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={onClose}
+      className="m-auto flex max-h-[85dvh] w-[min(94vw,32rem)] flex-col rounded-2xl bg-[var(--anx-surface)] p-4 text-sm text-[var(--anx-on-surface)] shadow-xl backdrop:bg-black/35"
+    >
+      <div className="flex items-center justify-between">
+        <h3 className="text-base font-semibold">{title}</h3>
+        <button
+          type="button"
+          className="grid size-10 place-items-center rounded-full hover:bg-black/5"
+          aria-label={'关闭' + title}
+          onClick={onClose}
+        >
+          <X size={18} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}

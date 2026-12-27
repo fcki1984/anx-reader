@@ -287,7 +287,9 @@ class _AISettingsState extends ConsumerState<AISettings> {
     var draft = Prefs().aiCustomSystemPrompt;
     final value = await showDialog<String>(
       context: context,
-      animationStyle: MediaQuery.disableAnimationsOf(context) ? AnimationStyle.noAnimation : null,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (ctx) => AlertDialog(
         title: Text(l10n.aiCustomSystemPrompt),
         content: TextFormField(
@@ -456,11 +458,14 @@ class _AiScenarioSettingsPageState
           children: [
             Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-                child: Text(l10n.aiSceneSwitchHint,
+                child: Text(
+                    CloudAi.active
+                        ? l10n.cloudServicesManaged
+                        : l10n.aiSceneSwitchHint,
                     style: Theme.of(context).textTheme.bodySmall)),
             if (!providers.any((p) =>
                 p.enabled &&
-                p.hasValidKey &&
+                CloudAi.available(p) &&
                 p.url.trim().isNotEmpty &&
                 p.availableModels.isNotEmpty))
               ListTile(
@@ -564,16 +569,18 @@ class _AiScenarioSettingsPageState
             if (mounted) setState(() {});
           },
         ),
-        onTap: () => _choose(l10n, scenario, route),
+        onTap: cloudManagedScene(scenario)
+            ? null
+            : () => _choose(l10n, scenario, route),
       ),
       if (scenario == AiScenario.title)
         SwitchListTile.adaptive(
           key: const ValueKey('scene-title-auto'),
           title: Text(l10n.aiTitleFirstReply),
           subtitle: Text(enabled ? l10n.aiTitleManual : l10n.aiSceneOff),
-          value: enabled && Prefs().autoChatTitles,
+          value: enabled && automaticAiTitles,
           onChanged: enabled
-              ? (value) => setState(() => Prefs().autoChatTitles = value)
+              ? (value) => setState(() => automaticAiTitles = value)
               : null,
         ),
       if (enabled && canSetEffort)
@@ -593,6 +600,9 @@ class _AiScenarioSettingsPageState
           AiReasoningEffort.high => l10n.settingsAiProviderReasoningEffortHigh,
         };
     final display = label(current);
+    if (cloudManagedScene(scenario)) {
+      return Text('${l10n.settingsAiProviderReasoningEffort} · $display');
+    }
     return TextButton.icon(
       key: ValueKey('effort-${scenario.name}'),
       style: TextButton.styleFrom(

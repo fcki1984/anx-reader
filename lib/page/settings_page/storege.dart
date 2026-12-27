@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/storege_info_model.dart';
@@ -134,7 +135,7 @@ class _StorageSettingsState extends ConsumerState<StorageSettings> {
           const ReadingCacheTile(),
         ],
       ),
-      if (AnxPlatform.isWindows)
+      if (AnxPlatform.isWindows && !LibraryWorkspace.cloud)
         SettingsSection(
             title: Text(t.storageCustomLocation),
             tiles: const [CustomSettingsTile(child: _StorageLocation())]),

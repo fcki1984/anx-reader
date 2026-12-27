@@ -2,14 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/models/chapter_split_presets.dart';
+import 'package:anx_sync_core/anx_sync_core.dart' show ReadingRecord;
 import 'package:anx_reader/models/chapter_split_rule.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/service/book_player/text_replacement.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 
 import 'sync_v2_report.dart';
 import 'thought_conflicts.dart';
@@ -22,6 +23,7 @@ enum ReadingData {
   chapters(SyncV2Module.chapters),
   replacements(SyncV2Module.replacements),
   corrections(SyncV2Module.corrections),
+  glossaries(SyncV2Module.glossaries),
   memories(SyncV2Module.memories);
 
   const ReadingData(this.module);
@@ -33,6 +35,7 @@ enum ReadingData {
         chapters => l.syncReadingChapters,
         replacements => l.syncReadingReplacements,
         corrections => l.syncReadingCorrections,
+        glossaries => l.bookGlossary,
         memories => l.syncReadingMemories,
       };
 
@@ -44,7 +47,8 @@ enum ReadingData {
 
   String _key(String scope) => 'localReadingSync.$scope.$name';
   bool allowed(String scope) =>
-      account == scope && Prefs().prefs.getBool(_key(scope)) == true;
+      account == scope &&
+      (Prefs().prefs.getBool(_key(scope)) ?? this != memories);
 
   Future<void> enable(String scope, bool value) async {
     if (account != scope ||
@@ -71,64 +75,21 @@ enum ReadingData {
         '${v["find"]} → ${v["replacement"]}\n${v["translation"] == true ? l.cleanupTranslated : l.cleanupSource} · ${flag("regex", l.cleanupRegex)}\n${v["book"] == null ? l.cleanupAll : v["book"].toString().substring(0, 8)}',
       corrections =>
         '${id.substring(0, 8)} · ${l.pdfOcrPages} ${id.split("/").last}\n${(v["lines"] as List).map((e) => e["text"]).join("\n")}',
+      glossaries =>
+        '${glossaryLabel(id)}\n${(v["terms"] as Map).entries.map((e) => "${e.key} → ${e.value}").join("\n")}',
       memories => '${v["text"]}\n${(v["tags"] as List).join(" · ")}',
     };
   }
 
+  static String glossaryLabel(String id) {
+    final (book, lang) = ReadingRecord.glossaryTarget(id);
+    return '${book.substring(4, 12)} · ${getLang(lang).nativeName}';
+  }
+
   // Reject unexpected fields, malformed expressions and mismatched identities
   // before making any local change or publishing another device's payload.
-  void validate(String id, String? raw) {
-    if (this == corrections) {
-      if (!RegExp(r'^[a-f0-9]{64}/[1-9][0-9]{0,8}$').hasMatch(id) ||
-          raw != null && OcrStore.canonicalEdit(id, raw) != raw) {
-        throw const FormatException('Invalid correction');
-      }
-      return;
-    }
-    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
-      throw const FormatException('Invalid key');
-    }
-    if (raw == null) return;
-    final v = jsonDecode(raw) as Map<String, dynamic>;
-    final String encoded;
-    switch (this) {
-      case roles:
-      case skills:
-        final draft = CompanionCatalog.draft(v['name'], v['body']);
-        encoded = jsonEncode({'name': draft.name, 'body': draft.body});
-      case chapters:
-        final rule = ChapterSplitRule.fromMap(v);
-        if (rule.isBuiltin ||
-            rule.id != id ||
-            findBuiltinChapterSplitRuleById(id) != null ||
-            rule.name.trim().isEmpty ||
-            rule.pattern.isEmpty) {
-          throw const FormatException('Invalid chapter rule');
-        }
-        rule.buildRegExp();
-        encoded = rule.toJson();
-      case replacements:
-        final rule = _replacement(id, v, false);
-        if (rule.find.isEmpty ||
-            rule.book != null &&
-                !RegExp(r'^[a-f0-9]{64}$').hasMatch(rule.book!)) {
-          throw const FormatException('Invalid rule');
-        }
-        if (rule.regex) RegExp(rule.find, unicode: true, multiLine: true);
-        encoded = jsonEncode(rule.toJson()..remove('enabled'));
-      case memories:
-        DateTime.fromMicrosecondsSinceEpoch(int.parse(id));
-        final text = v['text'] as String;
-        if (text.trim().isEmpty || text.length > 500) {
-          throw const FormatException('Invalid memory');
-        }
-        encoded =
-            jsonEncode({'text': text, 'tags': List<String>.from(v['tags'])});
-      case corrections:
-        throw StateError('Unexpected correction');
-    }
-    if (encoded != raw) throw const FormatException('Unsupported record');
-  }
+  void validate(String id, String? raw) =>
+      ReadingRecord.validate(name, id, raw);
 }
 
 TextReplacement _replacement(String id, Map data, bool enabled) =>
@@ -140,7 +101,7 @@ TextReplacement _replacement(String id, Map data, bool enabled) =>
         enabled: enabled);
 
 class ReadingDataStore {
-  const ReadingDataStore({this.support = getApplicationSupportDirectory});
+  const ReadingDataStore({this.support = LibraryWorkspace.support});
   final Future<Directory> Function() support;
 
   String _definition(CatalogItem item) =>
@@ -152,6 +113,11 @@ class ReadingDataStore {
       kind == ReadingData.corrections
           ? OcrStore.edits(support: support)
           : readPreferences(kind);
+
+  String? _glossary(String book, LangListEnum lang) {
+    final raw = Prefs().bookGlossary(book, lang);
+    return raw == null ? null : jsonEncode({'terms': jsonDecode(raw)});
+  }
 
   Map<String, String> readPreferences(ReadingData kind) {
     final result = <String, String>{};
@@ -176,6 +142,19 @@ class ReadingDataStore {
       case ReadingData.replacements:
         for (final v in TextReplacement.load(strict: true)) {
           put(v.id!, jsonEncode(v.toJson()..remove('enabled')));
+        }
+      case ReadingData.glossaries:
+        // Paths and device-local numeric book IDs are not portable.
+        final pattern =
+            RegExp(r'^localBookGlossary\.(md5:[a-f0-9]{32})\.([a-zA-Z-]+)$');
+        for (final key in Prefs().prefs.getKeys()) {
+          final match = pattern.firstMatch(key);
+          if (match == null ||
+              !ReadingRecord.glossaryLanguages.contains(match[2])) {
+            continue;
+          }
+          final id = ReadingRecord.glossaryId(match[1]!, match[2]!);
+          put(id, _glossary(match[1]!, getLang(match[2]!))!);
         }
       case ReadingData.memories:
         for (final v in PersonalMemory.all(strict: true)) {
@@ -247,6 +226,25 @@ class ReadingDataStore {
         }
         if (!await TextReplacement.save(rules.values.toList())) {
           throw StateError('Rule write failed');
+        }
+      case ReadingData.glossaries:
+        for (final e in changes.entries) {
+          check();
+          kind.validate(e.key, e.value);
+          final (book, code) = ReadingRecord.glossaryTarget(e.key);
+          final lang = getLang(code);
+          verify(e.key, _glossary(book, lang));
+          final terms = e.value == null
+              ? <String, String>{}
+              : Map<String, String>.from(jsonDecode(e.value!)['terms']);
+          // Earlier web clients wrote an empty map on last-term removal.
+          // Preserve that head to avoid a spurious delete on the next sync.
+          final ok = terms.isEmpty && e.value != null
+              ? await Prefs()
+                  .prefs
+                  .setString('localBookGlossary.$book.$code', '{}')
+              : await Prefs().saveBookGlossary(book, lang, terms);
+          if (!ok) throw StateError('Glossary write failed');
         }
       case ReadingData.memories:
         for (final e in changes.entries) {

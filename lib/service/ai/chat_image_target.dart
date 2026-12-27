@@ -5,6 +5,8 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:crypto/crypto.dart';
 
+import 'cloud_ai.dart';
+
 /// Retired image routing is consulted only to protect the old destination.
 /// Consent stays on this device and cannot transfer to another gateway.
 class ChatImageTarget {
@@ -25,6 +27,7 @@ class ChatImageTarget {
   bool get needsConsent {
     final prefs = Prefs().prefs;
     if (prefs.getBool(_key) == true) return false;
+    if (CloudAi.isVirtual(provider)) return true;
     if (prefs.get('localChatScene.vision') == false) return true;
     final old = prefs.get('aiRoute_vision');
     if (old == null || old == '') {

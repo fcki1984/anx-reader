@@ -21,6 +21,7 @@ import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/dashboard_tiles_provider.dart';
 import 'package:anx_reader/providers/reading_completion_provider.dart';
+import 'package:anx_reader/providers/reading_streak_provider.dart';
 import 'package:anx_reader/providers/notes_statistics.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -514,6 +515,75 @@ void main() {
     await t.pump();
     expect(t.widget<SegmentedButton<int>>(controls.first).selected, {30});
     await t.pumpWidget(const SizedBox());
+  });
+  test('local streak ends today even after a sync from tomorrow', () async {
+    final book = await add(38);
+    final now = DateTime.now();
+    Future<void> readOn(int offset) async {
+      await readingTimeDao.insertReadingSession(
+          bookId: book.id,
+          readingTime: 6,
+          startedAt: DateTime(now.year, now.month, now.day + offset, 12));
+    }
+
+    await readOn(1);
+    container.listen(readingStreakProvider, (_, __) {});
+    expect(
+        (await container.read(readingStreakProvider.future)).currentStreak, 0);
+    await readOn(-1);
+    await container.read(readingStreakProvider.notifier).refresh();
+    expect(
+        (await container.read(readingStreakProvider.future)).currentStreak, 1);
+    await readOn(0);
+    await container.read(readingStreakProvider.notifier).refresh();
+    final data = await container.read(readingStreakProvider.future);
+    expect(data.currentStreak, 2);
+    expect(data.longestStreak, 3);
+    expect(data.lastReadingDay, DateTime(now.year, now.month, now.day + 1));
+  });
+  test(
+      'trash retains the calendar and both note counters but hides book actions',
+      () async {
+    final book = await add(42);
+    final db = await bookDao.database;
+    for (final type in [
+      'highlight',
+      'bookmark',
+      'thought:v1:user:first',
+      'thought:v1:ai:second:first'
+    ]) {
+      await db.insert('tb_notes', {
+        'book_id': book.id,
+        'type': type,
+        'color': type == 'bookmark' ? '0.25' : '66CCFF',
+        'content': 'source',
+        'chapter': 'Intro',
+        'cfi': 'epubcfi(/6/2)',
+        'create_time': '2026-12-31',
+        'update_time': '2026-12-31',
+      });
+    }
+    await readingTimeDao.insertReadingSession(
+        bookId: book.id,
+        readingTime: 6,
+        startedAt: DateTime(2026, 12, 31, 23, 59, 57, 500));
+    for (final deleted in [false, true, false]) {
+      await db.update('tb_books', {'is_deleted': deleted ? 1 : 0},
+          where: 'id=?', whereArgs: [book.id]);
+      expect(await readingTimeDao.selectTotalNumberOfBook(), 1);
+      expect(await readingTimeDao.selectTotalNumberOfDate(), 2);
+      expect(await readingTimeDao.selectTotalNumberOfNotes(), 4);
+      expect(await bookNoteDao.selectNoteBreakdown(),
+          {'thoughts': 2, 'annotations': 2});
+      expect(await readingTimeDao.selectAllReadingTimeGroupByDay(), {
+        DateTime(2026, 12, 31): 2,
+        DateTime(2027, 1, 1): 4,
+      });
+      expect(await readingTimeDao.selectBookReadingTimeOfAll(),
+          hasLength(deleted ? 0 : 1));
+      expect(
+          await bookNoteDao.selectRandomNote(), deleted ? isNull : isNotNull);
+    }
   });
   test('note counts use visible entries and refresh when notes change',
       () async {

@@ -1,3 +1,5 @@
+import 'package:anx_sync_core/chat_transcript.dart' show normalizeChatTags;
+export 'package:anx_sync_core/chat_transcript.dart' show normalizeChatTags;
 import 'ai_failure.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -83,22 +85,6 @@ class AiMessageUsage {
       );
 }
 
-/// Keep multi-word tags intact and use the reader's first spelling for display.
-List<String> normalizeChatTags(Iterable<String> values) {
-  final tags = <String, String>{};
-  for (final value in values) {
-    for (final part in value.split(RegExp(r'[,，、;；\n]'))) {
-      final tag = part
-          .trim()
-          .replaceFirst(RegExp(r'^[#＃]+'), '')
-          .trim()
-          .replaceAll(RegExp(r'\s+'), ' ');
-      if (tag.isNotEmpty) tags.putIfAbsent(tag.toLowerCase(), () => tag);
-    }
-  }
-  return tags.values.toList(growable: false);
-}
-
 typedef ChatMetadataEdit = ({
   AiChatHistoryEntry before,
   AiChatHistoryEntry after
@@ -159,6 +145,20 @@ class AiChatHistoryEntry {
   /// A normal transcript is linear. Only branch points need an explicit
   /// parent index. -1 denotes a second root.
   final Map<int, int> messageParents;
+
+  /// Use transcript indices throughout so citations, images and usage remain
+  /// attached to their original messages when a sibling is hidden.
+  List<int> get branchTips {
+    if (messages.isEmpty) return const [];
+    if (messageParents.isEmpty) return [messages.length - 1];
+    final parents = {
+      for (var i = 0; i < messages.length; i++) messageParents[i] ?? i - 1,
+    };
+    return [
+      for (var i = 0; i < messages.length; i++)
+        if (!parents.contains(i)) i
+    ];
+  }
 
   /// Fingerprints for attachments replaced by placeholders during sync.
   final Map<int, String> attachmentHashes;
@@ -504,7 +504,11 @@ class AiHistoryStore {
   static const String imageCacheScheme = 'anx-img-cache://';
   static bool excludesImageFromSync(ChatMessageContentImage image) {
     final raw = image.data.trim();
-    return raw.length > 32 * 1024 || raw.startsWith(imageCacheScheme);
+    return raw.toLowerCase().startsWith('http:') ||
+        raw.toLowerCase().startsWith('https:') ||
+        (raw.startsWith(imageCacheScheme) &&
+            !RegExp(r'^img_[a-f0-9]{16}\.(jpg|png)$')
+                .hasMatch(raw.substring(imageCacheScheme.length)));
   }
 
   static const int maxHistoryImageDimension = 1280;
@@ -798,6 +802,7 @@ class AiHistoryStore {
           messageParents: {
             for (final pair in existing.messageParents.entries)
               if (pair.key < compactEntry.messages.length) pair.key: pair.value,
+            ...compactEntry.messageParents,
           },
           evidence: {
             for (final pair in existing.evidence.entries)
@@ -1449,8 +1454,11 @@ class AiHistoryStore {
     if (!raw.startsWith(imageCacheScheme)) {
       return imagePart;
     }
-    final fileName = p.basename(raw.substring(imageCacheScheme.length));
-    if (fileName.isEmpty) return null;
+    final fileName = raw.substring(imageCacheScheme.length);
+    // Never hydrate arbitrary paths supplied by another library or device.
+    if (!RegExp(r'^img_[a-f0-9]{16}\.(jpg|png)$').hasMatch(fileName)) {
+      return null;
+    }
     final file = File(p.join(imageDir.path, fileName));
     if (!await file.exists()) return null;
     try {

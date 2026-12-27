@@ -160,10 +160,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final pane = _referenceKey.currentState;
     if (pane == null || !pane.ready || pane.cfi.isEmpty || _promoting) return;
     final at = pane.cfi;
+    final fraction = pane.percentage;
     if (pane.book.id == _book.id && widget.cfi == null) {
       _endCompare();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) epubPlayerKey.currentState?.goToCfi(at);
+        if (mounted) epubPlayerKey.currentState?.continueAt(at, fraction);
       });
       return;
     }
@@ -180,7 +181,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       }
       Navigator.pop<ReaderDestination>(context, (
         book: current.copyWith(
-            lastReadPosition: at, readingPercentage: pane.percentage),
+            lastReadPosition: at, readingPercentage: fraction),
         passage: null,
       ));
     } catch (_) {
@@ -376,7 +377,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       final notice = await Sync().takeProgressNoticeForBook(_book);
       if (!mounted || notice == null) return;
       _progressNotice.show(
-          context, notice, (cfi) => epubPlayerKey.currentState?.goToCfi(cfi));
+          context, notice, (cfi) => epubPlayerKey.currentState
+              ?.continueAt(cfi, notice.previousPercentage));
     } catch (_) {}
   }
 
@@ -1056,7 +1058,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     void bookmark() {
       if (player == null) return;
       if (bookmarkExists) {
-        player.removeAnnotation(player.bookmarkCfi);
+        player.removeBookmarkHere();
       } else {
         player.addBookmarkHere();
       }

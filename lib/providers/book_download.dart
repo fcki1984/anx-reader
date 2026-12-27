@@ -34,8 +34,7 @@ enum BookDownloadIssue {
     if (error is DioException && error.error is FileSystemException) {
       return storage;
     }
-    if (error is PathNotFoundException &&
-            error.path?.startsWith('anx/data/') == true ||
+    if (error is CloudFileMissing ||
         error is DioException && error.response?.statusCode == 404) {
       return missing;
     }

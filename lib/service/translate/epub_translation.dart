@@ -7,6 +7,8 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/service/translate/ai.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/translate/index.dart';
 
 export 'package:anx_reader/service/reading_cache.dart' show glossaryBookKey;
@@ -15,6 +17,17 @@ String translationProfile(
     TranslateService service, LangListEnum from, LangListEnum to,
     {String? bookKey}) {
   final prefs = Prefs();
+  final scope = CloudTranslateProvider.scope;
+  if (scope != null) {
+    return readingDigest([
+      'cloud',
+      scope,
+      from.code,
+      to.code,
+      bookKey,
+      if (bookKey != null) prefs.bookGlossary(bookKey, to)
+    ]);
+  }
   final ai = service == TranslateService.ai;
   final target =
       ai ? resolveAiProvider(loadAiProviders(), AiScenario.translate) : null;
@@ -25,6 +38,7 @@ String translationProfile(
     from.code,
     to.code,
     if (ai) ...[
+      if (CloudServiceProfile.scope('ai') case final scope?) scope,
       target?.id,
       target?.url,
       target?.protocol.name,
@@ -81,6 +95,8 @@ class EpubTranslationSession {
   final ReadingCache? cache;
   late final String _bookHash = readingDigest(bookKey);
   String get _key => 'localEpubTranslation.$_bookHash';
+  String? _cloudScope = CloudTranslateProvider.scope;
+  bool _holdLegacy = false;
   late String _settings;
   int _revision = 0;
   bool _closed = false;
@@ -96,7 +112,9 @@ class EpubTranslationSession {
   }
 
   bool get cachedOnly => _cachedOnly && isAi;
-  bool get isAi => Prefs().fullTextTranslateService == TranslateService.ai;
+  bool get isCloud => CloudTranslateProvider.scope != null;
+  bool get isAi =>
+      !isCloud && Prefs().fullTextTranslateService == TranslateService.ai;
   bool get active => mode.showsTranslation;
   bool get canContinue => isAi && !running && _wasOn;
   bool get running => active && !cachedOnly;
@@ -123,7 +141,7 @@ class EpubTranslationSession {
         if (saved is Map && saved['mode'] is String) {
           final last = TranslationModeEnum.fromCode(saved['mode']);
           if (last.showsTranslation) _preferred = last;
-          _wasOn = saved['aiOn'] == true;
+          _wasOn = !isCloud && saved['aiOn'] == true;
           _stacked = saved['stacked'] == true;
           if (isAi && saved['scope'] == _settings) {
             _resume = TranslationResume.values
@@ -136,7 +154,7 @@ class EpubTranslationSession {
         // Ignore invalid local state and fall back to manual activation.
       }
     }
-    if (!isAi && legacy.showsTranslation) _preferred = legacy;
+    if (!isCloud && !isAi && legacy.showsTranslation) _preferred = legacy;
     if (isAi && _wasOn && _resume != TranslationResume.manual) {
       _aiMode = _preferred;
       _cachedOnly = _resume == TranslationResume.cached;
@@ -144,15 +162,32 @@ class EpubTranslationSession {
   }
 
   void _save() {
-    Prefs().prefs.setString(
-        _key,
-        jsonEncode({
-          'mode': _preferred.code,
-          'stacked': _stacked,
-          'aiOn': _wasOn,
-          'scope': _settings,
-          'resume': _resume.name
-        }));
+    final prefs = Prefs().prefs;
+    // The display belongs to the original. A separate destination must never
+    // read or replace the local provider's consent to automatically send text.
+    final display = <String, dynamic>{
+      'mode': _preferred.code,
+      'stacked': _stacked,
+    };
+    if (isCloud) {
+      final raw = prefs.get(_key);
+      if (raw is String) {
+        try {
+          final saved = jsonDecode(raw);
+          if (saved is Map) {
+            for (final name in ['aiOn', 'scope', 'resume']) {
+              if (saved.containsKey(name)) display[name] = saved[name];
+            }
+          }
+        } on FormatException {
+          // A malformed local entry grants no permission.
+        }
+      }
+    } else {
+      display
+          .addAll({'aiOn': _wasOn, 'scope': _settings, 'resume': _resume.name});
+    }
+    prefs.setString(_key, jsonEncode(display));
   }
 
   bool refreshSettings() {
@@ -163,17 +198,28 @@ class EpubTranslationSession {
     _aiMode = TranslationModeEnum.off;
     _resume = TranslationResume.manual;
     _cachedOnly = false;
-    _save();
+    final scope = CloudTranslateProvider.scope;
+    if (_cloudScope != scope) {
+      // Switching services while a book is open must not resume a saved
+      // local mode and send the visible page to the previous destination.
+      _holdLegacy = scope == null;
+      _cloudScope = scope;
+      _wasOn = false;
+    } else {
+      _save();
+    }
     return true;
   }
 
-  TranslationModeEnum get mode =>
-      isAi ? _aiMode : Prefs().getBookTranslationMode(bookId);
+  TranslationModeEnum get mode => isCloud || isAi || _holdLegacy
+      ? _aiMode
+      : Prefs().getBookTranslationMode(bookId);
 
   set mode(TranslationModeEnum value) {
+    _holdLegacy = false;
     _revision++;
     if (value.showsTranslation) _preferred = value;
-    if (isAi) {
+    if (isCloud || isAi) {
       _aiMode = value;
       _wasOn = value.showsTranslation;
       _cachedOnly = false;
@@ -266,16 +312,19 @@ class EpubTranslationSession {
     if (!valid()) return null;
 
     final prefs = Prefs();
-    if (prefs.fullTextTranslateService.isRemoved) {
+    if (!isCloud && prefs.fullTextTranslateService.isRemoved) {
       throw StateError('Translation service removed');
     }
     final to = prefs.fullTextTranslateTo;
     final from = prefs.fullTextTranslateFrom;
-    final provider = isAi
-        ? AiTranslateProvider(
-            isCurrent: valid,
-            glossary: decodeBookGlossary(prefs.bookGlossary(bookKey, to)))
-        : prefs.fullTextTranslateService.provider;
+    final provider = isCloud
+        ? CloudTranslateProvider(prefs.fullTextTranslateService,
+            bookKey: bookKey, current: valid)
+        : isAi
+            ? AiTranslateProvider(
+                isCurrent: valid,
+                glossary: decodeBookGlossary(prefs.bookGlossary(bookKey, to)))
+            : prefs.fullTextTranslateService.provider;
     String key(String source, [List<String>? lines]) =>
         readingDigest([_settings, source, lines]);
     final digest = key(text, parts);

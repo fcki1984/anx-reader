@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_cloud_server/events/event_bus.dart';
 import 'package:anx_cloud_server/import/anx_dir_importer.dart';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/search/fts_service.dart' show SearchHit;
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
@@ -74,15 +76,75 @@ Uint8List _buildMinimalEpub({
   );
   // Minimal 1x1 PNG bytes
   final png = Uint8List.fromList([
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
-    0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
-    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
-    0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
-    0x44, 0xAE, 0x42, 0x60, 0x82,
+    0x89,
+    0x50,
+    0x4E,
+    0x47,
+    0x0D,
+    0x0A,
+    0x1A,
+    0x0A,
+    0x00,
+    0x00,
+    0x00,
+    0x0D,
+    0x49,
+    0x48,
+    0x44,
+    0x52,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x08,
+    0x02,
+    0x00,
+    0x00,
+    0x00,
+    0x90,
+    0x77,
+    0x53,
+    0xDE,
+    0x00,
+    0x00,
+    0x00,
+    0x0C,
+    0x49,
+    0x44,
+    0x41,
+    0x54,
+    0x08,
+    0xD7,
+    0x63,
+    0xF8,
+    0xCF,
+    0xC0,
+    0x00,
+    0x00,
+    0x03,
+    0x01,
+    0x01,
+    0x00,
+    0x18,
+    0xDD,
+    0x8D,
+    0xB0,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x49,
+    0x45,
+    0x4E,
+    0x44,
+    0xAE,
+    0x42,
+    0x60,
+    0x82,
   ]);
   archive.addFile(ArchiveFile('OEBPS/cover.png', png.length, png));
   return Uint8List.fromList(ZipEncoder().encode(archive));
@@ -93,6 +155,11 @@ void main() {
   late AnxCloudApp app;
   late HttpServer server;
   late String baseUrl;
+
+  Map<String, String> binding() => {
+        'x-anx-library': app.db.libraryId,
+        'x-anx-generation': app.db.generation,
+      };
 
   setUp(() async {
     tempDir = Directory.systemTemp.createTempSync('anx_cloud_srv_test_');
@@ -108,7 +175,1282 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  test('auth: cookie CSRF guard, device token issuance, revocation, and rate limit',
+  test(
+      'optional semantic worker: paraphrase, exact terms, different books and second query',
+      () async {
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-a', platform: 'web');
+    final headers = {...binding(), 'authorization': 'Bearer ${device.token}'};
+    Future<String> createBook(String text) async {
+      final r = await http.post(Uri.parse('$baseUrl/api/books/import'),
+          headers: {...headers, 'x-filename': 'same.txt'},
+          body: utf8.encode(text));
+      expect(r.statusCode, 201);
+      return jsonDecode(r.body)['bookKey'];
+    }
+
+    final key = await createBook(
+        '第一章 街上\n下雨的时候，小明出门总是带一把伞。\n第二章 球场\n蓝队赢了比赛，代号Zebra740。\n第三章 书房\n猫咪在窗前打盹。');
+    final other = await createBook('第一章 月亮\n巷子尽头是一家卖雨具的小店。');
+    final model = app.fts.semantic!.model;
+    final word = await app.fts.searchBook(key, 'Zebra740');
+    expect(word.first.snippetMatch, 'Zebra740');
+    final hits = await app.fts.searchBook(key, '如何防止淋湿', model: model);
+    expect(hits.length, greaterThanOrEqualTo(3));
+    expect(hits.first.snippetPost, contains('一把伞'));
+    expect(hits.every((h) => h.bookKey == key), true);
+    expect(
+        (await app.fts.searchBook(key, 'Zebra740', model: model))
+            .first
+            .snippetMatch,
+        'Zebra740');
+    expect(
+        (await app.fts.searchBook(other, '如何防止淋湿', model: model))
+            .every((h) => h.bookKey == other),
+        true);
+    final again = await app.fts.searchBook(key, '如何防止淋湿', model: model);
+    expect(again.first.entityKey, hits.first.entityKey);
+    // Keep relevant sections far apart. The route imports TXT as EPUB.
+    final chapters = [
+      for (var i = 1; i <= 120; i++)
+        '第$i章 观察日志\n' +
+            switch (i) {
+              5 => '人在野外怎样确定方向？这本书的标题抄在目录里，正文已被撕去。',
+              14 => '夜里寒风入窗，船员烧炭取暖，把羊毛毯裹在身上。',
+              42 => '讨论会留下了怎样抵御严寒这个问题，尚未有人回答。',
+              78 => '船工在码头找到了多年失踪的信，密封的信封印有QXZ992。',
+              118 => '老张在荒原迷路，靠指南针辨别东南西北，最终回到了营地。',
+              _ => '清晨编号$i的画家在院子里调色。他把颜料放在桌边，用画笔记录眼前的景象。' * 5,
+            },
+    ];
+    final journal = await createBook(chapters.join('\n'));
+    final count = await app.fts.indexBookIfNeeded(journal);
+    expect(count, greaterThanOrEqualTo(120));
+    final timer = Stopwatch()..start();
+    for (final (question, target) in [
+      ('人在野外怎样确定方向', '指南针'),
+      ('怎样抵御严寒', '羊毛毯'),
+      ('QXZ992', 'QXZ992'),
+    ]) {
+      int rank(List<SearchHit> rows) => rows.indexWhere((h) =>
+          ('${h.snippetPre}${h.snippetMatch}${h.snippetPost}')
+              .contains(target));
+      final keyword = rank(await app.fts.searchBook(journal, question));
+      timer.reset();
+      final found = await app.fts.searchBook(journal, question, model: model);
+      final pos = rank(found);
+      print(
+          '$model $count passages, $question: keyword=${keyword + 1}, hybrid=${pos + 1}, ${timer.elapsedMilliseconds} ms');
+      expect(found.every((h) => h.bookKey == journal), isTrue);
+      expect(pos, greaterThanOrEqualTo(0), reason: question);
+      if (question == 'QXZ992') expect(pos, 0);
+    }
+    await expectLater(
+        app.fts.searchBook(key, 'topic', model: 'other'), throwsStateError);
+  },
+      skip: Platform.environment['ANX_LOCAL_ENCODER'] == null
+          ? 'Optional local ONNX model not configured'
+          : false);
+  test(
+      'trash has one 30-day clock, stale actions fail and a reimport needs the original',
+      () async {
+    final dev =
+        await app.auth.issueDeviceToken(deviceName: 'browser', platform: 'web');
+    final h = {...binding(), 'authorization': 'Bearer ${dev.token}'};
+    final raw = _buildMinimalEpub(title: 'Same', author: 'A');
+    Future<http.Response> send() =>
+        http.post(Uri.parse('$baseUrl/api/books/import'),
+            headers: {...h, 'x-filename': 'test.epub'}, body: raw);
+    final first = jsonDecode((await send()).body);
+    final key = first['bookKey'];
+    final url = Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(key)}');
+    Future<http.Response> change(bool restore, [String? version]) {
+      final headers = {
+        ...h,
+        if (version != null)
+          'x-anx-delete-version': Uri.encodeComponent(version)
+      };
+      return restore
+          ? http.post(Uri.parse('$url/restore'), headers: headers)
+          : http.delete(url, headers: headers);
+    }
+
+    Future<List> trash() async => jsonDecode(
+        (await http.get(Uri.parse('$baseUrl/api/books?deleted=1'), headers: h))
+            .body)['books'];
+    final removed = jsonDecode((await change(false, first['deleteHlc'])).body);
+    expect((await trash()).single['deletedAtMs'], removed['deletedAtMs']);
+    final seq = app.db.latestSeq;
+    expect((await change(false)).statusCode, 200);
+    expect(app.db.latestSeq, seq);
+    expect((await change(true, removed['deleteHlc'])).statusCode, 200);
+    expect((await change(false, first['deleteHlc'])).statusCode, 409);
+    expect((await change(false)).statusCode, 200);
+    expect((await change(true, removed['deleteHlc'])).statusCode, 409);
+    expect((await trash()).single['daysLeft'], 30);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    void age(int ms) => app.db.db.execute(
+        'UPDATE books SET deleted_at_ms=? WHERE book_key=?', [now - ms, key]);
+    age(const Duration(days: 29, hours: 23).inMilliseconds);
+    expect((await trash()).single['daysLeft'], 1);
+    age(const Duration(days: 30).inMilliseconds);
+    expect(await trash(), isEmpty);
+    expect((await change(true)).statusCode, 410);
+    expect(app.db.getBook(key)!.record.isDeleted, true);
+    final imported = await send();
+    expect(imported.statusCode, 201);
+    expect(jsonDecode(imported.body)['isDeleted'], false);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+
+  test(
+      'a wrong edition cannot replace the bound original or deduplicate into another book',
+      () async {
+    final dev = await app.auth
+        .issueDeviceToken(deviceName: 'test', platform: 'android');
+    final h = {...binding(), 'authorization': 'Bearer ${dev.token}'};
+    final first = jsonDecode((await http.post(
+            Uri.parse('$baseUrl/api/books/import'),
+            headers: {...h, 'x-filename': 'first.epub'},
+            body: _buildMinimalEpub(title: 'one', author: 'A')))
+        .body);
+    final key = first['bookKey'];
+    final wrong = _buildMinimalEpub(title: 'two', author: 'B');
+    final sha = sha256.convert(wrong).toString();
+    Future<http.Response> put(String suffix) =>
+        http.put(Uri.parse('$baseUrl/api/blobs/$sha?kind=book$suffix'),
+            headers: {...h, 'x-filename': 'first.epub'}, body: wrong);
+    expect((await put('&bookKey=${Uri.encodeComponent(key)}')).statusCode, 409);
+    expect((await put('')).statusCode, 201);
+    final res = await http.post(Uri.parse('$baseUrl/api/sync/push'),
+        headers: h,
+        body: jsonEncode({
+          'books': [
+            {...first, 'fileSha256': sha}
+          ]
+        }));
+    expect(res.statusCode, 409);
+    expect(app.db.getBook(key)!.fileSha256, first['fileSha256']);
+  });
+
+  test(
+      'model requests separate translation, role, selected memory, skill and scoped book lookup',
+      () async {
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-a', platform: 'web');
+    final headers = {
+      ...binding(),
+      'authorization': 'Bearer ${device.token}',
+      'content-type': 'application/json'
+    };
+    Future<http.Response> post(String path, Map data) =>
+        http.post(Uri.parse('$baseUrl/api/$path'),
+            headers: headers, body: jsonEncode(data));
+    Future<void> put(String path, Map data) async {
+      final r = await http.put(Uri.parse('$baseUrl/api/$path'),
+          headers: headers, body: jsonEncode(data));
+      expect(r.statusCode, 200, reason: r.body);
+    }
+
+    Future<String> createBook(String text) async {
+      final upload = await http.post(Uri.parse('$baseUrl/api/books/import'),
+          headers: {...headers, 'x-filename': 'book.txt'},
+          body: utf8.encode(text));
+      expect(upload.statusCode, 201);
+      return jsonDecode(upload.body)['bookKey'];
+    }
+
+    final key = await createBook('Chapter 1\nRemarkable quay in the old city.');
+    await createBook('Chapter 1\nRemarkable secret in the wrong volume.');
+    await put('reading-data/roles/role1', {
+      'data': {'name': '口吻', 'body': 'ROLE_TEXT'}
+    });
+    await put('reading-data/skills/method1', {
+      'data': {'name': '辨析', 'body': 'SKILL_TEXT'}
+    });
+    final skillRevision = jsonDecode((await http.get(
+                Uri.parse('$baseUrl/api/reading-data/skills'),
+                headers: headers))
+            .body)['items']
+        .single['revision'];
+    await put('reading-data/skills/not-enabled', {
+      'data': {'name': 'Not allowed', 'body': 'private method'}
+    });
+    await put('reading-data/memories/111', {
+      'data': {'text': 'MY_MEMORY', 'tags': <String>[]}
+    });
+    await put('reading-data/memories/112', {
+      'data': {'text': 'OTHER_MEMORY', 'tags': <String>[]}
+    });
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    final requests = <Map>[];
+    final paths = <String>[];
+    final replies = <Object>[];
+    final staleStarted = Completer<void>();
+    final staleRelease = Completer<void>();
+    final delayed = Completer<void>();
+    final resume = Completer<void>();
+    addTearDown(() {
+      if (!staleRelease.isCompleted) staleRelease.complete();
+      if (!delayed.isCompleted) delayed.complete();
+      if (!resume.isCompleted) resume.complete();
+    });
+    upstream.listen((req) async {
+      if (req.uri.path == '/search') {
+        expect(
+            req.headers.value('authorization'), 'Bearer local-fixture-private');
+      }
+      final body = await utf8.decoder.bind(req).join();
+      requests.add(jsonDecode(body) as Map);
+      paths.add(req.uri.path);
+      final reply = replies.isNotEmpty
+          ? replies.removeAt(0)
+          : {'error': 'unexpected call'};
+      if (reply is String && reply.contains('stale-answer')) {
+        staleStarted.complete();
+        await staleRelease.future;
+      }
+      req.response.bufferOutput = false;
+      req.response.headers.contentType = reply is String
+          ? ContentType('text', 'event-stream', charset: 'utf-8')
+          : ContentType.json;
+      req.response.write(reply is String ? reply : jsonEncode(reply));
+      if (reply is String && reply.contains('hold-this-reply')) {
+        await req.response.flush();
+        await delayed.future;
+      }
+      if (reply is String && reply.contains('background-reply')) {
+        await req.response.flush();
+        await resume.future;
+        req.response.write(
+            'data: {"choices":[{"delta":{"content":" complete"}}]}\n\ndata: [DONE]\n\n');
+      }
+      await req.response.close();
+    });
+    Future<void> configure(String protocol, {String model = 'fixture'}) =>
+        put('services/config', {
+          'ai': {
+            'activeProviderId': 'test',
+            'providers': [
+              {
+                'id': 'test',
+                'name': 'Local',
+                'protocol': protocol,
+                'baseUrl': 'http://127.0.0.1:${upstream.port}/v1',
+                'model': model
+              }
+            ]
+          },
+          'translate': {'provider': 'ai'}
+        });
+    final h = app.db.nextServerHlc(nodeId: device.deviceId);
+    await app.db.writeTxn(() => app.db.upsertPreferenceInTxn(
+        prefGroup: 'group_ai',
+        payload: {
+          'entries': {
+            'aiReadingPersona':
+                ThoughtVersions.initial(h, jsonEncode('feynman')).toJson(),
+            'aiRoute_inline': ThoughtVersions.initial(
+                h,
+                jsonEncode(jsonEncode(
+                    {'providerId': 'test', 'model': 'inline-model'}))).toJson(),
+            'aiCustomSystemPrompt':
+                ThoughtVersions.initial(h, jsonEncode('TEST_USER_INSTRUCTION'))
+                    .toJson()
+          }
+        },
+        hlc: h,
+        sourceDevice: device.deviceId));
+    final messages = [
+      {'role': 'user', 'content': 'Tell me about this book'}
+    ];
+    final tr = {
+      'texts': ['a', 'b'],
+      'targetLang': 'zh-CN',
+      'glossary': {'a': '甲'}
+    };
+    const output = '["甲","乙"]';
+    for (final protocol in ['openai', 'responses', 'anthropic', 'gemini']) {
+      await configure(protocol);
+      Object translation(String text) => switch (protocol) {
+            'gemini' => {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'thought': true, 'text': 'hidden'},
+                        {'text': text}
+                      ]
+                    }
+                  }
+                ]
+              },
+            'anthropic' => {
+                'content': [
+                  {'type': 'thinking', 'thinking': 'hidden'},
+                  {'type': 'text', 'text': text}
+                ]
+              },
+            'responses' => {
+                'output': [
+                  {
+                    'type': 'message',
+                    'content': [
+                      {'type': 'output_text', 'text': text}
+                    ]
+                  }
+                ]
+              },
+            _ => {
+                'choices': [
+                  {
+                    'message': {'content': text}
+                  }
+                ]
+              },
+          };
+      replies.add(translation(output));
+      final before = requests.length;
+      final r = await post('translate', tr);
+      expect(r.statusCode, 200, reason: r.body);
+      expect(jsonDecode(r.body)['translations'], ['甲', '乙']);
+      expect(requests, hasLength(before + 1));
+      expect(
+          paths.last,
+          switch (protocol) {
+            'gemini' => '/v1/models/fixture:generateContent',
+            'anthropic' => '/v1/messages',
+            'responses' => '/v1/responses',
+            _ => '/v1/chat/completions'
+          });
+      final input = jsonEncode(requests.last);
+      expect(input, contains('甲'));
+      expect(input, isNot(contains('ROLE_TEXT')));
+      expect(input, isNot(contains('MEMORY')));
+      expect(
+          jsonEncode(requests.last), isNot(contains('TEST_USER_INSTRUCTION')));
+      expect(requests.last.containsKey('tools'), false);
+      expect(jsonDecode((await post('translate', tr)).body)['cachedCount'], 2);
+      expect(requests, hasLength(before + 1));
+      final one = {'text': 'single', 'targetLang': 'zh-CN'};
+      replies.add(translation('["中断'));
+      expect((await post('translate', one)).statusCode, 502);
+      replies.add(translation('["完整"]'));
+      final retry = jsonDecode((await post('translate', one)).body);
+      expect(retry['translation'], '完整');
+      expect(retry['cachedCount'], 0);
+      expect(jsonDecode((await post('translate', one)).body)['cachedCount'], 1);
+      expect(requests, hasLength(before + 3));
+    }
+    await configure('responses', model: 'changed');
+    replies.add({
+      'output': [
+        {
+          'type': 'message',
+          'content': [
+            {'type': 'output_text', 'text': '["甲"]'}
+          ]
+        }
+      ]
+    });
+    expect((await post('translate', tr)).statusCode, 502);
+    replies.add({
+      'output': [
+        {
+          'type': 'message',
+          'content': [
+            {'type': 'output_text', 'text': output}
+          ]
+        }
+      ]
+    });
+    expect(jsonDecode((await post('translate', tr)).body)['cachedCount'], 0);
+    replies.add(
+        'data: {"type":"response.output_text.delta","delta":"公开回答"}\n\ndata: {"type":"response.completed"}\n\n');
+    final basic = await post('ai/chat/stream', {'messages': messages});
+    expect(basic.body, contains('公开回答'));
+    expect(basic.body, contains('event: done'));
+    expect(requests.last.containsKey('tools'), false);
+    expect(jsonEncode(requests.last), contains('Feynman Technique'));
+    expect(jsonEncode(requests.last), contains('TEST_USER_INSTRUCTION'));
+    expect(jsonEncode(requests.last), isNot(contains('MEMORY')));
+    final prev = requests.length;
+    expect(
+        (await post('ai/chat/stream', {
+          'messages': messages,
+          'memory': {'id': '111', 'text': 'obsolete'}
+        }))
+            .statusCode,
+        409);
+    expect(requests.length, prev);
+    await configure('openai');
+    replies.add({
+      'choices': [
+        {
+          'message': {
+            'role': 'assistant',
+            'tool_calls': [
+              {
+                'id': 'a',
+                'type': 'function',
+                'function': {
+                  'name': 'load_reading_skill',
+                  'arguments': '{"skill":"method1"}'
+                }
+              },
+              {
+                'id': 'b',
+                'type': 'function',
+                'function': {
+                  'name': 'search_book',
+                  'arguments': '{"query":"Remarkable"}'
+                }
+              }
+            ]
+          }
+        }
+      ]
+    });
+    replies.add(
+        'data: {"choices":[{"delta":{"content":"quay [1]"}}]}\n\ndata: [DONE]\n\n');
+    final answer = await post('ai/chat/stream', {
+      'messages': messages,
+      'roleId': 'role1',
+      'useSkills': true,
+      'customSkills': {'method1': skillRevision, 'not-enabled': 'old-revision'},
+      'bookKey': key,
+      'memory': {'id': '111', 'text': 'MY_MEMORY'},
+      'searchBook': true,
+    });
+    expect(answer.body, contains('event: done'), reason: answer.body);
+    expect(answer.body, contains('quay'));
+    expect(answer.body, isNot(contains('SKILL_TEXT')));
+    expect(requests.length, prev + 2);
+    final first = jsonEncode(requests[prev]);
+    expect(first, contains('ROLE_TEXT'));
+    expect(first, isNot(contains('Feynman Technique')));
+    expect(first, contains('MY_MEMORY'));
+    expect(first, isNot(contains('OTHER_MEMORY')));
+    expect(first, contains('inspection'));
+    expect(first, isNot(contains('Not allowed')));
+    expect(first, isNot(contains('SKILL_TEXT')));
+    final second = jsonEncode(requests.last);
+    expect(second, contains('SKILL_TEXT'));
+    expect(second, contains('old city'));
+    expect(second, isNot(contains('wrong volume')));
+    expect(requests.last.containsKey('tools'), false);
+    replies.add('data: {"choices":[{"delta":{"content":"unfinished"}}]}\n\n');
+    final partial = await post(
+        'ai/chat/stream', {'messages': messages, 'sessionId': 'partial-web'});
+    expect(partial.body, contains('event: error'));
+    expect(partial.body, isNot(contains('event: done')));
+    expect(
+        app.db.db
+            .select("SELECT * FROM ai_sessions WHERE session_id='partial-web'"),
+        isEmpty);
+    // Opening another page should allow generation to finish. Explicit stop
+    // is scoped to the requesting device and preserves text already sent.
+    Future<Map> seed(String id) async {
+      final r = await http.put(Uri.parse('$baseUrl/api/ai/sessions/$id'),
+          headers: headers,
+          body: jsonEncode({
+            'messages': [
+              {'role': 'user', 'id': 'q', 'content': 'question'}
+            ]
+          }));
+      expect(r.statusCode, 200);
+      final saved = jsonDecode(r.body);
+      return {
+        'sessionId': id,
+        'messages': messages,
+        'persistMessages': saved['session']['messages'],
+        'revision': saved['seq']
+      };
+    }
+
+    replies
+        .add('data: {"choices":[{"delta":{"content":"first fragment"}}]}\n\n');
+    final lost = await post('ai/chat/stream', await seed('interrupted'));
+    expect(lost.body, contains('event: stopped'));
+    expect(lost.body, contains('"interruption":"interrupted"'));
+    final held = await seed('held');
+    replies
+        .add('data: {"choices":[{"delta":{"content":"hold-this-reply"}}]}\n\n');
+    final client = http.Client();
+    addTearDown(client.close);
+    final stream = await client
+        .send(http.Request('POST', Uri.parse('$baseUrl/api/ai/chat/stream'))
+          ..headers.addAll(headers)
+          ..body = jsonEncode(held));
+    String? rid;
+    final lines = <String>[];
+    await for (final line in stream.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .timeout(const Duration(seconds: 5))) {
+      lines.add(line);
+      if (!line.startsWith('data: ')) continue;
+      final data = jsonDecode(line.substring(6));
+      if (data['requestId'] != null) rid = data['requestId'];
+      if (data['text'] == 'hold-this-reply' && data['interruption'] == null) {
+        expect(rid, isNotNull);
+        final second = await app.auth
+            .issueDeviceToken(deviceName: 'other', platform: 'web');
+        final wrong = await http.post(Uri.parse('$baseUrl/api/ai/chat/stop'),
+            headers: {...headers, 'authorization': 'Bearer ${second.token}'},
+            body: jsonEncode({'requestId': rid}));
+        expect(wrong.statusCode, 409);
+        expect(
+            (await post('ai/chat/stop', {'requestId': rid})).statusCode, 200);
+      }
+    }
+    expect(lines, contains('event: stopped'));
+    delayed.complete();
+    final native = app.db
+        .getAiHistoryBundle()['conversations']
+        .singleWhere((doc) => doc['id'] == 'held');
+    expect(native['completed'], false);
+    expect(native['interruption'], 'stopped');
+    expect(native['messages'].last['content'], 'hold-this-reply');
+    final web = app.db
+        .getAiHistoryBundle(web: true)['conversations']
+        .singleWhere((doc) => doc['id'] == 'held');
+    expect(web['readOnly'], false);
+    expect(web['messages'].last['interruption'], 'stopped');
+    await put('ai/sessions/held', {
+      ...web,
+      'messages': [
+        ...web['messages'],
+        {'id': 'follow', 'role': 'user', 'content': 'continue'}
+      ]
+    });
+    final after = app.db
+        .getAiHistoryBundle()['conversations']
+        .singleWhere((doc) => doc['id'] == 'held');
+    expect(after['messages'].length, 3);
+    expect(after.containsKey('interruption'), false);
+    final bg = await seed('background');
+    replies.add(
+        'data: {"choices":[{"delta":{"content":"background-reply"}}]}\n\n');
+    final detached = await client
+        .send(http.Request('POST', Uri.parse('$baseUrl/api/ai/chat/stream'))
+          ..headers.addAll(headers)
+          ..body = jsonEncode(bg));
+    await detached.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .firstWhere((line) => line.contains('background-reply'))
+        .timeout(const Duration(seconds: 5));
+    client.close();
+    resume.complete();
+    bool finished() => app.db.getAiHistoryBundle()['conversations'].any((doc) =>
+        doc['id'] == 'background' &&
+        doc['messages'].last['content'] == 'background-reply complete');
+    for (var i = 0; i < 100 && !finished(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(finished(), isTrue);
+    Future<Map> addPost(String op, String text, String cfi) async {
+      final result = await http.post(
+          Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(key)}/notes'),
+          headers: {...headers, 'x-anx-operation': op},
+          body: jsonEncode({
+            'type': 'thought',
+            'content': 'passage',
+            'readerNote': text,
+            'cfi': cfi
+          }));
+      expect(result.statusCode, 201, reason: result.body);
+      return jsonDecode(result.body);
+    }
+
+    Map prompt(String op, String text) => {
+          'thought': {'operationId': op, 'cfi': 'cfi1'},
+          'scope': 'thought',
+          'bookKey': key,
+          'messages': [
+            {'role': 'user', 'content': text}
+          ]
+        };
+    const q = '@AI why?';
+    const op = 'web-operation-00001';
+    const op2 = 'web-operation-00002';
+    const op3 = 'web-operation-00003';
+    final ordinary = await addPost(op, 'first-floor', 'cfi1');
+    await addPost(op2, 'other-place', 'cfi2');
+    final mine = await addPost(op3, q, 'cfi1');
+    final calls = requests.length;
+    expect((await post('ai/chat/stream', prompt(op, 'first-floor'))).statusCode,
+        409);
+    expect(
+        (await post('ai/chat/stream', prompt(op2, 'other-place'))).statusCode,
+        409);
+    expect(requests, hasLength(calls));
+    replies.add(
+        'data: {"choices":[{"delta":{"content":"stale-answer"}}]}\n\ndata: [DONE]\n\n');
+    final response = post('ai/chat/stream', prompt(op3, q));
+    await staleStarted.future.timeout(const Duration(seconds: 5));
+    final peer = await app.auth
+        .issueDeviceToken(deviceName: 'other-reader', platform: 'android');
+    final changed = await http.put(
+        Uri.parse('$baseUrl/api/notes/${Uri.encodeComponent(mine['noteKey'])}'),
+        headers: {
+          ...headers,
+          'authorization': 'Bearer ${peer.token}',
+          'x-anx-base-seq': mine['serverSeq'].toString()
+        },
+        body: jsonEncode({'readerNote': 'edited', 'branch': {}}));
+    expect(changed.statusCode, 200, reason: changed.body);
+    staleRelease.complete();
+    expect((await response).body, contains('event: error'));
+    expect(
+        app.db.listNotes(bookKey: key).any((n) => n.record.isAiThought), false);
+    expect(requests.last['model'], 'inline-model');
+    expect(jsonEncode(requests.last), contains(ordinary['readerNote']));
+    expect(jsonEncode(requests.last), isNot(contains('other-place')));
+    expect(jsonEncode(requests.last), isNot(contains('MY_MEMORY')));
+    expect(requests.last.containsKey('tools'), false);
+    expect((await post('ai/chat/stream', prompt(op3, q))).statusCode, 409);
+    expect(requests, hasLength(calls + 1));
+    // Two roles on one local HTTP fixture. Never contact an external service.
+    await put('services/config', {
+      'ai': {
+        'activeProviderId': 'test',
+        'providers': [
+          for (final name in ['test', 'worker'])
+            {
+              'id': name,
+              'name': name,
+              'protocol': 'openai',
+              'baseUrl': 'http://127.0.0.1:${upstream.port}/v1',
+              'model': name,
+              'contextLimit': 64000
+            }
+        ]
+      }
+    });
+    Future<Map> saveTurn(String id, String question) async {
+      final r = await http.put(Uri.parse('$baseUrl/api/ai/sessions/$id'),
+          headers: headers,
+          body: jsonEncode({
+            'bookKey': key,
+            'messages': [
+              {
+                'role': 'user',
+                'content': 'private earlier turn',
+                'id': 'user1'
+              },
+              {
+                'role': 'assistant',
+                'content': 'private assistant text',
+                'id': 'assistant1'
+              },
+              {'role': 'user', 'content': question, 'id': 'user2'}
+            ]
+          }));
+      expect(r.statusCode, 200, reason: r.body);
+      return {
+        'sessionId': id,
+        'revision': jsonDecode(r.body)['seq'],
+        'bookKey': key,
+        'messages': [
+          {'role': 'user', 'content': 'stale forged context'}
+        ]
+      };
+    }
+
+    String sse(String s) => 'data: ${jsonEncode({
+              'choices': [
+                {
+                  'delta': {'content': s}
+                }
+              ]
+            })}\n\ndata: [DONE]\n\n';
+    final turn =
+        await saveTurn('book-worker', 'I prefer concise explanations.');
+    final n = requests.length;
+    expect(
+        (await post('ai/chat/stream', {...turn, 'bookAgent': 'worker'}))
+            .statusCode,
+        400);
+    expect(
+        (await post('ai/chat/stream', {...turn, 'memoryAgent': 'removed'}))
+            .statusCode,
+        400);
+    expect(requests.length, n);
+    replies.addAll([
+      {
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': 'b',
+                  'type': 'function',
+                  'function': {
+                    'name': 'search_book',
+                    'arguments': '{"query":"Remarkable"}'
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      sse('{"select":[1]}'),
+      sse('Answer [1]'),
+      sse('{"selected":[0]}')
+    ]);
+    final savedTurn = await post('ai/chat/stream', {
+      ...turn,
+      'searchBook': true,
+      'bookAgent': 'worker',
+      'memoryAgent': 'worker',
+      'roleId': 'role1'
+    });
+    expect(savedTurn.body, contains('event: memory'), reason: savedTurn.body);
+    expect(savedTurn.body, contains('event: done'));
+    final upstreamCalls = requests.skip(n).toList();
+    expect(upstreamCalls, hasLength(4));
+    expect(jsonEncode(upstreamCalls.first), contains('private earlier turn'));
+    expect(jsonEncode(upstreamCalls), isNot(contains('stale forged context')));
+    expect(jsonEncode(upstreamCalls[1]), contains('quay'));
+    expect(jsonEncode(upstreamCalls[2]), contains('quay'));
+    expect(jsonEncode(upstreamCalls), isNot(contains('wrong volume')));
+    for (final req in [upstreamCalls[1], upstreamCalls[3]]) {
+      expect(req['model'], 'worker');
+      expect(req.containsKey('tools'), false);
+      for (final excluded in [
+        'private earlier turn',
+        'private assistant text',
+        'ROLE_TEXT',
+        'TEST_USER_INSTRUCTION',
+        'MY_MEMORY',
+        'Answer [1]'
+      ]) {
+        expect(jsonEncode(req), isNot(contains(excluded)));
+      }
+    }
+    expect(jsonEncode(upstreamCalls[3]), isNot(contains('quay')));
+    expect(jsonEncode(app.db.getReadingDataRecords('memories')),
+        contains('I prefer concise explanations.'));
+    final plainTurn = await saveTurn('private-discussion', 'first-floor');
+    replies.add(sse('no access'));
+    final plainReply =
+        await post('ai/chat/stream', {...plainTurn, 'scope': 'notes'});
+    expect(plainReply.body, contains('event: done'));
+    expect(jsonEncode(requests.last), isNot(contains('读者想法：first-floor')));
+    expect(
+        (await post('ai/chat/stream',
+                {...plainTurn, 'scope': 'notes', 'discussionGrant': 'other'}))
+            .statusCode,
+        isNot(200));
+    final notesTurn = await saveTurn('notes-worker', 'first-floor');
+    replies.add(sse('note reply'));
+    final notesReply = await post('ai/chat/stream',
+        {...notesTurn, 'scope': 'notes', 'discussionGrant': key});
+    expect(notesReply.body, contains('event: done'), reason: notesReply.body);
+    expect(jsonEncode(requests.last), contains('读者想法：first-floor'));
+    expect(jsonEncode(requests.last), isNot(contains('other-place')));
+    expect((await post('ai/compress', {...turn, 'tip': 2})).statusCode, 409);
+    expect(requests, hasLength(n + 6));
+    final compact = await saveTurn('to-compact', 'protected new question');
+    replies.add(sse('earlier conversation'));
+    final summary = await post('ai/compress', {...compact, 'tip': 2});
+    expect(jsonDecode(summary.body)['throughId'], 'assistant1',
+        reason: summary.body);
+    expect(
+        jsonEncode(requests.last), isNot(contains('protected new question')));
+    expect(jsonEncode(requests.last), contains('private earlier turn'));
+    expect(jsonEncode(requests.last), isNot(contains('stale forged context')));
+    final endpoint = 'http://127.0.0.1:${upstream.port}/search';
+    final searchConfig =
+        await http.put(Uri.parse('$baseUrl/api/services/config'),
+            headers: headers,
+            body: jsonEncode({
+              'search': {'baseUrl': endpoint, 'apiKey': 'local-fixture-private'}
+            }));
+    expect(searchConfig.statusCode, 200);
+    expect(searchConfig.body, isNot(contains('local-fixture-private')));
+    expect(
+        jsonDecode(searchConfig.body)['config']['search']['hasApiKey'], true);
+    final webTurn = await saveTurn('internet', 'how was it published?');
+    final beforeWeb = requests.length;
+    expect(
+        (await post('ai/chat/stream', {...webTurn, 'webAgent': 'worker'}))
+            .statusCode,
+        400);
+    expect(
+        (await post('ai/chat/stream',
+                {...webTurn, 'webSearch': 'https://different.invalid/search'}))
+            .statusCode,
+        409);
+    expect(requests, hasLength(beforeWeb));
+    replies.addAll([
+      {
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': 'web-1',
+                  'type': 'function',
+                  'function': {
+                    'name': 'search_web',
+                    'arguments': '{"query":"public bibliography"}'
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        'results': [
+          {
+            'url': 'https://source.example/book',
+            'title': 'Catalogue',
+            'content': 'book date'
+          },
+          {
+            'url': 'https://ignore.example',
+            'title': 'Other',
+            'content': 'discarded-result'
+          },
+          {'url': 'file:///hidden', 'content': 'private-data'}
+        ]
+      },
+      sse('{"select":[1]}'),
+      sse('public result')
+    ]);
+    final webReply = await post('ai/chat/stream',
+        {...webTurn, 'webAgent': 'worker', 'webSearch': endpoint});
+    expect(webReply.body, contains('event: done'), reason: webReply.body);
+    expect(paths[beforeWeb + 1], '/search');
+    expect(requests[beforeWeb + 1],
+        {'query': 'public bibliography', 'max_results': 5});
+    expect(requests[beforeWeb + 2]['model'], 'worker');
+    expect(requests[beforeWeb + 2].containsKey('tools'), false);
+    expect(jsonEncode(requests[beforeWeb + 2]),
+        isNot(contains('private earlier turn')));
+    expect(
+        jsonEncode(requests[beforeWeb + 2]), isNot(contains('private-data')));
+    expect(jsonEncode(requests.last), isNot(contains('discarded-result')));
+    expect(jsonEncode(requests.last), contains('https://source.example/book'));
+    expect(jsonEncode(requests.last), isNot(contains('local-fixture-private')));
+    final newSearch = await http.put(Uri.parse('$baseUrl/api/services/config'),
+        headers: headers,
+        body: jsonEncode({
+          'search': {'baseUrl': 'https://updated.example/search'}
+        }));
+    expect(jsonDecode(newSearch.body)['config']['search']['hasApiKey'], false);
+    final beforeUnavailable = requests.length;
+    final next = app.db.nextServerHlc(nodeId: device.deviceId);
+    await app.db.writeTxn(() => app.db.upsertPreferenceInTxn(
+        prefGroup: 'group_ai',
+        payload: {
+          'entries': {
+            for (final scene in ['translate', 'chat'])
+              'aiRoute_$scene': ThoughtVersions.initial(
+                  next,
+                  jsonEncode(jsonEncode({
+                    'providerId': scene == 'chat' ? 'unavailable' : 'test',
+                    'model': 'translator'
+                  }))).toJson()
+          }
+        },
+        hlc: next,
+        sourceDevice: device.deviceId));
+    expect(
+        (await post('ai/chat/stream', {'messages': messages})).statusCode, 400);
+    expect(requests, hasLength(beforeUnavailable));
+    replies.add({
+      'choices': [
+        {
+          'message': {'content': output}
+        }
+      ]
+    });
+    expect(jsonDecode((await post('translate', tr)).body)['cachedCount'], 0);
+    expect(requests.last['model'], 'translator');
+    final cfg = jsonDecode((await http
+            .get(Uri.parse('$baseUrl/api/services/config'), headers: headers))
+        .body);
+    expect(cfg['ai']['scenes']['chat'], isNull);
+    expect(cfg['ai']['scenes']['translate'],
+        {'id': 'test', 'model': 'translator'});
+    expect(replies, isEmpty);
+  });
+
+  test(
+      'editing a thought checks nested replies, other anchors and late mobile writes',
+      () async {
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-a', platform: 'web');
+    final headers = {
+      ...binding(),
+      'authorization': 'Bearer ${device.token}',
+      'content-type': 'application/json'
+    };
+    final upload = await http.post(Uri.parse('$baseUrl/api/books/import'),
+        headers: {...headers, 'x-filename': 'book.txt'},
+        body: utf8.encode('Chapter 1\nJust a test'));
+    final key = jsonDecode(upload.body)['bookKey'];
+    final url =
+        Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(key)}/notes');
+    Future<Map> add(String body,
+        {String? parent, String cfi = 'same', int status = 201}) async {
+      final r = await http.post(url,
+          headers: headers,
+          body: jsonEncode({
+            'type': 'thought',
+            'content': 'quote',
+            'cfi': cfi,
+            'readerNote': body,
+            if (parent != null) 'replyTo': parent,
+            'isAi': body == 'AI'
+          }));
+      expect(r.statusCode, status, reason: r.body);
+      return jsonDecode(r.body);
+    }
+
+    final root = await add('first'), other = await add('another');
+    final reply = await add('AI', parent: root['thoughtId']);
+    expect(reply['isAiThought'], true);
+    await add('bad', parent: root['thoughtId'], cfi: 'different', status: 409);
+    final stale = {reply['noteKey']: reply['serverSeq']};
+    final nested = await add('late', parent: reply['thoughtId']);
+    final path = Uri.parse('$baseUrl/api/notes/${root['noteKey']}');
+    Future<http.Response> edit(Map branch) => http.put(path,
+        headers: {...headers, 'x-anx-base-seq': '${root['serverSeq']}'},
+        body: jsonEncode({'readerNote': 'edited', 'branch': branch}));
+    expect((await edit(stale)).statusCode, 409);
+    expect(app.db.listNotes(), hasLength(4));
+    expect(
+        (await edit({...stale, nested['noteKey']: nested['serverSeq']}))
+            .statusCode,
+        200);
+    expect(app.db.listNotes().map((n) => n.record.readerNote),
+        unorderedEquals(['edited', 'another']));
+    await add('orphan', parent: reply['thoughtId'], status: 409);
+    final again = await add('again', parent: root['thoughtId']);
+    expect((await http.delete(path, headers: headers)).statusCode, 409);
+    expect(
+        (await http.delete(path,
+                headers: headers,
+                body: jsonEncode({
+                  'branch': {again['noteKey']: again['serverSeq']}
+                })))
+            .statusCode,
+        200);
+    expect(app.db.listNotes().single.record.noteKey, other['noteKey']);
+  });
+
+  test('lost acknowledgements, stale edits, and delayed progress replay',
+      () async {
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'web-a', platform: 'web');
+    final headers = {
+      ...binding(),
+      'authorization': 'Bearer ${device.token}',
+      'content-type': 'application/json'
+    };
+    final upload = await http.post(Uri.parse('$baseUrl/api/books/import'),
+        headers: {...headers, 'x-filename': 'book.txt'},
+        body: utf8.encode('Chapter 1\nJust a test'));
+    expect(upload.statusCode, 201);
+    final key = jsonDecode(upload.body)['bookKey'];
+    final url = '$baseUrl/api/books/${Uri.encodeComponent(key)}';
+    final op = {...headers, 'x-anx-operation': 'test-web-00000001'};
+    Future<http.Response> send(String body) =>
+        http.post(Uri.parse('$url/notes'),
+            headers: op,
+            body: jsonEncode({
+              'type': 'thought',
+              'content': 'source',
+              'readerNote': body,
+              'cfi': 'cfi1'
+            }));
+    final results = await Future.wait([send('first'), send('first')]);
+    expect(results.map((e) => e.statusCode), unorderedEquals([200, 201]));
+    final note = app.db.listNotes().single;
+    final path = Uri.parse('$baseUrl/api/notes/${note.record.noteKey}');
+    expect((await send('different')).statusCode, 409);
+    final update = {
+      ...headers,
+      'x-anx-operation': 'test-web-00000002',
+      'x-anx-base-seq': '${note.serverSeq}'
+    };
+    Future<http.Response> edit() => http.put(path,
+        headers: update,
+        body: jsonEncode({'bookKey': key, 'readerNote': 'second'}));
+    expect((await edit()).statusCode, 200);
+    final n = app.db.latestSeq;
+    expect((await edit()).statusCode, 200);
+    expect((await send('first')).statusCode, 200);
+    expect(
+        (await http.delete(path,
+                headers: {...update, 'x-anx-operation': 'test-web-00000003'}))
+            .statusCode,
+        409);
+    expect(app.db.latestSeq, n);
+    expect(app.db.listNotes().single.record.readerNote, 'second');
+    final current = app.db.listNotes().single.serverSeq;
+    final del = {
+      ...headers,
+      'x-anx-operation': 'test-web-00000004',
+      'x-anx-base-seq': '$current'
+    };
+    expect((await http.delete(path, headers: del)).statusCode, 200);
+    final after = app.db.latestSeq;
+    expect((await edit()).statusCode, 200);
+    expect((await http.delete(path, headers: del)).statusCode, 200);
+    expect(app.db.latestSeq, after);
+    expect(app.db.listNotes(), isEmpty);
+    const tab = '1234567890abcdef1234567890abcdef';
+    Future<Map<String, dynamic>> read(String pos, DateTime at,
+        {String? resolve, String? base}) async {
+      final r = await http.patch(Uri.parse('$url/progress'),
+          headers: {...headers, 'x-anx-tab': tab},
+          body: jsonEncode({
+            'lastReadPosition': pos,
+            'readingPercentage': 0.4,
+            'readAt': at.toIso8601String(),
+            if (resolve != null) 'resolveProgressHlc': resolve,
+            if (base != null) 'baseProgressHlc': base,
+          }));
+      expect(r.statusCode, 200);
+      return jsonDecode(r.body);
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final now = DateTime.now().toUtc();
+    final before = now.subtract(const Duration(minutes: 1));
+    final event = app.eventBus
+        .subscribe(currentSeq: app.db.latestSeq)
+        .map(utf8.decode)
+        .firstWhere((frame) => frame.contains('book.progress'));
+    final newer = await read('newer', now);
+    expect(await event.timeout(const Duration(seconds: 2)),
+        contains('"sourceTab":"$tab"'));
+    final seq = app.db.latestSeq;
+    final stale = await read('older', before);
+    expect(stale['lastReadPosition'], 'newer');
+    expect(stale['progressHlc'], newer['progressHlc']);
+    await read('newer', now);
+    expect(app.db.latestSeq, seq);
+    expect(app.db.getBook(key)!.record.lastReadPosition, 'newer');
+
+    final choice = await read('older', before, resolve: stale['progressHlc']);
+    expect(choice['lastReadPosition'], 'older');
+    expect(choice['progressHlc'], isNot(stale['progressHlc']));
+    final chosenSeq = app.db.latestSeq;
+    final late = await read(
+        'later but stale', now.add(const Duration(hours: 1)),
+        base: newer['progressHlc']);
+    expect(late['lastReadPosition'], 'older');
+    // A lost response and another tab's obsolete choice must both be safe.
+    await read('older', before, resolve: stale['progressHlc']);
+    final outdated = await read('other', now, resolve: stale['progressHlc']);
+    expect(outdated['lastReadPosition'], 'older');
+    expect(app.db.latestSeq, chosenSeq);
+    for (var i = 0; i < 2; i++) {
+      final r = await http.post(Uri.parse('$url/reading-time'),
+          headers: headers,
+          body: jsonEncode({
+            'deltaSeconds': 8,
+            'date': '2026-03-01',
+            'idempotencyKey': 'time-lost-response'
+          }));
+      expect(r.statusCode, 200);
+    }
+    expect(app.db.getBook(key)!.totalReadingSeconds, 8);
+  });
+
+  test(
+      'web TXT keeps raw bytes and emits a portable EPUB, repeat import preserves progress and trash',
+      () async {
+    final device =
+        await app.auth.issueDeviceToken(deviceName: 'browser', platform: 'web');
+    final headers = {...binding(), 'authorization': 'Bearer ${device.token}'};
+    Future<http.Response> send(String name, List<int> data) =>
+        http.post(Uri.parse('$baseUrl/api/books/import'),
+            headers: {
+              ...headers,
+              'x-filename': Uri.encodeComponent(name),
+              'content-type': 'application/octet-stream'
+            },
+            body: data);
+    const name = r'C:\folder\同名:旧书.txt';
+    final input =
+        utf8.encode('第十二章 开始\r\n他说 A < B & C。\r\nChapter 13 Next\nhello');
+    final first = await send(name, input);
+    expect(first.statusCode, 201, reason: first.body);
+    final book = jsonDecode(first.body);
+    final key = book['bookKey'];
+    final url = '$baseUrl/api/books/${Uri.encodeComponent(key)}';
+    final digest = md5.convert(input).toString();
+    expect(key, 'md5:$digest');
+    expect(book['format'], 'epub');
+    expect(book['filePath'], matches(r'^file/[a-f0-9]{64}\.epub$'));
+    final epub =
+        await http.get(Uri.parse('$url/file/book.epub'), headers: headers);
+    expect(epub.statusCode, 200);
+    final archive = ZipDecoder().decodeBytes(epub.bodyBytes, verify: true);
+    String content(String path) => utf8.decode(archive.findFile(path)!.content);
+    expect(content('META-INF/anx-txt.md5'), digest);
+    expect(content('OEBPS/xhtml/0.xhtml'), contains('A &lt; B &amp; C'));
+    expect(content('OEBPS/xhtml/1.xhtml'), contains('Chapter 13 Next'));
+    final original =
+        await http.get(Uri.parse('$url/original'), headers: headers);
+    expect(original.bodyBytes, input);
+    expect(original.headers['content-disposition'], isNot(contains('folder')));
+    final patch = await http.patch(Uri.parse('$url/progress'),
+        headers: {...headers, 'content-type': 'application/json'},
+        body: jsonEncode(
+            {'readingPercentage': 0.48, 'lastReadPosition': 'pos-48'}));
+    expect(patch.statusCode, 200);
+    final n = app.db.latestSeq;
+    final again = await send('renamed.txt', input);
+    expect(again.statusCode, 200);
+    expect(jsonDecode(again.body)['readingPercentage'], 0.48);
+    expect(app.db.latestSeq, n);
+    final other = jsonDecode((await send(name, utf8.encode('另一版本的正文'))).body);
+    expect(other['filePath'], isNot(book['filePath']));
+    expect(other['bookKey'], isNot(key));
+    expect(
+        (await http.delete(Uri.parse(url), headers: headers)).statusCode, 200);
+    expect(jsonDecode((await send(name, input)).body)['isDeleted'], true);
+    expect((await send('empty.txt', utf8.encode(' \n'))).statusCode, 400);
+    expect((await send('fake.any', input)).statusCode, 400);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+
+  test(
+      'preview creates no device, stale bindings cannot write, old private groups cannot leak',
+      () async {
+    Future<http.Response> auth(String mode, {String? generation}) =>
+        http.post(Uri.parse('$baseUrl/api/auth/login'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({
+              'password': 'SuperSecretPass123!',
+              'mode': mode,
+              if (generation != null) ...{
+                'libraryId': app.db.libraryId,
+                'generation': generation
+              }
+            }));
+    final preview = await auth('preview');
+    expect(preview.statusCode, 200);
+    expect(jsonDecode(preview.body), isNot(contains('token')));
+    expect(preview.headers['set-cookie'], isNull);
+    expect((await auth('device', generation: 'stale')).statusCode, 409);
+    expect(app.db.db.select('SELECT * FROM devices'), isEmpty);
+    final token = jsonDecode(
+        (await auth('device', generation: app.db.generation)).body)['token'];
+    final headers = {
+      ...binding(),
+      'authorization': 'Bearer $token',
+      'content-type': 'application/json'
+    };
+    final uri = Uri.parse('$baseUrl/api/sync/preferences/group_search');
+    final before = app.db.latestSeq;
+    for (final field in binding().keys) {
+      final result = await http.put(uri,
+          headers: {...headers, field: 'stale'}, body: '{}');
+      expect(result.statusCode, 409);
+    }
+    expect(app.db.latestSeq, before);
+    for (final kind in ['book_memories', 'book_methods', 'topics']) {
+      for (final path in ['sync/reading-data/$kind', 'reading-data/$kind/id']) {
+        final res = await http.put(Uri.parse('$baseUrl/api/$path'),
+            headers: headers, body: '{}');
+        expect(res.statusCode, 410);
+      }
+    }
+    final archive = Uri.parse('$baseUrl/api/legacy-reading');
+    expect(
+        jsonDecode((await http.get(archive, headers: headers)).body)['items'],
+        isEmpty);
+    final original =
+        jsonEncode({'bookKey': 'book-42', 'body': 'original note'});
+    await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+        kind: 'topics',
+        incomingRecords: {
+          'saved': ThoughtVersions.initial(
+                  app.db.nextServerHlc(nodeId: 'old'), original)
+              .toJson(),
+          'deleted':
+              ThoughtVersions.initial(app.db.nextServerHlc(nodeId: 'old'), null)
+                  .toJson(),
+        },
+        sourceDevice: 'old'));
+    final items =
+        jsonDecode((await http.get(archive, headers: headers)).body)['items']
+            as List;
+    expect(items.single['id'], 'saved');
+    expect(items.single['versions'], [original]);
+    expect(jsonDecode(items.single['source'])['heads'].values.single, original);
+    expect(
+        (await http.delete(Uri.parse('$baseUrl/api/reading-data/topics/saved'),
+                headers: headers))
+            .statusCode,
+        410);
+    for (final name in [
+      'group_search',
+      'group_credentials',
+      'legacy_settings'
+    ]) {
+      await app.db.writeTxn(() => app.db.upsertPreferenceInTxn(
+          prefGroup: name,
+          payload: {
+            'entries': {
+              'httpProxyHost': 'user:fixture-secret@proxy.test',
+              'endpoint': 'https://user:fixture-secret@example.org',
+              's3Info': {'secretAccessKey': 'fixture-secret'},
+              for (final field in ['refreshToken', 'secretKey', 'X-API-Key'])
+                field: jsonEncode({
+                  'heads': {field: 'fixture-secret'}
+                }),
+              'ttsVolume': 0.5,
+              'aiProviders': 'fixture-secret',
+              'search': {
+                'heads': [
+                  {
+                    'value': jsonEncode({'api_key': 'fixture-secret'})
+                  }
+                ]
+              }
+            }
+          },
+          hlc: app.db.nextServerHlc(nodeId: 'old'),
+          sourceDevice: 'old'));
+    }
+    for (final path in [
+      'preferences/all',
+      'preferences',
+      'sync/preferences/group_search',
+      'sync/preferences/legacy_settings',
+      'sync/preferences/group_credentials',
+      'sync/preferences/_cloud_services'
+    ]) {
+      final res =
+          await http.get(Uri.parse('$baseUrl/api/$path'), headers: headers);
+      expect(
+          res.statusCode,
+          path.endsWith('credentials') || path.endsWith('_cloud_services')
+              ? 400
+              : 200,
+          reason: path);
+      expect(res.body, isNot(contains('fixture-secret')), reason: path);
+    }
+  });
+
+  test(
+      'auth: cookie CSRF guard, device token issuance, revocation, and rate limit',
       () async {
     // Unauthenticated API rejected
     final unauth = await http.get(Uri.parse('$baseUrl/api/books'));
@@ -133,6 +1475,28 @@ void main() {
     );
     expect(meRes.statusCode, 200);
 
+    for (final path in [
+      'events',
+      'books',
+      'books/example/cover',
+      'books/example/file/test.epub',
+      'comics/example/page/0'
+    ]) {
+      final missing = await http.get(Uri.parse('$baseUrl/api/$path'),
+          headers: {'cookie': cookiePair});
+      expect(missing.statusCode, 409);
+      final stale = await http.get(
+          Uri.parse(
+              '$baseUrl/api/$path?libraryId=${app.db.libraryId}&generation=other'),
+          headers: {'cookie': cookiePair});
+      expect(stale.statusCode, 409);
+    }
+    final pinned = await http.get(
+        Uri.parse(
+            '$baseUrl/api/books?libraryId=${app.db.libraryId}&generation=${app.db.generation}'),
+        headers: {'cookie': cookiePair});
+    expect(pinned.statusCode, 200);
+
     // Cookie POST without X-Anx-Client rejected (CSRF defense)
     final csrfBlocked = await http.post(
       Uri.parse('$baseUrl/api/tags'),
@@ -146,6 +1510,7 @@ void main() {
       Uri.parse('$baseUrl/api/tags'),
       headers: {
         'cookie': cookiePair,
+        ...binding(),
         'x-anx-client': 'web',
         'content-type': 'application/json',
       },
@@ -172,23 +1537,45 @@ void main() {
 
     final devOk = await http.get(
       Uri.parse('$baseUrl/api/sync/status'),
-      headers: {'authorization': 'Bearer $token'},
+      headers: {...binding(), 'authorization': 'Bearer $token'},
     );
     expect(devOk.statusCode, 200);
 
     // Revoke device from Web session -> Bearer token immediately returns 401
     final revokeRes = await http.delete(
       Uri.parse('$baseUrl/api/devices/$devId'),
-      headers: {'cookie': cookiePair, 'x-anx-client': 'web'},
+      headers: {...binding(), 'cookie': cookiePair, 'x-anx-client': 'web'},
     );
     expect(revokeRes.statusCode, 200);
 
     final devRevoked = await http.get(
       Uri.parse('$baseUrl/api/sync/status'),
-      headers: {'authorization': 'Bearer $token'},
+      headers: {...binding(), 'authorization': 'Bearer $token'},
     );
     expect(devRevoked.statusCode, 401);
 
+    final openClient = http.Client();
+    addTearDown(openClient.close);
+    final events = await openClient.send(
+        http.Request('GET', Uri.parse('$baseUrl/api/events'))
+          ..headers.addAll({...binding(), 'cookie': cookiePair}));
+    expect(events.statusCode, 200);
+    final received = events.stream.bytesToString();
+    final logout = await http.post(Uri.parse('$baseUrl/api/auth/logout'),
+        headers: {...binding(), 'cookie': cookiePair, 'x-anx-client': 'web'});
+    expect(logout.statusCode, 200);
+    expect(app.auth.listDevices().where((d) => d['revoked'] != true), isEmpty);
+    app.eventBus.publish(const CloudSyncEvent(
+        seq: 88,
+        sourceDevice: 'other',
+        sourceName: 'later',
+        timestampMs: 1,
+        changes: [
+          {'type': 'books'}
+        ]));
+    final frames = await received.timeout(const Duration(seconds: 3));
+    expect(frames, contains('event: ready'));
+    expect(frames, isNot(contains('later')));
     // Rate limit after 5 bad passwords
     for (var i = 0; i < 5; i++) {
       final bad = await http.post(
@@ -200,15 +1587,62 @@ void main() {
     }
     final limited = await http.post(
       Uri.parse('$baseUrl/api/auth/login'),
-      headers: {'content-type': 'application/json'},
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': '192.0.2.1'
+      },
       body: jsonEncode({'password': 'wrong-again'}),
     );
     expect(limited.statusCode, 429);
   });
 
-  test('books, Range stream, reading time idempotency, conflict thoughts, delta sync, SSE & backup',
+  test('lost service key leaves books available and requires explicit reset',
       () async {
-    Future<Map<String, dynamic>> loginDevice(String name, String platform) async {
+    final login = await http.post(Uri.parse('$baseUrl/api/auth/login'),
+        headers: {'content-type': 'application/json'},
+        body:
+            jsonEncode({'mode': 'device', 'password': 'SuperSecretPass123!'}));
+    final headers = {
+      ...binding(),
+      'authorization': 'Bearer ${jsonDecode(login.body)['token']}',
+      'content-type': 'application/json'
+    };
+    final config = Uri.parse('$baseUrl/api/services/config');
+    final reset = Uri.parse('$config/reset-locked');
+    expect(
+        (await http.put(config, headers: headers, body: '{}')).statusCode, 200);
+    final key = File(p.join(tempDir.path, 'data', 'secrets', 'services.key'));
+    final original = key.readAsBytesSync();
+    key.deleteSync();
+    expect((await http.get(config, headers: headers)).statusCode, 503);
+    expect(
+        (await http.put(config, headers: headers, body: '{}')).statusCode, 503);
+    expect(
+        (await http.get(Uri.parse('$baseUrl/api/books'), headers: headers))
+            .statusCode,
+        200);
+    expect(
+        (await http.post(reset, headers: headers, body: '{}')).statusCode, 400);
+    expect(key.existsSync(), isFalse);
+    key.writeAsBytesSync(original);
+    expect((await http.get(config, headers: headers)).statusCode, 200);
+    key.deleteSync();
+    Future<http.Response> confirm() => http.post(reset,
+        headers: headers, body: jsonEncode({'confirmReset': true}));
+    key.writeAsBytesSync([1, 2, 3]);
+    expect((await confirm()).statusCode, 503);
+    expect(key.readAsBytesSync(), [1, 2, 3]);
+    key.deleteSync();
+    expect((await confirm()).statusCode, 200);
+    expect((await confirm()).statusCode, 409);
+    expect((await http.get(config, headers: headers)).statusCode, 200);
+  });
+
+  test(
+      'books, Range stream, reading time idempotency, conflict thoughts, delta sync, SSE & backup',
+      () async {
+    Future<Map<String, dynamic>> loginDevice(
+        String name, String platform) async {
       final res = await http.post(
         Uri.parse('$baseUrl/api/auth/login'),
         headers: {'content-type': 'application/json'},
@@ -225,10 +1659,12 @@ void main() {
     final webDev = await loginDevice('Web Chrome', 'web');
     final phoneDev = await loginDevice('Pixel Phone', 'android');
     final webHeaders = {
+      ...binding(),
       'authorization': 'Bearer ${webDev['token']}',
       'content-type': 'application/json',
     };
     final phoneHeaders = {
+      ...binding(),
       'authorization': 'Bearer ${phoneDev['token']}',
       'content-type': 'application/json',
     };
@@ -238,6 +1674,7 @@ void main() {
     final importRes = await http.post(
       Uri.parse('$baseUrl/api/books/import'),
       headers: {
+        ...binding(),
         'authorization': 'Bearer ${webDev['token']}',
         'x-filename': Uri.encodeComponent('山中来信.epub'),
         'content-type': 'application/epub+zip',
@@ -257,6 +1694,7 @@ void main() {
     final rangeRes = await http.get(
       Uri.parse('$baseUrl/api/books/$encodedKey/file/book.epub'),
       headers: {
+        ...binding(),
         'authorization': 'Bearer ${webDev['token']}',
         'range': 'bytes=0-15',
       },
@@ -269,6 +1707,7 @@ void main() {
     final notMod = await http.get(
       Uri.parse('$baseUrl/api/books/$encodedKey/file/book.epub'),
       headers: {
+        ...binding(),
         'authorization': 'Bearer ${webDev['token']}',
         'if-none-match': etag,
       },
@@ -278,6 +1717,7 @@ void main() {
     // 3. Subscribe to SSE before phone pushes progress
     final sseClient = http.Client();
     final sseReq = http.Request('GET', Uri.parse('$baseUrl/api/events'))
+      ..headers.addAll(binding())
       ..headers['authorization'] = 'Bearer ${webDev['token']}';
     final sseStream = await sseClient.send(sseReq);
     final sseCompleter = Completer<String>();
@@ -332,7 +1772,8 @@ void main() {
     expect(app.db.latestSeq, seqAfterPush);
 
     // SSE receives live progress update
-    final sseText = await sseCompleter.future.timeout(const Duration(seconds: 3));
+    final sseText =
+        await sseCompleter.future.timeout(const Duration(seconds: 3));
     expect(sseText, contains('Pixel Phone'));
     expect(sseText, contains('0.42'));
     await sseSub.cancel();
@@ -363,7 +1804,9 @@ void main() {
       expect(rtRes.statusCode, 200);
     }
     final refreshedBook = jsonDecode(
-      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey'), headers: webHeaders)).body,
+      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey'),
+              headers: webHeaders))
+          .body,
     ) as Map<String, dynamic>;
     expect(refreshedBook['totalReadingSeconds'], 225);
 
@@ -421,16 +1864,31 @@ void main() {
     await http.post(
       Uri.parse('$baseUrl/api/sync/push'),
       headers: phoneHeaders,
-      body: jsonEncode({'notes': [phoneNotePayload.toJson()]}),
+      body: jsonEncode({
+        'notes': [phoneNotePayload.toJson()]
+      }),
     );
 
     final bookNotes = jsonDecode(
-      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey/notes'), headers: webHeaders)).body,
+      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey/notes'),
+              headers: webHeaders))
+          .body,
     ) as Map<String, dynamic>;
-    final mergedNote = (bookNotes['notes'] as List).first as Map<String, dynamic>;
+    final mergedNote =
+        (bookNotes['notes'] as List).first as Map<String, dynamic>;
     expect(mergedNote['hasConflict'], isTrue);
     expect((mergedNote['conflictHeads'] as List).length, 2);
 
+    // A stale resolver must not accept one version over an unseen edit.
+    final staleResolve = await http.post(
+      Uri.parse('$baseUrl/api/notes/$noteKey/resolve-conflict'),
+      headers: webHeaders,
+      body: jsonEncode({
+        'readerNote': '过时选择',
+        'serverSeq': (mergedNote['serverSeq'] as int) - 1
+      }),
+    );
+    expect(staleResolve.statusCode, 409);
     // Resolve conflict on Web
     final resolveRes = await http.post(
       Uri.parse('$baseUrl/api/notes/$noteKey/resolve-conflict'),
@@ -442,6 +1900,13 @@ void main() {
     expect(resolvedNote['hasConflict'], isFalse);
     expect(resolvedNote['readerNote'], '最终合并想法');
 
+    final duplicateResolve = await http.post(
+      Uri.parse('$baseUrl/api/notes/$noteKey/resolve-conflict'),
+      headers: webHeaders,
+      body: jsonEncode(
+          {'readerNote': '过时选择', 'serverSeq': mergedNote['serverSeq']}),
+    );
+    expect(duplicateResolve.statusCode, 409);
     // 8. Hot backup via VACUUM INTO
     final backupRes = await http.post(
       Uri.parse('$baseUrl/api/admin/backup'),
@@ -455,17 +1920,51 @@ void main() {
     expect(backupFile.existsSync(), isTrue);
     final verifyDb = sqlite3.open(backupFile.path, mode: OpenMode.readOnly);
     try {
+      expect(
+          verifyDb
+              .select("SELECT value FROM server_meta WHERE key='generation'")
+              .single['value'],
+          isNot(app.db.generation));
+      expect(
+          verifyDb.select("SELECT * FROM devices WHERE revoked_at_ms IS NULL"),
+          isEmpty);
+      expect(verifyDb.select("SELECT * FROM web_sessions"), isEmpty);
       final cnt = verifyDb.select('SELECT COUNT(*) AS c FROM books').first['c'];
       expect(cnt, 1);
     } finally {
       verifyDb.dispose();
     }
+    final generations = {app.db.generation};
+    for (final copy in ['restore-a', 'restore-b']) {
+      final destination = p.join(tempDir.path, copy);
+      Directory(p.join(destination, 'db')).createSync(recursive: true);
+      await backupFile.copy(p.join(destination, 'db', 'anx_cloud.db'));
+      final restored = AnxCloudApp(dataDir: destination);
+      final endpoint =
+          await shelf_io.serve(restored.buildHandler(), '127.0.0.1', 0);
+      try {
+        expect(restored.db.libraryId, app.db.libraryId);
+        expect(generations.add(restored.db.generation), isTrue);
+        final oldSession = await http.get(
+            Uri.parse('http://127.0.0.1:${endpoint.port}/api/books'),
+            headers: webHeaders);
+        expect(oldSession.statusCode, 401);
+      } finally {
+        await endpoint.close(force: true);
+        await restored.close();
+      }
+      final reopened = AnxCloudApp(dataDir: destination);
+      expect(generations, contains(reopened.db.generation));
+      await reopened.close();
+    }
   });
 
-  test('VPS anx-calibre-manager directory importer (dry-run + hardlink, sync_v2 + retired + database7.db)',
+  test(
+      'VPS anx-calibre-manager directory importer (dry-run + hardlink, sync_v2 + retired + database7.db)',
       () async {
-    final legacyRoot = Directory(p.join(tempDir.path, 'webdav', 'reader', 'anx'))
-      ..createSync(recursive: true);
+    final legacyRoot =
+        Directory(p.join(tempDir.path, 'webdav', 'reader', 'anx'))
+          ..createSync(recursive: true);
     Directory(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a'))
         .createSync(recursive: true);
     Directory(p.join(legacyRoot.path, 'sync_v2', 'retired'))
@@ -490,8 +1989,10 @@ void main() {
     File(p.join(legacyRoot.path, 'data', 'font', 'MySerif.ttf'))
         .writeAsBytesSync([9, 8, 7, 6]);
 
-    final bookKey1 = SyncKeyBuilder.bookKey(fileMd5: md5_1, filePath: 'file/book1.epub');
-    const t1 = HlcTimestamp(wallTimeMs: 1700000000000, counter: 0, nodeId: 'phone_a');
+    final bookKey1 =
+        SyncKeyBuilder.bookKey(fileMd5: md5_1, filePath: 'file/book1.epub');
+    const t1 =
+        HlcTimestamp(wallTimeMs: 1700000000000, counter: 0, nodeId: 'phone_a');
     const tRetired =
         HlcTimestamp(wallTimeMs: 1690000000000, counter: 0, nodeId: 'old_pc');
 
@@ -529,10 +2030,18 @@ void main() {
     );
     File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a', 'state.json'))
         .writeAsStringSync(jsonEncode(phoneSnap.toJson()));
-    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a', 'ai_history.json'))
+    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a',
+            'ai_history.json'))
         .writeAsStringSync(jsonEncode({
-      'entries': [
-        {'id': 'chat_1', 'bookKey': bookKey1, 'title': '讨论信件'}
+      'conversations': [
+        {
+          'id': 'chat_1',
+          'updatedAt': 123,
+          'createdAt': 120,
+          'messages': [],
+          'bookKey': bookKey1,
+          'customTitle': '讨论信件'
+        }
       ]
     }));
 
@@ -551,11 +2060,13 @@ void main() {
       ownReadingTime: {'$bookKey1|2026-12-20': 300},
     );
     final retiredHash = retiredSnap.computeSemanticHash();
-    File(p.join(legacyRoot.path, 'sync_v2', 'retired', 'old_pc-$retiredHash.json'))
+    File(p.join(
+            legacyRoot.path, 'sync_v2', 'retired', 'old_pc-$retiredHash.json'))
         .writeAsStringSync(jsonEncode(retiredSnap.toJson()));
     File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'retired.json'))
         .writeAsStringSync(jsonEncode({
-      'entries': {
+      'version': 1,
+      'devices': {
         'old_pc': DeviceManifest(
           schemaVersion: 2,
           deviceId: 'old_pc',
@@ -589,6 +2100,8 @@ void main() {
       INSERT INTO tb_books VALUES
         (1, '旧库新推书', '', 'file/book2.epub', '', 0.0, 'Calibre', 0, NULL,
          '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z', 0.0, 0, '$md5_2');
+      CREATE TABLE tb_reading_time(book_id INTEGER,date TEXT,reading_time INTEGER);
+      INSERT INTO tb_reading_time VALUES (1,'2026-01-01',40);
       INSERT INTO tb_styles VALUES (10, 1.0, '精选', 16711680.0, NULL);
       INSERT INTO tb_styles VALUES (11, 2.0, NULL, 1.0, 10.0);
     ''');
@@ -607,7 +2120,8 @@ void main() {
     expect(dry.legacyDbFound, isTrue);
     expect(dry.legacyExtraBooks, 1);
     expect(dry.activeBooks, 2);
-    expect(dry.totalReadingSeconds, 900); // 600 + 300 from retired device!
+    expect(dry.totalReadingSeconds,
+        940); // phone, retired PC, and SQLite-only book
     expect(app.db.listBooks(), isEmpty);
 
     // Real hardlink import
@@ -629,13 +2143,17 @@ void main() {
     expect(b1.record.readingPercentage, 0.55);
     expect(b1.fileSha256, sha256.convert(epub1).toString());
 
-    final b2Key = SyncKeyBuilder.bookKey(fileMd5: md5_2, filePath: 'file/book2.epub');
+    final b2Key =
+        SyncKeyBuilder.bookKey(fileMd5: md5_2, filePath: 'file/book2.epub');
     final b2 = app.db.getBook(b2Key)!;
     expect(b2.record.title, '旧库新推书');
+    expect(b2.totalReadingSeconds, 40);
     expect(b2.tagKeys.length, 1);
   });
 
-  test('M3: CBZ natural-order per-page streaming, auto cover, & CRDT reading-time editing', () async {
+  test(
+      'M3: CBZ natural-order per-page streaming, auto cover, & CRDT reading-time editing',
+      () async {
     // Login as Web device & phone device
     final loginRes = await http.post(
       Uri.parse('$baseUrl/api/auth/login'),
@@ -649,21 +2167,82 @@ void main() {
     );
     expect(loginRes.statusCode, 200);
     final token = (jsonDecode(loginRes.body) as Map)['token'] as String;
-    final authHeaders = {'authorization': 'Bearer $token'};
+    final authHeaders = {...binding(), 'authorization': 'Bearer $token'};
 
     // Build a minimal valid PNG (1x1 pixel) and a CBZ archive with out-of-order names + junk entries
     final png1 = Uint8List.fromList([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
-      0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54,
-      0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
-      0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00,
-      0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x08,
+      0x06,
+      0x00,
+      0x00,
+      0x00,
+      0x1f,
+      0x15,
+      0xc4,
+      0x89,
+      0x00,
+      0x00,
+      0x00,
+      0x0a,
+      0x49,
+      0x44,
+      0x41,
+      0x54,
+      0x78,
+      0x9c,
+      0x63,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x05,
+      0x00,
+      0x01,
+      0x0d,
+      0x0a,
+      0x2d,
+      0xb4,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x49,
+      0x45,
+      0x4e,
+      0x44,
+      0xae,
+      0x42,
+      0x60,
+      0x82,
     ]);
-    final png2 = Uint8List.fromList([...png1, 0x00]); // distinct payload for page 2
-    final png10 = Uint8List.fromList([...png1, 0x00, 0x00]); // distinct payload for page 10
+    final png2 =
+        Uint8List.fromList([...png1, 0x00]); // distinct payload for page 2
+    final png10 = Uint8List.fromList(
+        [...png1, 0x00, 0x00]); // distinct payload for page 10
 
     final cbz = Archive()
       ..addFile(ArchiveFile('__MACOSX/._page1.png', png1.length, png1))
@@ -736,7 +2315,8 @@ void main() {
 
     // Reading time statistics + CRDT-safe PATCH (increase -> decrease -> increase) & DELETE
     final addRes = await http.post(
-      Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
+      Uri.parse(
+          '$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
       headers: {...authHeaders, 'content-type': 'application/json'},
       body: jsonEncode({'deltaSeconds': 600, 'date': '2026-12-24'}),
     );
@@ -746,7 +2326,8 @@ void main() {
     final decRes = await http.patch(
       Uri.parse('$baseUrl/api/reading-time'),
       headers: {...authHeaders, 'content-type': 'application/json'},
-      body: jsonEncode({'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 240}),
+      body: jsonEncode(
+          {'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 240}),
     );
     expect(decRes.statusCode, 200);
     expect((jsonDecode(decRes.body) as Map)['seconds'], 240);
@@ -755,14 +2336,16 @@ void main() {
     final incRes = await http.patch(
       Uri.parse('$baseUrl/api/reading-time'),
       headers: {...authHeaders, 'content-type': 'application/json'},
-      body: jsonEncode({'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 420}),
+      body: jsonEncode(
+          {'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 420}),
     );
     expect(incRes.statusCode, 200);
     expect((jsonDecode(incRes.body) as Map)['seconds'], 420);
 
     // Add a second day to test streak & entries breakdown
     await http.post(
-      Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
+      Uri.parse(
+          '$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
       headers: {...authHeaders, 'content-type': 'application/json'},
       body: jsonEncode({'deltaSeconds': 300, 'date': '2026-12-25'}),
     );
@@ -782,7 +2365,8 @@ void main() {
 
     // DELETE 2026-12-24 cleanly zeroes it via reading_time_cleared (syncs to native clients)
     final delRes = await http.delete(
-      Uri.parse('$baseUrl/api/reading-time?bookKey=${Uri.encodeComponent(bookKey)}&date=2026-12-24'),
+      Uri.parse(
+          '$baseUrl/api/reading-time?bookKey=${Uri.encodeComponent(bookKey)}&date=2026-12-24'),
       headers: authHeaders,
     );
     expect(delRes.statusCode, 200);
@@ -807,7 +2391,9 @@ void main() {
     expect((pullData['readingTimeCleared'] as List), isNotEmpty);
   });
 
-  test('M4: FTS5 CJK+EN search, secret masking, AI SSE proxy, translate cache & TTS proxy', () async {
+  test(
+      'M4: FTS5 CJK+EN search, secret masking, AI SSE proxy, translate cache & TTS proxy',
+      () async {
     final loginRes = await http.post(
       Uri.parse('$baseUrl/api/auth/login'),
       headers: {'content-type': 'application/json'},
@@ -820,9 +2406,12 @@ void main() {
     );
     expect(loginRes.statusCode, 200);
     final token = (jsonDecode(loginRes.body) as Map)['token'] as String;
-    final authHeaders = {'authorization': 'Bearer $token'};
+    final authHeaders = {...binding(), 'authorization': 'Bearer $token'};
 
     // Start local mock upstream for OpenAI SSE chat, custom translate, and OpenAI TTS
+    final protocolCalls = <String>[];
+    const contextText = '上文摘要\nearlier\n\n当前问题\nthird';
+    var chatCalls = 0;
     var translateUpstreamCalls = 0;
     Map<String, dynamic>? lastTranslatePayload;
     final mockUpstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -833,16 +2422,64 @@ void main() {
           ? jsonDecode(rawBody) as Map<String, dynamic>
           : const <String, dynamic>{};
 
+      final gemini = req.uri.path == '/v1/models/fixture:streamGenerateContent';
+      if (gemini || req.uri.path == '/v1/messages') {
+        final first =
+            (body[gemini ? 'contents' : 'messages'] as List).first as Map;
+        expect(first['role'], 'user');
+        expect(
+            gemini ? first['parts'][0]['text'] : first['content'], contextText);
+        protocolCalls.add(gemini ? 'gemini' : 'anthropic');
+        req.response.headers.contentType =
+            ContentType('text', 'event-stream', charset: 'utf-8');
+        final data = gemini
+            ? {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': 'context accepted'}
+                      ]
+                    }
+                  }
+                ]
+              }
+            : {
+                'type': 'content_block_delta',
+                'delta': {'text': 'context accepted'}
+              };
+        req.response.write('data: ${jsonEncode(data)}\n\n');
+        req.response.write(gemini
+            ? 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n'
+            : 'data: {"type":"message_stop"}\n\n');
+        await req.response.close();
+        return;
+      }
+
       if (req.uri.path == '/v1/chat/completions') {
-        expect(req.headers.value('authorization'), 'Bearer sk-super-secret-ai-key-9999');
+        chatCalls++;
+        expect(req.headers.value('authorization'),
+            'Bearer sk-super-secret-ai-key-9999');
         req.response.statusCode = 200;
         req.response.headers.contentType =
             ContentType('text', 'event-stream', charset: 'utf-8');
         req.response.write(
-          'data: ${jsonEncode({'choices': [{'delta': {'content': '根据引文 [1]，'}}]})}\n\n',
+          'data: ${jsonEncode({
+                'choices': [
+                  {
+                    'delta': {'content': '根据引文 [1]，'}
+                  }
+                ]
+              })}\n\n',
         );
         req.response.write(
-          'data: ${jsonEncode({'choices': [{'delta': {'content': '渡口回音象征旧日重逢。'}}]})}\n\n',
+          'data: ${jsonEncode({
+                'choices': [
+                  {
+                    'delta': {'content': '渡口回音象征旧日重逢。'}
+                  }
+                ]
+              })}\n\n',
         );
         req.response.write('data: [DONE]\n\n');
         await req.response.close();
@@ -867,7 +2504,8 @@ void main() {
         expect(req.headers.value('authorization'), 'Bearer tts-secret-8888');
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('audio', 'mpeg');
-        req.response.add(Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]));
+        req.response
+            .add(Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]));
         await req.response.close();
         return;
       }
@@ -893,6 +2531,14 @@ void main() {
               'apiKey': 'sk-super-secret-ai-key-9999',
               'model': 'mock-gpt-4o',
             },
+            for (final protocol in ['anthropic', 'gemini'])
+              {
+                'id': protocol,
+                'name': protocol,
+                'protocol': protocol,
+                'baseUrl': '$mockBase/v1',
+                'model': 'fixture'
+              },
           ],
         },
         'translate': {
@@ -923,7 +2569,15 @@ void main() {
     final cfgJson = jsonDecode(getCfg.body) as Map<String, dynamic>;
     final aiProv = ((cfgJson['ai'] as Map)['providers'] as List).first as Map;
     expect(aiProv['hasApiKey'], isTrue);
-    expect(aiProv['apiKeyPreview'], 'sk-••••9999');
+    expect(aiProv['apiKeyPreview'], '••••••');
+    final sealed =
+        app.db.getPreferenceGroup('_cloud_services')!['payload'] as Map;
+    expect(sealed.keys, unorderedEquals(['version', 'sealed']));
+    expect(jsonEncode(sealed), isNot(contains('sk-super-secret')));
+    final keyFile =
+        File(p.join(tempDir.path, 'data', 'secrets', 'services.key'));
+    expect(keyFile.lengthSync(), 32);
+    if (Platform.isLinux) expect(keyFile.statSync().mode & 63, 0);
 
     // Verify generic preference endpoints NEVER leak _cloud_services secrets
     final prefsRes = await http.get(
@@ -949,7 +2603,8 @@ void main() {
     );
     expect(partialCfg.statusCode, 200);
     expect(
-      ((jsonDecode(partialCfg.body) as Map)['config']['translate'] as Map)['hasApiKey'],
+      ((jsonDecode(partialCfg.body) as Map)['config']['translate']
+          as Map)['hasApiKey'],
       isTrue,
     );
 
@@ -1010,10 +2665,12 @@ void main() {
       body: jsonEncode({'force': true}),
     );
     expect(reindexRes.statusCode, 200);
-    expect((jsonDecode(reindexRes.body) as Map)['totalPassages'], greaterThanOrEqualTo(2));
+    expect((jsonDecode(reindexRes.body) as Map)['totalPassages'],
+        greaterThanOrEqualTo(2));
 
     final cjkSearch = await http.get(
-      Uri.parse('$baseUrl/api/search?q=${Uri.encodeQueryComponent('渡口')}&scope=passages'),
+      Uri.parse(
+          '$baseUrl/api/search?q=${Uri.encodeQueryComponent('渡口')}&scope=passages'),
       headers: authHeaders,
     );
     expect(cjkSearch.statusCode, 200);
@@ -1030,10 +2687,13 @@ void main() {
 
     // 3. Reading-data CRUD (glossary + AI role) synced cleanly via CRDT ThoughtVersions
     final putGloss = await http.put(
-      Uri.parse('$baseUrl/api/reading-data/glossaries/${Uri.encodeComponent(bookKey)}'),
+      Uri.parse(
+          '$baseUrl/api/reading-data/glossaries/${Uri.encodeComponent(bookKey)}'),
       headers: {...authHeaders, 'content-type': 'application/json'},
       body: jsonEncode({
-        'data': {'terms': {'Ferry': '渡口'}},
+        'data': {
+          'terms': {'Ferry': '渡口'}
+        },
       }),
     );
     expect(putGloss.statusCode, 200);
@@ -1094,12 +2754,51 @@ void main() {
       isTrue,
     );
 
+    // A native client has checkpointed a partial answer. Refusing the
+    // mutation after streaming would still have incurred an upstream request.
+    final bundle = jsonDecode(syncAiRes.body) as Map<String, dynamic>;
+    final native = (bundle['conversations'] as List)
+        .firstWhere((s) => s['id'] == 'sess_m4_e2e');
+    native['completed'] = false;
+    native['updatedAt'] = (native['updatedAt'] as int) + 1;
+    final seq = await app.db.writeTxn(() => app.db.putAiHistoryBundleInTxn(
+        bundle: {...bundle, 'baseRevision': bundle['revision']},
+        sourceDevice: 'other'));
+    expect(chatCalls, 1);
+    final refusal = await http.post(Uri.parse('$baseUrl/api/ai/chat/stream'),
+        headers: {...authHeaders, 'content-type': 'application/json'},
+        body: jsonEncode({
+          'sessionId': 'sess_m4_e2e',
+          'revision': seq,
+          'messages': [
+            {'role': 'user', 'content': 'Next?'}
+          ]
+        }));
+    expect(refusal.statusCode, 409);
+    expect(jsonDecode(refusal.body)['error'], 'conversation_changed');
+    expect(chatCalls, 1);
+
+    for (final protocol in ['anthropic', 'gemini']) {
+      final response = await http.post(Uri.parse('$baseUrl/api/ai/chat/stream'),
+          headers: {...authHeaders, 'content-type': 'application/json'},
+          body: jsonEncode({
+            'providerId': protocol,
+            'messages': [
+              {'role': 'user', 'content': contextText}
+            ]
+          }));
+      expect(response.statusCode, 200);
+      expect(response.body, contains('context accepted'));
+    }
+    expect(protocolCalls, ['anthropic', 'gemini']);
+
     // 5. Translation proxy with book glossary & SQLite cache
     final tr1 = await http.post(
       Uri.parse('$baseUrl/api/translate'),
       headers: {...authHeaders, 'content-type': 'application/json'},
       body: jsonEncode({
         'bookKey': bookKey,
+        'targetLang': 'zh-CN',
         'texts': ['Ferry in the mist', 'Winter pines'],
       }),
     );
@@ -1107,7 +2806,8 @@ void main() {
     final tr1Json = jsonDecode(tr1.body) as Map<String, dynamic>;
     expect(tr1Json['translatedCount'], 2);
     expect(tr1Json['cachedCount'], 0);
-    expect(tr1Json['translations'], ['[译]Ferry in the mist', '[译]Winter pines']);
+    expect(
+        tr1Json['translations'], ['[译]Ferry in the mist', '[译]Winter pines']);
     expect((lastTranslatePayload?['glossary'] as Map?)?['Ferry'], '渡口');
     expect(translateUpstreamCalls, 1);
 
@@ -1117,6 +2817,7 @@ void main() {
       headers: {...authHeaders, 'content-type': 'application/json'},
       body: jsonEncode({
         'bookKey': bookKey,
+        'targetLang': 'zh-CN',
         'texts': ['Ferry in the mist', 'Winter pines'],
       }),
     );
@@ -1125,6 +2826,18 @@ void main() {
     expect(tr2Json['translatedCount'], 0);
     expect(tr2Json['cachedCount'], 2);
     expect(translateUpstreamCalls, 1);
+
+    // The configured target was changed to English above. It must not
+    // reuse the Chinese glossary or the matching source text's cache.
+    final english = await http.post(
+      Uri.parse('$baseUrl/api/translate'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'bookKey': bookKey, 'text': 'Ferry in the mist'}),
+    );
+    expect(english.statusCode, 200);
+    expect(lastTranslatePayload?['targetLang'], 'en-US');
+    expect(lastTranslatePayload?['glossary'], isNull);
+    expect(translateUpstreamCalls, 2);
 
     // 6. Online TTS synthesis proxy returns audio bytes
     final ttsRes = await http.post(
@@ -1137,4 +2850,3 @@ void main() {
     expect(ttsRes.bodyBytes.take(3).toList(), [0x49, 0x44, 0x33]);
   });
 }
-

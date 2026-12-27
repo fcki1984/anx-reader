@@ -15,10 +15,30 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../test/support/settings_webdav.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
+
+class _PreferencesServer extends CloudSyncClient {
+  _PreferencesServer()
+      : super(
+            baseUrl: 'https://example.invalid',
+            token: 'fixture',
+            deviceId: 'phone');
+  final _groups = <String, Map<String, dynamic>>{};
+  @override
+  Future<Map<String, dynamic>> getPreferenceGroup(String group) async =>
+      _groups[group] ?? {'payload': <String, dynamic>{}};
+  @override
+  Future<void> putPreferenceGroup(
+      String group, Map<String, dynamic> payload, String hlc) async {
+    _groups[group] = jsonDecode(jsonEncode({'payload': payload, 'hlc': hlc}))
+        as Map<String, dynamic>;
+  }
+
+  String get payload => jsonEncode(_groups['legacy_settings']?['payload']);
+}
 
 void registerProviderSettingsTest() {
-  testWidgets('Android provider migration and opt-in key transfer',
+  testWidgets('Android provider migration and local-only credentials',
       (tester) async {
     final prefs = Prefs().prefs;
     final original = {
@@ -36,7 +56,8 @@ void registerProviderSettingsTest() {
         key: prefs.get(key),
     };
     final dir = await Directory.systemTemp.createTemp('provider-test');
-    final server = SettingsWebDav();
+    final server = _PreferencesServer();
+    addTearDown(server.close);
     const provider = AiProvider(
         id: 'test-connection',
         title: 'Test connection',
@@ -44,7 +65,7 @@ void registerProviderSettingsTest() {
         protocol: AiProtocol.openai,
         model: 'example',
         apiKeys: [AiApiKey(id: 'k', key: 'test-only')]);
-    Future<void> sync(String id, bool enabled) async {
+    Future<void> sync(String id) async {
       final store = SyncMetaStore(dbPathOverride: '${dir.path}/$id.db');
       try {
         await SyncOptionalModules.syncSettings(
@@ -52,9 +73,9 @@ void registerProviderSettingsTest() {
             metaStore: store,
             clock: HlcClock(nodeId: id),
             localDeviceId: id,
-            remoteDeviceIds: const ['source', 'phone'],
+            readLocalPrefsBackup: Prefs().buildPrefsBackupMap,
             syncGeneral: true,
-            syncApiKeys: enabled,
+            syncApiKeys: false,
             syncAppearance: false);
       } finally {
         await store.close();
@@ -89,8 +110,8 @@ void registerProviderSettingsTest() {
     await prefs.setStringList('aiEnabledTools', ['book_content_search']);
     await prefs.setDouble('ttsVolume', 0.9);
     await prefs.setBool('autoTranslateSelection', true);
-    await sync('source', true);
-    final entries = jsonDecode(server.payload('source'))['entries'] as Map;
+    await sync('source');
+    final entries = jsonDecode(server.payload)['entries'] as Map;
     for (final key in [
       'enabledAiTools',
       'aiEnabledTools',
@@ -111,13 +132,13 @@ void registerProviderSettingsTest() {
           for (final service in buildDefaultAiServices())
             service.template.copyWith(isBuiltin: true, enabled: false),
         ]));
-    await sync('phone', false);
+    await sync('phone');
     expect(loadAiProviders(), isEmpty);
     expect(Prefs().selectedAiService, provider.id);
     expect(getAiRoute(AiScenario.chat)?.model, provider.model);
     expect(resolveAiProvider(loadAiProviders(), AiScenario.chat), isNull);
-    expect(server.payload('phone'), isNot(contains('test-only')));
-    await sync('phone', true);
+    expect(server.payload, isNot(contains('test-only')));
+    await prefs.setString('aiProviders', jsonEncode([provider]));
     await prefs.reload();
     expect(loadAiProviders().single.currentApiKey, 'test-only');
     expect(resolveAiProvider(loadAiProviders(), AiScenario.chat)?.model,
@@ -148,7 +169,7 @@ void registerProviderSettingsTest() {
         apiKeys: [const AiApiKey(id: 'local', key: 'local-only')]);
     await prefs.remove('aiDefaultModel_test-connection');
     await prefs.setString('aiProviders', jsonEncode([laptop]));
-    await sync('laptop', false);
+    await sync('laptop');
     await prefs.reload();
     expect(resolveAiProvider(loadAiProviders(), AiScenario.inline), isNull);
     await prefs.setString(
@@ -156,16 +177,17 @@ void registerProviderSettingsTest() {
         jsonEncode([
           laptop.copyWith(models: [provider.model])
         ]));
-    await sync('laptop', false);
+    await sync('laptop');
     await prefs.reload();
     final resolved = resolveAiProvider(loadAiProviders(), AiScenario.inline);
     expect(resolved?.model, provider.model);
     expect(resolved?.url, laptop.url);
     expect(resolved?.currentApiKey, 'local-only');
     for (final sensitive in ['test-only', 'local-only', 'desktop.invalid']) {
-      expect(server.payload('laptop'), isNot(contains(sensitive)));
+      expect(server.payload, isNot(contains(sensitive)));
     }
     debugPrint('Android providers: PASS shared default with local credentials');
-    debugPrint('Android providers: PASS legacy migration and opt-in key sync');
+    debugPrint(
+        'Android providers: PASS legacy migration with local credentials');
   });
 }

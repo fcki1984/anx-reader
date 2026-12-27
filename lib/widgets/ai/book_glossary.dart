@@ -1,7 +1,9 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
+import 'package:anx_sync_core/anx_sync_core.dart' show ReadingRecord;
 import 'package:flutter/material.dart';
 
 Future<void> showBookGlossary(BuildContext context, Book book,
@@ -23,7 +25,9 @@ class _BookGlossary extends StatefulWidget {
 class _BookGlossaryState extends State<_BookGlossary> {
   late final _bookKey = glossaryBookKey(widget.book);
   final _to = Prefs().fullTextTranslateTo;
-  late var _entries = decodeBookGlossary(Prefs().bookGlossary(_bookKey, _to));
+  late String? _saved = Prefs().bookGlossary(_bookKey, _to);
+  late var _entries = decodeBookGlossary(_saved);
+  bool _stale = false;
   final _source = TextEditingController();
   final _target = TextEditingController();
   String? _editing;
@@ -52,6 +56,10 @@ class _BookGlossaryState extends State<_BookGlossary> {
   }
 
   Future<void> _save(Map<String, String> updated) async {
+    if (Prefs().bookGlossary(_bookKey, _to) != _saved) {
+      setState(() => _stale = true);
+      return;
+    }
     setState(() => _saving = true);
     var success = false;
     try {
@@ -65,6 +73,7 @@ class _BookGlossaryState extends State<_BookGlossary> {
       _failed = !success;
       if (success) {
         _directEdit = false;
+        _saved = Prefs().bookGlossary(_bookKey, _to);
         _entries = updated;
         _editing = null;
       }
@@ -110,10 +119,15 @@ class _BookGlossaryState extends State<_BookGlossary> {
           children: [
             Text(widget.book.title,
                 maxLines: 2, overflow: TextOverflow.ellipsis),
-            Text(l10n.bookGlossaryTip,
+            Text(
+                ReadingData.enabled.contains(ReadingData.glossaries) &&
+                        ReadingRecord.isGlossaryBook(_bookKey) &&
+                        ReadingRecord.glossaryLanguages.contains(_to.code)
+                    ? l10n.bookGlossarySharedTip
+                    : l10n.bookGlossaryTip,
                 style: Theme.of(context).textTheme.bodySmall),
-            if (_failed)
-              Text(l10n.commonFailed,
+            if (_failed || _stale)
+              Text(_stale ? l10n.bookGlossaryStale : l10n.commonFailed,
                   style: TextStyle(color: Theme.of(context).colorScheme.error)),
             if (_editing != null) ...[
               TextField(

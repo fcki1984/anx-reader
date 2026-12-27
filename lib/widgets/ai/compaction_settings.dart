@@ -140,7 +140,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
     final models = {
       followChat: l.aiTitleDefault,
       for (final provider
-          in _providers.where((p) => p.enabled && p.hasValidKey))
+          in _providers.where((p) => p.enabled && CloudAi.available(p)))
         for (final model in provider.availableModels)
           AiRoute(providerId: provider.id, model: model):
               '${provider.title} · $model',
@@ -241,7 +241,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                 value: _recall,
                 onChanged: (v) => setState(() => _recall = v),
               ),
-              if (model == null || !model.hasValidKey)
+              if (model == null || !CloudAi.available(model))
                 Text(l.aiSceneUnavailable)
               else if (budget != null && config.valid)
                 Text(l.compactBudgetEstimate(

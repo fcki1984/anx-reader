@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -6,6 +8,10 @@ import 'package:uuid/uuid.dart';
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import 'api_helpers.dart';
+
+class NoteWriteConflict implements Exception {
+  const NoteWriteConflict();
+}
 
 class NotesRoutes {
   NotesRoutes({required this.db, required this.eventBus});
@@ -17,6 +23,8 @@ class NotesRoutes {
   Router get router {
     final r = Router();
     r.get('/api/notes', _listAllNotes);
+    r.post('/api/notes/delete-selection', _deleteSelection);
+    r.post('/api/books/<bookKey>/notes/import', _importNotes);
     r.get('/api/books/<bookKey>/notes', _listBookNotes);
     r.post('/api/books/<bookKey>/notes', _createNote);
     r.put('/api/notes/<noteKey>', _upsertNote);
@@ -33,9 +41,17 @@ class NotesRoutes {
       query: qp['q'],
       typePrefix: qp['typePrefix'],
     );
+    final active = db.db
+        .select('SELECT book_key FROM books WHERE is_deleted=0')
+        .map((r) => r['book_key'])
+        .toSet();
     return jsonOk({
       'latestSeq': db.latestSeq,
-      'notes': notes.map((n) => n.toApiJson()).toList(),
+      'notes': [
+        for (final n in notes)
+          if (qp['deleted'] == '1' || active.contains(n.record.bookKey))
+            n.toApiJson()
+      ],
     });
   }
 
@@ -52,13 +68,78 @@ class NotesRoutes {
     });
   }
 
+  // The mutation and its receipt must survive a lost HTTP response together.
+  // Never retain an extra copy of a reader's text in the receipt.
+  Future<(int?, CloudNoteRow)> _write(Request req, Map<String, dynamic> body,
+      String noteKey, (int?, CloudNoteRow) Function(CloudNoteRow?) apply) {
+    final id = req.headers['x-anx-operation'];
+    final hash = sha256
+        .convert(utf8.encode(jsonEncode(
+            [req.method, req.url.path, body, req.headers['x-anx-base-seq']])))
+        .toString();
+    return db.writeTxn(() {
+      if (id != null) {
+        if (!RegExp(r'^[a-zA-Z0-9_-]{16,80}$').hasMatch(id))
+          throw const NoteWriteConflict();
+        final found = db.db.select(
+            'SELECT * FROM web_note_receipts WHERE operation_id=?', [id]);
+        if (found.isNotEmpty) {
+          final row = found.single;
+          final saved = db.getNote(row['note_key'] as String);
+          if (row['request_hash'] != hash || saved == null)
+            throw const NoteWriteConflict();
+          return (null, saved);
+        }
+      }
+      final current = db.getNote(noteKey);
+      final base = req.headers['x-anx-base-seq'];
+      if (base != null &&
+          (current == null ||
+              current.record.isDeleted ||
+              current.serverSeq.toString() != base)) {
+        throw const NoteWriteConflict();
+      }
+      final result = apply(current);
+      if (id != null) {
+        db.db.execute(
+            'INSERT INTO web_note_receipts VALUES(?,?,?)', [id, hash, noteKey]);
+      }
+      return result;
+    });
+  }
+
   Future<Response> _createNote(Request req, String rawBookKey) async {
-    final principal = requirePrincipal(req);
     final bookKey = decodePathParam(rawBookKey);
     if (db.getBook(bookKey) == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
     final body = await readJsonBody(req);
+    return _insert(req, bookKey, body);
+  }
+
+  Future<void> saveAiAnswer(
+      Request req, CloudNoteRow parent, String text) async {
+    final note = parent.record;
+    await _insert(
+        req,
+        note.bookKey,
+        {
+          'cfi': note.cfi,
+          'chapter': note.chapter,
+          'content': note.content,
+          'type': 'thought',
+          'readerNote': text,
+          'replyTo': note.thoughtId,
+          'isAi': true,
+          'color': note.color,
+        },
+        expectedParent: parent);
+  }
+
+  Future<Response> _insert(
+      Request req, String bookKey, Map<String, dynamic> body,
+      {CloudNoteRow? expectedParent}) async {
+    final principal = requirePrincipal(req);
     final cfi = body['cfi']?.toString() ?? '';
     final content = body['content']?.toString() ?? '';
     final chapter = body['chapter']?.toString() ?? '';
@@ -66,9 +147,17 @@ class NotesRoutes {
     final rawType = body['type']?.toString().trim() ?? 'highlight';
     final isThought = rawType == 'thought' || NoteTypeCodec.isThought(rawType);
     final replyTo = body['replyTo']?.toString();
+    // Match a local thought to its cloud row after a lost response, even
+    // when the reader posted the same text twice at the same anchor.
+    final clientId = body['clientThoughtId'];
     final type = rawType == 'thought'
         ? NoteTypeCodec.buildThoughtType(
-            id: _uuid.v4().replaceAll('-', '').substring(0, 12),
+            id: clientId is String &&
+                    req.headers.containsKey('x-anx-operation') &&
+                    RegExp(r'^[a-f0-9]{32}$').hasMatch(clientId)
+                ? clientId
+                : _uuid.v4().replaceAll('-', '').substring(0, 12),
+            isAi: body['isAi'] == true,
             replyToId: replyTo,
           )
         : rawType;
@@ -84,8 +173,46 @@ class NotesRoutes {
             content: content,
           );
 
-    final (seq, saved) = await db.writeTxn(() {
-      final existing = db.getNote(noteKey);
+    final (seq, saved) = await _write(req, body, noteKey, (existing) {
+      final book = db.getBook(bookKey);
+      if (book == null ||
+          book.record.isDeleted ||
+          existing != null && existing.record.bookKey != bookKey)
+        throw const NoteWriteConflict();
+      if (isThought && replyTo != null && replyTo.isNotEmpty) {
+        final parents = db
+            .listNotes(bookKey: bookKey)
+            .where((n) => n.record.cfi == cfi && n.record.thoughtId == replyTo);
+        if (parents.length != 1 ||
+            parents.single.record.versions?.pending == true ||
+            (expectedParent != null &&
+                (parents.single.record.noteKey !=
+                        expectedParent.record.noteKey ||
+                    parents.single.serverSeq != expectedParent.serverSeq ||
+                    db.listNotes(bookKey: bookKey).any((n) =>
+                        n.record.cfi == cfi &&
+                        n.record.replyTo == replyTo &&
+                        n.record.isAiThought)))) {
+          throw const NoteWriteConflict();
+        }
+      }
+      if (req.headers.containsKey('x-anx-operation') &&
+          existing != null &&
+          !existing.record.isDeleted) {
+        // A POST with a different operation id may only acknowledge an
+        // identical mark. Updates require PUT with the observed serverSeq.
+        final old = existing.record;
+        if (old.type != type ||
+            old.cfi != cfi ||
+            old.content != content ||
+            old.chapter != chapter ||
+            old.color.toUpperCase() != color.toUpperCase() ||
+            old.readerNote != readerNote ||
+            old.referenceJson != body['referenceJson']?.toString()) {
+          throw const NoteWriteConflict();
+        }
+        return (null, existing);
+      }
       final hlc = db.nextServerHlc(
         nodeId: principal.deviceId,
         observe: existing?.record.maxHlc,
@@ -124,6 +251,7 @@ class NotesRoutes {
       return (newSeq, db.getNote(noteKey)!);
     });
 
+    if (seq == null) return jsonOk(saved.toApiJson());
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
@@ -138,32 +266,95 @@ class NotesRoutes {
     return jsonOk(saved.toApiJson(), status: 201);
   }
 
+  // Check the entire observed branch under the same lock as the root edit.
+  // A new reply, even several levels down, must be reviewed before deletion.
+  void _removeReplies(
+      CloudNoteRow root, Object? expected, String device, String now) {
+    final rec = root.record;
+    if (!rec.isThought) return;
+    if (rec.versions?.pending == true || rec.isDeleted)
+      throw const NoteWriteConflict();
+    final branch = expected is Map ? expected : const {};
+    final all = db
+        .listNotes(bookKey: rec.bookKey)
+        .where((row) =>
+            row.record.isThought &&
+            row.record.cfi == rec.cfi &&
+            row.record.noteKey != rec.noteKey)
+        .toList();
+    final ids = <String>{if (rec.thoughtId != null) rec.thoughtId!};
+    final remove = <CloudNoteRow>[];
+    while (true) {
+      final next =
+          all.where((row) => ids.contains(row.record.replyTo)).toList();
+      if (next.isEmpty) break;
+      for (final n in next) {
+        if (n.record.versions?.pending == true ||
+            branch[n.record.noteKey] != n.serverSeq)
+          throw const NoteWriteConflict();
+        all.remove(n);
+        if (n.record.thoughtId != null) ids.add(n.record.thoughtId!);
+        remove.add(n);
+      }
+    }
+    if (branch.length != remove.length) throw const NoteWriteConflict();
+    for (final n in remove) {
+      final stamp = db.nextServerHlc(nodeId: device, observe: n.record.maxHlc);
+      db.upsertMergedNoteInTxn(
+          n.record
+              .copyWith(updateTimeIso: now)
+              .withHistory(n.record.history.write(stamp, null)),
+          sourceDevice: device);
+    }
+  }
+
   Future<Response> _upsertNote(Request req, String rawNoteKey) async {
     final principal = requirePrincipal(req);
     final noteKey = decodePathParam(rawNoteKey);
     final body = await readJsonBody(req);
-    final existing = db.getNote(noteKey);
-
-    final bookKey = body['bookKey']?.toString() ?? existing?.record.bookKey ?? '';
+    final bookKey = body['bookKey']?.toString() ??
+        db.getNote(noteKey)?.record.bookKey ??
+        '';
     if (bookKey.isEmpty) {
       return jsonError(400, 'missing_book_key', 'bookKey is required.');
     }
 
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final (seq, saved) = await db.writeTxn(() {
+    final (seq, saved) = await _write(req, body, noteKey, (existing) {
+      if (existing?.record.versions?.pending == true &&
+          body.containsKey('readerNote')) {
+        throw const NoteWriteConflict();
+      }
+      final book = db.getBook(bookKey);
+      if (book == null ||
+          book.record.isDeleted ||
+          existing != null && existing.record.bookKey != bookKey)
+        throw const NoteWriteConflict();
       final hlc = db.nextServerHlc(
         nodeId: principal.deviceId,
         observe: existing?.record.maxHlc,
       );
-      final type = body['type']?.toString() ?? existing?.record.type ?? 'highlight';
-      final content = body['content']?.toString() ?? existing?.record.content ?? '';
-      final chapter = body['chapter']?.toString() ?? existing?.record.chapter ?? '';
+      final type =
+          body['type']?.toString() ?? existing?.record.type ?? 'highlight';
+      final content =
+          body['content']?.toString() ?? existing?.record.content ?? '';
+      final chapter =
+          body['chapter']?.toString() ?? existing?.record.chapter ?? '';
       final cfi = body['cfi']?.toString() ?? existing?.record.cfi ?? '';
-      final color = (body['color']?.toString() ?? existing?.record.color ?? '66CCFF')
-          .replaceFirst('#', '');
+      final color =
+          (body['color']?.toString() ?? existing?.record.color ?? '66CCFF')
+              .replaceFirst('#', '');
       final readerNote = body.containsKey('readerNote')
           ? body['readerNote']?.toString()
           : existing?.record.readerNote;
+      if (existing != null && existing.record.isThought) {
+        if (type != existing.record.type ||
+            cfi != existing.record.cfi ||
+            content != existing.record.content) throw const NoteWriteConflict();
+        if (readerNote != existing.record.readerNote) {
+          _removeReplies(existing, body['branch'], principal.deviceId, nowIso);
+        }
+      }
       final referenceJson = body.containsKey('referenceJson')
           ? body['referenceJson']?.toString()
           : existing?.record.referenceJson;
@@ -214,6 +405,7 @@ class NotesRoutes {
       return (newSeq, db.getNote(noteKey)!);
     });
 
+    if (seq == null) return jsonOk(saved.toApiJson());
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
@@ -241,11 +433,83 @@ class NotesRoutes {
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     final (seq, saved) = await db.writeTxn(() {
+      final current = db.getNote(noteKey);
+      if (current == null ||
+          current.serverSeq != existing.serverSeq ||
+          current.record.versions?.pending != true ||
+          (body.containsKey('serverSeq') &&
+              body['serverSeq'] != current.serverSeq)) {
+        throw const NoteWriteConflict();
+      }
+      // Never strand a newer reply when choosing a deletion from a conflict.
+      if (delete &&
+          existing.record.isThought &&
+          existing.record.thoughtId != null &&
+          db.listNotes(bookKey: existing.record.bookKey).any((row) =>
+              row.record.cfi == existing.record.cfi &&
+              row.record.replyTo == existing.record.thoughtId)) {
+        throw const NoteWriteConflict();
+      }
       final hlc = db.nextServerHlc(
         nodeId: principal.deviceId,
         observe: existing.record.maxHlc,
       );
-      final nextHistory = existing.record.history.write(hlc, resolvedText);
+      final history = existing.record.history;
+      final selected = history.ordered
+          .where((s) =>
+              history.heads[s] == resolvedText &&
+              (body['revision'] == null || body['revision'] == s.encode()))
+          .firstOrNull;
+      if ((body['revision'] != null && selected == null) ||
+          db.getBook(existing.record.bookKey)?.record.isDeleted != false) {
+        throw const NoteWriteConflict();
+      }
+      if (body['keepAll'] == true) {
+        if (delete || selected == null || body['serverSeq'] == null)
+          throw const NoteWriteConflict();
+        final note = existing.record;
+        final added = {history.identity(selected)};
+        for (final stamp in history.ordered) {
+          final text = history.heads[stamp];
+          if (text == null || !added.add(history.identity(stamp))) continue;
+          // Match the native resolver so two devices keeping the same version
+          // produce one copy with the same author, parent and excerpt sources.
+          final id = _uuid.v5(Namespace.url.value,
+              'anx-reader/${note.thoughtId ?? note.cfi}/${stamp.encode()}');
+          final type = note.isThought
+              ? (note.type.split(':')..[3] = id).join(':')
+              : '${NoteTypeCodec.thoughtPrefix}user:$id';
+          final key = SyncKeyBuilder.noteKey(
+              bookKey: note.bookKey,
+              type: type,
+              cfi: note.cfi,
+              createTimeIso: note.createTimeIso,
+              content: note.content);
+          if (db.getNote(key) != null) continue;
+          final copy = SyncNoteRecord(
+              noteKey: key,
+              bookKey: note.bookKey,
+              type: type,
+              cfi: note.cfi,
+              chapter: note.chapter,
+              content: note.content,
+              color: note.color,
+              styleHlc: hlc,
+              readerNote: text,
+              readerNoteHlc: hlc,
+              createTimeIso: note.createTimeIso,
+              updateTimeIso: nowIso,
+              isDeleted: false,
+              deleteHlc: hlc,
+              versions: ThoughtVersions.initial(hlc, text)
+                  .withSources(history.sources[stamp]),
+              referenceJson: note.referenceJson,
+              referenceHlc: note.referenceHlc);
+          db.upsertMergedNoteInTxn(copy, sourceDevice: principal.deviceId);
+        }
+      }
+      final nextHistory = history.write(hlc, resolvedText,
+          sourcesJson: history.sources[selected]);
       final resolved = existing.record
           .copyWith(updateTimeIso: nowIso)
           .withHistory(nextHistory);
@@ -274,6 +538,283 @@ class NotesRoutes {
     return jsonOk(saved.toApiJson());
   }
 
+  // Only accept the keys and versions explicitly shown in the confirmation.
+  // Checking every immediate child also covers every level of a selected tree.
+  Future<Response> _deleteSelection(Request req) async {
+    final body = await readJsonBody(req);
+    final versions = body['versions'];
+    if (versions is! Map || versions.isEmpty) {
+      return jsonError(400, 'empty_selection', '请先选择要删除的笔记。');
+    }
+    final device = requirePrincipal(req).deviceId;
+    final now = DateTime.now().toUtc().toIso8601String();
+    final changes = <Map<String, dynamic>>[];
+    final seq = await db.writeTxn(() {
+      final rows = <CloudNoteRow>[];
+      final parents = <String, Set<(String, String)>>{};
+      for (final entry in versions.entries) {
+        final row = db.getNote(entry.key as String);
+        if (row == null ||
+            row.record.isDeleted ||
+            row.serverSeq != entry.value ||
+            row.record.versions?.pending == true) {
+          throw const NoteWriteConflict();
+        }
+        final n = row.record;
+        final ids = parents.putIfAbsent(n.bookKey, () => {});
+        if (n.thoughtId != null) ids.add((n.cfi, n.thoughtId!));
+        rows.add(row);
+      }
+      for (final book in parents.entries) {
+        if (db.getBook(book.key)?.record.isDeleted != false)
+          throw const NoteWriteConflict();
+        if (book.value.isEmpty) continue;
+        for (final row in db.listNotes(bookKey: book.key)) {
+          final n = row.record;
+          if (n.replyTo != null &&
+              book.value.contains((n.cfi, n.replyTo!)) &&
+              !versions.containsKey(n.noteKey)) throw const NoteWriteConflict();
+        }
+      }
+      for (final row in rows) {
+        _deleteRow(row, device, now);
+        changes.add({
+          'type': 'note.deleted',
+          'bookKey': row.record.bookKey,
+          'noteKey': row.record.noteKey
+        });
+      }
+      return db.latestSeq;
+    });
+    _notifyBatch(req, seq, changes);
+    return jsonOk({'deleted': changes.length});
+  }
+
+  int _deleteRow(CloudNoteRow row, String device, String now) {
+    final n = row.record;
+    final stamp = db.nextServerHlc(nodeId: device, observe: n.maxHlc);
+    final deleted = n.tracksText
+        ? n
+            .copyWith(updateTimeIso: now)
+            .withHistory(n.history.write(stamp, null))
+        : n.copyWith(isDeleted: true, deleteHlc: stamp, updateTimeIso: now);
+    return db.upsertMergedNoteInTxn(deleted, sourceDevice: device).$3;
+  }
+
+  void _notifyBatch(Request req, int seq, List<Map<String, dynamic>> changes) {
+    if (changes.isEmpty) return;
+    final principal = requirePrincipal(req);
+    eventBus.publish(CloudSyncEvent(
+      seq: seq,
+      sourceDevice: principal.deviceId,
+      sourceName: principal.deviceName,
+      changes: changes,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+    ));
+  }
+
+  Future<Response> _importNotes(Request req, String rawBookKey) async {
+    try {
+      final body = await readJsonBody(req);
+      final fingerprint = body['book'],
+          items = body['notes'],
+          base = body['latestSeq'];
+      if (body['version'] != 1 ||
+          fingerprint is! Map ||
+          items is! List ||
+          base is! int) {
+        throw const FormatException();
+      }
+      final device = requirePrincipal(req).deviceId;
+      final bookKey = decodePathParam(rawBookKey);
+      final changes = <Map<String, dynamic>>[];
+      var added = 0, updated = 0, duplicates = 0, unlocated = 0, deleted = 0;
+      final seq = await db.writeTxn(() {
+        final book = db.getBook(bookKey);
+        if (book == null ||
+            book.record.isDeleted ||
+            base < 0 ||
+            base > db.latestSeq ||
+            book.record.metaHlc.encode() != body['metaHlc'])
+          throw const NoteWriteConflict();
+        String normalized(String? s) => (s ?? '').trim().toLowerCase();
+        final digest = normalized(fingerprint['fileMd5'] as String?);
+        final title = normalized(fingerprint['title'] as String?);
+        if (!(digest.isNotEmpty && digest == normalized(book.record.fileMd5)) &&
+            !(body['acceptFuzzy'] == true &&
+                title.isNotEmpty &&
+                title == normalized(book.record.title) &&
+                normalized(fingerprint['author'] as String?) ==
+                    normalized(book.record.author))) {
+          throw const FormatException();
+        }
+
+        // Match native identities. Do not trust keys, clocks, or revision
+        // histories from a file, even one exported by this server.
+        (String, String) identity(String type, String cfi) =>
+            NoteTypeCodec.isThought(type)
+                ? ('thought', type)
+                : (type == 'bookmark' ? 'bookmark' : 'mark', cfi);
+        final existing = {
+          for (final row in db.listNotes(bookKey: bookKey))
+            if (row.record.thoughtId != null ||
+                const {'highlight', 'underline', 'bookmark'}
+                    .contains(row.record.type))
+              identity(row.record.type, row.record.cfi): row
+        };
+        final seen = <(String, String)>{};
+        final now = DateTime.now().toUtc().toIso8601String();
+        for (final item in items) {
+          if (item is! Map ||
+              item['hasConflict'] == true ||
+              item['isDeleted'] == true) {
+            throw const FormatException();
+          }
+          final type = item['type'] as String? ?? 'highlight';
+          final thought = NoteTypeCodec.isThought(type);
+          if (!const {'highlight', 'underline', 'bookmark'}.contains(type) &&
+              !RegExp(r'^thought:v1:(ai|me|user):[a-zA-Z0-9_-]+(:[a-zA-Z0-9_-]+)?$')
+                  .hasMatch(type)) {
+            throw const FormatException();
+          }
+          final cfi = (item['cfi'] as String? ?? '').trim();
+          if (!_hasLocation(book.format, cfi)) {
+            unlocated++;
+            continue;
+          }
+          final id = identity(type, cfi);
+          final row = existing[id];
+          final old = row?.record;
+          if (!seen.add(id) || thought && old != null) {
+            duplicates++;
+            continue;
+          }
+          final key = old?.noteKey ??
+              SyncKeyBuilder.noteKey(bookKey: bookKey, type: type, cfi: cfi);
+          if (old == null && db.getNote(key) != null) {
+            // A stale archive must never silently resurrect a tombstone.
+            deleted++;
+            continue;
+          }
+          String? field(String name, String? fallback) {
+            final value = item[name] as String?;
+            return value == null || value.trim().isEmpty ? fallback : value;
+          }
+
+          final text = field('readerNote', old?.readerNote);
+          final content = field('content', old?.content) ?? '';
+          final chapter = field('chapter', old?.chapter) ?? '';
+          final color = (field('color', old?.color) ?? '66CCFF')
+              .replaceFirst(RegExp('^#'), '');
+          // Native bookmarks store the fractional reading position in
+          // this legacy field. Older Web exports used a highlight color.
+          final fraction = type == 'bookmark' ? double.tryParse(color) : null;
+          if (!(fraction != null && fraction >= 0 && fraction <= 1) &&
+              !RegExp(r'^[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$').hasMatch(color)) {
+            throw const FormatException();
+          }
+          final reference = NoteReference.fromJson(item['reference']);
+          if (item['reference'] != null && reference == null)
+            throw const FormatException();
+          final rawReference = item['reference'];
+          final edition =
+              rawReference is Map ? rawReference['fileSha256'] : null;
+          final ref = reference == null
+              ? old?.referenceJson
+              : jsonEncode({
+                  ...reference.toJson(),
+                  if (edition is String && edition.isNotEmpty)
+                    'fileSha256': edition,
+                });
+          final textChanged = old == null || text != old.readerNote;
+          final refChanged = ref != old?.referenceJson;
+          if (!textChanged &&
+              !refChanged &&
+              old.type == type &&
+              old.content == content &&
+              old.chapter == chapter &&
+              old.color == color) {
+            duplicates++;
+            continue;
+          }
+          if (row != null &&
+              (row.serverSeq > base ||
+                  row.record.versions?.pending == true ||
+                  (textChanged && row.record.excerptSourcesJson != null))) {
+            throw const NoteWriteConflict();
+          }
+          final hlc = db.nextServerHlc(nodeId: device, observe: old?.maxHlc);
+          final versions = type == 'bookmark'
+              ? null
+              : !textChanged
+                  ? old.versions
+                  : old?.history.write(hlc, text ?? '') ??
+                      ThoughtVersions.initial(hlc, text ?? '');
+          String date(String name) =>
+              DateTime.tryParse(item[name] as String? ?? '')
+                  ?.toUtc()
+                  .toIso8601String() ??
+              now;
+          final record = SyncNoteRecord(
+              noteKey: key,
+              bookKey: bookKey,
+              type: type,
+              cfi: cfi,
+              content: content,
+              chapter: chapter,
+              color: color,
+              styleHlc: hlc,
+              readerNote: text,
+              readerNoteHlc: textChanged ? hlc : old.readerNoteHlc,
+              createTimeIso: old?.createTimeIso ?? date('createTime'),
+              updateTimeIso: date('updateTime'),
+              isDeleted: false,
+              deleteHlc: old?.deleteHlc ?? hlc,
+              versions: versions,
+              referenceJson: ref,
+              referenceHlc:
+                  refChanged ? hlc : old?.referenceHlc ?? HlcTimestamp.zero);
+          db.upsertMergedNoteInTxn(record, sourceDevice: device);
+          old == null ? added++ : updated++;
+          changes.add({
+            'type': old == null ? 'note.created' : 'note.updated',
+            'bookKey': bookKey,
+            'noteKey': key
+          });
+        }
+        return db.latestSeq;
+      });
+      _notifyBatch(req, seq, changes);
+      return jsonOk({
+        'added': added,
+        'updated': updated,
+        'duplicates': duplicates,
+        'unlocated': unlocated,
+        'deleted': deleted
+      });
+    } on FormatException {
+      return jsonError(400, 'invalid_notes', '请选择匹配的单书笔记 JSON，并先核对冲突。');
+    } on TypeError {
+      return jsonError(400, 'invalid_notes', '笔记字段无效。');
+    }
+  }
+
+  bool _hasLocation(String format, String cfi) {
+    if (RegExp(r'^ai-note:\d+$').hasMatch(cfi)) return true;
+    if (format == 'pdf') {
+      final legacy = RegExp(r'^epubcfi\(/6/(\d+)\)$').firstMatch(cfi);
+      if (legacy != null) {
+        final step = int.tryParse(legacy[1]!);
+        return step != null && step > 0 && step.isEven;
+      }
+      return RegExp(r'^pdf-(dest:|sel:v1:|rect:v1:)p=[1-9]\d*(&|$)')
+          .hasMatch(cfi);
+    }
+    if (format == 'cbz' && RegExp(r'^cbz:1:[1-9]\d*:\d+:').hasMatch(cfi))
+      return true;
+    return RegExp(r'^epubcfi\(/\d+[^\r\n]*\)$').hasMatch(cfi);
+  }
+
   Future<Response> _deleteNote(Request req, String rawNoteKey) async {
     final principal = requirePrincipal(req);
     final noteKey = decodePathParam(rawNoteKey);
@@ -283,31 +824,16 @@ class NotesRoutes {
     }
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
-    final (seq, saved) = await db.writeTxn(() {
-      final hlc = db.nextServerHlc(
-        nodeId: principal.deviceId,
-        observe: existing.record.maxHlc,
-      );
-      final SyncNoteRecord deleted;
-      if (existing.record.tracksText) {
-        final nextHistory = existing.record.history.write(hlc, null);
-        deleted = existing.record
-            .copyWith(updateTimeIso: nowIso)
-            .withHistory(nextHistory);
-      } else {
-        deleted = existing.record.copyWith(
-          isDeleted: true,
-          deleteHlc: hlc,
-          updateTimeIso: nowIso,
-        );
-      }
-      final (_, _, newSeq) = db.upsertMergedNoteInTxn(
-        deleted,
-        sourceDevice: principal.deviceId,
-      );
+    final body = await readJsonBody(req);
+    final (seq, saved) = await _write(req, body, noteKey, (existing) {
+      if (existing == null) throw const NoteWriteConflict();
+      _removeReplies(existing, body['branch'], principal.deviceId, nowIso);
+      final newSeq = _deleteRow(existing, principal.deviceId, nowIso);
       return (newSeq, db.getNote(noteKey)!);
     });
 
+    if (seq == null)
+      return jsonOk({'ok': true, 'noteKey': noteKey, 'seq': saved.serverSeq});
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,

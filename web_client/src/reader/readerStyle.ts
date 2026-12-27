@@ -1,8 +1,14 @@
+import { defaultInfo, defaultTaps, type PageTaps, type ReadingInfo } from './readingPreferences';
+import type { PaletteId } from '../theme/readerPalette';
+import { libraryStorageKey, libraryUrl } from '../api/client';
 export type PageTurnStyle = 'slide' | 'scroll' | 'noAnimation' | 'curl';
-export type WritingMode = 'auto' | 'horizontal' | 'vertical';
+export type WritingMode = 'auto' | 'horizontal-tb' | 'vertical-rl' | 'vertical-lr';
 export type TextAlignment = 'auto' | 'justify' | 'left' | 'right' | 'center';
 
-export interface ReaderStyleConfig {
+export interface ReaderStyleConfig extends PageTaps {
+  readingInfo: ReadingInfo;
+  autoAdjustReadingTheme: boolean;
+  selectedMode?: 'day' | 'night';
   fontSize: number;
   fontWeight: number;
   lineHeight: number;
@@ -25,20 +31,31 @@ export interface ReaderStyleConfig {
   customCSS: string;
   customCSSEnabled: boolean;
   headingFontSize: number;
+  paper?: PaletteId | 'app';
+  bgimg: string;
+  nightImage?: string;
+  bgimgOpacity: number;
+  bgimgBlur: number;
+  bgimgFit: 'cover' | 'stretch';
+  convertChineseMode: 'none' | 's2t' | 't2s';
+  codeHighlightTheme: string;
 }
 
 export const DEFAULT_READER_STYLE: ReaderStyleConfig = {
+  ...defaultTaps,
+  readingInfo: defaultInfo,
+  autoAdjustReadingTheme: false,
   fontSize: 1.4,
   fontWeight: 400,
-  lineHeight: 1.75,
+  lineHeight: 1.8,
   letterSpacing: 0,
-  paragraphSpacing: 0.8,
+  paragraphSpacing: 1,
   textIndent: 0,
-  topMargin: 56,
-  bottomMargin: 56,
-  sideMargin: 7,
-  maxColumnCount: 2,
-  columnThreshold: 680,
+  topMargin: 90,
+  bottomMargin: 50,
+  sideMargin: 6,
+  maxColumnCount: 0,
+  columnThreshold: 720,
   pageTurnStyle: 'slide',
   writingMode: 'auto',
   textAlign: 'justify',
@@ -50,15 +67,23 @@ export const DEFAULT_READER_STYLE: ReaderStyleConfig = {
   customCSS: '',
   customCSSEnabled: false,
   headingFontSize: 1.0,
+  bgimg: '',
+  bgimgOpacity: 1,
+  bgimgBlur: 0,
+  bgimgFit: 'cover',
+  convertChineseMode: 'none',
+  codeHighlightTheme: 'off',
 };
 
 const READER_STYLE_KEY = 'anx.web.readerStyle.v1';
 
 export function loadReaderStyle(): ReaderStyleConfig {
   try {
-    const raw = localStorage.getItem(READER_STYLE_KEY);
+    const raw = localStorage.getItem(libraryStorageKey(READER_STYLE_KEY));
     if (!raw) return DEFAULT_READER_STYLE;
-    return { ...DEFAULT_READER_STYLE, ...(JSON.parse(raw) as Partial<ReaderStyleConfig>) };
+    const old = JSON.parse(raw);
+    if (!('bgimg' in old) && old.maxColumnCount !== 1) old.maxColumnCount = 0;
+    return { ...DEFAULT_READER_STYLE, ...old };
   } catch {
     return DEFAULT_READER_STYLE;
   }
@@ -66,7 +91,7 @@ export function loadReaderStyle(): ReaderStyleConfig {
 
 export function saveReaderStyle(style: ReaderStyleConfig) {
   try {
-    localStorage.setItem(READER_STYLE_KEY, JSON.stringify(style));
+    localStorage.setItem(libraryStorageKey(READER_STYLE_KEY), JSON.stringify(style));
   } catch {
     // ignore storage errors
   }
@@ -98,41 +123,62 @@ export const HIGHLIGHT_COLORS = [
 
 export function toFoliateStylePayload(
   cfg: ReaderStyleConfig,
-  opts: { paper: string; ink: string; reduceMotion: boolean },
+  opts: {
+    paper: string;
+    ink: string;
+    reduceMotion: boolean;
+    isDark?: boolean;
+    eInk?: boolean;
+    fontUrl?: string;
+  },
 ): Record<string, unknown> {
+  const night = cfg.autoAdjustReadingTheme ? opts.isDark : cfg.selectedMode === 'night';
+  const image = night && cfg.nightImage ? cfg.nightImage : cfg.bgimg;
+  const background = image?.startsWith('assets:')
+    ? '/reader-paper/' + encodeURIComponent(image.slice(7))
+    : libraryUrl('/api/assets/bgimg/' + encodeURIComponent(image));
   return {
     reduceMotion: opts.reduceMotion,
     fontSize: cfg.fontSize,
-    fontName: cfg.fontName,
-    fontPath: cfg.fontPath,
+    fontName: cfg.fontPath && !opts.fontUrl ? 'system' : cfg.fontName,
+    fontPath: opts.fontUrl || '',
     fontWeight: cfg.fontWeight,
     letterSpacing: cfg.letterSpacing,
     spacing: cfg.lineHeight,
     paragraphSpacing: cfg.paragraphSpacing,
     textIndent: cfg.textIndent,
-    fontColor: cfg.customInkColor || opts.ink,
-    backgroundColor: cfg.customPaperColor || opts.paper,
+    fontColor: opts.eInk ? opts.ink : cfg.customInkColor || opts.ink,
+    backgroundColor: opts.eInk ? opts.paper : cfg.customPaperColor || opts.paper,
     topMargin: cfg.topMargin,
     bottomMargin: cfg.bottomMargin,
     sideMargin: cfg.sideMargin,
     justify: cfg.textAlign === 'justify',
     hyphenate: false,
-    pageTurnStyle: cfg.pageTurnStyle,
+    pageTurnStyle: opts.eInk && cfg.pageTurnStyle === 'curl' ? 'noAnimation' : cfg.pageTurnStyle,
+    // Foliate interprets 2 as a forced spread, 0 as responsive up to two.
     maxColumnCount: cfg.maxColumnCount,
     columnThreshold: cfg.columnThreshold,
     writingMode: cfg.writingMode,
     textAlign: cfg.textAlign,
-    backgroundImage: '',
-    bgimgBlur: 0,
-    bgimgOpacity: 1,
-    bgimgFit: 'cover',
+    backgroundImage:
+      image && !opts.eInk
+        ? new URL(background, location.origin).href.replaceAll('(', '%28').replaceAll(')', '%29')
+        : 'none',
+    bgimgBlur: cfg.bgimgBlur,
+    bgimgOpacity: cfg.bgimgOpacity,
+    bgimgFit: cfg.bgimgFit,
     allowScript: false,
-    customCSS: cfg.customCSS,
+    customCSS: safeCss(cfg.customCSS) ? cfg.customCSS : '',
     customCSSEnabled: cfg.customCSSEnabled,
     useBookStyles: cfg.useBookStyles,
     headingFontSize: cfg.headingFontSize,
-    codeHighlightTheme: 'off',
+    codeHighlightTheme: cfg.codeHighlightTheme,
   };
+}
+
+// Same exclusions as WorkPreferencesCodec. Never fetch resources from shared CSS.
+export function safeCss(css: string) {
+  return !/[@\\]|\/\*|url\s*\(|image(-set)?\s*\(|src\s*\(|:\/\/|file:|data:/i.test(css);
 }
 
 export function buildReaderFrameUrl(opts: {
@@ -148,6 +194,7 @@ export function buildReaderFrameUrl(opts: {
     initialTargetText: null,
     style: opts.stylePayload,
     readingRules: {
+      replaceText: true,
       convertChineseMode: 'none',
       bionicReadingMode: false,
     },

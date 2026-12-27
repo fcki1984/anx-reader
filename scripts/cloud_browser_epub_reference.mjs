@@ -1,0 +1,546 @@
+// Two synthetic book records, intercepted HTTP only, fresh storage at each size.
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
+import { epub, makeEpub } from './cloud_browser_epub_fixture.mjs';
+const playwright = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
+const driver = (playwright.default ?? playwright)[engine];
+const evidence = process.env.EVIDENCE;
+const translation = makeEpub('Wave');
+let pdf;
+if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
+  const temp = await mkdtemp(resolve(tmpdir(), 'anx-actions-'));
+  try {
+    const file = resolve(temp, 'cited.pdf');
+    execFileSync('dart', ['server/test/pdf_fixture.dart', file]);
+    pdf = await readFile(file);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+if (evidence) await mkdir(evidence, { recursive: true });
+const dev = await createServer({
+  root: resolve('web_client'),
+  server: { host: '127.0.0.1', port: 0, hmr: false },
+  logLevel: 'error',
+});
+let browser;
+try {
+  await dev.listen();
+  const origin = 'http://127.0.0.1:' + dev.httpServer.address().port;
+  browser = await driver.launch({
+    executablePath: process.env.CHROME,
+    args: engine === 'webkit' ? [] : ['--disable-gpu', '--no-sandbox'],
+  });
+  console.log(engine, browser.version());
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+  ]) {
+    const books = ['main', 'other'].map((bookKey, i) => ({
+      title: i ? '对照译本' : '海上见闻',
+      author: i ? '另一位作者' : '作者',
+      bookKey,
+      format: 'epub',
+      fileSha256: bookKey + '-edition',
+      filePath: bookKey + '.epub',
+      hasFile: true,
+      lastReadPosition: '',
+      readingPercentage: 0,
+      progressUpdateTimeIso: new Date(0).toISOString(),
+    }));
+    if (pdf) books.push({ ...books[0], bookKey: 'pdf', format: 'pdf', title: '引文图册',
+      filePath: 'cited.pdf', fileSha256: 'test-pdf' });
+    const notes = [];
+    const testPrefs = process.env.READER_PREFS ? await import('./cloud_browser_reading_prefs.mjs') : null;
+    const values = testPrefs?.nativeSettings() ?? {};
+    const patches = [];
+    let seq = 0;
+    const writes = [],
+      errors = [];
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: testPrefs ? 'no-preference' : 'reduce' });
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', (e) => {
+      errors.push(e.message);
+      console.error(e.message);
+    });
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        close() {}
+      };
+    });
+    await page.route('**/*', (route) => {
+      const req = route.request(),
+        url = new URL(req.url()),
+        path = url.pathname;
+      if (url.origin !== origin) return route.abort();
+      if (!path.startsWith('/api/')) return route.continue();
+      if (path.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
+      if (path.endsWith('.epub')) {
+        assert.equal(url.searchParams.get('libraryId'), 'demo');
+        assert.equal(url.searchParams.get('generation'), '1');
+        return route.fulfill({
+          contentType: 'application/epub+zip',
+          body: path.endsWith('/other.epub') ? translation : epub,
+        });
+      }
+      if (path === '/api/auth/me')
+        return route.fulfill({ json: { deviceId: 'ref', libraryId: 'demo', generation: '1' } });
+      if (testPrefs && path === '/api/preferences/values/appearance')
+        return route.fulfill({ json: { values: {themeColor:0xffc66195}, conflicts:[] } });
+      if (path === '/api/preferences/values/reading' || path === '/api/preferences/reading') {
+        if (req.method() === 'PATCH') {
+          patches.push(req.postDataJSON());
+          Object.assign(values, patches.at(-1));
+        }
+        return route.fulfill({ json: { values, conflicts: [] } });
+      }
+      if (path === '/api/books') return route.fulfill({ json: { books } });
+      if (path === '/api/notes') return route.fulfill({ json: { notes } });
+      if (path.startsWith('/api/notes/')) {
+        const key = path.split('/').pop();
+        const n = notes.find((n) => n.noteKey === key);
+        assert(n);
+        if (req.method() === 'DELETE') {
+          notes.splice(notes.indexOf(n), 1);
+          n.isDeleted = true;
+        } else Object.assign(n, req.postDataJSON());
+        n.serverSeq = ++seq;
+        return route.fulfill({ json: n });
+      }
+      for (const book of books) {
+        const base = '/api/books/' + book.bookKey;
+        if (path === base) return route.fulfill({ json: book });
+        if (path === base + '/notes') {
+          if (req.method() === 'GET')
+            return route.fulfill({ json: { notes: notes.filter((n) => n.bookKey === book.bookKey) } });
+          const data = req.postDataJSON();
+          const isThought = data.type === 'thought';
+          const note = {
+            ...data,
+            bookKey: book.bookKey,
+            serverSeq: ++seq,
+            noteKey: 'note-' + seq,
+            createTimeIso: new Date().toISOString(),
+            isThought,
+            thoughtId: data.clientThoughtId,
+          };
+          notes.push(note);
+          return route.fulfill({ json: note });
+        }
+        if (path === base + '/progress') {
+          const data = req.postDataJSON();
+          writes.push({ book: book.bookKey, ...data });
+          console.log(width, writes.at(-1));
+          Object.assign(book, data, { progressUpdateTimeIso: data.readAt, progressHlc: 'test-hlc' });
+          return route.fulfill({ json: book });
+        }
+      }
+      if (path.startsWith('/api/ai/') || path.startsWith('/api/translate/')) errors.push(path);
+      return route.fulfill({
+        json: {
+          payload: {},
+          values: {},
+          conflicts: [],
+          items: [],
+          notes: [],
+          themes: [],
+          groups: [],
+          tags: [],
+          books: [],
+        },
+      });
+    });
+    const shot = async (name) => {
+      if (evidence) await page.screenshot({ path: resolve(evidence, width + '-' + name + '.png') });
+    };
+    const click = (title) => page.getByTitle(title, { exact: true }).click();
+    const cfi = (i) =>
+      page
+        .locator('iframe')
+        .nth(i)
+        .evaluate((f) => f.contentWindow.reader.view.lastLocation.cfi);
+    const visible = (i, target) =>
+      page
+        .locator('iframe')
+        .nth(i)
+        .evaluate(async (f, target) => (await f.contentWindow.__anxBookmark([target])) === target, target);
+    const ready = async (i) => {
+      await page.waitForFunction(
+        (i) => document.querySelectorAll('iframe')[i]?.contentWindow.reader?.view?.lastLocation?.cfi,
+        i,
+      );
+      await delay(450);
+    };
+    const turn = async (i) => {
+      const before = await cfi(i);
+      await click(i ? '参考下一页' : '下一页 (→)');
+      await page.waitForFunction(
+        ([i, before]) =>
+          document.querySelectorAll('iframe')[i].contentWindow.reader.view.lastLocation.cfi !== before,
+        [i, before],
+      );
+      return cfi(i);
+    };
+    const choose = async (other) => {
+      await click('并排阅读');
+      if (other) await page.getByPlaceholder('按书名或作者查找另一本 EPUB').fill('另一位');
+      await page.getByRole('button', { name: other ? /对照译本/ : /对照本书/ }).click();
+      await ready(1);
+    };
+    const chapter = async () => {
+      await click('参考目录');
+      await page.getByRole('dialog').getByText('Second').click();
+      await page.waitForFunction(() =>
+        document
+          .querySelectorAll('iframe')[1]
+          .contentWindow.reader.view.lastLocation.cfi.startsWith('epubcfi(/6/4'),
+      );
+      await delay(250);
+    };
+    try {
+      await page.goto(origin + '/read/main');
+      await ready(0);
+      if (process.env.SELECTION_MENU) {
+        const { checkSelection } = await import('./cloud_browser_selection_menu.mjs');
+        await checkSelection({ page, ready, choose, click, shot, notes, writes, patches, width });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS');
+        continue;
+      }
+      if (testPrefs) {
+        await testPrefs.check({ page, click, ready, choose, cfi, shot, notes, writes, patches, values, origin, width });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS');
+        continue;
+      }
+      if (pdf) {
+        const { testReaderActions } = await import('./cloud_browser_reader_actions.mjs');
+        await testReaderActions({ page, click, ready, shot, notes, writes, books, origin });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS');
+        continue;
+      }
+      await testReferences({ page, choose, click, ready, chapter, shot, notes, writes, books });
+      await page.goto(origin + '/read/main');
+      await ready(0);
+      const original = await turn(0);
+      await delay(1750);
+      assert.equal(books[0].lastReadPosition, original);
+      await choose(false);
+      assert(await visible(1, original), 'same book opens on original');
+      const frames = await page.locator('iframe').evaluateAll((nodes) =>
+        nodes.map((n) => {
+          const params = new URL(n.src).searchParams;
+          return {
+            token: params.get('frameToken'),
+            script: JSON.parse(params.get('style')).allowScript,
+            sandbox: n.contentWindow.reader.view.renderer
+              .getContents()[0]
+              .doc.defaultView.frameElement.getAttribute('sandbox'),
+            width: n.clientWidth,
+            height: n.clientHeight,
+          };
+        }),
+      );
+      console.log(
+        width,
+        'frame dimensions',
+        frames.map(({ width, height }) => [width, height]),
+      );
+      assert.notEqual(frames[0].token, frames[1].token);
+      for (const frame of frames) {
+        assert.equal(frame.script, false);
+        assert.equal(frame.sandbox, 'allow-same-origin');
+        assert(frame.width >= 300 && frame.height >= 240);
+      }
+      const mainBefore = await cfi(0);
+      await chapter();
+      const at = await turn(1);
+      await shot('same');
+      assert.equal(await cfi(0), mainBefore);
+      if (width === 390) {
+        await page.setViewportSize({ width: 760, height: 390 });
+        await delay(550);
+        await shot('landscape');
+        assert.equal(
+          await page
+            .locator('iframe')
+            .first()
+            .evaluate((f) => f.clientWidth),
+          380,
+        );
+        assert(await visible(1, at), 'rotation keeps the reference anchor visible');
+        await page.setViewportSize({ width, height });
+        await delay(550);
+        assert(await visible(1, at));
+      }
+      await click('结束并排阅读');
+      await delay(1800);
+      assert(await visible(0, original), 'close returns to original');
+      assert.equal(writes.length, 1);
+      await choose(false);
+      assert(await visible(1, at), 'reopens reference at last turn');
+      const refBefore = await cfi(1);
+      const newMain = await turn(0);
+      await delay(1750);
+      assert.equal(books[0].lastReadPosition, newMain);
+      assert.equal(await cfi(1), refBefore);
+      const promoted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/books/main/progress' &&
+        response.request().postDataJSON().lastReadPosition === refBefore,
+      );
+      await page.getByText('从这里继续读').click();
+      await Promise.all([delay(2000), promoted]);
+      assert.equal(await page.locator('iframe').count(), 1);
+      assert(await visible(0, refBefore), 'same-book promote visible');
+      assert.equal(books[0].lastReadPosition, refBefore);
+      await choose(true);
+      const texts = await page
+        .locator('iframe')
+        .evaluateAll((nodes) =>
+          nodes.map((n) =>
+            n.contentWindow.reader.view.renderer.getContents()[0].doc.body.innerText.slice(0, 40),
+          ),
+        );
+      assert(texts[0].includes('Line') && texts[1].includes('Wave'));
+      const priorSearch = await cfi(1);
+      await click('搜索参考书');
+      await page.getByPlaceholder('在参考书中查找原文').fill('Wave 0042');
+      await page.getByRole('button', { name: '查找', exact: true }).click();
+      await page.getByRole('dialog').locator('mark').first().click();
+      await delay(400);
+      assert.notEqual(await cfi(1), priorSearch);
+      await chapter();
+      const other = await turn(1);
+      await shot('other');
+      await delay(1750);
+      assert.equal(books[1].lastReadPosition, '');
+      assert.equal(writes.length, 3);
+      await click('目录与书签');
+      await page.locator('aside').getByText('First', { exact: true }).click();
+      await page.locator('aside').waitFor({ state: 'hidden' });
+      await delay(1800);
+      assert.equal(await cfi(1), other);
+      const mainAfterToc = books[0].lastReadPosition;
+      assert(mainAfterToc.includes('/6/2!'));
+      books[1].fileSha256 = 'revised';
+      await page.getByText('从这里继续读').click();
+      await page.getByText(/参考书已删除/).waitFor();
+      assert.equal(await page.locator('iframe').count(), 2);
+      assert.equal(writes.length, 4);
+      books[1].fileSha256 = 'other-edition';
+      await page.getByText('从这里继续读').click();
+      await page.waitForURL(/\/read\/other\?/);
+      await ready(0);
+      // The first location can be provisional, prior to Foliate resolving
+      // the requested CFI and delivering onLoadEnd after layout.
+      await page.getByText('正在排版打开书籍…', { exact: true }).waitFor({ state: 'hidden' });
+      await delay(1900);
+      assert(await visible(0, other), 'other book promote visible');
+      assert.equal(books[1].lastReadPosition, other);
+      assert.equal(books[0].lastReadPosition, mainAfterToc);
+      assert.equal(writes.length, 5);
+      assert.deepEqual(errors, []);
+      console.log(width, 'PASS');
+    } catch (error) {
+      await shot('failure');
+      console.error(await page.locator('body').innerText());
+      throw error;
+    } finally {
+      await page.close();
+    }
+  }
+} finally {
+  await browser?.close();
+  await dev.close();
+}
+
+async function testReferences({ page, choose, click, ready, chapter, shot, notes, writes, books }) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  async function select(index, offset = 2) {
+    await page
+      .locator('iframe')
+      .nth(index)
+      .evaluate((frame, offset) => {
+        const w = frame.contentWindow,
+          d = w.reader.view.renderer.getContents()[0].doc;
+        const t = d.querySelector('p').firstChild;
+        const range = d.createRange();
+        range.setStart(t, offset);
+        range.setEnd(t, offset + 4);
+        const sel = d.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        d.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true }));
+      }, offset);
+  }
+  async function clickMark(index) {
+    // A pending note is replaced by its receipt. Wait for the painted layer to
+    // resolve back to that receipt before exercising the real click handler.
+    await page.waitForFunction((index) => {
+      const w = document.querySelectorAll('iframe')[index].contentWindow;
+      const { reader } = w;
+      const mark = Array.from(reader.annotations.values()).flat()[0];
+      if (!mark || mark.id.startsWith('pending:')) return false;
+      const { doc, overlayer } = reader.view.renderer.getContents()[0];
+      const rect = reader.view.resolveCFI(mark.value).anchor(doc).getClientRects()[0];
+      if (!rect) return false;
+      const x = rect.left + 3, y = rect.top + rect.height / 2;
+      const [hit] = overlayer.hitTest({ x, y });
+      if (reader.annotationsByValue.get(hit)?.id !== mark.id) return false;
+      doc.dispatchEvent(new w.MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+      return true;
+    }, index);
+  }
+  const mirrored = async (type, color) => {
+    await page.waitForFunction(
+      ([type, color]) => {
+        const frames = [...document.querySelectorAll('iframe')];
+        return (
+          frames.length === 2 &&
+          frames.every((f) => {
+            const reader = f.contentWindow.reader;
+            const marks = [...reader.annotations.values()].flat();
+            const layer = reader.view.renderer.getContents()[0].overlayer;
+            return type
+              ? marks.length === 1 &&
+                  marks[0].type === type &&
+                  marks[0].color.toUpperCase() === color &&
+                  layer.element.childElementCount > 0
+              : !marks.length && !layer.element.childElementCount;
+          })
+        );
+      },
+      [type, color],
+    );
+  };
+  await choose(false);
+  await select(0);
+  await button('更多').click();
+  await button('标记样式').click();
+  await click('高亮 · 晴空蓝');
+  await mirrored('highlight', '#66CCFF');
+  await shot('mirror');
+  await clickMark(1);
+  await click('参考高亮 · 暖阳黄');
+  await mirrored('highlight', '#FFEB3B');
+  await clickMark(1);
+  await button('删除标注').click();
+  await mirrored();
+  await select(1);
+  await button('更多').click();
+  await button('标记样式').click();
+  await click('切换参考标注方式');
+  await click('参考划线 · 嫩芽绿');
+  await mirrored('underline', '#81C784');
+  await clickMark(0);
+  await click('划线改色 · 暖阳黄');
+  await mirrored('underline', '#FFEB3B');
+  assert.equal(notes.length, 1);
+  await button('删除划线').click();
+  await mirrored();
+  await button('关闭想法面板').click();
+  assert.equal(notes.length, 0);
+  await chapter();
+  await select(1);
+  await button('更多').click();
+  await button('暂存为出处').click();
+  await click('结束并排阅读');
+  await choose(true);
+  await chapter();
+  await select(1);
+  await button('更多').click();
+  await button('暂存为出处').click();
+  await click('结束并排阅读');
+  await select(0);
+  await button('写想法').click();
+  for (const [i, title] of ['海上见闻', '对照译本'].entries()) {
+    await button('添加出处').click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: new RegExp(title) })
+      .click();
+    await page.getByTestId('thought-input').fill('核对' + i);
+    if (!i) {
+      await button('关闭想法面板').click();
+      await page.getByRole('button', { name: /继续想法草稿/ }).click();
+      await page.getByText('出处 · ' + title + ' · Second').waitFor();
+    }
+    await button('发送想法').click();
+    await page.getByText('核对' + i, { exact: true }).waitFor();
+    await delay(250);
+    const note = notes.find((n) => n.readerNote === '核对' + i);
+    assert.equal(JSON.parse(note.referenceJson).bookKey, books[i].bookKey);
+  }
+  for (const [i, title] of ['海上见闻', '对照译本'].entries()) {
+    if (i) {
+      await select(0);
+      await button('写想法').click();
+    }
+    await page.getByText('出处 · ' + title + ' · Second').click();
+    await shot('preview-' + i);
+    if (i) {
+      books[i].fileSha256 = 'revised';
+      await button('在参考窗打开原书').click();
+      await page.getByText(/原件缺失、版本不符/).waitFor();
+      assert.equal(await page.locator('iframe').count(), 1);
+      books[i].fileSha256 = 'other-edition';
+    }
+    await button('在参考窗打开原书').click();
+    await ready(1);
+    await page.getByText('从这里继续读').waitFor();
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('section[aria-label="参考阅读"] button:last-child:disabled') &&
+        document
+          .querySelectorAll('iframe')[1]
+          .contentWindow.reader.view.lastLocation.cfi.startsWith('epubcfi(/6/4'),
+    );
+    const rendered = await page
+      .locator('iframe')
+      .nth(1)
+      .evaluate((f) => f.contentWindow.reader.view.renderer.getContents()[0].doc.body.innerText.slice(0, 12));
+    assert(rendered.includes(i ? 'Wave' : 'Line'));
+    assert.equal(await page.getByText(/未能核对这段原文/).count(), 0);
+    await shot('source-' + i);
+    await click('结束并排阅读');
+  }
+  // A thought opened in the secondary reader can point back to the primary
+  // book. Follow it in the secondary reader, even if it is already mounted.
+  await choose(false);
+  await click('参考目录');
+  await page.getByRole('dialog').getByText('First').click();
+  await page.frameLocator('iframe').nth(1).getByRole('button', { name: '想法 2', exact: true }).click();
+  await page.getByText('出处 · 海上见闻 · Second').click();
+  await button('在参考窗打开原书').click();
+  await page.waitForFunction(() =>
+    document
+      .querySelectorAll('iframe')[1]
+      ?.contentWindow.reader?.view?.lastLocation?.cfi.startsWith('epubcfi(/6/4'),
+  );
+  await ready(1);
+  assert(
+    (
+      await page
+        .locator('iframe')
+        .first()
+        .evaluate((f) => f.contentWindow.reader.view.lastLocation.cfi)
+    ).includes('/6/2!'),
+  );
+  await shot('nested');
+  await click('结束并排阅读');
+  assert.equal(writes.length, 0, 'annotations and note lookups must not move progress');
+  console.log(
+    'PASS mark mirroring in both directions, staged references, draft, same/other source preview, version guard',
+  );
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage))
+      if (key.includes('epub-reference:')) localStorage.removeItem(key);
+  });
+}

@@ -1,7 +1,17 @@
+import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import React, { useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { ApiError, api } from './api/client';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useMatch,
+  useLocation,
+  useNavigationType,
+} from 'react-router-dom';
+import { LibraryBig } from 'lucide-react';
+import { ApiError, api, libraryChangeEvent } from './api/client';
 import type { CloudSyncEvent } from './api/types';
 import { useSyncEvents } from './api/useSyncEvents';
 import { AppShell } from './components/AppShell';
@@ -19,7 +29,7 @@ const queryClient = new QueryClient({
     queries: {
       staleTime: 15_000,
       retry: (count, err) => {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 404 || err.status === 409)) {
           return false;
         }
         return count < 1;
@@ -27,6 +37,18 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Animate only a fresh shelf navigation. Don't transform the actual
+// reading frame or replay the animation on refresh, history or sync.
+function ReaderRoute({ event }: { event: CloudSyncEvent | null }) {
+  const { state } = useLocation();
+  const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
+  return (
+    <div className={animate ? 'h-full anx-opening' : 'h-full'}>
+      <ReaderPage latestRemoteEvent={event} />
+    </div>
+  );
+}
 
 function AuthenticatedApp() {
   const qc = useQueryClient();
@@ -38,12 +60,32 @@ function AuthenticatedApp() {
     retry: false,
   });
 
-  const authenticated = Boolean(meQuery.data);
+  const [blocked, setBlocked] = useState(false);
+  React.useEffect(() => {
+    const stop = () => setBlocked(true);
+    window.addEventListener(libraryChangeEvent, stop);
+    return () => window.removeEventListener(libraryChangeEvent, stop);
+  }, []);
+  const changed = blocked || (meQuery.error instanceof ApiError && meQuery.error.status === 409);
+  const revoked = meQuery.error instanceof ApiError && meQuery.error.status === 401;
+  const authenticated = Boolean(meQuery.data) && !changed && !revoked;
 
+  const reader = useMatch('/read/:bookKey');
   const { connected: sseConnected } = useSyncEvents({
     enabled: authenticated,
     currentDeviceId: meQuery.data?.deviceId,
-    onRemoteEvent: (ev) => setLatestRemoteEvent(ev),
+    onRemoteEvent: (ev) => {
+      // Multiple messages can share one React render during reconnection.
+      // An unrelated book or a statistics receipt must not hide this update.
+      if (
+        reader?.params.bookKey &&
+        ev.changes.some(
+          (change) => change.type === 'book.progress' && change.bookKey === reader.params.bookKey,
+        )
+      ) {
+        setLatestRemoteEvent(ev);
+      }
+    },
   });
 
   if (meQuery.isLoading) {
@@ -54,52 +96,75 @@ function AuthenticatedApp() {
     );
   }
 
+  if (changed) {
+    return (
+      <main className="anx-surface grid min-h-dvh place-items-center p-6">
+        <section className="anx-panel w-full max-w-sm p-6 shadow-sm" role="alert">
+          <LibraryBig aria-hidden className="mb-4" size={28} color="var(--anx-primary)" />
+          <h1 className="text-xl font-semibold">云书库已切换</h1>
+          <p className="mt-2 mb-6 leading-relaxed" style={{ color: 'var(--anx-on-surface-variant)' }}>
+            此页面已停止同步。重新打开后，将显示当前登录的书库。
+          </p>
+          <button
+            type="button"
+            className="w-full rounded-xl px-4 py-3 font-medium"
+            style={{ background: 'var(--anx-primary)', color: 'var(--anx-on-primary)' }}
+            onClick={() => window.location.assign('/')}
+          >
+            打开当前书架
+          </button>
+        </section>
+      </main>
+    );
+  }
   if (!authenticated) {
     return (
       <LoginPage
         onLoggedIn={() => {
-          void qc.invalidateQueries({ queryKey: ['auth', 'me'] });
+          window.location.reload();
         }}
       />
     );
   }
 
   return (
-    <Routes>
-      <Route element={<AppShell sseConnected={sseConnected} />}>
-        <Route path="/" element={<BookshelfPage />} />
-        <Route path="/statistics" element={<StatisticsPage />} />
-        <Route path="/ai" element={<AiPage />} />
-        <Route path="/notes" element={<NotesPage />} />
-        <Route
-          path="/settings"
-          element={
-            <SettingsPage
-              onLoggedOut={() => {
-                qc.clear();
-                void qc.invalidateQueries({ queryKey: ['auth', 'me'] });
-              }}
-            />
-          }
-        />
-      </Route>
-      <Route
-        path="/read/:bookKey"
-        element={<ReaderPage latestRemoteEvent={latestRemoteEvent} />}
-      />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <ThemeProvider key={meQuery.data?.generation}>
+      <div className="flex h-dvh flex-col overflow-hidden">
+        <ReadingSyncStatus />
+        <div className="relative min-h-0 flex-1">
+          <Routes>
+            <Route element={<AppShell sseConnected={sseConnected} />}>
+              <Route path="/" element={<BookshelfPage />} />
+              <Route path="/statistics" element={<StatisticsPage />} />
+              <Route path="/ai" element={<AiPage />} />
+              <Route path="/notes" element={<NotesPage />} />
+              <Route
+                path="/settings"
+                element={
+                  <SettingsPage
+                    onLoggedOut={() => {
+                      qc.clear();
+                      window.location.reload();
+                    }}
+                  />
+                }
+              />
+            </Route>
+            <Route path="/read/:bookKey" element={<ReaderRoute event={latestRemoteEvent} />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
+      </div>
+    </ThemeProvider>
   );
 }
 
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <BrowserRouter>
-          <AuthenticatedApp />
-        </BrowserRouter>
-      </ThemeProvider>
+      <BrowserRouter>
+        <AuthenticatedApp />
+      </BrowserRouter>
     </QueryClientProvider>
   );
 }

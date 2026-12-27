@@ -5,7 +5,7 @@ import 'dart:ui';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:uuid/uuid.dart';
 
 import 'ocr_types.dart';
@@ -38,8 +38,7 @@ class OcrPage {
 class OcrStore {
   OcrStore(String bookKey,
       {this.bookTitle,
-      Future<Directory> Function() supportDirectory =
-          getApplicationSupportDirectory})
+      Future<Directory> Function() supportDirectory = LibraryWorkspace.support})
       : _bookId = sha256.convert(utf8.encode(bookKey)).toString(),
         _supportDirectory = supportDirectory {
     if (bookKey.trim().isEmpty) throw ArgumentError('Missing book key');
@@ -107,8 +106,7 @@ class OcrStore {
     required String url,
     required String token,
     required OcrEngine engine,
-    Future<Directory> Function() supportDirectory =
-        getApplicationSupportDirectory,
+    Future<Directory> Function() supportDirectory = LibraryWorkspace.support,
   }) async {
     final path = p.join(await _root(supportDirectory), 'settings.json');
     await _write(File(path), {
@@ -120,8 +118,7 @@ class OcrStore {
   }
 
   static Future<OcrConfig> readConfig({
-    Future<Directory> Function() supportDirectory =
-        getApplicationSupportDirectory,
+    Future<Directory> Function() supportDirectory = LibraryWorkspace.support,
   }) async {
     final path = p.join(await _root(supportDirectory), 'settings.json');
     try {
@@ -175,8 +172,7 @@ class OcrStore {
   /// local library in memory. Deleted books remain clearable without a PDF.
   static Future<List<OcrCacheEntry>> caches({
     required Map<String, String> titlesByHash,
-    Future<Directory> Function() supportDirectory =
-        getApplicationSupportDirectory,
+    Future<Directory> Function() supportDirectory = LibraryWorkspace.support,
   }) async {
     final titles = {
       for (final entry in titlesByHash.entries)
@@ -342,8 +338,7 @@ class OcrStore {
 
   /// Read only the edits directory. Never enumerate provider files or jobs.
   static Future<Map<String, String>> edits(
-      {Future<Directory> Function() support =
-          getApplicationSupportDirectory}) async {
+      {Future<Directory> Function() support = LibraryWorkspace.support}) async {
     final root = Directory(await _root(support));
     final result = <String, String>{};
     await for (final book in root.list(followLinks: false)) {
@@ -367,7 +362,7 @@ class OcrStore {
   }
 
   static Future<void> applyEdit(String id, String? raw,
-      {Future<Directory> Function() support = getApplicationSupportDirectory,
+      {Future<Directory> Function() support = LibraryWorkspace.support,
       void Function(String? current)? checkCurrent}) async {
     if (!_idPattern.hasMatch(id)) {
       throw const FormatException('Invalid PDF or page');

@@ -18,6 +18,7 @@ import 'package:anx_reader/providers/tags.dart';
 import 'package:anx_reader/service/sync/book_files.dart'
     show isConvertedTxt, syncFilePath;
 import 'package:anx_reader/service/book.dart' show resetBookCover;
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/utils/date/convert_seconds.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -428,9 +429,19 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                         : () async {
                             setState(() => _saving = true);
                             try {
-                              final oldCover = widget.book.coverPath;
-                              await resetBookCover(widget.book);
-                              if (oldCover != widget.book.coverPath) {
+                              final book = widget.book;
+                              final windows = WindowsWebView.current;
+                              if (windows != null &&
+                                  !book.isComic &&
+                                  !book.isPdf &&
+                                  (!await windows.prepare(context) ||
+                                      !mounted ||
+                                      !identical(book, widget.book))) {
+                                return;
+                              }
+                              final oldCover = book.coverPath;
+                              await resetBookCover(book);
+                              if (oldCover != book.coverPath) {
                                 await _discardUnusedCover(oldCover);
                               }
                               if (!mounted) return;

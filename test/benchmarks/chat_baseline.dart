@@ -364,6 +364,19 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
               EnginePhase.sendSemanticsUpdate, const Duration(seconds: 8));
         }
 
+        // With animations disabled, the last frame can settle before the
+        // history file is read. Keep that real wait inside the measured span.
+        Future<void> waitForChat(String id) async {
+          final timeout = Stopwatch()..start();
+          while (timeout.elapsed.inSeconds < 8 &&
+              (chat().currentSessionId != id ||
+                  container.read(aiHistoryProvider).valueOrNull == null ||
+                  find.byType(TextField).evaluate().isEmpty)) {
+            await t.pump(const Duration(milliseconds: 16));
+          }
+          await settle();
+        }
+
         Future<void> open() async {
           shown = ValueNotifier(true);
           await t.pumpWidget(ProviderScope(
@@ -390,6 +403,7 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
           container = ProviderScope.containerOf(
               t.element(find.byType(AiChatStream)),
               listen: false);
+          await waitForChat(entry.id);
           expect(chat().currentSessionId, entry.id);
           expect(t.getSize(find.byType(AiChatStream)), size);
           if (story == _Story.pictures) {
@@ -413,7 +427,7 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
           final ready = Timeline.now;
           ChatMeasurement.record?.call('drawer', micros: ready - start);
           await t.tap(find.text(title));
-          await settle();
+          await waitForChat(title);
           ChatMeasurement.record
               ?.call('switchContent', micros: Timeline.now - ready);
           expect(chat().currentSessionId, title);

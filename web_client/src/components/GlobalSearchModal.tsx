@@ -1,275 +1,661 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BookOpen,
-  FileText,
-  RefreshCw,
-  Search,
-  Sparkles,
-  StickyNote,
-  X,
-} from 'lucide-react';
+import { ArrowLeft, BookOpen, FileText, RefreshCw, Search, Sparkles, StickyNote, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, libraryUrl } from '../api/client';
 import type { SearchHit } from '../api/types';
-
-interface GlobalSearchModalProps {
-  open: boolean;
-  onClose: () => void;
-}
+import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
 const SCOPES = [
-  { id: 'all', label: '全部' },
-  { id: 'passages', label: '书籍正文' },
-  { id: 'books', label: '书目' },
-  { id: 'notes', label: '笔记与想法' },
-  { id: 'ai', label: 'AI 对话' },
+  ['all', '全部'],
+  ['passages', '正文'],
+  ['books', '书目'],
+  ['notes', '笔记与想法'],
+  ['ai', 'AI 对话'],
 ] as const;
+const BADGES = {
+  book: [BookOpen, '书目'],
+  passage: [FileText, '正文'],
+  note: [StickyNote, '笔记'],
+  ai_session: [Sparkles, 'AI 对话'],
+} as const;
+const PAGE_SIZE = 20;
 
-/**
- * Full-library SQLite FTS5 Search modal (Ctrl+K / Cmd+K) supporting CJK + English
- * passages, book metadata, notes/thoughts, and AI chat history with exact-location deep jump.
- */
-export function GlobalSearchModal({ open, onClose }: GlobalSearchModalProps) {
+export function searchDestination(hit: SearchHit) {
+  if (hit.entityType === 'ai_session') return '/ai?session=' + encodeURIComponent(hit.entityKey);
+  const format = hit.format?.toLowerCase();
+  if (!hit.bookKey || !hit.fileSha256 || !format || !['pdf', 'epub', 'cbz'].includes(format)) return;
+  const params = new URLSearchParams({ sha: hit.fileSha256 });
+  if (hit.entityType !== 'book') {
+    const cfi = hit.locator.trim();
+    if (!cfi) return;
+    if (format === 'pdf') {
+      if (!extractPdfPageNumber(cfi)) return;
+      if (hit.entityType === 'passage' && hit.snippet.match) params.set('quote', hit.snippet.match);
+    } else if (format === 'cbz') {
+      if (!parseComicProgress(cfi).total) return;
+    } else if (
+      /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(cfi) ||
+      (hit.entityType === 'note' && !cfi.startsWith('epubcfi('))
+    )
+      return;
+    params.set('cfi', cfi);
+  }
+  return '/read/' + encodeURIComponent(hit.bookKey) + '?' + params;
+}
+
+function highlight(hit: SearchHit) {
+  const text = hit.preview || Object.values(hit.snippet).join('');
+  const word = hit.snippet.match;
+  const i = word ? text.indexOf(word) : -1;
+  return i < 0 ? (
+    text
+  ) : (
+    <>
+      {text.slice(0, i)}
+      <mark className="rounded bg-amber-300 px-0.5 text-black">{word}</mark>
+      {text.slice(i + word.length)}
+    </>
+  );
+}
+
+export function GlobalSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  return open ? <SearchDialog onClose={onClose} /> : null;
+}
+
+function SearchDialog({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const inputRef = useRef<HTMLInputElement>(null);
-
+  const client = useQueryClient();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [scope, setScope] = useState<string>('all');
+  const [term, setTerm] = useState('');
+  const [scope, setScope] = useState('all');
+  const [page, setPage] = useState(0);
+  const [preview, setPreview] = useState<SearchHit>();
+  const [gapOffset, setGapOffset] = useState<number>();
+  const [pdfPage, setPdfPage] = useState<{ bookKey: string; sha: string; page: number }>();
+  const ready = query.trim() === term && !!term;
+  const reset = () => {
+    setGapOffset(undefined);
+    setPdfPage(undefined);
+    setPreview(undefined);
+    setPage(0);
+  };
 
   useEffect(() => {
-    if (!open) return;
-    const t = window.setTimeout(() => inputRef.current?.focus(), 40);
-    return () => window.clearTimeout(t);
-  }, [open]);
-
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 180);
-    return () => window.clearTimeout(t);
-  }, [query]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const el = dialog.current!;
+    const viewport = window.visualViewport;
+    const resize = () => {
+      const top = window.innerWidth >= 640 ? Math.min(40, window.innerHeight * 0.06) : 12;
+      el.style.maxHeight = Math.max(100, (viewport?.height ?? window.innerHeight) - top - 12) + 'px';
+      el.style.top = (viewport?.offsetTop ?? 0) + top + 'px';
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  const statusQuery = useQuery({
-    queryKey: ['searchStatus'],
-    queryFn: () => api.getSearchStatus(),
-    enabled: open,
-  });
-
-  const searchQuery = useQuery({
-    queryKey: ['globalSearch', debouncedQuery, scope],
-    queryFn: () => api.searchLibrary({ q: debouncedQuery, scope, limit: 50 }),
-    enabled: open && debouncedQuery.length > 0,
-  });
-
-  const reindexMut = useMutation({
+    resize();
+    viewport?.addEventListener('resize', resize);
+    viewport?.addEventListener('scroll', resize);
+    el.showModal();
+    input.current?.focus();
+    return () => {
+      viewport?.removeEventListener('resize', resize);
+      viewport?.removeEventListener('scroll', resize);
+      el.close();
+    };
+  }, []);
+  useEffect(() => {
+    const id = setTimeout(() => setTerm(query.trim()), 180);
+    return () => clearTimeout(id);
+  }, [query]);
+  const rebuild = useMutation({
     mutationFn: () => api.reindexSearch(true),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['searchStatus'] });
-      void queryClient.invalidateQueries({ queryKey: ['globalSearch'] });
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['searchStatus'] });
+      void client.invalidateQueries({ queryKey: ['globalSearch'] });
     },
   });
-
-  if (!open) return null;
-
-  const hits = searchQuery.data?.hits ?? [];
-  const status = searchQuery.data?.status ?? statusQuery.data;
-
-  const handleSelectHit = (hit: SearchHit) => {
-    onClose();
-    if (hit.entityType === 'ai_session') {
-      navigate(`/ai?session=${encodeURIComponent(hit.entityKey)}`);
-      return;
-    }
-    if (!hit.bookKey) return;
-    const qs = hit.locator ? `?cfi=${encodeURIComponent(hit.locator)}` : '';
-    navigate(`/read/${encodeURIComponent(hit.bookKey)}${qs}`);
+  const progress = useQuery({
+    queryKey: ['searchStatus'],
+    queryFn: api.getSearchStatus,
+    staleTime: 0,
+    enabled: !ready || rebuild.isPending,
+    refetchInterval: (q) => (rebuild.isPending || q.state.data?.indexing ? 900 : false),
+    retry: false,
+  });
+  const search = useQuery({
+    queryKey: ['globalSearch', term, scope, page],
+    queryFn: ({ signal }) =>
+      api.searchLibrary({ q: term, scope, offset: page * PAGE_SIZE, limit: PAGE_SIZE }, signal),
+    enabled: ready,
+    gcTime: 0,
+    networkMode: 'always',
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.status.indexing && !q.state.error ? 1100 : false),
+  });
+  const [rangeLimit, setRangeLimit] = useState(40);
+  const status = ready && !rebuild.isPending ? search.data?.status : progress.data;
+  const showGaps = gapOffset != null;
+  const gaps = useQuery({
+    queryKey: ['searchStatus', 'pdfGaps', gapOffset, status?.lastIndexedAtMs, status?.pdfGapPages],
+    queryFn: ({ signal }) => api.getPdfTextGaps(gapOffset ?? 0, signal),
+    enabled: showGaps,
+    gcTime: 0,
+    retry: false,
+    networkMode: 'always',
+  });
+  const selectedPdf = gaps.data?.books.find(
+    (book) => book.bookKey === pdfPage?.bookKey && book.fileSha256 === pdfPage.sha,
+  );
+  const selectedRange = selectedPdf?.ranges.find(
+    ([first, last]) => pdfPage && pdfPage.page >= first && pdfPage.page <= last,
+  );
+  const hits = ready && !search.isError ? (search.data?.hits ?? []) : [];
+  const active = hits.find(
+    (h) =>
+      h.entityType === preview?.entityType &&
+      h.entityKey === preview.entityKey &&
+      h.fileSha256 === preview.fileSha256 &&
+      h.locator === preview.locator &&
+      h.preview === preview.preview,
+  );
+  const epub = active?.entityType === 'passage' && active.format?.toLowerCase() === 'epub';
+  const context = useQuery({
+    queryKey: ['globalSearch', 'epub', active?.bookKey, active?.fileSha256, active?.entityKey, term],
+    queryFn: ({ signal }) => api.previewSearchEpub(active!, term, signal),
+    enabled: epub,
+    gcTime: 0,
+    retry: false,
+    networkMode: 'always',
+  });
+  const link =
+    active &&
+    (epub
+      ? context.data?.cfi && !context.isError && searchDestination({ ...active, locator: context.data.cfi })
+      : searchDestination(active));
+  const partial =
+    status?.indexing ||
+    status?.indexError ||
+    (status?.metadataPending && scope !== 'passages') ||
+    ((scope === 'all' || scope === 'passages') &&
+      status &&
+      (status.indexedBooks < status.totalBooks || !!status.limitedBooks || !!status.pdfGapBooks));
+  const pending = rebuild.isPending || status?.indexing;
+  const changePage = (offset: number) => {
+    setPage((p) => p + offset);
+    setPreview(undefined);
   };
-
-  const renderBadge = (type: SearchHit['entityType']) => {
-    switch (type) {
-      case 'book':
-        return (
-          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-            <BookOpen size={11} />
-            书目
-          </span>
-        );
-      case 'passage':
-        return (
-          <span
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
-            style={{
-              backgroundColor: 'var(--anx-primary-container)',
-              color: 'var(--anx-on-primary-container)',
-            }}
-          >
-            <FileText size={11} />
-            正文
-          </span>
-        );
-      case 'note':
-        return (
-          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-            <StickyNote size={11} />
-            笔记
-          </span>
-        );
-      case 'ai_session':
-        return (
-          <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
-            <Sparkles size={11} />
-            AI 对话
-          </span>
-        );
-    }
-  };
-
   return (
-    <div
+    <dialog
+      ref={dialog}
       data-testid="global-search-modal"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[10vh]"
-      onClick={onClose}
+      aria-label="全库搜索"
+      className="anx-panel fixed bottom-auto mx-auto mt-0 w-[min(96vw,42rem)] max-w-none overflow-hidden shadow-xl backdrop:bg-black/40"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (pdfPage) setPdfPage(undefined);
+        else if (showGaps) setGapOffset(undefined);
+        else if (preview) setPreview(undefined);
+        else onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div
-        className="anx-panel flex max-h-[76vh] w-full max-w-2xl flex-col overflow-hidden shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Search Input Header */}
-        <div
-          className="flex items-center gap-2.5 border-b px-4 py-3"
-          style={{ borderColor: 'var(--anx-outline-variant)' }}
-        >
-          <Search size={18} style={{ color: 'var(--anx-primary)' }} />
+      <div className="flex max-h-[inherit] flex-col">
+        <header className="flex shrink-0 items-center gap-2 border-b border-[var(--anx-outline-variant)] px-3 py-2">
+          <Search size={19} className="text-[var(--anx-primary)]" />
           <input
-            ref={inputRef}
-            data-testid="global-search-input"
+            ref={input}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="全库 FTS5 瞬时检索：书名、正文段落、笔记想法或 AI 对话…"
-            className="flex-1 bg-transparent text-[14.5px] outline-none"
+            data-testid="global-search-input"
+            maxLength={256}
+            className="min-w-0 flex-1 bg-transparent py-2 text-base outline-none"
+            aria-label="全库关键词"
+            placeholder="搜书名、正文、笔记或对话"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                setTerm(query.trim());
+                input.current?.blur();
+              }
+            }}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              reset();
+            }}
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery('')}
-              className="rounded-lg p-1 opacity-60 hover:opacity-100"
+              className="p-2 text-sm"
+              onClick={() => {
+                setQuery('');
+                reset();
+                input.current?.focus();
+              }}
             >
-              <X size={15} />
+              清空
             </button>
           )}
-          <kbd
-            className="hidden rounded-md border px-1.5 py-0.5 text-[11px] opacity-65 sm:inline-block"
-            style={{ borderColor: 'var(--anx-outline-variant)' }}
-          >
-            ESC
-          </kbd>
-        </div>
-
-        {/* Scope Pills & Index Status */}
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12px]"
-          style={{ borderColor: 'var(--anx-outline-variant)' }}
-        >
-          <div className="flex flex-wrap items-center gap-1">
-            {SCOPES.map((s) => (
+          <button type="button" aria-label="关闭全库搜索" className="rounded-full p-2" onClick={onClose}>
+            <X size={20} />
+          </button>
+        </header>
+        <div hidden={showGaps} className="shrink-0 px-3 py-2">
+          <div className="flex flex-wrap gap-0.5">
+            {SCOPES.map(([id, label]) => (
               <button
-                key={s.id}
+                key={id}
                 type="button"
-                data-testid={`global-search-scope-${s.id}`}
-                onClick={() => setScope(s.id)}
-                className="rounded-full px-2.5 py-1 font-medium"
-                style={{
-                  backgroundColor:
-                    scope === s.id ? 'var(--anx-primary-container)' : 'transparent',
-                  color:
-                    scope === s.id
-                      ? 'var(--anx-on-primary-container)'
-                      : 'var(--anx-on-surface-variant)',
+                data-testid={'global-search-scope-' + id}
+                aria-pressed={id === scope}
+                className="rounded-full px-2.5 py-2 text-[13px] aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]"
+                onClick={() => {
+                  setScope(id);
+                  reset();
                 }}
               >
-                {s.label}
+                {label}
               </button>
             ))}
           </div>
-
-          <div className="flex items-center gap-2 text-[11.5px] opacity-75">
-            {status && (
-              <span>
-                已索引 {status.indexedBooks}/{status.totalBooks} 本 · {status.totalPassages} 段
-              </span>
-            )}
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--anx-on-surface-variant)]">
+            <span role="status">
+              {status
+                ? '正文 ' +
+                  status.indexedBooks +
+                  '/' +
+                  status.totalBooks +
+                  ' 本' +
+                  (pending
+                    ? ' · 正在更新'
+                    : status.failedBooks
+                      ? ' · ' + status.failedBooks + ' 本不可检索'
+                      : ' · ' + status.totalPassages + ' 段')
+                : progress.isError
+                  ? '无法获取索引状态'
+                  : '正在核对索引…'}
+            </span>
             <button
               type="button"
               data-testid="global-search-reindex-btn"
-              disabled={reindexMut.isPending}
-              onClick={() => reindexMut.mutate()}
-              className="flex items-center gap-1 rounded-lg border px-2 py-0.5 hover:opacity-100 disabled:opacity-50"
-              style={{ borderColor: 'var(--anx-outline-variant)' }}
+              disabled={pending}
+              onClick={() => rebuild.mutate()}
+              className="flex items-center gap-1 rounded-full px-2 py-2 text-[var(--anx-primary)] disabled:opacity-70"
             >
-              <RefreshCw size={11} className={reindexMut.isPending ? 'animate-spin' : ''} />
-              {reindexMut.isPending ? '建索引中…' : '重建索引'}
+              <RefreshCw size={13} className={pending ? 'animate-spin' : ''} />
+              {pending ? '更新中' : '重建索引'}
             </button>
           </div>
-        </div>
-
-        {/* Results */}
-        <div className="flex-1 space-y-2 overflow-y-auto p-3">
-          {!debouncedQuery ? (
-            <div className="py-12 text-center text-[13px] opacity-65">
-              输入关键词即可秒级检索全库 EPUB / PDF / TXT 正文、笔记与 AI 对话（快捷键 Ctrl+K / ⌘K）
+          {!!status?.pdfGapBooks && !preview && !showGaps && (
+            <button
+              type="button"
+              className="block py-1 text-left text-xs text-[var(--anx-primary)] underline"
+              onClick={() => {
+                input.current?.blur();
+                setRangeLimit(40);
+                setGapOffset(0);
+              }}
+            >
+              {status.pdfGapBooks} 本 PDF 有 {status.pdfGapPages} 页文字不足，查看书名和页码
+            </button>
+          )}
+          {!!status?.limitedBooks && (
+            <p className="text-xs">{status.limitedBooks} 本未完整提取，部分正文可能漏搜。</p>
+          )}
+          {(rebuild.isError || status?.indexError) && (
+            <div role="alert" className="text-xs">
+              索引更新失败，请检查云库连接后重试。
             </div>
-          ) : searchQuery.isFetching ? (
-            <div className="py-10 text-center text-[13px] opacity-65">正在全库 FTS5 检索…</div>
-          ) : hits.length === 0 ? (
-            <div className="py-10 text-center text-[13px] opacity-65">
-              未找到与「{debouncedQuery}」匹配的条目
-            </div>
-          ) : (
-            hits.map((hit, idx) => (
-              <button
-                key={`${hit.entityType}-${hit.entityKey}-${idx}`}
-                type="button"
-                data-testid={`global-search-hit-${idx}`}
-                onClick={() => handleSelectHit(hit)}
-                className="block w-full rounded-xl border p-3 text-left transition-colors hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--anx-surface)',
-                  borderColor: 'var(--anx-outline-variant)',
-                }}
-              >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    {renderBadge(hit.entityType)}
-                    <span className="truncate font-semibold text-[13.5px]">{hit.title}</span>
-                  </div>
-                  {hit.chapter && (
-                    <span className="shrink-0 text-[11.5px] opacity-65">{hit.chapter}</span>
-                  )}
-                </div>
-                <div className="line-clamp-2 text-[12.5px] leading-relaxed opacity-85">
-                  <span>{hit.snippet.pre}</span>
-                  {hit.snippet.match && (
-                    <mark className="rounded bg-amber-300/70 px-0.5 text-inherit">
-                      {hit.snippet.match}
-                    </mark>
-                  )}
-                  <span>{hit.snippet.post}</span>
-                </div>
-              </button>
-            ))
           )}
         </div>
+        <div
+          key={term + scope + page}
+          hidden={showGaps || (!!preview && !search.isError)}
+          className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 text-sm [overflow-wrap:anywhere]"
+        >
+          {!query.trim() ? (
+            <p className="p-6 text-center opacity-75">输入关键词查找当前云库。首次搜索会在后台整理正文。</p>
+          ) : !ready || search.isLoading ? (
+            <p className="p-5 text-center">正在查找…</p>
+          ) : search.isError ? (
+            <div role="alert" className="p-5 text-center">
+              暂时无法搜索。
+              <button
+                className="p-2 underline"
+                onClick={() => {
+                  setPreview(undefined);
+                  void search.refetch();
+                }}
+              >
+                重试
+              </button>
+            </div>
+          ) : (
+            <>
+              {partial && (
+                <p className="pb-2 text-xs opacity-80">
+                  当前只显示已索引的结果。
+                  {pending
+                    ? '完成后会自动更新。'
+                    : status?.pdfGapBooks
+                      ? 'PDF 缺少文字的部分可能漏搜。'
+                      : '可检查原件、文字层或重建索引。'}
+                </p>
+              )}
+              {hits.length === 0 && (
+                <p className="p-5 text-center">{partial ? '已索引内容中暂无匹配。' : '未找到匹配结果。'}</p>
+              )}
+              {hits.map((h, i) => {
+                const [Icon, label] = BADGES[h.entityType];
+                return (
+                  <button
+                    key={h.entityType + h.entityKey}
+                    type="button"
+                    data-testid={'global-search-hit-' + i}
+                    onClick={() => setPreview(h)}
+                    className="mb-2 block w-full rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-3 text-left"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="flex shrink-0 items-center gap-1 text-xs text-[var(--anx-primary)]">
+                        <Icon size={14} />
+                        {label}
+                      </span>
+                      <strong className="truncate">{h.title || '未命名'}</strong>
+                      <span className="ml-auto max-w-[42%] truncate text-xs opacity-70">{h.chapter}</span>
+                    </span>
+                    <span className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed">
+                      {h.snippet.pre}
+                      {h.snippet.match && (
+                        <mark className="rounded bg-amber-300 px-0.5 text-black">{h.snippet.match}</mark>
+                      )}
+                      {h.snippet.post}
+                    </span>
+                  </button>
+                );
+              })}
+              {(page > 0 || search.data?.hasMore) && (
+                <footer className="flex items-center justify-center gap-4">
+                  <button disabled={!page} className="p-2 disabled:opacity-40" onClick={() => changePage(-1)}>
+                    上一页
+                  </button>
+                  第 {page + 1} 页
+                  <button
+                    disabled={!search.data?.hasMore}
+                    className="p-2 disabled:opacity-40"
+                    onClick={() => changePage(1)}
+                  >
+                    下一页
+                  </button>
+                </footer>
+              )}
+            </>
+          )}
+        </div>
+        {showGaps && (
+          <article
+            data-testid="global-search-pdf-gaps"
+            className="flex min-h-0 flex-col px-3 pb-3 text-sm [overflow-wrap:anywhere]"
+          >
+            <div
+              key={String(gapOffset) + ':' + pdfPage?.page}
+              className="min-h-0 overflow-auto rounded-xl bg-[var(--anx-surface)] p-3"
+            >
+              {gaps.isError ? (
+                <button role="alert" className="p-2 underline" onClick={() => void gaps.refetch()}>
+                  无法获取页码，点击重试
+                </button>
+              ) : !gaps.data ? (
+                <p>正在核对文字不足的页面…</p>
+              ) : pdfPage ? (
+                selectedPdf && selectedRange ? (
+                  <PdfGapPreview
+                    title={selectedPdf.title}
+                    bookKey={pdfPage.bookKey}
+                    sha={pdfPage.sha}
+                    page={pdfPage.page}
+                    range={selectedRange}
+                    change={(page) => setPdfPage({ ...pdfPage, page })}
+                    key={pdfPage.page}
+                  />
+                ) : (
+                  <p>书籍或文字层已更新，请返回重新选择。</p>
+                )
+              ) : (
+                <>
+                  <h3 className="font-semibold">PDF 中可能漏搜的页面</h3>
+                  <p className="my-2 text-xs leading-relaxed">
+                    每页可提取的字母、汉字和数字不足 10
+                    个，可能是扫描页，也可能是空白页或扉页。局部校正只覆盖选区。
+                    点页码预览不会改变进度。需要补充文字时，请在书内使用「识别与校正」，保存校正并同步后即可检索。
+                  </p>
+                  {!gaps.data.books.length && <p>目前没有需要核对的页面。</p>}
+                  {gaps.data.books.map((book) => (
+                    <section key={book.bookKey} className="border-t border-[var(--anx-outline-variant)] py-2">
+                      <strong>{book.title || '未命名'}</strong>
+                      <p className="my-1 text-xs opacity-70">
+                        {book.gapPages} / {book.totalPages} 页文字不足 · 版本 {book.fileSha256.slice(0, 8)}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {book.ranges.slice(0, rangeLimit).map(([first, last, kind]) => (
+                          <button
+                            key={first}
+                            className="rounded-lg border border-[var(--anx-outline-variant)] px-2 py-2 text-xs"
+                            onClick={() =>
+                              setPdfPage({ bookKey: book.bookKey, sha: book.fileSha256, page: first })
+                            }
+                          >
+                            第 {first === last ? first : first + '–' + last} 页 · {gapLabel[kind]}
+                          </button>
+                        ))}
+                        {book.ranges.length > rangeLimit && (
+                          <button
+                            className="p-2 text-xs underline"
+                            onClick={() => setRangeLimit((n) => n + 40)}
+                          >
+                            显示更多页码
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  ))}
+                  {(gapOffset > 0 || gaps.data.hasMore) && (
+                    <div className="flex justify-around">
+                      <button
+                        className="p-2 disabled:opacity-40"
+                        disabled={!gapOffset}
+                        onClick={() => setGapOffset(Math.max(0, gapOffset - 5))}
+                      >
+                        上一组
+                      </button>
+                      <button
+                        className="p-2 disabled:opacity-40"
+                        disabled={!gaps.data.hasMore}
+                        onClick={() => setGapOffset(gapOffset + gaps.data.books.length)}
+                      >
+                        下一组
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            <footer className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-1">
+              <button
+                className="flex items-center gap-1 p-2"
+                onClick={() => (pdfPage ? setPdfPage(undefined) : setGapOffset(undefined))}
+              >
+                <ArrowLeft size={16} />
+                {pdfPage ? '返回页码' : '返回搜索'}
+              </button>
+              {pdfPage && selectedRange && !gaps.isError && (
+                <button
+                  className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
+                  onClick={() => {
+                    const params = new URLSearchParams({
+                      sha: pdfPage.sha,
+                      cfi: `epubcfi(/6/${pdfPage.page * 2})`,
+                    });
+                    onClose();
+                    navigate('/read/' + encodeURIComponent(pdfPage.bookKey) + '?' + params);
+                  }}
+                >
+                  从这里继续读
+                </button>
+              )}
+            </footer>
+          </article>
+        )}
+        {preview && !search.isError && (
+          <article
+            data-testid="global-search-preview"
+            className="flex min-h-0 flex-col px-3 pb-3 text-sm [overflow-wrap:anywhere]"
+          >
+            <div className="min-h-0 overflow-auto rounded-xl bg-[var(--anx-surface)] p-4">
+              {active ? (
+                <>
+                  <h3 className="font-semibold">{active.title || '未命名'}</h3>
+                  <p className="mt-1 text-xs opacity-75">
+                    {active.chapter} {active.format?.toUpperCase()} {active.fileSha256?.slice(0, 8)}
+                  </p>
+                  {epub && context.data?.before && (
+                    <details className="my-2 text-sm">
+                      <summary className="cursor-pointer">查看上文</summary>
+                      <p className="whitespace-pre-wrap">
+                        {context.data.hasEarlier ? '…' : ''}
+                        {context.data.before}
+                      </p>
+                    </details>
+                  )}
+                  <blockquote className="mt-3 select-text whitespace-pre-wrap leading-relaxed">
+                    {highlight(active)}
+                  </blockquote>
+                  {epub && context.data?.after && (
+                    <details className="my-2 text-sm">
+                      <summary className="cursor-pointer">查看下文</summary>
+                      <p className="whitespace-pre-wrap">
+                        {context.data.after}
+                        {context.data.hasLater ? '…' : ''}
+                      </p>
+                    </details>
+                  )}
+                  {!link && (
+                    <p role="status" className="mt-3 text-xs">
+                      {epub && context.isLoading
+                        ? '正在核对原文位置…'
+                        : epub
+                          ? '未能确认原文位置，保留当前阅读进度。'
+                          : '缺少可打开的原件或有效位置，当前只能预览。'}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>结果已更新，请返回列表重新选择。</p>
+              )}
+            </div>
+            <footer className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-1">
+              <button className="flex items-center gap-1 p-2" onClick={() => setPreview(undefined)}>
+                <ArrowLeft size={16} />
+                返回结果
+              </button>
+              {active && link && (
+                <button
+                  type="button"
+                  data-testid="global-search-continue"
+                  className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
+                  onClick={() => {
+                    onClose();
+                    navigate(link);
+                  }}
+                >
+                  {active.entityType === 'ai_session'
+                    ? '打开对话'
+                    : active.entityType === 'book'
+                      ? '打开书籍'
+                      : '从这里继续读'}
+                </button>
+              )}
+            </footer>
+          </article>
+        )}
       </div>
-    </div>
+    </dialog>
+  );
+}
+
+const gapLabel = { empty: '未提取到文字', sparse: '文字较少', partial: '仅局部校正' };
+
+function PdfGapPreview({
+  title,
+  bookKey,
+  sha,
+  page,
+  range,
+  change,
+}: {
+  title: string;
+  bookKey: string;
+  sha: string;
+  page: number;
+  range: [number, number, keyof typeof gapLabel];
+  change: (page: number) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [first, last, kind] = range;
+  return (
+    <>
+      <h3 className="font-semibold">{title || '未命名'}</h3>
+      <p className="mt-1 text-xs opacity-75">
+        第 {page} 页 · {gapLabel[kind]} · 版本 {sha.slice(0, 8)}
+      </p>
+      <p className="my-2 text-xs">预览不会改变进度。如需补充文字，进入书内使用「识别与校正」，再保存校正。</p>
+      {first !== last && (
+        <div className="mb-2 flex items-center justify-between">
+          <button
+            className="p-2 disabled:opacity-40"
+            disabled={page === first}
+            onClick={() => change(page - 1)}
+          >
+            上一页
+          </button>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const value = Number(new FormData(event.currentTarget).get('page'));
+              if (Number.isInteger(value) && value >= first && value <= last) change(value);
+            }}
+          >
+            <input
+              name="page"
+              aria-label="预览页码"
+              type="number"
+              className="w-16 rounded border p-1"
+              min={first}
+              max={last}
+              defaultValue={page}
+              required
+            />
+            <button className="p-2">预览</button>
+          </form>
+          <button
+            className="p-2 disabled:opacity-40"
+            disabled={page === last}
+            onClick={() => change(page + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      )}
+      {failed ? (
+        <p role="alert">无法预览此页，请检查连接或返回核对版本。</p>
+      ) : (
+        <img
+          className="mx-auto max-w-full"
+          alt={`第 ${page} 页预览`}
+          src={libraryUrl(
+            `/api/pdf/${encodeURIComponent(bookKey)}/thumbnail/${page}?sha=${encodeURIComponent(sha)}`,
+          )}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </>
   );
 }

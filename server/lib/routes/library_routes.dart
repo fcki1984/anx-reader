@@ -1,8 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:anx_sync_core/anx_sync_core.dart';
-import 'package:mime/mime.dart';
+import 'package:anx_sync_core/cover_format.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -12,7 +13,15 @@ import '../events/event_bus.dart';
 import '../storage/blob_store.dart';
 import '../storage/comic_archive.dart';
 import '../storage/epub_metadata.dart';
+import '../storage/pdf_tools.dart';
+import '../import/book_importer.dart';
 import 'api_helpers.dart';
+import 'taxonomy_routes.dart';
+import 'upload_body.dart';
+
+class _VectorCleared implements Exception {
+  const _VectorCleared();
+}
 
 class LibraryRoutes {
   LibraryRoutes({
@@ -26,6 +35,7 @@ class LibraryRoutes {
   final BlobStore blobStore;
   final CloudEventBus eventBus;
   final ComicArchiveService comics;
+  late final _importer = BookImporter(db, blobStore, comics);
 
   Router get router {
     final r = Router();
@@ -39,6 +49,8 @@ class LibraryRoutes {
     r.post('/api/books/<bookKey>/reading-time', _addReadingTime);
     r.get('/api/books/<bookKey>/file/<fileName>', _serveBookFileNamed);
     r.add('HEAD', '/api/books/<bookKey>/file/<fileName>', _serveBookFileNamed);
+    r.get('/api/books/<bookKey>/original', _serveOriginal);
+    r.add('HEAD', '/api/books/<bookKey>/original', _serveOriginal);
     r.get('/api/books/<bookKey>/file', _serveBookFile);
     r.add('HEAD', '/api/books/<bookKey>/file', _serveBookFile);
     r.get('/api/books/<bookKey>/cover', _serveCover);
@@ -60,9 +72,24 @@ class LibraryRoutes {
       query: qp['q'],
       sort: qp['sort'] ?? 'recent',
     );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final textSources = db.db
+        .select('SELECT book_key FROM book_sources')
+        .map((row) => row['book_key'])
+        .toSet();
     return jsonOk({
       'latestSeq': db.latestSeq,
-      'books': books.map((b) => b.toApiJson()).toList(),
+      'books': [
+        for (final book in books)
+          if (!book.record.isDeleted || book.record.daysInTrashLeft(now) > 0)
+            {
+              ...book.toApiJson(),
+              if (textSources.contains(book.record.bookKey))
+                'convertedFromTxt': true,
+              if (book.record.isDeleted)
+                'daysLeft': book.record.daysInTrashLeft(now)
+            }
+      ],
     });
   }
 
@@ -78,129 +105,61 @@ class LibraryRoutes {
   Future<Response> _importBook(Request req) async {
     final principal = requirePrincipal(req);
     final contentType = req.headers['content-type'] ?? '';
-    String fileName = req.headers['x-filename'] != null
-        ? Uri.decodeComponent(req.headers['x-filename']!)
-        : 'book.epub';
-    Uint8List? bytes;
-
-    if (contentType.toLowerCase().startsWith('multipart/form-data')) {
-      final boundary = _extractBoundary(contentType);
-      if (boundary == null) {
-        return jsonError(400, 'invalid_multipart', 'Missing multipart boundary.');
-      }
-      final transformer = MimeMultipartTransformer(boundary);
-      await for (final part in transformer.bind(req.read())) {
-        final cd = part.headers['content-disposition'] ?? '';
-        final match = RegExp(r'''filename\*?=(?:UTF-8''|")?([^";]+)''')
-            .firstMatch(cd);
-        if (match != null) {
-          fileName = Uri.decodeComponent(match.group(1)!.replaceAll('"', ''));
-          final chunks = BytesBuilder(copy: false);
-          await for (final c in part) {
-            chunks.add(c);
-          }
-          bytes = chunks.takeBytes();
-          break;
-        }
-      }
-    } else {
-      final chunks = BytesBuilder(copy: false);
-      await for (final c in req.read()) {
-        chunks.add(c);
-      }
-      bytes = chunks.takeBytes();
+    final group = req.url.queryParameters['groupKey'] ?? 'group:root';
+    if (group != 'group:root' &&
+        !db.listGroups().any((g) => g.groupKey == group)) {
+      return jsonError(409, 'group_changed', 'Folder no longer exists.');
     }
-
-    if (bytes == null || bytes.isEmpty) {
-      return jsonError(400, 'empty_file', 'Uploaded book file is empty.');
-    }
-
-    final safeName = p.basename(fileName).replaceAll(RegExp(r'[\r\n/\\]'), '_');
-    final format = CloudDatabase.inferFormat(safeName);
-    final bookBlob = await blobStore.putBytes(
-      bytes,
-      kind: 'book',
-      originalFileName: safeName,
-    );
-
-    String title = p.basenameWithoutExtension(safeName);
-    String author = '';
-    String? description;
-    StoredBlob? coverBlob;
-
-    if (format == 'epub') {
-      final meta =
-          EpubMetadataExtractor.extract(bytes, fallbackFileName: safeName);
-      title = meta.title;
-      author = meta.author;
-      description = meta.description;
-      if (meta.coverBytes != null && meta.coverBytes!.isNotEmpty) {
-        coverBlob = await blobStore.putBytes(
-          meta.coverBytes!,
-          kind: 'cover',
-          originalFileName: 'cover${meta.coverExt ?? '.png'}',
-        );
+    final CloudBookRow saved;
+    BookForm? form;
+    try {
+      final multipart =
+          contentType.toLowerCase().startsWith('multipart/form-data');
+      if (multipart) {
+        form = BookForm(uploadBody(req, multipart: true),
+            _extractBoundary(contentType) ?? '');
       }
-    } else if (format == 'cbz') {
-      final cover = comics.extractCover(
-        filePath: blobStore.absolutePath(bookBlob.relPath),
-        cacheKey: bookBlob.sha256,
+      final fileName = form == null
+          ? uploadName(req.headers['x-filename'] ?? 'book.epub')
+          : await form.firstFile();
+      final max = fileName.toLowerCase().endsWith('.txt')
+          ? maxTextUploadBytes
+          : maxUploadBytes;
+      final input = form == null
+          ? uploadBody(req, limit: max)
+          : checkedUpload(form.file(),
+              limit: max,
+              expected: uploadSize(req.headers['x-anx-file-size'], max));
+      final result = await _importer.add(
+        fileName: fileName,
+        upload: input,
+        repairKey: req.url.queryParameters['repairKey'],
+        device: principal.deviceId,
+        groupKey: group,
       );
-      if (cover != null && cover.bytes.isNotEmpty) {
-        coverBlob = await blobStore.putBytes(
-          cover.bytes,
-          kind: 'cover',
-          originalFileName: 'cover${cover.ext}',
-        );
+      saved = result.book;
+      if (!result.added) {
+        return jsonOk({...saved.toApiJson(), 'alreadyExists': true});
       }
+    } on UploadFailure catch (e) {
+      return e.response();
+    } on FileSystemException {
+      return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
+    } on IOException {
+      return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
+    } on FormatException catch (e) {
+      return jsonError(
+          400,
+          e.message == 'Different edition'
+              ? 'different_edition'
+              : 'invalid_book',
+          e.message);
+    } finally {
+      await form?.cancel();
     }
-
-    final bookKey = SyncKeyBuilder.bookKey(
-      fileMd5: bookBlob.md5,
-      filePath: 'file/$safeName',
-      title: title,
-    );
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final groupKey = req.url.queryParameters['groupKey'] ?? 'group:root';
-
-    final (seq, saved) = await db.writeTxn(() {
-      db.registerBlob(bookBlob);
-      if (coverBlob != null) db.registerBlob(coverBlob);
-
-      final existing = db.getBook(bookKey);
-      final hlc = db.nextServerHlc(
-        nodeId: principal.deviceId,
-        observe: existing?.record.maxHlc,
-      );
-      final incoming = SyncBookRecord(
-        bookKey: bookKey,
-        fileMd5: bookBlob.md5,
-        title: title,
-        author: author,
-        description: description,
-        coverPath: coverBlob != null ? 'cover/${coverBlob.sha256}${coverBlob.ext}' : '',
-        filePath: 'file/$safeName',
-        rating: existing?.record.rating ?? 0.0,
-        groupKey: existing?.record.groupKey ?? groupKey,
-        createTimeIso: existing?.record.createTimeIso ?? nowIso,
-        metaHlc: hlc,
-        lastReadPosition: existing?.record.lastReadPosition ?? '',
-        readingPercentage: existing?.record.readingPercentage ?? 0.0,
-        progressUpdateTimeIso: existing?.record.progressUpdateTimeIso ?? nowIso,
-        progressHlc: existing?.record.progressHlc ?? HlcTimestamp.zero,
-        isDeleted: false,
-        deleteHlc: hlc,
-      );
-      final (_, _, newSeq) = db.upsertMergedBookInTxn(
-        incoming,
-        sourceDevice: principal.deviceId,
-        fileSha256: bookBlob.sha256,
-        coverSha256: coverBlob?.sha256,
-        formatOverride: format,
-      );
-      return (newSeq, db.getBook(bookKey)!);
-    });
-
+    final seq = saved.serverSeq;
+    final bookKey = saved.record.bookKey;
+    final title = saved.record.title;
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
@@ -216,6 +175,43 @@ class LibraryRoutes {
     return jsonOk(saved.toApiJson(), status: 201);
   }
 
+  // Re-read the immutable edition, never an old user-selected cover blob.
+  Future<StoredBlob?> _originalCover(CloudBookRow book) async {
+    final hash = book.fileSha256;
+    final blob = hash == null ? null : db.getBlobBySha256(hash);
+    if (blob == null || hash == null) return null;
+    final path = blobStore.absolutePath(blob['rel_path'] as String);
+    late final Uint8List? bytes;
+    late final String ext;
+    try {
+      switch (book.format) {
+        case 'epub':
+          final meta =
+              EpubMetadataExtractor.fromFile(path, book.record.filePath);
+          bytes = meta.coverBytes;
+          ext = meta.coverExt ?? '.png';
+        case 'cbz':
+          final page = comics.extractCover(filePath: path, cacheKey: hash);
+          bytes = page?.bytes;
+          ext = page?.ext ?? '.png';
+        case 'pdf':
+          bytes = await PdfTools.thumbnail(path, 1);
+          ext = '.jpg';
+        default:
+          return null;
+      }
+      if (bytes == null || bytes.isEmpty) return null;
+      if (!hasSvgRoot(bytes)) {
+        final info = img.findDecoderForData(bytes)?.startDecode(bytes);
+        if (info == null || info.width <= 0 || info.height <= 0) return null;
+      }
+    } catch (_) {
+      return null;
+    }
+    return blobStore.putBytes(bytes,
+        kind: 'cover', originalFileName: 'cover$ext');
+  }
+
   Future<Response> _patchBook(Request req, String rawBookKey) async {
     final principal = requirePrincipal(req);
     final bookKey = decodePathParam(rawBookKey);
@@ -223,35 +219,113 @@ class LibraryRoutes {
     if (existing == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    final body = await readJsonBody(req);
-    final (seq, updated) = await db.writeTxn(() {
-      final hlc = db.nextServerHlc(
-        nodeId: principal.deviceId,
-        observe: existing.record.metaHlc,
-      );
-      final next = existing.record.copyWith(
-        title: body['title']?.toString(),
+    // The browser resizes the selected picture before uploading a JPEG.
+    // Bound the entire request even for chunked clients.
+    final data = BytesBuilder(copy: false);
+    await for (final chunk in req.read()) {
+      if (data.length + chunk.length > 8 * 1024 * 1024) {
+        return jsonError(413, 'file_too_large', 'Book details exceed 8 MiB.');
+      }
+      data.add(chunk);
+    }
+    final body = jsonDecode(utf8.decode(data.takeBytes()));
+    if (body is! Map<String, dynamic>)
+      return jsonError(400, 'invalid_book', 'Invalid fields.');
+    final title = body['title']?.toString().trim();
+    final rating = body['rating'];
+    if (title == '' ||
+        rating != null && (rating is! num || rating < 0 || rating > 5)) {
+      return jsonError(400, 'invalid_book', 'Check title and rating.');
+    }
+    final add = (body['addTags'] as List? ?? const []).cast<String>().toSet();
+    final remove =
+        (body['removeTags'] as List? ?? const []).cast<String>().toSet();
+    final group = body['groupKey']?.toString();
+    final restore = body['restoreCover'] == true;
+    final checkCover = restore || body.containsKey('expectedCoverSha256');
+    bool changed(CloudBookRow book) =>
+        book.record.isDeleted ||
+        body['metaHlc'] != book.record.metaHlc.encode() ||
+        body['expectedFileSha256'] != book.fileSha256 ||
+        body['expectedCoverSha256'] != book.coverSha256;
+    StoredBlob? cover;
+    if (checkCover && changed(existing)) {
+      return jsonError(409, 'book_changed', 'Book or cover changed.');
+    }
+    if (restore) {
+      if (body['coverJpeg'] != null) {
+        return jsonError(400, 'invalid_cover', 'Choose one cover source.');
+      }
+      cover = await _originalCover(existing);
+      if (cover == null) {
+        return jsonError(
+            422, 'no_original_cover', 'No readable original cover.');
+      }
+    } else if (body['coverJpeg'] != null) {
+      final image = base64Decode(body['coverJpeg'] as String);
+      final info = img.JpegDecoder().startDecode(image);
+      if (info == null ||
+          info.width < 1 ||
+          info.height < 1 ||
+          info.width > 1600 ||
+          info.height > 1600 ||
+          image[image.length - 2] != 255 ||
+          image.last != 217) {
+        return jsonError(400, 'invalid_cover', 'A JPEG cover is required.');
+      }
+      cover = await blobStore.putBytes(image,
+          kind: 'cover', originalFileName: 'cover.jpg');
+    }
+    final updated = await db.writeTxn(() {
+      final row = db.getBook(bookKey);
+      if (row == null || (checkCover && changed(row))) return null;
+      final current = row.record;
+      if (current.isDeleted ||
+          (body['metaHlc'] != null &&
+              body['metaHlc'] != current.metaHlc.encode()) ||
+          (group != null &&
+              group != 'group:root' &&
+              !db.listGroups().any((g) => g.groupKey == group)) ||
+          (add.isNotEmpty &&
+              !db.listTags().map((t) => t.tagKey).toSet().containsAll(add)))
+        return null;
+      if (cover != null) db.registerBlob(cover);
+      final next = current.copyWith(
+        title: title,
         author: body['author']?.toString(),
-        description: body.containsKey('description')
-            ? body['description']?.toString()
-            : existing.record.description,
-        rating: (body['rating'] as num?)?.toDouble(),
-        groupKey: body['groupKey']?.toString(),
-        metaHlc: hlc,
+        description: body['description']?.toString(),
+        rating: (rating as num?)?.toDouble(),
+        groupKey: group,
+        coverPath: cover == null ? null : 'cover/${cover.sha256}${cover.ext}',
       );
-      final (_, _, newSeq) = db.upsertMergedBookInTxn(
-        next,
-        sourceDevice: principal.deviceId,
-      );
-      return (newSeq, db.getBook(bookKey)!);
+      if (!current.metaEquals(next) || cover != null) {
+        db.upsertMergedBookInTxn(
+            next.copyWith(
+                metaHlc: db.nextServerHlc(
+                    nodeId: principal.deviceId, observe: current.metaHlc)),
+            sourceDevice: principal.deviceId,
+            coverSha256: cover?.sha256);
+      }
+      for (final tag in add.union(remove)) {
+        TaxonomyRoutes.setTagInTxn(
+            db, principal.deviceId, bookKey, tag, add.contains(tag));
+      }
+      return db.getBook(bookKey)!;
     });
+    if (updated == null)
+      return jsonError(409, 'book_changed', 'Book or classification changed.');
+    final seq = db.latestSeq;
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
         sourceDevice: principal.deviceId,
         sourceName: principal.deviceName,
         changes: [
-          {'type': 'book.updated', 'bookKey': bookKey, 'title': updated.record.title},
+          {
+            'type': 'book.updated',
+            'bookKey': bookKey,
+            'title': updated.record.title
+          },
         ],
         timestampMs: DateTime.now().millisecondsSinceEpoch,
       ),
@@ -277,22 +351,45 @@ class LibraryRoutes {
       );
     }
     final clampedPct = pct.clamp(0.0, 1.0);
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final now = DateTime.now().toUtc();
+    final readAt = DateTime.tryParse(body['readAt']?.toString() ?? '')?.toUtc();
+    final resolution = body['resolveProgressHlc'];
+    final expected = resolution ?? body['baseProgressHlc'];
+    final when = resolution != null || readAt == null || readAt.isAfter(now)
+        ? now
+        : readAt;
 
+    final tab = req.headers['x-anx-tab'];
+    final sourceTab =
+        tab != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(tab) ? tab : null;
     final (seq, changed, updated) = await db.writeTxn(() {
+      final current = db.getBook(bookKey)!;
+      final previous = DateTime.tryParse(current.record.progressUpdateTimeIso);
+      if (current.record.isDeleted ||
+          (expected != null &&
+              expected != current.record.progressHlc.encode()) ||
+          (resolution == null &&
+              readAt != null &&
+              previous != null &&
+              !when.isAfter(previous)) ||
+          (position == current.record.lastReadPosition &&
+              clampedPct == current.record.readingPercentage)) {
+        return (current.serverSeq, false, current);
+      }
       final hlc = db.nextServerHlc(
         nodeId: principal.deviceId,
-        observe: existing.record.progressHlc,
+        observe: current.record.progressHlc,
       );
-      final next = existing.record.copyWith(
+      final next = current.record.copyWith(
         lastReadPosition: position,
         readingPercentage: clampedPct,
-        progressUpdateTimeIso: nowIso,
+        progressUpdateTimeIso: when.toIso8601String(),
         progressHlc: hlc,
       );
       final (_, didChange, newSeq) = db.upsertMergedBookInTxn(
         next,
         sourceDevice: principal.deviceId,
+        sourceTab: sourceTab,
       );
       return (newSeq, didChange, db.getBook(bookKey)!);
     });
@@ -306,6 +403,8 @@ class LibraryRoutes {
           changes: [
             {
               'type': 'book.progress',
+              if (sourceTab != null) 'sourceTab': sourceTab,
+              'progressHlc': updated.record.progressHlc.encode(),
               'bookKey': bookKey,
               'title': updated.record.title,
               'lastReadPosition': updated.record.lastReadPosition,
@@ -329,7 +428,8 @@ class LibraryRoutes {
     final body = await readJsonBody(req);
     final delta = (body['deltaSeconds'] as num?)?.toInt() ?? 0;
     if (delta <= 0 || delta > 86400) {
-      return jsonError(400, 'invalid_delta', 'deltaSeconds must be in 1..86400.');
+      return jsonError(
+          400, 'invalid_delta', 'deltaSeconds must be in 1..86400.');
     }
     final today = DateTime.now().toIso8601String().substring(0, 10);
     final date = body['date']?.toString().trim();
@@ -373,80 +473,75 @@ class LibraryRoutes {
     });
   }
 
-  Future<Response> _deleteBook(Request req, String rawBookKey) async {
+  Future<Response> _deleteBook(Request req, String rawBookKey) =>
+      _changeDeletion(req, rawBookKey, deleted: true);
+
+  Future<Response> _restoreBook(Request req, String rawBookKey) =>
+      _changeDeletion(req, rawBookKey, deleted: false);
+
+  Future<Response> _changeDeletion(Request req, String rawBookKey,
+      {required bool deleted}) async {
     final principal = requirePrincipal(req);
-    final bookKey = decodePathParam(rawBookKey);
-    final existing = db.getBook(bookKey);
-    if (existing == null) {
-      return jsonError(404, 'book_not_found', 'Book not found.');
-    }
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final (seq, updated) = await db.writeTxn(() {
-      final hlc = db.nextServerHlc(
-        nodeId: principal.deviceId,
-        observe: existing.record.deleteHlc,
+    final key = decodePathParam(rawBookKey);
+    final version = req.headers['x-anx-delete-version'];
+    CloudSyncEvent? event;
+    final response = await db.writeTxn(() {
+      final current = db.getBook(key);
+      if (current == null)
+        return jsonError(404, 'book_not_found', 'Book not found.');
+      final book = current.record;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (book.isDeleted == deleted) return jsonOk(current.toApiJson());
+      if (version != null &&
+          Uri.encodeComponent(book.deleteHlc.encode()) != version) {
+        return jsonError(
+            409, 'book_changed', 'Book changed. Refresh the shelf.');
+      }
+      if (!deleted && book.daysInTrashLeft(now) == 0) {
+        return jsonError(
+            410, 'restore_expired', 'Outside the 30-day recovery period.');
+      }
+      final next = book.copyWith(
+        isDeleted: deleted,
+        deleteHlc: db.nextServerHlc(
+            nodeId: principal.deviceId, observe: book.deleteHlc),
+        explicitDelete: deleted,
+        deletedAtMs: deleted ? now : null,
       );
-      final next = existing.record.copyWith(
-        isDeleted: true,
-        deleteHlc: hlc,
-        explicitDelete: true,
-        deletedAtMs: nowMs,
-      );
-      final (_, _, newSeq) = db.upsertMergedBookInTxn(
-        next,
-        sourceDevice: principal.deviceId,
-      );
-      return (newSeq, db.getBook(bookKey)!);
+      final (_, _, seq) =
+          db.upsertMergedBookInTxn(next, sourceDevice: principal.deviceId);
+      event = CloudSyncEvent(
+          seq: seq,
+          sourceDevice: principal.deviceId,
+          sourceName: principal.deviceName,
+          changes: [
+            {'type': deleted ? 'book.deleted' : 'book.restored', 'bookKey': key}
+          ],
+          timestampMs: now);
+      return jsonOk(db.getBook(key)!.toApiJson());
     });
-    eventBus.publish(
-      CloudSyncEvent(
-        seq: seq,
-        sourceDevice: principal.deviceId,
-        sourceName: principal.deviceName,
-        changes: [
-          {'type': 'book.deleted', 'bookKey': bookKey},
-        ],
-        timestampMs: nowMs,
-      ),
-    );
-    return jsonOk(updated.toApiJson());
+    if (event != null) eventBus.publish(event!);
+    return response;
   }
 
-  Future<Response> _restoreBook(Request req, String rawBookKey) async {
-    final principal = requirePrincipal(req);
-    final bookKey = decodePathParam(rawBookKey);
-    final existing = db.getBook(bookKey);
-    if (existing == null) {
+  Future<Response> _serveOriginal(Request req, String rawBookKey) async {
+    final key = decodePathParam(rawBookKey);
+    final book = db.getBook(key);
+    if (book == null)
       return jsonError(404, 'book_not_found', 'Book not found.');
-    }
-    final (seq, updated) = await db.writeTxn(() {
-      final hlc = db.nextServerHlc(
-        nodeId: principal.deviceId,
-        observe: existing.record.deleteHlc,
-      );
-      final next = existing.record.copyWith(
-        isDeleted: false,
-        deleteHlc: hlc,
-        explicitDelete: false,
-      );
-      final (_, _, newSeq) = db.upsertMergedBookInTxn(
-        next,
-        sourceDevice: principal.deviceId,
-      );
-      return (newSeq, db.getBook(bookKey)!);
-    });
-    eventBus.publish(
-      CloudSyncEvent(
-        seq: seq,
-        sourceDevice: principal.deviceId,
-        sourceName: principal.deviceName,
-        changes: [
-          {'type': 'book.restored', 'bookKey': bookKey},
-        ],
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
-    return jsonOk(updated.toApiJson());
+    final source = db.db.select(
+        'SELECT sha256, filename FROM book_sources WHERE book_key=?', [key]);
+    if (source.isEmpty) return _serveBookFile(req, rawBookKey);
+    final row = source.single;
+    final blob = db.getBlobBySha256(row['sha256'] as String);
+    if (blob == null)
+      return jsonError(404, 'original_missing', 'Original text is missing.');
+    return serveFileWithRange(
+        req, File(blobStore.absolutePath(blob['rel_path'] as String)),
+        mimeType: 'text/plain',
+        etag: blob['sha256'] as String,
+        contentDisposition:
+            "attachment; filename*=UTF-8''${Uri.encodeComponent(row['filename'] as String)}");
   }
 
   Future<Response> _serveBookFileNamed(
@@ -489,7 +584,7 @@ class LibraryRoutes {
     return serveFileWithRange(
       req,
       file,
-      mimeType: blob['mime_type'] as String,
+      mimeType: await BlobStore.coverType(file),
       etag: blob['sha256'] as String,
     );
   }
@@ -523,7 +618,8 @@ class LibraryRoutes {
             'sha256': r['blob_sha256'],
             'sizeBytes': r['size_bytes'],
             'mimeType': r['mime_type'],
-            'url': '/api/assets/$kind/${Uri.encodeComponent(r['name'] as String)}',
+            'url':
+                '/api/assets/$kind/${Uri.encodeComponent(r['name'] as String)}',
           },
       ],
     });
@@ -539,16 +635,72 @@ class LibraryRoutes {
     }
     final rawName = req.headers['x-filename'];
     if (rawName == null || rawName.trim().isEmpty) {
-      return jsonError(400, 'missing_filename', 'X-Filename header is required.');
+      return jsonError(
+          400, 'missing_filename', 'X-Filename header is required.');
     }
-    final safeName =
-        p.basename(Uri.decodeComponent(rawName)).replaceAll(RegExp(r'[\r\n/\\]'), '_');
-    final blob = await blobStore.putStream(
-      req.read(),
-      kind: kind,
-      originalFileName: safeName,
-    );
-    await db.writeTxn(() {
+    final String safeName;
+    try {
+      safeName =
+          p.basename(uploadName(rawName)).replaceAll(RegExp(r'[\r\n/\\]'), '_');
+    } on UploadFailure catch (e) {
+      return e.response();
+    }
+    final vector = kind == 'vector' && safeName.endsWith('.bin');
+    final clearing = kind == 'vector' && safeName.endsWith('.deleted');
+    final base = p.posix.withoutExtension(safeName);
+    bool staleVector() {
+      if (!vector) return false;
+      final rows = db.db.select(
+          "SELECT blob_sha256 FROM assets_registry WHERE kind='vector' AND name=?",
+          ['$base.deleted']);
+      final marker = rows.isEmpty ? null : rows.single['blob_sha256'];
+      // Only a deliberate single-book restore may replace this exact clear.
+      return marker != req.headers['x-anx-vector-restore'];
+    }
+
+    Response cleared() => jsonError(
+        409, 'vector_cleared', 'The cloud index changed. Review it again.');
+    Stream<List<int>> vectorBody() async* {
+      yield* uploadBody(req);
+      // Keep interrupted uploads in the temporary-file cleanup path.
+      if (staleVector()) throw const _VectorCleared();
+    }
+
+    final StoredBlob blob;
+    try {
+      if (staleVector()) {
+        await uploadBody(req).drain<void>();
+        return cleared();
+      }
+      blob = await blobStore.putStream(
+        vector ? vectorBody() : uploadBody(req),
+        kind: kind,
+        originalFileName: safeName,
+      );
+    } on _VectorCleared {
+      return cleared();
+    } on UploadFailure catch (e) {
+      return e.response();
+    } on FileSystemException {
+      return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
+    } on IOException {
+      return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
+    }
+    var invalidated = false;
+    final saved = await db.writeTxn(() {
+      // The upload can outlive a clear or restore from another device.
+      if (staleVector()) {
+        invalidated = true;
+        return null;
+      }
+      if (req.headers['if-none-match'] == '*' &&
+          db.db.select('SELECT 1 FROM assets_registry WHERE kind=? AND name=?',
+              [kind, safeName]).isNotEmpty) return null;
+      if (clearing || vector) {
+        db.db.execute(
+            "DELETE FROM assets_registry WHERE kind='vector' AND name=?",
+            [clearing ? '$base.bin' : '$base.deleted']);
+      }
       db.registerBlob(blob);
       db.db.execute(
         '''
@@ -557,7 +709,13 @@ class LibraryRoutes {
         ''',
         [kind, safeName, blob.sha256, DateTime.now().millisecondsSinceEpoch],
       );
+      return _recordAssetChange(req, kind);
     });
+    if (invalidated) return cleared();
+    if (saved == null)
+      return jsonError(
+          412, 'asset_exists', 'An asset with this name already exists.');
+    _notifyAssetChange(req, kind, saved);
     return jsonOk(
       {
         'name': safeName,
@@ -593,20 +751,42 @@ class LibraryRoutes {
     );
   }
 
-  Future<Response> _deleteAsset(Request req, String kind, String rawName) async {
+  Future<Response> _deleteAsset(
+      Request req, String kind, String rawName) async {
     final name = decodePathParam(rawName);
-    await db.writeTxn(() {
+    final seq = await db.writeTxn(() {
       db.db.execute(
         'DELETE FROM assets_registry WHERE kind = ? AND name = ?',
         [kind, name],
       );
+      if (db.db.updatedRows == 0) return null;
+      return _recordAssetChange(req, kind);
     });
+    if (seq != null) _notifyAssetChange(req, kind, seq);
     return jsonOk({'ok': true});
   }
 
+  int _recordAssetChange(Request req, String kind) => db.nextServerSeqForEntity(
+      entityType: 'asset',
+      entityKey: kind,
+      sourceDevice: requirePrincipal(req).deviceId);
+
+  void _notifyAssetChange(Request req, String kind, int seq) {
+    final principal = requirePrincipal(req);
+    eventBus.publish(CloudSyncEvent(
+        seq: seq,
+        sourceDevice: principal.deviceId,
+        sourceName: principal.deviceName,
+        changes: [
+          {'type': 'asset.updated', 'kind': kind}
+        ],
+        timestampMs: DateTime.now().millisecondsSinceEpoch));
+  }
+
   static String? _extractBoundary(String contentType) {
-    final match = RegExp(r'boundary=(?:"([^"]+)"|([^;\s]+))', caseSensitive: false)
-        .firstMatch(contentType);
+    final match =
+        RegExp(r'boundary=(?:"([^"]+)"|([^;\s]+))', caseSensitive: false)
+            .firstMatch(contentType);
     return match?.group(1) ?? match?.group(2);
   }
 }

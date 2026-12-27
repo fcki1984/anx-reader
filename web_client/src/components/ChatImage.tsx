@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from 'react';
+import { Camera, ImagePlus, X } from 'lucide-react';
+import type { CapturePage, PageSnapshot } from '../reader/pageCapture';
+import { ReferenceDialog } from '../reader/ReferenceDialog';
+
+export function useChatImage(scope: string) {
+  const [picked, setPicked] = useState<{ scope: string; url: string }>();
+  const [reading, setReading] = useState(false);
+  const [warning, warn] = useState('');
+  const token = useRef(0);
+  useEffect(() => {
+    token.current += 1;
+    setPicked(undefined);
+    setReading(false);
+    warn('');
+    return () => {
+      token.current += 1;
+    };
+  }, [scope]);
+  const image = picked?.scope === scope ? picked.url : undefined;
+  const remove = () => {
+    token.current += 1;
+    setPicked(undefined);
+    setReading(false);
+    warn('');
+  };
+  function select(file: File) {
+    const sequence = ++token.current;
+    if (file.size > 6 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setReading(false);
+      warn('请选择不超过 6 MiB 的 PNG、JPEG 或 WebP 图片。');
+      return;
+    }
+    const reader = new FileReader();
+    setReading(true);
+    warn('');
+    reader.onloadend = () => {
+      if (sequence !== token.current) return;
+      setReading(false);
+      if (reader.error || typeof reader.result !== 'string') {
+        warn('图片无法读取，请重新选择。');
+        return;
+      }
+      setPicked({ scope, url: reader.result });
+    };
+    reader.readAsDataURL(file);
+  }
+  function attach(snapshot: PageSnapshot) {
+    remove();
+    setPicked({ scope, url: snapshot.url });
+  }
+  return { image, upload: image?.split(',')[1], reading, warning, remove, select, attach };
+}
+
+export function ChatImage({
+  draft,
+  disabled,
+  capturePage,
+  pageKey,
+}: {
+  capturePage?: CapturePage;
+  pageKey?: string;
+  draft: ReturnType<typeof useChatImage>;
+  disabled: boolean;
+}) {
+  const file = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      {capturePage && (
+        <CaptureButton
+          key={pageKey}
+          capture={capturePage}
+          disabled={disabled || draft.reading}
+          replace={!!draft.image}
+          onSelect={draft.attach}
+        />
+      )}
+      <input
+        ref={file}
+        type="file"
+        className="hidden"
+        aria-label="选择对话附图"
+        disabled={disabled}
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(e) => {
+          const f = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (f) draft.select(f);
+        }}
+      />
+      <button
+        type="button"
+        className="grid h-11 w-11 shrink-0 place-items-center rounded-full"
+        disabled={disabled || draft.reading}
+        aria-label={draft.image ? '移除附图' : '添加附图'}
+        title={draft.image ? '移除附图' : '随本轮问题发送一张图片'}
+        style={{ color: 'var(--anx-primary)', background: 'var(--anx-surface)' }}
+        onClick={() => (draft.image ? draft.remove() : file.current?.click())}
+      >
+        {draft.image ? (
+          <span className="relative block">
+            <img alt="待发送的图片" className="h-10 w-10 rounded-xl object-cover" src={draft.image} />
+            <X
+              className="absolute -end-1 -top-1 rounded-full"
+              size={18}
+              style={{ color: 'var(--anx-on-primary)', background: 'var(--anx-primary)' }}
+            />
+          </span>
+        ) : (
+          <ImagePlus size={21} />
+        )}
+      </button>
+    </>
+  );
+}
+
+function CaptureButton({
+  capture,
+  disabled,
+  replace,
+  onSelect,
+}: {
+  capture: CapturePage;
+  disabled: boolean;
+  replace: boolean;
+  onSelect: (snapshot: PageSnapshot) => void;
+}) {
+  const request = useRef<AbortController | null>(null);
+  const [preview, setPreview] = useState<PageSnapshot | 'loading' | 'failed'>();
+  useEffect(() => () => request.current?.abort(), []);
+  const close = () => {
+    request.current?.abort();
+    setPreview(undefined);
+  };
+  const open = async () => {
+    const controller = new AbortController();
+    request.current = controller;
+    setPreview('loading');
+    try {
+      const result = await capture(controller.signal);
+      if (!controller.signal.aborted) setPreview(result);
+    } catch {
+      if (!controller.signal.aborted) setPreview('failed');
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="grid h-11 w-11 shrink-0 place-items-center rounded-full"
+        disabled={disabled}
+        title="截取当前页"
+        aria-label="截取当前页"
+        style={{ color: 'var(--anx-primary)', background: 'var(--anx-surface)' }}
+        onClick={open}
+      >
+        <Camera size={21} />
+      </button>
+      {preview && (
+        <ReferenceDialog title="当前页预览" onClose={close}>
+          {preview === 'loading' ? (
+            <p role="status">正在截取…</p>
+          ) : preview === 'failed' ? (
+            <p role="alert">无法截取这页。请等书页显示完整后重试，或手动添加图片。</p>
+          ) : (
+            <div className="min-h-0 overflow-auto">
+              <img className="mx-auto max-h-[50dvh] object-contain" src={preview.url} alt="待确认的当前页" />
+              <p className="my-2">{preview.description}</p>
+            </div>
+          )}
+          <div className="mt-2 flex justify-end gap-3">
+            <button type="button" className="rounded-xl px-3 py-2" onClick={close}>
+              放弃
+            </button>
+            {typeof preview === 'object' && (
+              <button
+                type="button"
+                disabled={disabled}
+                className="rounded-xl bg-[var(--anx-primary)] px-3 py-2 text-[var(--anx-on-primary)]"
+                onClick={() => {
+                  onSelect(preview);
+                  close();
+                }}
+              >
+                {replace ? '替换附图' : '用作附图'}
+              </button>
+            )}
+          </div>
+        </ReferenceDialog>
+      )}
+    </>
+  );
+}

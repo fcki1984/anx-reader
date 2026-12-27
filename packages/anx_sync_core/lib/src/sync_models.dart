@@ -93,6 +93,19 @@ class SyncKeyBuilder {
 }
 
 class SyncBookRecord {
+  static const retention = Duration(days: 30);
+
+  int daysInTrashLeft(int nowMs) {
+    final stamp = deletedAtMs;
+    if (!isDeleted || stamp == null || stamp <= 0 || stamp > nowMs) return 0;
+    final left = retention.inMilliseconds - (nowMs - stamp);
+    return left <= 0 ? 0 : (left / Duration.millisecondsPerDay).ceil();
+  }
+
+  bool trashExpired(int nowMs) =>
+      isDeleted &&
+      (deletedAtMs == null || nowMs - deletedAtMs! >= retention.inMilliseconds);
+
   const SyncBookRecord({
     required this.bookKey,
     this.fileMd5,

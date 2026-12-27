@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/page/home_page.dart' show webViewEnvironment;
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/service/ai/visualization_document.dart';
@@ -184,9 +184,7 @@ class VisualizationPage extends StatefulWidget {
   final String text;
   final String? sessionId;
 
-  bool get supported =>
-      AnxPlatform.isAndroid ||
-      (AnxPlatform.isWindows && webViewEnvironment != null);
+  bool get supported => AnxPlatform.isAndroid || WindowsWebView.current != null;
 
   @override
   State<VisualizationPage> createState() => _VisualizationPageState();
@@ -204,15 +202,6 @@ class _VisualizationPageState extends State<VisualizationPage> {
       dark: Theme.of(context).brightness == Brightness.dark,
       language: Localizations.localeOf(context).toLanguageTag(),
       errorText: L10n.of(context).aiVisualizationFallback);
-
-  @override
-  void initState() {
-    super.initState();
-    // The usual polling timeout only starts after the platform view exists.
-    if (widget.html != null && widget.supported) {
-      _timer = Timer(const Duration(seconds: 10), _fail);
-    }
-  }
 
   @override
   void dispose() {
@@ -331,69 +320,73 @@ class _VisualizationPageState extends State<VisualizationPage> {
                   if (!_ready) const LinearProgressIndicator(),
                   Expanded(
                       key: const ValueKey('visualization-surface'),
-                      child: InAppWebView(
-                        webViewEnvironment: webViewEnvironment,
-                        initialData: InAppWebViewInitialData(
-                            data: _html, baseUrl: WebUri('about:blank')),
-                        initialSettings: InAppWebViewSettings(
-                          javaScriptBridgeEnabled: false,
-                          javaScriptBridgeForMainFrameOnly: true,
-                          javaScriptHandlersForMainFrameOnly: true,
-                          javaScriptCanOpenWindowsAutomatically: false,
-                          supportMultipleWindows: false,
-                          allowFileAccess: false,
-                          allowContentAccess: false,
-                          allowUniversalAccessFromFileURLs: false,
-                          allowFileAccessFromFileURLs: false,
-                          blockNetworkLoads: true,
-                          domStorageEnabled: false,
-                          geolocationEnabled: false,
-                          disableContextMenu: true,
-                          generalAutofillEnabled: false,
-                          passwordAutosaveEnabled: false,
-                          pluginScriptsForMainFrameOnly: true,
-                          useShouldOverrideUrlLoading: true,
-                          useShouldInterceptRequest: true,
-                          useOnDownloadStart: true,
-                        ),
-                        onRenderProcessGone: (_, __) => _fail(),
-                        onProcessFailed: (_, __) => _fail(),
-                        onReceivedError: (_, request, __) {
-                          if (request.isForMainFrame == true) _fail();
-                        },
-                        onWebViewCreated: (controller) {
-                          if (!mounted || _failed || _textOnly) return;
-                          _timer?.cancel();
-                          _timer = Timer.periodic(
-                              const Duration(milliseconds: 350),
-                              (_) => _poll(controller));
-                        },
-                        onPermissionRequest: (_, request) => PermissionResponse(
-                            resources: request.resources,
-                            action: PermissionResponseAction.DENY),
-                        onDownloadStarting: (_, __) => DownloadStartResponse(
-                            handled: true,
-                            action: DownloadStartResponseAction.CANCEL),
-                        onCreateWindow: (_, __) => false,
-                        shouldOverrideUrlLoading: (_, action) => const {
-                          'about:blank',
-                          'about:srcdoc'
-                        }.contains(action.request.url.toString())
-                            ? NavigationActionPolicy.ALLOW
-                            : NavigationActionPolicy.CANCEL,
-                        shouldInterceptRequest: (_, request) => const {
-                          'about',
-                          'blob',
-                          'data'
-                        }.contains(request.url.scheme)
-                            ? null
-                            : WebResourceResponse(
-                                statusCode: 403,
-                                reasonPhrase: 'Blocked',
-                                contentType: 'text/plain',
-                                headers: const {},
-                                data: Uint8List(0)),
-                      ))
+                      child: LibraryWebView(builder: (environment) {
+                        _timer ??= Timer(const Duration(seconds: 10), _fail);
+                        return InAppWebView(
+                          webViewEnvironment: environment,
+                          initialData: InAppWebViewInitialData(
+                              data: _html, baseUrl: WebUri('about:blank')),
+                          initialSettings: InAppWebViewSettings(
+                            javaScriptBridgeEnabled: false,
+                            javaScriptBridgeForMainFrameOnly: true,
+                            javaScriptHandlersForMainFrameOnly: true,
+                            javaScriptCanOpenWindowsAutomatically: false,
+                            supportMultipleWindows: false,
+                            allowFileAccess: false,
+                            allowContentAccess: false,
+                            allowUniversalAccessFromFileURLs: false,
+                            allowFileAccessFromFileURLs: false,
+                            blockNetworkLoads: true,
+                            domStorageEnabled: false,
+                            geolocationEnabled: false,
+                            disableContextMenu: true,
+                            generalAutofillEnabled: false,
+                            passwordAutosaveEnabled: false,
+                            pluginScriptsForMainFrameOnly: true,
+                            useShouldOverrideUrlLoading: true,
+                            useShouldInterceptRequest: true,
+                            useOnDownloadStart: true,
+                          ),
+                          onRenderProcessGone: (_, __) => _fail(),
+                          onProcessFailed: (_, __) => _fail(),
+                          onReceivedError: (_, request, __) {
+                            if (request.isForMainFrame == true) _fail();
+                          },
+                          onWebViewCreated: (controller) {
+                            if (!mounted || _failed || _textOnly) return;
+                            _timer?.cancel();
+                            _timer = Timer.periodic(
+                                const Duration(milliseconds: 350),
+                                (_) => _poll(controller));
+                          },
+                          onPermissionRequest: (_, request) =>
+                              PermissionResponse(
+                                  resources: request.resources,
+                                  action: PermissionResponseAction.DENY),
+                          onDownloadStarting: (_, __) => DownloadStartResponse(
+                              handled: true,
+                              action: DownloadStartResponseAction.CANCEL),
+                          onCreateWindow: (_, __) => false,
+                          shouldOverrideUrlLoading: (_, action) => const {
+                            'about:blank',
+                            'about:srcdoc'
+                          }.contains(action.request.url.toString())
+                              ? NavigationActionPolicy.ALLOW
+                              : NavigationActionPolicy.CANCEL,
+                          shouldInterceptRequest: (_, request) => const {
+                            'about',
+                            'blob',
+                            'data'
+                          }.contains(request.url.scheme)
+                              ? null
+                              : WebResourceResponse(
+                                  statusCode: 403,
+                                  reasonPhrase: 'Blocked',
+                                  contentType: 'text/plain',
+                                  headers: const {},
+                                  data: Uint8List(0)),
+                        );
+                      }))
                 ])),
     );
   }

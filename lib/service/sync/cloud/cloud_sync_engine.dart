@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:anx_reader/service/sync/book_files.dart'
+    show syncFileName, syncFilePath, matchesEditionDigest;
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_progress.dart';
 import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/reading_time_checkpoint.dart';
@@ -25,8 +28,12 @@ class CloudSyncOptions {
     this.syncCovers = true,
     this.allowComicFiles = false,
     this.baseDirPath,
+    this.progressSession,
+    this.tryProgress = false,
   });
 
+  final CloudProgressSession? progressSession;
+  final bool tryProgress;
   final bool syncBookBlobs;
   final bool syncCovers;
   final bool allowComicFiles;
@@ -47,6 +54,7 @@ class CloudSyncResult {
     required this.readingTimeCellsUpdated,
     required this.progressNotices,
     required this.changes,
+    this.progressOnly = false,
     this.booksUploaded = 0,
     this.booksDeduplicated = 0,
     this.coversDownloaded = 0,
@@ -65,6 +73,7 @@ class CloudSyncResult {
   final int readingTimeCellsUpdated;
   final List<ProgressJumpNotice> progressNotices;
   final List<SyncBookChange> changes;
+  final bool progressOnly;
   final int booksUploaded;
   final int booksDeduplicated;
   final int coversDownloaded;
@@ -137,6 +146,31 @@ class CloudSyncEngine {
     CloudSyncOptions options = const CloudSyncOptions(),
   }) async {
     try {
+      final binding = '${client.libraryId}/${client.generation}';
+      final saved = await metaStore.getKv('cloud_binding');
+      final previousId = await metaStore.getKv(kvLibraryId);
+      if (client.libraryId.isEmpty ||
+          client.generation.isEmpty ||
+          (saved != null && saved != binding) ||
+          (previousId != null && previousId != client.libraryId)) {
+        throw StateError('Cloud library changed. Reconnect before syncing.');
+      }
+      // A replacement queue must never rebind an existing library file.
+      final scope = CloudSyncClient.computeAccountScope(client.config);
+      if (scope == null ||
+          (metaStore.accountScope != null && metaStore.accountScope != scope)) {
+        throw StateError('Cloud library and queue do not match.');
+      }
+      await localDb.transaction((txn) async {
+        await txn.execute('CREATE TABLE IF NOT EXISTS anx_cloud_binding '
+            '(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL)');
+        await txn.rawInsert(
+            'INSERT OR IGNORE INTO anx_cloud_binding VALUES (1, ?)', [scope]);
+        if ((await txn.query('anx_cloud_binding')).single['scope'] != scope) {
+          throw StateError('Cannot sync a database from another library');
+        }
+      });
+      if (saved == null) await metaStore.setKv('cloud_binding', binding);
       // Pin local deviceId to the server-issued deviceId when available so
       // HLC nodeIds and reading-time counters match the server's device table.
       if (client.deviceId.trim().isNotEmpty) {
@@ -148,18 +182,18 @@ class CloudSyncEngine {
       final deviceId = await metaStore.getOrCreateDeviceId();
       final deviceName = await metaStore.getOrCreateDeviceName();
 
-      // Recover any interrupted reading-time apply checkpoint before reading.
       final restoreGen = await metaStore.restoreGeneration;
-      await ReadingTimeCheckpoint.recover(
-        localDb,
-        metaStore,
-        deviceId,
-        restoreGen,
-      );
-
       // Retry at most twice if the user turns a page or edits a thought mid-sync.
       for (var attempt = 0; attempt < 3; attempt++) {
         try {
+          // A peer may also have raced a follow-up push after the local
+          // transaction committed. Recover its totals before every retry.
+          await ReadingTimeCheckpoint.recover(
+            localDb,
+            metaStore,
+            deviceId,
+            restoreGen,
+          );
           return await _runSyncOnce(
             client: client,
             localDb: localDb,
@@ -207,13 +241,44 @@ class CloudSyncEngine {
     required CloudSyncOptions options,
   }) async {
     final clock = await metaStore.loadClock();
-    var lastSeq = int.tryParse(await metaStore.getKv(kvLastSeq) ?? '') ?? 0;
+    final lastSeq = int.tryParse(await metaStore.getKv(kvLastSeq) ?? '') ?? 0;
     final cachedLibId = await metaStore.getKv(kvLibraryId);
     if (client.libraryId.isNotEmpty &&
         cachedLibId != null &&
         cachedLibId.isNotEmpty &&
         cachedLibId != client.libraryId) {
-      lastSeq = 0;
+      throw StateError('Cloud library changed. Reconnect before syncing.');
+    }
+
+    final session = options.progressSession;
+    final root = options.baseDirPath;
+    if (session != null && root != null) {
+      if (options.tryProgress &&
+          cachedLibId == client.libraryId &&
+          await metaStore.getKv('library_restored') != '1') {
+        final reply = await session.exchange(
+            db: localDb,
+            root: root,
+            meta: metaStore,
+            client: client,
+            since: lastSeq,
+            clock: clock);
+        if (reply != null) {
+          return CloudSyncResult(
+            success: true,
+            progressOnly: true,
+            localDbChanged: reply.changes.isNotEmpty,
+            remotePushed: reply.pushed,
+            lastSeq: reply.seq,
+            booksMerged: reply.changes.length,
+            notesMerged: 0,
+            readingTimeCellsUpdated: 0,
+            progressNotices: reply.notices,
+            changes: reply.changes,
+          );
+        }
+      }
+      await session.prepare(localDb, root);
     }
 
     // 1. Load previous baselines to compute minimal local push delta.
@@ -261,7 +326,40 @@ class CloudSyncEngine {
     );
 
     // 3. Build minimal delta push payload (only records changed since last sync).
+    // A replacement uses a new filename. Publish the binding and path in
+    // the same transaction so a peer can never cache the old image under it.
+    final replacements = <String, String>{};
+    var newCoverUploads = 0;
+    if (options.syncCovers &&
+        (options.baseDirPath != null || resolveBasePath != null)) {
+      for (final book in localState.books.values) {
+        final prev = prevBooks[book.bookKey];
+        if (book.isDeleted ||
+            prev == null ||
+            book.coverPath.isEmpty ||
+            book.coverPath == prev.coverPath) {
+          continue;
+        }
+        final path = syncFilePath(book.coverPath, 'cover');
+        final file = File(await _resolveLocalFile(path, options.baseDirPath));
+        if (await file.length() == 0) {
+          throw FileSystemException('Empty replacement cover', path);
+        }
+        final digest = (await sha256.bind(file.openRead()).first).toString();
+        final check = await client.checkBlobs(sha256s: [digest]);
+        if (!check.presentSha256s.contains(digest)) {
+          await client.uploadBlob(
+              sha256Hex: digest,
+              file: file,
+              kind: 'cover',
+              fileName: p.basename(path));
+          newCoverUploads++;
+        }
+        replacements[book.bookKey] = digest;
+      }
+    }
     final initialPush = _buildDeltaPush(
+      bookCoverSha256s: replacements,
       deviceId: deviceId,
       localState: localState,
       prevBooks: prevBooks,
@@ -273,13 +371,23 @@ class CloudSyncEngine {
       pushedOwnRt: pushedOwnRt,
       pushedExtRt: pushedExtRt,
       pushedCleared: pushedCleared,
-      forceFullPush: lastSeq == 0 && !restored,
     );
 
     var remotePushed = false;
     CloudPushResponse? initialPushRes;
     if (!initialPush.isEmpty) {
       initialPushRes = await client.push(initialPush);
+      for (final entry in replacements.entries) {
+        final prev = knownBlobs[entry.key];
+        knownBlobs[entry.key] = CloudBookBlobInfo(
+            bookKey: entry.key,
+            fileSha256: prev?.fileSha256,
+            coverSha256: entry.value,
+            fileSizeBytes: prev?.fileSizeBytes,
+            format: prev?.format);
+      }
+      await metaStore
+          .rememberSharedBooks(initialPush.books.map((b) => b.bookKey));
       remotePushed = true;
     }
 
@@ -291,6 +399,22 @@ class CloudSyncEngine {
     var cursor = lastSeq;
     var serverLibraryId = client.libraryId;
     final pulledBooks = <String, SyncBookRecord>{};
+    for (final remote
+        in initialPushRes?.mergedBooks ?? const <SyncBookRecord>[]) {
+      final key = remote.bookKey;
+      final base = initialPush.baseProgress[key];
+      final pending = localState.books[key];
+      if (base != null &&
+          pending != null &&
+          remote.progressHlc != pending.progressHlc &&
+          remote.progressHlc > base) {
+        // The server rejected a progress edit made against an old version.
+        // Keep the local position for the undo notice, discarding only its
+        // unconfirmed timestamp so the normal merge can adopt the receipt.
+        localState.books[key] = pending.copyWith(progressHlc: base);
+        pulledBooks[key] = remote;
+      }
+    }
     final pulledNotes = <String, SyncNoteRecord>{};
     final pulledGroups = <String, SyncGroupRecord>{};
     final pulledTags = <String, SyncTagRecord>{};
@@ -319,26 +443,10 @@ class CloudSyncEngine {
     } else {
       while (true) {
         final page = await client.pull(since: cursor, limit: 500);
-        if (page.libraryId.isNotEmpty) {
-          if (cachedLibId != null &&
-              cachedLibId.isNotEmpty &&
-              cachedLibId != page.libraryId &&
-              cursor != 0) {
-            // Library was replaced on the server; restart from seq 0 once.
-            cursor = 0;
-            pulledBooks.clear();
-            pulledNotes.clear();
-            pulledGroups.clear();
-            pulledTags.clear();
-            pulledBookTags.clear();
-            pulledThemes.clear();
-            pulledCounters.clear();
-            pulledCleared.clear();
-            knownBlobs.clear();
-            continue;
-          }
-          serverLibraryId = page.libraryId;
+        if (page.libraryId != client.libraryId || page.latestSeq < cursor) {
+          throw StateError('Cloud library changed. Reconnect before syncing.');
         }
+        serverLibraryId = page.libraryId;
 
         for (final b in page.books) {
           pulledBooks[b.bookKey] = b;
@@ -348,8 +456,7 @@ class CloudSyncEngine {
           knownBlobs[e.key] = CloudBookBlobInfo(
             bookKey: e.key,
             fileSha256: e.value.hasFile ? e.value.fileSha256 : prev?.fileSha256,
-            coverSha256:
-                e.value.hasCover ? e.value.coverSha256 : prev?.coverSha256,
+            coverSha256: e.value.coverSha256,
             fileSizeBytes: e.value.fileSizeBytes ?? prev?.fileSizeBytes,
             format: e.value.format ?? prev?.format,
           );
@@ -377,6 +484,7 @@ class CloudSyncEngine {
       }
     }
 
+    await metaStore.rememberSharedBooks(pulledBooks.keys);
     // 5. Merge pulled deltas into localState via anx_sync_core CRDT rules.
     final storedCounters = await metaStore.loadAllReadingTimeCounters();
     final appliedTotals = await metaStore.loadAppliedReadingTotals();
@@ -401,13 +509,29 @@ class CloudSyncEngine {
     );
 
     // Protect against unexpected mass deletions from non-explicit tombstones.
-    await DeletionReview.check(
+    final reviewed = await DeletionReview.check(
       metaStore,
       rawBefore,
       localState,
       mergedOutcome,
       clock,
     );
+
+    // A reviewed book is neither a page turn nor a local edit. Publish it
+    // before applying a deletion locally so a failed precondition leaves
+    // the local copy intact and the next pull can generate a fresh review.
+    if (reviewed != null && reviewed.isNotEmpty) {
+      try {
+        await client.push(CloudPushRequest(
+          idempotencyKey: 'review_${deviceId}_${_uuid.v4()}',
+          baseDelete: reviewed,
+          books: [for (final key in reviewed.keys) mergedOutcome.books[key]!],
+        ));
+      } on CloudDeletionChanged {
+        throw const LibraryChangedDuringSync();
+      }
+      remotePushed = true;
+    }
 
     // 6. Apply merged state atomically to local app_database.db if needed.
     final handledDeletes = {
@@ -461,6 +585,47 @@ class CloudSyncEngine {
       }
     }
 
+    // Publish before advancing the local baselines. If the socket drops
+    // after a page turn during the pull, the local edit must remain dirty
+    // and be rediscovered by a cold snapshot.
+    final postPush = _buildPostMergeDeltaPush(
+      deviceId: deviceId,
+      mergedBooks: finalBooks,
+      progressBases: {
+        for (final key in liveMoves)
+          if ((pulledBooks[key] ?? localState.books[key]) case final book?)
+            key: book.progressHlc,
+      },
+      mergedNotes: mergedOutcome.notes,
+      pulledNotes: pulledNotes,
+      liveMoves: liveMoves,
+      restored: restored,
+      extReading:
+          mergedOutcome.readingTimeByDevice[externalBridgeDeviceId] ?? const {},
+      prevExtReading: pushedExtRt,
+    );
+    if (!postPush.isEmpty) {
+      final res = await client.push(postPush);
+      for (final remote in res.mergedBooks) {
+        final base = postPush.baseProgress[remote.bookKey];
+        if (base != null &&
+            remote.progressHlc > base &&
+            !remote.progressEquals(finalBooks[remote.bookKey]!)) {
+          // A peer changed this very page after our pull. Re-merge from
+          // the last confirmed cursor so both positions remain reviewable.
+          throw const LibraryChangedDuringSync();
+        }
+      }
+      await metaStore.rememberSharedBooks(postPush.books.map((b) => b.bookKey));
+      remotePushed = true;
+      if (res.prevSeq == cursor &&
+          res.appliedSeq > cursor &&
+          res.mergedBooks.isEmpty &&
+          res.mergedNotes.isEmpty) {
+        cursor = res.appliedSeq;
+      }
+    }
+
     await metaStore.replaceAllEntityMeta(
       books: finalBooks,
       notes: mergedOutcome.notes,
@@ -482,7 +647,6 @@ class CloudSyncEngine {
       await metaStore.setKv('library_restored', null);
     }
     await metaStore.saveClock(clock);
-    await metaStore.setKv(kvLastSeq, cursor.toString());
     if (serverLibraryId.isNotEmpty) {
       await metaStore.setKv(kvLibraryId, serverLibraryId);
     }
@@ -506,29 +670,12 @@ class CloudSyncEngine {
       }
     }
 
-    // 8. If merge produced new local state (e.g. liveProgress, restored bridge
-    // reading time, or combined excerpt appends), push ONLY those deltas back.
-    final postPush = _buildPostMergeDeltaPush(
-      deviceId: deviceId,
-      mergedBooks: finalBooks,
-      pulledBooks: pulledBooks,
-      mergedNotes: mergedOutcome.notes,
-      pulledNotes: pulledNotes,
-      liveMoves: liveMoves,
-      restored: restored,
-      extReading: nextExtRt,
-      prevExtReading: pushedExtRt,
-    );
-    if (!postPush.isEmpty) {
-      final res = await client.push(postPush);
-      remotePushed = true;
-      if (res.appliedSeq > cursor) {
-        cursor = res.appliedSeq;
-        await metaStore.setKv(kvLastSeq, cursor.toString());
-      }
-    }
+    // A restart before all receipts are durable must replay the pull,
+    // including the file and cover bindings for newly discovered books.
+    await metaStore.setKv(kvLastSeq, cursor.toString());
+    if (reviewed != null) await DeletionReview.clear(metaStore);
 
-    // 9. Sync covers & dedup-upload missing local book blobs (remote books stay
+    // 8. Sync covers & dedup-upload missing local book blobs (remote books stay
     // on-demand until opened or explicitly downloaded).
     var booksUploaded = 0;
     var booksDeduplicated = 0;
@@ -540,6 +687,7 @@ class CloudSyncEngine {
         (options.baseDirPath != null || resolveBasePath != null)) {
       final blobStats = await _syncBlobs(
         client: client,
+        cursor: cursor,
         books: finalBooks,
         knownBlobs: knownBlobs,
         options: options,
@@ -547,10 +695,14 @@ class CloudSyncEngine {
       booksUploaded = blobStats.booksUploaded;
       booksDeduplicated = blobStats.booksDeduplicated;
       coversDownloaded = blobStats.coversDownloaded;
-      coversUploaded = blobStats.coversUploaded;
+      coversUploaded = blobStats.coversUploaded + newCoverUploads;
       failedFiles.addAll(blobStats.failedFiles);
       if (blobStats.blobsChanged) {
         await saveCachedBookBlobs(metaStore, knownBlobs);
+        if (blobStats.cursor > cursor) {
+          cursor = blobStats.cursor;
+          await metaStore.setKv(kvLastSeq, cursor.toString());
+        }
       }
     }
 
@@ -583,6 +735,7 @@ class CloudSyncEngine {
   }
 
   CloudPushRequest _buildDeltaPush({
+    required Map<String, String> bookCoverSha256s,
     required String deviceId,
     required DeviceStateSnapshot localState,
     required Map<String, SyncBookRecord> prevBooks,
@@ -594,13 +747,11 @@ class CloudSyncEngine {
     required Map<String, int> pushedOwnRt,
     required Map<String, int> pushedExtRt,
     required Map<String, Map<String, int>> pushedCleared,
-    required bool forceFullPush,
   }) {
     final books = <SyncBookRecord>[];
     for (final e in localState.books.entries) {
       final prev = prevBooks[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.metaHlc != prev.metaHlc ||
           e.value.progressHlc != prev.progressHlc ||
@@ -612,8 +763,7 @@ class CloudSyncEngine {
     final notes = <SyncNoteRecord>[];
     for (final e in localState.notes.entries) {
       final prev = prevNotes[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.maxHlc != prev.maxHlc) {
         notes.add(e.value);
@@ -630,8 +780,7 @@ class CloudSyncEngine {
         continue;
       }
       final prev = prevGroups[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.hlc != prev.hlc) {
         groups.add(e.value);
@@ -641,8 +790,7 @@ class CloudSyncEngine {
     final tags = <SyncTagRecord>[];
     for (final e in localState.tags.entries) {
       final prev = prevTags[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.hlc != prev.hlc) {
         tags.add(e.value);
@@ -652,8 +800,7 @@ class CloudSyncEngine {
     final bookTags = <SyncBookTagRecord>[];
     for (final e in localState.bookTags.entries) {
       final prev = prevBookTags[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.hlc != prev.hlc) {
         bookTags.add(e.value);
@@ -663,8 +810,14 @@ class CloudSyncEngine {
     final themes = <SyncThemeRecord>[];
     for (final e in localState.themes.entries) {
       final prev = prevThemes[e.key];
-      if (forceFullPush ||
-          prev == null ||
+      // Both databases already contain these two themes at creation.
+      final theme = e.value;
+      if (prev == null &&
+          !theme.isDeleted &&
+          theme.backgroundImagePath.isEmpty &&
+          const {('fffbfbf3', 'ff343434'), ('ff040404', 'fffeffeb')}
+              .contains((theme.backgroundColor, theme.textColor))) continue;
+      if (prev == null ||
           !e.value.contentEquals(prev) ||
           e.value.hlc != prev.hlc) {
         themes.add(e.value);
@@ -674,7 +827,7 @@ class CloudSyncEngine {
     final rtCounters = <ReadingTimeCounterRecord>[];
     for (final e in localState.ownReadingTime.entries) {
       if (e.value <= 0) continue;
-      if (forceFullPush || e.value > (pushedOwnRt[e.key] ?? 0)) {
+      if (e.value > (pushedOwnRt[e.key] ?? 0)) {
         final parsed = SyncKeyBuilder.parseReadingTimeKey(e.key);
         if (parsed != null) {
           rtCounters.add(ReadingTimeCounterRecord(
@@ -688,7 +841,7 @@ class CloudSyncEngine {
     }
     for (final e in localState.externalReadingTime.entries) {
       if (e.value <= 0) continue;
-      if (forceFullPush || e.value > (pushedExtRt[e.key] ?? 0)) {
+      if (e.value > (pushedExtRt[e.key] ?? 0)) {
         final parsed = SyncKeyBuilder.parseReadingTimeKey(e.key);
         if (parsed != null) {
           rtCounters.add(ReadingTimeCounterRecord(
@@ -706,7 +859,7 @@ class CloudSyncEngine {
       for (final cell in writer.value.entries) {
         if (cell.value <= 0) continue;
         final prevVal = pushedCleared[writer.key]?[cell.key] ?? 0;
-        if (forceFullPush || cell.value > prevVal) {
+        if (cell.value > prevVal) {
           final parsed = SyncKeyBuilder.parseReadingTimeKey(cell.key);
           if (parsed != null) {
             rtCleared.add(ReadingTimeClearedRecord(
@@ -723,6 +876,13 @@ class CloudSyncEngine {
     return CloudPushRequest(
       idempotencyKey: 'push_${deviceId}_${_uuid.v4()}',
       books: books,
+      bookCoverSha256s: bookCoverSha256s,
+      baseProgress: {
+        for (final book in books)
+          if (prevBooks[book.bookKey] case final prev?)
+            if (prev.progressHlc != book.progressHlc)
+              book.bookKey: prev.progressHlc,
+      },
       notes: notes,
       groups: groups,
       tags: tags,
@@ -736,7 +896,7 @@ class CloudSyncEngine {
   CloudPushRequest _buildPostMergeDeltaPush({
     required String deviceId,
     required Map<String, SyncBookRecord> mergedBooks,
-    required Map<String, SyncBookRecord> pulledBooks,
+    required Map<String, HlcTimestamp> progressBases,
     required Map<String, SyncNoteRecord> mergedNotes,
     required Map<String, SyncNoteRecord> pulledNotes,
     required Set<String> liveMoves,
@@ -774,9 +934,57 @@ class CloudSyncEngine {
     return CloudPushRequest(
       idempotencyKey: 'post_${deviceId}_${_uuid.v4()}',
       books: books,
+      baseProgress: progressBases,
       notes: notes,
       readingTimeCounters: rtCounters,
     );
+  }
+
+  // Filenames belong to a device. Different editions can arrive with the same
+  // name (including Windows separators and case aliases). Never let a pull
+  // point a new book at an existing original or another edition's cover.
+  static void _assignLocalPaths(Map<String, SyncBookRecord> books,
+      Map<String, SyncBookRecord> local, Iterable<String> incoming) {
+    final owners = <String, String>{};
+    String keyFor(String path) => path.replaceAll('\\', '/').toLowerCase();
+    for (final entry in local.entries) {
+      for (final path in [entry.value.filePath, entry.value.coverPath]) {
+        if (path.isNotEmpty) owners.putIfAbsent(keyFor(path), () => entry.key);
+      }
+    }
+    for (final key in incoming) {
+      final book = books[key]!;
+      final previous = local[key];
+      String assign(String folder, String requested) {
+        if (requested.isEmpty) return requested;
+        final normalized = syncFilePath(requested, folder);
+        final ext = p.posix.extension(normalized);
+        if (folder == 'file' &&
+            previous != null &&
+            previous.filePath.isNotEmpty &&
+            p.posix.extension(keyFor(previous.filePath)) == ext.toLowerCase() &&
+            key.startsWith('md5:')) {
+          requested = previous.filePath;
+        }
+        var result = requested;
+        if (owners[keyFor(result)] != null && owners[keyFor(result)] != key) {
+          if (folder == 'file' && !key.startsWith('md5:'))
+            throw const FormatException('Ambiguous unverified book path');
+          final id = sha256.convert(utf8.encode('$key/$normalized'));
+          var suffix = 0;
+          do {
+            result = '$folder/$id-${suffix++}$ext';
+          } while (
+              owners[keyFor(result)] != null && owners[keyFor(result)] != key);
+        }
+        owners[keyFor(result)] = key;
+        return result;
+      }
+
+      books[key] = book.copyWith(
+          filePath: assign('file', book.filePath),
+          coverPath: assign('cover', book.coverPath));
+    }
   }
 
   SyncV2MergeOutcome _mergePulledDeltas({
@@ -838,6 +1046,7 @@ class CloudSyncEngine {
       books[e.key] = merged;
     }
 
+    _assignLocalPaths(books, localState.books, pulledBooks.keys);
     // 3. Notes
     for (final e in pulledNotes.entries) {
       final inc = e.value;
@@ -888,7 +1097,8 @@ class CloudSyncEngine {
 
     // 5. Reading Time CRDT G-Counters + Cleared Watermarks
     final countersByDevice = <String, Map<String, int>>{
-      for (final e in storedCounters.entries) e.key: Map<String, int>.from(e.value),
+      for (final e in storedCounters.entries)
+        e.key: Map<String, int>.from(e.value),
     };
     countersByDevice[localDeviceId] =
         Map<String, int>.from(localState.ownReadingTime);
@@ -1015,13 +1225,23 @@ class CloudSyncEngine {
         int coversDownloaded,
         int coversUploaded,
         bool blobsChanged,
+        int cursor,
         Map<String, SyncFailure> failedFiles,
       })> _syncBlobs({
     required CloudSyncClient client,
+    required int cursor,
     required Map<String, SyncBookRecord> books,
     required Map<String, CloudBookBlobInfo> knownBlobs,
     required CloudSyncOptions options,
   }) async {
+    // A blob receipt can only acknowledge its own contiguous change.
+    // Once a peer writes between two uploads, keep the gap for the next pull.
+    void acknowledge(Map<String, dynamic> receipt) {
+      if (receipt['prevSeq'] == cursor && receipt['appliedSeq'] == cursor + 1) {
+        cursor++;
+      }
+    }
+
     var booksUploaded = 0;
     var booksDeduplicated = 0;
     var coversDownloaded = 0;
@@ -1041,8 +1261,8 @@ class CloudSyncEngine {
 
       // 1. Cover sync (auto-download missing local covers, upload local covers).
       if (options.syncCovers && book.coverPath.isNotEmpty) {
-        final coverPath =
-            await _resolveLocalFile(book.coverPath, options.baseDirPath);
+        final coverPath = await _resolveLocalFile(
+            syncFilePath(book.coverPath, 'cover'), options.baseDirPath);
         final coverFile = File(coverPath);
         if (!await coverFile.exists()) {
           if (blob != null && blob.hasCover) {
@@ -1054,6 +1274,8 @@ class CloudSyncEngine {
               );
               coversDownloaded++;
             } catch (e) {
+              failedFiles[syncFileName(book.coverPath)] =
+                  SyncFailure.classify(e);
               AnxLog.warning('Cover download failed (${book.bookKey}): $e');
             }
           }
@@ -1064,7 +1286,9 @@ class CloudSyncEngine {
                   (await sha256.bind(coverFile.openRead()).first).toString();
               pendingCoverUploads.add((book, coverFile, digest));
             }
-          } catch (_) {}
+          } catch (e) {
+            failedFiles[syncFileName(book.coverPath)] = SyncFailure.classify(e);
+          }
         }
       }
 
@@ -1075,21 +1299,28 @@ class CloudSyncEngine {
           continue;
         }
         if (blob != null && blob.hasFile) continue;
-        final filePath =
-            await _resolveLocalFile(book.filePath, options.baseDirPath);
+        final filePath = await _resolveLocalFile(
+            syncFilePath(book.filePath, 'file'), options.baseDirPath);
         final file = File(filePath);
         if (!await file.exists()) continue;
         try {
           final size = await file.length();
-          if (size <= 0) continue;
+          if (size <= 0 ||
+              (book.fileMd5?.isNotEmpty == true &&
+                  !await matchesEditionDigest(book.fileMd5, file))) {
+            throw const FormatException('Local file does not match book');
+          }
           final digest = (await sha256.bind(file.openRead()).first).toString();
           pendingBookUploads.add((book, file, digest, size));
-        } catch (_) {}
+        } catch (e) {
+          failedFiles[syncFileName(book.filePath)] = SyncFailure.classify(e);
+        }
       }
     }
 
     if (pendingBookUploads.isEmpty && pendingCoverUploads.isEmpty) {
       return (
+        cursor: cursor,
         booksUploaded: 0,
         booksDeduplicated: 0,
         coversDownloaded: coversDownloaded,
@@ -1128,13 +1359,14 @@ class CloudSyncEngine {
         blobsChanged = true;
       } else {
         try {
-          await client.uploadBlob(
+          final receipt = await client.uploadBlob(
             sha256Hex: digest,
             file: file,
             kind: 'book',
             bookKey: book.bookKey,
-            fileName: p.basename(book.filePath),
+            fileName: syncFileName(book.filePath),
           );
+          acknowledge(receipt);
           final prev = knownBlobs[book.bookKey];
           knownBlobs[book.bookKey] = CloudBookBlobInfo(
             bookKey: book.bookKey,
@@ -1146,7 +1378,7 @@ class CloudSyncEngine {
           booksUploaded++;
           blobsChanged = true;
         } catch (e) {
-          failedFiles[p.basename(book.filePath)] = SyncFailure.classify(e);
+          failedFiles[syncFileName(book.filePath)] = SyncFailure.classify(e);
         }
       }
     }
@@ -1169,13 +1401,14 @@ class CloudSyncEngine {
         blobsChanged = true;
       } else {
         try {
-          await client.uploadBlob(
+          final receipt = await client.uploadBlob(
             sha256Hex: digest,
             file: file,
             kind: 'cover',
             bookKey: book.bookKey,
-            fileName: p.basename(book.coverPath),
+            fileName: syncFileName(book.coverPath),
           );
+          acknowledge(receipt);
           final prev = knownBlobs[book.bookKey];
           knownBlobs[book.bookKey] = CloudBookBlobInfo(
             bookKey: book.bookKey,
@@ -1187,6 +1420,7 @@ class CloudSyncEngine {
           coversUploaded++;
           blobsChanged = true;
         } catch (e) {
+          failedFiles[syncFileName(book.coverPath)] = SyncFailure.classify(e);
           AnxLog.warning('Cover upload failed (${book.bookKey}): $e');
         }
       }
@@ -1194,15 +1428,22 @@ class CloudSyncEngine {
 
     // Bind any 0-byte deduplicated blobs onto their book records in one push.
     if (dedupBindBooks.isNotEmpty) {
-      await client.push(CloudPushRequest(
+      final bound = await client.push(CloudPushRequest(
         idempotencyKey: 'dedup_${client.deviceId}_${_uuid.v4()}',
         books: dedupBindBooks,
         bookFileSha256s: dedupFileShas,
         bookCoverSha256s: dedupCoverShas,
       ));
+      if (bound.prevSeq == cursor &&
+          bound.appliedSeq > cursor &&
+          bound.mergedBooks.isEmpty &&
+          bound.mergedNotes.isEmpty) {
+        cursor = bound.appliedSeq;
+      }
     }
 
     return (
+      cursor: cursor,
       booksUploaded: booksUploaded,
       booksDeduplicated: booksDeduplicated,
       coversDownloaded: coversDownloaded,

@@ -156,6 +156,7 @@ class ReadingDataSync {
       } else {
         final data = jsonDecode(raw ?? old!) as Map;
         final name = switch (kind) {
+          ReadingData.glossaries => ReadingData.glossaryLabel(id),
           ReadingData.replacements => data['find'] as String,
           ReadingData.memories => [
               ...List<String>.from(data['tags']),

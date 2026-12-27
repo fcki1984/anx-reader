@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -12,6 +13,8 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/service/book_replacement.dart';
+import 'package:anx_reader/service/book_original.dart';
+import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/share_file.dart';
@@ -177,12 +180,21 @@ class BookBottomSheet extends ConsumerWidget {
       final int newSize;
       final int? oldSize;
       final bool? sameFile;
+      String? missingSourceMd5;
+      final bool repairing;
       final int annotations;
       final bool keepOriginal;
       try {
         newSize = await source.length();
         oldSize = await original.exists() ? await original.length() : null;
-        sameFile = await sameReplacementFile(original, source);
+        if (oldSize == null && needsBookOriginal(book, extension)) {
+          missingSourceMd5 = await MD5Service.calculateFileMd5(source.path);
+          if (missingSourceMd5 == null) throw const OriginalChanged();
+          sameFile = missingSourceMd5 == book.md5?.toLowerCase();
+        } else {
+          sameFile = await sameReplacementFile(original, source);
+        }
+        repairing = oldSize == null && sameFile == true;
         annotations = await bookNoteDao.annotationCount(book.id);
         keepOriginal = await keepBookOnReplacement(book);
       } catch (e) {
@@ -198,7 +210,9 @@ class BookBottomSheet extends ConsumerWidget {
         context: context,
         animationStyle: animation,
         builder: (context) => AlertDialog(
-          title: Text(L10n.of(context).bookBottomSheetReplaceFile),
+          title: Text(repairing
+              ? L10n.of(context).importImportNBooks(1)
+              : L10n.of(context).bookBottomSheetReplaceFile),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -217,14 +231,15 @@ class BookBottomSheet extends ConsumerWidget {
                 null => L10n.of(context).replaceUnknownFile,
               }),
               const SizedBox(height: 10),
-              Text(keepOriginal
-                  ? L10n.of(context).bookBottomSheetReplaceAsCopy
-                  : L10n.of(context).bookBottomSheetReplaceInPlace),
+              if (!repairing)
+                Text(keepOriginal
+                    ? L10n.of(context).bookBottomSheetReplaceAsCopy
+                    : L10n.of(context).bookBottomSheetReplaceInPlace),
               Text(resetsReadingPosition(book, extension)
                   ? L10n.of(context).bookBottomSheetReplaceResetProgress
                   : L10n.of(context).bookBottomSheetReplaceKeepProgress),
               Text(L10n.of(context).replaceAnnotationCount(annotations)),
-              if (annotations > 0)
+              if (!repairing && annotations > 0)
                 Text(
                   L10n.of(context).bookBottomSheetReplaceWarning,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -242,9 +257,11 @@ class BookBottomSheet extends ConsumerWidget {
               onPressed: () {
                 Navigator.of(context).pop(true);
               },
-              child: Text(keepOriginal
-                  ? L10n.of(context).bookActionSaveEdition
-                  : L10n.of(context).bookBottomSheetReplaceFile),
+              child: Text(repairing
+                  ? L10n.of(context).commonConfirm
+                  : keepOriginal
+                      ? L10n.of(context).bookActionSaveEdition
+                      : L10n.of(context).bookBottomSheetReplaceFile),
             ),
           ],
         ),
@@ -257,6 +274,7 @@ class BookBottomSheet extends ConsumerWidget {
       try {
         await replaceBookFile(book, source, extension,
             keepOriginal: keepOriginal,
+            missingSourceMd5: missingSourceMd5,
             syncBusy: () => sync.busyWithLibrary,
             editionTitle: L10n.of(context).bookBottomSheetReplaceEditionTitle);
       } catch (e) {
@@ -264,9 +282,11 @@ class BookBottomSheet extends ConsumerWidget {
           final l10n = L10n.of(context);
           AnxToast.show(l10n.bookBottomSheetReplaceFailed(switch (e) {
             DuplicateReplacement() => l10n.duplicateOf(e.title),
-            ReplacementChanged() => l10n.bookBottomSheetReplaceChanged,
+            ReplacementChanged() ||
+            OriginalChanged() =>
+              l10n.bookBottomSheetReplaceChanged,
             KindleImportError() ||
-            MissingWebView2() =>
+            WebView2Unavailable() =>
               importErrorMessage(l10n, source, e),
             _ => e.toString(),
           }));
@@ -274,6 +294,7 @@ class BookBottomSheet extends ConsumerWidget {
         return;
       }
 
+      if (repairing && context.mounted) recordImportedOriginal(ref, book);
       await shelf.refresh();
       if (context.mounted) Navigator.pop(context);
       if (Prefs().cloudSyncEnabled && Prefs().autoSync) {

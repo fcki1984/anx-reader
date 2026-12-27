@@ -1,4 +1,5 @@
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -20,7 +21,9 @@ final syncLocalChangesProvider =
   changes.addListener(ref.invalidateSelf);
   ref.onDispose(() => changes.removeListener(ref.invalidateSelf));
   if (!prefs.cloudSyncEnabled) return const {};
-  final settings = prefs.syncGeneralSettings || prefs.syncAppearanceSettings;
+  final settings = prefs.syncGeneralSettings ||
+      prefs.syncAppearanceSettings ||
+      PreferenceAccess.current().active.isNotEmpty;
   final enabled = {
     if (settings) SyncV2Module.settings,
     for (final kind in ReadingData.enabled) kind.module,

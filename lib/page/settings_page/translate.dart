@@ -8,6 +8,7 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/service/translate/index.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/widgets/settings/service_config_form.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
@@ -54,53 +55,67 @@ class TranslateSetting extends StatelessWidget {
         final prefs = Prefs();
         final services = prefs.translationServices;
         return settingsSections(sections: [
-          SettingsSection(
-              title: Text(l.translationServiceConfiguration),
-              tiles: [
-                for (final service in services)
-                  CustomSettingsTile(
-                      child: ListTile(
-                    key: ValueKey(service),
-                    leading: Icon(
-                        service.isWebView ? Icons.language : Icons.translate),
-                    title: Text(service.getLabel(context)),
-                    subtitle: service == prefs.translateService ||
-                            service == prefs.fullTextTranslateService
-                        ? Text([
-                            if (service == prefs.translateService)
-                              l.underlineTranslation,
-                            if (service == prefs.fullTextTranslateService)
-                              l.fullTextTranslation
-                          ].join(' · '))
-                        : null,
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _editService(context, service),
-                  )),
-                if (services.length < TranslateService.activeValues.length)
-                  CustomSettingsTile(
-                      child: ListTile(
-                    textColor: Theme.of(context).colorScheme.primary,
-                    iconColor: Theme.of(context).colorScheme.primary,
-                    leading: const Icon(Icons.add),
-                    title: Text(l.translationAddService),
-                    subtitle: services.isEmpty
-                        ? Text(l.translationAddHint,
-                            style: Theme.of(context).textTheme.bodySmall)
-                        : null,
-                    onTap: () => _addService(context),
-                  )),
-              ]),
+          if (CloudTranslateProvider.scope != null)
+            SettingsSection(tiles: [
+              CustomSettingsTile(
+                  child: ListTile(
+                title: Text(l.cloudServicesTitle),
+                subtitle: Text(l.cloudServicesManaged),
+              ))
+            ])
+          else
+            SettingsSection(
+                title: Text(l.translationServiceConfiguration),
+                tiles: [
+                  for (final service in services)
+                    CustomSettingsTile(
+                        child: ListTile(
+                      key: ValueKey(service),
+                      leading: Icon(
+                          service.isWebView ? Icons.language : Icons.translate),
+                      title: Text(service.getLabel(context)),
+                      subtitle: service == prefs.translateService ||
+                              service == prefs.fullTextTranslateService
+                          ? Text([
+                              if (service == prefs.translateService)
+                                l.underlineTranslation,
+                              if (service == prefs.fullTextTranslateService)
+                                l.fullTextTranslation
+                            ].join(' · '))
+                          : null,
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => _editService(context, service),
+                    )),
+                  if (services.length < TranslateService.activeValues.length)
+                    CustomSettingsTile(
+                        child: ListTile(
+                      textColor: Theme.of(context).colorScheme.primary,
+                      iconColor: Theme.of(context).colorScheme.primary,
+                      leading: const Icon(Icons.add),
+                      title: Text(l.translationAddService),
+                      subtitle: services.isEmpty
+                          ? Text(l.translationAddHint,
+                              style: Theme.of(context).textTheme.bodySmall)
+                          : null,
+                      onTap: () => _addService(context),
+                    )),
+                ]),
           SettingsSection(title: Text(l.underlineTranslation), tiles: [
             CustomSettingsTile(
                 child: _TranslationPreferences(
                     full: false, current: prefs.translateService)),
             CustomSettingsTile(
-                child: SwitchListTile(
-              title: Text(l.readingPageAutoTranslateSelection),
-              subtitle: Text(l.readingPageAutoTranslateSelectionTip),
-              value: prefs.autoTranslateSelection,
-              onChanged: (v) => prefs.autoTranslateSelection = v,
-            )),
+                child: StatefulBuilder(
+                    builder: (context, update) => SwitchListTile(
+                          title: Text(l.readingPageAutoTranslateSelection),
+                          subtitle:
+                              Text(l.readingPageAutoTranslateSelectionTip),
+                          value: CloudTranslateProvider.autoSelection,
+                          onChanged: (v) async {
+                            await CloudTranslateProvider.setAutoSelection(v);
+                            if (context.mounted) update(() {});
+                          },
+                        ))),
           ]),
           SettingsSection(title: Text(l.fullTextTranslation), tiles: [
             CustomSettingsTile(
@@ -109,7 +124,7 @@ class TranslateSetting extends StatelessWidget {
           ]),
           SettingsSection(tiles: [
             const ReadingCacheTile(),
-            if (EnvVar.enableAIFeature)
+            if (EnvVar.enableAIFeature && CloudTranslateProvider.scope == null)
               SettingsTile.navigation(
                 leading: const Icon(Icons.translate),
                 title: Text(l.translationTemplate),
@@ -204,11 +219,16 @@ class _TranslationPreferences extends StatelessWidget {
     }
 
     return Column(children: [
-      ListTile(
-          title: Text(current.getLabel(context)),
-          trailing: const Icon(Icons.expand_more),
-          onTap: pickService),
-      if (current == TranslateService.ai) _translationModelTile(),
+      if (CloudTranslateProvider.scope != null)
+        ListTile(title: Text(current.effectiveProvider.getLabel(context)))
+      else
+        ListTile(
+            title: Text(current.getLabel(context)),
+            trailing: const Icon(Icons.expand_more),
+            onTap: pickService),
+      if (CloudTranslateProvider.scope == null &&
+          current == TranslateService.ai)
+        _translationModelTile(),
       Row(children: [
         lang(true),
         const Icon(Icons.arrow_forward, size: 18),

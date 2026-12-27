@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -34,8 +35,11 @@ Future<bool> _isPathAccessible(String path) async {
 
 Future<String> getAnxDocumentsPath() async {
   if (testDocumentsPathOverride != null) {
-    return testDocumentsPathOverride!;
+    return (await LibraryWorkspace.directory(
+            Directory(testDocumentsPathOverride!)))
+        .path;
   }
+  if (LibraryWorkspace.cloud) return (await LibraryWorkspace.support()).path;
   // Windows only: Check for custom storage path first
   if (AnxPlatform.isWindows) {
     final customPath = Prefs().customStoragePath;

@@ -4,8 +4,9 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/main.dart' show navigatorKey, flushReadingBeforeWindowClose;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_style.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -79,8 +80,9 @@ void main() {
   late ValueNotifier<bool> reduced;
   late ReaderRoute<void> route;
   late _Web web;
-  final book = Book.mock().copyWith(filePath: 'file/sample.txt');
+  late Book book;
   setUp(() async {
+    book = Book.mock().copyWith(filePath: 'file/sample.txt');
     SharedPreferences.setMockInitialValues({'autoTranslateSelection':false,'autoMarkSelection':false});
     await Prefs().initPrefs();
     sqfliteFfiInit();
@@ -106,7 +108,7 @@ void main() {
     await root.delete(recursive:true);
   });
 
-  Future<void> mount(WidgetTester t, {bool ready = true}) async {
+  Future<void> mount(WidgetTester t, {bool ready = true, String? initial = 'preview', bool resume = false}) async {
     t.view.physicalSize = const Size(800, 600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -133,7 +135,7 @@ void main() {
     )));
     await t.pumpAndSettle();
     route = ReaderRoute<void>(cover: null, paper: Colors.white,
-      builder: (_) => ReadingPage(key: readingPageKey, book: book, cfi:'preview',initialThemes: const []));
+      builder: (_) => ReadingPage(key: readingPageKey, book: book, cfi: initial, resumeAtCfi: resume, initialThemes: const []));
     navigatorKey.currentState!.push(route);
     await t.pump();
     await t.pump(const Duration(milliseconds: 100));
@@ -150,6 +152,184 @@ void main() {
     expect(find.byKey(const ValueKey('reader-opening-paper')), findsNothing);
     expect(t.takeException(), isNull);
   }
+
+  Future<void> startReading(WidgetTester t,
+      {String last = 'remote',
+      bool resume = false,
+      String? initial,
+      String? storedBeforeLoad,
+      double firstPage = .39}) async {
+    book = book.copyWith(
+        filePath: 'file/sample.epub',
+        lastReadPosition: last,
+        readingPercentage: last.isEmpty ? 0 : .42);
+    await t.runAsync(() async {
+      final db = await DBHelper().database;
+      await db.insert('tb_books', {...book.toMap(), 'id': book.id});
+    });
+    await mount(t, ready: false, initial: initial, resume: resume);
+    await t.runAsync(() async {
+      if (storedBeforeLoad != null) {
+        final db = await DBHelper().database;
+        await db.update('tb_books',
+            {'last_read_position': storedBeforeLoad, 'reading_percentage': .2});
+      }
+      web.relocate(0, firstPage);
+      await web.handlers['onLoadEnd']!([
+        {
+          'initialTarget': {
+            'resolved': true,
+            'cfi': 'cfi-0.39',
+            'fraction': .39
+          }
+        }
+      ]);
+    });
+    await t.pumpAndSettle();
+  }
+
+  Future<void> stored(WidgetTester t, String cfi, double percent) async {
+    await t.runAsync(() async {
+      final row = await bookDao.selectBookById(book.id);
+      expect(row.lastReadPosition, cfi);
+      expect(row.readingPercentage, percent);
+    });
+  }
+
+  testWidgets(
+      'EPUB restore and passive reflow never write back a different screen range',
+      (t) async {
+    await startReading(t);
+    await stored(t, 'remote', .42);
+    await t.runAsync(() async {
+      await web.handlers['onReadingPosition']!([
+        {'seekId': 73, 'cfi': 'stale', 'percentage': .9}
+      ]);
+      web.relocate(0, .37);
+      await flushReadingBeforeWindowClose();
+      await epubPlayerKey.currentState!.saveReadingProgress();
+    });
+    expect(epubPlayerKey.currentState!.percentage, .37);
+    await stored(t, 'remote', .42);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('shelf'), findsOneWidget);
+    await stored(t, 'remote', .42);
+  }, skip: !Platform.isLinux);
+
+  Future<void> move(WidgetTester t, double fraction) async {
+    await t.runAsync(() async {
+      web.relocate(0, fraction);
+      await web.handlers['onReadingPosition']!([
+        {'cfi': 'point-$fraction', 'percentage': fraction}
+      ]);
+    });
+  }
+
+  testWidgets(
+      'EPUB first page, background, passive reflow, and immediate system back',
+      (t) async {
+    await startReading(t, last: '');
+    await stored(t, 'cfi-0.39', .39);
+    await move(t, .57);
+    await t.runAsync(() async {
+      await web.handlers['onReadingPosition']!([
+        {'cfi': 'invalid', 'percentage': double.nan}
+      ]);
+    });
+    web.relocate(0, .66);
+    readingPageKey.currentState!
+        .didChangeAppLifecycleState(AppLifecycleState.paused);
+    await stored(t, 'point-0.57', .57);
+    readingPageKey.currentState!
+        .didChangeAppLifecycleState(AppLifecycleState.resumed);
+    // Do not await SQLite or add an artificial delay between navigation and back.
+    web.relocate(0, 1);
+    final saving = web.handlers['onReadingPosition']!([
+      {'cfi': 'end-of-book', 'percentage': 1}
+    ]);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await saving;
+    });
+    expect(find.text('shelf'), findsOneWidget);
+    await stored(t, 'end-of-book', 1);
+  }, skip: !Platform.isLinux);
+
+  testWidgets(
+      'EPUB accepting a verified quotation continues here but previewing never commits',
+      (t) async {
+    await startReading(t, initial: 'quoted');
+    await move(t, .7);
+    await stored(t, 'remote', .42);
+    final player = epubPlayerKey.currentState!;
+    final missed = player.goToCfiVerified('missing', 'absent');
+    web.relocate(0, .01);
+    web.seeks.last.complete(const EpubJavaScriptResult(value: null));
+    expect(await missed, isFalse);
+    await stored(t, 'remote', .42);
+    await t.runAsync(() async {
+      final hit = player.goToCfiVerified('found', 'matching');
+      web.seeks.last.complete(const EpubJavaScriptResult(
+          value: {'resolved': true, 'cfi': 'verified', 'fraction': .55}));
+      expect(await hit, isTrue);
+    });
+    web.relocate(0, .47);
+    await stored(t, 'verified', .55);
+    await move(t, .66);
+    await stored(t, 'point-0.66', .66);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  }, skip: !Platform.isLinux);
+
+  testWidgets(
+      'EPUB explicit citation launch and new progress during passive viewing',
+      (t) async {
+    await startReading(t, initial: 'search-hit', resume: true);
+    await stored(t, 'cfi-0.39', .39);
+    await t.runAsync(() async {
+      expect(
+          await bookDao.updateReadingProgress(
+              bookId: book.id,
+              expectedFilePath: book.filePath,
+              lastReadPosition: 'peer',
+              readingPercentage: .82,
+              updateTime: DateTime.now()),
+          isTrue);
+      expect(await bookDao.recordReadingOpen(book, DateTime.now()), isFalse);
+    });
+    web.relocate(0, .44);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await stored(t, 'peer', .82);
+  }, skip: !Platform.isLinux);
+
+  testWidgets(
+      'EPUB promoted comparison keeps its original anchor across relayout',
+      (t) async {
+    await startReading(t, resume: true, storedBeforeLoad: 'old');
+    web.relocate(0, .31);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await stored(t, 'remote', .42);
+  }, skip: !Platform.isLinux);
+
+  testWidgets('EPUB one-screen first open counts as finished', (t) async {
+    await startReading(t, last: '', firstPage: 1);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await stored(t, 'cfi-1.0', 1);
+  }, skip: !Platform.isLinux);
+
+  testWidgets(
+      'EPUB first layout does not overwrite peer progress received while loading',
+      (t) async {
+    await startReading(t, last: '', storedBeforeLoad: 'peer');
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await stored(t, 'peer', .2);
+  }, skip: !Platform.isLinux);
 
   testWidgets('EPUB opening, bars, drawer, selection and panes consume one back at a time', (t) async {
     await mount(t);

@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/service/translate/index.dart';
@@ -26,20 +27,22 @@ abstract class WebViewTranslateProvider extends TranslateServiceProvider {
       height: 400,
       child: Stack(
         children: [
-          InAppWebView(
-            initialUrlRequest: URLRequest(url: WebUri(url)),
-            initialSettings: InAppWebViewSettings(
-              isInspectable: kDebugMode,
-              mediaPlaybackRequiresUserGesture: false,
-              allowsInlineMediaPlayback: true,
-              iframeAllowFullscreen: true,
-            ),
-            gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-              Factory<OneSequenceGestureRecognizer>(
-                () => EagerGestureRecognizer(),
-              ),
-            },
-          ),
+          LibraryWebView(
+              builder: (environment) => InAppWebView(
+                    webViewEnvironment: environment,
+                    initialUrlRequest: URLRequest(url: WebUri(url)),
+                    initialSettings: InAppWebViewSettings(
+                      isInspectable: kDebugMode,
+                      mediaPlaybackRequiresUserGesture: false,
+                      allowsInlineMediaPlayback: true,
+                      iframeAllowFullscreen: true,
+                    ),
+                    gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                      Factory<OneSequenceGestureRecognizer>(
+                        () => EagerGestureRecognizer(),
+                      ),
+                    },
+                  )),
           Positioned(
             right: 10,
             top: 10,

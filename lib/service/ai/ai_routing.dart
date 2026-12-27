@@ -9,11 +9,15 @@ import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
+import 'cloud_ai.dart';
+export 'cloud_ai.dart';
+
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
 // A synced default is a choice, not a declaration that the model exists in
 // this device's catalog. Never add it to AiProvider.availableModels implicitly.
 String defaultAiModel(AiProvider provider) {
+  if (CloudAi.isVirtual(provider)) return provider.model;
   final selection = Prefs().prefs.get('$aiDefaultModelPrefix${provider.id}');
   return selection is String ? selection.trim() : provider.model.trim();
 }
@@ -39,7 +43,7 @@ class AiRoute {
 // A separate follow-up model sends a second request after each reply.
 // Selecting that destination is a per-device decision.
 String _key(AiScenario scenario) => scenario == AiScenario.followUp
-    ? 'localChatScene.followUpRoute'
+    ? CloudAi.scopedKey('localChatScene.followUpRoute')
     : 'aiRoute_${scenario.name}';
 
 String _enabledKey(AiScenario scenario) => scenario == AiScenario.followUp
@@ -54,20 +58,53 @@ Future<bool> setAiScenarioEnabled(AiScenario scenario, bool enabled) =>
 
 // Store independently of the model so a scene can inherit the default model
 // and still request a different effort. Empty resets are synced to other devices.
-String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.name}';
+String _effortKey(AiScenario scenario) =>
+    CloudAi.scopedKey('aiEffort_${scenario.name}');
+
+bool cloudManagedScene(AiScenario scenario) =>
+    scenario != AiScenario.followUp && CloudAi.active;
+
+bool get automaticAiTitles =>
+    Prefs().prefs.getBool(CloudAi.scopedKey('autoChatTitles')) ?? false;
+
+set automaticAiTitles(bool enabled) {
+  if (CloudAi.active) {
+    Prefs().prefs.setBool(CloudAi.scopedKey('autoChatTitles'), enabled);
+  } else {
+    Prefs().autoChatTitles = enabled;
+  }
+}
 
 AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
-  final raw = Prefs().prefs.get(_effortKey(scenario));
+  final levels = CloudAi.selected?['efforts'];
+  final raw = cloudManagedScene(scenario)
+      ? (levels is Map ? levels[scenario.name] : null)
+      : Prefs().prefs.get(_effortKey(scenario));
   return AiReasoningEffort.values.where((e) => e.code == raw).firstOrNull;
 }
 
 Future<void> setScenarioEffort(
     AiScenario scenario, AiReasoningEffort? effort) async {
+  if (cloudManagedScene(scenario)) return;
   await Prefs().prefs.setString(_effortKey(scenario), effort?.code ?? '');
-  SyncDirtyTracker.instance.scheduleSettingsCheck();
+  if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
 AiRoute? getAiRoute(AiScenario scenario) {
+  if (cloudManagedScene(scenario)) {
+    final ai = CloudAi.selected!;
+    final routes = ai['routes'];
+    final scenes = ai['scenes'];
+    final source =
+        routes is Map && routes.containsKey(scenario.name) ? routes : scenes;
+    if (source is! Map || !source.containsKey(scenario.name)) return null;
+    if (source[scenario.name] case {'id': String id, 'model': String model}
+        when id.isNotEmpty && model.isNotEmpty) {
+      return AiRoute(providerId: id, model: model);
+    }
+    // A missing model or disabled explicit scene must stay unavailable.
+    return const AiRoute(providerId: '', model: '');
+  }
   final raw = Prefs().prefs.get(_key(scenario));
   if (raw == null) {
     final legacyId = switch (scenario) {
@@ -97,11 +134,12 @@ AiRoute? getAiRoute(AiScenario scenario) {
 }
 
 Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
+  if (cloudManagedScene(scenario)) return;
   await Prefs().prefs.setString(
         _key(scenario),
         route == null ? '' : jsonEncode(route.toJson()),
       );
-  SyncDirtyTracker.instance.scheduleSettingsCheck();
+  if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
 // Compatible gateways can expose arbitrary model aliases. Hide the control
@@ -158,9 +196,12 @@ AiRoute aiDestination(List<AiProvider> providers, AiScenario scenario,
     {AiRoute? route}) {
   final choice = route ?? getAiRoute(scenario);
   final prefs = Prefs();
-  final id = choice?.providerId ?? prefs.selectedAiService;
+  final cloud = CloudAi.active;
+  final id = choice?.providerId ??
+      (cloud ? CloudAi.defaultId : prefs.selectedAiService);
   var provider = providers.where((p) => p.id == id).firstOrNull;
   if (provider == null &&
+      !cloud &&
       choice == null &&
       !prefs.prefs.containsKey('selectedAiService')) {
     provider = providers.where((p) => p.enabled).firstOrNull;
@@ -192,6 +233,13 @@ String? aiModelIssue(L10n l, AiProvider? provider, String model) {
   if (provider == null) return l.aiSceneUnavailable;
   if (!provider.enabled) return l.aiSceneDisabled;
   if (!provider.availableModels.contains(model)) return l.aiSceneUnavailable;
+  if (CloudAi.isVirtual(provider) || CloudAi.active) {
+    if (CloudAi.changed) return l.cloudServicesChanged;
+    if (!CloudAi.connected) return l.cloudServicesFailed;
+    return CloudAi.available(provider.copyWith(model: model))
+        ? null
+        : l.aiSceneUnavailable;
+  }
   if (!provider.hasValidKey) return l.settingsAiProviderNoValidKeys;
   if (provider.url.trim().isEmpty) return l.aiCatalogMissing;
   if (!validServiceAddress(provider.url)) return l.serviceEndpointInvalid;
@@ -229,6 +277,7 @@ AiProvider? resolveAiProvider(
   final provider =
       providers.where((p) => p.id == target.providerId).firstOrNull;
   if (provider == null || !provider.enabled || provider.id.isEmpty) return null;
+  if (CloudAi.isVirtual(provider) != CloudAi.active) return null;
   final model = target.model;
   if (!provider.availableModels.contains(model)) return null;
   final protocol = provider.protocolFor(model);

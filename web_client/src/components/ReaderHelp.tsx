@@ -1,0 +1,95 @@
+import { useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { CircleHelp, X } from 'lucide-react';
+import { api } from '../api/client';
+
+const topics = [
+  [
+    '在其他设备接着读',
+    '用 Android 或 Windows 初次打开时，书籍保存在本机。在同步设置登录并切换到同一云库后，可在网页接着读。本机库保持独立，想带入云库的书需要主动复制。',
+  ],
+  [
+    '找书和查看出处',
+    '点主导航的搜索，或在书架按 Ctrl / ⌘ + K。点出处可先预览，选择继续阅读才会改变位置。书籍显示缺少原件时，重新导入内容相同的文件可补齐。',
+  ],
+  [
+    '断网时怎样保住修改',
+    '网页需要联网打开书库。断网后，已打开页面的进度、时长、笔记和想法先保存在此浏览器。恢复网络后，请核对待同步提示，解决冲突后再退出或清理站点数据。',
+  ],
+  [
+    '授权与隐私',
+    '书库只对登录的设备开放。共享电脑请退出登录，也可在设置的设备列表撤销访问。当前浏览器仍可能留有本地草稿。服务密钥在服务器加密保存。',
+  ],
+  [
+    '数据何时离开书库',
+    '本机查找和打开书不会调用 AI。启用远程翻译、朗读、OCR 或 AI 后，处理所需的文字或图片会发给所选服务。网页搜索会将所选文字发给指定搜索引擎。',
+  ],
+  ['备份与恢复', '设备页的热备份只包含数据库。迁移服务器前请备份完整云库和服务密钥，并在新位置验证恢复。'],
+] as const;
+
+export function ReaderHelp({ logo = false }: { logo?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const health = useQuery({
+    queryKey: ['server', 'health'],
+    queryFn: api.health,
+    enabled: open,
+    retry: false,
+  });
+  return (
+    <>
+      <button
+        type="button"
+        className={logo ? 'anx-logo cursor-pointer' : 'inline-flex items-center justify-center'}
+        aria-label="帮助与关于"
+        title="帮助与关于"
+        onClick={() => {
+          ref.current?.showModal();
+          setOpen(true);
+        }}
+      >
+        {!logo && <CircleHelp className="text-[var(--anx-on-surface-variant)]" size={19} />}
+      </button>
+      <dialog
+        ref={ref}
+        aria-label="帮助与关于"
+        onClose={() => setOpen(false)}
+        className="anx-panel m-auto max-h-[85dvh] w-[calc(100%-24px)] max-w-lg overflow-auto p-0 text-[var(--anx-on-surface)] shadow-lg backdrop:bg-black/40"
+      >
+        {open && (
+          <>
+            <div className="sticky top-0 z-10 flex items-center justify-between bg-[var(--anx-surface-container)] p-4">
+              <div>
+                <h2 className="text-xl font-semibold">Anx Reader</h2>
+                <p className="mt-1 text-sm text-[var(--anx-on-surface-variant)]">
+                  网页版
+                  {health.data
+                    ? ' · 云库 ' + health.data.version
+                    : health.isError
+                      ? ' · 暂时无法确认云端版本'
+                      : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="flex h-12 w-12 items-center justify-center"
+                aria-label="关闭帮助"
+                onClick={() => ref.current?.close()}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="px-4 pb-4">
+              {topics.map(([title, text], i) => (
+                <details key={title} open={i === 0} className="border-t border-[var(--anx-outline-variant)]">
+                  <summary className="cursor-pointer py-3.5 text-[15px] font-medium">{title}</summary>
+                  <p className="mb-4 text-[15px] leading-7 text-[var(--anx-on-surface-variant)]">{text}</p>
+                </details>
+              ))}
+            </div>
+          </>
+        )}
+      </dialog>
+    </>
+  );
+}

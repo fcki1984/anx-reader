@@ -1,6 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart' as tts_svc;
 import 'package:anx_reader/widgets/reading_page/widget_title.dart';
@@ -22,7 +23,7 @@ class _TtsWidgetState extends State<TtsWidget> {
     if (service == tts_svc.TtsService.system) {
       return L10n.of(context).ttsTypeSystem;
     }
-    return service.getLabel(context);
+    return (TtsHandler().tts as OnlineTts).backend.getLabel(context);
   }
 
   @override

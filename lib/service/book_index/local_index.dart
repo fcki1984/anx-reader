@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:anx_reader/models/book.dart';
@@ -92,7 +93,7 @@ class LocalIndex extends ChangeNotifier {
       return await _withEncoder(model, (worker) async {
         SharedPreferences? prefs;
         try {
-          prefs = await SharedPreferences.getInstance();
+          prefs = LibraryWorkspace.open(await SharedPreferences.getInstance());
         } catch (_) {
           // Offline tools can build an index without platform preferences.
         }

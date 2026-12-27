@@ -35,7 +35,7 @@
       transform: translate(-50%, -50%);
       display: none;
       flex-direction: column;
-      padding: 12px 16px;
+      padding: 38px 16px 12px;
       box-sizing: border-box;
     }
     #footnote-dialog main {
@@ -47,6 +47,7 @@
 </head>
 <body>
   <div id="footnote-dialog">
+    <button id="close-note" aria-label="关闭脚注" style="position:absolute;top:0;right:4px;width:40px;height:40px;border:0;background:none;color:var(--anx-ink);font-size:22px">×</button>
     <main></main>
   </div>
   <script>
@@ -55,6 +56,40 @@
       const frameToken = params.get('frameToken') || '';
       const pendingHostCalls = new Map();
       let hostCallSeq = 0;
+      document.querySelector('#close-note').onclick = () => window.closeFootNote?.();
+      const cfiTools = import('/foliate-js/src/epubcfi.js');
+      let chapters = [];
+      let compare, collapse;
+      window.__anxChapters = async (rows) => {
+        ({ compare, collapse } = await cfiTools);
+        for (let i=1;i<rows.length;i++)
+          if (compare(rows[i-1].position||rows[i-1].href,rows[i].position||rows[i].href)>0)
+            throw Error('目录顺序与正文位置不一致。');
+        chapters = rows;
+        return chapterAt(window.reader?.view?.lastLocation?.cfi);
+      };
+      function chapterAt(cfi) {
+        if (!chapters.length || !cfi) return null;
+        let lo=0, hi=chapters.length;
+        const point=collapse(cfi);
+        while(lo<hi){
+          const mid=(lo+hi)>>1, row=chapters[mid];
+          if (compare(row.position||row.href,point)<=0) lo=mid+1;
+          else hi=mid;
+        }
+        const row=chapters[Math.max(0,lo-1)];
+        return {chapterHref:row.href,chapterTitle:row.label};
+      }
+      window.__anxBookmark = async (positions) => {
+        const location=window.reader?.view?.lastLocation?.cfi;
+        if(!location)return '';
+        const {collapse,compare}=await cfiTools;
+        const start=collapse(location),end=collapse(location,true);
+        return positions.find(cfi=>{
+          try {const pos=collapse(cfi);return compare(start,pos)===0 || (compare(start,pos)<0&&compare(pos,end)<0)} catch {return false}
+        }) || '';
+      };
+
 
       function cloneSafe(value) {
         if (value === undefined || value === null) return value;
@@ -105,15 +140,76 @@
       };
 
       // Thin zero-fork window wrappers for foliate-js view translation & chapter content helpers.
+      // Reassigning textContent resets live Range offsets to zero, even if the
+      // characters are unchanged. Only apply a different conversion, then
+      // resolve a fresh anchor in the rewritten chapter for future reflows.
+      let conversion = JSON.parse(params.get('readingRules') || '{}').convertChineseMode;
+      window.__anxReadingFeatures = (rules, cfi) => {
+        if (conversion === rules.convertChineseMode) return;
+        window.readingFeatures(rules);
+        conversion = rules.convertChineseMode;
+        const view = window.reader.view;
+        if (!cfi || view.isFixedLayout) return;
+        const { index, anchor } = view.resolveCFI(cfi);
+        const page = view.renderer.getContents().find(item => item.index === index);
+        if (page && anchor) return view.renderer.scrollToAnchor(anchor(page.doc));
+      };
       window.__anxSetTranslationMode = (mode, resetCache, options) =>
         window.reader?.view?.setTranslationMode?.(mode, resetCache, options);
+      // A browser "select entire element" range can serialize both CFI
+      // endpoints to the same <p>. Recover only in that exact element, and
+      // only with a unique, verbatim match. Preserve older thread identities.
+      function textAnchor(cfi, text) {
+        try {
+          const view = window.reader.view;
+          const { index, anchor } = view.resolveCFI(cfi);
+          const page = view.renderer.getContents().find(p => p.index === index);
+          if (!page || !text) return cfi;
+          const { doc } = page;
+          const old = anchor(doc);
+          if (!old.collapsed || old.startContainer.nodeType !== 1) return cfi;
+          const el = old.startContainer;
+          const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const nodes = [];
+          let all = '';
+          while (walker.nextNode()) {
+            const node=walker.currentNode;
+            if (node.parentElement.closest('[data-translation-mark],script,style,[hidden]')) continue;
+            nodes.push([node, all.length]);
+            all += node.data;
+          }
+          const begin = all.indexOf(text);
+          if (begin < 0 || all.lastIndexOf(text) !== begin) return cfi;
+          const end = begin + text.length;
+          const range = doc.createRange();
+          for (const [node, at] of nodes) {
+            if (begin >= at && begin < at+node.length) range.setStart(node, begin-at);
+            if (end > at && end <= at+node.length) range.setEnd(node, end-at);
+          }
+          return range.toString() === text ? view.getCFI(index, range) : cfi;
+        } catch { return cfi; }
+      }
+      const aliases = new Map();
+      window.__anxThoughts = (counts, quotes, visible = true) => {
+        aliases.clear();
+        const mapped = Object.create(null);
+        for (const [cfi,count] of Object.entries(counts)) {
+          const target = textAnchor(cfi,quotes[cfi]);
+          if (target !== cfi && !counts[target]) aliases.set(target, cfi);
+          mapped[target] = (mapped[target] || 0) + count;
+        }
+        window.reader?.view?.setThoughtCounts(mapped, '想法', visible);
+      };
       window.__anxClearTranslations = () =>
         window.reader?.view?.clearTranslations?.();
       window.__anxGetTranslationMode = () =>
         window.reader?.view?.getTranslationMode?.() ?? 'off';
 
+      // Foliate sends the same synchronous callback for a pull-down gesture
+      // and for removing a rendered bookmark. Only the gesture is a write.
+      let removingBookmark = false;
       window.addEventListener('message', async (ev) => {
-        if (ev.origin !== window.location.origin) return;
+        if (ev.origin !== window.location.origin || ev.source !== window.parent) return;
         const msg = ev.data;
         if (!msg || !msg.__anxFoliate || msg.frameToken !== frameToken) return;
 
@@ -127,7 +223,15 @@
         if (msg.type === 'call') {
           try {
             const fn = window[msg.method];
-            const result = typeof fn === 'function' ? await fn(...(msg.args || [])) : undefined;
+            let result;
+            if (msg.method === 'removeAnnotation' && msg.args?.[2] === 'bookmark') {
+              removingBookmark = true;
+              try { fn(...msg.args); } finally { removingBookmark = false; }
+            } else if (typeof fn === 'function') result = await fn(...(msg.args || []));
+            // Narration moves by sentence with scrollToAnchor. Prefetching a
+            // list of sentences or inspecting an existing highlight is passive.
+            if (result && ['ttsNext', 'ttsPrev', 'ttsFromCfi', 'ttsNextSection', 'ttsPrevSection'].includes(msg.method))
+              reportProgress(window.reader.view.tts?.currentDetail()?.cfi);
             window.parent.postMessage(
               { __anxFoliate: true, frameToken, type: 'reply', id: msg.id, ok: true, result: cloneSafe(result) },
               window.location.origin,
@@ -144,6 +248,7 @@
       // Forward keyboard navigation shortcuts from inside the iframe to the host shell.
       document.addEventListener('keydown', (e) => {
         if (['ArrowLeft', 'ArrowRight', 'Space', ' ', 'Escape'].includes(e.key)) {
+          if(e.key==='Escape' && window.isFootNoteOpen?.()){window.closeFootNote(); return;}
           window.parent.postMessage(
             { __anxFoliate: true, frameToken, type: 'event', name: 'onKeyDown', data: { key: e.key, code: e.code } },
             window.location.origin,
@@ -151,11 +256,73 @@
         }
       });
 
+      // A relocate describes the visible range, including passive reflow. The
+      // renderer still knows what caused it, while the public view event does
+      // not. Listen after Foliate has reported the new range to the host.
+      let visibleLocation;
+      function reportProgress(target) {
+        if (!visibleLocation) return;
+        const cfi = typeof target === 'string' && target.startsWith('epubcfi(')
+          ? target : visibleLocation.cfi;
+        origCallHandler('onReadingPosition', { ...visibleLocation, cfi });
+      }
+      function watchNavigation() {
+        const { renderer, history, isFixedLayout } = window.reader.view;
+        let section = isFixedLayout ? renderer.index : renderer.getContents()[0]?.index;
+        let scrolling = false;
+        const markScroll = event => {
+          if (event.ctrlKey || event.touches?.length > 1) return;
+          if (renderer.getAttribute('flow') === 'scrolled') scrolling = true;
+        };
+        function listen(doc) {
+          if (!doc) return;
+          for (const type of ['wheel', 'touchmove'])
+            doc.addEventListener(type, markScroll, { passive: true, capture: true });
+        }
+        listen(document);
+        for (const { doc } of renderer.getContents()) listen(doc);
+        renderer.addEventListener('load', ({ detail }) => listen(detail.doc));
+        let previous = visibleLocation?.cfi;
+        renderer.addEventListener('relocate', ({ detail: { reason, index } }) => {
+          // A turn across a spine boundary is reported as an anchor. Scroll
+          // events can also be generated by resizing or restoring an anchor.
+          const crossed = !isFixedLayout && section != null && index !== section;
+          section = index;
+          const userScroll = reason === 'scroll' && scrolling;
+          scrolling = false;
+          // Focus reading supplies a point CFI for the chosen sentence,
+          // distinct from the range covering the underlying page.
+          const cfi = visibleLocation?.cfi;
+          const focus = renderer.inert && cfi && !cfi.includes(',');
+          if (previous !== cfi && (crossed || reason === 'page' || reason === 'snap' || userScroll || focus))
+            reportProgress();
+          previous = cfi;
+        });
+        // Chapter links, search hits, annotations and the percentage slider
+        // push history only after navigation. Initial restore is already over.
+        history.addEventListener('pushstate', ({ detail }) => reportProgress(detail));
+      }
+
       let frameLoaded = false;
       const origCallHandler = window.flutter_inappwebview.callHandler;
-      window.flutter_inappwebview.callHandler = function (name, data) {
-        if (name === 'onLoadEnd') frameLoaded = true;
-        return origCallHandler.call(this, name, data);
+      window.flutter_inappwebview.callHandler = function (name, ...args) {
+        if (removingBookmark && name === 'handleBookmark' && args[0]?.remove) return Promise.resolve(null);
+        if (name === 'onLoadEnd' && !frameLoaded) {
+          frameLoaded = true;
+          watchNavigation();
+        }
+        if (name === 'onRelocated' && chapters.length) {
+          const chapter=chapterAt(args[0].cfi);
+          if(chapter) args[0]={...args[0],originalTitle:args[0].chapterTitle,originalHref:args[0].chapterHref,...chapter};
+        }
+        if (name === 'onRelocated') visibleLocation = args[0];
+        if (name === 'onThoughtClick') args[0] = aliases.get(args[0]) ?? args[0];
+        if (name === 'onSelectionEnd' && args[0]?.cfi) {
+          const selection = args[0];
+          const target = textAnchor(selection.cfi, selection.text);
+          args[0] = {...selection, cfi: aliases.get(target) ?? target};
+        }
+        return origCallHandler.call(this, name, ...args);
       };
 
       window.addEventListener('error', (e) => {

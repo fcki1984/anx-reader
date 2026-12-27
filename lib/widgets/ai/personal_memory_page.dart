@@ -325,7 +325,7 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     final l = L10n.of(context);
     final choices = {
       for (final p in loadAiProviders())
-        if (p.enabled && p.hasValidKey && p.url.trim().isNotEmpty)
+        if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
           for (final model in p.availableModels)
             AiRoute(providerId: p.id, model: model): '${p.title} · $model',
     };

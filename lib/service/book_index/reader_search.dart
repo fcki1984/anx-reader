@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:io';
 
 import 'package:anx_reader/models/book.dart';
@@ -63,7 +64,8 @@ class ReaderMatches {
       }
       local = await model();
       if (local == null) {
-        final prefs = await SharedPreferences.getInstance();
+        final prefs =
+            LibraryWorkspace.open(await SharedPreferences.getInstance());
         return snapshot(prefs.getBool(localSemanticKey) == false
             ? SemanticStatus.disabled
             : SemanticStatus.missingModel);

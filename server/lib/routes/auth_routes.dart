@@ -6,7 +6,8 @@ import '../db/cloud_database.dart';
 import 'api_helpers.dart';
 
 class AuthRoutes {
-  AuthRoutes({required this.auth, required this.db});
+  AuthRoutes({required this.auth, required this.db, this.trustedProxy});
+  final String? trustedProxy;
 
   final AuthService auth;
   final CloudDatabase db;
@@ -32,10 +33,12 @@ class AuthRoutes {
         'status': 'ok',
         'version': '2.1.0',
         'configured': auth.isPasswordConfigured,
-        'libraryId': db.libraryId,
       });
 
   Future<Response> _login(Request req) async {
+    if (req.headers['sec-fetch-site'] == 'cross-site') {
+      return jsonError(403, 'invalid_origin', 'Open the login page directly.');
+    }
     if (!auth.isPasswordConfigured) {
       return jsonError(
         503,
@@ -46,20 +49,20 @@ class AuthRoutes {
 
     final Map<String, dynamic> body;
     try {
-      body = await readJsonBody(req);
+      body = await readJsonBody(req, maxBytes: 16 * 1024);
     } catch (_) {
       return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
     }
 
-    final password = body['password']?.toString() ?? '';
-    if (password.isEmpty) {
+    final password = body['password'];
+    if (password is! String || password.isEmpty) {
       return jsonError(400, 'missing_password', 'Password is required.');
     }
 
-    final clientIp = resolveClientIp(req);
+    final clientIp = resolveClientIp(req, trustedProxy: trustedProxy);
     final bool ok;
     try {
-      ok = auth.verifyMasterPassword(password, clientIp: clientIp);
+      ok = await auth.verifyMasterPassword(password, clientIp: clientIp);
     } on LoginRateLimitException catch (e) {
       return jsonError(
         429,
@@ -74,13 +77,48 @@ class AuthRoutes {
 
     final mode = body['mode']?.toString() ?? 'web';
     final ua = req.headers['user-agent'] ?? '';
+    if (mode == 'preview') {
+      return jsonOk({
+        'libraryId': db.libraryId,
+        'generation': db.generation,
+        'bookCount': db.db
+            .select('SELECT COUNT(*) AS n FROM books WHERE is_deleted=0')
+            .first['n'],
+        'fileBytes': db.db
+            .select('SELECT COALESCE(SUM(size_bytes),0) AS n FROM blobs')
+            .first['n'],
+        'supportsBookCopy': true,
+        if (body['copyCatalog'] == true)
+          'copyCatalog': [
+            for (final r in db.db
+                .select('SELECT book_key,file_md5,title,is_deleted FROM books'))
+              {
+                'key': r['book_key'],
+                'md5': r['file_md5'],
+                'title': r['title'],
+                'deleted': r['is_deleted'] == 1
+              }
+          ],
+        'sampleTitles': db.db
+            .select(
+                'SELECT title FROM books WHERE is_deleted=0 ORDER BY server_seq DESC LIMIT 2')
+            .map((r) => r['title'])
+            .toList(),
+      });
+    }
     if (mode == 'device') {
+      if (body.containsKey('libraryId') &&
+          (body['libraryId'] != db.libraryId ||
+              body['generation'] != db.generation)) {
+        return jsonError(409, 'library_changed', 'Preview the library again.');
+      }
       final platform = body['platform']?.toString().trim();
       final deviceName = body['deviceName']?.toString().trim();
       final issued = await auth.issueDeviceToken(
         requestedDeviceId: body['deviceId']?.toString(),
-        deviceName:
-            (deviceName == null || deviceName.isEmpty) ? 'Anx Device' : deviceName,
+        deviceName: (deviceName == null || deviceName.isEmpty)
+            ? 'Anx Device'
+            : deviceName,
         platform: (platform == null || platform.isEmpty) ? 'unknown' : platform,
       );
       return jsonOk({
@@ -88,6 +126,7 @@ class AuthRoutes {
         'deviceId': issued.deviceId,
         'token': issued.token,
         'libraryId': db.libraryId,
+        'generation': db.generation,
       });
     }
 
@@ -103,6 +142,7 @@ class AuthRoutes {
         'mode': 'web',
         'deviceId': session.deviceId,
         'libraryId': db.libraryId,
+        'generation': db.generation,
       },
       headers: {
         'set-cookie': auth.buildSetCookieHeader(
@@ -119,16 +159,16 @@ class AuthRoutes {
       'deviceId': principal.deviceId,
       'deviceName': principal.deviceName,
       'platform': principal.platform,
+      'serverTimeMs': DateTime.now().millisecondsSinceEpoch,
       'libraryId': db.libraryId,
+      'generation': db.generation,
       'latestSeq': db.latestSeq,
     });
   }
 
   Future<Response> _logout(Request req) async {
     final principal = requirePrincipal(req);
-    if (principal.sessionHash != null) {
-      await auth.revokeSession(principal.sessionHash!);
-    }
+    await auth.revokeDevice(principal.deviceId);
     return jsonOk(
       {'ok': true},
       headers: {

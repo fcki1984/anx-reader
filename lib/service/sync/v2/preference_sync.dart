@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
+import 'package:anx_reader/service/sync/cloud/reading_assets.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -145,6 +149,7 @@ class PreferenceSync {
     required Database database,
     required void Function() onUploaded,
     required void Function() onApplied,
+    void Function(String)? onAssetConflict,
     required Future<void> Function(
             Set<String> keys, Future<void> Function() write)
         apply,
@@ -158,6 +163,16 @@ class PreferenceSync {
       _check();
       final errorKey = 'preference.failed.${group.name}';
       try {
+        if (group == PreferenceGroup.reading && documentPath.isNotEmpty) {
+          if (p.basename(documentPath) != LibraryWorkspace.scope ||
+              p.basename(p.dirname(documentPath)) != 'anx-cloud' ||
+              !LibraryWorkspace.owns(client.config)) {
+            throw StateError('Reading assets outside current cloud workspace');
+          }
+          await ReadingAssets(client, store, documentPath, _check)
+              .sync(onUploaded, onApplied, onAssetConflict);
+          _check();
+        }
         await _syncGroup(
           group,
           client,
@@ -263,7 +278,10 @@ class PreferenceSync {
           (item as Map)
               .keys
               .any((k) => !public.containsKey(k) && item[k] != '');
-      if (public != null &&
+      if (prev.isEmpty && other != null) {
+        // The freshly opened cloud workspace contains only device defaults.
+        v = other;
+      } else if (public != null &&
           (v == null || granting) &&
           other != null &&
           _text(g.sanitize({key: _value(other.visible)})[key]) ==
@@ -361,8 +379,15 @@ class PreferenceSync {
       'names': mergedNames,
       'entries': entries,
     };
+    // A read-only first pull must not replace the remote register with an
+    // empty device snapshot or echo its contents with a different name.
     final digest = _hash(jsonEncode(wire));
-    if (await store.getKv('preference.sent.${g.name}') != digest) {
+    final sentKey = 'preference.sent.${g.name}';
+    if (entries.isEmpty || _mapEqualsByValue(entries, _snapshot(incoming))) {
+      await store.setKv(sentKey, digest);
+      return;
+    }
+    if (await store.getKv(sentKey) != digest) {
       _check();
       await client.putPreferenceGroup(
         _cloudGroupKey(g),
@@ -370,7 +395,7 @@ class PreferenceSync {
         clock.current.encode(),
       );
       uploaded();
-      await store.setKv('preference.sent.${g.name}', digest);
+      await store.setKv(sentKey, digest);
     }
   }
 

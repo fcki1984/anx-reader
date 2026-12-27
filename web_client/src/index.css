@@ -115,3 +115,156 @@ body,
 .anx-pdf-text-layer.selecting .endOfContent {
   top: 0;
 }
+
+/* The reading area also narrows when a desktop panel is open. Keep the
+   return button and title out of the tools' minimum-width calculation. */
+.anx-reader-header [aria-label="返回书架"] { flex-shrink: 0; }
+@container (max-width: 599px) {
+  .anx-reader-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 4px 8px;
+  }
+  .anx-reader-actions {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 0;
+  }
+  .anx-reader-actions > button { width: 100%; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--anx-primary) !important;
+  outline-offset: 2px;
+}
+
+.anx-home > nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  overflow: auto;
+  width: 84px;
+  margin: 16px;
+  padding: 14px 0;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--anx-on-surface-variant);
+}
+
+.anx-logo { width: 36px; min-height: 36px; background: var(--anx-primary); mask: url("./theme/anx.png") center / contain no-repeat; }
+.anx-search, .anx-nav-item {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-height: 60px;
+  min-width: 56px;
+  gap: 3px;
+  cursor: pointer;
+}
+.anx-search { margin-bottom: auto; }
+.anx-connection {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: var(--anx-surface-container);
+  color: var(--anx-primary);
+  border-radius: 50%;
+}
+.anx-nav-icon {
+  display: grid;
+  place-items: center;
+  height: 32px;
+  width: 56px;
+  border-radius: 99px;
+  transition: background-color 140ms;
+}
+.anx-nav-item[aria-current] { color: var(--anx-on-primary-container); }
+.anx-nav-item[aria-current] .anx-nav-icon,
+.anx-nav-item:hover .anx-nav-icon { background: var(--anx-primary-container); }
+
+@media (max-width: 600px) {
+  .anx-home { flex-direction: column-reverse; }
+  .anx-home > nav {
+    width: 100%;
+    margin: 0;
+    gap: 0;
+    height: calc(66px + env(safe-area-inset-bottom));
+    padding: 0 2px env(safe-area-inset-bottom);
+    flex-direction: row;
+    border-radius: 0;
+    border-width: 1px 0 0;
+    transition: margin-bottom 160ms ease;
+  }
+  .anx-home > nav[data-hidden="true"]:not(:has(:focus-visible)) {
+    margin-bottom: calc(-66px - env(safe-area-inset-bottom));
+  }
+  .anx-logo { display: none; }
+  .anx-nav-icon { width: min(48px, 100%); }
+  .anx-nav-item, .anx-search { flex: 1; min-width: 0; gap: 0; }
+  .anx-search { order: 1; margin: 0; padding-top: 5px; gap: 5px; }
+  .anx-connection { right: calc(50% - 23px); top: 6px; }
+  .anx-home > main { min-height: 0; }
+  .anx-home > main[data-page="/ai"] > :first-child { animation: anx-ai-appear 180ms ease-out; }
+  #root > div > form.anx-panel input { min-width: 0; }
+}
+/* Only fade the incoming reading surface. Scaling an embedded document
+   would invalidate selection coordinates while the book is loading. */
+.anx-opening { animation: anx-reader-appear 180ms ease-out; }
+@keyframes anx-reader-appear { from { opacity: .4; } }
+@keyframes anx-ai-appear { from { transform: translateX(14%); opacity: .6; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+[data-reduce-motion="true"] *, [data-eink="true"] * {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+[data-eink="true"] :is(button,input,select,textarea,.anx-panel,.anx-rail) {
+  box-shadow: none !important;
+  border-color: #000 !important;
+}
+[data-eink="true"] :is(button[aria-pressed="true"],.anx-nav-item[aria-current] .anx-nav-icon) {
+  outline: 1px solid black;
+  outline-offset: -1px;
+}
+
+.anx-settings { overflow-wrap: anywhere; }
+.anx-settings :is(.grid > *, label, input, select, textarea) { min-width: 0; max-width: 100%; }
+.anx-settings :is(button, input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"]), select),
+.anx-stats :is(button:not(.anx-day),input,select) { min-height: 48px; }
+.anx-settings button, .anx-stats button:not(.anx-day) { min-width: 48px; cursor: pointer; }
+.anx-settings button[aria-pressed="true"], .anx-stats button[aria-pressed="true"] {
+  color: var(--anx-on-primary-container);
+  background: var(--anx-primary-container);
+}
+.anx-field {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--anx-outline-variant);
+  background: var(--anx-surface);
+}
+.anx-save {
+  border-radius: 24px;
+  padding: 8px 16px;
+  color: var(--anx-on-primary);
+  background: var(--anx-primary);
+}
+.anx-settings button:disabled, .anx-stats button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 767px) {
+  .anx-settings .anx-panel { padding: 14px; }
+  .anx-settings .anx-panel > .flex { flex-wrap: wrap; }
+}

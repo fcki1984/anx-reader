@@ -12,7 +12,13 @@ class SessionTools {
   Set<String> get _flags => id == null
       ? {}
       : (Prefs().prefs.getStringList(_key) ?? const <String>[]).toSet();
-  bool get web => _flags.contains('+web') && TavilySettings.load().available;
+  String get _webFlag {
+    final scope = TavilySettings.load().cloudScope;
+    return scope == null ? '+web' : '+web.$scope';
+  }
+
+  static bool _isWeb(String flag) => flag == '+web' || flag.startsWith('+web.');
+  bool get web => _flags.contains(_webFlag) && TavilySettings.load().available;
   bool get allOff => _flags.contains('-all');
   // Older chats could allow individual searches but refuse a full digest.
   bool get allowNotesDigest =>
@@ -33,6 +39,7 @@ class SessionTools {
   Future<void> _flag(String name, bool on) async {
     if (id == null || id!.isEmpty) throw StateError('Missing conversation id');
     final flags = _flags;
+    if (_isWeb(name)) flags.removeWhere(_isWeb);
     if (on) {
       flags.add(name);
     } else {
@@ -48,7 +55,7 @@ class SessionTools {
 
   Future<void> setWeb(bool on) {
     if (!on && id != null) SearchAgent.delegates.forget(id!, network: true);
-    return _flag('+web', on && TavilySettings.load().available);
+    return _flag(_webFlag, on && TavilySettings.load().available);
   }
 
   Future<void> setAllOff(bool off) {
@@ -66,11 +73,11 @@ class SessionTools {
     return _flag(tool, !on);
   }
 
-  bool get followsGlobal => !_flags.any((name) => name != '+web');
+  bool get followsGlobal => _flags.every(_isWeb);
 
   Future<void> followGlobal() async {
-    if (_flags.contains('+web')) {
-      await Prefs().prefs.setStringList(_key, ['+web']);
+    if (_flags.contains(_webFlag)) {
+      await Prefs().prefs.setStringList(_key, [_webFlag]);
     } else {
       await Prefs().prefs.remove(_key);
     }

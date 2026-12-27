@@ -17,18 +17,7 @@ class Bookmark extends _$Bookmark {
     final List<Map<String, dynamic>> maps = await db.query('tb_notes',
         where: 'type = ? AND book_id = ?', whereArgs: ['bookmark', bookId]);
 
-    return List.generate(maps.length, (i) {
-      return BookmarkModel(
-        id: maps[i]['id'],
-        bookId: maps[i]['book_id'],
-        content: maps[i]['content'],
-        cfi: maps[i]['cfi'],
-        percentage: double.tryParse(maps[i]['color']) ?? 0.0,
-        chapter: maps[i]['chapter'],
-        createTime: DateTime.parse(maps[i]['create_time']),
-        updateTime: DateTime.parse(maps[i]['update_time']),
-      );
-    });
+    return bookmarksFromRows(maps);
   }
 
   void refreshBookmarks() {
@@ -68,34 +57,60 @@ class Bookmark extends _$Bookmark {
         'Only one of id or cfi should be provided');
 
     try {
-      if (id == null) {
-        final bookmark = state.valueOrNull?.firstWhere((b) => b.cfi == cfi);
-        id = bookmark?.id;
-      }
-
-      if (cfi == null) {
-        final bookmark = state.valueOrNull?.firstWhere((b) => b.id == id);
-        cfi = bookmark?.cfi;
-      }
+      final bookmarks = state.valueOrNull ?? await future;
+      final target = bookmarks.firstWhere(
+        (b) => id == null ? b.cfi == cfi : b.id == id,
+      );
+      id = target.id;
+      cfi = target.cfi;
 
       final db = await DBHelper().database;
       final count = await db.delete('tb_notes',
-          where: "id = ? AND book_id = ? AND type = 'bookmark'",
-          whereArgs: [id, bookId]);
-      if (count == 0) return;
+          where: "id = ? AND book_id = ? AND cfi = ? AND type = 'bookmark'",
+          whereArgs: [id, bookId, cfi]);
+      if (count == 0) {
+        refreshBookmarks();
+        return;
+      }
       SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
 
       var newState = state.valueOrNull?.where((b) => b.id != id).toList() ?? [];
       state = AsyncData(newState);
       final activeReader = ActiveReaderRegistry.current;
-      if (activeReader != null && cfi != null) {
-        activeReader.removeAnnotation(cfi, id: id, type: 'bookmark');
+      if (activeReader != null) {
+        if (activeReader.book.id == bookId) {
+          activeReader.removeAnnotation(cfi, id: id, type: 'bookmark');
+        }
       } else {
-        final key = epubPlayerKey.currentState;
-        key?.removeAnnotation(cfi!, id: id, type: 'bookmark');
+        final player = epubPlayerKey.currentState;
+        if (player != null && player.widget.book.id == bookId) {
+          player.removeAnnotation(cfi, id: id, type: 'bookmark');
+        }
       }
     } catch (e) {
       AnxLog.info('Bookmark already removed: $e');
     }
   }
+}
+
+// A pre-fix Web bookmark may contain a highlight swatch (66CCFF). Keep
+// its exact anchor and sort unknown progress after all measured positions.
+List<BookmarkModel> bookmarksFromRows(List<Map<String, Object?>> rows) {
+  return rows.map((row) {
+    final raw = row['color'].toString();
+    final value = RegExp(r'^\d(?:\.\d+)?(?:[eE][+-]?\d+)?$').hasMatch(raw)
+        ? double.tryParse(raw)
+        : null;
+    return BookmarkModel(
+      id: row['id'] as int?,
+      bookId: row['book_id'] as int,
+      content: row['content'] as String,
+      cfi: row['cfi'] as String,
+      percentage: value != null && value >= 0 && value <= 1 ? value : double.nan,
+      chapter: row['chapter'] as String,
+      createTime: DateTime.parse(row['create_time'] as String),
+      updateTime: DateTime.parse(row['update_time'] as String),
+    );
+  }).toList()
+    ..sort((a, b) => a.percentage.compareTo(b.percentage));
 }

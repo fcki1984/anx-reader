@@ -7,6 +7,7 @@ import 'package:anx_reader/service/sync/book_files.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_sync_core/anx_sync_core.dart' show SyncBookRecord;
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -32,7 +33,7 @@ class RecentlyDeleted {
   final Database db;
   final String root;
   final DateTime Function() now;
-  static const retention = Duration(days: 30);
+  static const retention = SyncBookRecord.retention;
   static const _folders = ['file', 'cover'];
   int get _time => now().millisecondsSinceEpoch;
   Directory get _trash => Directory(p.join(root, '.trash', 'library'));
@@ -252,11 +253,17 @@ class RecentlyDeleted {
 
   /// Run after metadata sync and at startup. The physical files for other
   /// devices are handled on those devices, including a restore received while
-  /// this client was offline. Never delete the tombstone or a WebDAV file.
-  Future<void> reconcile() async {
+  /// this client was offline. Keep the deletion record for older devices.
+  Future<void> reconcile({bool cloudReconciled = false}) async {
     await DBHelper.ensureBookDeletionColumn(db);
     final time = _time;
     final cut = time - retention.inMilliseconds;
+    // A restoration made on another device before expiry can arrive weeks
+    // later. Don't discard this device's only bytes before the first pull.
+    final canExpire = cloudReconciled ||
+        (await db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='anx_cloud_binding'"))
+            .isEmpty;
     final pending = <int>{};
     final saved = <String, (int, Directory)>{};
     if (_trash.existsSync()) {
@@ -268,9 +275,7 @@ class RecentlyDeleted {
         final stamp = int.tryParse(match[1]!);
         if (stamp == null) continue;
         final key = match[2]!;
-        if (stamp <= cut) {
-          await _cleanup(dir);
-        } else if (stamp > (saved[key]?.$1 ?? 0)) {
+        if (stamp > (saved[key]?.$1 ?? 0)) {
           saved[key] = (stamp, dir);
         }
       }
@@ -310,7 +315,7 @@ class RecentlyDeleted {
         await _recover(txn, book, dir);
         return true;
       });
-      if (restored) await _cleanup(dir);
+      if (restored || canExpire && entry.value.$1 <= cut) await _cleanup(dir);
     }
   }
 }

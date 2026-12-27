@@ -8,8 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// AI/translation credentials keep their existing opt-in. They can still
-/// appear in reviews, independently of these optional preferences.
+/// Provider secrets belong to the dedicated cloud service configuration.
 final syncPreferenceGroups = PreferenceGroup.values
     .where((group) => group != PreferenceGroup.credentials)
     .toList(growable: false);
@@ -46,14 +45,14 @@ class PreferenceSyncPage extends ConsumerStatefulWidget {
 class _PreferenceSyncPageState extends ConsumerState<PreferenceSyncPage> {
   bool _saving = false;
 
-  Future<void> _change(PreferenceGroup? group, bool value) async {
+  Future<void> _change(PreferenceGroup group, bool value) async {
     final t = L10n.of(context);
     final account = ReadingData.account;
     if (_saving || account == null) return;
     final access = PreferenceAccess.current();
     setState(() => _saving = true);
     try {
-      if (group != null && access.inherited(group)) {
+      if (access.inherited(group)) {
         // A quick account change and return must also expire this consent.
         bool expired = false;
         void check() {
@@ -105,11 +104,7 @@ class _PreferenceSyncPageState extends ConsumerState<PreferenceSyncPage> {
         }
         value = choice;
       }
-      if (group == null) {
-        await access.setIncludeServiceKeys(value);
-      } else {
-        await access.setEnabled(group, value);
-      }
+      await access.setEnabled(group, value);
       if (mounted) ref.invalidate(preferenceIssuesProvider);
     } catch (_) {
       if (mounted) {
@@ -140,8 +135,6 @@ class _PreferenceSyncPageState extends ConsumerState<PreferenceSyncPage> {
                 child: Text(t.syncLegacyChanged));
           }
           final access = PreferenceAccess.current();
-          final services = access.enabled(PreferenceGroup.narration) ||
-              access.enabled(PreferenceGroup.search);
           Widget tile(PreferenceGroup group) {
             final title = Text(preferenceGroupLabel(group, t));
             final key = ValueKey('preference-${group.name}');
@@ -176,22 +169,21 @@ class _PreferenceSyncPageState extends ConsumerState<PreferenceSyncPage> {
                 const SizedBox(height: 4),
                 Text(t.syncReadingScope, style: theme.textTheme.bodySmall),
                 const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t.syncGeneralGroup),
+                    value: Prefs().syncGeneralSettings,
+                    onChanged: _saving
+                        ? null
+                        : (v) => Prefs().syncGeneralSettings = v),
+                SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t.syncAppearanceGroup),
+                    value: Prefs().syncAppearanceSettings,
+                    onChanged: _saving
+                        ? null
+                        : (v) => Prefs().syncAppearanceSettings = v),
                 for (final group in syncPreferenceGroups) tile(group),
-                const SizedBox(height: 10),
-                Material(
-                  color: theme.colorScheme.tertiaryContainer,
-                  borderRadius: BorderRadius.circular(16),
-                  child: SwitchListTile.adaptive(
-                    key: const ValueKey('preference-keys'),
-                    value: access.includeServiceKeys,
-                    onChanged:
-                        _saving || (!services && !access.includeServiceKeys)
-                            ? null
-                            : (value) => _change(null, value),
-                    title: Text(t.syncPreferenceServiceKeys),
-                    subtitle: Text(t.syncPreferenceKeysHint),
-                  ),
-                ),
                 const SizedBox(height: 12),
                 Text(t.syncPreferenceScope, style: theme.textTheme.bodySmall),
               ],
@@ -317,7 +309,6 @@ class PreferenceReview extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = L10n.of(context);
     final missing = issue.options.isEmpty;
-    final sourceMissing = missing && issue.field == issue.group.name;
     final title = preferenceGroupLabel(issue.group, t);
     return Card(
       child: ListTile(
@@ -325,15 +316,11 @@ class PreferenceReview extends StatelessWidget {
         title: Text(title),
         subtitle: Text(issue.failed
             ? '${t.syncV2Failed} · ${t.syncV2NeedsRetry}'
-            : sourceMissing
-                ? '${t.syncSourcePrimaryTag} · ${t.syncSourceMissing}'
-                : [
-                    if (issue.field.isNotEmpty)
-                      preferenceFieldLabel(issue.field, t),
-                    missing
-                        ? t.syncPreferenceMissing
-                        : t.syncPreferenceConflict,
-                  ].join('\n')),
+            : [
+                if (issue.field.isNotEmpty)
+                  preferenceFieldLabel(issue.field, t),
+                missing ? t.syncPreferenceMissing : t.syncPreferenceConflict,
+              ].join('\n')),
         trailing: missing ? null : const Icon(Icons.chevron_right),
         onTap: missing || busy
             ? null

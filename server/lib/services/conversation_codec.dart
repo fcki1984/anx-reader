@@ -1,0 +1,874 @@
+import 'dart:convert';
+import 'package:anx_sync_core/chat_transcript.dart';
+import 'package:crypto/crypto.dart';
+import 'package:mime/mime.dart';
+
+import 'chat_references.dart';
+import 'reading_visualization.dart';
+import 'tool_receipts.dart';
+
+/// The native transcript carries branch, attachment and tool metadata. Keep it
+/// as the durable format. Only the chosen path is sent to the model.
+typedef Document = Map<String, dynamic>;
+
+class ConversationConflict implements Exception {
+  const ConversationConflict();
+}
+
+/// Keep plain text streaming. If a provider embeds native reasoning or a
+/// receipt inside its response, wait for the full parser before displaying it.
+/// The marker itself may be split across network chunks.
+class PublicChatDeltas {
+  static const _markers = ['<think>', '<tool-step ', '<think-block ', '<reply '];
+  var _pending = '';
+  var _withheld = false;
+
+  String add(String chunk) {
+    if (_withheld) return '';
+    final text = _pending + chunk;
+    _pending = '';
+    for (var i = text.indexOf('<'); i >= 0; i = text.indexOf('<', i + 1)) {
+      if (_markers.any((tag) => text.startsWith(tag, i))) {
+        _withheld = true;
+        return text.substring(0, i);
+      }
+      if (_markers.any((tag) =>
+          text.length - i < tag.length && tag.startsWith(text.substring(i)))) {
+        _pending = text.substring(i);
+        return text.substring(0, i);
+      }
+    }
+    return text;
+  }
+}
+
+abstract final class ConversationCodec {
+  static List _messages(Document doc) => doc['messages'] as List? ?? const [];
+  // The write-only upload is stored as a native multi-part message. Browser
+  // responses contain short-lived attachment coordinates, never base64.
+  static ({String mime, String data}) checkedImage(Object? value) {
+    if (value is! String || value.isEmpty || value.length > 8 * 1024 * 1024) {
+      throw const FormatException('Invalid image size');
+    }
+    final bytes = base64Decode(value);
+    final mime = lookupMimeType('', headerBytes: bytes);
+    if (!const ['image/png', 'image/jpeg', 'image/webp'].contains(mime)) {
+      throw const FormatException('Invalid image content');
+    }
+    return (mime: mime!, data: base64Encode(bytes));
+  }
+
+  static Document _nativeMessage(Map message) {
+    if (message['type'] != null) return Document.from(message);
+    final text = message['content'];
+    if (text is! String) throw const ConversationConflict();
+    if (message['upload'] != null) {
+      if (message['role'] != 'user') throw const ConversationConflict();
+      final image = checkedImage(message['upload']);
+      return {
+        'content': {
+          'type': 'multi_modal',
+          'parts': [
+            {'type': 'text', 'content': text},
+            {
+              'type': 'image',
+              'data': image.data,
+              'mimeType': image.mime,
+              'detail': 'auto'
+            }
+          ]
+        },
+        'type': 'human'
+      };
+    }
+    return switch (message['role']) {
+      'user' => {
+          'content': {'type': 'text', 'content': text},
+          'type': 'human'
+        },
+      'assistant' => {'content': text, 'toolCalls': [], 'type': 'ai'},
+      'system' => {'content': text, 'type': 'system'},
+      _ => throw const ConversationConflict(),
+    };
+  }
+
+  /// Accept pre-takeover web rows without rewriting the original on read.
+  static Document native(Document row) {
+    final old = _messages(row);
+    if (row['updatedAt'] is int && old.every((m) => m['type'] != null)) {
+      return row;
+    }
+    final updated = row['updatedAtMs'] ?? row['createdAtMs'];
+    if (updated is! int) throw const ConversationConflict();
+    return {
+      ...row,
+      'createdAt': row['createdAtMs'] ?? updated,
+      'updatedAt': updated,
+      'generatedTitle': row['generatedTitle'] ?? row['title'],
+      'completed': old.isNotEmpty && old.last['role'] == 'assistant',
+      'messages': [for (final m in old) _nativeMessage(m as Map)],
+      '_webMeta': [
+        for (final m in old)
+          {
+            for (final k in [
+              'id',
+              'timestampMs',
+              'citations',
+              'model',
+              'interruption'
+            ])
+              if (m[k] != null) k: m[k],
+          }
+      ]
+    };
+  }
+
+  // The web excerpt is a snapshot, not an offset in a native index. Never
+  // substitute a similarly titled book or a native index locator for it.
+  static Document forClient(Document row) {
+    final data = native(row);
+    final evidence = Document.from(data['evidence'] as Map? ?? {});
+    final extra = data['_webMeta'] as List? ?? const [];
+    final messages = _messages(data);
+    for (final (i, meta) in extra.indexed) {
+      if (i >= messages.length ||
+          messages[i]['type'] != 'ai' ||
+          meta is! Map ||
+          meta['citations'] is! List ||
+          evidence.containsKey('$i')) continue;
+      final citations = <Document>[];
+      final used = <int>{};
+      for (final c in (meta['citations'] as List).whereType<Map>()) {
+        final key = c['bookKey'];
+        final title = c['bookTitle'];
+        final text = c['excerpt'];
+        final index = c['index'];
+        if (index is! int ||
+            index < 1 ||
+            index > 160 ||
+            key is! String ||
+            !RegExp(r'^md5:[a-f0-9]{32}$').hasMatch(key) ||
+            title is! String ||
+            title.isEmpty ||
+            text is! String ||
+            text.isEmpty ||
+            text.length > 8192 ||
+            !used.add(index)) continue;
+        final digest = sha256.convert(utf8.encode(text)).toString();
+        citations.add({
+          'source': {'fingerprint': key.substring(4), 'title': title},
+          'number': index,
+          'locator': 'anx-web:$digest',
+          'digest': digest,
+          'snapshot': text,
+          'chapter': c['chapter']?.toString() ?? '',
+          'start': 0,
+          'end': text.length
+        });
+      }
+      if (citations.isNotEmpty)
+        evidence['$i'] = {
+          'scope': data['scope'] == 'current_chapter' ? 'chapter' : 'whole',
+          'citations': citations
+        };
+    }
+    return {...data, if (evidence.isNotEmpty) 'evidence': evidence};
+  }
+
+  // The text is resolved lazily from the matching edition. Never use an
+  // unverified locator as a jump target or send all excerpts on list refresh.
+  static List<Document> _references(Document data, int revision, int position) {
+    final evidence = data['evidence'];
+    if (evidence is! Map) return [];
+    final turn = evidence['$position'];
+    if (turn is! Map || turn['citations'] is! List) return [];
+    return [
+      for (final c in (turn['citations'] as List).whereType<Map>())
+        if (c['number'] is int && c['chapter'] is String)
+          {
+            'index': c['number'],
+            'chapter': c['chapter'],
+            'bookTitle': (c['source'] is Map
+                    ? c['source']['title']
+                    : data['bookTitle']) ??
+                '原文',
+            'bookKey': '',
+            'locator': '',
+            'excerpt': '',
+            'nativeRef': {
+              'sessionId': data['id'],
+              'revision': revision,
+              'position': position,
+              'number': c['number']
+            }
+          }
+    ];
+  }
+
+  static List<Map> parts(Map message) {
+    if (message['type'] != 'human') return [];
+    final body = message['content'];
+    if (body is! Map) return [];
+    if (body['type'] == 'multi_modal')
+      return (body['parts'] as List? ?? const []).whereType<Map>().toList();
+    return [body];
+  }
+
+  static String? publicText(Map message) {
+    if (message['type'] == 'ai' && message['content'] is String) {
+      final text = message['content'] as String;
+      final open = text.lastIndexOf('<think>');
+      return chatAnswerForContext(
+          open > text.lastIndexOf('</think>') ? text.substring(0, open) : text);
+    }
+    if (message['type'] == 'tool' || message['type'] == 'system') return '';
+    final fragments = parts(message);
+    if (fragments.isEmpty ||
+        fragments.any((p) =>
+            p['type'] != 'image' &&
+            (p['type'] != 'text' || p['content'] is! String))) return null;
+    return fragments
+        .where(
+            (p) => p['type'] == 'text' && p['content'] != chatImagePlaceholder)
+        .map((p) => p['content'])
+        .join('\n');
+  }
+
+  static Iterable<String> searchableText(Document row) sync* {
+    final data = native(row);
+    yield* (data['customTags'] ?? data['generatedTags'] ?? const <String>[])
+        .cast<String>();
+    for (final m in _messages(data).whereType<Map>()) {
+      final text = publicText(m);
+      if (text != null && text.isNotEmpty) yield text;
+    }
+  }
+
+  static List<Document> branch(Document session, {int? tip}) {
+    final all = _messages(session);
+    final parents = <int, int>{
+      for (final (i, m) in all.indexed)
+        if (m['parent'] is int) i: m['parent']
+    };
+    return [
+      for (final i in activePath(all.length, parents, tip: tip))
+        if (all[i]['internal'] != true) Document.from(all[i])
+    ];
+  }
+
+  /// Reconstruct the path from the committed question, never a browser's
+  /// flattened view of siblings, old images or tool output.
+  static List<Map<String, String>> prompt(Document session,
+      {int? tip,
+      bool compressed = true,
+      bool includeCurrentImage = false,
+      ChatPins? pins}) {
+    final all = branch(session, tip: tip);
+    final summary = session['contextSummary'];
+    final boundary = compressed &&
+            summary is Map &&
+            summary['text'] is String &&
+            summary['text'].trim().isNotEmpty
+        ? all.indexWhere(
+            (m) => m['id'] == summary['throughId'] && m['role'] == 'assistant')
+        : -1;
+    final result = <Map<String, String>>[];
+    for (final (index, m) in all.indexed) {
+      var text = m['content'] as String;
+      if (m['role'] == 'user') {
+        pins?.observe(text, index <= boundary ? -1 : result.length);
+      }
+      if (index <= boundary) continue;
+      if (m['missingImage'] == true ||
+          (m['images'] != null &&
+              (!includeCurrentImage || !identical(m, all.last))))
+        text = '${text.trim()}\n[Image omitted]'.trim();
+      if (text.trim().isEmpty) continue;
+      if (result.isEmpty && boundary >= 0)
+        text = '上文摘要\n${summary['text']}\n\n当前问题\n$text';
+      result.add({'role': m['role'], 'content': text});
+    }
+    return result;
+  }
+
+  static Document web(Document row, int revision) {
+    final data = native(row);
+    final messages = _messages(data);
+    final extra = data['_webMeta'] as List? ?? const [];
+    // A web question is committed before streaming starts. Only a
+    // checkpoint containing a partial answer must wait for its author.
+    final stopped = messages.isNotEmpty &&
+        extra.length == messages.length &&
+        extra.last is Map &&
+        const ['stopped', 'interrupted'].contains(extra.last['interruption']) &&
+        extra.last['interruption'] == data['interruption'];
+    final parents = data['messageParents'] as Map? ?? {};
+    var readOnly = !stopped &&
+        data['completed'] == false &&
+        messages.isNotEmpty &&
+        (messages.last['type'] == 'ai' || data['interruption'] != null);
+    final children = <int>{};
+    final leaves = <int>[];
+    for (int i = 0; i < messages.length; ++i) {
+      final parent = parents['$i'] ?? i - 1;
+      if (parent is! int || parent < -1 || parent >= i) {
+        readOnly = true;
+      } else {
+        children.add(parent);
+      }
+    }
+    for (int i = 0; i < messages.length; i++) {
+      if (!children.contains(i)) leaves.add(i);
+    }
+    if (leaves.length > 1 &&
+        leaves.every((i) => messages[i]['type'] != 'ai') &&
+        !(extra.length == messages.length &&
+            extra.last is Map &&
+            extra.last['id'] != null &&
+            data['completed'] == false)) readOnly = true;
+    final usedIds = <String>{
+      for (final meta in extra)
+        if (meta is Map && meta['id'] is String) meta['id']
+    };
+    final displayed = <Document>[];
+    for (var i = 0; i < messages.length; i++) {
+      final m = messages[i] as Map;
+      final human = m['type'] == 'human';
+      final text = publicText(m);
+      if (text == null) readOnly = true;
+      final images = parts(m).where((p) => p['type'] == 'image').toList();
+      final missing = parts(m).any(
+          (p) => p['type'] == 'text' && p['content'] == chatImagePlaceholder);
+      final toolStep = m['type'] == 'tool' ||
+          m['type'] == 'system' ||
+          (m['type'] == 'ai' &&
+              text == '' &&
+              (m['toolCalls'] as List?)?.isNotEmpty == true);
+      final meta = i < extra.length && extra[i] is Map
+          ? Document.from(extra[i] as Map)
+          : <String, dynamic>{};
+      final savedSteps = meta.remove('toolSteps');
+      final steps = messageToolReceipts(m, savedSteps,
+          allowLegacy: i >= extra.length || extra[i] == null);
+      if (steps.isNotEmpty) meta['toolSteps'] = steps;
+      meta.remove('visualization');
+      if (visualizationSummary(data, i) case final view?) {
+        meta['visualization'] = view;
+      }
+      // Proposals carry a private plan. Only send fields needed for review.
+      final proposals = meta.remove('proposals');
+      if (m['type'] == 'ai' && proposals is List) {
+        meta['proposals'] = [
+          for (final p in proposals.whereType<Map>())
+            {
+              for (final key in const [
+                'id',
+                'tool',
+                'state',
+                'title',
+                'sessionId',
+                'bookKey',
+                'before',
+                'after',
+                'shelfBatch',
+                'originals',
+                'rule'
+              ])
+                if (p[key] != null) key: p[key],
+            }
+        ];
+      }
+      if (m['type'] == 'ai' &&
+          meta['citations'] == null &&
+          data['evidence'] != null) {
+        final refs = _references(data, revision, i);
+        if (refs.isNotEmpty) meta['citations'] = refs;
+      }
+      var fallback = '${row['id']}_$i';
+      while (!usedIds.add(fallback)) {
+        fallback += '~';
+      }
+      displayed.add({
+        'id': fallback,
+        ...meta,
+        if (data['sentAt']?['$i'] is int) 'timestampMs': data['sentAt']['$i'],
+        if (data['usage']?['$i'] is Map) 'usage': data['usage']['$i'],
+        if (toolStep) 'internal': true,
+        if (parents['$i'] != null) 'parent': parents['$i'],
+        if (images.isNotEmpty)
+          'images': [
+            for (final (n, _) in images.indexed)
+              {
+                'sessionId': row['id'],
+                'revision': revision,
+                'position': i,
+                'part': n
+              }
+          ],
+        if (missing) 'missingImage': true,
+        'role': human ? 'user' : 'assistant',
+        'content': text ?? '请使用原生客户端查看此消息',
+      });
+    }
+    return {
+      for (final k in [
+        'id',
+        'customTitle',
+        'bookKey',
+        'roleId',
+        'scope',
+        'pinned',
+        'archived',
+        'contextSummary'
+      ])
+        if (data[k] != null) k: data[k],
+      'title': data['generatedTitle'] ?? data['title'],
+      'createdAtMs': data['createdAt'],
+      'updatedAtMs': data['updatedAt'],
+      if (leaves.length > 1) 'leaves': leaves,
+      if (data['customTags'] != null) 'customTags': data['customTags'],
+      if (data['generatedTags'] != null) 'generatedTags': data['generatedTags'],
+      'messages': displayed,
+      'revision': revision,
+      'readOnly': readOnly,
+    };
+  }
+
+  // The target must still be a visible leaf of this revision. A prior
+  // answer may contain tool calls, but only the original question and its
+  // ancestors are inputs to another answer.
+  static int questionForRetry(Document session, Object? answerId) {
+    final messages = _messages(session);
+    if (session['readOnly'] == true ||
+        answerId is! String ||
+        messages.isEmpty) {
+      throw const ConversationConflict();
+    }
+    final leaves = session['leaves'] as List? ?? [messages.length - 1];
+    final index = messages.indexWhere((m) => m['id'] == answerId);
+    if (!leaves.contains(index) || messages[index]['internal'] == true) {
+      throw const ConversationConflict();
+    }
+    var cursor = index;
+    while (cursor >= 0) {
+      final m = messages[cursor];
+      if (m['internal'] != true) {
+        if (m['role'] == 'user') {
+          if (m['missingImage'] == true ||
+              (m['images'] as List? ?? const []).length > 1) {
+            throw const ConversationConflict();
+          }
+          return cursor;
+        }
+        if (cursor != index || m['role'] != 'assistant')
+          throw const ConversationConflict();
+      }
+      final previous = m['parent'] ?? cursor - 1;
+      if (previous is! int || previous < -1 || previous >= cursor)
+        throw const ConversationConflict();
+      cursor = previous;
+    }
+    throw const ConversationConflict();
+  }
+
+  /// The web API may append and update metadata. It cannot replace messages,
+  /// including after a compression or a delayed response to a deleted chat.
+  static Document append(Document? old, Document next, int revision) {
+    if ((next['revision'] ?? 0) != revision) throw const ConversationConflict();
+    final previous = old == null ? null : web(old, revision);
+    final sent = _messages(next);
+    final before = previous == null ? const [] : _messages(previous);
+    if (sent.length < before.length || previous?['readOnly'] == true) {
+      throw const ConversationConflict();
+    }
+    for (var i = 0; i < before.length; i++) {
+      if (sent[i] is! Map ||
+          ['id', 'role', 'content'].any((k) => sent[i][k] != before[i][k])) {
+        throw const ConversationConflict();
+      }
+    }
+    final base = old == null ? <String, dynamic>{} : native(old);
+    if (previous != null &&
+        next.containsKey('bookKey') &&
+        (previous['bookKey'] ?? '') != (next['bookKey'] ?? '')) {
+      throw const ConversationConflict();
+    }
+    final updated = next['updatedAtMs'] as int;
+    final changes = Document.from(base['fieldUpdates'] as Map? ?? {});
+    if (next.containsKey('customTags')) {
+      if (next['customTags'] is! List) throw const ConversationConflict();
+      next = {
+        ...next,
+        'customTags': normalizeChatTags(List<String>.from(next['customTags']))
+      };
+    }
+    for (final key in ['pinned', 'archived', 'customTitle', 'customTags']) {
+      if (next.containsKey(key) &&
+          jsonEncode(next[key]) != jsonEncode(base[key])) {
+        changes[key] = updated * 1000;
+      }
+    }
+    final parents = Document.from(base['messageParents'] as Map? ?? {});
+    if (next.containsKey('_retry')) {
+      // Only an authenticated stream can set this (the PUT drops private keys).
+      if (previous == null ||
+          sent.length != before.length + 1 ||
+          sent.last is! Map ||
+          sent.last['role'] != 'assistant') {
+        throw const ConversationConflict();
+      }
+      final parent = questionForRetry(previous, next['_retry']);
+      if (parent != before.length - 1) parents['${before.length}'] = parent;
+    } else if (before.length < sent.length && previous?['leaves'] != null) {
+      final tip = next['continueFrom'];
+      if (tip is! int || !(previous!['leaves'] as List).contains(tip))
+        throw const ConversationConflict();
+      if (tip != before.length - 1) parents['${before.length}'] = tip;
+    }
+    for (final m in sent.skip(before.length)) {
+      if (m is! Map ||
+          !const ['user', 'assistant'].contains(m['role']) ||
+          m.containsKey('type') ||
+          m['internal'] == true ||
+          m['content'] is! String) {
+        throw const ConversationConflict();
+      }
+    }
+    final combined = <dynamic>[...before, ...sent.skip(before.length)];
+    // Editing a previous question appends a new question. Reuse one existing
+    // image only on explicit request, without a second browser upload.
+    if (combined.length == before.length + 1 &&
+        combined.last['reuseImageOf'] != null) {
+      final last = combined.last as Map;
+      final index = before.indexWhere((m) =>
+          m['id'] == last['reuseImageOf'] &&
+          m['role'] == 'user' && m['missingImage'] != true);
+      if (index < 0 || last['upload'] != null || last['role'] != 'user') {
+        throw const ConversationConflict();
+      }
+      final images = parts(_messages(base)[index]).where((p) => p['type'] == 'image');
+      if (images.length != 1) throw const ConversationConflict();
+      combined.last = {...last, 'upload': checkedImage(images.single['data']).data};
+    }
+    final ids = <String>{};
+    for (final message in combined) {
+      if (message is! Map ||
+          message['id'] is! String ||
+          !ids.add(message['id'] as String)) {
+        throw const ConversationConflict();
+      }
+    }
+    final normalized = native({
+      for (final k in [
+        'id',
+        'bookKey',
+        'title',
+        'createdAtMs',
+        'updatedAtMs',
+        'customTags',
+        'scope',
+        'roleId',
+        'customTitle',
+        'pinned',
+        'archived',
+        'contextSummary'
+      ])
+        if (next.containsKey(k)) k: next[k],
+      // Computed preview references carry a revision and expire on append.
+      'messages': [
+        for (final m in combined)
+          if (m['citations'] is List &&
+              (m['citations'] as List)
+                  .whereType<Map>()
+                  .any((c) => c.containsKey('nativeRef')))
+            (Document.from(m)..remove('citations'))
+          else
+            m
+      ],
+    });
+    final meta = normalized['_webMeta'] as List;
+    final oldMeta = base['_webMeta'] as List? ?? const [];
+    // Only the server can attach actionable results. Never accept copies from
+    // a browser, even on a session title edit or a concurrent branch append.
+    for (var i = 0; i < before.length; i++) {
+      if (i >= oldMeta.length || oldMeta[i] is! Map) {
+        // A title edit creates web metadata for legacy native messages. Keep
+        // their already sanitized summaries, never a copy sent by the browser.
+        if (before[i]['toolSteps'] != null) {
+          meta[i]['toolSteps'] = before[i]['toolSteps'];
+        }
+        continue;
+      }
+      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection']) {
+        if (oldMeta[i][key] != null) meta[i][key] = oldMeta[i][key];
+      }
+    }
+    if (combined.length > before.length &&
+        combined.last['role'] == 'assistant') {
+      if (next['_quotedSelection'] == true) {
+        meta.last['quotedSelection'] = true;
+      }
+      if (next['_toolSteps'] is List) {
+        meta.last['toolSteps'] = next['_toolSteps'];
+      }
+      if (next['_proposals'] is List)
+        meta.last['proposals'] = next['_proposals'];
+      if (next['_visualization'] is Map)
+        meta.last['visualization'] = next['_visualization'];
+    }
+    final sentAt = Document.from(base['sentAt'] as Map? ?? {});
+    for (final (i, m) in combined.indexed) {
+      if (m['role'] == 'user' && m['timestampMs'] is int)
+        sentAt['$i'] ??= m['timestampMs'];
+    }
+    final interruption =
+        combined.isNotEmpty && combined.last['role'] == 'assistant'
+            ? combined.last['interruption']
+            : null;
+    return {
+      for (final entry in base.entries)
+        if (entry.key != 'interruption') entry.key: entry.value,
+      ...normalized,
+      // Session metadata updates must not turn a hand-written title into
+      // the generated title, or erase the latter on partial updates.
+      if (base['generatedTitle'] != null)
+        'generatedTitle': base['generatedTitle'],
+      if (const ['stopped', 'interrupted'].contains(interruption)) ...{
+        'completed': false,
+        'interruption': interruption
+      },
+      'createdAt': base['createdAt'] ?? normalized['createdAt'],
+      'fieldUpdates': changes,
+      if (parents.isNotEmpty) 'messageParents': parents,
+      if (sentAt.isNotEmpty) 'sentAt': sentAt,
+      if (next['_answerUsage'] is Map && combined.length > before.length)
+        'usage': {
+          ...?base['usage'] as Map?,
+          '${combined.length - 1}': next['_answerUsage']
+        },
+      if (next['_model'] != null) 'model': next['_model'],
+      if (next['_service'] != null) 'serviceId': next['_service'],
+      if (next['customTitle'] == null && next.containsKey('customTitle'))
+        'customTitle': null,
+      if (next['contextSummary'] == null && next.containsKey('contextSummary'))
+        'contextSummary': null,
+      'messages': [
+        ..._messages(base),
+        ..._messages(normalized).skip(before.length)
+      ],
+    };
+  }
+
+  // The client reserializes messages via ChatMessage.toMap() before hashing.
+  // Earlier web-only rows stored the same keys in a different order.
+  static Object _versionMessage(Map m) {
+    final content = m['content'];
+    if (m['type'] == 'human' && content is Map && content['type'] == 'text') {
+      return {
+        'content': {'type': 'text', 'content': content['content']},
+        'type': 'human'
+      };
+    }
+    if (m['type'] == 'human' && content is Map) {
+      Map canonical(Map p) => switch (p['type']) {
+            'image' => {
+                'type': 'image',
+                'data': p['data'],
+                'mimeType': p['mimeType'],
+                'detail': p['detail'] ?? 'auto'
+              },
+            'multi_modal' => {
+                'type': 'multi_modal',
+                'parts': [for (final part in p['parts']) canonical(part)]
+              },
+            _ => {'type': 'text', 'content': p['content']}
+          };
+      return {'content': canonical(content), 'type': 'human'};
+    }
+    if (m['type'] == 'tool')
+      return {
+        'content': content,
+        'toolCallId': m['toolCallId'],
+        'type': 'tool'
+      };
+    if (m['type'] == 'ai') {
+      return {
+        'content': content,
+        if ((m['reasoningContent'] as String?)?.isNotEmpty == true)
+          'reasoningContent': m['reasoningContent'],
+        'toolCalls': m['toolCalls'] ?? const [],
+        'type': 'ai',
+      };
+    }
+    if (m['type'] == 'system') return {'content': content, 'type': 'system'};
+    return m;
+  }
+
+  // Same ordered serialization as AiChatHistoryEntry.messageVersions.
+  static List<String> messageVersions(Document row) {
+    final data = native(row);
+    final versions = <String>[];
+    final parents = data['messageParents'] as Map? ?? const {};
+    final attachments = data['attachmentHashes'] as Map? ?? const {};
+    String hash(String s) => sha256.convert(utf8.encode(s)).toString();
+    for (final (i, m) in _messages(data).indexed) {
+      final index = parents['$i'] ?? i - 1;
+      if (index is! int || index < -1 || index >= i)
+        throw const ConversationConflict();
+      final parent = index < 0 ? data['id'] : versions[index];
+      final body =
+          attachments['$i'] ?? hash(jsonEncode(_versionMessage(m as Map)));
+      versions.add(hash('$parent/$body'));
+    }
+    return versions;
+  }
+
+  /// Mirrors AiChatHistoryEntry.cleanupVersion. A missing entry in a partial
+  /// upload is not consent to clear a later revision, even with a fresh cursor.
+  static String cleanupVersion(Document row) {
+    final data = native(row);
+    final fields = Document.from(data['fieldUpdates'] as Map? ?? {});
+    String? title(String key) {
+      final text = data[key]?.toString().trim();
+      return text == null || text.isEmpty ? null : text;
+    }
+
+    return sha256
+        .convert(utf8.encode(jsonEncode([
+          data['id'],
+          data['createdAt'],
+          data['updatedAt'],
+          data['completed'] == true,
+          title('customTitle'),
+          title('generatedTitle'),
+          data['customTags'],
+          data['generatedTags'] ?? const [],
+          data['pinned'] == true,
+          data['archived'] == true,
+          {for (final key in fields.keys.toList()..sort()) key: fields[key]},
+          messageVersions(data)..sort(),
+        ])))
+        .toString();
+  }
+
+  /// Use the parent and content to align a message across branch reordering.
+  /// A repeated phrase in a different branch is not the same source.
+  static List<int> _messageKeys(
+      Document row, Map<(int, String), int> byParent) {
+    final ids = <int>[];
+    final parents = row['messageParents'] as Map? ?? const {};
+    final attachments = row['attachmentHashes'] as Map? ?? const {};
+    final messages = _messages(row);
+    for (var i = 0; i < messages.length; i++) {
+      final parent = parents[i.toString()] ?? i - 1;
+      final m = messages[i];
+      if (parent is! int || parent < -1 || parent >= i || m is! Map) {
+        throw const ConversationConflict();
+      }
+      final signature = jsonEncode([
+        m['type'],
+        attachments[i.toString()] ??
+            sha256
+                .convert(utf8.encode(jsonEncode(_versionMessage(m))))
+                .toString(),
+      ]);
+      ids.add(byParent.putIfAbsent(
+          (parent == -1 ? -1 : ids[parent], signature), () => byParent.length));
+    }
+    return ids;
+  }
+
+  /// Keep web citations on their original replies even when two offline
+  /// follow-ups are inserted in a different order by the native merger.
+  static Document mergeNative(Document previous, Document incoming) {
+    final old = native(previous);
+    final before = _messages(old);
+    final after = List.of(_messages(incoming));
+    if (incoming['messages'] is! List || after.length < before.length) {
+      throw const ConversationConflict();
+    }
+    final extra = old['_webMeta'] as List? ?? const [];
+    final keys = <(int, String), int>{};
+    final from = _messageKeys(old, keys);
+    final to = _messageKeys(incoming, keys);
+    final candidates = <int, List<int>>{};
+    for (final (i, key) in to.indexed) {
+      (candidates[key] ??= []).add(i);
+    }
+    // Duplicate siblings have the same ancestor/content hash. Match their
+    // descendants too. Never guess based on DFS order or copy a citation twice.
+    List<String> subtrees(Document doc, List<int> ids) {
+      final edges = doc['messageParents'] as Map? ?? const {};
+      final children = List.generate(ids.length, (_) => <String>[]);
+      final hashes = List.filled(ids.length, '');
+      for (var i = ids.length - 1; i >= 0; i--) {
+        hashes[i] = sha256
+            .convert(utf8.encode(jsonEncode([ids[i], children[i]..sort()])))
+            .toString();
+        final parent = edges['$i'] ?? i - 1;
+        if (parent >= 0) children[parent].add(hashes[i]);
+      }
+      return hashes;
+    }
+
+    List<String>? oldTrees, newTrees;
+    final aligned = <int, dynamic>{};
+    var prefix = (incoming['messageParents'] as Map?)?.isNotEmpty != true;
+    final used = <int>{};
+    for (final (i, key) in from.indexed) {
+      var matches = candidates[key] ?? const <int>[];
+      if (matches.length > 1) {
+        prefix = false;
+        oldTrees ??= subtrees(old, from);
+        newTrees ??= subtrees(incoming, to);
+        matches = [
+          for (final j in matches)
+            if (newTrees[j] == oldTrees[i]) j
+        ];
+        if (matches.length != 1) throw const ConversationConflict();
+      }
+      if (matches.isEmpty) {
+        prefix = false;
+        if (i == from.length - 1 &&
+            old['completed'] == false &&
+            before[i]['type'] == 'ai') continue;
+        throw const ConversationConflict();
+      }
+      final j = matches.single;
+      if (!used.add(j)) throw const ConversationConflict();
+      if (i != j) prefix = false;
+      // A peer may hold only a placeholder or have recompressed the same
+      // image for its cache. A matched immutable message keeps its original.
+      if (parts(before[i]).any((p) => p['type'] == 'image')) {
+        after[j] = before[i];
+      }
+      if (i < extra.length) aligned[j] = extra[i];
+    }
+    // A summary is usable only on paths that contain its original answer.
+    // Every match above also verified the complete parent chain.
+    final summary = old['contextSummary'];
+    final boundarySurvived = summary is Map &&
+        summary['throughId'] is String &&
+        aligned.entries.any((e) =>
+            e.value is Map &&
+            e.value['id'] == summary['throughId'] &&
+            after[e.key]['type'] == 'ai');
+    return {
+      if (old['scope'] != null) 'scope': old['scope'],
+      if (incoming['roleId'] is String)
+        'roleId': incoming['roleId']
+      else if (old['roleId'] != null)
+        'roleId': old['roleId'],
+      if ((prefix || boundarySurvived) && old['contextSummary'] != null)
+        'contextSummary': old['contextSummary'],
+      if (extra.isNotEmpty)
+        '_webMeta':
+            prefix ? extra : [for (var j = 0; j < to.length; j++) aligned[j]],
+      for (final entry in incoming.entries)
+        if (!{'scope', 'roleId', '_webMeta', 'contextSummary', 'skillId'}
+            .contains(entry.key))
+          entry.key: entry.value,
+      'messages': after,
+    };
+  }
+}

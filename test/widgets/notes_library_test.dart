@@ -161,6 +161,30 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  test('Web and device posts are both discoverable only with thought access',
+      () async {
+    await bookNoteDao.save(BookNote(
+        bookId: a.id,
+        content: 'web selection',
+        readerNote: 'from web',
+        chapter: 'Part 1',
+        cfi: loc,
+        type: 'thought:v1:me:from-web',
+        color: 'FFD700',
+        updateTime: DateTime.now()));
+    Future<List<String?>> page(String kind) async => (await bookNoteDao
+            .searchNotePage(bookId: a.id, kind: kind, offset: 0, limit: 30))
+        .rows
+        .map((n) => n.readerNote)
+        .toList();
+    expect(await page('annotations'), [null]);
+    expect(await page('thoughts'),
+        unorderedEquals([first.readerNote, '他一直在和想象中的听众争辩。', 'from web']));
+    expect(
+        await page('discussion'), containsAll(['from web', reply.readerNote]));
+    expect(await page('all'), isNot(contains(reply.readerNote)));
+  });
+
   test('one row per book and range, literal reply matches and stable paging',
       () async {
     final rows = await library.page();

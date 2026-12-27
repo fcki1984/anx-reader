@@ -33,6 +33,26 @@ class BookEvidenceView extends StatelessWidget {
     ValueChanged<BookPassage>? onQuote,
   }) async {
     final l = L10n.of(context);
+    if (citation.snapshot case final String text) {
+      await showModalBottomSheet<void>(
+          context: context,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: (ctx) => SafeArea(
+              child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                            '[${citation.number}] ${citation.source?.title ?? ''} · ${citation.chapter}',
+                            style: Theme.of(ctx).textTheme.titleMedium),
+                        const SizedBox(height: 12),
+                        SelectableText(text,
+                            style: Theme.of(ctx).textTheme.bodyLarge)
+                      ]))));
+      return;
+    }
     if (citation.isNote) {
       final match = citation.source == null
           ? await book()
@@ -103,8 +123,9 @@ class BookEvidenceView extends StatelessWidget {
                       return const LinearProgressIndicator();
                     }
                     final p = snapshot.data;
-                    if (p == null || citation.quote(p) == null)
+                    if (p == null || citation.quote(p) == null) {
                       return Text(l.bookEvidenceMissing);
+                    }
                     final theme = Theme.of(ctx);
                     return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -152,8 +173,9 @@ class BookEvidenceView extends StatelessWidget {
                                             MaterialPageRoute(
                                                 builder: (_) => SourceChapter(
                                                     book: match, anchor: p)));
-                                    if (ctx.mounted && selected != null)
+                                    if (ctx.mounted && selected != null) {
                                       Navigator.pop(ctx, selected);
+                                    }
                                   }),
                             if (onOpen != null)
                               TextButton.icon(
@@ -164,8 +186,9 @@ class BookEvidenceView extends StatelessWidget {
                         ]);
                   }))),
     );
-    if (context.mounted && selected != null)
+    if (context.mounted && selected != null) {
       (quoteOnly ? onQuote : onOpen)?.call(selected);
+    }
   }
 
   @override
@@ -305,8 +328,9 @@ class _SourceChapterState extends State<SourceChapter> {
                   final start = rows.indexWhere((p) =>
                       p.locator == widget.anchor.locator &&
                       p.text == widget.anchor.text);
-                  if (start < 0)
+                  if (start < 0) {
                     return Center(child: Text(l.bookEvidenceMissing));
+                  }
                   Widget row(int i) {
                     final p = rows[i];
                     return Container(

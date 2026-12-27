@@ -1,4 +1,9 @@
 import 'dart:convert';
+import 'package:anx_reader/page/settings_page/saved_libraries.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
+import 'package:anx_reader/service/sync/cloud/library_copy.dart';
+import 'package:anx_reader/page/settings_page/library_copy_picker.dart';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -7,6 +12,7 @@ import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/page/settings_page/cloud_services.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/page/settings_page/preference_sync.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
@@ -37,7 +43,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
-enum _BackupAction { importing, exporting }
+enum _BackupAction { importing, exporting, database }
 
 final _backupAction = StateProvider<_BackupAction?>((ref) => null);
 
@@ -69,7 +75,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     final config = Prefs().cloudSyncConfig;
     final hasToken = (config['token']?.toString().isNotEmpty ?? false) &&
         CloudSyncClient.isValidServerUrl(config['url']?.toString() ?? '');
-    if (!hasToken) {
+    if (!hasToken || !LibraryWorkspace.owns(config)) {
       final loggedIn = await showAnxCloudLoginDialog(context, ref);
       if (loggedIn && mounted) setState(() {});
       return;
@@ -90,7 +96,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Anx Cloud'),
-        content: Text(t.syncRemoveDeviceHint),
+        content: Text(t.cloudSignOutHint),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -104,213 +110,287 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    ref.read(syncProvider.notifier).stopEventStream();
-    Prefs().clearCloudSyncSession();
-    SyncClientFactory.resetCurrentClient();
-    setState(() {});
+    if (!LibraryWorkspace.beginChange(
+        busy: ref.read(syncProvider.notifier).busyWithLibrary)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(t.webdavSyncing)));
+      return;
+    }
+    try {
+      ref.read(syncProvider.notifier).stopEventStream();
+      final config = Prefs().cloudSyncConfig;
+      var revoked = false;
+      final client = CloudSyncClient(
+          baseUrl: config['url'],
+          token: config['token'],
+          deviceId: config['deviceId'],
+          libraryId: config['libraryId'],
+          generation: config['generation']);
+      try {
+        await client.logout().timeout(const Duration(seconds: 8));
+        revoked = true;
+      } on CloudAuthRevokedException {
+        revoked = true;
+      } catch (_) {
+        // The token may still exist remotely. Never claim a successful revoke.
+      } finally {
+        client.close();
+      }
+      await Prefs().clearCloudSyncSession();
+      SyncClientFactory.resetCurrentClient();
+      LibraryWorkspace.revokePending = !revoked;
+      await LibraryWorkspace.scheduleLocal();
+    } finally {
+      LibraryWorkspace.finishChange();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = L10n.of(context);
     final backup = ref.watch(_backupAction);
-    final syncing = ref.watch(syncProvider.select((s) => s.isSyncing));
-    final enabled = Prefs().cloudSyncEnabled;
+    final syncing = LibraryWorkspace.cloud &&
+        ref.watch(syncProvider.select((s) => s.isSyncing));
+    final revoked =
+        LibraryWorkspace.cloud && ref.watch(cloudAuthRevokedProvider);
+    final enabled = Prefs().cloudSyncEnabled && !revoked;
     final serverLabel = cloudAccountLabel(Prefs());
-    final hasToken =
+    final cloud = LibraryWorkspace.cloud;
+    final hasToken = cloud &&
+        LibraryWorkspace.owns(Prefs().cloudSyncConfig) &&
         (Prefs().cloudSyncConfig['token']?.toString().isNotEmpty ?? false);
-    final counts = Prefs().syncAiApiKeys
-        ? ref.watch(providerSyncCountsProvider).asData?.value
-        : null;
-
+    if (LibraryWorkspace.switching) {
+      return Center(
+          child: Padding(
+              padding: const EdgeInsets.all(28), child: Text(t.cloudReopen)));
+    }
     return settingsSections(
       sections: [
         SettingsSection(
-          title: const Text('Anx Cloud'),
+          title: Text(cloud ? t.cloudCurrent : t.cloudLocal),
           tiles: [
-            SettingsTile.switchTile(
-              title: const Text('Anx Cloud'),
-              description: Text(
-                serverLabel ?? t.settingsAdvancedHttpProxyNotConfigured,
+            if (hasToken && !revoked)
+              SettingsTile.switchTile(
+                title: Text(serverLabel ?? 'Anx Cloud'),
+                description: Text(enabled ? t.cloudConnected : t.cloudPaused),
+                leading: const Icon(Icons.cloud_sync_outlined),
+                initialValue: enabled,
+                onToggle: _toggleCloudSync,
               ),
-              leading: const Icon(Icons.cloud_sync_outlined),
-              initialValue: enabled,
-              onToggle: _toggleCloudSync,
-            ),
             SettingsTile.navigation(
-              title: Text(hasToken ? serverLabel ?? 'Anx Cloud' : 'Anx Cloud'),
-              description: Text(
-                hasToken
-                    ? 'ID: ${Prefs().cloudSyncConfig['deviceId'] ?? ''}'
-                    : t.settingsAdvancedHttpProxyNotConfigured,
-              ),
-              leading: const Icon(Icons.dns_outlined),
+              title: Text(cloud ? t.cloudChange : t.cloudConnect),
+              description: Text(revoked ? t.cloudAccessLost : t.cloudSeparate),
+              leading:
+                  Icon(revoked ? Icons.cloud_off_outlined : Icons.dns_outlined),
+              enabled: !syncing && backup == null,
               onPressed: (context) async {
                 final ok = await showAnxCloudLoginDialog(context, ref);
                 if (ok && mounted) setState(() {});
               },
             ),
-            if (hasToken)
-              SettingsTile.navigation(
-                title: Text(t.syncRemoveDevice),
-                leading: const Icon(Icons.logout_outlined),
-                onPressed: (_) => _signOutCloud(),
-              ),
             SettingsTile.navigation(
-              title: Text(t.settingsSyncWebdavSyncNow),
-              leading: const Icon(Icons.sync_alt),
-              enabled: enabled && !syncing,
-              description: syncing ? Text(t.webdavSyncing) : null,
-              onPressed: (_) => requestManualSync(ref),
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.webdavOnlyWifi),
-              leading: const Icon(Icons.wifi),
-              initialValue: Prefs().onlySyncWhenWifi,
-              onToggle: (bool value) {
-                setState(() => Prefs().onlySyncWhenWifi = value);
-              },
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.settingsSyncCompletedToast),
-              description: Text(t.syncCompletionHint),
-              leading: const Icon(Icons.notifications),
-              initialValue: Prefs().syncCompletedToast,
-              onToggle: (bool value) {
-                setState(() => Prefs().syncCompletedToast = value);
-              },
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.settingsSyncAutoSync),
-              description: Text(t.syncAutoHint),
-              leading: const Icon(Icons.sync),
-              initialValue: Prefs().autoSync,
-              enabled: enabled,
-              onToggle: (bool value) {
-                setState(() => Prefs().autoSync = value);
-                if (value && enabled) {
-                  ref.read(syncProvider.notifier).startEventStream();
-                } else {
-                  ref.read(syncProvider.notifier).stopEventStream();
+              title: Text(t.cloudCopies),
+              description: Text(t.cloudCopiesHelp),
+              leading: const Icon(Icons.cloud_download_outlined),
+              enabled: !syncing && backup == null,
+              onPressed: (ctx) async {
+                final messenger = ScaffoldMessenger.of(context);
+                final selected = await Navigator.push<String>(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => SavedLibrariesPage(
+                            load: LibraryWorkspace.savedLibraries,
+                            current: LibraryWorkspace.scope,
+                            clean: enabled
+                                ? ref
+                                    .read(syncProvider.notifier)
+                                    .cleanVerifiedBooks
+                                : null)));
+                if (selected == null || !mounted) return;
+                final sync = ref.read(syncProvider.notifier);
+                if (!LibraryWorkspace.beginChange(busy: sync.busyWithLibrary)) {
+                  messenger
+                      .showSnackBar(SnackBar(content: Text(t.webdavSyncing)));
+                  return;
+                }
+                try {
+                  await LibraryWorkspace.scheduleOffline(selected);
+                  sync.stopEventStream();
+                  SyncClientFactory.resetCurrentClient();
+                  if (mounted) setState(() {});
+                } catch (_) {
+                  if (mounted && messenger.mounted) {
+                    messenger
+                        .showSnackBar(SnackBar(content: Text(t.commonFailed)));
+                  }
+                } finally {
+                  LibraryWorkspace.finishChange();
                 }
               },
             ),
-            SettingsTile.switchTile(
-              title: Text(t.syncComicFilesTitle),
-              description: Text(t.syncComicFilesHint),
-              leading: const Icon(Icons.collections_bookmark_outlined),
-              initialValue: Prefs().syncComicFiles,
-              enabled: enabled,
-              onToggle: (value) =>
-                  setState(() => Prefs().syncComicFiles = value),
-            ),
-            SettingsTile.navigation(
-              title: Text(t.restoreBackup),
-              leading: const Icon(Icons.restore),
-              enabled: backup == null,
-              onPressed: (_) => ref
-                  .read(syncProvider.notifier)
-                  .showBackupManagementDialog(context),
-            ),
+            if (cloud)
+              SettingsTile.navigation(
+                title: Text(t.cloudReturnLocal),
+                description: Text(t.cloudPaused),
+                enabled: !syncing && backup == null,
+                leading: const Icon(Icons.phone_android_outlined),
+                onPressed: (context) async {
+                  if (!LibraryWorkspace.beginChange(
+                      busy: ref.read(syncProvider.notifier).busyWithLibrary)) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(t.webdavSyncing)));
+                    return;
+                  }
+                  try {
+                    await LibraryWorkspace.scheduleLocal();
+                    SyncClientFactory.resetCurrentClient();
+                  } finally {
+                    LibraryWorkspace.finishChange();
+                  }
+                  if (mounted) {
+                    ref.read(syncProvider.notifier).stopEventStream();
+                    setState(() {});
+                  }
+                },
+              ),
+            if (hasToken)
+              SettingsTile.navigation(
+                title: Text(t.cloudSignOut),
+                enabled: !syncing && backup == null,
+                leading: const Icon(Icons.logout_outlined),
+                onPressed: (_) => _signOutCloud(),
+              ),
+            if (cloud) ...[
+              SettingsTile.navigation(
+                title: Text(t.settingsSyncWebdavSyncNow),
+                leading: const Icon(Icons.sync_alt),
+                enabled: enabled && !syncing,
+                description: syncing ? Text(t.webdavSyncing) : null,
+                onPressed: (_) => requestManualSync(ref),
+              ),
+              SettingsTile.switchTile(
+                title: Text(t.webdavOnlyWifi),
+                leading: const Icon(Icons.wifi),
+                initialValue: Prefs().onlySyncWhenWifi,
+                onToggle: (bool value) {
+                  setState(() => Prefs().onlySyncWhenWifi = value);
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(t.settingsSyncCompletedToast),
+                description: Text(t.syncCompletionHint),
+                leading: const Icon(Icons.notifications),
+                initialValue: Prefs().syncCompletedToast,
+                onToggle: (bool value) {
+                  setState(() => Prefs().syncCompletedToast = value);
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(t.settingsSyncAutoSync),
+                description: Text(t.syncAutoHint),
+                leading: const Icon(Icons.sync),
+                initialValue: Prefs().autoSync,
+                enabled: enabled,
+                onToggle: (bool value) {
+                  setState(() => Prefs().autoSync = value);
+                  if (value && enabled) {
+                    ref.read(syncProvider.notifier).startEventStream();
+                  } else {
+                    ref.read(syncProvider.notifier).stopEventStream();
+                  }
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(t.syncComicFilesTitle),
+                description: Text(t.syncComicFilesHint),
+                leading: const Icon(Icons.collections_bookmark_outlined),
+                initialValue: Prefs().syncComicFiles,
+                enabled: enabled,
+                onToggle: (value) =>
+                    setState(() => Prefs().syncComicFiles = value),
+              ),
+            ],
+            if (!cloud)
+              SettingsTile.navigation(
+                title: Text(t.restoreBackup),
+                leading: const Icon(Icons.restore),
+                enabled: backup == null,
+                onPressed: (_) => _backup(_BackupAction.database),
+              ),
           ],
         ),
-        SettingsSection(
-          title: Text(t.syncV2SectionTitle),
-          tiles: [
-            SettingsTile.navigation(
-              title: Text(t.syncPreferenceTitle),
-              description: Text(t.syncPreferenceAbout),
-              leading: const Icon(Icons.tune),
-              enabled: ReadingData.account != null,
-              onPressed: (context) => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const PreferenceSyncPage(),
+        if (cloud)
+          SettingsSection(
+            title: Text(t.syncV2SectionTitle),
+            tiles: [
+              SettingsTile.navigation(
+                title: Text(t.cloudServicesTitle),
+                description: Text(cloudServicesSummary(t)),
+                leading: const Icon(Icons.cloud_queue),
+                onPressed: (context) async {
+                  await Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const CloudServicesPage(),
+                  ));
+                  if (mounted) setState(() {});
+                },
+              ),
+              SettingsTile.navigation(
+                title: Text(t.syncPreferenceTitle),
+                description: Text(t.syncPreferenceAbout),
+                leading: const Icon(Icons.tune),
+                enabled: ReadingData.account != null,
+                onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const PreferenceSyncPage(),
+                  ),
                 ),
               ),
-            ),
-            SettingsTile.navigation(
-              title: Text(t.syncCheckFiles),
-              leading: const Icon(Icons.fact_check_outlined),
-              enabled: enabled,
-              onPressed: (_) =>
-                  ref.read(syncProvider.notifier).checkLibraryFiles(),
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.syncV2AiHistoryTitle),
-              description: Text(t.syncV2AiHistorySubtitle),
-              leading: const Icon(Icons.auto_awesome_outlined),
-              initialValue: Prefs().syncAiHistory,
-              enabled: enabled,
-              onToggle: (bool value) {
-                setState(() => Prefs().syncAiHistory = value);
-              },
-            ),
-            SettingsTile.navigation(
-              title: Text(t.vectorCloud),
-              leading: const Icon(Icons.cloud_sync_outlined),
-              onPressed: (context) => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const CloudIndexesPage(),
+              SettingsTile.navigation(
+                title: Text(t.syncCheckFiles),
+                leading: const Icon(Icons.fact_check_outlined),
+                enabled: enabled,
+                onPressed: (_) =>
+                    ref.read(syncProvider.notifier).checkLibraryFiles(),
+              ),
+              SettingsTile.switchTile(
+                title: Text(t.syncV2AiHistoryTitle),
+                description: Text(t.syncV2AiHistorySubtitle),
+                leading: const Icon(Icons.auto_awesome_outlined),
+                initialValue: Prefs().syncAiHistory,
+                enabled: enabled,
+                onToggle: (bool value) {
+                  setState(() => Prefs().syncAiHistory = value);
+                },
+              ),
+              SettingsTile.navigation(
+                title: Text(t.vectorCloud),
+                leading: const Icon(Icons.cloud_sync_outlined),
+                onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const CloudIndexesPage(),
+                  ),
                 ),
               ),
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.syncV2GeneralSettingsTitle),
-              description: Text(t.syncV2GeneralSettingsSubtitle),
-              leading: const Icon(Icons.tune),
-              initialValue: Prefs().syncGeneralSettings,
-              enabled: enabled,
-              onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncGeneralSettings = value;
-                  if (!value) Prefs().syncAiApiKeys = false;
-                });
-              },
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.syncV2IncludeApiKeysTitle),
-              description: Text([
-                t.syncV2IncludeApiKeysSubtitle,
-                if (counts != null)
-                  t.syncProviderCounts(counts.remote, counts.added),
-              ].join('\n')),
-              leading: const Icon(Icons.key_outlined),
-              initialValue: Prefs().syncAiApiKeys,
-              enabled: enabled && Prefs().syncGeneralSettings,
-              onToggle: (bool value) {
-                setState(() => Prefs().syncAiApiKeys = value);
-              },
-            ),
-            SettingsTile.switchTile(
-              title: Text(t.syncV2AppearanceSettingsTitle),
-              description: Text(t.syncV2AppearanceSettingsSubtitle),
-              leading: const Icon(Icons.format_size),
-              initialValue: Prefs().syncAppearanceSettings,
-              enabled: enabled,
-              onToggle: (bool value) {
-                setState(() => Prefs().syncAppearanceSettings = value);
-              },
-            ),
-            SettingsTile.navigation(
-              title: Text(t.syncReadingData),
-              description: Text(t.syncReadingAbout),
-              leading: const Icon(Icons.library_books_outlined),
-              enabled: ReadingData.account != null,
-              onPressed: (context) => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const ReadingSyncPage(),
+              SettingsTile.navigation(
+                title: Text(t.syncReadingData),
+                description: Text(t.syncReadingAbout),
+                leading: const Icon(Icons.library_books_outlined),
+                enabled: ReadingData.account != null,
+                onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ReadingSyncPage(),
+                  ),
                 ),
               ),
-            ),
-            SettingsTile.navigation(
-              title: Text(t.syncDeviceList),
-              description: Text(t.syncV2DiagnosticsTitle),
-              leading: const Icon(Icons.monitor_heart_outlined),
-              enabled: enabled,
-              onPressed: (context) => showSyncDiagnosticsSheet(context, ref),
-            ),
-          ],
-        ),
+              SettingsTile.navigation(
+                title: Text(t.syncDeviceList),
+                description: Text(t.syncV2DiagnosticsTitle),
+                leading: const Icon(Icons.monitor_heart_outlined),
+                enabled: enabled,
+                onPressed: (context) => showSyncDiagnosticsSheet(context, ref),
+              ),
+            ],
+          ),
         SettingsSection(
           title: Text(t.exportAndImport),
           tiles: [
@@ -322,28 +402,106 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                   backup == _BackupAction.exporting ? Text(t.exporting) : null,
               onPressed: (_) => _backup(_BackupAction.exporting),
             ),
-            SettingsTile.navigation(
-              title: Text(t.exportAndImportImport),
-              leading: const Icon(Icons.cloud_download),
-              enabled: backup == null,
-              description:
-                  backup == _BackupAction.importing ? Text(t.importing) : null,
-              onPressed: (_) => _backup(_BackupAction.importing),
-            ),
+            if (!cloud)
+              SettingsTile.navigation(
+                title: Text(t.exportAndImportImport),
+                leading: const Icon(Icons.cloud_download),
+                enabled: backup == null,
+                description: backup == _BackupAction.importing
+                    ? Text(t.importing)
+                    : null,
+                onPressed: (_) => _backup(_BackupAction.importing),
+              ),
           ],
         ),
       ],
     );
   }
 
+  bool get _canRestore =>
+      taskPageVisible(context) &&
+      !LibraryWorkspace.cloud &&
+      !LibraryWorkspace.transferBlocked;
+
+  Future<void> _showBackupManagementDialog(L10n t) async {
+    final sync = ref.read(syncProvider.notifier);
+    while (mounted && _canRestore) {
+      final backups = await sync.getAvailableBackups();
+      if (!mounted || !_canRestore) return;
+      final selected = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(t.databaseBackupManagement),
+          scrollable: true,
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(t.availableBackups),
+                const SizedBox(height: 12),
+                if (backups.isEmpty)
+                  Text(t.noBackupsAvailable)
+                else
+                  SizedBox(
+                    height: 200,
+                    child: ListView.builder(
+                      itemCount: backups.length,
+                      itemBuilder: (_, index) {
+                        final backup = backups[index];
+                        final timestamp = path
+                            .basenameWithoutExtension(backup)
+                            .replaceFirst('backup_database_', '');
+                        return ListTile(
+                          title: Text(timestamp),
+                          trailing: ElevatedButton(
+                            onPressed: () {
+                              if (taskPageVisible(dialog)) {
+                                Navigator.pop(dialog, backup);
+                              }
+                            },
+                            child: Text(t.restore),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(t.commonCancel),
+            ),
+          ],
+        ),
+      );
+      if (selected == null || !mounted || !_canRestore) return;
+      final confirmed =
+          await DatabaseSyncManager.confirmRestore(context, selected);
+      if (!mounted || !_canRestore) return;
+      if (!confirmed) continue;
+      await runBackupStep(context, t.importing,
+          () => sync.restoreDatabaseBackup(selected));
+      if (mounted && _canRestore) AnxToast.show(t.restoreSuccess);
+      return;
+    }
+  }
+
   Future<void> _backup(_BackupAction action) async {
     if (!mounted || !taskPageVisible(context)) return;
+    if (action != _BackupAction.exporting && !_canRestore) return;
     final active = ref.read(_backupAction.notifier);
     if (active.state != null) return;
     active.state = action;
     final t = L10n.of(context);
     Directory? job;
     try {
+      if (action == _BackupAction.database) {
+        await _showBackupManagementDialog(t);
+        return;
+      }
       if (action == _BackupAction.exporting) {
         final summary = await BackupFileSummary.read(
             await DBHelper().database, await getAnxDocumentDir());
@@ -391,7 +549,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         allowedExtensions: const ['zip'],
       );
       if (!mounted ||
-          !taskPageVisible(context) ||
+          !_canRestore ||
           result == null ||
           result.files.isEmpty) {
         return;
@@ -403,7 +561,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         }
         return;
       }
-      if (!mounted || !taskPageVisible(context)) return;
+      if (!mounted || !_canRestore) return;
       final ready = await runBackupStep(context, t.importing, () async {
         job = await (await getAnxTempDir()).createTemp('anx-import-');
         await compute(extractZipFile, {
@@ -411,19 +569,20 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
           'destinationPath': job!.path,
         });
       });
-      if (!ready || !mounted || !taskPageVisible(context)) return;
+      if (!ready || !mounted || !_canRestore) return;
       final confirmed = await DatabaseSyncManager.confirmRestore(
           context, path.join(job!.path, 'databases', 'app_database.db'),
           full: true);
-      if (!mounted || !confirmed || !taskPageVisible(context)) return;
+      if (!confirmed || !mounted || !_canRestore) return;
+      final sync = ref.read(syncProvider.notifier);
       int? skipped;
       await runBackupStep(
           context,
           t.importing,
-          () => Sync().restoreLibrary(() async {
+          () => sync.restoreLibrary(() async {
                 skipped = await restoreLibraryBackup(job!);
               }));
-      if (navigatorKey.currentContext == null) return;
+      if (!mounted || !_canRestore || navigatorKey.currentContext == null) return;
       final message = switch (skipped) {
         null => t.importUnreadablePreferences,
         0 => t.importSuccessRestartApp,
@@ -432,10 +591,15 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       AnxToast.show(message, duration: skipped == 0 ? 2000 : 5000);
     } catch (e) {
       AnxLog.warning('Backup ${action.name} failed (${e.runtimeType})');
-      if (navigatorKey.currentContext != null) {
-        AnxToast.show(action == _BackupAction.exporting
-            ? t.backupExportFailed
-            : t.importFailed(e.toString()));
+      if (navigatorKey.currentContext != null &&
+          (action == _BackupAction.exporting || (mounted && _canRestore))) {
+        AnxToast.show(e is LibraryRestoreUnavailable
+            ? t.restoreBusy
+            : switch (action) {
+                _BackupAction.exporting => t.backupExportFailed,
+                _BackupAction.database => t.commonFailed,
+                _BackupAction.importing => t.importFailed(e.toString()),
+              });
       }
     } finally {
       try {
@@ -471,6 +635,7 @@ Future<bool> showAnxCloudLoginDialog(
   var busy = false;
 
   final loggedIn = await showDialog<bool>(
+    barrierDismissible: false,
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) {
@@ -479,7 +644,7 @@ Future<bool> showAnxCloudLoginDialog(
           if (!CloudSyncClient.isValidServerUrl(url)) {
             setDialogState(() {
               statusOk = false;
-              statusText = 'Please enter a valid http(s):// server URL.';
+              statusText = t.cloudInvalidAddress;
             });
             return;
           }
@@ -491,16 +656,16 @@ Future<bool> showAnxCloudLoginDialog(
             final info = await CloudSyncClient.checkHealth(url);
             if (!ctx.mounted) return;
             setDialogState(() {
-              statusOk = info.status == 'ok';
+              statusOk = info.configured && info.status == 'ok';
               statusText = info.configured
-                  ? 'Anx Cloud v${info.version} (${info.libraryId.substring(0, info.libraryId.length.clamp(0, 8))})'
-                  : 'Server reachable, but password not initialized yet.';
+                  ? 'Anx Cloud v${info.version}'
+                  : t.cloudNotReady;
             });
           } catch (e) {
             if (!ctx.mounted) return;
             setDialogState(() {
               statusOk = false;
-              statusText = e.toString();
+              statusText = t.webdavConnectionFailed;
             });
           } finally {
             if (ctx.mounted) setDialogState(() => busy = false);
@@ -509,12 +674,20 @@ Future<bool> showAnxCloudLoginDialog(
 
         Future<void> connect() async {
           final url = urlController.text.trim();
+          if (busy) return;
           final password = passwordController.text;
           final devName = deviceNameController.text.trim();
           if (!CloudSyncClient.isValidServerUrl(url)) {
             setDialogState(() {
               statusOk = false;
-              statusText = 'Please enter a valid http(s):// server URL.';
+              statusText = t.cloudInvalidAddress;
+            });
+            return;
+          }
+          if (devName.length > 80) {
+            setDialogState(() {
+              statusOk = false;
+              statusText = t.cloudDeviceNameLength;
             });
             return;
           }
@@ -529,28 +702,169 @@ Future<bool> showAnxCloudLoginDialog(
             busy = true;
             statusText = null;
           });
+          final sync = ref.read(syncProvider.notifier);
+          if (!LibraryWorkspace.beginChange(busy: sync.busyWithLibrary)) {
+            setDialogState(() {
+              busy = false;
+              statusOk = false;
+              statusText = t.webdavSyncing;
+            });
+            return;
+          }
           try {
-            final notifier = ref.read(syncProvider.notifier);
-            final existingId = await notifier.getLocalDeviceId();
+            if (AnxPlatform.isAndroid &&
+                await const MethodChannel('com.anxcye.anx_reader/library')
+                        .invokeMethod<bool>('supportsIsolatedWebView') !=
+                    true) {
+              if (ctx.mounted)
+                setDialogState(() {
+                  statusOk = false;
+                  statusText = t.cloudWebViewUpdate;
+                });
+              return;
+            }
+            final preview = await CloudSyncClient.previewLibrary(
+                url: url, password: password);
+            if (!ctx.mounted) return;
+            final books = (preview['sampleTitles'] as List)
+                .whereType<String>()
+                .join(' · ');
+            final size =
+                ((preview['fileBytes'] as int) / 1048576).toStringAsFixed(1);
+            final accepted = await showDialog<String>(
+              context: ctx,
+              builder: (confirm) => AlertDialog(
+                scrollable: true,
+                title: Text(t.cloudPreview),
+                content: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(url, style: Theme.of(confirm).textTheme.titleMedium),
+                      const SizedBox(height: 12),
+                      Text(
+                          '${t.cloudBooks} ${preview['bookCount']} · $size MB'),
+                      if (books.isNotEmpty)
+                        Text(books,
+                            maxLines: 3, overflow: TextOverflow.ellipsis),
+                      Text('${t.syncV2DeviceNameTitle} · $devName'),
+                      const SizedBox(height: 18),
+                      Text(t.cloudSeparate),
+                    ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(confirm),
+                      child: Text(t.commonCancel)),
+                  if (!LibraryWorkspace.cloud &&
+                      preview['supportsBookCopy'] == true)
+                    TextButton(
+                        onPressed: () => Navigator.pop(confirm, 'choose'),
+                        child: Text(t.cloudChoose)),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(confirm, 'open'),
+                      child: Text(t.cloudOpenNext)),
+                ],
+              ),
+            );
+            if (!ctx.mounted || accepted == null) return;
+            LibraryCopy? plan;
+            Set<String>? selected;
+            if (accepted == 'choose') {
+              // The ordinary sign-in preview stays small even for large libraries.
+              final catalog = await CloudSyncClient.previewLibrary(
+                  url: url, password: password, copyCatalog: true);
+              if (catalog['libraryId'] != preview['libraryId'] ||
+                  catalog['generation'] != preview['generation']) {
+                throw StateError('Cloud library changed');
+              }
+              plan = await LibraryCopy.preview(await DBHelper().database,
+                  await getAnxDocumentsPath(), {...catalog, 'url': url});
+              if (!ctx.mounted) return;
+              selected = await Navigator.of(ctx).push<Set<String>>(
+                  MaterialPageRoute(
+                      fullscreenDialog: true,
+                      builder: (_) => LibraryCopyPicker(
+                          items: plan!.items, destination: url)));
+              if (!ctx.mounted || selected == null || selected.isEmpty) return;
+            }
+            if (sync.busyWithLibrary) {
+              setDialogState(() {
+                statusOk = false;
+                statusText = t.webdavSyncing;
+              });
+              return;
+            }
             final res = await CloudSyncClient.loginDevice(
               url: url,
               password: password,
-              deviceId: existingId,
+              preview: preview,
+              deviceId: await LibraryWorkspace.deviceId(),
               deviceName: devName.isEmpty ? AnxPlatform.type.name : devName,
               platform: AnxPlatform.type.name,
             );
+            if (!ctx.mounted) return;
             passwordController.clear();
-            if (devName.isNotEmpty) {
-              await notifier.setLocalDeviceName(devName);
+            if (plan != null && selected != null) {
+              final client = CloudSyncClient(
+                  baseUrl: res.baseUrl,
+                  token: res.token,
+                  deviceId: res.deviceId,
+                  libraryId: res.libraryId,
+                  generation: res.generation);
+              try {
+                final total = selected.length;
+                void progress(int count) {
+                  if (ctx.mounted) {
+                    setDialogState(() {
+                      statusOk = true;
+                      statusText = '${t.cloudCopySending} · $count / $total';
+                    });
+                  }
+                }
+
+                progress(0);
+                final result =
+                    await plan.copy(client, selected, progress: progress);
+                if (!ctx.mounted) return;
+                await showDialog<void>(
+                    context: ctx,
+                    builder: (c) => AlertDialog(
+                            scrollable: true,
+                            title: Text(t.cloudChoose),
+                            content: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                      '${t.cloudCopyDone} · ${result.copied.length}'),
+                                  if (result.skipped.isNotEmpty) ...[
+                                    Text(
+                                        '${t.cloudCopySkipped} · ${result.skipped.length}'),
+                                    Text(result.skipped.join('、'))
+                                  ],
+                                  if (result.failed.isNotEmpty) ...[
+                                    Text(
+                                        '${t.cloudCopyFailed} · ${result.failed.length}',
+                                        style: TextStyle(
+                                            color:
+                                                Theme.of(c).colorScheme.error)),
+                                    Text(result.failed.join('、')),
+                                    Text(t.cloudCopyRetry)
+                                  ],
+                                  const SizedBox(height: 8),
+                                  Text(t.cloudSeparate),
+                                ]),
+                            actions: [
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(c),
+                                  child: Text(t.commonOk))
+                            ]));
+              } finally {
+                client.close();
+              }
             }
-            Prefs().saveCloudSyncConfig(
-              url: res.baseUrl,
-              deviceId: res.deviceId,
-              token: res.token,
-              libraryId: res.libraryId,
-            );
-            Prefs().saveCloudSyncEnabled(true);
-            SyncClientFactory.initializeCurrentClient();
+            await LibraryWorkspace.scheduleCloud(res.config,
+                deviceName: devName.isEmpty ? AnxPlatform.type.name : devName);
+            SyncClientFactory.resetCurrentClient();
+            if (ctx.mounted) ref.read(syncProvider.notifier).stopEventStream();
             if (ctx.mounted) Navigator.pop(ctx, true);
           } catch (e) {
             if (!ctx.mounted) return;
@@ -558,85 +872,88 @@ Future<bool> showAnxCloudLoginDialog(
               statusOk = false;
               statusText = e is CloudAuthRevokedException
                   ? t.syncV2ErrorAccess
-                  : e.toString();
+                  : t.webdavConnectionFailed;
             });
           } finally {
+            LibraryWorkspace.finishChange();
             if (ctx.mounted) setDialogState(() => busy = false);
           }
         }
 
-        return AlertDialog(
-          title: const Text('Anx Cloud'),
-          scrollable: true,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: urlController,
-                enabled: !busy,
-                keyboardType: TextInputType.url,
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  labelText: t.settingsSyncWebdavUrl,
-                  hintText: 'https://read.example.com',
-                ),
+        return PopScope(
+            canPop: !busy,
+            child: AlertDialog(
+              title: const Text('Anx Cloud'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: urlController,
+                    enabled: !busy,
+                    keyboardType: TextInputType.url,
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      labelText: t.settingsSyncWebdavUrl,
+                      hintText: 'https://read.example.com',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: deviceNameController,
+                    enabled: !busy,
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      labelText: t.syncV2DeviceNameTitle,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: passwordController,
+                    enabled: !busy,
+                    obscureText: true,
+                    onSubmitted: (_) => connect(),
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      labelText: t.settingsSyncWebdavPassword,
+                    ),
+                  ),
+                  if (statusText != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      statusText!,
+                      style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                            color: statusOk
+                                ? Theme.of(ctx).colorScheme.primary
+                                : Theme.of(ctx).colorScheme.error,
+                          ),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: deviceNameController,
-                enabled: !busy,
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  labelText: t.syncV2DeviceNameTitle,
+              actions: [
+                TextButton.icon(
+                  onPressed: busy ? null : testServer,
+                  icon: const Icon(Icons.wifi_find),
+                  label: Text(t.settingsSyncWebdavTestConnection),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: passwordController,
-                enabled: !busy,
-                obscureText: true,
-                onSubmitted: (_) => connect(),
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  labelText: t.settingsSyncWebdavPassword,
+                TextButton(
+                  onPressed: busy ? null : () => Navigator.pop(ctx, false),
+                  child: Text(t.commonCancel),
                 ),
-              ),
-              if (statusText != null) ...[
-                const SizedBox(height: 12),
-                Text(
-                  statusText!,
-                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                        color: statusOk
-                            ? Theme.of(ctx).colorScheme.primary
-                            : Theme.of(ctx).colorScheme.error,
-                      ),
+                FilledButton(
+                  onPressed: busy ? null : connect,
+                  child: busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(t.cloudPreview),
                 ),
               ],
-            ],
-          ),
-          actions: [
-            TextButton.icon(
-              onPressed: busy ? null : testServer,
-              icon: const Icon(Icons.wifi_find),
-              label: Text(t.settingsSyncWebdavTestConnection),
-            ),
-            TextButton(
-              onPressed: busy ? null : () => Navigator.pop(ctx, false),
-              child: Text(t.commonCancel),
-            ),
-            FilledButton(
-              onPressed: busy ? null : connect,
-              child: busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Text(t.commonSave),
-            ),
-          ],
-        );
+            ));
       },
     ),
   );
@@ -645,17 +962,7 @@ Future<bool> showAnxCloudLoginDialog(
   passwordController.dispose();
   deviceNameController.dispose();
 
-  if (loggedIn == true) {
-    final notifier = ref.read(syncProvider.notifier);
-    await notifier.startEventStream();
-    await notifier.syncData(
-      SyncDirection.both,
-      null,
-      trigger: SyncTrigger.manual,
-    );
-    return true;
-  }
-  return false;
+  return loggedIn == true;
 }
 
 Future<bool> runBackupStep(

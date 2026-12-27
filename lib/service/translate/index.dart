@@ -5,6 +5,7 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/config/config_item.dart';
 import 'package:anx_reader/service/translate/ai.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/service/translate/deepl.dart';
 import 'package:anx_reader/service/translate/google_api.dart';
 import 'package:anx_reader/service/translate/microsoft_api.dart';
@@ -39,6 +40,11 @@ enum TranslateService {
         return AiTranslateProvider();
     }
   }
+
+  TranslateServiceProvider get effectiveProvider =>
+      CloudTranslateProvider.scope == null
+          ? provider
+          : CloudTranslateProvider(this);
 
   /// Get the display label from the provider.
   String getLabel(BuildContext context) => provider.getLabel(context);
@@ -276,14 +282,14 @@ abstract class ApiTranslateProvider extends TranslateServiceProvider {
 Widget translateText(String text,
     {TranslateService? service, String? contextText}) {
   service ??= Prefs().translateService;
-  if (service.isRemoved) {
+  if (CloudTranslateProvider.scope == null && service.isRemoved) {
     return Builder(
         builder: (context) => Text(L10n.of(context).readerTranslationMissing));
   }
   final from = Prefs().translateFrom;
   final to = Prefs().translateTo;
 
-  return service.provider.translate(
+  return service.effectiveProvider.translate(
     text,
     from,
     to,
@@ -308,11 +314,13 @@ void saveTranslateServiceConfig(
 Future<String> translateTextOnly(String text,
     {TranslateService? service, String? contextText}) async {
   service ??= Prefs().translateService;
-  if (service.isRemoved) throw StateError('Translation service removed');
+  if (CloudTranslateProvider.scope == null && service.isRemoved) {
+    throw StateError('Translation service removed');
+  }
   final from = Prefs().translateFrom;
   final to = Prefs().translateTo;
 
-  return await service.provider.translateTextOnly(
+  return await service.effectiveProvider.translateTextOnly(
     text,
     from,
     to,

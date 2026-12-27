@@ -1,0 +1,654 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ArrowDown, ArrowUp, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { api, ApiError, libraryUrl, requestJson } from '../api/client';
+import type { CloudBook, CloudGroup, CloudTag } from '../api/types';
+import { BookEdition } from './BookEdition';
+import { BookReadingHistory } from './BookReadingHistory';
+import { useSharedPreferences } from '../theme/sharedPreferences';
+import { embeddedCover } from '../utils/bookCover';
+import { readable, pageLabel, root, shelfPercent, toggleKey } from '../utils/shelf';
+import { formatDuration, ShelfCover } from './BookCard';
+
+export const pill =
+  'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--anx-outline-variant)] bg-[var(--anx-surface-container)] px-3 text-[13px] disabled:opacity-50';
+export const primary =
+  'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full bg-[var(--anx-primary)] px-4 text-sm text-[var(--anx-on-primary)] disabled:opacity-50';
+export const choice = (active: boolean) =>
+  active
+    ? 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full bg-[var(--anx-primary-container)] px-3 text-[13px] font-medium text-[var(--anx-on-primary-container)]'
+    : pill;
+const field =
+  'mt-1 block w-full min-w-0 rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2.5 text-sm';
+
+export function ShelfDialog({
+  title,
+  close,
+  children,
+  busy = false,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  busy?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!busy) close();
+      }}
+      className="anx-panel m-auto max-h-[92dvh] w-[min(94vw,34rem)] overflow-y-auto p-4 text-sm shadow-xl backdrop:bg-black/40"
+    >
+      <header className="mb-3 flex items-center justify-between">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <button disabled={busy} onClick={close} className="p-2" aria-label="关闭">
+          <X size={20} />
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+export function shelfError(e: unknown) {
+  if (e instanceof ApiError) {
+    if (e.code === 'no_original_cover') return '无法从原件提取封面，尚未保存修改。请检查原件或自行选图。';
+    if (e.code === 'upload_write_failed') return '服务器未能保存文件，请检查存储空间和写入权限后重试。';
+    if (e.code === 'invalid_size' || e.code === 'upload_interrupted')
+      return '文件未传完整，请重新选择原文件并重试。';
+    if (e.code === 'invalid_book') return '文件为空、损坏或不支持此格式。';
+    if (e.code === 'different_edition') return '文件与原书内容不符，请选择相同版本的原件。';
+    if (e.code === 'has_children') return '请先移出子文件夹。';
+    if (e.code === 'duplicate') return '名称已存在，请换个名字。';
+    if (e.status === 410) return '已过 30 天恢复期，请重新导入原件。';
+    if (e.status === 413) return '文件过大，电子书最大 2 GiB，TXT 最大 32 MiB。';
+    if (e.status === 409) return '其他设备已修改内容，请重新打开核对。';
+  }
+  return '操作未完成，请检查连接和文件后重试。';
+}
+
+export function patchDetails(book: CloudBook, patch: Record<string, unknown>) {
+  return requestJson<CloudBook>('/api/books/' + encodeURIComponent(book.bookKey), {
+    method: 'PATCH',
+    body: JSON.stringify({ metaHlc: book.metaHlc, ...patch }),
+  });
+}
+
+export function TagChoice({ tag, selected, click }: { tag: CloudTag; selected: boolean; click: () => void }) {
+  return (
+    <button
+      type="button"
+      className={choice(selected) + ' max-w-full'}
+      aria-pressed={selected}
+      onClick={click}
+    >
+      <span
+        className="h-3 w-3 shrink-0 rounded-full border border-black/10"
+        style={{ background: tagColor(tag) }}
+      />
+      <span className="truncate">{tag.name}</span>
+      {selected && ' ✓'}
+    </button>
+  );
+}
+function tagColor(tag?: CloudTag) {
+  return tag?.colorValue == null
+    ? '#377e68'
+    : '#' + (tag.colorValue & 0xffffff).toString(16).padStart(6, '0');
+}
+
+async function coverImage(file: Blob) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.9);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+type DialogProps = { close: () => void; done: (message: string) => void };
+export function BookDetail({
+  book,
+  books,
+  groups,
+  tags,
+  close,
+  done,
+  open,
+}: {
+  book: CloudBook;
+  books: CloudBook[];
+  groups: CloudGroup[];
+  tags: CloudTag[];
+  open: () => void;
+} & DialogProps) {
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const prefs = useSharedPreferences('shelf');
+  const [edition, setEdition] = useState(false);
+  const [restore, setRestore] = useState(false);
+  const [newTag, setNewTag] = useState(false);
+  const [title, setTitle] = useState(book.title),
+    [author, setAuthor] = useState(book.author),
+    [description, setDescription] = useState(book.description ?? '');
+  const [rating, setRating] = useState(book.rating),
+    [groupKey, setGroup] = useState(book.groupKey),
+    [keys, setKeys] = useState(book.tagKeys);
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false),
+    [image, setImage] = useState('');
+  const original = libraryUrl('/api/books/' + encodeURIComponent(book.bookKey) + '/original');
+  const dirty =
+    title !== book.title ||
+    author !== book.author ||
+    description !== (book.description ?? '') ||
+    rating !== book.rating ||
+    groupKey !== book.groupKey ||
+    restore ||
+    image ||
+    keys !== book.tagKeys;
+  const leave = () => !dirty || window.confirm('放弃尚未保存的书籍修改？');
+  async function run(action: () => Promise<unknown>, msg: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+      done(msg);
+    } catch (e) {
+      setError(shelfError(e));
+      if (e instanceof ApiError && e.status === 409)
+        for (const key of ['books', 'groups', 'tags']) void client.invalidateQueries({ queryKey: [key] });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <ShelfDialog
+      title="书籍详情"
+      close={() => {
+        if (leave()) close();
+      }}
+      busy={busy}
+    >
+      <fieldset disabled={busy} className="min-w-0 space-y-3">
+        <div className="flex items-start gap-4">
+          <div className="w-24 shrink-0">
+            <div className="aspect-[5/7] overflow-hidden rounded-lg">
+              {image ? (
+                <img className="h-full w-full object-contain" src={image} alt="新封面" />
+              ) : (
+                <ShelfCover book={book} display={prefs.values} />
+              )}
+            </div>
+            <label className={pill + ' mt-2 w-full cursor-pointer'}>
+              {book.hasCover ? '更换封面' : '补封面'}
+              <input
+                aria-label="选择封面"
+                className="sr-only"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setBusy(true);
+                  setError('');
+                  try {
+                    setImage(await coverImage(file));
+                    setRestore(false);
+                  } catch {
+                    setError('无法读取封面，请选择 JPEG、PNG 或 WebP 图片。');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+            </label>
+            {readable(book) && (
+              <button
+                className="mt-1 min-h-9 w-full text-xs text-[var(--anx-primary)]"
+                onClick={async () => {
+                  if (restore || image) {
+                    setRestore(false);
+                    setImage('');
+                    setError('');
+                    return;
+                  }
+                  setError('');
+                  if (['mobi', 'azw3', 'fb2'].includes(book.format)) {
+                    setBusy(true);
+                    try {
+                      const blob = await embeddedCover(book);
+                      if (!blob) throw new Error();
+                      setImage(await coverImage(blob));
+                    } catch (e) {
+                      setError(
+                        e instanceof ApiError ? shelfError(e) : '无法从原件提取封面，当前封面已保留。',
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  } else {
+                    setRestore(true);
+                  }
+                }}
+              >
+                {restore || image ? '取消封面修改' : '恢复原封面'}
+              </button>
+            )}
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            <label className="block">
+              书名
+              <input className={field} value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+            <label className="block">
+              作者
+              <input className={field} value={author} onChange={(e) => setAuthor(e.target.value)} />
+            </label>
+          </div>
+        </div>
+        {restore && <p role="status">保存时将从原件重新提取封面，提取失败会保留当前封面。</p>}
+        <div className="grid grid-cols-2 gap-3">
+          <label>
+            所在文件夹
+            <select className={field} value={groupKey} onChange={(e) => setGroup(e.target.value)}>
+              <option value={root}>根目录</option>
+              {groups.map((g) => (
+                <option key={g.groupKey} value={g.groupKey}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            评分
+            <select className={field} value={rating} onChange={(e) => setRating(Number(e.target.value))}>
+              {Array.from({ length: 11 }, (_, i) => (
+                <option key={i} value={i / 2}>
+                  {i ? i / 2 + ' 星' : '未评分'}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          标签{' '}
+          {tags.map((t) => (
+            <TagChoice
+              key={t.tagKey}
+              tag={t}
+              selected={keys.includes(t.tagKey)}
+              click={() => setKeys(toggleKey(keys, t.tagKey))}
+            />
+          ))}
+          <button type="button" className={pill} onClick={() => setNewTag(true)}>
+            新建标签
+          </button>
+        </div>
+        <label className="block">
+          简介
+          <textarea
+            className={field}
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {book.convertedFromTxt ? 'TXT 转 EPUB' : book.format.toUpperCase()} · {pageLabel(book)}已读{' '}
+            {shelfPercent(book)}% · {formatDuration(book.totalReadingSeconds)}
+          </span>
+          <button
+            className="min-h-9 text-[var(--anx-primary)]"
+            onClick={() => {
+              if (leave()) navigate('/notes?book=' + encodeURIComponent(book.bookKey));
+            }}
+          >
+            {book.noteCount} 条笔记与想法 ›
+          </button>
+        </div>
+        <BookReadingHistory book={book} books={books} />
+        {!book.hasFile && (
+          <div className="rounded-xl bg-[var(--anx-primary-container)] p-3">
+            缺原件，进度和笔记已保留。导入相同版本即可补齐。
+            {book.fileMd5 && (
+              <label className={pill + ' mt-1 cursor-pointer'}>
+                补原件
+                <input
+                  aria-label="补原件"
+                  className="sr-only"
+                  type="file"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file && leave())
+                      void run(
+                        () => api.importBookFile(file, undefined, book.bookKey),
+                        '已补齐原件，保留原进度和笔记。',
+                      );
+                  }}
+                />
+              </label>
+            )}
+          </div>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <footer className="flex flex-wrap items-center gap-2">
+          {book.hasFile && (
+            <a
+              href={original}
+              download={
+                title +
+                (book.convertedFromTxt
+                  ? '.txt'
+                  : book.filePath.endsWith('.fb2.zip')
+                    ? '.fb2.zip'
+                    : '.' + (book.filePath.split('.').pop() || book.format))
+              }
+              className={pill}
+            >
+              下载原件
+            </a>
+          )}
+          {!book.isDeleted && book.format !== 'cbz' && (
+            <button
+              className={pill}
+              onClick={() => (dirty ? setError('请先保存书籍修改，再另存新版。') : setEdition(true))}
+            >
+              另存新版
+            </button>
+          )}
+          {readable(book) && (
+            <button
+              className={pill}
+              onClick={() => {
+                if (leave()) open();
+              }}
+            >
+              打开阅读
+            </button>
+          )}
+          <button
+            className={primary + ' ml-auto'}
+            disabled={!title.trim() || !dirty}
+            onClick={() =>
+              void run(
+                () =>
+                  patchDetails(book, {
+                    title: title.trim(),
+                    author,
+                    description,
+                    rating,
+                    groupKey,
+                    ...(image || restore
+                      ? {
+                          coverJpeg: image.split(',')[1],
+                          restoreCover: restore,
+                          expectedFileSha256: book.fileSha256 ?? null,
+                          expectedCoverSha256: book.coverSha256 ?? null,
+                        }
+                      : {}),
+                    addTags: keys.filter((k) => !book.tagKeys.includes(k)),
+                    removeTags: book.tagKeys.filter((k) => !keys.includes(k)),
+                  }),
+                '已保存书籍详情。',
+              )
+            }
+          >
+            {busy ? '正在处理…' : '保存修改'}
+          </button>
+        </footer>
+      </fieldset>
+      {edition && <BookEdition book={book} done={done} close={() => setEdition(false)} />}
+      {newTag && (
+        <TaxonEditor
+          target={{ kind: 'tags' }}
+          close={() => setNewTag(false)}
+          createdTag={(tag) => {
+            setKeys((previous) => [...new Set([...previous, tag.tagKey])]);
+            client.setQueryData<{ tags: CloudTag[] }>(
+              ['tags'],
+              (data) =>
+                data && {
+                  tags: [...data.tags.filter((t) => t.tagKey !== tag.tagKey), tag],
+                },
+            );
+          }}
+          done={() => {
+            setNewTag(false);
+            void client.invalidateQueries({ queryKey: ['tags'] });
+          }}
+        />
+      )}
+    </ShelfDialog>
+  );
+}
+
+export type Taxon =
+  { kind: 'tags'; item?: CloudTag } | { kind: 'groups'; item?: CloudGroup; books?: CloudBook[] };
+export function TaxonEditor({
+  target,
+  close,
+  done,
+  createdTag,
+}: { target: Taxon; createdTag?: (tag: CloudTag) => void } & DialogProps) {
+  const { kind, item } = target;
+  const client = useQueryClient();
+  const tag = kind === 'tags',
+    label = tag ? '标签' : '文件夹';
+  const [name, setName] = useState(item?.name ?? ''),
+    [color, setColor] = useState(tagColor(tag ? item : undefined));
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  async function submit(remove = false) {
+    if (
+      remove &&
+      !window.confirm(
+        '删除「' +
+          item?.name +
+          '」？' +
+          (tag
+            ? '将从全库 ' + (item?.bookCount ?? '未知数量的') + ' 本书移除此标签（含最近删除）。'
+            : '其中的书会回到根目录。'),
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      const url = '/api/' + kind + (item ? '/' + encodeURIComponent(tag ? item.tagKey : item.groupKey) : '');
+      const result = await requestJson<CloudTag>(url, {
+        method: remove ? 'DELETE' : item ? 'PATCH' : 'POST',
+        body: JSON.stringify({
+          name: remove ? item?.name : name.trim(),
+          hlc: item?.hlc,
+          ...(tag && remove ? { bookCount: item?.bookCount, usageSeq: item?.usageSeq } : {}),
+          books:
+            !tag && target.books
+              ? Object.fromEntries(target.books.map((b) => [b.bookKey, b.metaHlc]))
+              : undefined,
+          colorValue: tag ? parseInt('ff' + color.slice(1), 16) : undefined,
+        }),
+      });
+      if (tag && !item) createdTag?.(result);
+      done(label + (remove ? '已删除' : '已保存'));
+    } catch (e) {
+      setError(shelfError(e));
+      if (e instanceof ApiError && e.status === 409)
+        for (const key of ['books', 'groups', 'tags']) void client.invalidateQueries({ queryKey: [key] });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <ShelfDialog title={(item ? '编辑' : '新建') + label} close={close} busy={busy}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+        className="space-y-4"
+      >
+        {!tag && target.books && (
+          <p className="[overflow-wrap:anywhere]">
+            将{target.books.map((b) => '《' + b.title + '》').join('和')}移入新文件夹。
+          </p>
+        )}
+        <label className="block">
+          {label}名
+          <input
+            className={field}
+            autoFocus
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        {tag && (
+          <label className="flex items-center gap-3">
+            标签颜色
+            <input type="color" value={color} onChange={(e) => setColor(e.target.value)} />
+          </label>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="flex justify-between">
+          {item && (
+            <button type="button" disabled={busy} onClick={() => void submit(true)} className={pill}>
+              删除{label}
+            </button>
+          )}
+          <button className={primary + ' ml-auto'} disabled={busy || !name.trim()}>
+            保存
+          </button>
+        </div>
+      </form>
+    </ShelfDialog>
+  );
+}
+
+export function saveOrder(folder: CloudGroup, keys: string[]) {
+  return requestJson('/api/groups/' + encodeURIComponent(folder.groupKey), {
+    method: 'PATCH',
+    body: JSON.stringify({
+      manualOrder: JSON.stringify(keys),
+      checkMembers: keys.length > 0,
+      hlc: folder.hlc,
+    }),
+  });
+}
+
+export function FolderOrder({
+  folder,
+  books,
+  done,
+  close,
+}: DialogProps & { folder: CloudGroup; books: CloudBook[] }) {
+  const [rows, setRows] = useState(books);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const client = useQueryClient();
+  function move(from: number, to: number) {
+    if (from < 0 || from === to || busy) return;
+    const next = [...rows];
+    next.splice(to, 0, ...next.splice(from, 1));
+    setRows(next);
+  }
+  async function submit(reset: boolean) {
+    setBusy(true);
+    try {
+      await saveOrder(folder, reset ? [] : rows.map((b) => b.bookKey));
+      done(reset ? '已恢复书架排序。' : '已保存文件夹顺序。');
+    } catch (e) {
+      setError(shelfError(e));
+      void client.invalidateQueries({ queryKey: ['groups'] });
+      void client.invalidateQueries({ queryKey: ['books'] });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <ShelfDialog title="手动排序" close={close} busy={busy}>
+      <p className="mb-2 [overflow-wrap:anywhere]">
+        {folder.name} · 全部 {rows.length} 本。当前筛选不影响此列表。
+      </p>
+      <ol className="max-h-[55dvh] overflow-y-auto">
+        {rows.map((book, i) => (
+          <li
+            key={book.bookKey}
+            draggable={!busy}
+            onDragStart={(e) => e.dataTransfer.setData('application/x-anx-folder-volume', book.bookKey)}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              move(
+                rows.findIndex(
+                  (b) => b.bookKey === e.dataTransfer.getData('application/x-anx-folder-volume'),
+                ),
+                i,
+              );
+            }}
+            className="flex items-center gap-2 border-b border-[var(--anx-outline-variant)]"
+          >
+            <span className="tabular-nums opacity-70">{i + 1}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{book.title}</span>
+            <button
+              className="p-3 disabled:opacity-30"
+              disabled={!i || busy}
+              aria-label="前移"
+              onClick={() => move(i, i - 1)}
+            >
+              <ArrowUp size={16} />
+            </button>
+            <button
+              className="p-3 disabled:opacity-30"
+              disabled={i === rows.length - 1 || busy}
+              aria-label="后移"
+              onClick={() => move(i, i + 1)}
+            >
+              <ArrowDown size={16} />
+            </button>
+          </li>
+        ))}
+      </ol>
+      {error && <p role="alert">{error}</p>}
+      <footer className="mt-3 flex flex-wrap justify-end gap-2">
+        {folder.manualOrder && folder.manualOrder !== '[]' && (
+          <button disabled={busy} className={pill + ' mr-auto'} onClick={() => void submit(true)}>
+            恢复书架排序
+          </button>
+        )}
+        <button disabled={busy} className={pill} onClick={close}>
+          取消
+        </button>
+        <button disabled={busy} className={primary} onClick={() => void submit(false)}>
+          保存顺序
+        </button>
+      </footer>
+    </ShelfDialog>
+  );
+}

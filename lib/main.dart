@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:io';
 
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -10,6 +11,7 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/window_geometry.dart';
 import 'package:anx_reader/page/home_page.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/page/migration_page.dart';
 import 'package:anx_reader/page/reading_page.dart' show epubPlayerKey;
 import 'package:anx_reader/service/book_player/book_player_server.dart';
@@ -119,7 +121,8 @@ class AppAppearance extends StatelessWidget {
   Widget build(BuildContext context) {
     final systemReduced = MediaQuery.disableAnimationsOf(context);
     return provider.Selector<Prefs, (Locale?, ThemeMode, Color, bool, bool)>(
-      selector: (_, p) => (p.locale, p.themeMode, p.themeColor, p.trueDarkMode, p.eInkMode),
+      selector: (_, p) =>
+          (p.locale, p.themeMode, p.themeColor, p.trueDarkMode, p.eInkMode),
       builder: (context, values, _) =>
           builder(context, Prefs(), values.$5 || systemReduced),
     );
@@ -207,11 +210,10 @@ class _MyAppState extends ConsumerState<MyApp>
     await runWindowCloseStep(
         'stop local server', () => Server().stop(), const Duration(seconds: 3));
 
-    final environment = webViewEnvironment;
-    webViewEnvironment = null;
-    if (environment != null) {
+    final windows = WindowsWebView.current;
+    if (windows != null) {
       await runWindowCloseStep('dispose webview environment',
-          () => environment.dispose(), const Duration(seconds: 5));
+          windows.close, const Duration(seconds: 5));
     }
 
     if (AnxPlatform.isLinux) {
@@ -278,8 +280,12 @@ class _MyAppState extends ConsumerState<MyApp>
                 : ScrollConfiguration.of(context)
                     .copyWith(physics: const BouncingScrollPhysics()),
             navigatorObservers: [heroineController],
-            themeAnimationDuration: reduced ? Duration.zero : kThemeAnimationDuration,
-            builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: reduced), child: child!),
+            themeAnimationDuration:
+                reduced ? Duration.zero : kThemeAnimationDuration,
+            builder: (context, child) => MediaQuery(
+                data:
+                    MediaQuery.of(context).copyWith(disableAnimations: reduced),
+                child: LibraryRestartGate(child: child!)),
             navigatorKey: navigatorKey,
             locale: prefsNotifier.locale,
             localeListResolutionCallback: _resolveLocale,
@@ -287,8 +293,10 @@ class _MyAppState extends ConsumerState<MyApp>
             supportedLocales: L10n.supportedLocales,
             title: 'Anx Reader',
             themeMode: prefsNotifier.themeMode,
-            theme: colorSchema(prefsNotifier, context, Brightness.light, reducedMotion: reduced),
-            darkTheme: colorSchema(prefsNotifier, context, Brightness.dark, reducedMotion: reduced),
+            theme: colorSchema(prefsNotifier, context, Brightness.light,
+                reducedMotion: reduced),
+            darkTheme: colorSchema(prefsNotifier, context, Brightness.dark,
+                reducedMotion: reduced),
             home: _needsMigration
                 ? _MigrationWrapper(
                     migrationCheckResult: _migrationCheckResult!)
@@ -374,4 +382,46 @@ class _MigrationWrapperState extends State<_MigrationWrapper> {
       onMigrationComplete: _onMigrationComplete,
     );
   }
+}
+
+/// Keep the old navigation tree mounted for shutdown, but exclude it from
+/// touch, keyboard focus, semantics and painting until the process restarts.
+class LibraryRestartGate extends StatelessWidget {
+  const LibraryRestartGate({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+      valueListenable: LibraryWorkspace.restartRequired,
+      child: child,
+      builder: (context, restart, content) {
+        final t = L10n.of(context);
+        return Stack(fit: StackFit.expand, children: [
+          ExcludeFocus(
+              excluding: restart,
+              child: Offstage(offstage: restart, child: content)),
+          if (restart)
+            Material(
+                child: SafeArea(
+                    child: Center(
+                        child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(28),
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.restart_alt_outlined,
+                                      size: 40),
+                                  const SizedBox(height: 16),
+                                  Text(t.cloudReopen,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium),
+                                  if (LibraryWorkspace.revokePending)
+                                    Padding(
+                                        padding: const EdgeInsets.only(top: 12),
+                                        child: Text(t.cloudRevokePending,
+                                            textAlign: TextAlign.center)),
+                                ]))))),
+        ]);
+      });
 }

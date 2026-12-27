@@ -27,6 +27,9 @@ export interface ComicProgress {
 }
 
 const LEGACY_PAGE_CFI_RE = /^epubcfi\(\/6\/(\d+)(?:!.*)?\)$/;
+// Native standalone notes have a stable ID in place of a passage anchor.
+export const isIndependentNote = (cfi: string) => /^ai-note:\d+$/.test(cfi);
+
 export const PDF_DEST_PREFIX = 'pdf-dest:';
 export const PDF_SEL_PREFIX = 'pdf-sel:v1:';
 export const PDF_RECT_PREFIX = 'pdf-rect:v1:';

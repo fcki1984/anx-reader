@@ -1,0 +1,81 @@
+/* pdf.js v6 computes glyph positions using these variables. Keep them scoped
+   to PDF pages so its viewer stylesheet doesn't affect the EPUB reader. */
+.anx-pdf-text-layer {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  text-align: initial;
+  letter-spacing: normal;
+  word-spacing: normal;
+}
+.anx-pdf-text-layer span[role='presentation'] {
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size)));
+  -webkit-user-select: text;
+  user-select: text;
+}
+.anx-pdf-text-layer[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.anx-pdf-text-layer[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.anx-pdf-text-layer[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+.anx-pdf-mark {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+.anx-pdf {
+  container-type: inline-size;
+}
+@container (max-width: 720px) {
+  .anx-pdf > header {
+    gap: 4px;
+    padding: 4px 8px;
+  }
+  .anx-pdf > header > div:first-child {
+    flex: 0;
+    min-width: 36px;
+  }
+  .anx-pdf > header > div:first-child > div {
+    display: none;
+  }
+  .anx-pdf > header > div:first-child > button {
+    width: 36px;
+  }
+  .anx-pdf > header > div:last-child {
+    flex: 1;
+    justify-content: space-between;
+  }
+  .anx-pdf > header > div:nth-child(2) > button:last-child {
+    padding-inline: 6px;
+  }
+  .anx-pdf > header > div:nth-child(2) {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+  .anx-pdf > header > div:nth-child(2) > button {
+    flex-shrink: 0;
+  }
+  .anx-pdf > header > div:last-child {
+    gap: 0;
+  }
+  .anx-pdf > header > div:last-child > button {
+    width: 32px;
+  }
+  .anx-pdf aside {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    z-index: 35;
+  }
+  .anx-pdf footer {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}

@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/cloud_ai.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -511,7 +512,7 @@ class ConversationCompaction {
     }
 
     _progress.value = (requests: 0, retries: 0);
-    if (model == null || request == null && !model.hasValidKey) {
+    if (model == null || request == null && !CloudAi.available(model)) {
       return failed(CompactFailure.unavailable);
     }
     final budget = config.budgetFor(model);

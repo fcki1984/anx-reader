@@ -6,6 +6,8 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
+import 'package:dio/dio.dart' show CancelToken;
 
 import '../search/delegated_search_tool.dart';
 import '../search/search_settings.dart';
@@ -18,6 +20,8 @@ class TavilySettings {
     this.enabled = false,
     this.url = defaultUrl,
     this.apiKey = '',
+    this.cloudScope,
+    this.cloudHasKey = false,
   });
 
   static const defaultUrl = 'https://api.tavily.com/search';
@@ -26,7 +30,21 @@ class TavilySettings {
   final String url;
   final String apiKey;
 
-  static TavilySettings load() {
+  final String? cloudScope;
+  final bool cloudHasKey;
+  static const _enabledScope = 'localSyncAccount.cloudSearchEnabled';
+
+  static TavilySettings load({bool localOnly = false}) {
+    final cloud = localOnly ? null : CloudServiceProfile.selected('search');
+    if (cloud != null) {
+      final scope = CloudServiceProfile.scope('search')!;
+      return TavilySettings(
+        enabled: Prefs().prefs.get(_enabledScope) == scope,
+        url: cloud['baseUrl'] as String? ?? '',
+        cloudScope: scope,
+        cloudHasKey: cloud['hasApiKey'] == true,
+      );
+    }
     final raw = Prefs().prefs.get(_key);
     if (raw is String) {
       try {
@@ -48,13 +66,30 @@ class TavilySettings {
   Uri? get endpoint => tavilyEndpoint(url);
 
   bool get validKey =>
-      (apiKey.isNotEmpty || endpoint?.host != 'api.tavily.com') &&
+      (cloudHasKey ||
+          apiKey.isNotEmpty ||
+          endpoint?.host != 'api.tavily.com') &&
       !RegExp(r'[^!-~]').hasMatch(apiKey);
 
-  bool get available => enabled && endpoint != null && validKey;
+  bool get available =>
+      enabled &&
+      endpoint != null &&
+      validKey &&
+      (cloudScope == null ||
+          (cloudScope == CloudServiceProfile.scope('search') &&
+              CloudServiceProfile.available('search')));
 
   Future<bool> save() async {
     final old = load();
+    if (old.cloudScope != cloudScope) return false;
+    if (cloudScope != null) {
+      if (enabled && (!old.validKey || old.endpoint == null)) return false;
+      if (enabled == old.enabled) return true;
+      SearchAgent.delegates.clearKind(web: true);
+      return enabled
+          ? Prefs().prefs.setString(_enabledScope, cloudScope!)
+          : Prefs().prefs.remove(_enabledScope);
+    }
     if (enabled != old.enabled || url != old.url || apiKey != old.apiKey) {
       SearchAgent.delegates.clearKind(web: true);
     }
@@ -113,7 +148,11 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
   static const _maxResults = 5;
   final TavilySettings _config;
   HttpClient? _active;
-  void cancel() => _active?.close(force: true);
+  CancelToken? _cloudRequest;
+  void cancel() {
+    _active?.close(force: true);
+    _cloudRequest?.cancel();
+  }
 
   @override
   JsonMap parseInput(JsonMap json) => json;
@@ -121,6 +160,7 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
   bool get _hasPermission {
     final current = TavilySettings.load();
     return current.available &&
+        current.cloudScope == _config.cloudScope &&
         current.url == _config.url &&
         current.apiKey == _config.apiKey &&
         _config.enabled;
@@ -141,11 +181,22 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       throw const FormatException('Use short, public search terms.');
     }
 
-    final client =
-        _active = CertificateTrustService.createClient('tavily-search');
+    final cloud = _config.cloudScope != null;
+    final client = cloud
+        ? null
+        : _active = CertificateTrustService.createClient('tavily-search');
+    final token = cloud ? _cloudRequest = CancelToken() : null;
     try {
-      final pages = await _search(client, text.trim(), _config,
-          permitted: () => _hasPermission).timeout(const Duration(seconds: 15));
+      final pages = client == null
+          ? _pages(
+              await CloudServiceProfile.client('search').post(
+                  '/api/services/search',
+                  {'query': text.trim(), 'max_results': _maxResults},
+                  cancelToken: token),
+              _config)
+          : await _search(client, text.trim(), _config,
+                  permitted: () => _hasPermission)
+              .timeout(const Duration(seconds: 15));
       if (!_hasPermission) throw StateError('Web search is unavailable.');
       return {
         'source': 'web',
@@ -154,13 +205,17 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       };
     } finally {
       if (_active == client) _active = null;
-      client.close(force: true);
+      if (_cloudRequest == token) _cloudRequest = null;
+      client?.close(force: true);
     }
   }
 
   /// An explicit settings test has a fixed query and never starts a chat.
   static Future<void> testConnection(TavilySettings draft) async {
-    if (draft.endpoint == null || !draft.validKey) {
+    if (CloudServiceProfile.scope('search') != null ||
+        draft.cloudScope != null ||
+        draft.endpoint == null ||
+        !draft.validKey) {
       throw const FormatException('Invalid search configuration');
     }
     final client = CertificateTrustService.createClient('tavily-search');
@@ -199,7 +254,11 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       }
       bytes.add(chunk);
     }
-    final decoded = jsonDecode(utf8.decode(bytes.takeBytes()));
+    return _pages(jsonDecode(utf8.decode(bytes.takeBytes())), config);
+  }
+
+  static ({List<JsonMap> pages, bool filtered}) _pages(
+      Object? decoded, TavilySettings config) {
     if (decoded is! Map || decoded['results'] is! List) {
       throw const FormatException('Invalid results.');
     }

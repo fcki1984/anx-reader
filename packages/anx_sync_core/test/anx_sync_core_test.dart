@@ -2,6 +2,23 @@ import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('web object field order is normalized before storing a strict version',
+      () {
+    const raw =
+        '{"find":"甲","replacement":"乙","book":null,"translation":true,"regex":false}';
+    final encoded = ReadingRecord.fromWeb('replacements', 'demo', raw);
+    ReadingRecord.validate('replacements', 'demo', encoded);
+    expect(() => ReadingRecord.validate('replacements', 'demo', raw),
+        throwsFormatException);
+    for (final invalid in [
+      raw.replaceFirst('{', '{"unknown":false,'),
+      raw.replaceFirst('"book":null,', '')
+    ]) {
+      expect(() => ReadingRecord.fromWeb('replacements', 'demo', invalid),
+          throwsFormatException);
+    }
+  });
+
   group('HlcClock & HlcTimestamp', () {
     test('monotonic tick and backward wall-clock protection', () {
       var now = 1000;
@@ -144,8 +161,9 @@ void main() {
 
       final vA = base.write(editA, exA.text, sourcesJson: exA.sourcesJson);
       final vB = base.write(editB, exB.text, sourcesJson: exB.sourcesJson);
-      final combined =
-          vA.merge(vB).combineAppends(HlcClock(nodeId: 'srv', nowMs: () => 300));
+      final combined = vA
+          .merge(vB)
+          .combineAppends(HlcClock(nodeId: 'srv', nowMs: () => 300));
 
       expect(combined.pending, isFalse);
       expect(combined.visible, contains('first reply'));

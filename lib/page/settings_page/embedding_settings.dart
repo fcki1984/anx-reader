@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -62,7 +63,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
 
   Future<void> _refresh() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs =
+          LibraryWorkspace.open(await SharedPreferences.getInstance());
       final installed = <LocalModel>{};
       final partial = <LocalModel, int>{};
       for (final m in LocalModel.values) {

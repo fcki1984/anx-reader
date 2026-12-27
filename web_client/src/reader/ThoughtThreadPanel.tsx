@@ -1,86 +1,157 @@
+import { MarkSwatches } from './MarkSwatches';
+import { isIndependentNote } from './locators';
+import { PassagePicker, ThoughtReference, type OpenReference } from './ThoughtReference';
+import { parseReference } from './noteReference';
+import { MessageInput } from '../components/MessageInput';
+import { ReadingMarkdown } from '../components/ReadingMarkdown';
+import { threadRows } from '../api/threads';
+import { api, outbox, libraryStorageKey } from '../api/client';
+import { useQueryClient } from '@tanstack/react-query';
+import { ReadingTools, type TurnOptions } from '../components/ReadingTools';
+import { useAnnotationDraft } from './AnnotationDrafts';
+import { useTextDraft } from '../api/useReadingDraft';
 import React, { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CornerDownRight,
-  Edit3,
-  MessageSquarePlus,
-  Send,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, Edit3, MessageSquarePlus, Send, Trash2, X } from 'lucide-react';
 import type { CloudNote } from '../api/types';
+
+export const invitesAi = (text: string) => /(^|\s)@ai(?![a-z0-9_.-])/i.test(text);
 
 interface ThoughtThreadPanelProps {
   bookKey: string;
+  version: string;
+  initialReplyTo?: string;
   anchorCfi: string;
   anchorQuote: string;
   chapterTitle: string;
   notes: CloudNote[];
   onClose: () => void;
   onJumpToCfi: (cfi: string) => void;
-  onCreateThought: (payload: {
-    cfi: string;
-    content: string;
-    chapter: string;
-    readerNote: string;
-    replyTo?: string;
-  }) => Promise<void>;
-  onUpdateThought: (noteKey: string, readerNote: string) => Promise<void>;
-  onDeleteThought: (noteKey: string) => Promise<void>;
-  onResolveConflict: (noteKey: string, text: string | null) => Promise<void>;
+  onOpenReference?: OpenReference;
+  onRecolorMark?: (note: CloudNote, color: string) => Promise<void>;
+  onUpdateThought: (noteKey: string, readerNote: string, serverSeq: number, referenceJson?: string | null) => Promise<void>;
+  onDeleteThought: (noteKey: string, serverSeq: number) => Promise<void>;
+  onResolveConflict: (noteKey: string, text: string | null, serverSeq: number) => Promise<void>;
 }
 
 /**
- * 1:1 Web counterpart of device `ThoughtSheet` (paragraph thoughts + nested replies +
+ * Keep paragraph discussions together across devices (two display levels +
  * multi-version offline conflict review & resolution).
  */
 export function ThoughtThreadPanel({
+  bookKey,
+  version,
+  initialReplyTo,
   anchorCfi,
-  anchorQuote,
-  chapterTitle,
+  anchorQuote: quote,
+  chapterTitle: chapter,
   notes,
   onClose,
   onJumpToCfi,
-  onCreateThought,
+  onOpenReference,
+  onRecolorMark,
   onUpdateThought,
   onDeleteThought,
   onResolveConflict,
 }: ThoughtThreadPanelProps) {
-  const [draft, setDraft] = useState('');
-  const [replyTarget, setReplyTarget] = useState<CloudNote | null>(null);
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
+  const [replyTo, setReplyTo] = useState(initialReplyTo ?? '');
+  const [fields, changeDraft, clearSubmitted] = useAnnotationDraft(
+    bookKey, version, 'thought', anchorCfi, { quote, chapter, text: '' }, replyTo,
+  );
+  const { text: draft, quote: anchorQuote, chapter: chapterTitle } = fields;
+  const [picking, setPicking] = useState(false);
+  const attached = parseReference(fields.referenceJson);
+  const setDraft = (text: string) => changeDraft({ text });
+  const [editing, setEditing] = useState<CloudNote | null>(null);
+  const [editDraft, setEditDraft] = useTextDraft(
+    editing?.readerNote ?? '',
+    'edit',
+    bookKey,
+    editing?.noteKey ?? '',
+    String(editing?.serverSeq),
+  );
+  const [editSource, changeEditSource] = useTextDraft(
+    editing?.referenceJson ?? '', 'edit-reference', bookKey, version,
+    editing?.noteKey ?? '', String(editing?.serverSeq),
+  );
+  const [editingSource, setEditingSource] = useState(false);
+  const editPassage = parseReference(editSource);
+  const queryClient = useQueryClient();
+  const [options, setOptions] = useState<TurnOptions>({});
+  const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-
   const threadNotes = useMemo(() => {
     return notes
-      .filter((n) => n.cfi === anchorCfi && !n.isDeleted)
+      .filter((n) => n.isThought && n.bookKey === bookKey && n.cfi === anchorCfi && !n.isDeleted)
       .sort((a, b) => (a.createTimeIso ?? a.updateTimeIso).localeCompare(b.createTimeIso ?? b.updateTimeIso));
-  }, [notes, anchorCfi]);
-
-  const byThoughtId = useMemo(() => {
-    const map = new Map<string, CloudNote>();
-    for (const n of threadNotes) {
-      if (n.thoughtId) map.set(n.thoughtId, n);
-    }
-    return map;
-  }, [threadNotes]);
+  }, [notes, anchorCfi, bookKey]);
+  const replyTarget = replyTo && threadNotes.find((note) => note.thoughtId === replyTo);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const text = draft.trim();
-    if (!text || busy) return;
+    const text = draft;
+    if (!text.trim() || busy) return;
     setBusy(true);
+    setStatus('');
+    const library = libraryStorageKey('thought');
+    const refresh = () => queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+    let posted = false;
     try {
-      await onCreateThought({
-        cfi: anchorCfi,
-        content: anchorQuote,
-        chapter: chapterTitle,
-        readerNote: text,
-        replyTo: replyTarget?.thoughtId ?? undefined,
+      const operationId = await outbox.saveWithId({
+        kind: 'notes',
+        key: bookKey,
+        body: {
+          type: 'thought',
+          color: '66CCFF',
+          cfi: anchorCfi,
+          content: anchorQuote,
+          chapter: chapterTitle,
+          readerNote: text,
+          referenceJson: fields.referenceJson,
+          replyTo: replyTo || undefined,
+        },
       });
-      setDraft('');
-      setReplyTarget(null);
+      posted = true;
+      clearSubmitted();
+      setReplyTo('');
+      void refresh();
+      // A retry or a second tab may deliver a note. Only this live, explicit
+      // submission may call the model, never a later offline outbox replay.
+      if (!invitesAi(text)) return;
+      setOptions((prev) => ({ ...prev, memory: undefined, discussionGrant: undefined, replyGrant: undefined }));
+      await outbox.flush();
+      if (libraryStorageKey('thought') !== library) return;
+      if (outbox.pending().some((item) => item.id === operationId)) {
+        setStatus('想法待同步。恢复连接后可回复此楼并再次 @AI，不会自动请求。');
+        return;
+      }
+      setStatus('AI 正在回复…');
+      let outcome = '想法已保存。暂未收到回复，可再次 @AI。';
+      await api.streamAiChat(
+        {
+          bookKey,
+          scope: 'thought',
+          thought: { operationId, cfi: anchorCfi },
+          messages: [{ role: 'user', content: text }],
+          ...options,
+          utcOffsetMinutes: -new Date().getTimezoneOffset(),
+        },
+        {
+          onDone: (result) => {
+            if (result.text && !result.interruption) outcome = '';
+          },
+          onError: (message) => {
+            outcome = message;
+          },
+        },
+      );
+      setStatus(outcome);
+      if (libraryStorageKey('thought') === library) void refresh();
+    } catch (e) {
+      setStatus(
+        posted
+          ? '已记录想法。' + (e instanceof Error ? e.message : '请检查模型配置。')
+          : '未能保存，文字留在输入框。',
+      );
     } finally {
       setBusy(false);
     }
@@ -111,8 +182,9 @@ export function ThoughtThreadPanel({
       {anchorQuote && (
         <button
           type="button"
+          disabled={isIndependentNote(anchorCfi)}
           onClick={() => onJumpToCfi(anchorCfi)}
-          className="mx-4 mt-3 rounded-xl border-l-4 px-3 py-2 text-left text-[13px] leading-relaxed"
+          className="mx-4 mt-3 max-h-[20dvh] overflow-auto rounded-xl border-l-4 px-3 py-2 text-left text-[13px] leading-relaxed"
           style={{
             borderLeftColor: 'var(--anx-primary)',
             backgroundColor: 'var(--anx-primary-container)',
@@ -122,11 +194,28 @@ export function ThoughtThreadPanel({
           <div className="line-clamp-4">{anchorQuote}</div>
           {chapterTitle && (
             <div className="mt-1 text-[11px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
-              {chapterTitle} · 点击回看原文
+              {chapterTitle} · {isIndependentNote(anchorCfi) ? '独立读书笔记' : '点击回看原文'}
             </div>
           )}
         </button>
       )}
+
+      {onOpenReference && notes.filter(n => n.bookKey === bookKey && n.cfi === anchorCfi &&
+        !n.isDeleted && (n.type === 'highlight' || n.type === 'underline')).map(n => (
+        <div className="mx-4 mt-2 flex shrink-0 items-center overflow-x-auto text-sm" key={n.noteKey}>
+          <button type="button" className="min-h-12 shrink-0 px-1"
+            onClick={() => void onDeleteThought(n.noteKey, n.serverSeq).catch(() => setStatus('删除标注失败。'))}>
+            删除{n.type === 'highlight' ? '高亮' : '划线'}
+          </button>
+          {onRecolorMark && (
+            <MarkSwatches
+              label={n.type === 'highlight' ? '高亮改色' : '划线改色'}
+              color={n.color}
+              onPick={(color) => void onRecolorMark(n, color).catch(() => setStatus('修改标注颜色失败。'))}
+            />
+          )}
+        </div>
+      ))}
 
       {/* Thread list */}
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
@@ -141,91 +230,81 @@ export function ThoughtThreadPanel({
             这段还没有想法，写下第一条思考吧。
           </div>
         ) : (
-          threadNotes.map((note, idx) => {
-            const parent = note.replyTo ? byThoughtId.get(note.replyTo) : undefined;
-            const isEditing = editingKey === note.noteKey;
+          threadRows(threadNotes).map(({ note, child, floor }) => {
+            const reference = parseReference(note.referenceJson);
+            const isEditing = editing?.noteKey === note.noteKey;
             return (
               <div
                 key={note.noteKey}
-                className="rounded-2xl border p-3"
+                className={child ? 'ml-5 rounded-xl border-l-2 p-3' : 'rounded-2xl border p-3'}
                 style={{
-                  backgroundColor: 'var(--anx-surface)',
-                  borderColor: note.hasConflict
-                    ? '#d97706'
-                    : 'var(--anx-outline-variant)',
+                  backgroundColor: child ? 'var(--anx-surface-container)' : 'var(--anx-surface)',
+                  borderColor: note.hasConflict ? '#d97706' : 'var(--anx-outline-variant)',
                 }}
               >
                 <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                  <span
-                    className="font-medium"
-                    style={{ color: 'var(--anx-on-surface-variant)' }}
-                  >
-                    #{idx + 1} · {note.isAiThought ? 'AI 伴读' : '我的想法'}
+                  <span className="font-medium" style={{ color: 'var(--anx-on-surface-variant)' }}>
+                    {child ? '回复' : floor + ' 楼'} · {note.isAiThought ? 'AI 伴读' : '我的想法'}
                   </span>
-                  <div className="flex items-center gap-1">
-                    {note.thoughtId && (
+                  {note.pendingId ? (
+                    <span>待同步</span>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      {note.thoughtId && (
+                        <button
+                          type="button"
+                          onClick={() => setReplyTo(note.thoughtId ?? '')}
+                          className="rounded-md px-1.5 py-0.5 hover:underline"
+                          style={{ color: 'var(--anx-primary)' }}
+                        >
+                          回复
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setReplyTarget(note)}
-                        className="rounded-md px-1.5 py-0.5 hover:underline"
-                        style={{ color: 'var(--anx-primary)' }}
+                        onClick={() => {
+                          setEditing(note);
+                        }}
+                        className="p-1 opacity-70 hover:opacity-100"
+                        title="编辑"
                       >
-                        回复
+                        <Edit3 size={14} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingKey(note.noteKey);
-                        setEditDraft(note.readerNote ?? '');
-                      }}
-                      className="p-1 opacity-70 hover:opacity-100"
-                      title="编辑"
-                    >
-                      <Edit3 size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteThought(note.noteKey)}
-                      className="p-1 text-red-500 opacity-75 hover:opacity-100"
-                      title="删除"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteThought(note.noteKey, note.serverSeq).catch(() => {})}
+                        className="p-1 text-red-500 opacity-75 hover:opacity-100"
+                        title="删除"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  )}
                 </div>
-
-                {parent && (
-                  <div
-                    className="mb-2 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px]"
-                    style={{
-                      backgroundColor: 'var(--anx-surface-container)',
-                      color: 'var(--anx-on-surface-variant)',
-                    }}
-                  >
-                    <CornerDownRight size={13} className="mt-0.5 shrink-0" />
-                    <span className="line-clamp-2">
-                      回复：{parent.readerNote || parent.content}
-                    </span>
-                  </div>
-                )}
 
                 {isEditing ? (
                   <div className="space-y-2">
-                    <textarea
-                      value={editDraft}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      rows={3}
-                      className="w-full rounded-xl border p-2 text-[14px] outline-none"
-                      style={{
-                        borderColor: 'var(--anx-primary)',
-                        backgroundColor: 'var(--anx-surface-container)',
-                      }}
-                    />
+                    <MessageInput editing value={editDraft} onChange={setEditDraft} placeholder="编辑想法…" />
+                    {onOpenReference && (
+                      <div className="text-xs">
+                        {editPassage && <ThoughtReference passage={editPassage} />}
+                        <button type="button" className="p-2" onClick={() => setEditingSource(true)}>
+                          {editPassage ? '更换出处' : '添加出处'}
+                        </button>
+                        {editPassage && <button type="button" className="p-2" onClick={() => changeEditSource('')}>移除出处</button>}
+                        {editingSource && <PassagePicker bookKey={bookKey} cfi={anchorCfi}
+                          onClose={() => setEditingSource(false)}
+                          onChoose={p => { changeEditSource(JSON.stringify(p)); setEditingSource(false); }} />}
+                      </div>
+                    )}
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setEditingKey(null)}
+                        onClick={() => {
+                          changeEditSource(editing.referenceJson ?? '');
+                          setEditDraft(editing.readerNote ?? '');
+                          setEditing(null);
+                        }}
                         className="rounded-lg px-3 py-1 text-[13px]"
                       >
                         取消
@@ -233,8 +312,17 @@ export function ThoughtThreadPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          await onUpdateThought(note.noteKey, editDraft);
-                          setEditingKey(null);
+                          try {
+                            const nextSource = editSource === (editing.referenceJson ?? '') ? undefined : editSource || null;
+                            if (editDraft !== (editing.readerNote ?? '') || nextSource !== undefined)
+                              await onUpdateThought(note.noteKey, editDraft, editing.serverSeq, nextSource);
+                          } catch {
+                            setStatus('未能保存，文字和出处仍留在编辑框。');
+                            return;
+                          }
+                          changeEditSource(editing.referenceJson ?? '');
+                          setEditDraft(editing.readerNote ?? '');
+                          setEditing(null);
                         }}
                         className="rounded-lg px-3 py-1 text-[13px] font-medium"
                         style={{
@@ -247,10 +335,10 @@ export function ThoughtThreadPanel({
                     </div>
                   </div>
                 ) : (
-                  <p className="whitespace-pre-wrap text-[14px] leading-relaxed">
-                    {note.readerNote || '（仅高亮）'}
-                  </p>
+                  <ReadingMarkdown text={note.readerNote || '（仅高亮）'} />
                 )}
+
+                {!isEditing && reference && <ThoughtReference passage={reference} onOpen={onOpenReference} />}
 
                 {/* Offline multi-version conflict resolver */}
                 {note.hasConflict && note.conflictHeads && note.conflictHeads.length > 1 && (
@@ -270,12 +358,8 @@ export function ThoughtThreadPanel({
                           }}
                         >
                           <div className="min-w-0 flex-1">
-                            <div
-                              className="text-[11px]"
-                              style={{ color: 'var(--anx-on-surface-variant)' }}
-                            >
-                              设备 {head.nodeId} ·{' '}
-                              {new Date(head.wallTimeMs).toLocaleString()}
+                            <div className="text-[11px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
+                              设备 {head.nodeId} · {new Date(head.wallTimeMs).toLocaleString()}
                             </div>
                             <div className="mt-0.5 whitespace-pre-wrap text-[13px]">
                               {head.text === null ? '（该端删除了此条想法）' : head.text}
@@ -283,7 +367,7 @@ export function ThoughtThreadPanel({
                           </div>
                           <button
                             type="button"
-                            onClick={() => void onResolveConflict(note.noteKey, head.text)}
+                            onClick={() => void onResolveConflict(note.noteKey, head.text, note.serverSeq)}
                             className="shrink-0 rounded-lg px-2.5 py-1 text-[12px] font-medium"
                             style={{
                               backgroundColor: 'var(--anx-primary)',
@@ -306,38 +390,75 @@ export function ThoughtThreadPanel({
       {/* Composer pinned at bottom */}
       <form
         onSubmit={handleSubmit}
-        className="border-t p-3"
+        className="max-h-[55dvh] shrink-0 overflow-auto border-t p-3"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
-        {replyTarget && (
+        {status && (
+          <p role="status" className="mb-2 text-sm">
+            {status}
+          </p>
+        )}
+        {onOpenReference && (
+          <div className="mb-1 text-xs">
+            {attached && <ThoughtReference passage={attached} />}
+            <button type="button" className="mr-3 min-h-8 text-[var(--anx-primary)]"
+              disabled={busy} onClick={() => setPicking(true)}>
+              {attached ? '更换出处' : '添加出处'}
+            </button>
+            {attached && <button type="button" disabled={busy} onClick={() => changeDraft({ referenceJson: undefined })}>移除出处</button>}
+            {picking && <PassagePicker bookKey={bookKey} cfi={anchorCfi} onClose={() => setPicking(false)}
+              onChoose={p => { changeDraft({referenceJson: JSON.stringify(p)}); setPicking(false); }} />}
+          </div>
+        )}
+        {(draft || attached) && (
+          <button
+            type="button"
+            disabled={busy}
+            className="mb-1 text-xs opacity-75"
+            onClick={() => {
+              if (window.confirm('丢弃这份想法草稿？')) clearSubmitted();
+            }}
+          >
+            丢弃草稿
+          </button>
+        )}
+        {invitesAi(draft) && (
+          <div className="mb-2">
+            <small>发送后，AI 会看到选文和此处各楼的想法。</small>
+            <ReadingTools bookKey={bookKey} options={options} change={setOptions} hasBook disabled={busy} />
+          </div>
+        )}
+        {replyTo && (
           <div
             className="mb-2 flex items-center justify-between rounded-lg px-2.5 py-1 text-[12px]"
             style={{ backgroundColor: 'var(--anx-primary-container)' }}
           >
-            <span className="truncate">
-              正在回复：{replyTarget.readerNote || replyTarget.content}
-            </span>
-            <button type="button" onClick={() => setReplyTarget(null)}>
+            <span className="truncate">正在回复：{replyTarget ? replyTarget.readerNote || replyTarget.content : '原楼暂不可见'}</span>
+            <button type="button" onClick={() => setReplyTo('')}>
               <X size={14} />
             </button>
           </div>
         )}
         <div className="flex items-end gap-2">
-          <textarea
+          <button
+            type="button"
+            className="min-h-11 text-sm font-medium"
+            disabled={busy || invitesAi(draft)}
+            onClick={(e) => {
+              setDraft('@AI ' + draft);
+              e.currentTarget.form?.querySelector('textarea')?.focus();
+            }}
+            style={{ color: 'var(--anx-primary)' }}
+            aria-label="邀请 AI 讨论"
+          >
+            @AI
+          </button>
+          <MessageInput
+            scope={JSON.stringify([bookKey, anchorCfi, replyTo])}
+            data-testid="thought-input"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                void handleSubmit(e);
-              }
-            }}
-            placeholder={replyTarget ? '写下回复… (Ctrl+Enter 发送)' : '写下你的想法… (Ctrl+Enter 发送)'}
-            rows={2}
-            className="min-h-[44px] flex-1 resize-none rounded-xl border px-3 py-2 text-[14px] outline-none"
-            style={{
-              borderColor: 'var(--anx-outline-variant)',
-              backgroundColor: 'var(--anx-surface)',
-            }}
+            onChange={setDraft}
+            placeholder={replyTo ? '写下回复…' : '写下你的想法…'}
           />
           <button
             type="submit"

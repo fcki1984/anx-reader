@@ -6,6 +6,7 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
@@ -71,7 +72,7 @@ Future<void> showContextMenu(
         footnote: footnote,
         contextText: contextText,
         onClose: onClose,
-        autoTranslate: !isNewNote && Prefs().autoTranslateSelection,
+        autoTranslate: !isNewNote && CloudTranslateProvider.autoSelection,
       ));
 }
 

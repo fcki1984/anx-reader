@@ -1,11 +1,10 @@
-import 'dart:io';
-
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/in_app_epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/linux_epub_webview.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -35,7 +34,7 @@ class AnxHeadlessWebView {
   final AnxHeadlessConsoleCallback? onConsoleMessage;
   final AnxHeadlessLoadErrorCallback? onLoadError;
   final AnxHeadlessLoadErrorCallback? onLoadHttpError;
-  final WebViewEnvironment? webViewEnvironment;
+  bool _disposed = false;
 
   AnxHeadlessWebView({
     required this.initialUrl,
@@ -45,38 +44,26 @@ class AnxHeadlessWebView {
     this.onConsoleMessage,
     this.onLoadError,
     this.onLoadHttpError,
-    this.webViewEnvironment,
   });
 
   Future<void> run() async {
-    if (AnxPlatform.isLinux) {
+    final windows = WindowsWebView.current;
+    if (windows == null && AnxPlatform.isLinux) {
       _runLinuxCefOverlay();
       return;
     }
-
-    bool useOverlay = false;
-    try {
-      if (Platform.operatingSystem == 'ohos') {
-        useOverlay = true;
-      }
-    } catch (_) {
-      // ignore
-    }
-
-    if (Platform.isWindows && webViewEnvironment == null) {
-      AnxLog.severe(
-          'AnxHeadlessWebView: webViewEnvironment is null on Windows, falling back to Overlay');
-      _runInAppOverlay();
+    if (AnxPlatform.isOhos) {
+      _runInAppOverlay(null);
       return;
     }
 
-    if (useOverlay) {
-      _runInAppOverlay();
-      return;
+    final environment = await windows?.ensureReady();
+    if (_disposed) return;
+    if (windows != null && windows.ready == null) {
+      throw const WebView2Unavailable();
     }
-
     _headlessWebView = HeadlessInAppWebView(
-      webViewEnvironment: webViewEnvironment,
+      webViewEnvironment: environment,
       initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
       initialSettings: initialSettings,
       onWebViewCreated: (controller) {
@@ -111,7 +98,11 @@ class AnxHeadlessWebView {
       AnxLog.info(
           "HeadlessInAppWebView failed to run, falling back to Overlay: $e");
       _headlessWebView = null;
-      _runInAppOverlay();
+      if (_disposed) return;
+      if (windows != null && windows.ready != environment) {
+        throw const WebView2Unavailable();
+      }
+      _runInAppOverlay(environment);
     }
   }
 
@@ -145,60 +136,63 @@ class AnxHeadlessWebView {
     Overlay.of(context).insert(_overlayEntry!);
   }
 
-  void _runInAppOverlay() {
-    final context = navigatorKey.currentContext;
-    if (context == null) {
-      AnxLog.severe("No context available for AnxHeadlessWebView overlay");
-      return;
-    }
-
+  void _runInAppOverlay(WebViewEnvironment? environment) {
+    final overlay = navigatorKey.currentState?.overlay;
+    if (overlay == null) throw StateError('No overlay for import');
     _overlayEntry = OverlayEntry(
-      builder: (context) => Offstage(
-        offstage: true,
-        child: SizedBox(
-          width: 1,
-          height: 1,
-          child: InAppWebView(
-            initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
-            initialSettings: initialSettings,
-            onWebViewCreated: (controller) {
-              final wrapped = InAppEpubWebViewController(controller);
-              _controller = wrapped;
-              onWebViewCreated?.call(wrapped);
-            },
-            onLoadStop: (controller, url) {
-              final wrapped =
-                  _controller ?? InAppEpubWebViewController(controller);
-              onLoadStop?.call(wrapped, url);
-            },
-            onConsoleMessage: (controller, message) {
-              final wrapped =
-                  _controller ?? InAppEpubWebViewController(controller);
-              onConsoleMessage?.call(
-                wrapped,
-                message.message,
-                isError: message.messageLevel == ConsoleMessageLevel.ERROR,
-              );
-            },
-            onLoadError: (controller, url, code, message) {
-              final wrapped =
-                  _controller ?? InAppEpubWebViewController(controller);
-              onLoadError?.call(wrapped, url, code, message);
-            },
-            onLoadHttpError: (controller, url, statusCode, description) {
-              final wrapped =
-                  _controller ?? InAppEpubWebViewController(controller);
-              onLoadHttpError?.call(wrapped, url, statusCode, description);
-            },
+      builder: (context) {
+        if (_disposed || WindowsWebView.current?.ready != environment) {
+          return const SizedBox.shrink();
+        }
+        return Offstage(
+          offstage: true,
+          child: SizedBox(
+            width: 1,
+            height: 1,
+            child: InAppWebView(
+              webViewEnvironment: environment,
+              initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
+              initialSettings: initialSettings,
+              onWebViewCreated: (controller) {
+                final wrapped = InAppEpubWebViewController(controller);
+                _controller = wrapped;
+                onWebViewCreated?.call(wrapped);
+              },
+              onLoadStop: (controller, url) {
+                final wrapped =
+                    _controller ?? InAppEpubWebViewController(controller);
+                onLoadStop?.call(wrapped, url);
+              },
+              onConsoleMessage: (controller, message) {
+                final wrapped =
+                    _controller ?? InAppEpubWebViewController(controller);
+                onConsoleMessage?.call(
+                  wrapped,
+                  message.message,
+                  isError: message.messageLevel == ConsoleMessageLevel.ERROR,
+                );
+              },
+              onLoadError: (controller, url, code, message) {
+                final wrapped =
+                    _controller ?? InAppEpubWebViewController(controller);
+                onLoadError?.call(wrapped, url, code, message);
+              },
+              onLoadHttpError: (controller, url, statusCode, description) {
+                final wrapped =
+                    _controller ?? InAppEpubWebViewController(controller);
+                onLoadHttpError?.call(wrapped, url, statusCode, description);
+              },
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
-    Overlay.of(context).insert(_overlayEntry!);
+    overlay.insert(_overlayEntry!);
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     if (_headlessWebView != null) {
       await _headlessWebView?.dispose();
       _headlessWebView = null;

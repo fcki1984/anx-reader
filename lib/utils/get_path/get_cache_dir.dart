@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:io';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:flutter/foundation.dart';
@@ -8,7 +9,7 @@ Directory? testCacheDirOverride;
 
 Future<Directory> getAnxCacheDir() async {
   if (testCacheDirOverride != null) {
-    return testCacheDirOverride!;
+    return LibraryWorkspace.directory(testCacheDirOverride!);
   }
   switch (AnxPlatform.type) {
     case AnxPlatformEnum.android:
@@ -17,6 +18,6 @@ Future<Directory> getAnxCacheDir() async {
     case AnxPlatformEnum.linux:
     case AnxPlatformEnum.macos:
     case AnxPlatformEnum.ios:
-      return await getApplicationCacheDirectory();
+      return LibraryWorkspace.directory(await getApplicationCacheDirectory());
   }
 }

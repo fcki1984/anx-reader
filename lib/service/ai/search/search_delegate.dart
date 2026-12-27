@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:anx_sync_core/reading_search.dart';
 import 'dart:convert';
 
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -164,22 +165,12 @@ class SearchDelegate {
           ],
         }));
         check();
-        if (raw.length > 1024) throw const FormatException('Invalid decision');
-        final decision = jsonDecode(raw);
-        if (decision is! Map || decision.length != 1) {
-          throw const FormatException('Expected one decision');
-        }
-        if (decision['query'] case String next) {
-          query = next.trim();
+        final decision = readSearchDecision(raw, candidates.length);
+        if (decision.query case final next?) {
+          query = next;
           continue;
         }
-        final ids = decision['select'];
-        if (ids is! List ||
-            ids.length > 3 ||
-            ids.toSet().length != ids.length ||
-            ids.any((i) => i is! int || i < 1 || i > candidates.length)) {
-          throw const FormatException('Unknown evidence');
-        }
+        final ids = decision.ids;
         // Only retain successful lookup terms. The parent gets actual tool
         // snippets and locators, never child-authored quotes, URLs or IDs.
         final selected = [for (final int i in ids) candidates[i - 1]];

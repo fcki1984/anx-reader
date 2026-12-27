@@ -163,7 +163,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         history: history,
         initial: _references,
         alreadyPinned: ChatPins(id)
-            .resolve(ref.read(aiChatProvider).valueOrNull ?? const [])
+            .resolve(chat.branchMessages(_activeHistory,
+                ref.read(aiChatProvider).valueOrNull ?? const []))
             .map((e) => e.id)
             .toSet(),
       ),
@@ -508,6 +509,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
 
     final chat = ref.read(aiChatProvider.notifier);
+    final active = _activeHistory;
+    if (chat.branchChanged || active != null && !chat.canContinue(active)) {
+      final l = L10n.of(context);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(chat.branchChanged
+              ? l.chatBranchUpdated
+              : l.chatBranchReadOnly)));
+      return;
+    }
     const effectiveScenario = AiScenario.chat;
     final providers = ref.read(aiProvidersProvider);
     final provider = resolveAiProvider(providers, effectiveScenario,
@@ -575,7 +585,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         unawaited(target.allow());
       }
     }
-    if (isRegenerate) chat.restore(regenerateHistory);
+    if (isRegenerate && active?.messageParents.isNotEmpty != true) {
+      chat.restore(regenerateHistory);
+    }
 
     String message;
     if (applyQuoteEnvelope && activeQuote != null && !activeQuote.isEmpty) {
@@ -777,7 +789,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
 
-    for (int i = messages.length - 1; i >= 0; i--) {
+    final chat = ref.read(aiChatProvider.notifier);
+    final entry = _activeHistory;
+    if (entry != null && !chat.canContinue(entry)) return;
+    final path = chat.branchPath(entry, messages.length);
+    for (int i = path?.last ?? messages.length - 1;
+        i >= 0;
+        i = entry?.messageParents[i] ?? i - 1) {
       final message = messages[i];
       if (message is HumanChatMessage) {
         final history = messages.take(i).toList(growable: false);
@@ -812,12 +830,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         : (await ref.read(conversationBooksProvider.future)).resolve(entry);
     if (!mounted || _activeHistory?.id != id) return;
     final book = entry == null ? widget.readerBook : linked;
-    final sent = id == null ? null : _sentQuotes[(id, index - 1)];
+    final question = entry?.messageParents[index] ?? index - 1;
+    final sent = id == null ? null : _sentQuotes[(id, question)];
     final quote = sent != null &&
-            index > 0 &&
+            question >= 0 &&
             entry != null &&
-            index <= entry.messages.length &&
-            entry.messages[index - 1].contentAsString == sent.$1 &&
+            question < entry.messages.length &&
+            entry.messages[question].contentAsString == sent.$1 &&
             sent.$2.bookId == book?.id
         ? sent.$2
         : null;
@@ -844,13 +863,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final chat = ref.read(aiChatProvider.notifier);
     final target = entry != null &&
             entry.completed &&
-            entry.messageParents.isEmpty &&
+            chat.canContinue(entry) &&
             !_isStreaming
         ? resolveAiProvider(ref.read(aiProvidersProvider), AiScenario.chat,
             override: chat.sessionRoute)
         : null;
-    final compact = target != null && entry != null && target.hasValidKey
-        ? ConversationCompaction(entry.id, target, entry.messages)
+    final compact = target != null && entry != null && CloudAi.available(target)
+        ? ConversationCompaction(
+            entry.id, target, chat.branchMessages(entry, entry.messages))
         : null;
     final book = widget.readerBook ??
         (entry == null
@@ -1123,6 +1143,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     // Keep the surrounding controls in sync with session and job changes.
     ref.watch(aiChatProvider.select((state) => (
           chat.currentSessionId,
+          chat.branchTip,
+          chat.branchChanged,
           chat.sessionRoute,
           chat.sendingRoute,
           state.valueOrNull?.length,
@@ -1136,8 +1158,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
     ref.listen<String?>(
         aiChatProvider.select((_) => chat.currentSessionId), _switchComposer);
-    final pinnedReferences = ChatPins(chat.currentSessionId)
-        .resolve(chatState.valueOrNull ?? const []);
+    final pinnedReferences = ChatPins(chat.currentSessionId).resolve(
+        chat.branchMessages(_activeHistory, chatState.valueOrNull ?? const []));
     final sessionRoute = chat.sessionRoute;
     final sending = chat.sendingRoute;
     final turnTools = SessionTools(chat.currentSessionId);
@@ -1318,6 +1340,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 ?.where((entry) => entry.id == sessionId)
                 .firstOrNull),
           );
+    final tips = active?.branchTips ?? const <int>[];
     final topic = active == null ? '' : ConversationTitle.display(active);
     final drawer = Drawer(
       child: ConversationDrawer(
@@ -1389,7 +1412,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               child: Text(
                 topic.isNotEmpty
                     ? topic
-                    : (_scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat),
+                    : (_scopeBookId == null
+                        ? l10n.aiHistoryChats
+                        : l10n.aiChat),
                 overflow: TextOverflow.ellipsis,
                 maxLines: 1,
                 textAlign: TextAlign.center,
@@ -1419,7 +1444,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               Prefs().shouldShowHint(HintKey.aiDataSharingConsent)
           ? _buildDataSharingConsent(context)
           : Column(children: [
-              if (active?.completed == false && !_isStreaming)
+              if (active != null && tips.length > 1)
+                _branchPicker(active, tips, chat),
+              if (active != null &&
+                  !chat.branchChanged &&
+                  !chat.canContinue(active) &&
+                  !_isStreaming)
+                Text(l10n.chatBranchReadOnly,
+                    style: Theme.of(context).textTheme.labelSmall)
+              else if (active?.completed == false && !_isStreaming)
                 Text(
                     active?.interruption?.label(l10n) ??
                         l10n.aiReplyInterrupted,
@@ -1522,8 +1555,65 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
+  Widget _branchPicker(AiChatHistoryEntry entry, List<int> tips, AiChat chat) {
+    final l = L10n.of(context);
+    final tip = chat.branchTip ?? tips.last;
+    String preview(int index) {
+      final message = entry.messages[index];
+      final text = message is AIChatMessage
+          ? ChatCitation.answer(message)
+          : chatMessageDisplayContent(message);
+      return text.isEmpty ? l.aiReplyInterrupted : text;
+    }
+
+    return PopupMenuButton<int>(
+      key: const ValueKey('chat-branch'),
+      tooltip: l.chatSelectBranch,
+      enabled: !chat.isReplying,
+      initialValue: chat.branchChanged ? null : tip,
+      position: PopupMenuPosition.under,
+      itemBuilder: (_) => [
+        for (final (number, index) in tips.indexed)
+          PopupMenuItem(
+            key: ValueKey('branch-$index'),
+            value: index,
+            child: Text('${number + 1} · ${preview(index)}',
+                maxLines: 2, overflow: TextOverflow.ellipsis),
+          )
+      ],
+      onSelected: (index) {
+        if (chat.selectBranch(entry, index)) {
+          _scrollToBottom();
+        } else {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(l.chatBranchUpdated)));
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.account_tree_outlined, size: 17),
+          const SizedBox(width: 8),
+          Flexible(
+              child: Text(
+                  chat.branchChanged
+                      ? l.chatBranchUpdated
+                      : '${l.chatSelectBranch} ${tips.indexOf(tip) + 1}/${tips.length}',
+                  style: Theme.of(context).textTheme.labelLarge,
+                  overflow: TextOverflow.ellipsis)),
+          const Icon(Icons.expand_more, size: 18),
+        ]),
+      ),
+    );
+  }
+
   Widget _buildMessageList(List<ChatMessage> messages) {
-    final lastAssistant = messages.lastIndexWhere((m) => m is AIChatMessage);
+    final chat = ref.read(aiChatProvider.notifier);
+    final path = chat.branchPath(_activeHistory, messages.length);
+    final count = path?.length ?? messages.length;
+    final lastAssistant = path == null
+        ? messages.lastIndexWhere((m) => m is AIChatMessage)
+        : path.lastWhere((i) => messages[i] is AIChatMessage, orElse: () => -1);
     // Offset zero is the latest turn. Opening even a long transcript only
     // lays out the visible tail, and each topic has its own reading position.
     return Align(
@@ -1533,9 +1623,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         controller: _scrollController,
         reverse: true,
         shrinkWrap: true,
-        itemCount: messages.length,
+        itemCount: count,
         itemBuilder: (context, row) {
-          final index = messages.length - 1 - row;
+          final index = path?[count - 1 - row] ?? count - 1 - row;
           if (row == 0) {
             return Consumer(
               key: ValueKey(index),
@@ -1546,7 +1636,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 }
                 return ChatTail(
                   anchor: _scrollController.anchor,
-                  child: _buildMessageItem(live.last, index, live, _isStreaming,
+                  child: _buildMessageItem(
+                      live[index], index, live, _isStreaming,
                       isLastAssistant: true),
                 );
               },
@@ -1826,7 +1917,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               icon: const Icon(Icons.bookmark_add_outlined,
                                   size: 19),
                             ),
-                            if (isLastAssistant)
+                            if (isLastAssistant &&
+                                (saved == null ||
+                                    ref
+                                        .read(aiChatProvider.notifier)
+                                        .canContinue(saved)))
                               IconButton(
                                 tooltip: l10n.aiRegenerate,
                                 visualDensity: VisualDensity.compact,

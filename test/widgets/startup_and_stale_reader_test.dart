@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -12,9 +13,19 @@ import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
+import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/home_page.dart';
+import 'package:anx_reader/enums/lang_list.dart';
+import 'package:anx_reader/service/translate/web_view.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
+import 'package:anx_reader/utils/webView/epub_webview.dart';
+import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
+import 'package:anx_reader/widgets/context_menu/search_menu.dart';
+import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/tags.dart';
+import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/book.dart';
@@ -38,6 +49,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../integration_test/pdf_fixture.dart';
+import '../fixtures/embedding_bench/sample_book.dart' show writeEpub;
 
 class _WindowsPlatform extends InAppWebViewPlatform {
   final environment = _WebViewEnvironment();
@@ -45,11 +57,46 @@ class _WindowsPlatform extends InAppWebViewPlatform {
   @override
   PlatformWebViewEnvironment createPlatformWebViewEnvironmentStatic() =>
       environment;
+
+  @override
+  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
+      PlatformInAppWebViewWidgetCreationParams params) {
+    environment.views.add(params.webViewEnvironment);
+    return _WebView(params);
+  }
+
+  @override
+  PlatformHeadlessInAppWebView createPlatformHeadlessInAppWebView(
+      PlatformHeadlessInAppWebViewCreationParams params) {
+    environment.headless.add(params.webViewEnvironment);
+    return _Headless(params);
+  }
+}
+
+class _WebView extends PlatformInAppWebViewWidget {
+  _WebView(super.params) : super.implementation();
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+  @override
+  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
+      throw UnimplementedError();
+  @override
+  void dispose() {}
+}
+
+class _Headless extends PlatformHeadlessInAppWebView {
+  _Headless(super.params) : super.implementation();
+  @override
+  Future<void> run() async => throw StateError('exercise overlay fallback');
+  @override
+  Future<void> dispose() async {}
 }
 
 class _WebViewEnvironment extends PlatformWebViewEnvironment {
   _WebViewEnvironment()
       : super.implementation(const PlatformWebViewEnvironmentCreationParams());
+  final views = <PlatformWebViewEnvironment?>[];
+  final headless = <PlatformWebViewEnvironment?>[];
   int checks = 0;
   bool installed = true;
   Completer<void>? creating;
@@ -171,7 +218,15 @@ void main() {
   late StreamSubscription<dynamic>? subscription;
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'cloudSyncEnabled': true});
+    SharedPreferences.setMockInitialValues({});
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://example.test',
+      'libraryId': 'widget',
+      'generation': 'original',
+      'deviceId': 'device',
+      'token': 'fixture'
+    });
+    LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -346,14 +401,15 @@ void main() {
   _WebViewEnvironment windowsEnvironment() {
     final windows = _WindowsPlatform();
     final previous = InAppWebViewPlatform.instance;
+    final previousProfile = WindowsWebView.current;
     InAppWebViewPlatform.instance = windows;
+    WindowsWebView.current = WindowsWebView();
     testTempDirOverride = root;
     addTearDown(() async {
       if (previous != null) InAppWebViewPlatform.instance = previous;
       testTempDirOverride = null;
-      await webViewEnvironment?.dispose();
-      webViewEnvironment = null;
-      webView2Missing = false;
+      await WindowsWebView.current?.close();
+      WindowsWebView.current = previousProfile;
     });
     return windows.environment;
   }
@@ -365,14 +421,248 @@ void main() {
     subscription = startHomeServices(shelf, platform: AnxPlatformEnum.windows);
     await t.pumpAndSettle();
     expect(webview.checks, 1);
-    expect(webview.userDataFolder, root.path);
-    expect(webViewEnvironment?.platform, same(webview));
+    await _wait(t, () => webview.userDataFolder != null);
+    await t.pumpAndSettle();
+    expect(webview.userDataFolder,
+        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+    expect(WindowsWebView.current!.ready?.platform, same(webview));
     expect(subscription, isNull);
     expect(shares.stream.hasListener, isFalse);
     sync.started.completeError(StateError('no network'));
     await t.pumpAndSettle();
     expect(webview.checks, 1);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Windows restarts use different profiles for A, B and local',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment();
+    final a = WindowsWebView.current!;
+    await t.runAsync(() => a.ensureReady());
+    final first = webview.userDataFolder;
+    expect(first, '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://example.test',
+      'libraryId': 'other',
+      'generation': 'original',
+      'deviceId': 'device',
+      'token': 'fixture'
+    });
+    expect(a.ready, isNull);
+    LibraryWorkspace.simulateRestart();
+    await Prefs().initPrefs();
+    await expectLater(a.ensureReady(), throwsA(isA<WebView2Unavailable>()));
+    await a.close();
+    final b = WindowsWebView();
+    WindowsWebView.current = b;
+    await t.runAsync(() => b.ensureReady());
+    expect(webview.userDataFolder, isNot(first));
+    expect(webview.userDataFolder,
+        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+    await LibraryWorkspace.scheduleLocal();
+    await b.close();
+    LibraryWorkspace.simulateRestart();
+    await Prefs().initPrefs();
+    final local = WindowsWebView();
+    WindowsWebView.current = local;
+    await t.runAsync(() => local.ensureReady());
+    expect(webview.userDataFolder, root.path);
+    expect(webview.checks, 3);
+    expect(webview.disposed, 2);
+  });
+
+  testWidgets('Windows unavailable profile folder never opens a default view',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment();
+    final blocked = File('${root.path}/blocked')..writeAsStringSync('file');
+    testTempDirOverride = Directory(blocked.path);
+    final windows = WindowsWebView.current!;
+    startHomeServices(shelf, platform: AnxPlatformEnum.windows);
+    await _wait(
+        t, () => find.text(l.webview2StartFailed).evaluate().isNotEmpty);
+    expect(webview.userDataFolder, isNull);
+    expect(webview.views, isEmpty);
+    expect(webview.headless, isEmpty);
+    testTempDirOverride = root;
+    await t.tap(find.text(l.commonRetry));
+    await _wait(t, () => windows.ready != null);
+    expect(webview.userDataFolder,
+        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+  });
+
+  testWidgets(
+      'Windows cover restore offers retry without replacing the original',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await mount(t);
+    final webview = windowsEnvironment()..installed = false;
+    final book = Book.mock().copyWith(
+        id: -1, filePath: 'file/story.epub', coverPath: 'cover/original.png');
+    File(book.fileFullPath).writeAsStringSync('synthetic');
+    File(book.coverFullPath).writeAsStringSync('original');
+    book.id = (await t.runAsync(() => bookDao.save(book)))!;
+    Navigator.of(shelf.context).push(MaterialPageRoute<void>(
+      builder: (_) => BookDetail(book: book),
+    ));
+    // The detail page shows animated placeholders while SQLite queries run.
+    await _wait(
+        t,
+        () =>
+            shelf.read(bookTagEditorProvider(book.id)).hasValue &&
+            shelf.read(bookDetailTimesProvider(book.id)).hasValue);
+    await t.tap(find.byIcon(Icons.edit));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip(l.bookDetailRestoreOriginalCover));
+    await t.pumpAndSettle();
+    expect(find.text(l.webview2NotInstalled), findsOneWidget);
+    expect(find.text(l.commonRetry), findsOneWidget);
+    expect(webview.headless, isEmpty);
+    await t.tap(find.text(l.commonCancel));
+    await t.pumpAndSettle();
+    expect(book.coverPath, 'cover/original.png');
+    expect(File(book.coverFullPath).readAsStringSync(), 'original');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Windows reader and import wait for one library profile, including overlay fallback',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment()..creating = Completer<void>();
+    final book = Book.mock().copyWith(id: -1, filePath: 'file/story.epub');
+    book.id = (await t.runAsync(() => bookDao.save(book)))!;
+    startHomeServices(shelf, platform: AnxPlatformEnum.windows);
+    await _wait(t, () => webview.userDataFolder != null);
+    final reading = pushToReadingPage(shelf, shelf.context, book);
+    final view = AnxHeadlessWebView(initialUrl: 'about:blank');
+    final importing = view.run();
+    await t.pump();
+    expect(webview.headless, isEmpty);
+    expect(webview.views, isEmpty);
+    expect(sync.downloads, isEmpty);
+    webview.creating!.complete();
+    await _wait(t, () => sync.downloads.isNotEmpty);
+    await Future.wait([reading, importing]);
+    expect(webview.checks, 1);
+    expect(webview.headless, [webview]);
+    expect(webview.views, isNotEmpty);
+    expect(webview.views, everyElement(same(webview)));
+    await view.dispose();
+    await t.pump();
+    expect(find.byType(InAppWebView, skipOffstage: false), findsNothing);
+  });
+
+  testWidgets(
+      'Windows profile failure stops imports, then an in-place retry restores the reader',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment()..creating = Completer<void>();
+    final book = Book.mock().copyWith(id: -1, filePath: 'file/story.epub');
+    book.id = (await t.runAsync(() => bookDao.save(book)))!;
+    final reading = pushToReadingPage(shelf, shelf.context, book);
+    await _wait(t, () => webview.userDataFolder != null);
+    startHomeServices(shelf, platform: AnxPlatformEnum.windows);
+    final source = File('${root.path}/story.epub')
+      ..writeAsStringSync('synthetic');
+    final failed = expectLater(
+        getBookMetadata(source), throwsA(isA<WebView2Unavailable>()));
+    webview.creating!.completeError(StateError('denied'));
+    await t.pumpAndSettle();
+    await failed;
+    expect(webview.headless, isEmpty);
+    expect(webview.views, isEmpty);
+    expect(sync.downloads, isEmpty);
+    expect(find.text(l.webview2StartFailed), findsOneWidget);
+    expect(find.text(l.webview2Install), findsNothing);
+    webview.creating = null;
+    await t.tap(find.text(l.commonRetry));
+    await _wait(t, () => sync.downloads.isNotEmpty);
+    await reading;
+    expect(webview.checks, 2);
+    expect(WindowsWebView.current!.ready?.platform, same(webview));
+    expect(sync.downloads.single.id, book.id);
+  });
+
+  testWidgets(
+      'Windows translation, EPUB, visualization and search recover together',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment()..installed = false;
+    Navigator.of(shelf.context).push(MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        body: Stack(children: [
+          EpubWebView(url: 'about:blank', onWebViewCreated: (_) {}),
+          const VisualizationPage(
+              title: 'Example', html: '<p>text</p>', sessionId: null),
+          BingWebTranslateProvider().translate(
+              'test', LangListEnum.english, LangListEnum.simplifiedChinese),
+        ]),
+      ),
+    ));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(webview.views, isEmpty);
+    expect(find.text(l.commonRetry), findsNWidgets(3));
+    webview.installed = true;
+    await t.tap(find.text(l.commonRetry).last);
+    for (var i = 0; i < 50 && webview.views.length < 3; i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+    }
+    expect(webview.checks, 2);
+    expect(find.byType(InAppWebView), findsNWidgets(3));
+    openFullScreenSearch(shelf.context, 'book search');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byType(SearchMenu), findsOneWidget);
+    expect(find.byType(InAppWebView), findsOneWidget);
+    expect(webview.views, everyElement(same(webview)));
+    expect(webview.checks, 2);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Windows switch blocks new views and retires a late profile',
+      (t) async {
+    await mount(t);
+    final webview = windowsEnvironment()..creating = Completer<void>();
+    startHomeServices(shelf, platform: AnxPlatformEnum.windows);
+    await _wait(t, () => webview.userDataFolder != null);
+    await LibraryWorkspace.scheduleLocal();
+    webview.creating!.complete();
+    await t.pumpAndSettle();
+    expect(webview.disposed, 1);
+    expect(WindowsWebView.current!.ready, isNull);
+    await expectLater(AnxHeadlessWebView(initialUrl: 'about:blank').run(),
+        throwsA(isA<WebView2Unavailable>()));
+    expect(webview.checks, 1);
+    expect(webview.views, isEmpty);
+    expect(webview.headless, isEmpty);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('Windows timeout allows retry and discards the first result',
+      (t) async {
+    await mount(t);
+    final late = Completer<void>();
+    final webview = windowsEnvironment()..creating = late;
+    startHomeServices(shelf, platform: AnxPlatformEnum.windows);
+    await _wait(t, () => webview.userDataFolder != null);
+    await t.pump(const Duration(seconds: 21));
+    await t.pumpAndSettle();
+    expect(find.text(l.webview2StartFailed), findsOneWidget);
+    webview.creating = null;
+    await t.tap(find.text(l.commonRetry));
+    await _wait(t, () => WindowsWebView.current!.ready != null);
+    final recovered = WindowsWebView.current!.ready;
+    late.complete();
+    await t.pumpAndSettle();
+    expect(WindowsWebView.current!.ready, same(recovered));
+    expect(webview.checks, 2);
+    expect(webview.disposed, 1);
   });
 
   testWidgets('Missing WebView2 shows the install action during a slow sync',
@@ -384,7 +674,7 @@ void main() {
     await t.pumpAndSettle();
     expect(sync.calls, [SyncDirection.both]);
     expect(webview.checks, 1);
-    expect(webViewEnvironment, isNull);
+    expect(WindowsWebView.current!.ready, isNull);
     expect(find.text(l.webview2NotInstalled), findsOneWidget);
     expect(find.text(l.webview2Install), findsOneWidget);
     sync.finished.complete();
@@ -397,9 +687,69 @@ void main() {
     await _wait(t, () => find.text(l.webview2Install).evaluate().isNotEmpty);
     expect(sync.downloads, isEmpty);
     expect(find.byType(EpubPlayer), findsNothing);
-    await t.tap(find.text(l.navBarBookshelf));
+    await t.tap(find.text(l.commonCancel));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('reimport restores only the previewed EPUB and PDF originals',
+      (t) async {
+    await mount(t);
+    final epub = File('${root.path}/renamed.EPUB');
+    writeEpub(epub.path, '<p>Original edition</p>');
+    final pdf = File('${root.path}/paper.pdf')
+      ..writeAsBytesSync(buildThreePageTestPdf());
+    final oldPdf = pdf.readAsBytesSync();
+    final selected = [epub, pdf];
+    final books = <Book>[];
+    for (final file in selected) {
+      final extension = file == epub ? 'epub' : 'pdf';
+      final book = Book.mock().copyWith(
+          id: -1,
+          title: 'Edited title $extension',
+          md5: await t.runAsync<String?>(() => MD5Service.calculateFileMd5(file.path)),
+          filePath: 'file\\original.$extension',
+          coverPath: 'cover/$extension.png',
+          lastReadPosition: 'keep-position',
+          readingPercentage: .61,
+          groupId: 7,
+          rating: 4.5);
+      File(book.coverFullPath).writeAsStringSync('custom cover');
+      book.id = (await t.runAsync(() => bookDao.save(book)))!;
+      books.add(book);
+    }
+    final done = importBookList(selected, shelf.context, shelf);
+    await _wait(t, () => find.text(l.importImportNBooks(2)).evaluate().isNotEmpty);
+    expect(find.text(l.importDuplicateHint), findsNothing);
+    pdf.writeAsBytesSync(buildThreePageTestPdf(secondPage: 'other edition'));
+    await t.tap(find.text(l.importImportNBooks(2)));
+    await _wait(t, () => find.text(l.importBatchResult(1, 1)).evaluate().isNotEmpty);
+    expect(File(books.last.fileFullPath).existsSync(), isFalse);
+    expect(File(books.first.fileFullPath).readAsBytesSync(), epub.readAsBytesSync());
+    expect(find.text(l.bookCardChanged), findsOneWidget);
+    pdf.writeAsBytesSync(oldPdf);
+    await t.tap(find.text(l.importRetryFailed));
+    await _wait(t, () => find.byType(AlertDialog).evaluate().isEmpty);
+    await done;
+    await clearToast(t);
+    expect(File(books.last.fileFullPath).readAsBytesSync(), oldPdf);
+
+    // Explicitly including a duplicate cannot replace the original or cover.
+    final again = importBookList([pdf], shelf.context, shelf);
+    await _wait(t, () => find.text(l.importDuplicateHint).evaluate().isNotEmpty);
+    await t.tap(find.byType(Checkbox));
+    await t.pumpAndSettle();
+    await t.tap(find.text(l.importImportNBooks(1)));
+    await _wait(t, () => find.byType(AlertDialog).evaluate().isEmpty);
+    await again;
+    await clearToast(t);
+    for (final book in books) {
+      final row = await t.runAsync(() => bookDao.selectBookById(book.id));
+      expect(row!.toMap(), book.toMap());
+      expect(File(book.coverFullPath).readAsStringSync(), 'custom cover');
+    }
+    expect(getFileDir().listSync(), hasLength(2));
+    expect(await t.runAsync(bookDao.selectNotDeleteBooks), hasLength(2));
   });
 
   testWidgets('Mixed batch retries only failed files and keeps the raw sources',
@@ -427,9 +777,9 @@ void main() {
         md5: await t.runAsync<String?>(
             () => MD5Service.calculateFileMd5(duplicate.path)),
         filePath: 'file/existing.epub');
+    duplicate.copySync(existing.fileFullPath);
     await t.runAsync(() => bookDao.save(existing));
-    webView2Missing = true;
-    addTearDown(() => webView2Missing = false);
+    windowsEnvironment().installed = false;
     final done = importBookList(
         [pdf, source, bad, skip, duplicate], shelf.context, shelf);
     await _wait(
@@ -481,12 +831,15 @@ void main() {
     final webview = windowsEnvironment()..creating = Completer<void>();
     startHomeServices(shelf, platform: AnxPlatformEnum.windows);
     await t.pumpAndSettle();
-    expect(webview.userDataFolder, root.path);
+    await _wait(t, () => webview.userDataFolder != null);
+    await t.pumpAndSettle();
+    expect(webview.userDataFolder,
+        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
     await t.pumpWidget(const SizedBox.shrink());
     webview.creating!.complete();
     sync.started.complete();
     await t.pumpAndSettle();
-    expect(webViewEnvironment, isNull);
+    expect(WindowsWebView.current!.ready, isNull);
     expect(webview.disposed, 1);
     expect(sync.calls, isEmpty);
     expect(t.takeException(), isNull);

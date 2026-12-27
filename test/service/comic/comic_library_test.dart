@@ -7,6 +7,7 @@ import 'package:anx_reader/service/comic/comic_import.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/service/comic/comic_session.dart';
 import 'package:anx_reader/service/md5_service.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:archive/archive.dart';
@@ -77,8 +78,28 @@ void main() {
         greaterThanOrEqualTo(5));
     await File(book.fileFullPath).delete();
     expect(needsLocalComic(book), true);
+    final tracker = SyncDirtyTracker.instance;
+    tracker.markSyncedUpTo(tracker.localRevision);
+    expect(tracker.isCoreDirty, isFalse);
+    // A valid but different CBZ was swapped in after import confirmation.
+    archive.addFile(ArchiveFile.bytes('4.png', bytes));
+    await staged.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await expectLater(importComic(staged, md5), throwsFormatException);
+    expect(needsLocalComic(book), isTrue);
+    expect(tracker.isCoreDirty, isFalse);
+    expect(folder.listSync().where((f) => f.path.contains('cbz-import-')),
+        isEmpty);
     await staged.writeAsBytes(original);
+    final before = await bookDao.selectBookById(book.id);
+    final cover = await File(before.coverFullPath).readAsBytes();
     final restored = await importComic(staged, md5);
+    expect(tracker.changedBooks.keys, [book.id]);
+    expect(tracker.isCoreDirty, isTrue);
+    expect((await bookDao.selectBookById(book.id)).toMap(), before.toMap());
+    expect(await File(restored.coverFullPath).readAsBytes(), cover);
+    tracker.markSyncedUpTo(tracker.localRevision);
+    await importComic(staged, md5);
+    expect(tracker.isCoreDirty, isFalse);
     expect(needsLocalComic(restored), false);
     expect(restored.id, book.id);
     expect(restored.groupId, 14);

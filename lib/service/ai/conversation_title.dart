@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -71,8 +70,11 @@ abstract final class ConversationTitle {
         AiRoute(providerId: entry.serviceId, model: entry.model);
     final service =
         resolveAiProvider(loadAiProviders(), AiScenario.title, override: route);
-    if (service == null || !service.hasValidKey || service.url.trim().isEmpty)
+    if (service == null ||
+        !CloudAi.available(service) ||
+        service.url.trim().isEmpty) {
       return null;
+    }
     return service;
   }
 
@@ -131,7 +133,7 @@ abstract final class ConversationTitle {
               scenario: AiScenario.title,
               explicitProvider: provider,
               isCurrent: () =>
-                  (!automatic || Prefs().autoChatTitles) &&
+                  (!automatic || automaticAiTitles) &&
                   sameAiDestination(target(entry), provider),
               runner: runner)
           .last;

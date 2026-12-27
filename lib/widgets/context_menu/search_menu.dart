@@ -1,9 +1,33 @@
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
+import 'package:url_launcher/url_launcher.dart';
+
+void openFullScreenSearch(BuildContext context, String query) {
+  // url_launcher on Windows sends even inAppWebView to the system browser.
+  if (WindowsWebView.current == null) {
+    launchUrl(Uri.parse(Prefs().selectedSearchEngine.buildUrl(query)),
+        mode: LaunchMode.inAppWebView);
+    return;
+  }
+  Navigator.of(context, rootNavigator: true).push(MaterialPageRoute<void>(
+    fullscreenDialog: true,
+    builder: (context) => Scaffold(
+      appBar: AppBar(title: Text(L10n.of(context).contextMenuSearch)),
+      body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SearchMenu(
+            query: query,
+            decoration: const BoxDecoration(),
+            axis: Axis.vertical),
+      ]),
+    ),
+  ));
+}
 
 class SearchMenu extends StatefulWidget {
   const SearchMenu({
@@ -84,22 +108,25 @@ class _SearchMenuState extends State<SearchMenu> {
               Expanded(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: InAppWebView(
-                    initialUrlRequest: URLRequest(url: WebUri(_url)),
-                    initialSettings: InAppWebViewSettings(
-                      isInspectable: kDebugMode,
-                      mediaPlaybackRequiresUserGesture: false,
-                      allowsInlineMediaPlayback: true,
-                    ),
-                    gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-                      Factory<OneSequenceGestureRecognizer>(
-                        () => EagerGestureRecognizer(),
-                      ),
-                    },
-                    onWebViewCreated: (controller) {
-                      _webViewController = controller;
-                    },
-                  ),
+                  child: LibraryWebView(
+                      builder: (environment) => InAppWebView(
+                            webViewEnvironment: environment,
+                            initialUrlRequest: URLRequest(url: WebUri(_url)),
+                            initialSettings: InAppWebViewSettings(
+                              isInspectable: kDebugMode,
+                              mediaPlaybackRequiresUserGesture: false,
+                              allowsInlineMediaPlayback: true,
+                            ),
+                            gestureRecognizers: <Factory<
+                                OneSequenceGestureRecognizer>>{
+                              Factory<OneSequenceGestureRecognizer>(
+                                () => EagerGestureRecognizer(),
+                              ),
+                            },
+                            onWebViewCreated: (controller) {
+                              _webViewController = controller;
+                            },
+                          )),
                 ),
               ),
             ],

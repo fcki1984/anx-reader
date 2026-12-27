@@ -43,12 +43,15 @@ class SessionRole {
   String label(L10n l) =>
       _preset?.label(l) ?? _custom?.name ?? CompanionCatalog.roleLabel(l);
 
-  Future<void> select(String? role) async {
+  Future<void> select(String? role, {bool fromCloud = false}) async {
     if (id == null || id!.isEmpty) throw StateError('Missing session');
     if (role == null) {
       await Prefs().prefs.remove(_key);
     } else {
       await Prefs().prefs.setString(_key, role);
+    }
+    if (!fromCloud) {
+      SyncDirtyTracker.instance.markAiHistoryDirty(scheduleDebouncedSync: true);
     }
   }
 

@@ -1,22 +1,41 @@
 services:
   anx-cloud:
+    image: ${ANX_IMAGE:-anx-reader-cloud:local}
     build:
       context: ../..
       dockerfile: deploy/cloud/Dockerfile
+      args:
+        REVISION: "${ANX_REVISION:-unknown}"
     restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    environment:
+      ANX_DATA_DIR: "${ANX_DATA_DIR:-/data}"
+      ANX_TRUSTED_PROXY: "${ANX_TRUSTED_PROXY:-}"
+      ANX_LOCAL_ENCODER: "${ANX_LOCAL_ENCODER:-}"
+      ANX_LOCAL_MODEL_DIR: "/models/${ANX_LOCAL_ENCODER:-disabled}"
     ports:
       - "127.0.0.1:${CLOUD_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2g,mode=1777
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
     volumes:
       - anx_cloud_data:/data
-      # 一次性同机零上传导入现有 VPS anx/ 目录时取消下一行注释（只读挂载）：
-      # - /path/to/webdav/reader/anx:/import_src:ro
+      - anx_cloud_models:/models:ro
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8080/api/health"]
       interval: 30s
-      timeout: 5s
+      timeout: 7s
+      start_period: 10s
       retries: 3
-
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
 volumes:
   anx_cloud_data:
+  anx_cloud_models:

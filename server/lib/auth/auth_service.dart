@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -47,51 +49,79 @@ class AuthService {
   static const _uuid = Uuid();
 
   final Map<String, List<int>> _failedAttemptsByIp = {};
+  Future<void> _loginQueue = Future<void>.value();
+
+  // An upstream may be completely silent when this server revokes a token.
+  // Notify only active requests, after the authentication write commits.
+  final _listeners = <void Function()>{};
+  void Function() onCredentialsChanged(void Function() listener) {
+    _listeners.add(listener);
+    return () => _listeners.remove(listener);
+  }
+
+  void _notifyCredentialsChanged() {
+    for (final listener in _listeners.toList()) {
+      listener();
+    }
+  }
 
   String get authFilePath => p.join(dataDir, 'auth.json');
 
-  bool get isPasswordConfigured {
-    if (db.getMeta('auth_hash').isNotEmpty) return true;
-    return File(authFilePath).existsSync();
-  }
+  bool get isPasswordConfigured => _loadPasswordHash() != null;
 
   String? _loadPasswordHash() {
-    final fromFile = File(authFilePath);
-    if (fromFile.existsSync()) {
-      try {
-        final decoded = jsonDecode(fromFile.readAsStringSync()) as Map;
-        final hash = decoded['passwordHash'] as String?;
-        if (hash != null && hash.isNotEmpty) return hash;
-      } catch (_) {}
-    }
-    final fromMeta = db.getMeta('auth_hash');
-    return fromMeta.isEmpty ? null : fromMeta;
+    // init-auth commits both records. A partial restore, damaged file or
+    // interrupted password reset must not revive an earlier credential.
+    final expected = db.getMeta('auth_hash');
+    if (expected.isEmpty) return null;
+    try {
+      final stored = jsonDecode(File(authFilePath).readAsStringSync());
+      if (stored is Map && stored['passwordHash'] == expected) return expected;
+    } catch (_) {}
+    return null;
   }
 
   Future<void> setMasterPassword(String password) async {
-    if (password.length < 8) {
-      throw ArgumentError('Password must be at least 8 characters');
+    if (password.length < 8 || utf8.encode(password).length > 4096) {
+      throw ArgumentError('Use at least 8 characters and at most 4096 bytes');
     }
     final hash = PasswordHasher.hashPassword(password);
-    final file = File(authFilePath);
-    file.parent.createSync(recursive: true);
-    file.writeAsStringSync(
-      jsonEncode({
-        'passwordHash': hash,
-        'updatedAt': DateTime.now().toUtc().toIso8601String(),
-      }),
-    );
-    if (Platform.isLinux || Platform.isMacOS) {
-      await Process.run('chmod', ['600', file.path]);
+    final tmp = File('$authFilePath.${_uuid.v4()}.tmp');
+    tmp.parent.createSync(recursive: true);
+    tmp.createSync(exclusive: true);
+    try {
+      if ((Platform.isLinux || Platform.isMacOS) &&
+          (await Process.run('chmod', ['600', tmp.path])).exitCode != 0) {
+        throw FileSystemException('Cannot secure auth.json');
+      }
+      tmp.writeAsStringSync(
+          jsonEncode({
+            'passwordHash': hash,
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+          }),
+          flush: true);
+      await db.writeTxn(() {
+        db.setMeta('auth_hash', hash);
+        db.db.execute('DELETE FROM web_sessions');
+        db.db.execute(
+            'UPDATE devices SET revoked_at_ms = ? WHERE revoked_at_ms IS NULL',
+            [DateTime.now().millisecondsSinceEpoch]);
+        tmp.renameSync(authFilePath);
+      });
+      _failedAttemptsByIp.clear();
+      _notifyCredentialsChanged();
+    } finally {
+      if (tmp.existsSync()) tmp.deleteSync();
     }
-    await db.writeTxn(() {
-      db.setMeta('auth_hash', hash);
-    });
   }
 
   void _checkRateLimit(String clientIp) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final cutoff = now - lockoutWindow.inMilliseconds;
+    if (_failedAttemptsByIp.length > 1024) {
+      _failedAttemptsByIp
+          .removeWhere((_, times) => times.isEmpty || times.last < cutoff);
+    }
     final attempts = (_failedAttemptsByIp[clientIp] ?? [])
       ..removeWhere((ts) => ts < cutoff);
     _failedAttemptsByIp[clientIp] = attempts;
@@ -112,17 +142,33 @@ class AuthService {
     _failedAttemptsByIp.remove(clientIp);
   }
 
-  bool verifyMasterPassword(String password, {required String clientIp}) {
-    _checkRateLimit(clientIp);
-    final encoded = _loadPasswordHash();
-    if (encoded == null) return false;
-    final ok = PasswordHasher.verifyPassword(password, encoded);
-    if (ok) {
-      _clearFailures(clientIp);
-    } else {
-      _recordFailure(clientIp);
+  // Pass only the two strings to the isolate. Never capture the database.
+  static Future<bool> _verify(String password, String encoded) =>
+      Isolate.run(() => PasswordHasher.verifyPassword(password, encoded));
+
+  Future<bool> verifyMasterPassword(String password,
+      {required String clientIp}) async {
+    // Preserve the previous serial rate-limit checks and bound the number
+    // of concurrent password computations while freeing the HTTP event loop.
+    final previous = _loginQueue;
+    final done = Completer<void>();
+    _loginQueue = done.future;
+    try {
+      await previous;
+      _checkRateLimit(clientIp);
+      final encoded = _loadPasswordHash();
+      if (encoded == null) return false;
+      final ok = await _verify(password, encoded);
+      if (_loadPasswordHash() != encoded) return false;
+      if (ok) {
+        _clearFailures(clientIp);
+      } else {
+        _recordFailure(clientIp);
+      }
+      return ok;
+    } finally {
+      done.complete();
     }
-    return ok;
   }
 
   /// Registers or refreshes a device and issues a revocable Bearer token.
@@ -156,6 +202,7 @@ class AuthService {
       );
     });
 
+    if (requestedDeviceId == deviceId) _notifyCredentialsChanged();
     return (deviceId: deviceId, token: token);
   }
 
@@ -164,9 +211,9 @@ class AuthService {
     required String deviceName,
     required String userAgent,
   }) async {
-    final deviceId =
-        'web_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
-    final sessionToken = PasswordHasher.randomToken(bytes: 32, prefix: 'anx_web_');
+    final deviceId = 'web_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+    final sessionToken =
+        PasswordHasher.randomToken(bytes: 32, prefix: 'anx_web_');
     final sessionHash = PasswordHasher.sha256Hex(sessionToken);
     final deviceTokenHash =
         PasswordHasher.sha256Hex(PasswordHasher.randomToken(bytes: 24));
@@ -202,6 +249,7 @@ class AuthService {
         [sessionHash],
       );
     });
+    _notifyCredentialsChanged();
   }
 
   Future<void> revokeDevice(String deviceId) async {
@@ -213,6 +261,7 @@ class AuthService {
       );
       db.db.execute('DELETE FROM web_sessions WHERE device_id = ?', [deviceId]);
     });
+    _notifyCredentialsChanged();
   }
 
   Future<void> renameDevice(String deviceId, String newName) async {
@@ -246,7 +295,7 @@ class AuthService {
     ];
   }
 
-  AuthPrincipal? authenticateRequest(Request req) {
+  AuthPrincipal? authenticateRequest(Request req, {bool touch = true}) {
     final authHeader = req.headers['authorization'];
     if (authHeader != null && authHeader.toLowerCase().startsWith('bearer ')) {
       final token = authHeader.substring(7).trim();
@@ -262,7 +311,7 @@ class AuthService {
       );
       if (rows.isEmpty || rows.first['revoked_at_ms'] != null) return null;
       final r = rows.first;
-      _touchDeviceBestEffort(r['device_id'] as String);
+      if (touch) _touchDeviceBestEffort(r['device_id'] as String);
       return AuthPrincipal(
         deviceId: r['device_id'] as String,
         deviceName: r['device_name'] as String,
@@ -291,7 +340,7 @@ class AuthService {
     if ((r['expires_at_ms'] as int) < now || r['revoked_at_ms'] != null) {
       return null;
     }
-    _touchDeviceBestEffort(r['device_id'] as String);
+    if (touch) _touchDeviceBestEffort(r['device_id'] as String);
     return AuthPrincipal(
       deviceId: r['device_id'] as String,
       deviceName: r['device_name'] as String,
@@ -304,8 +353,12 @@ class AuthService {
   void _touchDeviceBestEffort(String deviceId) {
     try {
       db.db.execute(
-        'UPDATE devices SET last_seen_ms = ? WHERE device_id = ?',
-        [DateTime.now().millisecondsSinceEpoch, deviceId],
+        'UPDATE devices SET last_seen_ms = ? WHERE device_id = ? AND last_seen_ms < ?',
+        [
+          DateTime.now().millisecondsSinceEpoch,
+          deviceId,
+          DateTime.now().millisecondsSinceEpoch - 30000
+        ],
       );
     } catch (_) {}
   }

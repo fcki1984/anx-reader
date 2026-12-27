@@ -18,6 +18,8 @@ import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/service/translate/index.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:flutter/material.dart';
@@ -95,7 +97,10 @@ class TranslationMenuState extends State<TranslationMenu> {
   bool get _needsConsent =>
       EnvVar.isAppStore &&
       Prefs().shouldShowHint(HintKey.aiDataSharingConsent) &&
-      (!_translate || Prefs().translateService == TranslateService.ai);
+      (!_translate ||
+          CloudTranslateProvider.providerName == 'ai' ||
+          (CloudTranslateProvider.scope == null &&
+              Prefs().translateService == TranslateService.ai));
 
   @override
   void initState() {
@@ -130,15 +135,15 @@ class TranslationMenuState extends State<TranslationMenu> {
     super.dispose();
   }
 
-  Future<String?> _bookHash() async {
+  Future<String?> _bookKey() async {
     final book = ActiveReaderRegistry.current?.book;
     final id = widget.bookId;
     if (book != null && (id == null || id == book.id)) {
-      return cacheBookHash(book);
+      return glossaryBookKey(book);
     }
     if (id == null) return null;
     try {
-      return cacheBookHash(await bookDao.selectBookById(id));
+      return glossaryBookKey(await bookDao.selectBookById(id));
     } catch (_) {
       // A detached preview can still use the chosen service without caching.
       return null;
@@ -155,7 +160,9 @@ class TranslationMenuState extends State<TranslationMenu> {
     if (_needsConsent) return;
     final prefs = Prefs();
     final service = prefs.translateService;
-    if (_translate && service.isRemoved) {
+    final scope = CloudTranslateProvider.scope;
+    final aiScope = CloudServiceProfile.scope('ai');
+    if (_translate && scope == null && service.isRemoved) {
       _failed = true;
       return;
     }
@@ -172,7 +179,12 @@ class TranslationMenuState extends State<TranslationMenu> {
       _complete = _text = saved;
       return;
     }
-    bool current() => mounted && revision == _revision;
+    bool current() =>
+        mounted &&
+        revision == _revision &&
+        (!_translate || scope == CloudTranslateProvider.scope) &&
+        (_translate && (scope != null || service != TranslateService.ai) ||
+            aiScope == CloudServiceProfile.scope('ai'));
     void fail() {
       if (current()) setState(() => _failed = true);
     }
@@ -183,9 +195,12 @@ class TranslationMenuState extends State<TranslationMenu> {
         final override = widget.request;
         final store = ReadingCache.instance;
         final cacheRevision = store.revision;
-        final book = _translate && override == null && !service.isWebView
-            ? await _bookHash()
+        final keyForBook = _translate &&
+                override == null &&
+                (scope != null || !service.isWebView)
+            ? await _bookKey()
             : null;
+        final book = keyForBook == null ? null : readingDigest(keyForBook);
         if (!current()) return;
         if (book != null) {
           final hit = await store.read(book, key, null);
@@ -200,6 +215,10 @@ class TranslationMenuState extends State<TranslationMenu> {
         if (override != null) {
           stream = override(widget.mode, widget.content,
               from: from, to: to, contextText: widget.contextText);
+        } else if (_translate && scope != null) {
+          stream = CloudTranslateProvider(service,
+                  current: current, bookKey: keyForBook)
+              .translateStream(widget.content, from, to);
         } else if (_translate && service.isWebView) {
           final page = service.provider.translate(widget.content, from, to,
               contextText: widget.contextText);
@@ -292,7 +311,8 @@ class TranslationMenuState extends State<TranslationMenu> {
           : () async {
               setState(() => _speaking = true);
               try {
-                final hash = await _bookHash();
+                final key = await _bookKey();
+                final hash = key == null ? null : readingDigest(key);
                 if (!mounted) return;
                 await TtsHandler().tts.speakPreview(text, bookHash: hash);
               } catch (_) {
@@ -311,7 +331,9 @@ class TranslationMenuState extends State<TranslationMenu> {
     final answer = _complete;
     final issue = _failed &&
             widget.request == null &&
-            (!_translate || Prefs().translateService == TranslateService.ai)
+            (!_translate ||
+                (CloudTranslateProvider.scope == null &&
+                    Prefs().translateService == TranslateService.ai))
         ? aiScenarioIssue(l, loadAiProviders(), AiScenario.translate)
         : null;
     final heading = _translate
@@ -425,9 +447,17 @@ class TranslationMenuState extends State<TranslationMenu> {
                         else if (_failed) ...[
                           Text(
                               issue ??
-                                  (_translate
-                                      ? l.selectionTranslateFailed
-                                      : l.selectionExplainFailed),
+                                  (_translate &&
+                                          CloudTranslateProvider.scope != null
+                                      ? CloudTranslateProvider.aiDisabled
+                                          ? l.aiSceneOff
+                                          : CloudServiceProfile.changed(
+                                                  'translate')
+                                              ? l.cloudServicesChanged
+                                              : l.cloudServicesFailed
+                                      : _translate
+                                          ? l.selectionTranslateFailed
+                                          : l.selectionExplainFailed),
                               style: TextStyle(color: colors.error)),
                           if (issue != null)
                             TextButton(

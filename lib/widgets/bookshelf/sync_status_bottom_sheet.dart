@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
+import 'package:anx_reader/page/settings_page/sync.dart'
+    show showAnxCloudLoginDialog;
 import 'package:anx_reader/page/settings_page/preference_sync.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -77,15 +79,16 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
 
-    final status = ref.watch(syncStatusProvider);
-    final files = status.isLoading ? null : status.asData?.value;
+    final v2 = Prefs().cloudSyncEnabled;
+    final revoked = v2 && ref.watch(cloudAuthRevokedProvider);
+    final status = revoked ? null : ref.watch(syncStatusProvider);
+    final files = status?.isLoading == true ? null : status?.asData?.value;
     final preview = files != null && files.directoryKnown
         ? BookDownloadPreview(files, Prefs().syncComicFiles)
         : null;
     final localDb = File(join(widget.dbPath, 'app_database.db'));
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
-    final v2 = Prefs().cloudSyncEnabled;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
     final report = latest?.isLoading == true ? null : latest?.asData?.value;
     final removal = v2 ? ref.watch(deletionReviewProvider) : null;
@@ -143,12 +146,27 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (revoked) ...[
+                    Text(l10n.cloudAccessLost,
+                        style: TextStyle(color: theme.colorScheme.error)),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.login),
+                        label: Text(l10n.cloudChange),
+                        onPressed: syncState.isSyncing
+                            ? null
+                            : () => showAnxCloudLoginDialog(context, ref),
+                      ),
+                    ),
+                  ],
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
                   if (v2 && index != 2 && localChanges.isNotEmpty)
                     SyncLocalChanges(
                         changes: localChanges,
-                        onSync: index == 1 &&
+                        onSync: !revoked &&
+                                index == 1 &&
                                 !syncState.isSyncing &&
                                 report?.success != false
                             ? retry
@@ -175,9 +193,12 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                           preferences?.hasError == true ||
                           reading?.hasError == true))
                     Text(l10n.syncV2ReadError),
-                  if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
+                  if (v2 && index == 0 && !revoked)
+                    const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
                     const SyncHistoryView()
+                  else if (revoked)
+                    const SizedBox.shrink()
                   else if (latest?.hasError == true)
                     Text(l10n.syncV2ReadError)
                   else if (latest?.isLoading == true && report == null)
@@ -214,7 +235,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     )
                   else if (v2)
                     Text(l10n.syncV2NoHistory),
-                  if (index == 0) ...[
+                  if (index == 0 && !revoked) ...[
                     if (!v2 &&
                         report == null &&
                         lastSyncError != null &&
@@ -257,7 +278,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       Text(l10n.syncV2FileLocations,
                           style: theme.textTheme.titleMedium),
                     const SizedBox(height: 16),
-                    if (status.isLoading) ...[
+                    if (status?.isLoading == true) ...[
                       Text(l10n.syncDirectoryLoading),
                       const RefreshProgress(),
                     ] else if (preview == null || files == null) ...[

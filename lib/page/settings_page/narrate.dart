@@ -3,6 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
+import 'package:anx_reader/service/tts/cloud_tts_backend.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart' as tts_svc;
@@ -271,7 +272,9 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
 
   @override
   Widget build(BuildContext context) {
-    final ttsServiceId = ref.watch(ttsServiceProvider);
+    ref.watch(ttsServiceProvider);
+    final ttsServiceId = CloudTtsProvider.currentId;
+    final cloud = CloudTtsProvider.scope != null;
     final currentProvider = tts_svc.getTtsService(ttsServiceId).provider;
     ref.listen(ttsServiceProvider, (_, service) {
       _invalidAddress = false;
@@ -321,13 +324,21 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(L10n.of(context).ttsPrefetchNotice),
               )),
-              CustomSettingsTile(child: _buildConfigSection(ttsServiceId)),
+              if (cloud) ...[
+                CustomSettingsTile(
+                    child: ListTile(
+                  title: Text(CloudTtsProvider().getLabel(context)),
+                  subtitle: Text(L10n.of(context).cloudServicesManaged),
+                )),
+                CustomSettingsTile(child: _buildVoiceTest()),
+              ] else
+                CustomSettingsTile(child: _buildConfigSection(ttsServiceId)),
             ],
           ],
         ),
 
         // Voice List Section - Inlined
-        if (!_invalidAddress)
+        if (ttsServiceId != 'cloud' && !_invalidAddress)
           SettingsSection(
             title: Text(L10n.of(context).settingsNarrateTtsVoiceModels),
             tiles: [
@@ -403,19 +414,29 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
           DropdownMenuItem(
               value: 'system',
               child: Text(L10n.of(context).settingsNarrateSystemTts)),
-          DropdownMenuItem(
-              value: 'aliyun',
-              child: Text(L10n.of(context).settingsNarrateAliyunTts)),
-          DropdownMenuItem(
-              value: 'azure',
-              child: Text(L10n.of(context).settingsNarrateAzureTts)),
-          DropdownMenuItem(
-              value: 'openai',
-              child: Text(L10n.of(context).settingsNarrateOpenAiTts)),
+          if (CloudTtsProvider.scope != null)
+            DropdownMenuItem(
+                value: 'cloud',
+                child: Text(L10n.of(context).cloudServicesTitle))
+          else ...[
+            DropdownMenuItem(
+                value: 'aliyun',
+                child: Text(L10n.of(context).settingsNarrateAliyunTts)),
+            DropdownMenuItem(
+                value: 'azure',
+                child: Text(L10n.of(context).settingsNarrateAzureTts)),
+            DropdownMenuItem(
+                value: 'openai',
+                child: Text(L10n.of(context).settingsNarrateOpenAiTts)),
+          ],
         ],
         onChanged: (value) async {
           if (value != null && value != currentServiceId) {
             await TtsHandler().switchTtsType(value);
+            if (mounted && CloudTtsProvider.scope != null) {
+              ref.invalidate(ttsVoicesProvider);
+              setState(() => _showVoiceList = false);
+            }
           }
         },
       ),

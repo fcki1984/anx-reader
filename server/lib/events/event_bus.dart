@@ -24,7 +24,8 @@ class CloudSyncEvent {
         'timestampMs': timestampMs,
       };
 
-  String toSseFrame() => 'id: $seq\nevent: sync\ndata: ${jsonEncode(toJson())}\n\n';
+  String toSseFrame() =>
+      'id: $seq\nevent: sync\ndata: ${jsonEncode(toJson())}\n\n';
 }
 
 /// Fan-out broadcaster for real-time SSE notifications across connected
@@ -49,6 +50,7 @@ class CloudEventBus {
   Stream<List<int>> subscribe({
     List<CloudSyncEvent> replayEvents = const [],
     required int currentSeq,
+    int? resumeFrom,
   }) {
     late StreamController<String> controller;
     controller = StreamController<String>(
@@ -61,8 +63,15 @@ class CloudEventBus {
     );
     _clients.add(controller);
 
+    // Give EventSource a resume cursor even if the network drops before
+    // the first write. Do not acknowledge any queued replay in advance.
+    final resume = replayEvents.isEmpty
+        ? currentSeq
+        : (resumeFrom ?? replayEvents.first.seq - 1);
     controller.add(
-      'event: ready\ndata: ${jsonEncode({'latestSeq': currentSeq})}\n\n',
+      'id: $resume\nretry: 1000\nevent: ready\ndata: ${jsonEncode({
+            'latestSeq': currentSeq
+          })}\n\n',
     );
     for (final ev in replayEvents) {
       controller.add(ev.toSseFrame());

@@ -34,9 +34,11 @@ class ChatWebPermissionHint extends StatelessWidget {
     } else if (!config.available) {
       label = !config.enabled
           ? l.chatWebServiceOff
-          : config.endpoint == null
-              ? l.chatWebServiceUrl
-              : l.chatWebServiceKey;
+          : config.cloudScope != null
+              ? l.cloudServicesFailed
+              : config.endpoint == null
+                  ? l.chatWebServiceUrl
+                  : l.chatWebServiceKey;
       configure = () async {
         await Navigator.push(context,
             MaterialPageRoute<void>(builder: (_) => const TavilySearchPage()));

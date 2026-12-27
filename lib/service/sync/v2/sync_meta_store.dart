@@ -7,7 +7,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Independent local SQLite store (`sync_meta.db`) that holds all sync
@@ -56,7 +56,7 @@ class SyncMetaStore {
   Future<Directory> get readingDataDirectory async {
     final path = _dbPathOverride;
     if (path != null) return Directory('$path.reading');
-    final support = await getApplicationSupportDirectory();
+    final support = await LibraryWorkspace.support();
     return Directory(p.join(support.path, 'reading_sync_v1'));
   }
 
@@ -320,6 +320,11 @@ class SyncMetaStore {
   }
 
   Future<String> getOrCreateDeviceName() async {
+    final scope = accountScope;
+    if (scope != null && scope == LibraryWorkspace.scope) {
+      final name = await LibraryWorkspace.deviceName(scope);
+      if (name != null && name.isNotEmpty) return name;
+    }
     final existing = await getKv('device_name');
     if (existing != null && existing.trim().isNotEmpty) {
       return existing.trim();
@@ -340,6 +345,11 @@ class SyncMetaStore {
   Future<void> setDeviceName(String name) async {
     final trimmed = name.trim();
     if (trimmed.isNotEmpty) {
+      final scope = accountScope;
+      if (scope != null && scope == LibraryWorkspace.scope) {
+        await LibraryWorkspace.saveDeviceName(scope, trimmed);
+        return;
+      }
       await setKv('device_name', trimmed);
     }
   }
@@ -429,6 +439,51 @@ class SyncMetaStore {
       result[key] = jsonDecode(raw) as Map<String, dynamic>;
     }
     return result;
+  }
+
+  Future<SyncBookRecord?> bookBaseline(String key) async {
+    final rows = await (await _open()).query('entity_meta',
+        columns: ['payload_json'],
+        where: 'entity_type=? AND entity_key=?',
+        whereArgs: ['${_prefix}book', key]);
+    return rows.isEmpty
+        ? null
+        : SyncBookRecord.fromJson(
+            jsonDecode(rows.single['payload_json'] as String));
+  }
+
+  /// A position and its cursor form one receipt. A restart can replay a
+  /// received response, but can never skip a response with an old baseline.
+  Future<void> commitProgress(Iterable<SyncBookRecord> books,
+      Iterable<ProgressJumpNotice> notices, int cursor, HlcClock clock) async {
+    final batch = (await _open()).batch();
+    for (final book in books) {
+      batch.insert(
+          'entity_meta',
+          {
+            'entity_type': '${_prefix}book',
+            'entity_key': book.bookKey,
+            'payload_json': jsonEncode(book.toJson()),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    for (final notice in notices) {
+      batch.insert(
+          'progress_notices',
+          {
+            'book_key': '$_prefix${notice.bookKey}',
+            'payload_json': jsonEncode(notice.toJson()),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    for (final entry in {
+      'cloud_last_seq': cursor.toString(),
+      'hlc_last': clock.current.encode(),
+    }.entries) {
+      batch.insert('kv', {'k': _key(entry.key), 'v': entry.value},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<void> replaceAllEntityMeta({

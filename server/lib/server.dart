@@ -1,3 +1,4 @@
+import 'services/conversation_codec.dart';
 import 'dart:io';
 
 import 'package:mime/mime.dart';
@@ -8,18 +9,24 @@ import 'auth/auth_service.dart';
 import 'db/cloud_database.dart';
 import 'events/event_bus.dart';
 import 'routes/ai_routes.dart';
+import 'routes/chat_maintenance.dart';
+import 'routes/native_services.dart';
 import 'routes/api_helpers.dart';
 import 'routes/auth_routes.dart';
 import 'routes/comic_routes.dart';
+import 'routes/edition_routes.dart';
 import 'routes/events_routes.dart';
 import 'routes/library_routes.dart';
 import 'routes/notes_routes.dart';
+import 'routes/pdf_routes.dart';
 import 'routes/search_routes.dart';
 import 'routes/sync_routes.dart';
 import 'routes/taxonomy_routes.dart';
 import 'routes/translate_tts_routes.dart';
 import 'search/fts_service.dart';
 import 'services/cloud_services_config.dart';
+import 'services/reading_visualization.dart';
+import 'services/service_vault.dart';
 import 'storage/blob_store.dart';
 import 'storage/comic_archive.dart';
 
@@ -30,6 +37,7 @@ class AnxCloudApp {
     this.foliateDir,
     this.secureCookie = false,
     this.enableRequestLog = false,
+    this.trustedProxy,
   })  : db = CloudDatabase.open(dataDir),
         blobStore = BlobStore(dataDir),
         comics = ComicArchiveService(),
@@ -37,7 +45,8 @@ class AnxCloudApp {
     blobStore.cleanupOrphanTempFiles();
     auth = AuthService(db: db, dataDir: dataDir, secureCookie: secureCookie);
     fts = FtsSearchService(db: db, blobStore: blobStore);
-    servicesConfig = CloudServicesConfigStore(db: db);
+    servicesConfig =
+        CloudServicesConfigStore(db: db, vault: ServiceVault(dataDir));
     eventBus.startKeepalive();
   }
 
@@ -46,17 +55,20 @@ class AnxCloudApp {
   final String? foliateDir;
   final bool secureCookie;
   final bool enableRequestLog;
+  final String? trustedProxy;
 
   final CloudDatabase db;
   final BlobStore blobStore;
   final ComicArchiveService comics;
   final CloudEventBus eventBus;
+  late final _editions = EditionRoutes(db, blobStore, eventBus);
   late final AuthService auth;
   late final FtsSearchService fts;
   late final CloudServicesConfigStore servicesConfig;
 
   Handler buildHandler() {
-    final authRoutes = AuthRoutes(auth: auth, db: db);
+    final authRoutes =
+        AuthRoutes(auth: auth, db: db, trustedProxy: trustedProxy);
     final libraryRoutes = LibraryRoutes(
       db: db,
       blobStore: blobStore,
@@ -77,6 +89,7 @@ class AnxCloudApp {
     );
     final searchRoutes = SearchRoutes(fts: fts);
     final aiRoutes = AiAndServicesRoutes(
+      auth: auth,
       db: db,
       eventBus: eventBus,
       fts: fts,
@@ -87,6 +100,7 @@ class AnxCloudApp {
       configStore: servicesConfig,
     );
     final eventsRoutes = EventsAndAdminRoutes(
+      auth: auth,
       db: db,
       eventBus: eventBus,
       dataDir: dataDir,
@@ -95,10 +109,18 @@ class AnxCloudApp {
     final protectedCascade = Cascade()
         .add(authRoutes.protectedRouter.call)
         .add(libraryRoutes.router.call)
+        .add(_editions.router.call)
         .add(comicRoutes.router.call)
+        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus).router.call)
         .add(notesRoutes.router.call)
         .add(taxonomyRoutes.router.call)
         .add(searchRoutes.router.call)
+        .add(ReadingVisualizationRoutes(db).router.call)
+        .add(ChatMaintenanceRoutes(db, eventBus, fts, servicesConfig,
+                isReplying: aiRoutes.isReplying)
+            .router
+            .call)
+        .add(NativeServicesRoutes(servicesConfig, auth).router.call)
         .add(aiRoutes.router.call)
         .add(translateTtsRoutes.router.call)
         .add(syncRoutes.router.call)
@@ -129,8 +151,46 @@ class AnxCloudApp {
         }
       }
 
+      // A tab can inherit a new cookie. Only /me may discover the library.
+      // EventSource and media elements cannot set headers, so allow a pair
+      // of public identifiers on safe reads (never credentials in URLs).
+      final headers = req.headers;
+      final query = req.url.queryParameters;
+      final bound = headers.containsKey('x-anx-library') ||
+          headers.containsKey('x-anx-generation');
+      final read = safeMethods.contains(req.method);
+      final library =
+          bound || !read ? headers['x-anx-library'] : query['libraryId'];
+      final generation =
+          bound || !read ? headers['x-anx-generation'] : query['generation'];
+      final bootstrap = req.url.path == 'api/auth/me' &&
+          read &&
+          !bound &&
+          library == null &&
+          generation == null;
+      if (!bootstrap &&
+          (library != db.libraryId || generation != db.generation)) {
+        return jsonError(
+            409, 'library_changed', 'Reopen this library before syncing.');
+      }
       final authedReq = req.change(context: {principalContextKey: principal});
-      final res = await protectedCascade(authedReq);
+      final Response res;
+      try {
+        res = await protectedCascade(authedReq);
+      } on InvalidReadingRecord {
+        return jsonError(400, 'invalid_reading_record', '条目格式无效，请检查内容、长度和规则。');
+      } on ServicesChanged {
+        return jsonError(409, 'services_changed', '云端服务配置已变更，请重新确认。');
+      } on ServiceKeyUnavailable {
+        return jsonError(503, 'service_key_unavailable',
+            '服务配置无法解锁。请先恢复 secrets/services.key，或确认后重新配置。');
+      } on ReadingDataConflict {
+        return jsonError(409, 'reading_item_changed', '该条目已在其他设备修改或删除，请刷新后核对。');
+      } on NoteWriteConflict {
+        return jsonError(409, 'note_changed', '笔记已发生变化，请核对后再处理。');
+      } on ConversationConflict {
+        return jsonError(409, 'conversation_changed', '会话已更新，请刷新后再试。');
+      }
       if (res.statusCode == 404 && res.headers['content-type'] == null) {
         return jsonError(404, 'not_found', 'API endpoint not found.');
       }
@@ -177,7 +237,18 @@ class AnxCloudApp {
           return res.change(
             headers: {
               'x-content-type-options': 'nosniff',
-              'referrer-policy': 'same-origin',
+              'referrer-policy': 'no-referrer',
+              'cross-origin-resource-policy': 'same-origin',
+              if (req.url.path.startsWith('api/')) ...{
+                'cache-control': 'private, no-store, no-transform',
+                // A direct visit to book data (including SVG covers) must
+                // not create a scriptable document on the app's origin.
+                'content-security-policy':
+                    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+              } else ...{
+                'content-security-policy':
+                    "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+              },
             },
           );
         };
@@ -209,9 +280,8 @@ class AnxCloudApp {
       '.ttf' => 'font/ttf',
       _ => lookupMimeType(file.path) ?? 'application/octet-stream',
     };
-    final cacheHeader = noCache || ext == '.html'
-        ? 'no-cache'
-        : 'public, max-age=86400';
+    final cacheHeader =
+        noCache || ext == '.html' ? 'no-cache' : 'public, max-age=86400';
     return Response.ok(
       file.openRead(),
       headers: {
@@ -223,6 +293,8 @@ class AnxCloudApp {
   }
 
   Future<void> close() async {
+    await _editions.close();
+    await fts.close();
     await eventBus.close();
     db.close();
   }

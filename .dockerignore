@@ -1,0 +1,26 @@
+# A deployment build never needs worktrees, uploads, credentials, tests or local caches.
+**
+!web_client/package.json
+!web_client/pnpm-workspace.yaml
+!web_client/pnpm-lock.yaml
+!web_client/index.html
+!web_client/tsconfig.json
+!web_client/vite.config.ts
+!web_client/public/**
+!web_client/src/**
+!packages/anx_sync_core/pubspec.yaml
+!packages/anx_sync_core/lib/**
+!server/pubspec.yaml
+!server/pubspec.lock
+!server/bin/**
+!server/lib/**
+!server/tool/semantic_search.py
+!server/tool/requirements-semantic.txt
+!assets/foliate-js/src/**
+!assets/images/bgimg/**
+!assets/images/book_share/**
+!assets/fonts/SourceHanSerifSC-Regular.otf
+**/.env*
+**/*.pem
+**/*.key
+**/.DS_Store

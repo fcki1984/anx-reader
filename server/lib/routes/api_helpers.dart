@@ -29,19 +29,21 @@ bool isHttpsRequest(Request req) {
   return req.requestedUri.scheme == 'https';
 }
 
-String resolveClientIp(Request req) {
-  final forwarded = req.headers['x-forwarded-for'];
-  if (forwarded != null && forwarded.trim().isNotEmpty) {
-    return forwarded.split(',').first.trim();
-  }
+// Trust only an exact, explicitly configured TCP peer. Nginx overwrites
+// X-Real-IP with the connection address and does not append user values.
+String resolveClientIp(Request req, {String? trustedProxy}) {
   final info = req.context['shelf.io.connection_info'];
-  if (info is HttpConnectionInfo) {
-    return info.remoteAddress.address;
+  if (info is! HttpConnectionInfo) return 'unknown';
+  final peer = info.remoteAddress;
+  if (trustedProxy != null && peer == InternetAddress.tryParse(trustedProxy)) {
+    final realIp = InternetAddress.tryParse(req.headers['x-real-ip'] ?? '');
+    if (realIp != null) return realIp.address;
   }
-  return 'unknown';
+  return peer.address;
 }
 
-Response jsonOk(Object? body, {int status = 200, Map<String, Object>? headers}) {
+Response jsonOk(Object? body,
+    {int status = 200, Map<String, Object>? headers}) {
   return Response(
     status,
     body: jsonEncode(body),
@@ -70,8 +72,20 @@ Response jsonError(
   );
 }
 
-Future<Map<String, dynamic>> readJsonBody(Request req) async {
-  final raw = await req.readAsString();
+Future<Map<String, dynamic>> readJsonBody(Request req, {int? maxBytes}) async {
+  var length = 0;
+  final raw = maxBytes == null
+      ? await req.readAsString()
+      : await req
+          .read()
+          .map((chunk) {
+            length += chunk.length;
+            if (length > maxBytes)
+              throw const FormatException('Body too large');
+            return chunk;
+          })
+          .transform(utf8.decoder)
+          .join();
   if (raw.trim().isEmpty) return <String, dynamic>{};
   final decoded = jsonDecode(raw);
   if (decoded is! Map) {
@@ -87,7 +101,7 @@ Future<Response> serveFileWithRange(
   required String mimeType,
   required String etag,
   String? contentDisposition,
-  String cacheControl = 'private, max-age=31536000, immutable',
+  String cacheControl = 'private, no-store',
 }) async {
   if (!await file.exists()) {
     return jsonError(404, 'not_found', 'File not found');
@@ -132,19 +146,22 @@ Future<Response> serveFileWithRange(
       if (startStr.isEmpty) {
         final suffix = int.tryParse(endStr);
         if (suffix == null || suffix <= 0) {
-          return Response(416, headers: {'content-range': 'bytes */$totalLength'});
+          return Response(416,
+              headers: {'content-range': 'bytes */$totalLength'});
         }
         start = (totalLength - suffix).clamp(0, totalLength);
         end = totalLength - 1;
       } else {
         final parsedStart = int.tryParse(startStr);
-        final parsedEnd = endStr.isEmpty ? totalLength - 1 : int.tryParse(endStr);
+        final parsedEnd =
+            endStr.isEmpty ? totalLength - 1 : int.tryParse(endStr);
         if (parsedStart == null ||
             parsedEnd == null ||
             parsedStart < 0 ||
             parsedStart >= totalLength ||
             parsedEnd < parsedStart) {
-          return Response(416, headers: {'content-range': 'bytes */$totalLength'});
+          return Response(416,
+              headers: {'content-range': 'bytes */$totalLength'});
         }
         start = parsedStart;
         end = parsedEnd >= totalLength ? totalLength - 1 : parsedEnd;
@@ -168,3 +185,5 @@ Future<Response> serveFileWithRange(
     headers: {...baseHeaders, 'content-length': '$totalLength'},
   );
 }
+
+const retiredReadingKinds = {'book_methods', 'book_memories', 'topics'};

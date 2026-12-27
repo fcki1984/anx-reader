@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -83,8 +84,7 @@ void main() {
       final cloudClient = HttpClient()
         ..badCertificateCallback =
             CertificateTrustService.callback('anx-cloud');
-      final response =
-          await (await cloudClient.getUrl(Uri.parse(url))).close();
+      final response = await (await cloudClient.getUrl(Uri.parse(url))).close();
       await response.drain<void>();
       cloudClient.close(force: true);
       expect(first.requests.single, 1);
@@ -152,6 +152,66 @@ void main() {
     },
         createHttpClient: (context) =>
             _RealHttpOverrides().createHttpClient(context));
+  });
+
+  test(
+      'after switching library, HTTPS trusts just the selected port and HTTP still uses the installation proxy',
+      () async {
+    LibraryWorkspace.simulateRestart();
+    addTearDown(LibraryWorkspace.simulateRestart);
+    await HttpOverrides.runZoned(() async {
+      final context = SecurityContext()
+        ..useCertificateChain('${fixtureDir.path}/cert.pem')
+        ..usePrivateKey('${fixtureDir.path}/key.pem');
+      final one = await HttpServer.bindSecure('localhost', 0, context);
+      final two = await HttpServer.bindSecure('localhost', 0, context);
+      final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      for (final srv in [one, two, proxy]) {
+        addTearDown(() => srv.close(force: true));
+        srv.listen((req) {
+          expect(req.headers.value('authorization'), isNull);
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'status': 'ok',
+            'configured': true,
+            'version': 'test',
+            'libraryId': srv == proxy ? 'via-http-proxy' : 'selected-server'
+          }));
+          req.response.close();
+        });
+      }
+      final target = 'https://localhost:${one.port}';
+      final other = 'https://localhost:${two.port}';
+      await Prefs().initPrefs();
+      await preferences.setBool('httpProxyEnabled', true);
+      await preferences.setString('httpProxyHost', '127.0.0.1');
+      await preferences.setInt('httpProxyPort', proxy.port);
+      for (final url in [target, other]) {
+        await CertificateTrustService.confirm(
+            serviceId: 'anx-cloud',
+            preview: await CertificateTrustService.preview(url));
+        expect((await CloudSyncClient.checkHealth(url)).libraryId,
+            'selected-server');
+      }
+      await LibraryWorkspace.scheduleCloud({
+        'url': target,
+        'libraryId': 'selected-server',
+        'generation': 'a',
+        'deviceId': 'test',
+        'token': 'sample'
+      });
+      LibraryWorkspace.simulateRestart();
+      await Prefs().initPrefs();
+      expect((await CloudSyncClient.checkHealth(target)).libraryId,
+          'selected-server');
+      await expectLater(CloudSyncClient.checkHealth(other), throwsA(anything));
+      expect(
+          (await CloudSyncClient.checkHealth('http://only-proxied.invalid'))
+              .libraryId,
+          'via-http-proxy');
+    },
+        createHttpClient: (context) =>
+            AnxHttpProxyOverrides().createHttpClient(context));
   });
 
   test('rejects non HTTPS URL and malformed preview', () async {

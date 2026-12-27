@@ -125,6 +125,7 @@ class LangchainAiRegistry {
 
   BaseChatModel _buildOpenAi(LangchainAiConfig config) {
     return ChatCompletionsUsageModel(
+      client: config.client,
       apiKey: config.apiKey.isEmpty ? null : config.apiKey,
       baseUrl: config.baseUrl ?? 'https://api.openai.com/v1',
       serviceId: 'ai-provider:${config.identifier}',
@@ -134,6 +135,7 @@ class LangchainAiRegistry {
   }
 
   BaseChatModel _buildAnthropic(LangchainAiConfig config) {
+    if (config.client != null) return _ProxiedAnthropic(config);
     return ChatAnthropic(
       apiKey: config.apiKey.isEmpty ? null : config.apiKey,
       baseUrl: config.baseUrl ?? 'https://api.anthropic.com/v1',
@@ -144,6 +146,8 @@ class LangchainAiRegistry {
 
   BaseChatModel _buildGoogle(LangchainAiConfig config) {
     return ChatGoogleGenerativeAI(
+      client: config.client,
+      retries: config.client == null ? 3 : 0,
       apiKey: config.apiKey.isEmpty ? null : config.apiKey,
       baseUrl: config.baseUrl,
       headers: config.headers.isEmpty ? null : config.headers,
@@ -328,4 +332,21 @@ class LangchainPipeline {
   final BaseChatModel model;
   final List<Tool> tools;
   final ChatMessage? systemMessage;
+}
+
+// The Anthropic SDK considers an injected HTTP client caller-owned.
+class _ProxiedAnthropic extends ChatAnthropic {
+  _ProxiedAnthropic(this.config)
+      : super(
+          client: config.client,
+          baseUrl: config.baseUrl!,
+          defaultOptions: config.toAnthropicOptions(),
+        );
+  final LangchainAiConfig config;
+
+  @override
+  void close() {
+    config.client?.close();
+    super.close();
+  }
 }

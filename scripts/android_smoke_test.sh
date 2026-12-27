@@ -3,6 +3,13 @@ set -euo pipefail
 
 APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk> [--run-pdf-e2e|--tts-only]}"
 RUN_PDF_E2E="${2:-}"
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || {
+  echo "Only run on a disposable GitHub-hosted emulator" >&2
+  exit 1
+}
+ANDROID_SERIAL="$(adb get-serialno)"
+[[ "$ANDROID_SERIAL" == emulator-* ]] || exit 1
+export ANDROID_SERIAL
 ls -lh "$APK"
 
 # Suppress background ANR dialogs (such as Pixel Launcher during cold emulator boot).
@@ -290,77 +297,24 @@ if labeled_nodes < 1 and not (splash_exited and fully_drawn):
 PY
 
 # Exercise the signed app before the upgrade suite removes its empty library.
-# The fixture is a one-page CBZ made from this disposable emulator's screenshot.
-PYTHONPATH=scripts python3 - <<'PY'
-import io
-import re
-import subprocess
-import uuid
-import xml.etree.ElementTree as ET
-import zipfile
-
-from android_upgrade_test import PACKAGE, adb, tap, wait_screen
-
-if not adb("get-serialno").startswith(b"emulator-"):
-    raise RuntimeError("Cold share requires the disposable Android emulator")
-
-title = "share-" + uuid.uuid4().hex[:8]
-name = title + ".cbz"
-archive = io.BytesIO()
-with zipfile.ZipFile(archive, "w") as cbz:
-    cbz.write("android-launch-screenshot.png", "page.png")
-
-downloads = "content://media/external/downloads"
-mime = "application/vnd.comicbook+zip"
-adb("shell", "content", "insert", "--uri", downloads,
-    "--bind", f"_display_name:s:{name}", "--bind", f"mime_type:s:{mime}",
-    "--bind", "relative_path:s:Download/")
-rows = adb("shell", "content", "query", "--uri", downloads,
-           "--projection", "_id", "--where", f"\"_display_name='{name}'\"")
-ids = re.findall(rb"\b_id=(\d+)\b", rows)
-if len(ids) != 1:
-    raise RuntimeError(f"MediaStore did not create one share fixture: {rows!r}")
-uri = downloads + "/" + ids[0].decode()
-
-def send():
-    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity",
-        "-a", "android.intent.action.SEND", "-t", mime,
-        "--grant-read-uri-permission", "-d", uri,
-        "--eu", "android.intent.extra.STREAM", uri)
-
-def check_shelf(stage):
-    nodes = wait_screen(stage, title)
-    if "Cancel" in nodes or "Import 1 book" in nodes:
-        raise RuntimeError(f"{stage} still has a pending import")
-    tree = ET.parse(f"android-upgrade-{stage}.xml")
-    count = sum(
-        title in (node.get("content-desc") or node.get("text") or "").splitlines()
-        for node in tree.iter("node") if node.get("package") == PACKAGE
-    )
-    if count != 1:
-        raise RuntimeError(f"{stage} expected one imported comic, found {count}")
-
-try:
-    subprocess.run(["adb", "shell", "-T", "content", "write", "--uri", uri],
-                   input=archive.getvalue(), check=True, timeout=30)
-    assert adb("exec-out", "content", "read", "--uri", uri) == archive.getvalue()
-    adb("shell", "am", "force-stop", PACKAGE)
-    send()
-    cold = wait_screen("share-cold", name, "1 book selected", "Import 1 book")
-    tap(cold["Import 1 book"])
-    check_shelf("share-imported")
-    # A user-initiated repeat after the dialog closed is a separate intent.
-    send()
-    repeat = wait_screen("share-repeat", name, "Duplicate File", "Cancel")
-    tap(repeat["Cancel"])
-    check_shelf("share-cancelled")
-    assert adb("exec-out", "content", "read", "--uri", uri) == archive.getvalue()
-    print("Android signed cold share: PASS one import, explicit repeat, original retained")
-finally:
-    adb("shell", "content", "delete", "--uri", uri)
-PY
+# The fixture contains only generated pixels.
+PYTHONPATH=scripts python3 -c 'from android_upgrade_test import import_comic; import_comic()'
 
 echo "Android emulator release APK smoke test PASSED!"
+
+if [[ "${TEST_2017_UPGRADE:-false}" == "true" ]]; then
+  adb shell settings put secure immersive_mode_confirmations confirmed
+  python3 scripts/android_upgrade_test.py stable2017.apk "$APK" "${EXPECTED_VERSION:?}"
+  # Never capture the account dialog or authentication traffic in artifacts.
+  kill "$LOG_PID"
+  wait "$LOG_PID" || true
+  trap - EXIT
+  python3 -B scripts/android_cloud_test.py
+  adb logcat -c
+  adb logcat -v threadtime -s flutter AndroidRuntime ActivityManager >> android-session.txt &
+  LOG_PID=$!
+  trap 'kill "$LOG_PID" 2>/dev/null || true' EXIT
+fi
 
 if [[ "${TEST_READING16_UPGRADE:-false}" == "true" ]]; then
   python3 scripts/android_upgrade_test.py reading16.apk "$APK" "${EXPECTED_VERSION:?}"

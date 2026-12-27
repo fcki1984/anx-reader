@@ -65,7 +65,11 @@ class ReadingStreak extends _$ReadingStreak {
 
   int _computeCurrent(List<DateTime> sortedDays) {
     final now = DateTime.now();
-    final lastDay = sortedDays.last;
+    // A synchronized calendar label may already be tomorrow in another
+    // time zone. Keep its history, but stop the local streak at today.
+    final last = sortedDays.lastIndexWhere((day) => !day.isAfter(now));
+    if (last < 0) return 0;
+    final lastDay = sortedDays[last];
     final daysFromLastRead = _differenceInDays(lastDay, now);
     if (daysFromLastRead > 1) {
       return 0;
@@ -73,7 +77,7 @@ class ReadingStreak extends _$ReadingStreak {
 
     var streak = 1;
     var expectedDay = DateTime(lastDay.year, lastDay.month, lastDay.day - 1);
-    for (var i = sortedDays.length - 2; i >= 0; i--) {
+    for (var i = last - 1; i >= 0; i--) {
       final day = sortedDays[i];
       if (_isSameDay(day, expectedDay)) {
         streak++;

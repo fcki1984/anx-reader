@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
+import 'package:anx_reader/service/book_original.dart';
 import 'package:anx_reader/service/comic/comic_import.dart';
 import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/comic/comic_session.dart';
@@ -17,7 +18,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/current_reading_state.dart';
-import 'package:anx_reader/page/home_page.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/page/iap_page.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/chapter_content_bridge.dart';
@@ -25,6 +26,9 @@ import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/iap.dart';
 import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/book_download.dart';
+import 'package:anx_reader/providers/sync_status.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
 import 'package:anx_reader/service/kindle_import.dart';
@@ -112,14 +116,16 @@ Future<void> importBookList(
         missingFiles.add(file);
         continue;
       }
-      if (result.isDuplicate &&
-          result.duplicateBook != null &&
-          !needsLocalComic(result.duplicateBook)) {
-        duplicateFiles.add(file);
-        duplicateInfo[file.path] = result.duplicateBook!;
-      } else {
-        uniqueFiles.add(file);
+      final existing = result.duplicateBook;
+      if (result.isDuplicate && existing != null) {
+        duplicateInfo[file.path] = existing;
+        final extension = path.extension(file.path).replaceFirst('.', '').toLowerCase();
+        if (!needsBookOriginal(existing, extension)) {
+          duplicateFiles.add(file);
+          continue;
+        }
       }
+      uniqueFiles.add(file);
     }
   } catch (e) {
     AnxLog.severe('MD5 check failed (${e.runtimeType})');
@@ -150,6 +156,10 @@ Future<void> importBookList(
     ref,
     missingFiles: [...missingFiles, ...unavailable.map(File.new)],
     selectedCount: fileList.length + unavailable.length,
+    // Pin an existing edition across confirmation and retries. A deletion
+    // or replacement while the dialog is open must not become a new import.
+    importer: (file, ref, {digest}) => importBook(file, ref,
+        digest: digest, existing: duplicateInfo[file.path]),
   );
 }
 
@@ -371,13 +381,10 @@ Future<void> showImportDialog(
   ).whenComplete(() => releaseImportCopies(fileList));
 }
 
-class MissingWebView2 implements Exception {
-  const MissingWebView2();
-}
-
 String importErrorMessage(L10n l, File file, Object error) {
+  if (error is OriginalChanged) return l.bookCardChanged;
   if (error is KindleImportError) return error.message(l);
-  if (error is MissingWebView2) return l.webview2NotInstalled;
+  if (error is WebView2Unavailable) return error.message(l);
   if (error is FormatException &&
       path.extension(file.path).toLowerCase() == '.cbz') {
     return l.comicOpenError;
@@ -385,13 +392,41 @@ String importErrorMessage(L10n l, File file, Object error) {
   return l.importReadFailed;
 }
 
-Future<void> importBook(File file, WidgetRef ref, {String? digest}) async {
-  String? md5 = digest ?? await MD5Service.calculateFileMd5(file.path);
+void recordImportedOriginal(WidgetRef ref, Book book) {
+  ref.invalidate(localBookFileProvider(book.fileFullPath));
+  if (ref.exists(syncStatusProvider)) {
+    ref.read(syncStatusProvider.notifier).recordLocalBook(book);
+  }
+  final key = downloadKey(book, SyncClientFactory.currentClient);
+  final download = bookDownloadProvider(key);
+  if (ref.exists(download) && ref.read(download)?.issue != null) {
+    ref.invalidate(download);
+  }
+}
 
+Future<void> importBook(File file, WidgetRef ref,
+    {String? digest, Book? existing}) async {
+  final md5 = existing?.md5 ??
+      digest ??
+      await MD5Service.calculateFileMd5(file.path);
   final ext = path.extension(file.path).toLowerCase();
+  if (md5 != null) existing ??= await bookDao.getBookByMd5(md5);
+  if (existing != null && !existing.isDeleted) {
+    // Opting in to duplicates must not regenerate an existing custom cover,
+    // change the original path, or overwrite a download that just finished.
+    if (!File(existing.fileFullPath).existsSync()) {
+      await restoreBookOriginal(existing, file, ext.replaceFirst('.', ''));
+    }
+    if (!ref.context.mounted) return;
+    recordImportedOriginal(ref, existing);
+    await ref.read(bookListProvider.notifier).refresh();
+    return;
+  }
   if (ext == '.cbz') {
     if (md5 == null) throw const FormatException('Unreadable CBZ');
-    await importComic(file, md5);
+    final book = await importComic(file, md5);
+    if (!ref.context.mounted) return;
+    recordImportedOriginal(ref, book);
     await ref.read(bookListProvider.notifier).refresh();
     return;
   }
@@ -452,6 +487,19 @@ Future<Book?> _currentEdition(Book book, BuildContext context) async {
   return latest;
 }
 
+String missingComicHint(WidgetRef ref, Book book, L10n l10n) {
+  if (Prefs().cloudSyncEnabled) {
+    final directory = ref.read(syncStatusProvider).asData?.value;
+    if (directory != null && directory.directoryKnown) {
+      if (directory.nonExistent.contains(book.id)) return l10n.bookCardAbsent;
+      if (directory.remoteOnly.contains(book.id)) {
+        return l10n.syncComicFilesDisabled;
+      }
+    }
+  }
+  return l10n.bookCardComicImport;
+}
+
 Future<void> pushToReadingPage(
   WidgetRef ref,
   BuildContext context,
@@ -465,14 +513,30 @@ Future<void> pushToReadingPage(
   final latest = await _currentEdition(book, context);
   if (!context.mounted || !ref.context.mounted || latest == null || origin?.isCurrent == false) return;
   book = latest;
-  if (webView2Missing && !book.isComic && !book.isPdf) {
-    showWebView2Install(context);
-    return;
+  final windows = WindowsWebView.current;
+  if (windows != null && !book.isComic && !book.isPdf && windows.ready == null) {
+    if (!await windows.prepare(context) ||
+        !context.mounted ||
+        !ref.context.mounted ||
+        origin?.isCurrent == false) {
+      return;
+    }
+    // The book may have changed while waiting for WebView2 or a retry.
+    final current = await _currentEdition(book, context);
+    if (!context.mounted ||
+        !ref.context.mounted ||
+        current == null ||
+        windows.ready == null ||
+        origin?.isCurrent == false) {
+      return;
+    }
+    book = current;
   }
 
   if (!File(book.fileFullPath).existsSync()) {
     if (book.isComic && !Prefs().syncComicFiles) {
-      AnxToast.show(L10n.of(context).syncComicFilesDisabled);
+      AnxToast.show(missingComicHint(ref, book, L10n.of(context)),
+          duration: 4500);
       return;
     }
     final downloaded = await ref.read(syncProvider.notifier).downloadBook(book);
@@ -601,7 +665,8 @@ Future<void> pushToReadingPage(
         : current;
     cfi = next.passage?.locator;
     targetText = next.passage?.text;
-    resumeAtCfi = next.passage != null;
+    // A promoted comparison pane also carries an explicit reading position.
+    resumeAtCfi = true;
     heroTag = null;
   }
 }
@@ -669,15 +734,19 @@ Future<void> saveBook(
   String? dbCoverPath = 'cover/$newBookName';
   // final coverPath = getBasePath(dbCoverPath);
 
+  if (md5 != null && provideBook == null) {
+    provideBook = await bookDao.getBookByMd5(md5);
+    // Another import or a sync completed during metadata extraction.
+    if (provideBook != null && !provideBook.isDeleted) {
+      throw const OriginalChanged();
+    }
+  }
   await file.copy(filePath);
 
   if (coverBytes != null && coverBytes.isNotEmpty) {
     dbCoverPath = await saveCoverBytesToLocal(coverBytes, dbCoverPath);
   } else {
     dbCoverPath = await saveImageToLocal(cover, dbCoverPath);
-  }
-  if (md5 != null) {
-    provideBook ??= await bookDao.getBookByMd5(md5);
   }
 
   Book book = Book(
@@ -701,9 +770,17 @@ Future<void> saveBook(
 
 Future<void> repairMissingCovers() async {
   try {
+    final windows = WindowsWebView.current;
     for (final book in await bookDao.selectNotDeleteBooks()) {
-      if (book.coverPath.isNotEmpty && await File(book.coverFullPath).exists())
+      // A failed startup should not retry once per book or prevent native
+      // PDF and comic cover repair.
+      if (windows != null && !windows.active) return;
+      if (windows != null && windows.ready == null && !book.isPdf && !book.isComic) {
         continue;
+      }
+      if (book.coverPath.isNotEmpty && await File(book.coverFullPath).exists()) {
+        continue;
+      }
       if (!await File(book.fileFullPath).exists()) continue;
       try {
         await resetBookCover(book);
@@ -737,7 +814,6 @@ Future<void> getBookMetadata(File file,
     AnxHeadlessWebView Function(AnxHeadlessWebView)? wrapForTest}) async {
   final ext = path.extension(file.path).toLowerCase();
   if (ext == '.mobi' || ext == '.azw3') await checkKindleFile(file);
-  if (webView2Missing) throw const MissingWebView2();
   final registered = Server().registerBookFile(file.path);
   AnxHeadlessWebView? webview;
   try {
@@ -749,7 +825,6 @@ Future<void> getBookMetadata(File file,
     }
 
     final view = AnxHeadlessWebView(
-      webViewEnvironment: webViewEnvironment,
       initialUrl: generateUrl(registered.url, '',
           importing: true, fontName: 'book', fontPath: 'book'),
       onLoadStop: (controller, url) async {
@@ -799,7 +874,6 @@ Future<void> getBookMetadata(File file,
 }
 
 Future<String> extractBookCover(File file) async {
-  if (webView2Missing) throw const MissingWebView2();
   final registered = Server().registerBookFile(file.path);
   AnxHeadlessWebView? webview;
   try {
@@ -811,7 +885,6 @@ Future<String> extractBookCover(File file) async {
     }
 
     webview = AnxHeadlessWebView(
-      webViewEnvironment: webViewEnvironment,
       initialUrl: generateUrl(registered.url, '',
           importing: true, fontName: 'book', fontPath: 'book'),
       onLoadStop: (controller, url) async {

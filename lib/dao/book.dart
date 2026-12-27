@@ -40,6 +40,24 @@ class BookDao extends BaseDao {
     if (count != 1) throw StateError('Book changed or no longer available');
   }
 
+  /// Keep the shelf's recent book current without dirtying progress. Another
+  /// device may already have moved the book while the WebView was loading.
+  Future<bool> recordReadingOpen(Book book, DateTime now) async {
+    final db = await database;
+    return await db.update(table, {'update_time': now.toIso8601String()},
+            where:
+                "id=? AND is_deleted=0 AND file_path=? AND COALESCE(file_md5,'')=? "
+                'AND last_read_position=? AND reading_percentage=?',
+            whereArgs: [
+              book.id,
+              book.filePath,
+              book.md5 ?? '',
+              book.lastReadPosition,
+              book.readingPercentage
+            ]) ==
+        1;
+  }
+
   /// Updates ONLY reading-progress columns (`last_read_position`,
   /// `reading_percentage`, `update_time`) for [bookId], preserving all other
   /// metadata (`title`, `cover_path`, `group_id`, `rating`, `description`, etc.)
@@ -54,9 +72,14 @@ class BookDao extends BaseDao {
     required DateTime updateTime,
     required String expectedFilePath,
     String? expectedMd5,
+    bool onlyIfUnread = false,
   }) async {
     final whereParts = <String>['id = ?', 'is_deleted = 0', 'file_path = ?'];
     final whereArgs = <Object?>[bookId, expectedFilePath];
+    if (onlyIfUnread) {
+      // The first location can arrive after a sync has already opened the book.
+      whereParts.add("COALESCE(last_read_position, '') = ''");
+    }
     if (expectedMd5 != null && expectedMd5.isNotEmpty) {
       whereParts.add('(file_md5 = ? OR file_md5 IS NULL OR file_md5 = "")');
       whereArgs.add(expectedMd5);

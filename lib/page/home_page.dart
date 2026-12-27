@@ -19,7 +19,7 @@ import 'package:anx_reader/service/receive_file/receive_share.dart';
 import 'package:anx_reader/service/vibration_service.dart';
 import 'package:anx_reader/utils/check_update.dart';
 import 'package:anx_reader/utils/env_var.dart';
-import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/utils/load_default_font.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -33,12 +33,7 @@ import 'package:anx_reader/widgets/settings/about.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:provider/provider.dart' show SelectContext;
 import 'package:flutter/material.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
-
-WebViewEnvironment? webViewEnvironment;
-bool webView2Missing = false;
 
 // Neither receiving the launch intent nor checking WebView2 requires cloud sync.
 StreamSubscription<dynamic>? startHomeServices(
@@ -59,11 +54,9 @@ StreamSubscription<dynamic>? startHomeServices(
 
   Future<void> prepareLibrary() async {
     if (platform == AnxPlatformEnum.windows) {
-      try {
-        await _checkWindowsWebview(ref.context);
-      } catch (error) {
-        AnxLog.warning('WebView2 check failed (${error.runtimeType})');
-      }
+      final windows = WindowsWebView.current!;
+      await windows.prepare(ref.context, startup: true);
+      if (!windows.active) return;
     }
     // Cover extraction can use WebView2, so keep that dependency in order.
     if (ref.context.mounted && DBHelper.needsCoverRepair) {
@@ -80,54 +73,6 @@ StreamSubscription<dynamic>? startHomeServices(
     return receiveShareIntent(ref);
   }
   return null;
-}
-
-Future<void> _checkWindowsWebview(BuildContext context) async {
-  final availableVersion = await WebViewEnvironment.getAvailableVersion();
-  if (!context.mounted) return;
-  AnxLog.info('WebView2 version: $availableVersion');
-
-  webView2Missing = availableVersion == null || availableVersion.isEmpty;
-  if (webView2Missing) {
-    showWebView2Install(context);
-  } else {
-    final environment = await WebViewEnvironment.create(
-      settings: WebViewEnvironmentSettings(
-          userDataFolder: (await getAnxTempDir()).path),
-    );
-    if (context.mounted) {
-      webViewEnvironment = environment;
-    } else {
-      await environment.dispose();
-    }
-  }
-}
-
-void showWebView2Install(BuildContext context) {
-  showDialog<void>(
-    context: context,
-    animationStyle: MediaQuery.disableAnimationsOf(context)
-        ? AnimationStyle.noAnimation
-        : null,
-    builder: (context) => AlertDialog(
-      scrollable: true,
-      title: const Icon(Icons.info_outline),
-      content: Text(L10n.of(context).webview2NotInstalled),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(L10n.of(context).navBarBookshelf),
-        ),
-        TextButton(
-          onPressed: () => launchUrl(
-              Uri.parse(
-                  'https://developer.microsoft.com/en-us/microsoft-edge/webview2'),
-              mode: LaunchMode.externalApplication),
-          child: Text(L10n.of(context).webview2Install),
-        ),
-      ],
-    ),
-  );
 }
 
 class HomePage extends ConsumerStatefulWidget {

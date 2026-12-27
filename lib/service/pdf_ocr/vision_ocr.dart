@@ -24,7 +24,7 @@ class VisionOcr {
     if (!isAiScenarioEnabled(AiScenario.ocr)) return null;
     final p = resolveAiProvider(loadAiProviders(), AiScenario.ocr);
     if (p == null ||
-        !p.hasValidKey ||
+        !CloudAi.available(p) ||
         p.model.trim().isEmpty ||
         Uri.tryParse(p.url)?.host.isNotEmpty != true) {
       return null;

@@ -3,6 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/sync_status.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/book_storage.dart';
@@ -42,14 +43,19 @@ Future<void> previewBookDownloads(
     BuildContext context, WidgetRef ref, BookDownloadPreview preview) async {
   final scope = Prefs().syncAccountScope;
   final client = SyncClientFactory.currentClient;
-  bool current(AsyncValue<SyncStatusModel> state) =>
+  bool current(AsyncValue<SyncStatusModel> state, bool revoked) =>
+      !revoked &&
+      client != null &&
       !state.isLoading &&
       identical(preview.files, state.asData?.value) &&
       Prefs().cloudSyncEnabled &&
       Prefs().syncAccountScope == scope &&
       identical(client, SyncClientFactory.currentClient) &&
       Prefs().syncComicFiles == preview.allowComics;
-  if (!current(ref.read(syncStatusProvider))) return;
+  if (!current(
+      ref.read(syncStatusProvider), ref.read(cloudAuthRevokedProvider))) {
+    return;
+  }
   ref.invalidate(availableBookBytesProvider);
   final ok = await showDialog<bool>(
       context: context,
@@ -57,13 +63,15 @@ Future<void> previewBookDownloads(
             final t = L10n.of(context);
             final status = ref.watch(syncStatusProvider);
             final capacity = ref.watch(availableBookBytesProvider);
+            final revoked = ref.watch(cloudAuthRevokedProvider);
             final free = capacity.asData?.value;
             final full = free != null && (free <= 0 || free < preview.bytes);
             final busy = ref.watch(syncProvider.select((s) => s.isSyncing));
             return ListenableBuilder(
-                listenable: Prefs(),
+                listenable: Listenable.merge(
+                    [Prefs(), LibraryWorkspace.restartRequired]),
                 builder: (context, _) {
-                  final valid = current(status);
+                  final valid = current(status, revoked);
                   return AlertDialog(
                     title: Text(t.downloadAllBooks),
                     scrollable: true,
@@ -124,7 +132,8 @@ Future<void> previewBookDownloads(
           }));
   if (ok == true &&
       context.mounted &&
-      current(ref.read(syncStatusProvider)) &&
+      current(
+          ref.read(syncStatusProvider), ref.read(cloudAuthRevokedProvider)) &&
       !ref.read(syncProvider).isSyncing) {
     await ref.read(syncProvider.notifier).downloadMultipleBooks(preview.ready);
   }

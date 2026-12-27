@@ -8,6 +8,7 @@ import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/service/tts/aliyun/aliyun_tts_backend.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/cloud_tts_backend.dart';
 import 'package:anx_reader/service/tts/models/tts_segment.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
@@ -20,6 +21,8 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/widgets.dart';
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 
 /// One transport per run. Late events and deferred native commands stay on
 /// their original player, including while its replacement is preparing.
@@ -27,10 +30,16 @@ class _Transport {
   _Transport(this.backend, {this.seeking = false})
       : config = backend.getConfig();
   final TtsServiceProvider backend;
+  final requests = <CancelToken>{};
   final Map<String, dynamic> config;
 
   void checkConfig() {
-    if (!mapEquals(config, backend.getConfig())) throw _SettingsChanged();
+    if (!mapEquals(config, backend.getConfig()) ||
+        (backend is CloudTtsProvider
+            ? !(backend as CloudTtsProvider).current
+            : CloudTtsProvider.scope != null)) {
+      throw _SettingsChanged();
+    }
   }
 
   bool seeking;
@@ -128,6 +137,9 @@ class _Transport {
   Future<void> stop() async {
     if (cancelled) return;
     cancelled = true;
+    for (final token in requests) {
+      token.cancel();
+    }
     _waiting?.complete();
     _paused?.complete();
     _paused = null;
@@ -146,9 +158,11 @@ class OnlineTts extends BaseTts {
       : backend = _provider(service ?? getTtsService(Prefs().ttsService));
 
   static TtsServiceProvider _provider(TtsService service) =>
-      service == TtsService.openai
-          ? OpenAiTtsProvider.forPlayback()
-          : service.provider;
+      CloudTtsProvider.scope != null
+          ? CloudTtsProvider()
+          : service == TtsService.openai
+              ? OpenAiTtsProvider.forPlayback()
+              : service.provider;
 
   final TtsServiceProvider backend;
   static const _capacity = 5;
@@ -163,9 +177,12 @@ class OnlineTts extends BaseTts {
   bool get supportsRate =>
       backend is! OpenAiTtsProvider ||
       (backend as OpenAiTtsProvider).supportsRate;
-  bool get supportsPitch => backend is! OpenAiTtsProvider;
+  bool get supportsPitch =>
+      backend is! OpenAiTtsProvider &&
+      (backend is! CloudTtsProvider || backend.service != TtsService.openai);
   double get minimumRate => switch (backend.service) {
         TtsService.azure => 0.5,
+        _ when backend is CloudTtsProvider => 0.25,
         TtsService.openai => 0.25,
         _ => 0,
       };
@@ -209,10 +226,17 @@ class OnlineTts extends BaseTts {
   }
 
   @override
-  double get rate => Prefs().ttsRate.clamp(minimumRate, 2.0);
+  double get rate => (backend is CloudTtsProvider
+          ? (backend as CloudTtsProvider).speed
+          : Prefs().ttsRate)
+      .clamp(minimumRate, 2.0);
   @override
   set rate(double rate) {
-    Prefs().ttsRate = rate;
+    if (backend case CloudTtsProvider cloud) {
+      cloud.speed = rate;
+    } else {
+      Prefs().ttsRate = rate;
+    }
     _buffer.clear();
   }
 
@@ -251,6 +275,19 @@ class OnlineTts extends BaseTts {
         return Uint8List(0);
       }
       playback?.checkConfig();
+      if (backend case CloudTtsProvider cloud) {
+        final token = CancelToken();
+        playback?.requests.add(token);
+        try {
+          final result =
+              await cloud.speak(text, voice, speed, tone, cancelToken: token);
+          if (!current()) return Uint8List(0);
+          playback?.checkConfig();
+          return result;
+        } finally {
+          playback?.requests.remove(token);
+        }
+      }
       final request = switch (backend) {
         AliyunTtsProvider aliyun =>
           aliyun.speak(text, voice, speed, tone, current: current),
@@ -285,8 +322,8 @@ class OnlineTts extends BaseTts {
         segment.audio = bytes;
         return;
       } catch (error) {
-        if (error is _SettingsChanged) {
-          segment.error = error;
+        if (error is _SettingsChanged || error is CloudServiceException) {
+          segment.error = error as Exception;
           return;
         }
         if (attempt == _maxRetries && current()) {
@@ -395,6 +432,9 @@ class OnlineTts extends BaseTts {
             AnxToast.show(
                 switch (failure) {
                   _SettingsChanged() => l10n.ttsServiceChanged,
+                  CloudServiceException(statusCode: 409) =>
+                    l10n.cloudServicesChanged,
+                  CloudServiceException() => l10n.cloudServicesFailed,
                   OpenAiTtsException error => error.message(l10n),
                   _ => l10n.onlineTtsRetrySentence,
                 },

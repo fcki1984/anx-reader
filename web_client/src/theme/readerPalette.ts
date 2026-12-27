@@ -2,6 +2,8 @@
  * 1:1 port of `lib/utils/reader_palette.dart` and `lib/utils/color_scheme.dart`
  * so Anx Reader Web matches the exact visual identity of Android/Windows clients.
  */
+import { Hct, SchemeTonalSpot, hexFromArgb } from '@material/material-color-utilities';
+export type AppPaletteId = PaletteId | `#${string}`;
 export type PaletteId = 'pine' | 'indigo' | 'clay' | 'violet' | 'sea' | 'amber';
 export type ThemeModePref = 'system' | 'light' | 'dark';
 
@@ -187,7 +189,7 @@ export interface ResolvedThemeTokens {
 }
 
 export function resolveThemeTokens(opts: {
-  paletteId: PaletteId;
+  paletteId: AppPaletteId;
   isDark: boolean;
   trueDark: boolean;
   eInk: boolean;
@@ -203,15 +205,35 @@ export function resolveThemeTokens(opts: {
       surfaceContainer: '#FFFFFF',
       surfaceContainerHigh: '#EEEEEE',
       onSurface: '#000000',
-      onSurfaceVariant: '#222222',
+      onSurfaceVariant: '#000000',
       outlineVariant: '#000000',
       paper: '#FFFFFF',
       ink: '#000000',
     };
   }
 
-  const p = READER_PALETTES[opts.paletteId] ?? READER_PALETTES.pine;
   const dark = opts.isDark;
+  const p = READER_PALETTES[opts.paletteId as PaletteId];
+  if (!p) {
+    // Match Flutter ColorScheme.fromSeed and ReadingPaper. A seed is
+    // not a foreground color: even pale yellow needs readable buttons.
+    const scheme = new SchemeTonalSpot(Hct.fromInt(parseInt('ff' + opts.paletteId.slice(1), 16)), dark, 0);
+    return {
+      isDark: dark,
+      primary: hexFromArgb(scheme.primary),
+      onPrimary: hexFromArgb(scheme.onPrimary),
+      primaryContainer: hexFromArgb(scheme.primaryContainer),
+      onPrimaryContainer: hexFromArgb(scheme.onPrimaryContainer),
+      surface: dark ? (opts.trueDark ? '#000000' : '#1C1C1E') : '#F2F2F7',
+      surfaceContainer: dark ? '#2C2C2E' : '#FFFFFF',
+      surfaceContainerHigh: hexFromArgb(scheme.surfaceContainerHigh),
+      onSurface: hexFromArgb(scheme.onSurface),
+      onSurfaceVariant: hexFromArgb(scheme.onSurfaceVariant),
+      outlineVariant: hexFromArgb(scheme.outlineVariant),
+      paper: hexFromArgb(scheme.surface),
+      ink: hexFromArgb(scheme.onSurface),
+    };
+  }
   const primary = dark ? p.nightPrimary : p.seed;
   const surface = dark && opts.trueDark ? '#000000' : dark ? p.nightBackground : p.background;
   const panel = dark && opts.trueDark ? '#111111' : dark ? p.nightPanel : p.panel;
@@ -225,7 +247,7 @@ export function resolveThemeTokens(opts: {
     onPrimaryContainer: primary,
     surface,
     surfaceContainer: panel,
-    surfaceContainerHigh: wash,
+    surfaceContainerHigh: 'color-mix(in srgb, ' + panel + ' 45%, ' + wash + ')',
     onSurface: dark ? p.nightInk : p.ink,
     onSurfaceVariant: dark ? p.nightMuted : p.muted,
     outlineVariant: dark ? p.nightLine : p.line,
@@ -251,6 +273,7 @@ export function applyThemeTokensToDom(
   root.style.setProperty('--anx-outline-variant', tokens.outlineVariant);
   root.style.setProperty('--anx-paper', tokens.paper);
   root.style.setProperty('--anx-ink', tokens.ink);
+  root.style.colorScheme = tokens.isDark ? 'dark' : 'light';
   root.dataset.theme = tokens.isDark ? 'dark' : 'light';
   root.dataset.eink = opts.eInk ? 'true' : 'false';
   root.dataset.reduceMotion = opts.reduceMotion ? 'true' : 'false';

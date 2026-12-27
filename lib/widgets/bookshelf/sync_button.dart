@@ -45,6 +45,17 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final t = L10n.of(context);
     final local = ref.watch(syncLocalChangesProvider);
     final enabled = prefs.cloudSyncEnabled;
+    if (enabled && ref.watch(cloudAuthRevokedProvider)) {
+      if (_syncAnimationController.isAnimating) {
+        _syncAnimationController.reset();
+      }
+      return IconButton(
+        tooltip: t.cloudAccessLost,
+        icon: Icon(Icons.cloud_off_outlined,
+            color: Theme.of(context).colorScheme.error),
+        onPressed: () => showSyncStatusBottomSheet(context),
+      );
+    }
     final latest = enabled ? ref.watch(syncV2ReportProvider) : null;
     final reading = enabled ? ref.watch(readingConflictsProvider) : null;
     final thoughts = enabled ? ref.watch(pendingThoughtsProvider) : null;

@@ -434,7 +434,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   /// Called once the route has actually popped (top back button, Android system
   /// back, iOS native edge-swipe back, or password cancel). Preserves native
   /// route gestures while handing pending state to the app-level coordinator
-  /// (so retry state survives page disposal) and coalescing WebDAV upload.
+  /// (so retry state survives page disposal) and coalescing updates to the connected library.
   void _onRoutePopped() {
     if (_exitCommitScheduled) return;
     _exitCommitScheduled = true;
@@ -485,7 +485,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           trigger: SyncTrigger.auto,
         );
       } catch (e, s) {
-        AnxLog.warning('PdfReadingPage: post-exit WebDAV sync failed: $e', s);
+        AnxLog.warning('PdfReadingPage: post-exit library sync failed: $e', s);
       }
     }
   }

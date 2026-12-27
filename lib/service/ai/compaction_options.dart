@@ -38,7 +38,7 @@ class CompactionOptions {
 
   static const key = '${localChatBudgetPrefix}compaction';
   static String? get raw {
-    final value = Prefs().prefs.get(key);
+    final value = Prefs().prefs.get(CloudAi.scopedKey(key));
     return value == null || value is String ? value as String? : '';
   }
 
@@ -156,7 +156,7 @@ class CompactionOptions {
   Future<bool> save() {
     if (!valid) throw const FormatException('Invalid compaction settings');
     return Prefs().prefs.setString(
-        key,
+        CloudAi.scopedKey(key),
         jsonEncode({
           'enabled': enabled,
           'route': route?.toJson(),

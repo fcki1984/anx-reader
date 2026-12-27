@@ -31,11 +31,6 @@ enum BookLayout { cover, list, resume }
 String shelfHeroTag(Book book, BookLayout layout) =>
     'shelf-${layout.name}-${book.id}';
 
-// Only the single resume card needs an exact label before its first frame.
-// Reuse that check while the shelf has the same book and no sync directory.
-final _resumeFile = Provider.autoDispose
-    .family<bool, Book>((_, book) => File(book.fileFullPath).existsSync());
-
 SliverGridDelegateWithFixedCrossAxisCount shelfGridDelegate(
   BuildContext context,
   double width, {
@@ -80,7 +75,8 @@ class _BookItemState extends ConsumerState<BookItem> {
     try {
       if (!File(book.fileFullPath).existsSync()) {
         if (book.isComic && !Prefs().syncComicFiles) {
-          AnxToast.show(L10n.of(context).syncComicFilesDisabled);
+          AnxToast.show(missingComicHint(ref, book, L10n.of(context)),
+              duration: 4500);
           return;
         }
         final downloaded =
@@ -120,7 +116,7 @@ class _BookItemState extends ConsumerState<BookItem> {
     final l10n = L10n.of(context);
     final canSync =
         Prefs().cloudSyncEnabled && (!book.isComic || Prefs().syncComicFiles);
-    final directory = canSync
+    final directory = Prefs().cloudSyncEnabled
         ? ref.watch(syncStatusProvider.select((value) {
             final sync = value.isLoading ? null : value.asData?.value;
             final status = switch (sync) {
@@ -165,6 +161,17 @@ class _BookItemState extends ConsumerState<BookItem> {
         ? BookSyncStatusEnum.downloading
         : directory?.status ?? BookSyncStatusEnum.checking;
     final isDownloading = status == BookSyncStatusEnum.downloading;
+    final local = switch (status) {
+      BookSyncStatusEnum.remoteOnly || BookSyncStatusEnum.nonExistent => false,
+      BookSyncStatusEnum.checking
+          when book.isComic || widget.layout == BookLayout.resume =>
+        ref.watch(localBookFileProvider(book.fileFullPath)),
+      _ => true,
+    };
+    final missing = book.isComic &&
+        !local &&
+        status != BookSyncStatusEnum.remoteOnly &&
+        message == null;
     final percent = '${shelfPercent(book)}%';
     final format =
         p.extension(book.filePath).replaceFirst('.', '').toUpperCase();
@@ -233,24 +240,27 @@ class _BookItemState extends ConsumerState<BookItem> {
             color: colors.primary,
             fontWeight: FontWeight.w500));
     final bytes = directory?.bytes;
-    final explanation = message?.explanation ??
-        switch (status) {
-          BookSyncStatusEnum.localOnly => l10n.bookCardLocal,
-          BookSyncStatusEnum.remoteOnly => [
-              l10n.bookCardCloud,
-              if (bytes != null && bytes > 0) indexSize(bytes),
-            ].join(' '),
-          BookSyncStatusEnum.both => l10n.bookCardBoth,
-          BookSyncStatusEnum.nonExistent => l10n.bookCardAbsent,
-          BookSyncStatusEnum.downloading => l10n.bookSyncStatusDownloadingTitle,
-          BookSyncStatusEnum.uploading => l10n.bookSyncStatusUploadingTitle,
-          BookSyncStatusEnum.checking => directory?.unknown == true
-              ? l10n.syncDirectoryUnknown
-              : l10n.syncDirectoryLoading,
-        };
-    final syncIcon = canSync
+    final explanation = missing && status == BookSyncStatusEnum.checking
+        ? l10n.bookCardComicImport
+        : message?.explanation ??
+            switch (status) {
+              BookSyncStatusEnum.localOnly => l10n.bookCardLocal,
+              BookSyncStatusEnum.remoteOnly => [
+                  l10n.bookCardCloud,
+                  if (bytes != null && bytes > 0) indexSize(bytes),
+                ].join(' '),
+              BookSyncStatusEnum.both => l10n.bookCardBoth,
+              BookSyncStatusEnum.nonExistent => l10n.bookCardAbsent,
+              BookSyncStatusEnum.downloading =>
+                l10n.bookSyncStatusDownloadingTitle,
+              BookSyncStatusEnum.uploading => l10n.bookSyncStatusUploadingTitle,
+              BookSyncStatusEnum.checking => directory?.unknown == true
+                  ? l10n.syncDirectoryUnknown
+                  : l10n.syncDirectoryLoading,
+            };
+    final syncIcon = canSync || missing
         ? BookSyncStatusIcon(
-            syncStatus: status,
+            syncStatus: missing ? BookSyncStatusEnum.nonExistent : status,
             explanation: explanation,
             onCover: widget.layout != BookLayout.list,
             failed: failed,
@@ -262,16 +272,17 @@ class _BookItemState extends ConsumerState<BookItem> {
             cover,
             PositionedDirectional(end: 0, bottom: 0, child: syncIcon),
           ]);
-    final transfer = message == null
+    final label = missing ? l10n.bookCardComicMissing : message?.label;
+    final transfer = label == null
         ? null
-        : Text(message.label,
+        : Text(label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
                 fontSize: 14,
                 height: 1.4,
                 fontWeight: FontWeight.w500,
-                color: failed ? colors.error : colors.primary));
+                color: failed || missing ? colors.error : colors.primary));
 
     Widget gridTile() => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -281,7 +292,13 @@ class _BookItemState extends ConsumerState<BookItem> {
             SizedBox(
                 height: MediaQuery.textScalerOf(context).scale(16) * 2.8,
                 child: title),
-            if (transfer != null)
+            if (missing)
+              Row(children: [
+                Expanded(child: transfer!),
+                const SizedBox(width: 3),
+                progress,
+              ])
+            else if (transfer != null)
               transfer
             else if (comicInfo != null)
               detail(comicInfo)
@@ -355,14 +372,9 @@ class _BookItemState extends ConsumerState<BookItem> {
               progress: message?.label ?? comicInfo ?? percent,
               comic: book.isComic,
               canDownload: !book.isComic || Prefs().syncComicFiles,
+              missing: missing,
               downloading: isDownloading,
-              local: switch (status) {
-                BookSyncStatusEnum.remoteOnly ||
-                BookSyncStatusEnum.nonExistent =>
-                  false,
-                BookSyncStatusEnum.checking => ref.watch(_resumeFile(book)),
-                _ => true,
-              },
+              local: local,
             ),
         },
       ),

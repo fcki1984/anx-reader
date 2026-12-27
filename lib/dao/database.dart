@@ -292,6 +292,7 @@ class DBHelper {
       // Backups must carry only the resulting visible rows.
       final copy = await openDatabase(snapshotPath, singleInstance: false);
       try {
+        await copy.execute('DROP TABLE IF EXISTS anx_cloud_binding');
         await copy.execute('DROP TABLE IF EXISTS anx_pending_time_delete');
         await copy.execute('DROP TABLE IF EXISTS anx_pending_time_apply');
       } finally {

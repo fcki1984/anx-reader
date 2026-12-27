@@ -9,16 +9,15 @@ import '../test/support/sync_handoff.dart';
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const step = String.fromEnvironment('HANDOFF_STEP');
-  testWidgets('Android Sync v2 handoff ($step)', (tester) async {
+  testWidgets('Android cloud record handoff ($step)', (tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(Platform.isAndroid, isTrue);
     expect(step, isIn(['send', 'receive']));
-    final harness = SyncHandoff(offline: false);
-    addTearDown(harness.dispose);
+    final harness = SyncHandoff();
     final input = step == 'send'
         ? <String, dynamic>{}
         : decodeHandoff(const String.fromEnvironment('HANDOFF_PAYLOAD'));
-    final result = await harness.run(step,
+    final result = harness.run(step,
         cloud: input['cloud'] as Json?, local: input['local'] as Json?);
     binding.reportData = {'step': step, ...result};
   });

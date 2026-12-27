@@ -51,7 +51,7 @@ class ComicRoutes {
     if (req.headers[HttpHeaders.ifNoneMatchHeader] == etag) {
       return Response.notModified(headers: {
         HttpHeaders.etagHeader: etag,
-        HttpHeaders.cacheControlHeader: 'private, max-age=300',
+        HttpHeaders.cacheControlHeader: 'private, no-cache',
       });
     }
 
@@ -72,7 +72,7 @@ class ComicRoutes {
       ).change(
         headers: {
           HttpHeaders.etagHeader: etag,
-          HttpHeaders.cacheControlHeader: 'private, max-age=300',
+          HttpHeaders.cacheControlHeader: 'private, no-cache',
         },
       );
     } on FormatException catch (e) {
@@ -80,7 +80,8 @@ class ComicRoutes {
     }
   }
 
-  Response _page(Request req, String rawBookKey, String rawIndex) {
+  Future<Response> _page(
+      Request req, String rawBookKey, String rawIndex) async {
     final bookKey = decodePathParam(rawBookKey);
     final index = int.tryParse(rawIndex);
     if (index == null || index < 0) {
@@ -102,16 +103,26 @@ class ComicRoutes {
       return jsonError(404, 'file_missing', 'Comic file missing on disk.');
     }
 
-    final etag = '"${book.fileSha256}-p$index"';
+    final variant = req.url.queryParameters['variant'] ?? 'original';
+    if (!['display', 'thumb', 'original'].contains(variant)) {
+      return jsonError(400, 'invalid_variant', 'Invalid page variant');
+    }
+    final version = req.url.queryParameters['v'];
+    if (version != null && version != book.fileSha256) {
+      return jsonError(409, 'comic_changed', 'Comic file changed.');
+    }
+    const cache = 'private, no-store';
+    final etag = '"${book.fileSha256}-p$index-$variant"';
     if (req.headers[HttpHeaders.ifNoneMatchHeader] == etag) {
       return Response.notModified(headers: {
         HttpHeaders.etagHeader: etag,
-        HttpHeaders.cacheControlHeader: 'private, max-age=31536000, immutable',
+        HttpHeaders.cacheControlHeader: cache,
       });
     }
 
     try {
-      final page = comics.readPage(
+      final page = await comics.readPage(
+        variant: variant,
         filePath: file.path,
         cacheKey: book.fileSha256!,
         index: index,
@@ -120,7 +131,7 @@ class ComicRoutes {
         HttpHeaders.contentTypeHeader: page.mimeType,
         HttpHeaders.contentLengthHeader: page.bytes.length.toString(),
         HttpHeaders.etagHeader: etag,
-        HttpHeaders.cacheControlHeader: 'private, max-age=31536000, immutable',
+        HttpHeaders.cacheControlHeader: cache,
       };
       if (req.method == 'HEAD') {
         return Response.ok(null, headers: headers);

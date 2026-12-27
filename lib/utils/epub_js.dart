@@ -19,3 +19,35 @@ String addBookmarkAnnotationCommand({
         'note': 'None',
       })})';
 }
+
+/// The database already deleted this bookmark. Foliate's synchronous
+/// removeAnnotation can otherwise request deletion of a different bookmark
+/// on the same page. Refresh only the visible bookmark, without moving.
+String removeBookmarkAnnotationCommand({
+  required Object? id,
+  required String cfi,
+}) =>
+    '''
+(() => {
+  'use strict';
+  const bridge = window.flutter_inappwebview;
+  const call = bridge.callHandler;
+  let changed = false;
+  bridge.callHandler = function(name, ...args) {
+    if (name === 'handleBookmark' && args[0]?.remove) {
+      changed = true;
+      return;
+    }
+    if (name === 'onRelocated') {
+      return call.call(this, 'onBookmarkRendered', args[0].bookmark);
+    }
+    return call.call(this, name, ...args);
+  };
+  try {
+    removeAnnotation(${encodeEpubJsValue(cfi)}, ${encodeEpubJsValue(id)}, 'bookmark');
+    if (changed) window.reader.reportLocation();
+  } finally {
+    bridge.callHandler = call;
+  }
+})()
+''';

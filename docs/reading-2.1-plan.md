@@ -1,5 +1,7 @@
 # Anx Reader 2.1.x 开发计划（云端中枢 + 全功能 1:1 Web 复刻 + 去除 WebDAV）
 
+> 本文保留分支早期 M1–M4 范围以便核对。现行取舍见[接手计划](reading-2.1-takeover.md)。禁止据此直接迁入真实书库或停旧服务。
+
 ## Goal Description
 
 将个人自用分支的 Anx Reader 全面重构为**自托管云端中枢架构（方案 B）**：
@@ -57,7 +59,7 @@ flowchart LR
 
 > [!WARNING]
 > **直接去掉 WebDAV 与停用 `calibre-web` / `anx-calibre-manager` 后的切换流程**
-> - 在 VPS 上用 `anx_cloud_server import --from-anx-dir /webdav/<user>/anx --link-mode hardlink` 一次性零上传导入现有全量书库后，即可直接停掉旧 `calibre-web` / `anx-calibre-manager` 容器。
+> - 在 VPS 上用 `anx_cloud_server import --from-anx-dir /webdav/<user>/anx --link-mode hardlink` 一次性零上传导入现有全量书库后，完成对账、灾备和恢复验证，并经用户确认后才可停掉旧 `calibre-web` / `anx-calibre-manager` 容器。
 > - 后续新书直接经 Web 端拖拽上传、手机/电脑客户端导入，或 VPS 本地 `anx_cloud_server import-file` 入库，不再维护 Calibre 桥接。
 
 > [!IMPORTANT]
@@ -172,7 +174,7 @@ flowchart LR
 | **笔记中心页** | **M3** | 跨书笔记列表、按书/类型/颜色/标签/关键词筛选、段评楼中楼查看与冲突处理、导出 Markdown/JSON/CSV、点击引文直跳阅读页精准 CFI |
 | **PDF 阅读器** | **M3** | `pdf.js` + HTTP Range 流式加载、目录/缩略图/页内搜索、单双页与缩放、文本高亮与框选区域批注（与设备端坐标/缩略图互认） |
 | **CBZ 漫画架与阅读器** | **M3** | 独立漫画架、服务端按页流式出图、单双页/左右翻向/长条漫/缩放/裁分半页、进度与设备端互通 |
-| **AI 伴读与书内问书** | **M4** | 全局 AI 对话页（最近/按书/置顶/归档/搜索/导出）+ 阅读页右侧分屏/底部面板问书；已读范围/本章/全书/笔记检索；回答带可点击引文回跳原位；流式输出；自定义模型/供应商（服务端代理保护 Key）、角色/阅读技能/本书读法、书籍记忆、个人记忆、主题阅读、上下文压缩 |
+| **AI 伴读和书内续聊** | **M4** | 全局 AI 对话页（最近/按书/置顶/归档/搜索/导出）+ 阅读页右侧分屏/底部面板续聊，按需查书和笔记；回答带可点击引文回跳原位；流式输出；自定义模型/供应商（服务端代理保护 Key）、角色、按需技能、工具、个人记忆、保留原文的上下文压缩 |
 | **翻译与平行双语** | **M4** | 划词译文、点句查看、左右/上下平行双语（复用 `foliate-js/src/parallel.js`）、译名表、服务端代理与译文缓存 |
 | **TTS 朗读** | **M4** | 复用 `foliate-js/src/tts.js` 逐句高亮与跨章播放、支持在线 TTS（服务端代理）与浏览器语音、语速/音量/定时停止 |
 | **全库搜索 & 全量设置同步** | **M4** | 服务端 SQLite FTS5 全库正文/书名/笔记/会话检索；全部偏好设置跨 Web/Android/Windows 自动同步 |
@@ -204,7 +206,7 @@ flowchart LR
 - `cloud_sync_client.dart`：封装 HTTPS + 设备 Bearer Token 鉴权、Pull/Push、Blob 秒传探测与流式下载（支持 `CancelToken` 与进度回调）、SSE 订阅（前后台自动停启与重连）。
 - `cloud_sync_engine.dart`：
   - 基于本地 `cloud_last_seq` 游标与脏记录快照，实现**亚秒级增量双向同步**；
-  - 覆盖核心书库（书、进度、笔记与段评冲突、时长、分组、标签、主题）以及扩展模块（AI 会话、书籍记忆/个人记忆、字体、偏好设置）；
+  - 覆盖核心书库（书、进度、笔记与段评冲突、时长、分组、标签、主题）以及扩展模块（AI 会话、个人记忆、字体、偏好设置）；
   - 书籍原件保持按需下载（封面自动拉取，书文件打开时流式下到本地并校验 SHA-256），导入新书时先按 SHA-256 查云端秒传去重。
 
 #### [MODIFY] `lib/enums/sync_protocol.dart`、`lib/service/sync/sync_client_factory.dart`、`lib/providers/sync.dart`、`lib/page/settings_page/sync.dart`

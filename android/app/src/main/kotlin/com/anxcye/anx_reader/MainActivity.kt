@@ -47,6 +47,16 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.anxcye.anx_reader/library"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "supportsIsolatedWebView") {
+                result.success((application as AnxApplication).isolatedProfilesAvailable)
+            } else {
+                result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

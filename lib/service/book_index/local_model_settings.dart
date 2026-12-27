@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'model_install.dart';
@@ -22,7 +23,7 @@ Iterable<LocalModel> preferredModels(SharedPreferences prefs) {
 
 /// An explicit keyword-only choice survives installing another model.
 Future<LocalModel?> selectedLocalModel({ModelInstall? installer}) async {
-  final prefs = await SharedPreferences.getInstance();
+  final prefs = LibraryWorkspace.open(await SharedPreferences.getInstance());
   if (prefs.getBool(localSemanticKey) == false) return null;
   for (final m in preferredModels(prefs)) {
     if (await (installer ?? ModelInstall.instance).installed(m)) return m;

@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/context_menu/search_menu.dart';
 import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
@@ -298,11 +299,8 @@ class ExcerptMenuState extends State<ExcerptMenu> {
         widget.toggleSearchMenu(show: true, query: query);
         break;
       case SearchDisplayMode.fullScreen:
+        openFullScreenSearch(context, query);
         widget.onClose();
-        launchUrl(
-          Uri.parse(engine.buildUrl(query)),
-          mode: LaunchMode.inAppWebView,
-        );
         break;
       case SearchDisplayMode.external:
         widget.onClose();

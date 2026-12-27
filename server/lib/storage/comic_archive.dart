@@ -1,9 +1,15 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:collection/collection.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+
+typedef ComicPage = ({Uint8List bytes, String mimeType, String name});
 
 class ComicPageMeta {
   const ComicPageMeta({
@@ -62,20 +68,91 @@ class ComicArchiveService {
     return _getIndexed(filePath: filePath, cacheKey: cacheKey).metas;
   }
 
-  ({Uint8List bytes, String mimeType, String name}) readPage({
+  final _pages = LinkedHashMap<String, ComicPage>();
+  int _bytes = 0;
+  Future<void> _pending = Future.value();
+
+  /// Serial decoding keeps a thumbnail grid from inflating many large scans at
+  /// once. Only path and ZIP entry cross the isolate boundary, never the queue.
+  Future<ComicPage> readPage({
     required String filePath,
     required String cacheKey,
     required int index,
-  }) {
+    String variant = 'original',
+  }) async {
     final indexed = _getIndexed(filePath: filePath, cacheKey: cacheKey);
-    if (index < 0 || index >= indexed.headers.length) {
-      throw RangeError.index(index, indexed.headers, 'index');
-    }
-    final header = indexed.headers[index];
-    final meta = indexed.metas[index];
-    final bytes = _readHeaderBytes(filePath, header);
-    return (bytes: bytes, mimeType: meta.mimeType, name: meta.name);
+    RangeError.checkValidIndex(index, indexed.headers);
+    final entry = indexed.headers[index];
+    final id = '$cacheKey:$index:$variant';
+    final job = _pending.then((_) async {
+      final hit = _pages.remove(id);
+      if (hit != null) return _pages[id] = hit;
+      final page = await _load(filePath, entry, variant);
+      _pages[id] = page;
+      _bytes += page.bytes.length;
+      while (_bytes > 24 << 20 || _pages.length > 128) {
+        _bytes -= _pages.remove(_pages.keys.first)!.bytes.length;
+      }
+      return page;
+    });
+    _pending = job.then<void>((_) {}, onError: (Object _) {});
+    return job;
   }
+
+  static Future<ComicPage> _load(
+          String path, ZipFileHeader entry, String variant) =>
+      Isolate.run(() {
+        try {
+          final bytes = _readHeaderBytes(path, entry);
+          final name = entry.filename;
+          img.Decoder.defaultMaxPixels = 32000000;
+          img.Decoder decoder = switch (bytes.first) {
+            0xff => img.JpegDecoder(),
+            0x89 => img.PngDecoder(),
+            0x52 => img.WebPDecoder(),
+            0x47 => img.GifDecoder(),
+            0x42 => img.BmpDecoder(),
+            _ => throw const FormatException('Unknown image format'),
+          };
+          final info = decoder.startDecode(bytes);
+          if (info == null ||
+              info.width <= 0 ||
+              info.height <= 0 ||
+              info.width > 32000000 ~/ info.height) {
+            throw const FormatException('Invalid scan dimensions');
+          }
+          final scale = variant == 'thumb'
+              ? 200 / max(info.width, info.height)
+              : min(8192 / max(info.width, info.height),
+                  sqrt(4000000 / (info.width * info.height)));
+          if (variant == 'original' || (variant == 'display' && scale >= 1)) {
+            return (bytes: bytes, mimeType: _mimeForFileName(name), name: name);
+          }
+          if (decoder is img.JpegDecoder && scale <= 0.5) {
+            decoder = img.JpegDecoder(
+                scale: scale <= 0.125
+                    ? 8
+                    : scale <= 0.25
+                        ? 4
+                        : 2)
+              ..startDecode(bytes);
+          }
+          final image = decoder.decodeFrame(0);
+          if (image == null) throw const FormatException('Corrupt image');
+          final resized = img.copyResize(image,
+              width: max(1, (info.width * min(1.0, scale)).floor()),
+              height: max(1, (info.height * min(1.0, scale)).floor()),
+              interpolation: img.Interpolation.average);
+          return (
+            bytes:
+                img.encodeJpg(resized, quality: variant == 'thumb' ? 82 : 94),
+            mimeType: 'image/jpeg',
+            name: name
+          );
+        } catch (_) {
+          throw const FormatException('Unreadable CBZ page');
+        }
+      });
 
   /// Extracts the first readable image from a CBZ file to serve as its cover.
   ({Uint8List bytes, String ext})? extractCover({
@@ -127,7 +204,8 @@ class ComicArchiveService {
     try {
       final directory = ZipDirectory();
       final headers = <ZipFileHeader>[];
-      for (final entry in directory.headers(input, verify: true, files: false)) {
+      for (final entry
+          in directory.headers(input, verify: true, files: false)) {
         if (directory.centralDirectorySize > _maxCentralDirBytes ||
             directory.totalCentralDirectoryEntries > _maxPages ||
             headers.length >= _maxPages) {
@@ -236,10 +314,16 @@ class ComicArchiveService {
   static String? _detectImageExt(Uint8List bytes, String fileName) {
     if (bytes.length < 4) return null;
     if (bytes[0] == 0xff && bytes[1] == 0xd8) return '.jpg';
-    if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47) {
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4e &&
+        bytes[3] == 0x47) {
       return '.png';
     }
-    if (bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46) {
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46) {
       return '.webp';
     }
     if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) return '.gif';
@@ -247,62 +331,4 @@ class ComicArchiveService {
     final ext = p.extension(fileName).toLowerCase();
     return ext.isEmpty ? null : ext;
   }
-
-  /// Natural string comparator matching `package:collection`'s `compareNatural`:
-  /// orders numeric segments by numeric value (`page2.jpg` before `page10.jpg`).
-  static int compareNatural(String a, String b) {
-    var i = 0;
-    var j = 0;
-    final lenA = a.length;
-    final lenB = b.length;
-
-    while (i < lenA && j < lenB) {
-      final ca = a.codeUnitAt(i);
-      final cb = b.codeUnitAt(j);
-      final da = _isDigit(ca);
-      final db = _isDigit(cb);
-
-      if (da && db) {
-        var iStart = i;
-        while (iStart < lenA && a.codeUnitAt(iStart) == 0x30) {
-          iStart++;
-        }
-        var jStart = j;
-        while (jStart < lenB && b.codeUnitAt(jStart) == 0x30) {
-          jStart++;
-        }
-
-        var iEnd = iStart;
-        while (iEnd < lenA && _isDigit(a.codeUnitAt(iEnd))) {
-          iEnd++;
-        }
-        var jEnd = jStart;
-        while (jEnd < lenB && _isDigit(b.codeUnitAt(jEnd))) {
-          jEnd++;
-        }
-
-        final sigLenA = iEnd - iStart;
-        final sigLenB = jEnd - jStart;
-        if (sigLenA != sigLenB) return sigLenA.compareTo(sigLenB);
-
-        for (var k = 0; k < sigLenA; k++) {
-          final diff =
-              a.codeUnitAt(iStart + k).compareTo(b.codeUnitAt(jStart + k));
-          if (diff != 0) return diff;
-        }
-        final totalLenA = iEnd - i;
-        final totalLenB = jEnd - j;
-        if (totalLenA != totalLenB) return totalLenA.compareTo(totalLenB);
-        i = iEnd;
-        j = jEnd;
-      } else {
-        if (ca != cb) return ca.compareTo(cb);
-        i++;
-        j++;
-      }
-    }
-    return (lenA - i).compareTo(lenB - j);
-  }
-
-  static bool _isDigit(int codeUnit) => codeUnit >= 0x30 && codeUnit <= 0x39;
 }

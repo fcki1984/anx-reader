@@ -155,8 +155,9 @@ class ReaderTranslationButton extends StatelessWidget {
                           loadAiProviders(), AiScenario.translate)
                       : null;
                   final title = Theme.of(context).textTheme.titleMedium;
-                  final service =
-                      prefs.fullTextTranslateService.getLabel(context);
+                  final service = prefs
+                      .fullTextTranslateService.effectiveProvider
+                      .getLabel(context);
                   final language = prefs.fullTextTranslateTo.getNative(context);
                   final description = target == null
                       ? '$service · $language'

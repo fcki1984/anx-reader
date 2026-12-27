@@ -105,6 +105,7 @@ class _ReadingSyncPageState extends ConsumerState<ReadingSyncPage> {
                         }),
                   toggle(ReadingData.replacements),
                   note(l.syncReadingRulesInfo),
+                  toggle(ReadingData.glossaries),
                   const Divider(),
                   toggle(ReadingData.corrections, hint: l.syncReadingOcrInfo),
                   toggle(ReadingData.memories, hint: l.syncReadingMemoryInfo),

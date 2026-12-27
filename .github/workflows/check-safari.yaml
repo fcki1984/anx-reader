@@ -1,0 +1,57 @@
+name: Check Web Reader in Safari
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    name: Safari · EPUB, notes, offline progress and comics
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Enable the system Safari driver
+        run: |
+          sw_vers
+          /usr/bin/safaridriver --version
+          sudo -n /usr/bin/safaridriver --enable
+      - name: Prepare the disposable library and web dependencies
+        run: |
+          npm install -g pnpm@12.31.0
+          pnpm --dir web_client install --frozen-lockfile
+          (cd server && dart pub get --enforce-lockfile)
+      - name: Read and reconnect in Safari
+        shell: bash
+        env:
+          EVIDENCE: ${{ runner.temp }}/safari-evidence
+        run: |
+          mkdir -p "$EVIDENCE"
+          echo "Commit $GITHUB_SHA" > "$EVIDENCE/check.log"
+          node scripts/cloud_browser_safari.mjs 2>&1 | tee -a "$EVIDENCE/check.log"
+          grep -Fxq 'PASS login, Chinese EPUB and persisted selection note' "$EVIDENCE/check.log"
+          grep -Fq 'PASS interrupted progress queued, reopened, acknowledged and visible' "$EVIDENCE/check.log"
+          grep -Fxq 'PASS CBZ decoded, paged and restored' "$EVIDENCE/check.log"
+          for image in 01-thought 02-pending 03-restored 04-comic; do
+            test -s "$EVIDENCE/$image.png"
+          done
+          grep -E '^(Commit |Driver |PASS )' "$EVIDENCE/check.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the synthetic reader screenshots and check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-reader-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/safari-evidence/
+          if-no-files-found: warn
+          retention-days: 7

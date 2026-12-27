@@ -23,6 +23,7 @@ enum SyncV2Module {
   replacements,
   corrections,
   memories,
+  glossaries,
   files
 }
 
@@ -44,6 +45,7 @@ enum SyncFailure {
     if (error is CloudAuthRevokedException) return access;
     if (error is UnsupportedError) return unsupported;
     if (error is SocketException || error is HandshakeException) return network;
+    if (error is CloudFileMissing) return data;
     if (error is FileSystemException) return storage;
     if (error is LibraryChangedDuringSync ||
         error is ThoughtChangedDuringSync ||

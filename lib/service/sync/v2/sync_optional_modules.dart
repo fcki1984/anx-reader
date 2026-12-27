@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:anx_reader/service/ai/companion_catalog.dart' show SessionRole;
 
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 
@@ -18,12 +19,7 @@ import 'package:anx_reader/service/tts/tts_service.dart' show TtsService;
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 
-/// Optional Sync v2 modules:
-/// 1. AI Conversation History (`Prefs().syncAiHistory`, default OFF)
-/// 2. Grouped App Settings:
-///    - General & AI config (`Prefs().syncGeneralSettings`, default OFF)
-///    - Optional API keys (`Prefs().syncAiApiKeys`, default OFF)
-///    - Reading Layout & Appearance (`Prefs().syncAppearanceSettings`, default OFF)
+/// Cloud history and non-secret settings. Service credentials are local.
 class SyncOptionalModules {
   static void _requireAccount(SyncMetaStore store) {
     if (store.accountScope != null &&
@@ -45,9 +41,6 @@ class SyncOptionalModules {
     'locale',
     'aiReadingPersona',
     'aiCustomSystemPrompt',
-    'aiQuickPrompts',
-    'userPrompts',
-    'aiPromptOverrides',
     'selectedAiService',
     'aiTranslateServiceId',
     'aiVisionServiceId',
@@ -67,8 +60,7 @@ class SyncOptionalModules {
     'ttsPitch',
   };
 
-  /// Sensitive AI/translation provider credential prefixes (ONLY included when
-  /// the user explicitly opts into `syncAiApiKeys`).
+  /// Never include credentials in a cloud preference document.
   static const List<String> secretKeyPrefixes = [
     'aiConfig_',
     'aiProvidersV1',
@@ -191,8 +183,7 @@ class SyncOptionalModules {
 
       for (final item in remoteItems) {
         final incoming = mapBook(
-            _sanitizeAiEntryForSync(AiChatHistoryEntry.fromSyncJson(item),
-                incoming: true),
+            _sanitizeAiEntryForSync(AiChatHistoryEntry.fromSyncJson(item)),
             local: false);
         if (tombstones.containsKey(incoming.id)) continue;
 
@@ -221,9 +212,54 @@ class SyncOptionalModules {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
-    final sanitizedConversations = sortedMerged.map((entry) {
-      return _sanitizeAiEntryForSync(entry).toJson()..remove('bookId');
-    }).toList(growable: false);
+    // SessionRole is local metadata, not part of the chat message hash.
+    // Upload only intentional changes. A passive reader must not clear the
+    // role chosen on the web when it serializes an older transcript.
+    final previousRoles =
+        jsonDecode(await metaStore.getKv('chat_role_baseline') ?? '{}') as Map;
+    final remoteRoles = <String, String>{
+      if (remoteItems is List)
+        for (final item in remoteItems)
+          if (item['roleId'] is String) item['id']: item['roleId']
+    };
+    final roleBaseline = <String, String>{};
+    final applyRoles = <(String, String, String)>[];
+    if (snapshot != null) _requireAccount(metaStore);
+    final sanitizedConversations = <Map<String, dynamic>>[];
+    for (final entry in sortedMerged) {
+      final hydrated = entry.messages.any((m) => chatImageParts(m).any(
+              (image) => image.data
+                  .trim()
+                  .startsWith(AiHistoryStore.imageCacheScheme)))
+          ? await AiHistoryStore.hydrateEntry(entry)
+          : entry;
+      if (snapshot != null) _requireAccount(metaStore);
+      // The reference, not the encoding in transit, identifies this branch.
+      final wire = identical(entry, hydrated)
+          ? entry
+          : hydrated.copyWith(
+              attachmentHashes: {
+                ...entry.attachmentHashes,
+                for (int i = 0; i < entry.messages.length; ++i)
+                  if (!identical(entry.messages[i], hydrated.messages[i]))
+                    i: entry.messageHash(i),
+              },
+            );
+      final doc = _sanitizeAiEntryForSync(wire).toJson()..remove('bookId');
+      if (snapshot != null) {
+        final id = entry.id;
+        final local = SessionRole(id).selection ?? '';
+        final remote = remoteRoles[id] ?? '';
+        final last = previousRoles[id] ?? '';
+        final chosen = local != last && remote == last ? local : remote;
+        if (chosen.isNotEmpty || remoteRoles.containsKey(id)) {
+          doc['roleId'] = chosen;
+        }
+        if (chosen.isNotEmpty) roleBaseline[id] = chosen;
+        if (chosen != local) applyRoles.add((id, local, chosen));
+      }
+      sanitizedConversations.add(doc);
+    }
 
     final payload = {
       'schemaVersion': syncV2SchemaVersion,
@@ -245,8 +281,13 @@ class SyncOptionalModules {
     };
     final encoded = jsonEncode(payload);
     final hash = sha256.convert(utf8.encode(encoded)).toString();
-    if (hash != lastHash) {
-      await client.putAiHistory(payload);
+    final emptyStart = sanitizedConversations.isEmpty &&
+        tombstones.isEmpty &&
+        ordinaryClears.isEmpty &&
+        lastHash == null;
+    if (!emptyStart && hash != lastHash) {
+      await client
+          .putAiHistory({...payload, 'baseRevision': decoded['revision']});
       onUploaded?.call();
       await metaStore.setKv(_kvAiLastHash, hash);
     }
@@ -258,6 +299,15 @@ class SyncOptionalModules {
     );
     final entries = localChanged || remappedLocally ? sortedMerged : null;
     if (snapshot != null) {
+      _requireAccount(metaStore);
+      for (final (id, before, role) in applyRoles) {
+        _requireAccount(metaStore);
+        final current = SessionRole(id);
+        if ((current.selection ?? '') == before) {
+          await current.select(role.isEmpty ? null : role, fromCloud: true);
+        }
+      }
+      await metaStore.setKv('chat_role_baseline', jsonEncode(roleBaseline));
       _requireAccount(metaStore);
       await AiHistoryStore.completeSync(
           snapshot: snapshot,
@@ -421,13 +471,28 @@ class SyncOptionalModules {
     final drafts = <String, int>{};
     final finished = <String>{};
     final attachmentById = <String, String>{};
+    // The last branch is the one continued by the native composer. A newer
+    // question on an older branch must beat the arbitrary message hash order.
+    final activity = <String, int>{};
     for (final entry in [local, remote]) {
       final ids = entry.messageVersions;
+      for (var i = ids.length - 1; i >= 0; i--) {
+        final time = entry.sentAt[i] ?? 0;
+        final id = ids[i];
+        if (time > (activity[id] ?? 0)) activity[id] = time;
+        final parent = entry.messageParents[i] ?? i - 1;
+        if (parent >= 0 && (activity[id] ?? 0) > (activity[ids[parent]] ?? 0)) {
+          activity[ids[parent]] = activity[id]!;
+        }
+      }
       for (var i = 0; i < ids.length; i++) {
         final index = entry.messageParents[i] ?? i - 1;
         final parent = index < 0 ? '' : ids[index];
         final id = ids[i];
-        if (!messages.containsKey(id)) {
+        final previous = messages[id];
+        if (previous == null ||
+            (!hasChatMessageImages(previous) &&
+                hasChatMessageImages(entry.messages[i]))) {
           messages[id] = entry.messages[i];
           if (entry.attachmentHashes[i] case final hash?) {
             attachmentById[id] = hash;
@@ -470,7 +535,14 @@ class SyncOptionalModules {
       }
       final next = children[id];
       if (next == null) continue;
-      for (final child in (next.toList()..sort()).reversed) {
+      final ordered = next.toList();
+      if (ordered.length > 1) {
+        ordered.sort((a, b) {
+          final order = (activity[a] ?? 0).compareTo(activity[b] ?? 0);
+          return order != 0 ? order : a.compareTo(b);
+        });
+      }
+      for (final child in ordered.reversed) {
         if (drafts.containsKey(child) &&
             !children.containsKey(child) &&
             next.any((sibling) => supersedes(sibling, child))) {
@@ -490,13 +562,16 @@ class SyncOptionalModules {
     );
   }
 
-  static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry,
-      {bool incoming = false}) {
-    // Older snapshots can contain real inline images. A cache path, on
-    // the other hand, can never identify a file on a different device.
-    bool omit(ChatMessageContentImage image) => incoming
-        ? image.data.trim().startsWith(AiHistoryStore.imageCacheScheme)
-        : AiHistoryStore.excludesImageFromSync(image);
+  static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry) {
+    // A missing file or remote URL must never become an automatic request on
+    // another device. Cloud conversations already own the embedded image.
+    bool omit(ChatMessageContentImage image) {
+      final data = image.data.trim();
+      return data.startsWith(AiHistoryStore.imageCacheScheme) ||
+          data.toLowerCase().startsWith('http:') ||
+          data.toLowerCase().startsWith('https:');
+    }
+
     bool changed = false;
     final sanitizedMessages = <ChatMessage>[];
     for (final msg in entry.messages) {
@@ -818,7 +893,7 @@ class SyncOptionalModules {
     final isSecret = key == 'aiProviders' ||
         secretKeyPrefixes.any((prefix) => key.startsWith(prefix));
     if (isSecret) {
-      return syncGeneral && syncApiKeys;
+      return false;
     }
     if (syncGeneral &&
         (generalSettingKeys.contains(key) ||

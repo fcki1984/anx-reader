@@ -1,0 +1,247 @@
+// CHECK_DISPLAY=1 node scripts/cloud_browser_chat_drafts.mjs
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export async function checkDisplay({ page, sessions, books, button, snap, url, root, changeGeneration }) {
+  for (const session of sessions) {
+    session.messages = Array.from({ length: 34 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user',
+      id: session.id + '-' + i,
+      content: '第 ' + i + ' 条 ' + '对话内容只用来检查换行和接续。'.repeat(5),
+    }));
+  }
+  const row = (id) => page.locator('[data-chat-row="' + id + '"]');
+  const firstIs = async (id) => {
+    await page.waitForFunction((id) => {
+      const el = document.querySelector('[data-chat-scroll]');
+      return (
+        el?.clientHeight &&
+        [...el.querySelectorAll('[data-chat-row]')].find(
+          (node) => node.getBoundingClientRect().bottom > el.getBoundingClientRect().top,
+        )?.dataset.chatRow === id
+      );
+    }, id);
+  };
+  const atEnd = async (id) => {
+    await row(id + '-33').waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-chat-scroll]');
+      return el?.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    });
+  };
+  const move = async (id) => {
+    await row(id).evaluate((node) => {
+      const el = node.closest('[data-chat-scroll]');
+      el.scrollTop +=
+        node.getBoundingClientRect().top - el.getBoundingClientRect().top + node.offsetHeight * 0.29;
+    });
+    await button('回到最新消息').waitFor();
+    await firstIs(id);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+  };
+  const select = async (id) => {
+    await button('会话列表').click();
+    await page.getByText('会话' + id, { exact: true }).click();
+    await page.waitForURL('**/ai?session=' + id);
+  };
+  const size = async (id) =>
+    row(id)
+      .locator('[data-chat-answer] p')
+      .first()
+      .evaluate((el) => getComputedStyle(el).fontSize);
+  const settings = () => button('对话显示设置').click();
+  const close = () => button('关闭对话显示设置').click();
+  const panel = (layout) => page.locator('aside[data-chat-layout="' + layout + '"]');
+  const start = url + '/ai?session=a1';
+  await page.goto(start);
+  await atEnd('a1');
+  assert.equal(await size('a1-7'), '17px');
+  await move('a1-7');
+  await select('a2');
+  await atEnd('a2');
+  await move('a2-11');
+  await select('a1');
+  await firstIs('a1-7');
+  await settings();
+  await page.getByRole('slider', { name: '会话字号' }).press('End');
+  await close();
+  await firstIs('a1-7');
+  assert.equal(await size('a1-7'), '24px');
+  await row('a1-7')
+    .locator('[data-chat-answer] p')
+    .first()
+    .evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+    });
+  await button('引用选中文字').click();
+  await button('移除引用').waitFor();
+  await page.reload();
+  await firstIs('a1-7');
+  assert.equal(await button('移除引用').count(), 0);
+  assert.equal(await size('a1-7'), '24px');
+  await snap('global-small');
+  const append = async (session) => {
+    session.revision++;
+    const id = session.id + '-more';
+    session.messages.push({ role: 'assistant', id, content: '另一窗口追加的答复。'.repeat(20) });
+    await page.evaluate(() =>
+      window.events.dispatchEvent(
+        new MessageEvent('sync', {
+          data: JSON.stringify({
+            sourceDevice: 'another',
+            seq: 4,
+            changes: [{ type: 'ai_session.updated' }],
+          }),
+        }),
+      ),
+    );
+    await row(id).waitFor();
+  };
+  await append(sessions[0]);
+  await firstIs('a1-7');
+  await page.setViewportSize({ width: 1152, height: 850 });
+  await firstIs('a1-7');
+  await page.getByTestId('ai-new-session-btn').waitFor();
+  await settings();
+  await page.getByLabel('会话列表布局').selectOption('single');
+  await close();
+  await button('会话列表').waitFor();
+  await select('a2');
+  await firstIs('a2-11');
+  await button('回到最新消息').click();
+  await atEnd('a2');
+  await append(sessions[1]);
+  await atEnd('a2');
+  await select('a1');
+  await firstIs('a1-7');
+  await snap('global-wide');
+  await page.setViewportSize({ width: 720, height: 840 });
+  await settings();
+  await page.getByLabel('会话列表布局').selectOption('side');
+  await close();
+  await page.getByTestId('ai-new-session-btn').waitFor();
+  await firstIs('a1-7');
+  // Simulate renderer output changing height without sending a turn.
+  await page.locator('[data-chat-scroll] > div').evaluate((content) => {
+    const stream = document.createElement('div');
+    stream.dataset.chatRow = 'streaming';
+    stream.style.height = '2000px';
+    content.appendChild(stream);
+  });
+  await move('streaming');
+  const relativeTop = () =>
+    page
+      .locator('[data-chat-scroll]')
+      .evaluate(
+        (el) =>
+          el.querySelector('[data-chat-row]:last-child[data-test-live]').getBoundingClientRect().top -
+          el.getBoundingClientRect().top,
+      );
+  await row('streaming').evaluate((node) => node.setAttribute('data-test-live', '1'));
+  const anchor = await relativeTop();
+  for (const [id, height] of [
+    ['streaming', '4000px'],
+    ['complete', '4060px'],
+  ]) {
+    await row('streaming').evaluate(
+      (node, [id, height]) => {
+        node.dataset.chatRow = id;
+        node.style.height = height;
+      },
+      [id, height],
+    );
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    assert(Math.abs((await relativeTop()) - anchor) < 2);
+  }
+  await move('a1-7');
+  await row('complete').evaluate((node) => node.remove());
+  console.log(
+    'PASS side-by-side at 720px, remote append while reading and at tail, synthetic streaming row growth and completion',
+  );
+  console.log(
+    'PASS global per-conversation anchors, tail, font 17/24, reload, list layout, nonpersistent quote',
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url + '/read/a');
+  await page.getByTestId('epub-ai-btn').click();
+  await panel('popup').waitFor();
+  const picker = page.getByLabel('本书对话');
+  await picker.selectOption('a1');
+  await firstIs('a1-7');
+  assert.equal(await size('a1-7'), '24px');
+  await move('a1-13');
+  await snap('epub-popup');
+  await page.setViewportSize({ width: 1152, height: 850 });
+  await panel('right').waitFor();
+  await firstIs('a1-13');
+  await settings();
+  await page.getByLabel('书内对话布局').selectOption('split');
+  await page.getByRole('slider', { name: '分栏宽度' }).press('ArrowRight');
+  await close();
+  assert.equal((await panel('right').boundingBox()).width, 330);
+  await snap('epub-right');
+  await settings();
+  await page.getByLabel('分栏位置').selectOption('bottom');
+  await page.getByRole('slider', { name: '分栏高度' }).press('ArrowRight');
+  await close();
+  await firstIs('a1-13');
+  assert.equal((await panel('bottom').boundingBox()).height, 410);
+  await snap('epub-bottom');
+  await picker.selectOption('a2');
+  await atEnd('a2');
+  await picker.selectOption('a1');
+  await firstIs('a1-13');
+  await button('关闭书内 AI 对话').click();
+  await page.getByTestId('epub-ai-btn').click();
+  await firstIs('a1-13');
+  console.log(
+    'PASS global to EPUB, adaptive popup, right width, bottom height, per-thread anchors through close/reopen',
+  );
+  const pdf = join(root, 'sample.pdf');
+  execFileSync('dart', ['server/test/pdf_fixture.dart', pdf]);
+  const data = await readFile(pdf);
+  await page.route(url + '/api/**/*.pdf*', (route) =>
+    route.fulfill({ contentType: 'application/pdf', body: data }),
+  );
+  Object.assign(books[1], { format: 'pdf', filePath: 'book.pdf' });
+  await page.goto(url + '/read/b');
+  await page.locator('[data-pdf-page] canvas').first().waitFor();
+  await page.getByTitle('AI 伴读', { exact: true }).click();
+  await panel('bottom').waitFor();
+  await picker.selectOption('b1');
+  await atEnd('b1');
+  await move('b1-9');
+  await snap('pdf-bottom');
+  await settings();
+  await page.getByLabel('书内对话布局').selectOption('popup');
+  await close();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel('popup').waitFor();
+  await firstIs('b1-9');
+  await snap('pdf-popup');
+  await page.goto(start);
+  await firstIs('a1-13');
+  const anchors = await page.evaluate(() =>
+    Object.entries(sessionStorage)
+      .filter(([k]) => k.includes('chat.position.'))
+      .map(([, v]) => JSON.parse(v)),
+  );
+  assert(anchors.length >= 2);
+  assert(!JSON.stringify(anchors).includes('对话内容'));
+  changeGeneration();
+  await page.reload();
+  await atEnd('a1');
+  assert.equal(await size('a1-7'), '17px');
+  console.log(
+    'PASS PDF inherited layout and popup, returned to EPUB chat anchor globally, generation isolation',
+  );
+}

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'library_workspace.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
@@ -21,18 +23,42 @@ class CloudAuthRevokedException implements Exception {
   String toString() => 'CloudAuthRevokedException: $message';
 }
 
+/// Distinguish an unavailable remote file from a missing local destination.
+class CloudFileMissing extends PathNotFoundException {
+  const CloudFileMissing() : super('', const OSError('Remote file not found'));
+}
+
+/// A peer changed a deletion after the reader reviewed it.
+class CloudDeletionChanged implements Exception {
+  const CloudDeletionChanged();
+}
+
+/// A remote clear won the race with a vector upload.
+class CloudVectorCleared implements Exception {
+  const CloudVectorCleared();
+}
+
 class CloudLoginResult {
   const CloudLoginResult({
     required this.baseUrl,
     required this.deviceId,
     required this.token,
+    required this.generation,
     required this.libraryId,
   });
 
   final String baseUrl;
   final String deviceId;
   final String token;
+  final String generation;
   final String libraryId;
+  Map<String, dynamic> get config => {
+        'url': baseUrl,
+        'deviceId': deviceId,
+        'token': token,
+        'libraryId': libraryId,
+        'generation': generation,
+      };
 }
 
 class CloudHealthInfo {
@@ -163,6 +189,8 @@ class CloudPushRequest {
     this.books = const [],
     this.bookFileSha256s = const {},
     this.bookCoverSha256s = const {},
+    this.baseProgress = const {},
+    this.baseDelete = const {},
     this.notes = const [],
     this.groups = const [],
     this.tags = const [],
@@ -176,6 +204,8 @@ class CloudPushRequest {
   final List<SyncBookRecord> books;
   final Map<String, String> bookFileSha256s;
   final Map<String, String> bookCoverSha256s;
+  final Map<String, HlcTimestamp> baseProgress;
+  final Map<String, HlcTimestamp> baseDelete;
   final List<SyncNoteRecord> notes;
   final List<SyncGroupRecord> groups;
   final List<SyncTagRecord> tags;
@@ -201,6 +231,10 @@ class CloudPushRequest {
             for (final b in books)
               {
                 ...b.toJson(),
+                if (baseDelete[b.bookKey] case final stamp?)
+                  'baseDeleteHlc': stamp.encode(),
+                if (baseProgress[b.bookKey] case final stamp?)
+                  'baseProgressHlc': stamp.encode(),
                 if (bookFileSha256s[b.bookKey] case final sha?)
                   'fileSha256': sha,
                 if (bookCoverSha256s[b.bookKey] case final sha?)
@@ -270,6 +304,20 @@ class CloudAssetInfo {
   final String mimeType;
 }
 
+typedef CloudProgress = ({
+  String key,
+  String position,
+  double percentage,
+  String updated,
+  HlcTimestamp clock,
+});
+
+typedef ProgressExchange = ({
+  int seq,
+  bool pushed,
+  List<CloudProgress> progress,
+});
+
 class CloudSseEvent {
   const CloudSseEvent({
     required this.seq,
@@ -299,7 +347,11 @@ class CloudSseSubscription {
   final void Function(CloudSseEvent event) onEvent;
   final void Function()? onAuthRevoked;
 
+  // This is the last *applied* cursor. Receiving an SSE frame, even a
+  // complete one, does not mean the pull or local transaction succeeded.
   int _lastSeq;
+  int _seenSeq = 0;
+  bool _reconnecting = false;
   bool _closed = false;
   HttpClient? _httpClient;
   Timer? _reconnectTimer;
@@ -323,10 +375,12 @@ class CloudSseSubscription {
     _httpClient = httpClient;
     try {
       final uri = Uri.parse('${client.baseUrl}/api/events?since=$_lastSeq');
-      final req = await httpClient
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 15));
+      final req =
+          await httpClient.getUrl(uri).timeout(const Duration(seconds: 15));
       req.headers.set('Authorization', 'Bearer ${client.token}');
+      req.followRedirects = false;
+      req.headers.set('X-Anx-Library', client.libraryId);
+      req.headers.set('X-Anx-Generation', client.generation);
       req.headers.set('Accept', 'text/event-stream');
       req.headers.set('Cache-Control', 'no-cache');
       final res = await req.close().timeout(const Duration(seconds: 15));
@@ -334,7 +388,9 @@ class CloudSseSubscription {
         httpClient.close(force: true);
         return;
       }
-      if (res.statusCode == 401 || res.statusCode == 403) {
+      if (res.statusCode == 401 ||
+          res.statusCode == 403 ||
+          res.statusCode == 409) {
         _closed = true;
         httpClient.close(force: true);
         onAuthRevoked?.call();
@@ -346,6 +402,7 @@ class CloudSseSubscription {
         return;
       }
       _backoffIndex = 0;
+      _seenSeq = _lastSeq;
 
       String? currentEvent;
       final dataLines = <String>[];
@@ -366,9 +423,6 @@ class CloudSseSubscription {
           currentEvent = line.substring(6).trim();
         } else if (line.startsWith('data:')) {
           dataLines.add(line.substring(5).trimLeft());
-        } else if (line.startsWith('id:')) {
-          final parsed = int.tryParse(line.substring(3).trim());
-          if (parsed != null && parsed > _lastSeq) _lastSeq = parsed;
         }
       }
     } catch (_) {
@@ -383,7 +437,8 @@ class CloudSseSubscription {
   }
 
   void _handleFrame(String eventName, String payload) {
-    if (eventName != 'sync' &&
+    if (eventName != 'ready' &&
+        eventName != 'sync' &&
         eventName != 'change' &&
         eventName != 'message') {
       return;
@@ -393,7 +448,23 @@ class CloudSseSubscription {
       if (decoded is! Map) return;
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
       final seq = (map['seq'] as num?)?.toInt() ?? 0;
-      if (seq > _lastSeq) _lastSeq = seq;
+      if (eventName == 'ready') {
+        final latest = (map['latestSeq'] as num?)?.toInt();
+        // Reconcile on reconnect even when there were no remote writes.
+        // This is also the retry signal for a local offline edit. Replay
+        // is capped by the server, so a long gap needs a pull in all cases.
+        if (latest != null && (_reconnecting || latest - _lastSeq > 100)) {
+          onEvent(CloudSseEvent(
+              seq: latest,
+              sourceDevice: '',
+              sourceName: '',
+              changes: const [],
+              timestampMs: 0));
+        }
+        return;
+      }
+      if (seq <= _lastSeq || seq <= _seenSeq) return;
+      _seenSeq = seq;
       final sourceDevice = map['sourceDevice']?.toString() ?? '';
       if (sourceDevice == client.deviceId) return;
       final rawChanges = map['changes'] as List? ?? const [];
@@ -413,6 +484,7 @@ class CloudSseSubscription {
 
   void _scheduleReconnect() {
     if (_closed) return;
+    _reconnecting = true;
     _reconnectTimer?.cancel();
     final delaySec =
         _backoffsSec[_backoffIndex.clamp(0, _backoffsSec.length - 1)];
@@ -436,6 +508,7 @@ class CloudSyncClient {
     required this.token,
     required this.deviceId,
     this.libraryId = '',
+    this.generation = '',
     this.isCurrent,
     bool useCertificateTrust = true,
   })  : baseUrl = normalizeBaseUrl(baseUrl),
@@ -448,12 +521,15 @@ class CloudSyncClient {
       onBytesReceived: (n) => _bytesReceived += n,
       onRequest: () => _requestCount++,
     );
+    _dio.options.headers['X-Anx-Library'] = libraryId;
+    _dio.options.headers['X-Anx-Generation'] = generation;
   }
 
   final String baseUrl;
   final String token;
   final String deviceId;
   final String libraryId;
+  final String generation;
   final bool Function()? isCurrent;
   final bool _useCertificateTrust;
   late final Dio _dio;
@@ -482,6 +558,7 @@ class CloudSyncClient {
         'deviceId': deviceId,
         'token': token,
         'libraryId': libraryId,
+        'generation': generation,
       };
 
   static String normalizeBaseUrl(String raw) {
@@ -494,19 +571,19 @@ class CloudSyncClient {
 
   static bool isValidServerUrl(String raw) {
     final uri = Uri.tryParse(normalizeBaseUrl(raw));
-    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.userInfo.isNotEmpty) return false;
     final scheme = uri.scheme.toLowerCase();
     return scheme == 'https' || scheme == 'http';
   }
 
   /// Stable scope hash identifying one Anx Cloud library destination.
-  static String? computeAccountScope(Map<String, dynamic> config) {
-    final rawUrl = config['url']?.toString();
-    if (rawUrl == null || !isValidServerUrl(rawUrl)) return null;
-    final normUrl = normalizeBaseUrl(rawUrl);
-    final libId = config['libraryId']?.toString().trim() ?? '';
-    return sha256.convert(utf8.encode(jsonEncode([normUrl, libId]))).toString();
-  }
+  static String? computeAccountScope(Map<String, dynamic> config) =>
+      LibraryWorkspace.identity(config);
 
   static bool isComicTransfer(String path, [String? otherPath]) {
     bool isCbz(String? value) =>
@@ -535,6 +612,7 @@ class CloudSyncClient {
   }) {
     final dio = Dio(BaseOptions(
       baseUrl: baseUrl,
+      followRedirects: false,
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 60),
       sendTimeout: const Duration(seconds: 60),
@@ -589,7 +667,14 @@ class CloudSyncClient {
   }
 
   Map<String, dynamic> _expectJsonMap(Response<dynamic> response) {
+    // A reply may have been fully buffered just before consent was withdrawn.
+    _checkCurrent();
     final status = response.statusCode ?? 0;
+    if (status == 409 &&
+        response.data is Map &&
+        response.data['error'] == 'library_changed') {
+      throw const CloudAuthRevokedException('Cloud library changed');
+    }
     if (status == 401 || status == 403) {
       throw CloudAuthRevokedException(
         _extractErrorMessage(response.data) ?? 'Unauthorized ($status)',
@@ -659,9 +744,42 @@ class CloudSyncClient {
     }
   }
 
-  /// Exchanges the master password ONCE for a revocable per-device Bearer
-  /// token. The master password is never stored locally.
+  /// Preview is authenticated but never issues a device token.
+  static Future<Map<String, dynamic>> previewLibrary({
+    bool copyCatalog = false,
+    required String url,
+    required String password,
+    bool useCertificateTrust = true,
+  }) async {
+    if (!isValidServerUrl(url))
+      throw const FormatException('Invalid cloud URL');
+    final dio = _buildDio(
+        baseUrl: normalizeBaseUrl(url),
+        useCertificateTrust: useCertificateTrust);
+    try {
+      final result = await dio.post<dynamic>('/api/auth/login', data: {
+        'password': password,
+        'mode': 'preview',
+        if (copyCatalog) 'copyCatalog': true
+      });
+      if (result.statusCode != 200 || result.data is! Map) {
+        throw const CloudAuthRevokedException();
+      }
+      final data = Map<String, dynamic>.from(result.data as Map);
+      if (LibraryWorkspace.identity({...data, 'url': url}) == null ||
+          data['bookCount'] is! int ||
+          data['fileBytes'] is! int ||
+          data['sampleTitles'] is! List) {
+        throw const FormatException('Invalid cloud preview');
+      }
+      return data;
+    } finally {
+      dio.close();
+    }
+  }
+
   static Future<CloudLoginResult> loginDevice({
+    Map<String, dynamic>? preview,
     required String url,
     required String password,
     String? deviceId,
@@ -682,6 +800,10 @@ class CloudSyncClient {
         '/api/auth/login',
         data: {
           'mode': 'device',
+          if (preview != null) ...{
+            'libraryId': preview['libraryId'],
+            'generation': preview['generation'],
+          },
           'password': password,
           if (deviceId != null && deviceId.trim().isNotEmpty)
             'deviceId': deviceId.trim(),
@@ -706,7 +828,14 @@ class CloudSyncClient {
       final token = map['token']?.toString() ?? '';
       final issuedId = map['deviceId']?.toString() ?? '';
       final libId = map['libraryId']?.toString() ?? '';
-      if (token.isEmpty || issuedId.isEmpty) {
+      final generation = map['generation']?.toString() ?? '';
+      if (token.isEmpty ||
+          issuedId.isEmpty ||
+          libId.isEmpty ||
+          generation.isEmpty ||
+          preview != null &&
+              (libId != preview['libraryId'] ||
+                  generation != preview['generation'])) {
         throw const FormatException('Server did not issue a device token');
       }
       return CloudLoginResult(
@@ -714,6 +843,7 @@ class CloudSyncClient {
         deviceId: issuedId,
         token: token,
         libraryId: libId,
+        generation: generation,
       );
     } finally {
       dio.close();
@@ -721,6 +851,10 @@ class CloudSyncClient {
   }
 
   // ---- Auth & Devices ----
+
+  Future<void> logout() async {
+    _expectJsonMap(await _dio.post<dynamic>('/api/auth/logout'));
+  }
 
   Future<void> ping() async {
     await status();
@@ -787,6 +921,60 @@ class CloudSyncClient {
 
   // ---- Incremental Core Sync ----
 
+  Future<ProgressExchange?> exchangeProgress({
+    required int since,
+    SyncBookRecord? update,
+    HlcTimestamp? base,
+  }) async {
+    _checkCurrent();
+    final response = await _dio.post<dynamic>('/api/sync/progress', data: {
+      'since': since,
+      if (update != null) ...{
+        'bookKey': update.bookKey,
+        'base': base!.encode(),
+        'lastReadPosition': update.lastReadPosition,
+        'readingPercentage': update.readingPercentage,
+        'progressUpdateTimeIso': update.progressUpdateTimeIso,
+      },
+    });
+    _checkCurrent();
+    // Servers predating compact progress only implement push/pull.
+    if (response.statusCode == 404 || response.statusCode == 405) return null;
+    final map = _expectJsonMap(response);
+    if (map['retry'] == true) return null;
+    if (map['libraryId'] != libraryId ||
+        map['seq'] is! int ||
+        map['seq'] < since ||
+        map['pushed'] is! bool ||
+        map['progress'] is! List) {
+      throw const FormatException('Invalid cloud progress response');
+    }
+    final progress = <CloudProgress>[];
+    for (final item in map['progress'] as List) {
+      final clock = HlcTimestamp.parse(item['progressHlc'] as String);
+      final pct = (item['readingPercentage'] as num).toDouble();
+      if (clock.isZero || !pct.isFinite || pct < 0 || pct > 1) {
+        throw const FormatException('Invalid cloud progress');
+      }
+      progress.add((
+        key: item['bookKey'] as String,
+        position: item['lastReadPosition'] as String,
+        percentage: pct,
+        updated: item['progressUpdateTimeIso'] as String,
+        clock: clock,
+      ));
+    }
+    if ((update != null && !progress.any((p) => p.key == update.bookKey)) ||
+        (map['seq'] > since && progress.isEmpty)) {
+      throw const FormatException('Incomplete cloud progress');
+    }
+    return (
+      seq: map['seq'] as int,
+      pushed: map['pushed'] as bool,
+      progress: progress
+    );
+  }
+
   Future<CloudPullResponse> pull({required int since, int limit = 500}) async {
     _checkCurrent();
     final res = await _dio.get<dynamic>(
@@ -845,12 +1033,27 @@ class CloudSyncClient {
     );
   }
 
+  /// Copy is create-only. Never fall back to a merge on an older server.
+  Future<bool> copyNewBook(CloudPushRequest request) async {
+    _checkCurrent();
+    final res =
+        await _dio.post<dynamic>('/api/sync/copy-book', data: request.toJson());
+    final status = _expectJsonMap(res)['copied'];
+    if (status is! bool) throw const FormatException('Unknown copy status');
+    return status;
+  }
+
   Future<CloudPushResponse> push(CloudPushRequest request) async {
     _checkCurrent();
     final res = await _dio.post<dynamic>(
       '/api/sync/push',
       data: request.toJson(),
     );
+    if (res.statusCode == 409 &&
+        res.data is Map && res.data['error'] == 'deletion_changed') {
+      _checkCurrent();
+      throw const CloudDeletionChanged();
+    }
     final map = _expectJsonMap(res);
     List<T> decodeList<T>(
       dynamic raw,
@@ -904,6 +1107,29 @@ class CloudSyncClient {
 
   // ---- Content-Addressed Blobs ----
 
+  Future<CloudBookListEntry?> lookupBook(String key) async {
+    _checkCurrent();
+    final res =
+        await _dio.get<dynamic>('/api/books/${Uri.encodeComponent(key)}');
+    _checkCurrent();
+    if (res.statusCode == 404) return null;
+    final data = _expectJsonMap(res);
+    final record = SyncBookRecord.fromJson(data);
+    if (record.bookKey != key) throw const FormatException('Book mismatch');
+    return CloudBookListEntry(
+        record: record,
+        blob: CloudBookBlobInfo.fromJson(data),
+        serverSeq: (data['serverSeq'] as num).toInt());
+  }
+
+  Future<bool> verifyBookCopy(String key, String digest) async {
+    _checkCurrent();
+    final result = await _dio.post<dynamic>('/api/blobs/check',
+        data: {'verifyBook': key, 'sha256': digest});
+    _checkCurrent();
+    return _expectJsonMap(result)['verified'] == true;
+  }
+
   Future<BlobCheckResult> checkBlobs({
     List<String> sha256s = const [],
     List<String> md5s = const [],
@@ -942,6 +1168,7 @@ class CloudSyncClient {
   }) async {
     _checkCurrent();
     final length = await file.length();
+    _checkCurrent();
     final safeName = fileName ?? p.basename(file.path);
     final res = await _dio.put<dynamic>(
       '/api/blobs/${sha256Hex.toLowerCase()}',
@@ -1045,10 +1272,7 @@ class CloudSyncClient {
         throw CloudAuthRevokedException('Unauthorized ($status)');
       }
       if (status == 404) {
-        throw PathNotFoundException(
-          urlPath,
-          const OSError('Remote file not found'),
-        );
+        throw const CloudFileMissing();
       }
       if (status < 200 || status >= 300) {
         throw DioException(
@@ -1064,16 +1288,15 @@ class CloudSyncClient {
       }
       _bytesReceived += size;
       if (expectedSha256 != null && expectedSha256.isNotEmpty) {
-        final actual = (await sha256.bind(partFile.openRead()).first).toString();
+        final actual =
+            (await sha256.bind(partFile.openRead()).first).toString();
         if (actual != expectedSha256) {
           throw FormatException(
             'Blob SHA-256 mismatch: expected $expectedSha256, got $actual',
           );
         }
       }
-      if (await destFile.exists()) {
-        await destFile.delete();
-      }
+      _checkCurrent();
       await partFile.rename(destPath);
     } finally {
       if (await partFile.exists()) {
@@ -1152,12 +1375,14 @@ class CloudSyncClient {
             name: item['name']?.toString() ?? '',
             sha256: item['sha256']?.toString() ?? '',
             sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
-            mimeType: item['mimeType']?.toString() ?? 'application/octet-stream',
+            mimeType:
+                item['mimeType']?.toString() ?? 'application/octet-stream',
           ),
     ];
   }
 
-  Future<void> uploadAsset(String kind, String name, Uint8List bytes) async {
+  Future<void> uploadAsset(String kind, String name, Uint8List bytes,
+      {bool createOnly = false, String? restoreVectorMarker}) async {
     _checkCurrent();
     final res = await _dio.post<dynamic>(
       '/api/assets/${Uri.encodeComponent(kind)}',
@@ -1167,10 +1392,19 @@ class CloudSyncClient {
           HttpHeaders.contentLengthHeader: bytes.length,
           HttpHeaders.contentTypeHeader: 'application/octet-stream',
           'X-Filename': Uri.encodeComponent(name),
+          if (createOnly) HttpHeaders.ifNoneMatchHeader: '*',
+          if (restoreVectorMarker != null)
+            'X-Anx-Vector-Restore': restoreVectorMarker,
         },
       ),
     );
     _bytesSent += bytes.length;
+    if (kind == 'vector' &&
+        res.statusCode == 409 &&
+        res.data is Map &&
+        res.data['error'] == 'vector_cleared') {
+      throw const CloudVectorCleared();
+    }
     _expectJsonMap(res);
   }
 
@@ -1180,6 +1414,7 @@ class CloudSyncClient {
       '/api/assets/${Uri.encodeComponent(kind)}/${Uri.encodeComponent(name)}',
       options: Options(responseType: ResponseType.bytes),
     );
+    _checkCurrent();
     final status = res.statusCode ?? 0;
     if (status == 404) return null;
     if (status == 401 || status == 403) {

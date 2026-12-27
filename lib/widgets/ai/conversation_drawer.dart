@@ -744,7 +744,8 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
         .format(DateTime.fromMillisecondsSinceEpoch(ms));
     final excluded = <String>[];
     for (final (index, message) in entry.messages.indexed) {
-      if (!entry.attachmentHashes.containsKey(index) &&
+      if ((!entry.attachmentHashes.containsKey(index) ||
+              hasChatMessageImages(message)) &&
           !chatImageParts(message).any(AiHistoryStore.excludesImageFromSync)) {
         continue;
       }

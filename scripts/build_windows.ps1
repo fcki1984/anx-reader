@@ -1,8 +1,14 @@
+$ErrorActionPreference = "Stop"
 flutter clean
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 flutter pub get
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 flutter gen-l10n
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 dart run build_runner build --delete-conflicting-outputs
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 flutter build windows
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 
 Remove-Item "D:\inno" -Force  -Recurse -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "D:\inno"
@@ -14,6 +20,7 @@ Remove-Item "D:\inno-result" -Force  -Recurse -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "D:\inno-result"
 
 7z a -tzip "D:\inno-result\app.zip" "D:\inno\*"
+if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
 
 New-Item -ItemType Directory -Force -Path "build\windows\unsigned"
 Copy-Item "D:\inno-result\app.zip" "build\windows\unsigned\app.zip"

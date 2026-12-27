@@ -1,0 +1,269 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/settings_page/sync.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/database_sync_manager.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
+import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:anx_reader/utils/toast/common.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  late Directory root;
+  // Sync is registered as a keep-alive singleton. Attach it once for this
+  // isolate and close its stores between the disposable local libraries.
+  final container = ProviderContainer();
+  tearDownAll(container.dispose);
+  late Sync sync;
+
+  setUp(() async {
+    LibraryWorkspace.simulateRestart();
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    root = await Directory.systemTemp.createTemp('reader-local-backup-');
+    testDocumentsPathOverride = (await root.createTemp('local-')).path;
+    testCacheDirOverride = await root.createTemp('cache-');
+    testTempDirOverride = await root.createTemp('stage-');
+    await initBasePath();
+    await Directory(path.join(documentPath, 'databases')).create();
+    final db = await DBHelper().initDB();
+    final book = Book.mock().copyWith(
+        id: 1, title: 'Saved', md5: 'abc123', filePath: 'file/synthetic.epub');
+    await db.insert('tb_books', {'id': 1, ...book.toMap()});
+    sync = container.read(syncProvider.notifier);
+  });
+
+  tearDown(() async {
+    await sync.closeSyncV2StoreForTesting();
+    await DBHelper.close();
+    LibraryWorkspace.simulateRestart();
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    testDocumentsPathOverride = null;
+    testCacheDirOverride = null;
+    testTempDirOverride = null;
+    await root.delete(recursive: true);
+  });
+
+  Future<String> save() async {
+    await DatabaseSyncManager.retainBeforeRestore();
+    await (await DBHelper().database)
+        .update('tb_books', {'title': 'Current'}, where: 'id=1');
+    return (await sync.getAvailableBackups()).single;
+  }
+
+  Future<String> current() async =>
+      (await (await DBHelper().database).query('tb_books')).single['title']
+          as String;
+
+  Future<L10n> show(WidgetTester tester, {ValueNotifier<bool>? visible}) async {
+    await tester.binding.setSurfaceSize(const Size(340, 670));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh', 'CN'),
+        home: Scaffold(
+            body: visible == null
+                ? const SyncSetting()
+                : ValueListenableBuilder<bool>(
+                    valueListenable: visible,
+                    builder: (_, value, child) =>
+                        TickerMode(enabled: value, child: child!),
+                    child: const SyncSetting(),
+                  )),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final ctx = tester.element(find.byType(SyncSetting));
+    AnxToast.fToast.init(ctx);
+    return L10n.of(ctx);
+  }
+
+  Future<void> waitFor(WidgetTester tester, Finder target) async {
+    for (var i = 0; i < 180 && target.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    await tester.pumpAndSettle();
+    expect(target, findsOneWidget);
+  }
+
+  Future<void> tap(WidgetTester tester, Finder control) async {
+    await tester.ensureVisible(control);
+    await tester.pumpAndSettle();
+    await tester.tap(control);
+    await tester.pump();
+  }
+
+  Future<void> openPreview(WidgetTester tester, L10n t) async {
+    await tap(tester, find.text(t.restoreBackup));
+    await waitFor(tester, find.text(t.databaseBackupManagement));
+    await tap(tester, find.widgetWithText(ElevatedButton, t.restore));
+    await waitFor(tester, find.text(t.confirmRestore));
+    expect(find.text(t.restoreWarning), findsOneWidget);
+    expect(find.text(t.backupDatabaseOnly), findsOneWidget);
+  }
+
+  testWidgets('empty list closes without creating a backup', (tester) async {
+    final t = await show(tester);
+    await tap(tester, find.text(t.restoreBackup));
+    await waitFor(tester, find.text(t.noBackupsAvailable));
+    await tap(tester, find.text(t.commonCancel));
+    await tester.pumpAndSettle();
+    expect(find.text(t.databaseBackupManagement), findsNothing);
+    expect(await tester.runAsync(sync.getAvailableBackups), isEmpty);
+  });
+
+  testWidgets(
+      'cancel returns to list and explicit restore keeps a safety snapshot',
+      (tester) async {
+    final backup = (await tester.runAsync(save))!;
+    final t = await show(tester);
+    await openPreview(tester, t);
+    await tap(tester, find.text(t.commonCancel));
+    await waitFor(tester, find.text(t.databaseBackupManagement));
+    expect(await tester.runAsync(current), 'Current');
+    expect(await tester.runAsync(sync.getAvailableBackups), [backup]);
+    await tap(tester, find.widgetWithText(ElevatedButton, t.restore));
+    await waitFor(tester, find.text(t.confirmRestore));
+    await tap(tester, find.widgetWithText(FilledButton, t.restore));
+    await waitFor(tester, find.text(t.restoreSuccess));
+    expect(await tester.runAsync(current), 'Saved');
+    final backups = (await tester.runAsync(sync.getAvailableBackups))!;
+    expect(backups, hasLength(2));
+    expect(backups.last, backup);
+    await tester.runAsync(() async {
+      final recovery = await databaseFactoryFfi.openDatabase(backups.first,
+          options: OpenDatabaseOptions(singleInstance: false, readOnly: true));
+      try {
+        expect((await recovery.query('tb_books')).single['title'], 'Current');
+      } finally {
+        await recovery.close();
+      }
+    });
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+
+  for (final mode in ['hidden', 'switching']) {
+    testWidgets('confirmation expires when owner becomes $mode',
+        (tester) async {
+      final backup = (await tester.runAsync(save))!;
+      final visible = ValueNotifier(true);
+      addTearDown(visible.dispose);
+      final t = await show(tester, visible: visible);
+      await openPreview(tester, t);
+      if (mode == 'hidden') {
+        visible.value = false;
+      } else {
+        LibraryWorkspace.restartRequired.value = true;
+      }
+      await tester.pump();
+      await tap(tester, find.widgetWithText(FilledButton, t.restore));
+      await tester.pumpAndSettle();
+      expect(find.text(t.confirmRestore), findsNothing);
+      expect(find.text(t.databaseBackupManagement), findsNothing);
+      expect(await tester.runAsync(current), 'Current');
+      expect(await tester.runAsync(DatabaseSyncManager.getAvailableBackups),
+          [backup]);
+    });
+  }
+
+  test('ZIP and database restore share an exclusive hold, released on failure',
+      () async {
+    final backup = await save();
+    final entered = Completer<void>(), finish = Completer<void>();
+    final first = sync.restoreLibrary(() async {
+      entered.complete();
+      await finish.future;
+      throw const FormatException('synthetic');
+    });
+    await entered.future;
+    expect(LibraryWorkspace.beginChange(busy: false), isFalse);
+    await expectLater(sync.restoreDatabaseBackup(backup),
+        throwsA(isA<LibraryRestoreUnavailable>()));
+    await expectLater(
+        sync.restoreLibrary(() async => fail('overlapping restore')),
+        throwsA(isA<LibraryRestoreUnavailable>()));
+    finish.complete();
+    await expectLater(first, throwsFormatException);
+    final store = SyncMetaStore();
+    try {
+      expect(await store.restoreGeneration, isNull);
+    } finally {
+      await store.close();
+    }
+    expect(sync.busyWithLibrary, isFalse);
+    expect(LibraryWorkspace.transferBlocked, isFalse);
+    expect(await current(), 'Current');
+    expect(await sync.getAvailableBackups(), hasLength(2));
+    await sync.restoreDatabaseBackup(backup);
+    expect(await current(), 'Saved');
+  });
+
+  test('a removed file or an unlisted path cannot be restored', () async {
+    final backup = await save();
+    final other =
+        await File(backup).rename(path.join(root.path, 'unlisted.db'));
+    await expectLater(sync.restoreDatabaseBackup(backup), throwsStateError);
+    await expectLater(sync.restoreDatabaseBackup(other.path), throwsStateError);
+    expect(await current(), 'Current');
+    expect(await sync.getAvailableBackups(), isEmpty);
+  });
+
+  test(
+      'reject before snapshots during preparation, scheduled switch and cloud use',
+      () async {
+    final backup = await save();
+    Future<void> blocked() async {
+      final denied = throwsA(isA<LibraryRestoreUnavailable>());
+      await expectLater(sync.getAvailableBackups(), denied);
+      await expectLater(sync.restoreDatabaseBackup(backup), denied);
+      await expectLater(
+          sync.restoreLibrary(() async => fail('cloud restore')), denied);
+    }
+
+    expect(LibraryWorkspace.beginChange(busy: false), isTrue);
+    await blocked();
+    LibraryWorkspace.finishChange();
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://library.invalid',
+      'libraryId': 'fixture',
+      'generation': 'a',
+      'deviceId': 'phone',
+      'token': 'fixture',
+    });
+    await blocked();
+    expect(await DatabaseSyncManager.getAvailableBackups(), [backup]);
+    expect(await current(), 'Current');
+    LibraryWorkspace.simulateRestart();
+    final cloud = LibraryWorkspace.open(await SharedPreferences.getInstance());
+    await cloud.setBool('cloudSyncEnabled', false);
+    await Prefs().initPrefs();
+    expect(LibraryWorkspace.cloud, isTrue);
+    expect(Prefs().cloudSyncEnabled, isFalse);
+    await blocked();
+  });
+}

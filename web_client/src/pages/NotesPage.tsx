@@ -1,26 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  BookOpen,
-  Check,
-  Copy,
-  Download,
-  Edit3,
-  ExternalLink,
-  MessageSquare,
-  Scan,
-  Search,
-  Share2,
-  StickyNote,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { BookOpen, Download, Edit3, Search, Share2, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
-import type { CloudBook, CloudNote } from '../api/types';
+import type { CloudNote, CloudBook } from '../api/types';
+import { useTextDraft } from '../api/useReadingDraft';
+import { useSharedPreferences } from '../theme/sharedPreferences';
+import { usePendingThoughts } from '../reader/usePendingThoughts';
+import { draftVersion } from '../reader/AnnotationDrafts';
+import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
+import { PdfRegionThumbnail } from '../reader/PdfRegionThumbnail';
+import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
-import { decodePdfRegionAnchor, formatLocalDateIso, triggerDownload } from '../reader/locators';
+import { ShelfCover } from '../components/BookCard';
+import { NoteConflict } from '../components/NoteConflict';
+import { choice, pill, primary, ShelfDialog } from '../components/ShelfDialogs';
+import { formatLocalDateIso, triggerDownload } from '../reader/locators';
+import { bookmarkLabel } from '../reader/bookmarkProgress';
 import { HIGHLIGHT_COLORS } from '../reader/readerStyle';
 import {
   describeNoteLocation,
@@ -28,774 +24,872 @@ import {
   exportNotesAsJson,
   exportNotesAsMarkdown,
 } from '../utils/notesExport';
+import { categories, discussionRows, isCategory, sortNotes, type Category } from '../utils/noteList';
+import { DeleteSelection, ImportNotes } from '../components/NoteActions';
+import { ThoughtReference, PassagePicker, type OpenReference } from '../reader/ThoughtReference';
+import { parseReference, type NoteReference } from '../reader/noteReference';
+import { useReaderBack } from '../reader/useReaderBack';
+import { NotePreview } from '../components/NotePreview';
 
-type NoteFilterType = 'all' | 'highlights' | 'thoughts' | 'regions' | 'bookmarks' | 'conflicts';
-type NoteSortOrder = 'updated_desc' | 'created_asc' | 'book';
-
+const EpubSourcePreview = lazy(() =>
+  import('../reader/EpubSourcePreview').then((m) => ({ default: m.EpubSourcePreview })),
+);
+const empty: CloudNote[] = [];
+const normalize = (color: string) => color.replace(/^#/, '').toUpperCase();
 export function NotesPage() {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-
-  const [query, setQuery] = useState('');
-  const [filterType, setFilterType] = useState<NoteFilterType>('all');
-  const [selectedBookKey, setSelectedBookKey] = useState<string>('');
-  const [selectedColor, setSelectedColor] = useState<string>('');
-  const [selectedTagKey, setSelectedTagKey] = useState<string>('');
-  const [sortOrder, setSortOrder] = useState<NoteSortOrder>('updated_desc');
-
-  const [editingNote, setEditingNote] = useState<{
-    noteKey: string;
-    bookKey: string;
-    readerNote: string;
-    color: string;
-  } | null>(null);
-  const [resolvingNote, setResolvingNote] = useState<{
-    noteKey: string;
-    draft: string;
-  } | null>(null);
-  const [shareNote, setShareNote] = useState<{
-    quote: string;
-    bookTitle: string;
-    author: string;
-    chapter: string;
-  } | null>(null);
-  const [exportToast, setExportToast] = useState<string | null>(null);
-
-  const notesQuery = useQuery({
-    queryKey: ['notes', 'all'],
-    queryFn: () => api.listAllNotes({}),
-  });
-
-  const booksQuery = useQuery({
-    queryKey: ['books', 'lookup'],
-    queryFn: () => api.listBooks({}),
-  });
-
-  const tagsQuery = useQuery({
-    queryKey: ['tags'],
-    queryFn: () => api.listTags(),
-  });
-
-  const updateNoteMut = useMutation({
-    mutationFn: ({
-      noteKey,
-      bookKey,
-      readerNote,
-      color,
-    }: {
-      noteKey: string;
-      bookKey: string;
-      readerNote: string;
-      color: string;
-    }) => api.updateNote(noteKey, { bookKey, readerNote, color }),
-    onSuccess: () => {
-      setEditingNote(null);
-      void queryClient.invalidateQueries({ queryKey: ['notes'] });
-      void queryClient.invalidateQueries({ queryKey: ['bookNotes'] });
-    },
-  });
-
-  const resolveConflictMut = useMutation({
-    mutationFn: ({ noteKey, readerNote }: { noteKey: string; readerNote: string }) =>
-      api.resolveNoteConflict(noteKey, { readerNote }),
-    onSuccess: () => {
-      setResolvingNote(null);
-      void queryClient.invalidateQueries({ queryKey: ['notes'] });
-      void queryClient.invalidateQueries({ queryKey: ['bookNotes'] });
-      void queryClient.invalidateQueries({ queryKey: ['books'] });
-    },
-  });
-
-  const deleteNoteMut = useMutation({
-    mutationFn: (noteKey: string) => api.deleteNote(noteKey),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['notes'] });
-      void queryClient.invalidateQueries({ queryKey: ['bookNotes'] });
-    },
-  });
-
-  const books = booksQuery.data?.books ?? [];
-  const tags = tagsQuery.data?.tags ?? [];
-  const allNotes = notesQuery.data?.notes ?? [];
-
-  const bookMap = useMemo(
-    () => new Map<string, CloudBook>(books.map((b) => [b.bookKey, b])),
-    [books],
+  const client = useQueryClient();
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(''),
+    [category, setCategory] = useState<Category>('all');
+  const [bookKey, setBook] = useState(params.get('book') ?? ''),
+    [byBook, setByBook] = useState(false);
+  const [tag, setTag] = useState(''),
+    [color, setColor] = useState(new Set<string>()),
+    [filters, setFilters] = useState(false);
+  const [edit, setEdit] = useState<CloudNote>(),
+    [resolve, setResolve] = useState<CloudNote>(),
+    [share, setShare] = useState<CloudNote>();
+  const [preview, setPreview] = useState<{ note: CloudNote; book?: CloudBook }>(),
+    [thread, setThread] = useState<CloudNote>();
+  const [exporting, setExporting] = useState<CloudNote[]>(),
+    [deleting, setDeleting] = useState<CloudNote[]>(),
+    [importing, setImporting] = useState<number>(),
+    [selecting, setSelecting] = useState(false),
+    [checked, setChecked] = useState(new Set<string>()),
+    [excluded, setExcluded] = useState(new Set<string>()),
+    [status, setStatus] = useState(''),
+    [limit, setLimit] = useState(40);
+  const [draft, setDraft, clear] = useTextDraft(
+    edit?.readerNote ?? '',
+    'edit',
+    edit?.bookKey ?? '',
+    edit?.noteKey ?? '',
+    String(edit?.serverSeq),
   );
-
-  // Per-book note counts for dropdown
-  const bookNoteCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const n of allNotes) {
-      map.set(n.bookKey, (map.get(n.bookKey) ?? 0) + 1);
-    }
-    return map;
-  }, [allNotes]);
-
-  const conflictTotal = useMemo(
-    () => allNotes.filter((n) => n.hasConflict).length,
-    [allNotes],
+  const prefs = useSharedPreferences('notes');
+  const { values } = prefs;
+  const layout = String(values.notesLayout ?? 'cards');
+  const [recent, setRecent] = useState<boolean>();
+  const newest =
+    recent ??
+    (!byBook && !bookKey && values.notesViewSortField == null && values.notesViewSortDirection == null);
+  const locked = (field: string) => !prefs.ready || prefs.saving || prefs.conflicts.includes(field);
+  const conflicts = prefs.conflicts.filter((f) => f.startsWith('notes'));
+  const sort = newest ? 'updated' : String(values.notesViewSortField ?? 'createdTime');
+  const desc = newest || values.notesViewSortDirection !== 'asc';
+  const save = (patch: Record<string, unknown>) =>
+    void prefs.save(patch).catch(() => setStatus('未能保存笔记偏好，请检查连接。'));
+  const notesQuery = useQuery({ queryKey: ['notes', 'all'], queryFn: () => api.listAllNotes({}) });
+  const booksQuery = useQuery({ queryKey: ['books', 'lookup'], queryFn: () => api.listBooks({}) });
+  const tagsQuery = useQuery({ queryKey: ['tags'], queryFn: () => api.listTags() });
+  const notes = usePendingThoughts(notesQuery.data?.notes ?? empty);
+  const books = useMemo(() => new Map(booksQuery.data?.books.map((b) => [b.bookKey, b])), [booksQuery.data]);
+  const [source, setSource] = useState<{ book: CloudBook; passage: NoteReference }>();
+  const sourceBack = useRef<() => void>(null);
+  const closeLayer = useReaderBack(
+    source && (() => (sourceBack.current ? sourceBack.current() : setSource(undefined))),
   );
-
-  // Group replies by parent thoughtId
-  const repliesByParent = useMemo(() => {
-    const map = new Map<string, CloudNote[]>();
-    for (const n of allNotes) {
-      if (n.replyTo) {
-        const list = map.get(n.replyTo) ?? [];
-        list.push(n);
-        map.set(n.replyTo, list);
-      }
-    }
-    return map;
-  }, [allNotes]);
-
-  const filteredNotes = useMemo(() => {
+  const openSource: OpenReference = (book, passage) => setSource({ book, passage });
+  const [picking, setPicking] = useState(false);
+  const [editSource, changeEditSource, clearSource] = useTextDraft(
+    edit?.referenceJson ?? '',
+    'edit-reference',
+    edit?.bookKey ?? '',
+    draftVersion(books.get(edit?.bookKey ?? '')),
+    edit?.noteKey ?? '',
+    String(edit?.serverSeq),
+  );
+  const editPassage = parseReference(editSource);
+  const conflictCount = notes.filter((n) => n.hasConflict).length;
+  const colors = useMemo(
+    () => [
+      ...new Set([
+        ...HIGHLIGHT_COLORS.map((c) => c.hex),
+        ...notes
+          .filter((n) => n.type !== 'bookmark')
+          .map((n) => normalize(n.color))
+          .filter((c) => /^[\dA-F]{6}$/.test(c)),
+      ]),
+    ],
+    [notes],
+  );
+  const matched = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = allNotes.filter((n) => {
-      // Hide child replies from top-level unless searching or specifically viewing conflicts
-      if (n.replyTo && !q && filterType !== 'conflicts') return false;
-
-      if (selectedBookKey && n.bookKey !== selectedBookKey) return false;
-
-      if (selectedTagKey) {
-        const b = bookMap.get(n.bookKey);
-        if (!b || !b.tagKeys.includes(selectedTagKey)) return false;
-      }
-
-      if (selectedColor) {
-        const norm = n.color.replace(/^#/, '').toUpperCase();
-        if (norm !== selectedColor.toUpperCase()) return false;
-      }
-
-      const isRegion = Boolean(decodePdfRegionAnchor(n.cfi));
-      if (filterType === 'all') {
-        if (n.type === 'bookmark') return false;
-      } else if (filterType === 'highlights') {
-        if (n.type === 'bookmark' || n.isThought || isRegion) return false;
-      } else if (filterType === 'thoughts') {
-        if (!n.isThought && !n.readerNote) return false;
-      } else if (filterType === 'regions') {
-        if (!isRegion) return false;
-      } else if (filterType === 'bookmarks') {
-        if (n.type !== 'bookmark') return false;
-      } else if (filterType === 'conflicts') {
-        if (!n.hasConflict) return false;
-      }
-
-      if (q) {
-        const title = bookMap.get(n.bookKey)?.title?.toLowerCase() ?? '';
-        const match =
-          n.content.toLowerCase().includes(q) ||
-          (n.readerNote ?? '').toLowerCase().includes(q) ||
-          n.chapter.toLowerCase().includes(q) ||
-          title.includes(q);
-        if (!match) return false;
-      }
-
-      return true;
-    });
-
-    const sorted = [...list];
-    if (sortOrder === 'updated_desc') {
-      sorted.sort((a, b) => (b.updateTimeIso || '').localeCompare(a.updateTimeIso || ''));
-    } else if (sortOrder === 'created_asc') {
-      sorted.sort((a, b) => (a.createTimeIso || '').localeCompare(b.createTimeIso || ''));
-    } else {
-      sorted.sort((a, b) => {
-        const bk = (bookMap.get(a.bookKey)?.title ?? a.bookKey).localeCompare(
-          bookMap.get(b.bookKey)?.title ?? b.bookKey,
+    return sortNotes(
+      notes.filter((n) => {
+        const book = books.get(n.bookKey);
+        return (
+          isCategory(n, category) &&
+          (n.type === 'bookmark' || !color.size || color.has(normalize(n.color))) &&
+          (!tag || book?.tagKeys.includes(tag)) &&
+          (!q ||
+            [
+              n.content,
+              n.readerNote,
+              n.chapter,
+              book?.title,
+              book?.author,
+              ...(n.conflictHeads ?? []).map((h) => h.text),
+            ].some((t) => t?.toLowerCase().includes(q)))
         );
-        if (bk !== 0) return bk;
-        return a.cfi.localeCompare(b.cfi);
-      });
+      }),
+      books,
+      sort,
+      desc,
+    );
+  }, [notes, query, books, sort, desc, color, tag, category]);
+  const counts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const n of matched) m.set(n.bookKey, (m.get(n.bookKey) ?? 0) + 1);
+    return m;
+  }, [matched]);
+  const filtered = useMemo(
+    () => (bookKey ? matched.filter((n) => n.bookKey === bookKey) : matched),
+    [matched, bookKey],
+  );
+  const rows = useMemo(() => discussionRows(filtered), [filtered]);
+  const selection = filtered.filter((n) => checked.has(n.noteKey));
+  const exportingNotes = exporting?.filter((n) => !excluded.has(n.noteKey)) ?? [];
+  function toggle(keys: Set<string>, key: string) {
+    const next = new Set(keys);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  }
+  function beginExport(entries: CloudNote[]) {
+    setExcluded(new Set());
+    setExporting(entries);
+  }
+  function beginDeletion() {
+    if (selection.some((n) => n.pendingId || n.hasConflict)) {
+      setStatus('请先同步所选笔记并核对冲突。');
+      return;
     }
-    return sorted;
-  }, [
-    allNotes,
-    query,
-    filterType,
-    selectedBookKey,
-    selectedColor,
-    selectedTagKey,
-    sortOrder,
-    bookMap,
-  ]);
-
-  const showToast = (msg: string) => {
-    setExportToast(msg);
-    window.setTimeout(() => setExportToast(null), 2600);
-  };
-
-  const handleExport = (fmt: 'md' | 'json' | 'csv' | 'copy-md') => {
-    const dateStamp = formatLocalDateIso();
-    if (fmt === 'md') {
-      triggerDownload(
-        `anx-notes-${dateStamp}.md`,
-        exportNotesAsMarkdown(filteredNotes, bookMap),
-        'text/markdown;charset=utf-8',
-      );
-      showToast(`已导出 ${filteredNotes.length} 条笔记为 Markdown`);
-    } else if (fmt === 'json') {
-      triggerDownload(
-        `anx-notes-${dateStamp}.json`,
-        exportNotesAsJson(filteredNotes, bookMap),
-        'application/json;charset=utf-8',
-      );
-      showToast(`已导出 ${filteredNotes.length} 条笔记为 JSON`);
-    } else if (fmt === 'csv') {
-      triggerDownload(
-        `anx-notes-${dateStamp}.csv`,
-        exportNotesAsCsv(filteredNotes, bookMap),
-        'text/csv;charset=utf-8',
-      );
-      showToast(`已导出 ${filteredNotes.length} 条笔记为 CSV`);
-    } else {
-      void navigator.clipboard?.writeText(exportNotesAsMarkdown(filteredNotes, bookMap));
-      showToast(`已复制 ${filteredNotes.length} 条笔记（Markdown）`);
+    const ids = new Set(
+      selection.filter((n) => n.thoughtId).map((n) => JSON.stringify([n.bookKey, n.cfi, n.thoughtId])),
+    );
+    if (
+      notes.some(
+        (n) => n.replyTo && ids.has(JSON.stringify([n.bookKey, n.cfi, n.replyTo])) && !checked.has(n.noteKey),
+      )
+    ) {
+      setStatus('选中楼层还有未选的回复。请展开筛选，核对并选中全部关联回复后再删除。');
+      return;
     }
-  };
-
+    setDeleting(selection);
+  }
+  useEffect(() => {
+    setChecked(new Set());
+  }, [query, category, color, tag, bookKey]);
+  useEffect(() => {
+    setLimit(40);
+  }, [query, category, color, tag, bookKey, sort, desc]);
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+  function refresh() {
+    for (const key of ['notes', 'bookNotes', 'books', 'statistics'])
+      void client.invalidateQueries({ queryKey: [key] });
+  }
+  function reset() {
+    setBook('');
+    setTag('');
+    setColor(new Set());
+    setCategory('all');
+    setQuery('');
+  }
+  async function handleExport(fmt: 'md' | 'json' | 'csv' | 'copy' | 'txt') {
+    const sorted = sortNotes(
+      exportingNotes,
+      books,
+      String(values.notesExportSortField ?? 'cfi'),
+      values.notesExportSortDirection === 'desc',
+    );
+    const entries = discussionRows(sorted).flatMap(({ note, replies }) => [note, ...replies]);
+    const md = () =>
+      exportNotesAsMarkdown(entries, books, values.notesExportMergeChapters !== false, fmt === 'txt');
+    try {
+      if (fmt === 'copy') await navigator.clipboard.writeText(md());
+      else
+        triggerDownload(
+          'anx-notes-' + formatLocalDateIso() + '.' + fmt,
+          fmt === 'md' || fmt === 'txt'
+            ? md()
+            : fmt === 'csv'
+              ? exportNotesAsCsv(entries, books)
+              : exportNotesAsJson(entries, books),
+          (fmt === 'json'
+            ? 'application/json'
+            : fmt === 'csv'
+              ? 'text/csv'
+              : fmt === 'txt'
+                ? 'text/plain'
+                : 'text/markdown') + ';charset=utf-8',
+        );
+      setStatus((fmt === 'copy' ? '已复制 ' : '已导出 ') + entries.length + ' 条笔记。');
+      setExporting(undefined);
+    } catch {
+      setStatus('未能复制或下载，请检查浏览器权限。');
+      setExporting(undefined);
+    }
+  }
+  async function update(
+    key: string,
+    text: string,
+    seq: number,
+    book: string,
+    color?: string,
+    referenceJson?: string | null,
+  ) {
+    const original = notes.find((n) => n.noteKey === key);
+    if (original && text === (original.readerNote ?? '')) {
+      // A color change never replaces text, removes replies or loses sources.
+      if ((color && normalize(original.color) !== color) || referenceJson !== undefined)
+        await api.updateNote(key, { bookKey: book, color, referenceJson }, seq, notes);
+    } else await api.updateNote(key, { bookKey: book, readerNote: text, color, referenceJson }, seq, notes);
+    refresh();
+  }
+  async function remove(key: string, seq: number) {
+    await api.deleteNote(key, seq, notes);
+    refresh();
+  }
+  function showPreview(note: CloudNote) {
+    setPreview({ note, book: books.get(note.bookKey) });
+  }
+  const grouped = byBook && bookKey;
+  const compact = layout === 'compact';
+  const failed = notesQuery.isError || booksQuery.isError || tagsQuery.isError;
+  const selected = books.get(bookKey);
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="space-y-3 px-5 pb-3 pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-semibold text-[24px]">笔记中心</h1>
-            <p className="text-[12.5px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
-              当前匹配 {filteredNotes.length} 条
-              {conflictTotal > 0 ? ` · ${conflictTotal} 条待核对离线冲突` : ''}
-            </p>
-          </div>
-
-          {/* Export Buttons */}
-          <div className="flex flex-wrap items-center gap-1.5">
+    <div className="h-full overflow-y-auto px-4 pb-8 text-sm sm:px-6">
+      <header className="space-y-3 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-semibold">笔记中心</h1>
+          <div className="flex flex-wrap gap-2">
             <button
-              type="button"
-              data-testid="notes-export-md"
-              disabled={filteredNotes.length === 0}
-              onClick={() => handleExport('md')}
-              className="flex h-9 items-center gap-1 rounded-full border px-3 text-[12.5px] font-medium disabled:opacity-40"
-              style={{
-                backgroundColor: 'var(--anx-surface-container)',
-                borderColor: 'var(--anx-outline-variant)',
+              className={choice(!byBook)}
+              onClick={() => {
+                setByBook(false);
+                setRecent(true);
+                setBook('');
               }}
             >
-              <Download size={14} />
-              Markdown
+              最近
             </button>
             <button
-              type="button"
-              data-testid="notes-export-json"
-              disabled={filteredNotes.length === 0}
-              onClick={() => handleExport('json')}
-              className="flex h-9 items-center gap-1 rounded-full border px-3 text-[12.5px] font-medium disabled:opacity-40"
-              style={{
-                backgroundColor: 'var(--anx-surface-container)',
-                borderColor: 'var(--anx-outline-variant)',
+              className={choice(byBook)}
+              onClick={() => {
+                setByBook(true);
+                setRecent(false);
               }}
             >
-              <Download size={14} />
-              JSON
+              按书
             </button>
             <button
-              type="button"
-              data-testid="notes-export-csv"
-              disabled={filteredNotes.length === 0}
-              onClick={() => handleExport('csv')}
-              className="flex h-9 items-center gap-1 rounded-full border px-3 text-[12.5px] font-medium disabled:opacity-40"
-              style={{
-                backgroundColor: 'var(--anx-surface-container)',
-                borderColor: 'var(--anx-outline-variant)',
-              }}
+              className={pill}
+              disabled={!books.size || notesQuery.data?.latestSeq == null}
+              onClick={() => setImporting(notesQuery.data?.latestSeq)}
             >
-              <Download size={14} />
-              CSV
+              导入 JSON
             </button>
             <button
-              type="button"
-              disabled={filteredNotes.length === 0}
-              onClick={() => handleExport('copy-md')}
-              className="flex h-9 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-40"
-              style={{
-                backgroundColor: 'var(--anx-primary-container)',
-                color: 'var(--anx-on-primary-container)',
+              className={choice(selecting)}
+              onClick={() => {
+                setSelecting(!selecting);
+                setChecked(new Set());
               }}
-              title="复制全部筛选结果为 Markdown"
             >
-              <Copy size={14} />
-              复制
+              {selecting ? '退出多选' : '多选'}
+            </button>
+            <button
+              className={primary}
+              disabled={!(selecting ? selection : filtered).length}
+              onClick={() => beginExport(selecting ? selection : filtered)}
+            >
+              <Download size={15} />
+              导出
             </button>
           </div>
         </div>
-
-        {/* Multi-Dimensional Filter Row */}
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="flex h-9 items-center rounded-full border px-3"
-            style={{
-              backgroundColor: 'var(--anx-surface-container)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-          >
-            <Search size={14} style={{ color: 'var(--anx-on-surface-variant)' }} />
+          <label className={pill + ' min-w-0 flex-1'}>
+            <Search size={16} />
             <input
+              className="min-w-0 flex-1 bg-transparent outline-none"
+              type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索摘录、想法、书名或章节…"
-              className="w-44 bg-transparent px-2 text-[13.5px] outline-none sm:w-56"
             />
-            {query && (
-              <button type="button" onClick={() => setQuery('')} className="opacity-60">
-                <X size={13} />
-              </button>
-            )}
-          </div>
-
-          {/* Book Filter */}
-          <select
-            value={selectedBookKey}
-            onChange={(e) => setSelectedBookKey(e.target.value)}
-            aria-label="按书籍筛选"
-            className="h-9 max-w-52 rounded-full border px-3 text-[13px] outline-none"
-            style={{
-              backgroundColor: 'var(--anx-surface-container)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-          >
-            <option value="">全部书籍（{books.length}）</option>
-            {books
-              .filter((b) => (bookNoteCounts.get(b.bookKey) ?? 0) > 0)
-              .map((b) => (
+          </label>
+          <button className={choice(filters || !!tag || !!color.size)} onClick={() => setFilters(!filters)}>
+            <SlidersHorizontal size={16} />
+            筛选与排序
+          </button>
+          {(bookKey || tag || color.size || query || category !== 'all') && (
+            <button className={pill} onClick={reset}>
+              清除筛选
+            </button>
+          )}
+        </div>
+        {filters && (
+          <div className="anx-panel flex flex-wrap gap-2 p-3">
+            <select
+              aria-label="按书籍筛选"
+              className={pill + ' max-w-full'}
+              value={bookKey}
+              onChange={(e) => setBook(e.target.value)}
+            >
+              <option value="">全部书籍</option>
+              {[...books.values()].map((b) => (
                 <option key={b.bookKey} value={b.bookKey}>
-                  {b.title}（{bookNoteCounts.get(b.bookKey) ?? 0}）
+                  {b.title}（{counts.get(b.bookKey) ?? 0}）
                 </option>
               ))}
-          </select>
-
-          {/* Tag Filter */}
-          {tags.length > 0 && (
+            </select>
             <select
-              value={selectedTagKey}
-              onChange={(e) => setSelectedTagKey(e.target.value)}
               aria-label="按标签筛选"
-              className="h-9 rounded-full border px-3 text-[13px] outline-none"
-              style={{
-                backgroundColor: 'var(--anx-surface-container)',
-                borderColor: 'var(--anx-outline-variant)',
-              }}
+              className={pill + ' max-w-full'}
+              value={tag}
+              onChange={(e) => setTag(e.target.value)}
             >
               <option value="">全部标签</option>
-              {tags.map((t) => (
+              {tagsQuery.data?.tags.map((t) => (
                 <option key={t.tagKey} value={t.tagKey}>
                   #{t.name}
                 </option>
               ))}
             </select>
-          )}
-
-          {/* Sort Order */}
-          <select
-            value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as NoteSortOrder)}
-            aria-label="排序方式"
-            className="h-9 rounded-full border px-3 text-[13px] outline-none"
-            style={{
-              backgroundColor: 'var(--anx-surface-container)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-          >
-            <option value="updated_desc">最近更新</option>
-            <option value="created_asc">最早创建</option>
-            <option value="book">按书与页序</option>
-          </select>
-
-          {/* Color Filter Swatches */}
-          <div
-            className="flex h-9 items-center gap-1.5 rounded-full border px-2.5"
-            style={{
-              backgroundColor: 'var(--anx-surface-container)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setSelectedColor('')}
-              className="rounded-full px-1.5 text-[11.5px] font-medium"
-              style={{
-                backgroundColor:
-                  selectedColor === '' ? 'var(--anx-primary-container)' : 'transparent',
+            <select
+              aria-label="排序方式"
+              disabled={locked('notesViewSortField')}
+              className={pill}
+              value={sort}
+              onChange={(e) => {
+                setRecent(e.target.value === 'updated');
+                if (e.target.value !== 'updated') save({ notesViewSortField: e.target.value });
               }}
             >
-              全色
-            </button>
-            {HIGHLIGHT_COLORS.map((c) => (
+              <option value="updated">最近更新</option>
+              <option value="createdTime">创建时间</option>
+              <option value="cfi">按书与页序</option>
+            </select>
+            {!newest && (
               <button
-                key={c.hex}
-                type="button"
-                onClick={() =>
-                  setSelectedColor((cur) => (cur === c.hex ? '' : c.hex))
-                }
-                title={c.label}
-                className="flex h-5 w-5 items-center justify-center rounded-full border"
-                style={{
-                  backgroundColor: `#${c.hex}`,
-                  borderColor:
-                    selectedColor === c.hex ? 'var(--anx-on-surface)' : 'rgba(0,0,0,0.15)',
-                }}
+                className={pill}
+                disabled={locked('notesViewSortDirection')}
+                onClick={() => save({ notesViewSortDirection: desc ? 'asc' : 'desc' })}
               >
-                {selectedColor === c.hex && <Check size={11} color="#111" />}
+                {desc ? '降序' : '升序'}
               </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Type Tabs */}
-        <div
-          className="inline-flex flex-wrap rounded-full p-0.5 text-[12.5px]"
-          style={{ backgroundColor: 'var(--anx-surface-container)' }}
-        >
-          {(
-            [
-              ['all', '全部笔记'],
-              ['highlights', '纯划线'],
-              ['thoughts', '含想法'],
-              ['regions', 'PDF 区域批注'],
-              ['bookmarks', '书签'],
-              ['conflicts', `离线冲突${conflictTotal > 0 ? ` (${conflictTotal})` : ''}`],
-            ] as const
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              data-testid={`notes-filter-${val}`}
-              onClick={() => setFilterType(val)}
-              className="rounded-full px-3 py-1 font-medium"
-              style={{
-                backgroundColor:
-                  filterType === val ? 'var(--anx-primary-container)' : 'transparent',
-                color:
-                  filterType === val
-                    ? 'var(--anx-on-primary-container)'
-                    : 'var(--anx-on-surface-variant)',
-              }}
+            )}
+            <select
+              aria-label="笔记布局"
+              disabled={locked('notesLayout')}
+              className={pill}
+              value={layout}
+              onChange={(e) => save({ notesLayout: e.target.value })}
             >
-              {label}
+              <option value="cards">卡片</option>
+              <option value="compact">紧凑</option>
+              <option value="journal">日记</option>
+            </select>
+            <div className="flex flex-wrap items-center gap-1">
+              <button className={choice(!color.size)} onClick={() => setColor(new Set())}>
+                全色
+              </button>
+              {colors.map((c) => (
+                <button
+                  key={c}
+                  title={HIGHLIGHT_COLORS.find((h) => h.hex === c)?.label ?? c}
+                  data-testid={'notes-color-' + c}
+                  aria-pressed={color.has(c)}
+                  className="p-2"
+                  onClick={() => setColor(toggle(color, c))}
+                >
+                  <span
+                    className="grid h-6 w-6 place-items-center rounded-full border border-black/20 text-black"
+                    style={{ background: '#' + c }}
+                  >
+                    {color.has(c) ? '✓' : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-1.5">
+          {(Object.keys(categories) as Category[]).map((k) => (
+            <button
+              className={choice(category === k)}
+              key={k}
+              data-testid={'notes-filter-' + k}
+              onClick={() => setCategory(k)}
+            >
+              {categories[k]}
+              {k === 'conflicts' && conflictCount ? ' (' + conflictCount + ')' : ''}
             </button>
           ))}
         </div>
-
-        {exportToast && (
-          <div
-            className="rounded-xl px-3.5 py-2 text-[13px] font-medium"
-            style={{
-              backgroundColor: 'var(--anx-primary-container)',
-              color: 'var(--anx-on-primary-container)',
+        <p className="text-xs opacity-70">
+          {selected && '《' + selected.title + '》 · '}当前匹配 {filtered.length} 条
+          {category === 'all' ? ' · 书签单独列出' : ''}
+        </p>
+        {selecting && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span>已选 {selection.length} 条</span>
+            <button className={pill} onClick={() => setChecked(new Set(filtered.map((n) => n.noteKey)))}>
+              全选匹配的 {filtered.length} 条
+            </button>
+            <button className={pill} onClick={() => setChecked(new Set())}>
+              清空选择
+            </button>
+            <button className={pill} disabled={!selection.length} onClick={beginDeletion}>
+              删除选中
+            </button>
+          </div>
+        )}
+        {conflicts.length > 0 && <p role="alert">笔记偏好有不同版本。请在原生端核对，冲突项暂用默认值。</p>}
+        {status && (
+          <button role="status" className={pill} onClick={() => setStatus('')}>
+            {status} ×
+          </button>
+        )}
+        {failed && (
+          <button
+            className={pill}
+            onClick={() => {
+              refresh();
+              void tagsQuery.refetch();
             }}
           >
-            {exportToast}
-          </div>
+            未能完整读取笔记，点击重试
+          </button>
         )}
       </header>
-
-      {/* Notes List */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-5 pb-8">
-        {filteredNotes.length === 0 ? (
-          <div className="anx-panel flex flex-col items-center justify-center py-16 text-center">
-            <StickyNote size={36} style={{ color: 'var(--anx-primary)' }} />
-            <div className="mt-3 font-semibold text-[16px]">暂无匹配的笔记</div>
-            <div className="mt-1 text-[13px] opacity-65">
-              试试调整筛选条件，或在 EPUB / PDF 阅读器中划词添加笔记。
-            </div>
-          </div>
-        ) : (
-          filteredNotes.map((n) => {
-            const book = bookMap.get(n.bookKey);
-            const loc = describeNoteLocation(n, book);
-            const isRegion = Boolean(decodePdfRegionAnchor(n.cfi));
-            const replies = n.thoughtId ? repliesByParent.get(n.thoughtId) ?? [] : [];
-            const isEditing = editingNote?.noteKey === n.noteKey;
-            const isResolving = resolvingNote?.noteKey === n.noteKey;
-
-            return (
-              <div key={n.noteKey} data-testid={`note-card-${n.noteKey}`} className="anx-panel p-4">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                  <button
-                    type="button"
-                    data-testid={`note-jump-${n.noteKey}`}
-                    onClick={() =>
-                      navigate(
-                        `/read/${encodeURIComponent(n.bookKey)}?cfi=${encodeURIComponent(n.cfi)}`,
-                      )
-                    }
-                    className="flex items-center gap-1.5 font-semibold hover:underline"
-                    style={{ color: 'var(--anx-primary)' }}
-                  >
-                    {isRegion ? <Scan size={14} /> : <BookOpen size={14} />}
-                    <span>{book?.title ?? n.bookKey}</span>
-                    {loc && <span className="opacity-75">· {loc}</span>}
-                    <ExternalLink size={12} className="opacity-65" />
-                  </button>
-
-                  <div className="flex items-center gap-1">
-                    {n.hasConflict && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setResolvingNote(
-                            isResolving
-                              ? null
-                              : {
-                                  noteKey: n.noteKey,
-                                  draft: n.readerNote ?? n.conflictHeads?.[0]?.text ?? '',
-                                },
-                          )
-                        }
-                        className="mr-1 flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-700"
-                      >
-                        <AlertTriangle size={12} />
-                        解决离线冲突
-                      </button>
-                    )}
-                    <span className="mr-1 text-[11px] opacity-55">
-                      {n.updateTimeIso?.slice(0, 10)}
+      <div className={byBook ? 'grid gap-4 min-[900px]:grid-cols-[minmax(240px,32%)_1fr]' : ''}>
+        {byBook && (
+          <div className={(grouped ? 'hidden min-[900px]:block ' : '') + 'min-w-0 space-y-2'}>
+            {[...counts].map(([key, count]) => {
+              const b = books.get(key);
+              return (
+                <button
+                  key={key}
+                  className={
+                    'anx-panel flex w-full items-center gap-3 p-3 text-left ' +
+                    (bookKey === key ? 'ring-2 ring-[var(--anx-primary)]' : '')
+                  }
+                  onClick={() => setBook(key)}
+                >
+                  {b && (
+                    <span className="h-16 w-11 shrink-0 overflow-hidden rounded">
+                      <ShelfCover book={b} small />
                     </span>
-                    {n.type !== 'bookmark' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditingNote(
-                              isEditing
-                                ? null
-                                : {
-                                    noteKey: n.noteKey,
-                                    bookKey: n.bookKey,
-                                    readerNote: n.readerNote ?? '',
-                                    color: n.color.replace(/^#/, '') || '66CCFF',
-                                  },
-                            )
-                          }
-                          className="rounded p-1 opacity-65 hover:opacity-100"
-                          title="编辑想法与颜色"
-                        >
-                          <Edit3 size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShareNote({
-                              quote: n.content,
-                              bookTitle: book?.title ?? n.bookKey,
-                              author: book?.author ?? '',
-                              chapter: loc || n.chapter,
-                            })
-                          }
-                          className="rounded p-1 opacity-65 hover:opacity-100"
-                          title="生成摘录分享卡"
-                        >
-                          <Share2 size={14} />
-                        </button>
-                      </>
+                  )}
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold">{b?.title ?? key}</span>
+                    <span className="line-clamp-1 text-xs opacity-70">{b?.author}</span>
+                    {count} 条笔记
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className={'min-w-0 space-y-3 ' + (byBook && !bookKey ? 'hidden min-[900px]:block' : '')}>
+          {grouped && (
+            <button className={pill} onClick={() => setBook('')}>
+              返回全部书籍
+            </button>
+          )}
+          {rows.slice(0, limit).map(({ note: n, replies }, i) => {
+            const book = books.get(n.bookKey);
+            const day = new Date(n.updateTimeIso).toLocaleDateString();
+            const isEditing = edit?.noteKey === n.noteKey;
+            return (
+              <div key={n.noteKey}>
+                {layout === 'journal' &&
+                  (!i || new Date(rows[i - 1].note.updateTimeIso).toLocaleDateString() !== day) && (
+                    <h3 className="mb-2 font-semibold">{day}</h3>
+                  )}
+                <article
+                  data-testid={'note-card-' + n.noteKey}
+                  className={
+                    '[overflow-wrap:anywhere] ' +
+                    (compact ? 'border-b border-[var(--anx-outline-variant)] pb-2' : 'anx-panel p-4')
+                  }
+                >
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+                    {selecting && replies.length > 0 && (
+                      <button
+                        className={pill}
+                        onClick={() => {
+                          const keys = [n, ...replies].map((post) => post.noteKey);
+                          const all = keys.every((key) => checked.has(key));
+                          const next = new Set(checked);
+                          for (const key of keys) all ? next.delete(key) : next.add(key);
+                          setChecked(next);
+                        }}
+                      >
+                        选择或取消这组 {replies.length + 1} 条
+                      </button>
                     )}
                     <button
-                      type="button"
-                      onClick={() => deleteNoteMut.mutate(n.noteKey)}
-                      className="rounded p-1 opacity-55 hover:text-red-600 hover:opacity-100"
-                      title="删除笔记"
+                      data-testid={'note-jump-' + n.noteKey}
+                      className="flex min-h-10 items-center gap-1.5 text-left text-xs font-medium text-[var(--anx-primary)]"
+                      onClick={() => showPreview(n)}
                     >
-                      <Trash2 size={14} />
+                      <BookOpen size={15} className="shrink-0" />
+                      {book?.title ?? n.bookKey} · {describeNoteLocation(n, book) || '出处预览'}
+                      {n.type === 'bookmark' && ' · ' + bookmarkLabel(n.color)}
                     </button>
-                  </div>
-                </div>
-
-                {/* Quote Body */}
-                <div
-                  className="border-l-3 pl-3 text-[14px] leading-relaxed"
-                  style={{ borderLeftColor: `#${n.color.replace(/^#/, '') || '66CCFF'}` }}
-                >
-                  {n.content}
-                </div>
-
-                {/* Reader Thought / Inline Edit */}
-                {isEditing ? (
-                  <div className="mt-3 space-y-2 rounded-xl border p-3" style={{ borderColor: 'var(--anx-outline-variant)' }}>
-                    <div className="flex items-center gap-1.5">
-                      {HIGHLIGHT_COLORS.map((c) => (
+                    <div className="flex items-center gap-1">
+                      <small className="opacity-60">{day}</small>
+                      {!n.pendingId && !n.hasConflict && n.type !== 'bookmark' && (
                         <button
-                          key={c.hex}
-                          type="button"
-                          onClick={() => setEditingNote({ ...editingNote, color: c.hex })}
-                          className="h-5 w-5 rounded-full border-2"
-                          style={{
-                            backgroundColor: `#${c.hex}`,
-                            borderColor:
-                              editingNote.color === c.hex ? 'var(--anx-on-surface)' : 'transparent',
+                          className="p-2.5"
+                          title="编辑想法与颜色"
+                          onClick={() => setEdit(isEditing ? undefined : n)}
+                        >
+                          <Edit3 size={15} />
+                        </button>
+                      )}
+                      {n.content && (
+                        <button className="p-2.5" title="生成摘录分享卡" onClick={() => setShare(n)}>
+                          <Share2 size={15} />
+                        </button>
+                      )}
+                      {!n.hasConflict && (!n.pendingId || n.type === 'bookmark') && (
+                        <button
+                          className="p-2.5"
+                          title="删除笔记"
+                          onClick={() =>
+                            void remove(n.noteKey, n.serverSeq).catch((e) => setStatus(e.message))
+                          }
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    className="block w-full border-l-4 pl-3 text-left leading-relaxed"
+                    style={{
+                      borderColor: n.type === 'bookmark' ? 'var(--anx-primary)' : '#' + normalize(n.color),
+                    }}
+                    onClick={() => showPreview(n)}
+                  >
+                    <PdfRegionThumbnail bookKey={n.bookKey} cfi={n.cfi} />
+                    <span className={compact ? 'line-clamp-2' : 'whitespace-pre-wrap'}>
+                      {n.content || n.chapter || '查看出处'}
+                    </span>
+                  </button>
+                  {isEditing && (
+                    <div className="mt-3 space-y-2">
+                      <div className="flex gap-2">
+                        {HIGHLIGHT_COLORS.map((c) => (
+                          <button
+                            key={c.hex}
+                            title={c.label}
+                            className="h-8 w-8 rounded-full text-black"
+                            style={{ background: '#' + c.hex }}
+                            onClick={() => setEdit({ ...edit, color: c.hex })}
+                          >
+                            {normalize(edit.color) === c.hex ? '✓' : ''}
+                          </button>
+                        ))}
+                      </div>
+                      {editPassage && <ThoughtReference passage={editPassage} onOpen={openSource} />}
+                      <div className="flex flex-wrap gap-2">
+                        <button className={pill} onClick={() => setPicking(true)}>
+                          {editPassage ? '更换出处' : '添加出处'}
+                        </button>
+                        {editPassage && (
+                          <button className={pill} onClick={() => changeEditSource('')}>
+                            移除出处
+                          </button>
+                        )}
+                      </div>
+                      {picking && (
+                        <PassagePicker
+                          bookKey={edit.bookKey}
+                          cfi={edit.cfi}
+                          onClose={() => setPicking(false)}
+                          onChoose={(p) => {
+                            changeEditSource(JSON.stringify(p));
+                            setPicking(false);
                           }}
                         />
-                      ))}
-                    </div>
-                    <textarea
-                      value={editingNote.readerNote}
-                      onChange={(e) =>
-                        setEditingNote({ ...editingNote, readerNote: e.target.value })
-                      }
-                      rows={3}
-                      className="w-full rounded-lg border p-2 text-[13.5px] outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingNote(null)}
-                        className="rounded-lg border px-3 py-1 text-[12.5px]"
-                        style={{ borderColor: 'var(--anx-outline-variant)' }}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateNoteMut.mutate(editingNote)}
-                        className="rounded-lg px-3 py-1 text-[12.5px] font-medium"
-                        style={{
-                          backgroundColor: 'var(--anx-primary)',
-                          color: 'var(--anx-on-primary)',
-                        }}
-                      >
-                        保存修改
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  n.readerNote && (
-                    <div className="mt-2.5 whitespace-pre-wrap text-[14px] font-medium">
-                      {n.readerNote}
-                    </div>
-                  )
-                )}
-
-                {/* Inline Offline Conflict Resolution */}
-                {isResolving && n.conflictHeads && n.conflictHeads.length > 0 && (
-                  <div className="mt-3 space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/8 p-3">
-                    <div className="text-[12.5px] font-semibold text-amber-700">
-                      检测到 {n.conflictHeads.length} 个离线冲突版本，请选择或合并保存：
-                    </div>
-                    <div className="space-y-1.5">
-                      {n.conflictHeads.map((h) => (
-                        <div
-                          key={h.hlc}
-                          className="flex items-start justify-between gap-2 rounded-lg border p-2 text-[12.5px]"
-                          style={{
-                            backgroundColor: 'var(--anx-surface)',
-                            borderColor: 'var(--anx-outline-variant)',
+                      )}
+                      <textarea
+                        aria-label="编辑想法"
+                        rows={3}
+                        className="w-full rounded-xl border p-3"
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          className={pill}
+                          onClick={() => {
+                            clear();
+                            clearSource();
+                            setEdit(undefined);
                           }}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] opacity-60">
-                              设备 {h.nodeId} · {new Date(h.wallTimeMs).toLocaleString()}
-                            </div>
-                            <div className="mt-0.5 whitespace-pre-wrap">
-                              {h.text ?? '(已删除)'}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setResolvingNote({
-                                noteKey: n.noteKey,
-                                draft: h.text ?? '',
+                          取消
+                        </button>
+                        <button
+                          className={primary}
+                          onClick={() =>
+                            void update(
+                              edit.noteKey,
+                              draft,
+                              edit.serverSeq,
+                              edit.bookKey,
+                              normalize(edit.color),
+                              editSource === (edit.referenceJson ?? '') ? undefined : editSource || null,
+                            )
+                              .then(() => {
+                                clear();
+                                clearSource();
+                                setEdit(undefined);
                               })
-                            }
-                            className="shrink-0 rounded-md border px-2 py-0.5 text-[11.5px]"
-                            style={{ borderColor: 'var(--anx-outline-variant)' }}
-                          >
-                            填入
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                    <textarea
-                      value={resolvingNote.draft}
-                      onChange={(e) =>
-                        setResolvingNote({ ...resolvingNote, draft: e.target.value })
-                      }
-                      rows={2}
-                      className="w-full rounded-lg border p-2 text-[13px] outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setResolvingNote(null)}
-                        className="rounded-lg border px-3 py-1 text-[12px]"
-                        style={{ borderColor: 'var(--anx-outline-variant)' }}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          resolveConflictMut.mutate({
-                            noteKey: n.noteKey,
-                            readerNote: resolvingNote.draft,
-                          })
-                        }
-                        className="rounded-lg px-3 py-1 text-[12px] font-medium"
-                        style={{
-                          backgroundColor: 'var(--anx-primary)',
-                          color: 'var(--anx-on-primary)',
-                        }}
-                      >
-                        确认解决冲突
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Nested Thought Replies (楼中楼) */}
-                {replies.length > 0 && (
-                  <div
-                    className="mt-3 space-y-2 border-l-2 pl-3"
-                    style={{ borderColor: 'var(--anx-outline-variant)' }}
-                  >
-                    <div className="flex items-center gap-1 text-[11.5px] opacity-65">
-                      <MessageSquare size={12} />
-                      {replies.length} 条楼中楼回复
-                    </div>
-                    {replies.map((rep) => (
-                      <div
-                        key={rep.noteKey}
-                        className="rounded-lg px-2.5 py-1.5 text-[13px]"
-                        style={{ backgroundColor: 'var(--anx-surface)' }}
-                      >
-                        <div className="whitespace-pre-wrap">{rep.readerNote || rep.content}</div>
-                        <div className="mt-0.5 text-[10.5px] opacity-55">
-                          {rep.updateTimeIso?.slice(0, 16).replace('T', ' ')}
-                        </div>
+                              .catch((e) => setStatus(e.message))
+                          }
+                        >
+                          保存修改
+                        </button>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  )}
+                  {[n, ...replies].map((post) => (
+                    <div
+                      key={post.noteKey}
+                      className={post !== n ? 'mt-2 ml-3 rounded-xl bg-[var(--anx-surface)] p-3' : 'mt-2'}
+                    >
+                      {selecting && (
+                        <label className={pill + ' mr-2'}>
+                          <input
+                            type="checkbox"
+                            data-testid={'select-note-' + post.noteKey}
+                            checked={checked.has(post.noteKey)}
+                            onChange={() => setChecked(toggle(checked, post.noteKey))}
+                          />
+                          {post.replyTo ? '选择回复' : post.isThought ? '选择楼层' : '选择笔记'}
+                        </label>
+                      )}
+                      {(!isEditing || post !== n) && parseReference(post.referenceJson) && (
+                        <ThoughtReference passage={parseReference(post.referenceJson)!} onOpen={openSource} />
+                      )}
+                      {post.pendingId && <small className="mr-2">待同步</small>}
+                      {post.isThought && (
+                        <small className="opacity-70">
+                          {post.isAiThought ? 'AI' : '我'}
+                          {post.replyTo ? ' · 回复' : ''}
+                        </small>
+                      )}
+                      {post.readerNote && (!isEditing || post !== n) && (
+                        <ReadingMarkdown text={post.readerNote} />
+                      )}
+                      {post.hasConflict && (
+                        <button className={pill} onClick={() => setResolve(post)}>
+                          解决离线冲突
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {n.isThought && (
+                    <button className={pill + ' mt-2'} onClick={() => setThread(n)}>
+                      {replies.length ? replies.length + ' 条楼中楼回复 · ' : ''}展开讨论
+                    </button>
+                  )}
+                </article>
               </div>
             );
-          })
-        )}
+          })}
+          {rows.length > limit && (
+            <button className={pill + ' w-full'} onClick={() => setLimit(limit + 40)}>
+              显示更多
+            </button>
+          )}
+        </div>
       </div>
-
-      {shareNote && (
+      {!rows.length && !failed && (
+        <div className="anx-panel p-6 text-center">
+          {notesQuery.isLoading ? '正在读取笔记…' : '暂无匹配的笔记'}
+        </div>
+      )}
+      {resolve && <NoteConflict note={resolve} refresh={refresh} close={() => setResolve(undefined)} />}
+      {thread && (
+        <div
+          role="dialog"
+          aria-label="这段的讨论"
+          className="fixed inset-0 z-40 grid place-items-center bg-black/40"
+        >
+          <div className="anx-panel h-[90dvh] w-[min(96vw,38rem)] overflow-hidden">
+            <ThoughtThreadPanel
+              bookKey={thread.bookKey}
+              version={draftVersion(books.get(thread.bookKey))}
+              anchorCfi={thread.cfi}
+              anchorQuote={thread.content}
+              chapterTitle={thread.chapter}
+              notes={notes}
+              onClose={() => setThread(undefined)}
+              onJumpToCfi={() => showPreview(thread)}
+              onOpenReference={openSource}
+              onUpdateThought={(k, t, s, referenceJson) =>
+                update(k, t, s, thread.bookKey, undefined, referenceJson)
+              }
+              onDeleteThought={remove}
+              onResolveConflict={async (k) => setResolve(notes.find((n) => n.noteKey === k))}
+            />
+          </div>
+        </div>
+      )}
+      {source && (
+        <Suspense fallback={<p role="status">正在打开参考窗…</p>}>
+          <EpubSourcePreview
+            {...source}
+            backRef={sourceBack}
+            onBack={closeLayer}
+            onClose={() => setSource(undefined)}
+          />
+        </Suspense>
+      )}
+      {preview && <NotePreview {...preview} close={() => setPreview(undefined)} />}
+      {share && (
         <ExcerptShareModal
-          quote={shareNote.quote}
-          bookTitle={shareNote.bookTitle}
-          author={shareNote.author}
-          chapter={shareNote.chapter}
-          onClose={() => setShareNote(null)}
+          quote={share.content}
+          bookTitle={books.get(share.bookKey)?.title ?? share.bookKey}
+          author={books.get(share.bookKey)?.author ?? ''}
+          chapter={describeNoteLocation(share, books.get(share.bookKey))}
+          onClose={() => setShare(undefined)}
         />
+      )}
+      {importing != null && (
+        <ImportNotes
+          books={books}
+          initial={bookKey}
+          latestSeq={importing}
+          notes={notes}
+          close={() => {
+            setImporting(undefined);
+            refresh();
+          }}
+          complete={(message) => {
+            setImporting(undefined);
+            setStatus(message);
+            refresh();
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteSelection
+          books={books}
+          selected={deleting}
+          close={() => {
+            setDeleting(undefined);
+            refresh();
+          }}
+          complete={(message) => {
+            setDeleting(undefined);
+            setSelecting(false);
+            setChecked(new Set());
+            setStatus(message);
+            refresh();
+          }}
+        />
+      )}
+      {exporting && (
+        <ShelfDialog
+          title={'导出 ' + exportingNotes.length + ' 条笔记'}
+          close={() => setExporting(undefined)}
+        >
+          {conflicts.some((f) => f.startsWith('notesExport')) && (
+            <p role="alert">导出偏好有不同版本。冲突项暂用默认值，请在原生端核对。</p>
+          )}
+          {exportingNotes.some((n) => n.pendingId) && (
+            <p className="mb-3">
+              包含当前列表中 {exportingNotes.filter((n) => n.pendingId).length} 条待同步笔记。
+            </p>
+          )}
+          {new Set(exportingNotes.map((n) => n.bookKey)).size > 1 ||
+          !books.has(exportingNotes[0]?.bookKey) ? (
+            <p className="mb-2">跨书或缺书目的 JSON 仅供归档。请单选一本书导出用于回导的文件。</p>
+          ) : (
+            exportingNotes.some((n) => n.hasConflict) && (
+              <p>包含冲突版本，仅供归档。回导前请先核对冲突并重新导出。</p>
+            )
+          )}
+          {exporting.some((n) => n.isThought) && (
+            <details className="mb-3">
+              <summary className="cursor-pointer">逐楼选择讨论（已排除 {excluded.size} 条）</summary>
+              <div className="max-h-[35dvh] overflow-auto">
+                {exporting
+                  .filter((n) => n.isThought)
+                  .map((n) => (
+                    <label key={n.noteKey} className="flex items-start gap-2 py-2 [overflow-wrap:anywhere]">
+                      <input
+                        type="checkbox"
+                        data-testid={'export-floor-' + n.noteKey}
+                        checked={!excluded.has(n.noteKey)}
+                        onChange={() => setExcluded(toggle(excluded, n.noteKey))}
+                      />
+                      {n.isAiThought ? 'AI' : '我'}
+                      {n.replyTo ? ' · 回复' : ''} · {n.readerNote || n.content}
+                    </label>
+                  ))}
+              </div>
+            </details>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <select
+              className={pill}
+              aria-label="导出排序"
+              disabled={locked('notesExportSortField')}
+              value={String(values.notesExportSortField ?? 'cfi')}
+              onChange={(e) => save({ notesExportSortField: e.target.value })}
+            >
+              <option value="cfi">按书与页序</option>
+              <option value="createdTime">创建时间</option>
+            </select>
+            <button
+              className={pill}
+              disabled={locked('notesExportSortDirection')}
+              onClick={() =>
+                save({
+                  notesExportSortDirection: values.notesExportSortDirection === 'desc' ? 'asc' : 'desc',
+                })
+              }
+            >
+              {values.notesExportSortDirection === 'desc' ? '降序' : '升序'}
+            </button>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                disabled={locked('notesExportMergeChapters')}
+                checked={values.notesExportMergeChapters !== false}
+                onChange={(e) => save({ notesExportMergeChapters: e.target.checked })}
+              />
+              合并章节标题（Markdown、TXT）
+            </label>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {(['md', 'json', 'csv', 'copy', 'txt'] as const).map((fmt, i) => (
+              <button
+                className={pill}
+                key={fmt}
+                data-testid={'notes-export-' + fmt}
+                disabled={prefs.saving || !exportingNotes.length}
+                onClick={() => void handleExport(fmt)}
+              >
+                {['Markdown', 'JSON', 'CSV', '复制 Markdown', 'TXT'][i]}
+              </button>
+            ))}
+          </div>
+        </ShelfDialog>
       )}
     </div>
   );

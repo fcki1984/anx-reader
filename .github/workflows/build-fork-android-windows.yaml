@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       run_android_smoke_test:
-        description: "Boot Android emulator (KVM) to verify fresh APK installs and passes splash screen"
+        description: "Test new installs, offline upgrades from 2.0.17 and reading on Android emulators"
         required: false
         type: boolean
         default: true
@@ -34,18 +34,18 @@ on:
         type: boolean
         default: false
       version_suffix:
-        description: "Optional version suffix (e.g. pdf-pdfrx -> 1.15.0-pdf-pdfrx; leave empty to use pubspec version)"
+        description: "Optional preview suffix such as rc.1. Leave empty for the pubspec version."
         required: false
         type: string
         default: ""
       publish_release:
-        description: "Also create a GitHub Pre-release in this repo with the built installers"
+        description: "Reserved for older dispatch forms. Publishing is disabled on 2.1."
         required: false
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   meta:
@@ -59,19 +59,31 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Resolve version and Flutter SDK
         id: resolve
         env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
         shell: bash
         run: |
+          if [[ "$GITHUB_REF" != refs/heads/2.1 || "$PUBLISH_RELEASE" == true ]]; then
+            echo "::error::Select branch 2.1 and disable publication. This workflow only builds and tests."
+            exit 1
+          fi
           FLUTTER_VERSION="$(tr -d '[:space:]' < .github/flutter-version)"
           PUBSPEC_RAW="$(grep '^version:' pubspec.yaml | awk '{print $2}')"
           PUBSPEC_VERSION="$(echo "$PUBSPEC_RAW" | cut -d '+' -f 1)"
           PUBSPEC_BUILD="$(echo "$PUBSPEC_RAW" | awk -F'+' '{print ($2 != "" ? $2 : 1)}')"
           BUILD_NUMBER="$((PUBSPEC_BUILD + GITHUB_RUN_NUMBER))"
-          SUFFIX="$(printf '%s' "$VERSION_SUFFIX" | tr -cd 'A-Za-z0-9._-')"
+          if [[ ! "$PUBSPEC_VERSION" =~ ^2\.1\.[0-9]+$ || ! "$VERSION_SUFFIX" =~ ^([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]] ||
+             (( BUILD_NUMBER <= 6865 || BUILD_NUMBER > 65535 )); then
+            echo "::error::Expected a 2.1.x version, valid optional suffix and build number 6866-65535."
+            exit 1
+          fi
+          SUFFIX="$VERSION_SUFFIX"
           if [ -n "$SUFFIX" ]; then
             VERSION="${PUBSPEC_VERSION}-${SUFFIX}"
           else
@@ -95,6 +107,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -110,29 +124,6 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Setup Android signing (optional on fork)
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
-            echo "Using repository release keystore secrets."
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/keystore.jks
-            keytool -list -keystore android/app/keystore.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
-            {
-              printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
-              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-              printf 'keyAlias=%s\n' "$KEY_ALIAS"
-              printf 'storeFile=keystore.jks\n'
-            } > android/key.properties
-            echo "Verified release keystore alias '$KEY_ALIAS' successfully."
-          else
-            echo "::notice::Android keystore secrets not configured; falling back to debug signing so APKs can still be built and installed."
-          fi
-
       - name: Get Dependencies & Codegen
         run: |
           # The in-app version and update notes read the bundled pubspec.
@@ -141,6 +132,29 @@ jobs:
           flutter pub get
           flutter gen-l10n
           dart run build_runner build --delete-conflicting-outputs
+
+      - name: Require repository release signing for upgrades
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            umask 077
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/keystore.jks
+            keytool -list -keystore android/app/keystore.jks -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+            {
+              printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'storeFile=keystore.jks\n'
+            } > android/key.properties
+          else
+            echo "::error::Release keystore configuration is required for 2.0.17 upgrades."
+            exit 1
+          fi
 
       - name: Build and stage Android APKs
         shell: bash
@@ -161,54 +175,17 @@ jobs:
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"
           ls -lh dist-android/*.apk
 
-      - name: Verify PDFium native library, versionCode parity & signing certificate
-        shell: bash
-        run: |
-          VERSION="${{ needs.meta.outputs.version }}"
-          BUILD_NUMBER="${{ needs.meta.outputs.build_number }}"
-          unzip -l "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
-          unzip -l "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" | grep -E "lib/armeabi-v7a/libpdfium\.so"
-          unzip -l "dist-android/Anx-Reader-android-${VERSION}-universal.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
+      - name: Remove temporary Android signing files
+        if: always()
+        run: rm -f android/key.properties android/app/keystore.jks
 
-          echo "=== APK versionCode Parity Check (expected=${BUILD_NUMBER}) ==="
-          AAPT2="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -z "$AAPT2" ]; then
-            echo "::error::aapt2 not found; cannot verify APK versionCode parity."
-            exit 1
-          fi
-          for apk in \
-            "dist-android/Anx-Reader-android-${VERSION}-universal.apk" \
-            "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" \
-            "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" \
-            "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"; do
-            bash scripts/check_android_media_resources.sh "$apk" "$AAPT2"
-            BADGING="$("$AAPT2" dump badging "$apk" | head -n 1)"
-            echo "$(basename "$apk"): $BADGING"
-            ACTUAL_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")"
-            if [ "$ACTUAL_CODE" != "$BUILD_NUMBER" ]; then
-              echo "::error::APK $(basename "$apk") has versionCode='${ACTUAL_CODE}', expected '${BUILD_NUMBER}'. Split-ABI offsets would break switching to universal APK!"
-              exit 1
-            fi
-          done
-          echo "Verified: all 4 APK variants share identical versionCode=${BUILD_NUMBER}."
+      - name: Verify all release APKs against the 2.0.17 package and signer
+        run: python3 scripts/verify_fork_artifacts.py dist-android "${{ needs.meta.outputs.version }}" "${{ needs.meta.outputs.build_number }}"
 
-          echo "=== APK Signing Certificate ==="
-          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            CERT_INFO="$("$APKSIGNER" verify --print-certs "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" 2>&1 || true)"
-            echo "$CERT_INFO"
-            if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
-              echo "::warning::APK is signed with ephemeral Android Debug key. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS secrets to keep a permanent signing key for in-place upgrades."
-            else
-              echo "Verified: APK is signed with a custom release keystore."
-            fi
-          else
-            echo "::notice::apksigner not found; skipped APK certificate inspection."
-          fi
-
-      - name: Upload Android artifacts
+      - name: Stage Android candidates for testing
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: android-artifacts
           path: dist-android/*.apk
           if-no-files-found: error
@@ -222,11 +199,13 @@ jobs:
     needs: [meta, build-android]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test }}
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 85
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -254,7 +233,20 @@ jobs:
           name: android-artifacts
           path: android-artifacts
 
-      - name: Fetch and verify the signed upgrade baseline
+      - name: Prepare disposable loopback cloud for the signed APK
+        if: ${{ matrix.api == 34 }}
+        working-directory: server
+        run: dart pub get --enforce-lockfile
+
+      - name: Fetch the signed 2.0.17 release for the offline upgrade
+        if: ${{ matrix.api == 34 }}
+        run: |
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.17-0fd9f98/Anx-Reader-android-2.0.17-x86_64.apk \
+            --output stable2017.apk
+          echo '90827a69043efa3ce5d631b35120764733f419ee72413ced9c9794f54e812063  stable2017.apk' | sha256sum --check
+
+      - name: Fetch and verify the optional historical upgrade baselines
         if: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
         run: |
           curl --fail --location --retry 3 --silent --show-error \
@@ -363,8 +355,10 @@ jobs:
         env:
           RUN_CHAT_BENCHMARK: ${{ matrix.api == 34 && inputs.run_chat_benchmark }}
           TEST_MODEL_DOWNLOAD: ${{ matrix.api == 34 && inputs.test_model_download }}
+          TEST_2017_UPGRADE: ${{ matrix.api == 34 }}
           TEST_READING16_UPGRADE: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
           EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
+          EXPECTED_BUILD: ${{ needs.meta.outputs.build_number }}
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
@@ -386,6 +380,7 @@ jobs:
         if: ${{ always() && matrix.api == 34 && inputs.run_chat_benchmark }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: chat-android-debug
           path: chat-android-debug/
           if-no-files-found: error
@@ -394,24 +389,20 @@ jobs:
         if: ${{ always() && matrix.api == 34 }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: android-smoke-diagnostics
+          retention-days: 7
           path: |
             android-launch-screenshot.png
             android-home-screenshot.png
-            android-upgrade*
+            android-upgrade-*.png
+            android-cloud-checks.txt
             android-focus-screenshot.png
             android-reader-*-back.png
             android-markdown-*.png
             android-statistics*.png
-            android-statistics.xml
-            android-returned.xml
             android-reading-settings.png
-            android-session.txt
-            android-logcat.txt
-            android-app-logcat.txt
             android-gfxinfo.txt
-            android-ui-dump.xml
-            android-home-ui-dump.xml
           if-no-files-found: ignore
 
   build-windows:
@@ -424,6 +415,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -441,49 +434,70 @@ jobs:
 
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup -y --no-progress
+        run: |
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path $compiler)) { throw 'Inno Setup 6 compiler not found' }
+          Get-Command 7z.exe
 
       - name: Build Windows app & portable zip
         shell: pwsh
         run: ./scripts/build_windows.ps1
 
+      - name: Check cloud server, migration fixtures, workspace isolation and conversation handoff
+        shell: pwsh
+        run: |
+          # Use the SQLite runtime shipped with the reader even on clean runners.
+          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
+          Push-Location server
+          dart pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart test -r expanded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          flutter test --no-pub -r expanded test/service/cloud_sync_test.dart test/service/sync_handoff_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/fork_about_test.dart test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
+          flutter test --no-pub -r expanded test/widgets/fork_about_test.dart test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_reader_test.dart test/service/search_delegate_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
+          flutter test --no-pub -r expanded test/service/book_replacement_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/library_file_safety_test.dart test/service/webdav_redirect_test.dart test/widgets/mixed_import_test.dart
+          flutter test --no-pub -r expanded test/service/library_file_safety_test.dart test/widgets/mixed_import_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name '2.0.8 safety'
+          flutter test --no-pub -r expanded test/service/p0_p1_and_ai_upgrade_test.dart
 
       - name: Check excerpt identity, settings and library recovery on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H12 excerpts'
+          flutter test --no-pub -r expanded test/service/note_history_scope_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/note_excerpts_test.dart test/widgets/private_thoughts_test.dart test/service/sync_settings_prefs_test.dart test/service/sync_service_destinations_test.dart test/service/library_backup_preferences_test.dart test/service/library_backup_restore_test.dart
+          flutter test --no-pub -r expanded test/service/note_excerpts_test.dart test/widgets/private_thoughts_test.dart test/service/library_backup_preferences_test.dart test/service/library_backup_restore_test.dart
 
-      - name: Check WebDAV ownership, deletion recovery and cold starts on Windows
+      - name: Check cloud isolation, deletion recovery and cold starts on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --name '212 source|A27 recently deleted|2.0.12 snapshots|212 notifications'
+          flutter test --no-pub -r expanded test/service/reader_book_isolation_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # These two widget suites poll real file and SQLite work while
           # pumping frames. Keep their original deadlines, run them separately.
           flutter test --no-pub -r expanded --concurrency=1 test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/sync_account_scope_test.dart test/widgets/backup_and_legacy_sync_test.dart test/widgets/settings_source_tile_test.dart test/service/settings_source_webdav_test.dart test/widgets/book_download_card_test.dart test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
+          flutter test --no-pub -r expanded test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
 
-      - name: Check 2.0.13 library moves, settings sync, conversation cleanup and undo on Windows
+      - name: Check library moves, settings and conversation management on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H10 H11 undo'
+          flutter test --no-pub -r expanded test/service/ai_chat_history_routing_test.dart test/service/manage_chats_tool_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/storage_move_test.dart test/service/window_geometry_test.dart test/service/library_upgrade_import_test.dart test/service/preference_sync_test.dart test/service/settings_source_preferences_test.dart test/service/book_settings_codec_test.dart test/service/chat_cleanup_sync_test.dart test/widgets/preference_sync_page_test.dart test/widgets/storage_settings_test.dart
+          flutter test --no-pub -r expanded test/service/storage_move_test.dart test/service/window_geometry_test.dart test/service/book_settings_codec_test.dart test/widgets/storage_settings_test.dart
 
-      - name: Check 2.0.17 continuous interaction, motion and background tasks on Windows
+      - name: Check continuous interaction, motion and background tasks on Windows
         shell: pwsh
         run: |
           flutter test --no-pub -r expanded test/service/chat_stream_usage_test.dart test/providers/storage_info_test.dart test/widgets/book_style_sliders_test.dart test/widgets/book_toc_title_filter_test.dart test/widgets/chat_motion_test.dart test/widgets/epub_battery_test.dart test/widgets/epub_controls_test.dart test/widgets/home_motion_test.dart test/widgets/home_navigation_test.dart test/widgets/notes_library_test.dart test/widgets/pdf_motion_test.dart test/widgets/reader_motion_test.dart test/widgets/reading_statistics_test.dart test/widgets/shelf_motion_test.dart test/widgets/statistics_motion_test.dart
@@ -513,9 +527,10 @@ jobs:
           mv app.exe "Anx-Reader-windows-${{ needs.meta.outputs.version }}.exe"
           ls -lh *.zip *.exe
 
-      - name: Upload Windows artifacts
+      - name: Stage Windows candidates for testing
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: windows-artifacts
           path: |
             build/windows/*.zip
@@ -545,6 +560,7 @@ jobs:
         if: ${{ always() && inputs.run_chat_benchmark }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: chat-windows-profile
           path: chat-windows-profile/
           if-no-files-found: error
@@ -556,6 +572,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -582,15 +600,17 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
           script: bash scripts/android_sync_handoff.sh send
-      - name: Save synthetic Android WebDAV snapshot for Windows
+      - name: Save synthetic Android cloud records for Windows
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: handoff-android-cloud
           path: handoff/android-cloud.json
           if-no-files-found: error
       - name: Save synthetic Android offline library for the return trip
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: handoff-android-local
           path: handoff/android-local.json
           if-no-files-found: error
@@ -603,6 +623,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -624,6 +646,7 @@ jobs:
         run: flutter test --no-pub -r expanded --dart-define=HANDOFF_WINDOWS=true test/service/sync_handoff_test.dart
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: handoff-windows-cloud
           path: handoff/windows-cloud.json
           if-no-files-found: error
@@ -636,6 +659,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -671,34 +696,128 @@ jobs:
           disable-animations: true
           script: bash scripts/android_sync_handoff.sh receive
 
-  publish-release:
-    name: Publish Fork Pre-release
-    needs: [meta, build-android, android-smoke-test, build-windows, android-handoff-return]
-    if: ${{ always() && inputs.publish_release && !failure() && !cancelled() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success') }}
-    runs-on: ubuntu-latest
-
+  windows-upgrade:
+    needs: [meta, build-windows]
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - name: Download built artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          pattern: '*-artifacts'
-          path: artifacts
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: windows-artifacts
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare the disposable loopback hub and Windows UI driver
+        shell: pwsh
+        run: |
+          python -m pip install pywinauto==0.6.9 psutil==7.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location server
+          dart pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - name: Upgrade 2.0.17, reopen the ZIP, sign in, verify WebView2 isolation and return offline
+        shell: pwsh
+        run: |
+          ./scripts/windows_upgrade_test.ps1 -Version '${{ needs.meta.outputs.version }}' -Build ${{ needs.meta.outputs.build_number }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PASS $env:GITHUB_SHA · 2.0.17 to ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }} · installed and portable Windows, offline records, cloud progress and WebView2 profiles" >> $env:GITHUB_STEP_SUMMARY
 
-      - name: List artifacts to publish
+  browser-migration:
+    needs: meta
+    if: ${{ inputs.build_android && inputs.build_windows && inputs.run_android_smoke_test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Match the self-hosted web dependency resolver
+        run: npm install -g pnpm@12.31.0
+      - name: Prepare the local browser and disposable library server
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
+          (cd server && dart pub get --enforce-lockfile)
+          pnpm --dir web_client install --frozen-lockfile
+      - name: Verify web tests and the deployed Vite reader assets
         shell: bash
-        run: find artifacts -maxdepth 3 -type f -ls
+        run: |
+          pnpm --dir web_client run test
+          pnpm --dir web_client run build
+          node scripts/check_web_reader_assets.mjs | tee "$RUNNER_TEMP/assets.log"
+          grep -F 'PASS ' "$RUNNER_TEMP/assets.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check device, permission, service profile and library selection changes
+        run: |
+          flutter test --no-pub -r expanded test/service/cloud_devices_test.dart test/service/cloud_permissions_test.dart test/service/cloud_service_profile_test.dart test/widgets/saved_libraries_test.dart test/widgets/library_copy_picker_test.dart
+      - name: Migrate a synthetic legacy library through phone, Chrome and desktop and restore a second backup
+        shell: bash
+        run: |
+          CHROME="$(command -v google-chrome)"
+          export CHROME
+          flutter test --no-pub -r expanded test/service/cloud_sync_test.dart \
+            --plain-name 'legacy TXT through phone, real web and new desktop survives a second backup' | tee "$RUNNER_TEMP/triad.log"
+          grep -Fo 'PASS new desktop, original phone and empty restored library share chapter, four posts, time, assets and chat attachment' "$RUNNER_TEMP/triad.log" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Create GitHub Pre-release
-        uses: softprops/action-gh-release@v2
+  safari-reader:
+    needs: meta
+    if: ${{ inputs.build_android && inputs.build_windows && inputs.run_android_smoke_test }}
+    uses: ./.github/workflows/check-safari.yaml
+
+  verify-delivery:
+    name: Verify the six tested packages without publishing
+    needs: [meta, android-smoke-test, android-handoff-return, windows-upgrade, browser-migration, safari-reader]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
         with:
-          tag_name: ${{ needs.meta.outputs.release_tag }}
-          target_commitish: ${{ github.sha }}
-          name: "Anx Reader ${{ needs.meta.outputs.version }} (Fork Build)"
-          body: |
-            Automated fork build from `${{ github.ref_name }}` (`${{ github.sha }}`).
-
-            - Android: arm64-v8a / armeabi-v7a / x86_64 / universal APK
-            - Windows: Portable `.zip` & Inno Setup `.exe` installer
-          prerelease: true
-          files: |
-            artifacts/*/*
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-artifacts
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: packages
+      - name: Inspect final downloads and record commit, version, certificate and hashes
+        shell: bash
+        run: |
+          python3 scripts/verify_fork_artifacts.py packages "${{ needs.meta.outputs.version }}" "${{ needs.meta.outputs.build_number }}" --all > "$RUNNER_TEMP/package-report"
+          {
+            echo "### $GITHUB_SHA · ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }}"
+            echo 'Android signer pinned to 2.0.17. Windows installer and reader checked as unsigned.'
+            echo '```'
+            cat "$RUNNER_TEMP/package-report"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/package-report.md"
+      - name: Keep the package verification report separate from the six files
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package-report.md
+          if-no-files-found: error
+      - name: Keep the six verified packages in one workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.build_number }}-attempt-${{ github.run_attempt }}
+          path: packages/Anx-Reader-*
+          compression-level: 0
+          if-no-files-found: error

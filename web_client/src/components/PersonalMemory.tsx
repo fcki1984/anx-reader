@@ -1,0 +1,525 @@
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import {
+  clearPending,
+  pendingMerges,
+  rejectedMerge,
+  finishMerge,
+  lastUsed,
+  localMemory,
+  memoryEvent,
+  memoryModels,
+  memoryReport,
+  memorySettings,
+  mergeReceipt,
+  restoreMemory,
+  saveLocalMemory,
+  saveMemorySettings,
+  settingsKey,
+  stopPendingMemory,
+  writeMemories,
+  type MemoryItem,
+} from '../api/personalMemory';
+
+const button =
+  'min-h-10 rounded-xl border border-[var(--anx-outline-variant)] px-3 py-1 text-sm disabled:opacity-45';
+const field =
+  'w-full min-w-0 rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2 text-sm';
+const row = 'flex flex-wrap items-center gap-2';
+const defaults = '仅选择明确表达我本人长期阅读偏好、学习目标或反复遇到的困难的完整原句。';
+export function useMemoryChanges() {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const update = () => refresh((n) => n + 1);
+    window.addEventListener(memoryEvent, update);
+    window.addEventListener('storage', update);
+    return () => {
+      window.removeEventListener(memoryEvent, update);
+      window.removeEventListener('storage', update);
+    };
+  }, []);
+}
+
+export function AutomaticMemory() {
+  useMemoryChanges();
+  const [values, set] = useState(memorySettings);
+  useEffect(() => {
+    const refresh = (e: StorageEvent) => {
+      if (e.key === settingsKey() || e.key === null) {
+        set(memorySettings());
+        show('设置已在其他标签页更新');
+      }
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, []);
+  const [status, show] = useState('');
+  const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
+  const models = memoryModels(services.data?.ai?.providers ?? []);
+  const valid = models.some((m) => m.route === values.route);
+  const report = memoryReport();
+  return (
+    <section className="anx-panel p-4">
+      <details>
+        <summary className="cursor-pointer font-semibold">自动记忆 · 仅此浏览器和当前库</summary>
+        <p className="mt-2 text-sm">
+          额外请求所选模型，可能产生费用。只提交本次发言的候选原句和筛选规则。最多保存三条原句到当前云库。附图、附带选文或已有记忆时跳过。不会自动把记忆加入其他对话。
+        </p>
+        <form
+          className="mt-3 grid gap-3 text-sm"
+          onChange={() => show('')}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              saveMemorySettings({ ...values, rules: values.rules.trim() });
+            } catch {
+              show('此浏览器无法保存设置');
+              return;
+            }
+            try {
+              await stopPendingMemory();
+              show('已保存自动记忆设置');
+            } catch {
+              show('设置已保存，但未能确认旧的提取是否已停止。请检查最近的记忆。');
+            }
+          }}
+        >
+          <label>
+            记忆模型
+            <select
+              className={field}
+              value={values.route}
+              onChange={(e) => set({ ...values, route: e.target.value, enabled: false })}
+            >
+              <option value="">请选择模型</option>
+              {values.route && !valid && <option value={values.route}>原模型或地址已变化，请重新选择</option>}
+              {models.map((m) => (
+                <option key={m.route} value={m.route}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            记忆推理强度
+            <select
+              className={field}
+              value={values.effort}
+              onChange={(e) => set({ ...values, effort: e.target.value })}
+            >
+              {['auto', 'low', 'medium', 'high'].map((v, i) => (
+                <option key={v} value={v}>
+                  {['自动', '低', '中', '高'][i]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            自动记忆规则
+            <textarea
+              className={field}
+              rows={4}
+              maxLength={1000}
+              value={values.rules}
+              placeholder={defaults}
+              onChange={(e) => set({ ...values, rules: e.target.value })}
+            />
+          </label>
+          <small>
+            留空采用默认规则。不得保存引文、敏感信息或拒绝记录的内容。推理强度仅对支持该参数的模型生效。
+          </small>
+          <div className={row}>
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                set({ ...values, rules: '' });
+                show('保存后恢复默认规则');
+              }}
+            >
+              恢复默认规则
+            </button>
+            <label>
+              <input
+                type="checkbox"
+                checked={values.enabled}
+                disabled={!valid && !values.enabled}
+                onChange={(e) => set({ ...values, enabled: e.target.checked })}
+              />{' '}
+              开启自动记忆
+            </label>
+            <button type="submit" className={button} disabled={values.enabled && !valid}>
+              保存自动记忆设置
+            </button>
+          </div>
+          {status && <span role="status">{status}</span>}
+        </form>
+        {report.time && (
+          <p className="mt-2 text-sm">
+            上次检查 · {new Date(report.time).toLocaleString()} · {report.status}
+          </p>
+        )}
+        <p className="text-sm">
+          本机记录的调用 {report.calls} · 输入 {report.inputTokens ?? '未知'} · 输出{' '}
+          {report.outputTokens ?? '未知'} · 缓存命中 {report.cacheReadTokens ?? '未知'}
+        </p>
+      </details>
+    </section>
+  );
+}
+
+type Editing = { items: MemoryItem[]; text: string; tags: string; source: string; paused: boolean };
+const createId = () => String(Date.now() * 1000 + (crypto.getRandomValues(new Uint16Array(1))[0] % 1000));
+
+export function PersonalMemory({ sessionId }: { sessionId?: string }) {
+  useMemoryChanges();
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ['readingData', 'memories'],
+    queryFn: () => api.listReadingData<MemoryItem['data']>('memories'),
+  });
+  const [edit, setEdit] = useState<Editing>();
+  const [term, search] = useState('');
+  const [filter, choose] = useState('all');
+  const [usedOnly, limit] = useState(false);
+  const used = sessionId ? lastUsed(sessionId) : [];
+  const [selected, select] = useState<MemoryItem[]>([]);
+  const [busy, working] = useState(false);
+  const [error, warn] = useState('');
+  const list = (query.data?.items ?? [])
+    .filter((m) => {
+      const local = localMemory(m.id);
+      return (
+        (!usedOnly || used.includes(m.id)) &&
+        (filter === 'all' || (filter === 'paused') === !!local.paused) &&
+        [m.data.text, ...m.data.tags, local.source ?? '', local.automatic ? '自动记忆' : ''].some((s) =>
+          s.toLowerCase().includes(term.trim().toLowerCase()),
+        )
+      );
+    })
+    .sort((a, b) => Number(b.id) - Number(a.id));
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    warn('');
+    working(true);
+    try {
+      await action();
+      select([]);
+      setEdit(undefined);
+    } catch (e) {
+      warn(e instanceof Error ? e.message : '保存失败，请刷新后核对。');
+    } finally {
+      working(false);
+      void client.invalidateQueries({ queryKey: ['readingData', 'memories'] });
+    }
+  };
+  function start(items: MemoryItem[]) {
+    const first = items.length === 1 ? localMemory(items[0].id) : undefined;
+    setEdit({
+      items,
+      text: items.map((m) => m.data.text).join('\n'),
+      tags: [...new Set(items.flatMap((m) => m.data.tags))].join(', '),
+      source: first?.source ?? (items.length > 1 ? '手动合并' : items.length ? '' : '手动添加'),
+      paused: items.some((m) => localMemory(m.id).paused),
+    });
+    warn('');
+  }
+  async function save(form: Editing) {
+    const scope = settingsKey();
+    const id = form.items.length === 1 ? form.items[0].id : createId();
+    const data = {
+      text: form.text.trim(),
+      tags: [
+        ...new Set(
+          form.tags
+            .split(/[,，]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ],
+    };
+    const local = { ...localMemory(id), paused: form.paused, source: form.source.trim() };
+    if (form.items.length > 1) {
+      const receipt = mergeReceipt(form.items, local);
+      try {
+        const result = await writeMemories([
+          { id, data },
+          ...form.items.map((m) => ({ id: m.id, revision: m.revision, data: null })),
+        ]);
+        if (settingsKey() === scope) finishMerge(id, receipt, result.revisions);
+      } catch (error) {
+        rejectedMerge(receipt, error);
+        throw error;
+      }
+    } else {
+      await writeMemories([{ id, data, revision: form.items[0]?.revision }]);
+      if (settingsKey() === scope) saveLocalMemory(id, local);
+    }
+  }
+  const pause = (items: MemoryItem[], paused: boolean) =>
+    void run(async () => {
+      for (const m of items) saveLocalMemory(m.id, { ...localMemory(m.id), paused });
+    });
+  const forget = (items: MemoryItem[]) => {
+    if (
+      !window.confirm(
+        '从当前云库忘记下列记忆？同步这些记忆的设备也会移除它们。合并前的记录一并删除，已有的对话和笔记保留。\n\n' +
+          items.map((m) => m.data.text).join('\n\n'),
+      )
+    )
+      return;
+    void run(async () => {
+      const scope = settingsKey();
+      await writeMemories(items.map((m) => ({ id: m.id, data: null, revision: m.revision })));
+      if (settingsKey() === scope) for (const m of items) saveLocalMemory(m.id);
+    });
+  };
+  return (
+    <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
+      <p>
+        正文和标签保存在当前云库。来源、暂停和合并前的原文仅留此浏览器。清除站点数据会失去撤回记录。只有在对话中明确选择，才会把该记忆交给模型。
+      </p>
+      {!busy &&
+        pendingMerges().map(({ key, originals }) => (
+          <details key={key}>
+            <summary className="cursor-pointer">
+              合并结果待核对，查看本机保留的 {originals.length} 条原记录
+            </summary>
+            <p>请刷新后检查云库。需要时可复制下方原文重新添加。移除本机副本不会更改云库。</p>
+            {originals.map((o) => (
+              <div key={o.id} className="whitespace-pre-wrap border-t py-2">
+                {o.data.text}
+                <div>{[o.local.source, ...o.data.tags].filter(Boolean).join(' · ')}</div>
+              </div>
+            ))}
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                if (window.confirm('已经核对合并结果并保留了需要的原文？')) clearPending(key);
+              }}
+            >
+              移除本机副本
+            </button>
+          </details>
+        ))}
+      <input
+        className={field}
+        type="search"
+        aria-label="搜索记忆"
+        placeholder="搜索正文、标签或来源"
+        value={term}
+        onChange={(e) => {
+          search(e.target.value);
+          select([]);
+        }}
+      />
+      <div className={row}>
+        {sessionId && (used.length > 0 || usedOnly) && (
+          <label>
+            <input
+              type="checkbox"
+              checked={usedOnly}
+              onChange={(e) => {
+                limit(e.target.checked);
+                select([]);
+              }}
+            />{' '}
+            仅看本机最近一轮用过的记忆
+          </label>
+        )}
+        {['全部', '已启用', '已暂停'].map((label, i) => {
+          const flag = ['all', 'enabled', 'paused'][i];
+          return (
+            <button
+              type="button"
+              className={button}
+              key={flag}
+              aria-pressed={filter === flag}
+              onClick={() => {
+                choose(flag);
+                select([]);
+              }}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {!edit && (
+        <div className={row}>
+          {!selected.length ? (
+            <button type="button" className={button} onClick={() => start([])}>
+              新增记忆
+            </button>
+          ) : (
+            <>
+              <span>已选 {selected.length} 条</span>
+              <button
+                type="button"
+                className={button}
+                onClick={() => select(list.filter((m) => !m.hasConflict && !!m.revision))}
+              >
+                全选当前结果
+              </button>
+              <button
+                type="button"
+                className={button}
+                disabled={selected.length < 2}
+                onClick={() => start(selected)}
+              >
+                合并记忆
+              </button>
+              <button type="button" className={button} onClick={() => pause(selected, true)}>
+                暂停所选
+              </button>
+              <button type="button" className={button} onClick={() => pause(selected, false)}>
+                启用所选
+              </button>
+              <button type="button" className={button} onClick={() => forget(selected)}>
+                忘记所选
+              </button>
+              <button type="button" className={button} onClick={() => select([])}>
+                取消选择
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {edit && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => save(edit));
+          }}
+        >
+          <label>
+            记忆内容（{edit.text.length}/500）
+            <textarea
+              className={field}
+              rows={4}
+              maxLength={500}
+              required
+              value={edit.text}
+              onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+            />
+          </label>
+          <label>
+            记忆标签
+            <input
+              className={field}
+              value={edit.tags}
+              onChange={(e) => setEdit({ ...edit, tags: e.target.value })}
+            />
+          </label>
+          <label>
+            本机来源
+            <input
+              className={field}
+              maxLength={200}
+              value={edit.source}
+              onChange={(e) => setEdit({ ...edit, source: e.target.value })}
+            />
+          </label>
+          <label className="block">
+            <input
+              type="checkbox"
+              checked={!edit.paused}
+              onChange={(e) => setEdit({ ...edit, paused: !e.target.checked })}
+            />
+            允许在本机选用
+          </label>
+          <div className={row}>
+            <button className={button} disabled={!edit.text.trim() || edit.text.length > 500}>
+              {edit.items.length > 1 ? '确认合并' : '保存记忆'}
+            </button>
+            <button className={button} type="button" onClick={() => setEdit(undefined)}>
+              取消编辑
+            </button>
+          </div>
+        </form>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {query.isError && (
+        <button type="button" onClick={() => void query.refetch()}>
+          加载失败，重新读取记忆
+        </button>
+      )}
+      {query.isSuccess && !list.length && <p>没有匹配的记忆</p>}
+      {list.map((m) => {
+        const local = localMemory(m.id);
+        const originals = local.originals;
+        const date = new Date(Number(m.id) / 1000);
+        return (
+          <article className="space-y-1 rounded-xl border p-3" key={m.id}>
+            <label className="flex items-start gap-2 whitespace-pre-wrap">
+              <input
+                type="checkbox"
+                className="mt-1 shrink-0"
+                disabled={!!edit || m.hasConflict || !m.revision}
+                checked={selected.some((s) => s.id === m.id)}
+                onChange={(e) =>
+                  select(e.target.checked ? [...selected, m] : selected.filter((s) => s.id !== m.id))
+                }
+              />
+              {m.data.text}
+            </label>
+            <small>
+              {[
+                local.paused ? '已暂停' : '已启用',
+                local.automatic ? '自动记忆' : '',
+                local.source === '自动记忆' ? '' : local.source,
+                date.toLocaleDateString(),
+                ...m.data.tags,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </small>
+            {local.session && (
+              <a className="ml-1 underline" href={'/ai?session=' + encodeURIComponent(local.session)}>
+                来源会话
+              </a>
+            )}
+            {m.hasConflict ? (
+              <p>请在原生端核对冲突</p>
+            ) : (
+              !edit &&
+              selected.length === 0 && (
+                <div className={row}>
+                  <button type="button" className={button} onClick={() => start([m])}>
+                    编辑
+                  </button>
+                  <button type="button" className={button} onClick={() => pause([m], !local.paused)}>
+                    {local.paused ? '启用' : '暂停'}
+                  </button>
+                  {originals?.length && (
+                    <button
+                      type="button"
+                      className={button}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            '撤回合并将移除当前合并内容并恢复下列原文。\n\n' +
+                              originals.map((o) => o.data.text).join('\n\n'),
+                          )
+                        )
+                          void run(() => restoreMemory(m));
+                      }}
+                    >
+                      撤回合并
+                    </button>
+                  )}
+                  <button type="button" className={button} onClick={() => forget([m])}>
+                    忘记
+                  </button>
+                </div>
+              )
+            )}
+          </article>
+        );
+      })}
+    </fieldset>
+  );
+}

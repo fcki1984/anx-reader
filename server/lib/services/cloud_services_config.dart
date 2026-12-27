@@ -1,10 +1,193 @@
+import 'dart:convert';
+import 'package:anx_sync_core/ai_request_queue.dart';
+import 'package:anx_sync_core/pdf_mineru.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
 import '../db/cloud_database.dart';
+import 'service_vault.dart';
+
+class ServicesChanged implements Exception {
+  const ServicesChanged();
+}
 
 /// Server-side storage & masking for AI, Translation, and Online TTS service
-/// configurations. Raw API keys remain strictly inside SQLite on the server
-/// and are never returned to browsers.
+/// configurations. The sealed payload and server key are stored separately.
 class CloudServicesConfigStore {
-  CloudServicesConfigStore({required this.db});
+  CloudServicesConfigStore({required this.db, required this.vault}) {
+    final data = db.getPreferenceGroup(prefGroup)?['payload'];
+    if (data is Map && !data.containsKey('sealed')) {
+      db.setPrivateServiceConfig(vault.seal(Map<String, dynamic>.from(data)));
+    }
+  }
+
+  final ServiceVault vault;
+
+  // A shared scene change may redirect AI translation without modifying a key.
+  int get revision => db.db.select('''
+    SELECT COALESCE(MAX(server_seq),0) AS rev FROM user_preferences
+    WHERE pref_group IN ('_cloud_services','group_ai')
+  ''').single['rev'] as int;
+  bool accepts(String? version) =>
+      version == null || version == revision.toString();
+
+  // Scoped to this library. Store only key IDs in the affinity cache.
+  final _cursor = <String, int>{};
+  final _affinity = <(String, String), String>{};
+  late final _queue = AiRequestQueue(
+    limit: () => (loadRawConfig()['ai']['rpm'] as int?) ?? 0,
+    onWait: (_) {},
+  );
+
+  void checkProvider(Map provider) {
+    if (provider['_revision'] != revision) throw const ServicesChanged();
+  }
+
+  /// Reserve once per generation, not for each step of the same tool loop.
+  Future<String> acquire(Map provider,
+      {String? affinity, Future<void>? abort, bool Function()? allowed}) async {
+    final expected = provider['_revision'];
+    var cancelled = false;
+    abort?.then((_) => cancelled = true,
+        onError: (Object _) => cancelled = true);
+    bool current() =>
+        !cancelled && expected == revision && (allowed?.call() ?? true);
+    if (!current() || !await _queue.enter(current) || !current())
+      throw const ServicesChanged();
+    final slots = provider['apiKeys'] as List? ?? const [];
+    final keys = <String, String>{
+      if ((provider['apiKey'] as String?)?.isNotEmpty == true &&
+          provider['primaryEnabled'] != false)
+        'primary': provider['apiKey'],
+      for (final m in slots)
+        if (m['enabled'] != false && (m['key'] as String).isNotEmpty)
+          m['id']: m['key'],
+    };
+    if (keys.isEmpty) {
+      if (slots.isNotEmpty || provider['primaryEnabled'] == false)
+        throw const ServicesChanged();
+      return ''; // Explicitly keyless, e.g. a local inference server.
+    }
+    final id = provider['id'] as String;
+    final session = (affinity ?? '').isEmpty ? null : (id, affinity!);
+    if (session != null) {
+      final last = _affinity.remove(session);
+      if (last != null && keys.containsKey(last)) {
+        _affinity[session] = last;
+        return keys[last]!;
+      }
+    }
+    final i = (_cursor[id] ?? 0) % keys.length;
+    final slot = keys.keys.elementAt(i);
+    _cursor[id] = (i + 1) % keys.length;
+    if (session != null) {
+      if (_affinity.length >= 128) _affinity.remove(_affinity.keys.first);
+      _affinity[session] = slot;
+    }
+    return keys[slot]!;
+  }
+
+  static String _validateUrl(Object? raw, {bool query = false}) {
+    final value = (raw as String? ?? '').trim();
+    if (value.isEmpty) return value;
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !{'https', 'http'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        RegExp(r'[\s\\]').hasMatch(value) ||
+        (uri.hasQuery &&
+            (!query ||
+                uri.queryParameters.keys.any((k) => RegExp(
+                        r'key|auth|token|secret|pass|sign|credential',
+                        caseSensitive: false)
+                    .hasMatch(k))))) {
+      throw const FormatException('Invalid service address');
+    }
+    return value;
+  }
+
+  static List<Map<String, dynamic>> _mergeKeys(
+      Map input, Map? previous, bool sameTarget) {
+    final old = (previous?['apiKeys'] as List? ?? const []).whereType<Map>();
+    final items = input['apiKeys'];
+    if (items == null)
+      return sameTarget
+          ? [for (final p in old) Map<String, dynamic>.from(p)]
+          : [];
+    if (items is! List || items.length > 128)
+      throw const FormatException('Invalid keys');
+    final byId = {for (final p in old) p['id']: p};
+    final seen = <String>{'primary'};
+    return items.map((item) {
+      if (item is! Map) throw const FormatException('Invalid key');
+      final id = (item['id'] as String? ?? '').trim();
+      if (id.isEmpty || id.length > 128 || !seen.add(id))
+        throw const FormatException('Duplicate key ID');
+      final value = (item['key'] as String? ?? '').trim();
+      if (value.contains(RegExp(r'[\r\n]')))
+        throw const FormatException('Invalid key');
+      final key = item['clearApiKey'] == true
+          ? ''
+          : value.isNotEmpty && !value.contains('••')
+              ? value
+              : sameTarget
+                  ? (byId[id]?['key'] ?? '')
+                  : '';
+      return <String, dynamic>{
+        'id': id,
+        'label': (item['label'] as String? ?? '').trim(),
+        'enabled': item['enabled'] != false,
+        'key': key
+      };
+    }).toList();
+  }
+
+  static Map<String, dynamic> _overrides(dynamic raw, List<String> models,
+      {bool limit = false}) {
+    if (raw == null) return {};
+    if (raw is! Map) throw const FormatException('Invalid overrides');
+    final out = <String, dynamic>{};
+    for (final e in raw.entries) {
+      if (!models.contains(e.key)) continue;
+      final v = e.value;
+      if (limit
+          ? (v is! int || v < 1024 || v > 10000000)
+          : !const ['openai', 'responses', 'anthropic', 'gemini'].contains(v)) {
+        throw const FormatException('Invalid model override');
+      }
+      out[e.key] = v;
+    }
+    return out;
+  }
+
+  static String translationUrl(Map config) {
+    final base = (config['baseUrl'] ?? '').toString().trim();
+    if (base.isNotEmpty) return base;
+    return switch (config['provider']) {
+      'deepl' => (config['apiKey'] ?? '').toString().endsWith(':fx')
+          ? 'https://api-free.deepl.com/v2/translate'
+          : 'https://api.deepl.com/v2/translate',
+      'microsoft' => 'https://api.cognitive.microsofttranslator.com/translate',
+      'google' => 'https://translation.googleapis.com/language/translate/v2',
+      _ => ''
+    };
+  }
+
+  static const scenes = ['chat', 'inline', 'translate', 'ocr', 'title'];
+  static const efforts = ['', 'auto', 'low', 'medium', 'high'];
+
+  static List<String> _modelList(dynamic models, dynamic primary) {
+    if (models is! List || models.any((m) => m is! String)) {
+      throw const FormatException('Invalid model list');
+    }
+    return {
+      if (primary is String && primary.trim().isNotEmpty) primary.trim(),
+      for (final m in models.cast<String>())
+        if (m.trim().isNotEmpty) m.trim(),
+    }.toList();
+  }
 
   static const String prefGroup = '_cloud_services';
 
@@ -12,20 +195,11 @@ class CloudServicesConfigStore {
 
   static Map<String, dynamic> defaultConfig() => {
         'ai': {
-          'activeProviderId': 'openai-default',
-          'providers': [
-            {
-              'id': 'openai-default',
-              'name': 'OpenAI / 兼容接口',
-              'protocol': 'openai',
-              'baseUrl': 'https://api.openai.com/v1',
-              'apiKey': '',
-              'model': 'gpt-4o-mini',
-              'temperature': 0.4,
-              'maxTokens': 2048,
-            },
-          ],
+          'activeProviderId': '',
+          'providers': <Map<String, dynamic>>[],
         },
+        'search': {'baseUrl': '', 'apiKey': ''},
+        'mineru': {'baseUrl': 'https://mineru.net', 'apiKey': ''},
         'translate': {
           'provider': 'ai',
           'sourceLang': 'auto',
@@ -50,34 +224,98 @@ class CloudServicesConfigStore {
     final stored = db.getPreferenceGroup(prefGroup);
     final payload = stored?['payload'];
     if (payload is! Map) return defaultConfig();
-    return _deepNormalize(payload.cast<String, dynamic>());
+    return _deepNormalize(vault.open(payload.cast<String, dynamic>()));
   }
+
+  Future<bool> resetLockedConfig(String source) => db.writeTxn(() {
+        try {
+          loadRawConfig();
+          return false; // Another tab or the operator has already recovered it.
+        } on ServiceKeyUnavailable {
+          final original = db.getPreferenceGroup(prefGroup)!;
+          final next = vault.seal(defaultConfig());
+          // Keep the inaccessible ciphertext for the operator, outside public APIs.
+          db.upsertPreferenceInTxn(
+              prefGroup: '_locked_services_${original['serverSeq']}',
+              payload: Map<String, dynamic>.from(original['payload'] as Map),
+              hlc: db.nextServerHlc(nodeId: source),
+              sourceDevice: source);
+          db.upsertPreferenceInTxn(
+              prefGroup: prefGroup,
+              payload: next,
+              hlc: db.nextServerHlc(nodeId: source),
+              sourceDevice: source);
+          return true;
+        }
+      });
 
   Map<String, dynamic> loadMaskedConfig() {
     final raw = loadRawConfig();
     final ai = (raw['ai'] as Map).cast<String, dynamic>();
     final providers = (ai['providers'] as List? ?? const []).map((p) {
       final m = Map<String, dynamic>.from(p as Map);
+      // Availability must include the primary key even when secondary
+      // slots are present but disabled. Only then redact the secret.
+      m['available'] = _available(m);
       final key = (m.remove('apiKey') ?? '').toString();
+      m['apiKeys'] = [
+        for (final slot in (m['apiKeys'] as List? ?? const []))
+          {
+            'id': slot['id'],
+            'enabled': slot['enabled'],
+            'label': slot['label'],
+            'hasApiKey': (slot['key'] as String).isNotEmpty,
+          }
+      ];
       m['hasApiKey'] = key.isNotEmpty;
       m['apiKeyPreview'] = maskSecret(key);
       return m;
     }).toList();
 
     final translate = Map<String, dynamic>.from(raw['translate'] as Map);
+    final aiTranslation = translate['provider'] == 'ai';
+    final translator = aiTranslation ? forScene('translate') : null;
+    translate['effectiveBaseUrl'] = aiTranslation
+        ? (translator?['baseUrl'] ?? '')
+        : translationUrl(translate);
+    translate['effectiveProviderId'] = translator?['id'] ?? '';
+    translate['effectiveProtocol'] = translator?['protocol'] ?? '';
+    translate['effectiveModel'] = translator?['model'] ?? '';
     final tKey = (translate.remove('apiKey') ?? '').toString();
     translate['hasApiKey'] = tKey.isNotEmpty;
     translate['apiKeyPreview'] = maskSecret(tKey);
 
+    final search = raw['search'] as Map;
+    final mineru = raw['mineru'] as Map;
     final tts = Map<String, dynamic>.from(raw['tts'] as Map);
     final ttsKey = (tts.remove('apiKey') ?? '').toString();
     tts['hasApiKey'] = ttsKey.isNotEmpty;
     tts['apiKeyPreview'] = maskSecret(ttsKey);
 
     return {
+      'revision': revision,
       'ai': {
+        'rpm': ai['rpm'] ?? 0,
+        'scenes': {for (final scene in scenes) scene: _sceneDisplay(scene)},
+        'routes': {
+          for (final scene in scenes)
+            if (_choice(scene) case final Map choice)
+              scene: {'id': choice['providerId'], 'model': choice['model']}
+        },
+        'efforts': {
+          for (final scene in scenes)
+            if (_effort(scene) case final String effort) scene: effort,
+        },
         'activeProviderId': ai['activeProviderId'],
         'providers': providers,
+      },
+      'mineru': {
+        'baseUrl': mineru['baseUrl'],
+        'hasApiKey': (mineru['apiKey'] ?? '').toString().isNotEmpty
+      },
+      'search': {
+        'baseUrl': search['baseUrl'],
+        'hasApiKey': (search['apiKey'] ?? '').toString().isNotEmpty
       },
       'translate': translate,
       'tts': tts,
@@ -90,17 +328,20 @@ class CloudServicesConfigStore {
     required Map<String, dynamic> incoming,
     required String sourceDevice,
   }) async {
+    final before = revision;
+    if (incoming.containsKey('revision') && incoming['revision'] != before)
+      throw const ServicesChanged();
     final existing = loadRawConfig();
     final merged = Map<String, dynamic>.from(existing);
 
+    final changes = <String, String>{};
     if (incoming['ai'] is Map) {
       final inAi = (incoming['ai'] as Map).cast<String, dynamic>();
       final exAi = (existing['ai'] as Map).cast<String, dynamic>();
       final exProvidersById = <String, Map<String, dynamic>>{};
       for (final p in (exAi['providers'] as List? ?? const [])) {
         if (p is Map && p['id'] != null) {
-          exProvidersById[p['id'].toString()] =
-              Map<String, dynamic>.from(p);
+          exProvidersById[p['id'].toString()] = Map<String, dynamic>.from(p);
         }
       }
 
@@ -111,7 +352,17 @@ class CloudServicesConfigStore {
           final pMap = Map<String, dynamic>.from(rawP);
           final id = (pMap['id'] ?? '').toString().trim();
           if (id.isEmpty) continue;
+          if (nextProviders.any((p) => p['id'] == id)) {
+            throw const FormatException('Duplicate provider');
+          }
           final prev = exProvidersById[id];
+          final url = _validateUrl(pMap['baseUrl']);
+          final protocol = _normalizeProtocol(pMap['protocol']?.toString());
+          final sameTarget =
+              prev?['baseUrl'] == url && prev?['protocol'] == protocol;
+          final model = (pMap['model'] as String? ?? '').trim();
+          final models =
+              _modelList(pMap['models'] ?? prev?['models'] ?? [], model);
           final clearKey = pMap.remove('clearApiKey') == true;
           pMap.remove('hasApiKey');
           pMap.remove('apiKeyPreview');
@@ -121,16 +372,34 @@ class CloudServicesConfigStore {
           } else if (submittedKey.isNotEmpty && !submittedKey.contains('••')) {
             pMap['apiKey'] = submittedKey;
           } else {
-            pMap['apiKey'] = (prev?['apiKey'] ?? '').toString();
+            pMap['apiKey'] = sameTarget ? (prev?['apiKey'] ?? '') : '';
           }
           nextProviders.add({
             'id': id,
             'name': (pMap['name'] ?? id).toString().trim(),
-            'protocol': _normalizeProtocol(pMap['protocol']?.toString()),
-            'baseUrl': (pMap['baseUrl'] ?? '').toString().trim(),
+            'enabled': (pMap['enabled'] ?? prev?['enabled']) != false,
+            'protocol': protocol,
+            'baseUrl': url,
+            'primaryEnabled':
+                (pMap['primaryEnabled'] ?? prev?['primaryEnabled']) != false,
             'apiKey': pMap['apiKey'],
-            'model': (pMap['model'] ?? '').toString().trim(),
+            'apiKeys': _mergeKeys(pMap, prev, sameTarget),
+            'model': model,
+            if (pMap['models'] != null || prev?['models'] != null)
+              'models': models,
+            'modelProtocols': _overrides(
+                pMap['modelProtocols'] ?? prev?['modelProtocols'], models),
+            'modelContextLimits': _overrides(
+                pMap['modelContextLimits'] ?? prev?['modelContextLimits'],
+                models,
+                limit: true),
             'temperature': (pMap['temperature'] as num?)?.toDouble() ?? 0.4,
+            'contextLimit': switch (
+                pMap['contextLimit'] ?? prev?['contextLimit']) {
+              int value when value >= 1024 && value <= 10000000 => value,
+              null => 256000,
+              _ => throw const FormatException('Invalid context limit')
+            },
             'maxTokens': (pMap['maxTokens'] as num?)?.toInt() ?? 2048,
           });
         }
@@ -140,28 +409,100 @@ class CloudServicesConfigStore {
         }
       }
 
-      final activeId = (inAi['activeProviderId'] ??
-              exAi['activeProviderId'] ??
-              (nextProviders.isNotEmpty ? nextProviders.first['id'] : ''))
-          .toString();
+      final activeId =
+          (inAi['activeProviderId'] ?? exAi['activeProviderId'] ?? '')
+              .toString();
+      final routes = inAi['routes'] ?? const {};
+      final levels = inAi['efforts'] ?? const {};
+      if (routes is! Map ||
+          levels is! Map ||
+          [...routes.keys, ...levels.keys].any((k) => !scenes.contains(k))) {
+        throw const FormatException('Unknown scene');
+      }
+      for (final item in routes.entries) {
+        final value = item.value;
+        final name = 'aiRoute_${item.key}';
+        if (value == null) {
+          changes[name] = '';
+          continue;
+        }
+        if (value is! Map ||
+            value['id'] is! String ||
+            value['model'] is! String ||
+            !nextProviders.any((p) =>
+                p['id'] == value['id'] &&
+                (p['model'] == value['model'] ||
+                    (p['models'] as List?)?.contains(value['model']) ==
+                        true)) ||
+            (value['model'] as String).trim().isEmpty) {
+          throw const FormatException('Invalid scene selection');
+        }
+        changes[name] =
+            jsonEncode({'providerId': value['id'], 'model': value['model']});
+      }
+      for (final level in levels.entries) {
+        if (!efforts.contains(level.value))
+          throw const FormatException('Unknown effort');
+        changes['aiEffort_${level.key}'] = level.value;
+      }
+      final rpm = inAi['rpm'] ?? exAi['rpm'] ?? 0;
+      if (rpm is! int || rpm < 0 || rpm > 100000)
+        throw const FormatException('Invalid RPM');
       merged['ai'] = {
+        'rpm': rpm,
         'activeProviderId': activeId,
         'providers': nextProviders,
       };
     }
 
+    for (final service in ['search', 'mineru']) {
+      final patch = incoming[service];
+      if (patch is! Map) continue;
+      final old = existing[service] as Map;
+      final url = (patch['baseUrl'] ?? old['baseUrl']).toString().trim();
+      final key = (patch['apiKey'] ?? '').toString().trim();
+      if (service == 'mineru' && url.isNotEmpty) {
+        if (!MineruClient.validConfig(
+            url: url, token: key, requireToken: false)) {
+          throw const FormatException('Invalid OCR endpoint');
+        }
+      }
+      merged[service] = {
+        'baseUrl': url,
+        'apiKey': patch['clearApiKey'] == true
+            ? ''
+            : key.isNotEmpty
+                ? key
+                : url == old['baseUrl']
+                    ? old['apiKey']
+                    : ''
+      };
+    }
     if (incoming['translate'] is Map) {
       final inTr = Map<String, dynamic>.from(incoming['translate'] as Map);
       final exTr = Map<String, dynamic>.from(existing['translate'] as Map);
       final clearKey = inTr.remove('clearApiKey') == true;
-      inTr.remove('hasApiKey');
+      inTr.removeWhere((k, v) => !{
+            'provider',
+            'sourceLang',
+            'targetLang',
+            'baseUrl',
+            'region',
+            'defaultMode',
+            'stackedMobile',
+            'apiKey'
+          }.contains(k));
+      if (inTr.containsKey('baseUrl'))
+        inTr['baseUrl'] = _validateUrl(inTr['baseUrl'], query: true);
       inTr.remove('apiKeyPreview');
       final submittedKey = (inTr['apiKey'] ?? '').toString().trim();
       final nextKey = clearKey
           ? ''
           : (submittedKey.isNotEmpty && !submittedKey.contains('••')
               ? submittedKey
-              : (exTr['apiKey'] ?? '').toString());
+              : _sameTarget(exTr, inTr, 'provider')
+                  ? (exTr['apiKey'] ?? '').toString()
+                  : '');
       merged['translate'] = {
         ...exTr,
         ...inTr,
@@ -173,14 +514,26 @@ class CloudServicesConfigStore {
       final inTts = Map<String, dynamic>.from(incoming['tts'] as Map);
       final exTts = Map<String, dynamic>.from(existing['tts'] as Map);
       final clearKey = inTts.remove('clearApiKey') == true;
-      inTts.remove('hasApiKey');
+      inTts.removeWhere((k, v) => !{
+            'engine',
+            'instructions',
+            'model',
+            'voice',
+            'speed',
+            'baseUrl',
+            'apiKey'
+          }.contains(k));
+      if (inTts.containsKey('baseUrl'))
+        inTts['baseUrl'] = _validateUrl(inTts['baseUrl'], query: true);
       inTts.remove('apiKeyPreview');
       final submittedKey = (inTts['apiKey'] ?? '').toString().trim();
       final nextKey = clearKey
           ? ''
           : (submittedKey.isNotEmpty && !submittedKey.contains('••')
               ? submittedKey
-              : (exTts['apiKey'] ?? '').toString());
+              : _sameTarget(exTts, inTts, 'engine')
+                  ? (exTts['apiKey'] ?? '').toString()
+                  : '');
       merged['tts'] = {
         ...exTts,
         ...inTts,
@@ -189,15 +542,152 @@ class CloudServicesConfigStore {
     }
 
     final seq = await db.writeTxn(() {
+      if (revision != before) throw const ServicesChanged();
+      if (changes.isNotEmpty) {
+        final current =
+            db.getPreferenceGroup('group_ai')?['payload'] as Map? ?? {};
+        final entries =
+            Map<String, dynamic>.from(current['entries'] as Map? ?? {});
+        final stamp = db.nextServerHlc(nodeId: sourceDevice);
+        for (final change in changes.entries) {
+          final old = entries[change.key];
+          final value = jsonEncode(change.value);
+          // A user picking an explicit destination resolves only this field.
+          entries[change.key] = (old is Map
+                  ? ThoughtVersions.fromJson(old).write(stamp, value)
+                  : ThoughtVersions.initial(stamp, value))
+              .toJson();
+        }
+        db.upsertPreferenceInTxn(
+            prefGroup: 'group_ai',
+            payload: {
+              ...current,
+              'version': 1,
+              'device': sourceDevice,
+              'entries': entries
+            },
+            hlc: stamp,
+            sourceDevice: sourceDevice);
+      }
       final hlc = db.nextServerHlc(nodeId: sourceDevice);
       return db.upsertPreferenceInTxn(
         prefGroup: prefGroup,
-        payload: merged,
+        payload: vault.seal(merged),
         hlc: hlc,
         sourceDevice: sourceDevice,
       );
     });
     return (seq, loadMaskedConfig());
+  }
+
+  String? readAiPreference(String key, {bool strict = false}) {
+    final group = db.getPreferenceGroup('group_ai')?['payload'];
+    final entries = group is Map ? group['entries'] : null;
+    if (entries is Map && entries.containsKey(key)) {
+      final versions = ThoughtVersions.fromJson(entries[key] as Map);
+      if (versions.pending) {
+        if (strict) throw const FormatException('Conflicting scene selection');
+        return null;
+      }
+      if (versions.deleted || versions.visible == null) return null;
+      final value = jsonDecode(versions.visible!);
+      if (value is String) return value;
+      if (strict) throw const FormatException('Invalid scene selection');
+      return null;
+    }
+    final legacy = db.getPreferenceGroup('legacy_settings')?['payload'];
+    final item = legacy is Map && legacy['entries'] is Map
+        ? legacy['entries'][key]
+        : null;
+    final entry = item is Map ? item['entry'] : null;
+    return entry is Map && entry['value'] is String ? entry['value'] : null;
+  }
+
+  Map<String, String>? _choice(String scene, {bool strict = false}) {
+    try {
+      final route = readAiPreference('aiRoute_$scene', strict: strict);
+      if (route == null || route.isEmpty) return null;
+      final item = jsonDecode(route);
+      if (item case {'providerId': String id, 'model': String model}
+          when id.trim().isNotEmpty && model.trim().isNotEmpty) {
+        return {'providerId': id, 'model': model};
+      }
+      throw const FormatException('Invalid scene selection');
+    } on FormatException {
+      if (strict) rethrow;
+      return null;
+    } on TypeError {
+      if (strict) rethrow;
+      return null;
+    }
+  }
+
+  String? _effort(String scene) {
+    final level = readAiPreference('aiEffort_$scene');
+    return level == 'auto' || level == '' || !efforts.contains(level)
+        ? null
+        : level;
+  }
+
+  // Never send material to a default service if a specific selection is missing.
+  Map<String, dynamic>? forScene(String scene) {
+    try {
+      final choice = _choice(scene, strict: true);
+      final provider = resolveAiProvider(providerId: choice?['providerId']);
+      if (provider == null) return null;
+      final model = choice?['model'] ?? provider['model'];
+      // Pre-catalogue configurations may use arbitrary compatible gateway aliases.
+      if (model is! String ||
+          model.trim().isEmpty ||
+          provider['models'] is List &&
+              !(provider['models'] as List).contains(model)) return null;
+      return {
+        ...forModel(provider, model),
+        if (_effort(scene) case final String effort) 'effort': effort
+      };
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Map<String, dynamic>? modelChoice(String encoded) {
+    final pair = jsonDecode(encoded);
+    if (pair is! List ||
+        pair.length != 2 ||
+        pair[0] is! String ||
+        pair[1] is! String ||
+        (pair[0] as String).isEmpty) return null;
+    final provider = resolveAiProvider(providerId: pair[0]);
+    if (provider == null ||
+        (provider['model'] != pair[1] &&
+            (provider['models'] as List?)?.contains(pair[1]) != true))
+      return null;
+    return forModel(provider, pair[1]);
+  }
+
+  static Map<String, dynamic> forModel(
+          Map<String, dynamic> provider, String model) =>
+      {
+        ...provider,
+        'model': model,
+        'protocol': provider['modelProtocols']?[model] ??
+            provider['_defaultProtocol'] ??
+            provider['protocol'],
+        'contextLimit': provider['modelContextLimits']?[model] ??
+            provider['_defaultLimit'] ??
+            provider['contextLimit'] ??
+            256000,
+      };
+
+  Map<String, String>? _sceneDisplay(String scene) {
+    final provider = forScene(scene);
+    if (provider == null) return null;
+    return {
+      'id': provider['id']?.toString() ?? '',
+      'model': provider['model']?.toString() ?? ''
+    };
   }
 
   Map<String, dynamic>? resolveAiProvider({String? providerId}) {
@@ -208,25 +698,47 @@ class CloudServicesConfigStore {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
     if (providers.isEmpty) return null;
-    final wanted =
-        (providerId != null && providerId.isNotEmpty)
-            ? providerId
-            : (ai['activeProviderId']?.toString() ?? '');
+    final wanted = (providerId != null && providerId.isNotEmpty)
+        ? providerId
+        : (ai['activeProviderId']?.toString() ?? '');
     for (final p in providers) {
-      if (p['id']?.toString() == wanted) return p;
+      if (p['id']?.toString() != wanted || p['enabled'] == false) continue;
+      if (!_available(p)) return null;
+      return forModel({
+        ...p,
+        '_revision': revision,
+        '_defaultProtocol': p['protocol'] ?? 'openai',
+        '_defaultLimit': p['contextLimit'] ?? 256000
+      }, p['model'] ?? '');
     }
-    return providers.first;
+    return null;
   }
+
+  static bool _available(Map p) {
+    final keys = p['apiKeys'] as List? ?? const [];
+    return p['enabled'] != false &&
+        (p['primaryEnabled'] != false &&
+                (keys.isEmpty || (p['apiKey'] ?? '').toString().isNotEmpty) ||
+            keys.any((k) =>
+                k['enabled'] != false &&
+                (k['key'] ?? '').toString().isNotEmpty));
+  }
+
+  static bool _sameTarget(Map current, Map patch, String type) => [
+        'baseUrl',
+        type,
+        'region'
+      ].every((k) => !patch.containsKey(k) || current[k] == patch[k]);
 
   static String maskSecret(String secret) {
     final s = secret.trim();
     if (s.isEmpty) return '';
-    if (s.length <= 8) return '••••••';
-    return '${s.substring(0, 3)}••••${s.substring(s.length - 4)}';
+    return '••••••';
   }
 
   static String _normalizeProtocol(String? raw) {
     final p = (raw ?? 'openai').toLowerCase().trim();
+    if (p == 'responses') return p;
     if (p == 'anthropic' || p == 'claude') return 'anthropic';
     if (p == 'gemini' || p == 'google') return 'gemini';
     return 'openai';
@@ -249,6 +761,8 @@ class CloudServicesConfigStore {
     };
     return {
       'ai': ai,
+      'mineru': input['mineru'] is Map ? input['mineru'] : def['mineru'],
+      'search': input['search'] is Map ? input['search'] : def['search'],
       'translate': translate,
       'tts': tts,
     };

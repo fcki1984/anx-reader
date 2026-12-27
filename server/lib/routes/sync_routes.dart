@@ -2,13 +2,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../db/cloud_database.dart';
+import '../services/preference_policy.dart';
 import '../events/event_bus.dart';
+import '../import/legacy_archive.dart' show matchesTextSource;
 import '../storage/blob_store.dart';
 import 'api_helpers.dart';
+import 'upload_body.dart';
 
 /// Incremental sync & content-addressed blob endpoints for native clients
 /// (Android / Windows) and cross-device push/pull verification.
@@ -28,6 +32,8 @@ class SyncRoutes {
     r.get('/api/sync/status', _status);
     r.get('/api/sync/pull', _pull);
     r.post('/api/sync/push', _push);
+    r.post('/api/sync/progress', _progress);
+    r.post('/api/sync/copy-book', _copyBook);
     r.get('/api/sync/ai-history', _getAiHistory);
     r.put('/api/sync/ai-history', _putAiHistory);
     r.get('/api/sync/reading-data/<kind>', _getReadingData);
@@ -50,8 +56,202 @@ class SyncRoutes {
 
   Response _pull(Request req) {
     final since = int.tryParse(req.url.queryParameters['since'] ?? '0') ?? 0;
-    final limit = int.tryParse(req.url.queryParameters['limit'] ?? '500') ?? 500;
+    final limit =
+        int.tryParse(req.url.queryParameters['limit'] ?? '500') ?? 500;
     return jsonOk(db.pullChanges(since: since < 0 ? 0 : since, limit: limit));
+  }
+
+  // A page turn after a successful reconciliation must not resend a
+  // synopsis, a cover or the entire conversation history. Older clients
+  // continue to use push/pull. A mixed change log falls back without writing.
+  Future<Response> _progress(Request req) async {
+    final principal = requirePrincipal(req);
+    final Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req);
+    } on FormatException {
+      return jsonError(400, 'invalid_json', 'Expected a progress document.');
+    }
+    final since = body['since'];
+    final key = body['bookKey'];
+    final position = body['lastReadPosition'];
+    final fraction = body['readingPercentage'];
+    final base = body['base'];
+    final readAt = body['progressUpdateTimeIso'];
+    if (since is! int ||
+        key != null &&
+            (key is! String ||
+                key.isEmpty ||
+                position is! String ||
+                fraction is! num ||
+                !fraction.isFinite ||
+                fraction < 0 ||
+                fraction > 1 ||
+                base is! String ||
+                readAt is! String ||
+                DateTime.tryParse(readAt) == null)) {
+      return jsonError(400, 'invalid_progress', 'Invalid progress update.');
+    }
+    SyncBookRecord? changed;
+    final reply = await db.writeTxn(() {
+      final records = db.progressSinceInTxn(since, key as String?);
+      if (records == null) return {'retry': true};
+      if (key != null) {
+        final current = records[key]!;
+        // A retry after a lost response must not advance the clock twice.
+        // Neither clock skew nor a higher percentage overrides a peer edit.
+        // Return that position for the client's existing jump/undo notice.
+        final differs = current.lastReadPosition != position ||
+            current.readingPercentage != fraction;
+        final matches = current.progressHlc.encode() == base;
+        if (!matches &&
+            differs &&
+            current.progressHlc.nodeId == principal.deviceId) {
+          // A delayed request from our own device may have been overtaken
+          // after an uncertain commit. Re-read the live database and use
+          // the normal HLC merge instead of stamping an old page as new.
+          return {'retry': true};
+        }
+        if (matches && differs) {
+          final next = current.copyWith(
+            lastReadPosition: position as String,
+            readingPercentage: (fraction as num).toDouble(),
+            progressUpdateTimeIso: readAt as String,
+            progressHlc: db.nextServerHlc(
+              nodeId: principal.deviceId,
+              observe: current.progressHlc,
+            ),
+          );
+          final (saved, _, _) =
+              db.upsertMergedBookInTxn(next, sourceDevice: principal.deviceId);
+          records[saved.bookKey] = saved;
+          changed = saved;
+        }
+      }
+      return {
+        'libraryId': db.libraryId,
+        'seq': db.latestSeq,
+        'pushed': changed != null,
+        'progress': [
+          for (final b in records.values)
+            {
+              'bookKey': b.bookKey,
+              'lastReadPosition': b.lastReadPosition,
+              'readingPercentage': b.readingPercentage,
+              'progressUpdateTimeIso': b.progressUpdateTimeIso,
+              'progressHlc': b.progressHlc.encode(),
+            }
+        ]
+      };
+    });
+    if (changed case final book?) {
+      eventBus.publish(CloudSyncEvent(
+        seq: reply['seq'] as int,
+        sourceDevice: principal.deviceId,
+        sourceName: principal.deviceName,
+        changes: [
+          {
+            'type': 'book.progress',
+            'progressHlc': book.progressHlc.encode(),
+            'bookKey': book.bookKey,
+            'lastReadPosition': book.lastReadPosition,
+            'readingPercentage': book.readingPercentage,
+          }
+        ],
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+      ));
+    }
+    return jsonOk(reply);
+  }
+
+  // The ordinary push route deliberately merges offline changes. Explicit
+  // copies must instead leave a matching edition, including trash, untouched.
+  Future<Response> _copyBook(Request req) async {
+    final device = requirePrincipal(req).deviceId;
+    late final SyncBookRecord book;
+    late final List<SyncNoteRecord> notes;
+    late final List<ReadingTimeCounterRecord> times;
+    late final String digest;
+    String? cover;
+    try {
+      final body = await readJsonBody(req);
+      final raw = (body['books'] as List).single as Map<String, dynamic>;
+      book = SyncBookRecord.fromJson(raw);
+      digest = raw['fileSha256'] as String;
+      cover = raw['coverSha256'] as String?;
+      notes = [
+        for (final n in body['notes'] as List? ?? const [])
+          SyncNoteRecord.fromJson(n)
+      ];
+      times = [
+        for (final t in body['readingTimeCounters'] as List? ?? const [])
+          ReadingTimeCounterRecord.fromJson(t)
+      ];
+      if (book.isDeleted ||
+          !RegExp(r'^[a-f0-9]{32}$').hasMatch(book.fileMd5 ?? '') ||
+          book.bookKey !=
+              SyncKeyBuilder.bookKey(
+                  fileMd5: book.fileMd5, filePath: book.filePath) ||
+          book.groupKey != 'group:root' ||
+          notes.any((n) =>
+              n.bookKey != book.bookKey ||
+              n.isDeleted ||
+              n.noteKey !=
+                  SyncKeyBuilder.noteKey(
+                      bookKey: book.bookKey,
+                      type: n.type,
+                      cfi: n.cfi,
+                      createTimeIso: n.createTimeIso,
+                      content: n.content)) ||
+          times.any((t) =>
+              t.bookKey != book.bookKey ||
+              t.seconds <= 0 ||
+              t.deviceId != device) ||
+          book.coverPath.isEmpty != (cover == null)) {
+        throw const FormatException();
+      }
+    } on Object {
+      return jsonError(400, 'invalid_copy',
+          'Expected one selected edition and its reading records.');
+    }
+    for (final (sha, folder, path) in [
+      (digest, 'file', book.filePath),
+      if (cover != null) (cover, 'cover', book.coverPath)
+    ]) {
+      final row = db.getBlobBySha256(sha);
+      if (row == null ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(sha) ||
+          !RegExp('^$folder/$sha' + r'\.[a-z0-9]{1,8}(?:\.zip)?$')
+              .hasMatch(path)) {
+        return jsonError(
+            409, 'missing_blob', 'Upload the selected files first.');
+      }
+      final file = File(blobStore.absolutePath(row['rel_path'] as String));
+      if (!await file.exists() ||
+          await file.length() == 0 ||
+          (await sha256.bind(file.openRead()).first).toString() != sha ||
+          folder == 'file' &&
+              row['md5'] != book.fileMd5 &&
+              !matchesTextSource(file, book.fileMd5!)) {
+        return jsonError(409, 'wrong_edition', 'Cannot verify this edition.');
+      }
+    }
+    final seq = await db.writeTxn(() {
+      if (db.db.select(
+          'SELECT 1 FROM books WHERE book_key=? OR file_md5=? OR file_sha256=? LIMIT 1',
+          [book.bookKey, book.fileMd5, digest]).isNotEmpty) return null;
+      db.upsertMergedBookInTxn(book,
+          sourceDevice: device, fileSha256: digest, coverSha256: cover);
+      for (final note in notes) {
+        db.upsertMergedNoteInTxn(note, sourceDevice: device);
+      }
+      for (final time in times) {
+        db.upsertReadingCounterInTxn(time, sourceDevice: device);
+      }
+      return db.latestSeq;
+    });
+    if (seq != null) _notify(req, seq, 'sync.updated');
+    return jsonOk({'copied': seq != null}, status: seq == null ? 200 : 201);
   }
 
   Future<Response> _push(Request req) async {
@@ -63,6 +263,30 @@ class SyncRoutes {
       return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
     }
 
+    for (final raw in body['books'] as List? ?? const []) {
+      if (raw is! Map) continue;
+      final sha = raw['fileSha256']?.toString();
+      if (sha != null && sha.isNotEmpty) {
+        final blob = db.getBlobBySha256(sha);
+        final key = raw['bookKey']?.toString() ?? '';
+        if (blob != null &&
+            !_matchesBook(
+                key,
+                raw['fileMd5']?.toString(),
+                blob['md5'] as String,
+                File(blobStore.absolutePath(blob['rel_path'] as String)))) {
+          return jsonError(
+              409, 'wrong_edition', 'Cannot bind a different edition.');
+        }
+      }
+      for (final field in ['fileSha256', 'coverSha256']) {
+        final sha = raw[field]?.toString();
+        if (sha != null && sha.isNotEmpty && db.getBlobBySha256(sha) == null) {
+          return jsonError(
+              409, 'missing_blob', 'Upload the file before binding it.');
+        }
+      }
+    }
     final idempotencyKey = body['idempotencyKey']?.toString().trim();
 
     final outcome = await db.writeTxn(() {
@@ -75,6 +299,20 @@ class SyncRoutes {
           return (
             cachedJson: seen.first['response_json'] as String,
             outcome: null as SyncPushOutcome?,
+          );
+        }
+      }
+
+      // Check the whole reviewed batch before any mutation in this transaction.
+      for (final raw in body['books'] as List? ?? const []) {
+        if (raw is! Map || !raw.containsKey('baseDeleteHlc')) continue;
+        final row = db.getBook(raw['bookKey']?.toString() ?? '');
+        if (row == null ||
+            !row.record.isDeleted ||
+            row.record.deleteHlc.encode() != raw['baseDeleteHlc']) {
+          return (
+            cachedJson: null as String?,
+            outcome: null as SyncPushOutcome?
           );
         }
       }
@@ -133,21 +371,13 @@ class SyncRoutes {
           fileSha256: map['fileSha256']?.toString(),
           coverSha256: map['coverSha256']?.toString(),
           formatOverride: map['format']?.toString(),
+          baseProgressHlc: map['baseProgressHlc']?.toString(),
+          onChange: events.add,
         );
         if (jsonEncode(merged.toJson()) != jsonEncode(rec.toJson())) {
           mergedBooks.add(merged);
         }
-        if (changed) {
-          changedBooks++;
-          events.add({
-            'type': 'book.progress',
-            'bookKey': merged.bookKey,
-            'title': merged.title,
-            'lastReadPosition': merged.lastReadPosition,
-            'readingPercentage': merged.readingPercentage,
-            'isDeleted': merged.isDeleted,
-          });
-        }
+        if (changed) changedBooks++;
       }
 
       for (final raw in (body['bookTags'] as List? ?? const [])) {
@@ -210,6 +440,7 @@ class SyncRoutes {
         if (changed) changedOthers++;
       }
 
+      if (changedOthers > 0) events.add({'type': 'sync.updated'});
       final result = SyncPushOutcome(
         prevSeq: prevSeq,
         appliedSeq: db.latestSeq,
@@ -250,6 +481,9 @@ class SyncRoutes {
       );
     }
 
+    if (outcome.outcome == null) {
+      return jsonError(409, 'deletion_changed', 'Review the latest deletion.');
+    }
     final res = outcome.outcome!;
     if (res.changedBooks > 0 || res.changedNotes > 0 || res.changedOthers > 0) {
       eventBus.publish(
@@ -271,6 +505,30 @@ class SyncRoutes {
 
   Future<Response> _checkBlobs(Request req) async {
     final body = await readJsonBody(req);
+    // Releasing the last local copy needs a stronger check than dedup.
+    // Verify the live association and the stored bytes, then recheck the
+    // association in case it changed during the asynchronous file scan.
+    if (body.containsKey('verifyBook')) {
+      final key = body['verifyBook'];
+      final digest = body['sha256'];
+      if (key is! String ||
+          digest is! String ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+        return jsonError(
+            400, 'invalid_verification', 'Book and digest required.');
+      }
+      bool bound() {
+        final row = db.getBook(key);
+        return row != null && !row.record.isDeleted && row.fileSha256 == digest;
+      }
+
+      final blob = db.getBlobBySha256(digest);
+      if (blob == null || !bound()) return jsonOk({'verified': false});
+      final file = File(blobStore.absolutePath(blob['rel_path'] as String));
+      if (!await file.exists()) return jsonOk({'verified': false});
+      final actual = (await sha256.bind(file.openRead()).first).toString();
+      return jsonOk({'verified': actual == digest && bound()});
+    }
     final shaList = (body['sha256s'] as List? ?? const [])
         .map((e) => e.toString().toLowerCase())
         .toList();
@@ -312,32 +570,76 @@ class SyncRoutes {
     );
   }
 
+  bool _matchesBook(String key, String? md5, String actual, File file) {
+    final expected = key.startsWith('md5:') ? key.substring(4) : md5;
+    if (expected == null || expected.isEmpty) return true;
+    if (md5 != null && md5.isNotEmpty && md5 != expected) return false;
+    return actual == expected || matchesTextSource(file, expected);
+  }
+
   Future<Response> _putBlob(Request req, String rawSha) async {
     final expectedSha = decodePathParam(rawSha).toLowerCase();
     if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha)) {
       return jsonError(400, 'invalid_sha256', 'Expected 64-char hex SHA-256.');
     }
     final kind = req.url.queryParameters['kind'] ?? 'book';
-    final fileName = req.headers['x-filename'] != null
-        ? Uri.decodeComponent(req.headers['x-filename']!)
-        : 'file.bin';
+    if (!const {'book', 'cover', 'font', 'bgimg', 'vector'}.contains(kind)) {
+      return jsonError(400, 'invalid_blob_kind', 'Unexpected blob category.');
+    }
+    final bookKey = req.url.queryParameters['bookKey'];
+    late final String fileName;
+    UploadFailure? bindingError(File file, String digest) {
+      if (bookKey == null || bookKey.isEmpty) return null;
+      final book = db.getBook(bookKey)?.record;
+      if (kind == 'book' &&
+          (book == null ||
+              book.isDeleted ||
+              !_matchesBook(bookKey, book.fileMd5, digest, file))) {
+        return const UploadFailure(
+            409, 'wrong_edition', 'Cannot bind a different or deleted book.');
+      }
+      if (kind == 'cover' &&
+          (book == null ||
+              book.isDeleted ||
+              book.coverPath.replaceAll('\\', '/') != 'cover/$fileName')) {
+        return const UploadFailure(409, 'cover_changed',
+            'The book cover has changed. Pull before retrying.');
+      }
+      return null;
+    }
 
     final StoredBlob stored;
     try {
+      fileName = uploadName(req.headers['x-filename'] ?? 'file.bin');
       stored = await blobStore.putStream(
-        req.read(),
+        uploadBody(req),
         kind: kind,
         originalFileName: fileName,
         expectedSha256: expectedSha,
+        beforePromote: (file, digest) {
+          final failure = bindingError(file, digest);
+          if (failure != null) throw failure;
+        },
       );
+    } on UploadFailure catch (e) {
+      return e.response();
+    } on FileSystemException {
+      return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
+    } on IOException {
+      return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
     } on FormatException catch (e) {
       return jsonError(400, 'sha256_mismatch', e.message);
     }
 
     final principal = requirePrincipal(req);
-    int? boundSeq;
-    final bookKey = req.url.queryParameters['bookKey'];
+    int? boundSeq, prevSeq;
+    UploadFailure? changed;
     await db.writeTxn(() {
+      prevSeq = db.latestSeq;
+      // The book may have changed while comparing or promoting a blob.
+      changed = bindingError(
+          File(blobStore.absolutePath(stored.relPath)), stored.md5);
+      if (changed != null) return;
       db.registerBlob(stored);
       if (bookKey != null && bookKey.isNotEmpty) {
         boundSeq = db.bindBookBlobInTxn(
@@ -349,6 +651,7 @@ class SyncRoutes {
       }
     });
 
+    if (changed != null) return changed!.response();
     if (boundSeq != null && bookKey != null && bookKey.isNotEmpty) {
       eventBus.publish(
         CloudSyncEvent(
@@ -374,12 +677,28 @@ class SyncRoutes {
         'md5': stored.md5,
         'sizeBytes': stored.sizeBytes,
         'mimeType': stored.mimeType,
+        if (boundSeq != null) ...{
+          'prevSeq': prevSeq,
+          'appliedSeq': boundSeq,
+        },
       },
       status: 201,
     );
   }
 
   Response _getAiHistory(Request req) => jsonOk(db.getAiHistoryBundle());
+
+  void _notify(Request req, int seq, String type, {String? kind}) {
+    final principal = requirePrincipal(req);
+    eventBus.publish(CloudSyncEvent(
+        seq: seq,
+        sourceDevice: principal.deviceId,
+        sourceName: principal.deviceName,
+        changes: [
+          {'type': type, if (kind != null) 'kind': kind}
+        ],
+        timestampMs: DateTime.now().millisecondsSinceEpoch));
+  }
 
   Future<Response> _putAiHistory(Request req) async {
     final principal = requirePrincipal(req);
@@ -393,6 +712,7 @@ class SyncRoutes {
           bundle: body,
           sourceDevice: principal.deviceId,
         ));
+    _notify(req, seq, 'ai.updated');
     return jsonOk({'ok': true, 'appliedSeq': seq});
   }
 
@@ -405,6 +725,9 @@ class SyncRoutes {
   }
 
   Future<Response> _putReadingData(Request req, String rawKind) async {
+    if (retiredReadingKinds.contains(decodePathParam(rawKind))) {
+      return jsonError(410, 'retired_kind', 'This archive is read-only.');
+    }
     final principal = requirePrincipal(req);
     final kind = decodePathParam(rawKind);
     if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(kind)) {
@@ -426,27 +749,30 @@ class SyncRoutes {
           incomingRecords: records,
           sourceDevice: principal.deviceId,
         ));
+    _notify(req, seq, 'reading_data.updated', kind: kind);
     return jsonOk({'ok': true, 'appliedSeq': seq});
   }
 
   Response _getPreferenceGroup(Request req, String rawGroup) {
     final group = decodePathParam(rawGroup);
-    if (!RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(group) ||
-        group.startsWith('_')) {
+    if (!PreferencePolicy.groups.contains(group)) {
       return jsonError(400, 'invalid_group', 'Invalid preference group.');
     }
     final existing = db.getPreferenceGroup(group);
     if (existing == null) {
-      return jsonOk({'group': group, 'payload': <String, dynamic>{}, 'hlc': ''});
+      return jsonOk(
+          {'group': group, 'payload': <String, dynamic>{}, 'hlc': ''});
     }
-    return jsonOk(existing);
+    return jsonOk({
+      ...existing,
+      'payload': PreferencePolicy.filter(group, existing['payload'] as Map)
+    });
   }
 
   Future<Response> _putPreferenceGroup(Request req, String rawGroup) async {
     final principal = requirePrincipal(req);
     final group = decodePathParam(rawGroup);
-    if (!RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(group) ||
-        group.startsWith('_')) {
+    if (!PreferencePolicy.groups.contains(group)) {
       return jsonError(400, 'invalid_group', 'Invalid preference group.');
     }
     final Map<String, dynamic> body;
@@ -460,17 +786,28 @@ class SyncRoutes {
         ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
         : body;
     final incomingHlc = HlcTimestamp.parse(body['hlc']?.toString());
-    final seq = await db.writeTxn(() {
-      final hlc = incomingHlc.isZero
-          ? db.nextServerHlc(nodeId: principal.deviceId)
-          : incomingHlc;
-      return db.upsertPreferenceInTxn(
-        prefGroup: group,
-        payload: payload,
-        hlc: hlc,
-        sourceDevice: principal.deviceId,
-      );
-    });
+    final int seq;
+    try {
+      seq = await db.writeTxn(() {
+        final hlc = incomingHlc.isZero
+            ? db.nextServerHlc(nodeId: principal.deviceId)
+            : incomingHlc;
+        return db.upsertPreferenceInTxn(
+          prefGroup: group,
+          payload: PreferencePolicy.merge(group,
+              db.getPreferenceGroup(group)?['payload'] as Map? ?? {}, payload),
+          hlc: hlc,
+          sourceDevice: principal.deviceId,
+        );
+      });
+    } on FormatException {
+      return jsonError(
+          400, 'invalid_preference', 'Invalid preference history.');
+    } on TypeError {
+      return jsonError(
+          400, 'invalid_preference', 'Invalid preference history.');
+    }
+    _notify(req, seq, 'preferences.updated');
     return jsonOk({'ok': true, 'appliedSeq': seq});
   }
 }

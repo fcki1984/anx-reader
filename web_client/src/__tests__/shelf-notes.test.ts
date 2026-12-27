@@ -1,0 +1,90 @@
+import { expect, it, vi } from 'vitest';
+import { api } from '../api/client';
+import type { CloudBook, CloudNote } from '../api/types';
+import { hasTags, manualKeys, orderedBooks, readable, shelfPercent, shelfStatus } from '../utils/shelf';
+import { discussionRows, isCategory, sortNotes } from '../utils/noteList';
+import { exportNotesAsCsv, exportNotesAsJson, exportNotesAsMarkdown } from '../utils/notesExport';
+
+const book = {
+  bookKey: 'b',
+  title: '山居',
+  format: 'epub',
+  hasFile: true,
+  tagKeys: ['a', 'b'],
+  readingPercentage: 0.979,
+  createTimeIso: '2025-01-01',
+} as CloudBook;
+const note = {
+  bookKey: 'b',
+  noteKey: 'n',
+  isThought: true,
+  thoughtId: 'post',
+  type: 'thought:v1:user:post',
+  readerNote: '笔记',
+  content: '=1+1',
+  color: '66CCFF',
+  cfi: 'epubcfi(/6/10)',
+  updateTimeIso: '2026-01-01',
+} as CloudNote;
+it('honours the native finish line, final comic page and unavailable books', () => {
+  expect(shelfStatus(book)).toBe('在读');
+  expect(shelfPercent(book)).toBe(97);
+  expect(shelfStatus({ ...book, readingPercentage: 0.98 })).toBe('已读完');
+  expect(shelfStatus({ ...book, readingPercentage: 0.02 })).toBe('未读');
+  expect(shelfStatus({ ...book, format: 'cbz', lastReadPosition: 'cbz:1:100:100:0' })).toBe('已读完');
+  expect(
+    shelfPercent({ ...book, format: 'cbz', readingPercentage: 1, lastReadPosition: 'cbz:1:99:100:0' }),
+  ).toBe(99);
+  for (const format of ['epub', 'pdf', 'cbz', 'azw3', 'fb2', 'mobi']) {
+    expect(readable({ ...book, format })).toBe(true);
+    expect(readable({ ...book, format, hasFile: false })).toBe(false);
+    expect(readable({ ...book, format, isDeleted: true })).toBe(false);
+  }
+});
+it('combines tags and ignores links to deleted tags, preserves manual folder order', () => {
+  const live = new Set(['a', 'b', 'c']);
+  expect(hasTags(book, ['a', 'b'], live)).toBe(true);
+  expect(hasTags(book, ['a', 'c'], live)).toBe(false);
+  expect(hasTags(book, ['none'], new Set(['c']))).toBe(true);
+  const second = { ...book, bookKey: 'c', title: '一' };
+  expect(orderedBooks([book, second], 'title', true, manualKeys('["c","b"]'))).toEqual([second, book]);
+  expect(manualKeys('[')).toEqual([]);
+  expect(manualKeys('["a",null]')).toEqual([]);
+});
+it('streams File directly, pins repair to the selected edition and handles missing metadata', async () => {
+  const file = new File(['fixture'], '1.cbz');
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ bookKey: 'md5:abc', hasFile: true }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await api.importBookFile(file, undefined, 'md5:abc');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/books/import?repairKey=md5%3Aabc');
+    expect(fetchMock.mock.calls[0][1].body).toBe(file);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+it('never silently drops replies with matching text, orphan matches or another book', () => {
+  const a = { ...note, noteKey: 'a', thoughtId: 'a', replyTo: 'post', isAiThought: true };
+  const b = { ...a, noteKey: 'other', thoughtId: 'other', replyTo: 'a' };
+  const other = { ...a, noteKey: 'b', bookKey: 'b2' };
+  const rows = discussionRows([a, b, other, note]);
+  expect(rows).toEqual([
+    { note: other, replies: [] },
+    { note, replies: [a, b] },
+  ]);
+  expect(discussionRows([b])).toEqual([{ note: b, replies: [] }]);
+  const all = rows.flatMap((r) => [r.note, ...r.replies]);
+  const books = new Map([['b', book]]);
+  expect(JSON.parse(exportNotesAsJson(all, books)).notes).toHaveLength(4);
+  expect(exportNotesAsMarkdown(all, books)).toContain('回复 #post');
+  expect(exportNotesAsCsv(all, books)).toContain("'=1+1");
+});
+it('treats commented highlights separately and compares numbered locators numerically', () => {
+  const mark = { ...note, type: 'highlight', isThought: false };
+  expect(isCategory(mark, 'highlights')).toBe(false);
+  expect(isCategory(mark, 'thoughts')).toBe(true);
+  expect(isCategory({ ...mark, readerNote: null }, 'highlights')).toBe(true);
+  expect(isCategory({ ...mark, type: 'bookmark' }, 'all')).toBe(false);
+  const earlier = { ...note, cfi: 'epubcfi(/6/2)' };
+  expect(sortNotes([note, earlier], new Map(), 'cfi', false)[0]).toBe(earlier);
+});
