@@ -87,6 +87,55 @@ export async function checkSelection({ page, ready, choose, click, shot, notes, 
     assert.equal(await button('朗读').count(), 0);
     assert.equal(await button('网页搜索').count(), 0);
   };
+  if (process.env.ENGINE === 'webkit' && width === 1280) {
+    // Reproduce a sandbox keeping its native selection while chapter event
+    // callbacks are silent. Leave browser defaults and the host bridge intact.
+    const frame = page.locator('iframe').first();
+    const points = await frame.evaluate(async (outer) => {
+      const { doc } = outer.contentWindow.reader.view.renderer.getContents()[0];
+      await doc.fonts.ready;
+      const events = new AbortController();
+      outer.restoreInput = () => events.abort();
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'selectionchange'])
+        doc.defaultView.addEventListener(type, (e) => e.stopImmediatePropagation(), {
+          capture: true,
+          signal: events.signal,
+        });
+      const range = doc.createRange();
+      range.setStart(doc.querySelector('p').firstChild, 2);
+      range.setEnd(doc.querySelector('p').firstChild, 6);
+      doc.getSelection().addRange(range);
+      const a = outer.getBoundingClientRect(),
+        b = doc.defaultView.frameElement.getBoundingClientRect();
+      const r = range.getBoundingClientRect();
+      return { x: a.left + b.left + r.left, y: a.top + b.top + r.top + r.height / 2, width: r.width };
+    });
+    try {
+      await delay(350);
+      assert.equal(await menu.count(), 0, 'programmatic selection must stay quiet');
+      await frame.evaluate((f) =>
+        f.contentWindow.reader.view.renderer.getContents()[0].doc.getSelection().removeAllRanges(),
+      );
+      await page.mouse.move(points.x + 1, points.y);
+      await page.mouse.down();
+      await page.mouse.move(points.x + points.width - 1, points.y, { steps: 6 });
+      await delay(600);
+      assert.equal(await menu.count(), 0, 'do not finish a drag while the mouse is held');
+      await page.mouse.up();
+      await button('写想法').waitFor();
+      assert.equal(
+        await frame.evaluate((f) =>
+          f.contentWindow.reader.view.renderer.getContents()[0].doc.getSelection().toString(),
+        ),
+        'Line',
+      );
+      await page.mouse.click(points.x + points.width + 12, points.y, { delay: 120 });
+      await menu.waitFor({ state: 'hidden' });
+      console.log('PASS silent chapter, programmatic range, held drag, real release and dismissal');
+    } finally {
+      await frame.evaluate((f) => f.restoreInput());
+    }
+  }
   await spy();
   assert.equal(await select(), 'Line');
   await verify(true);

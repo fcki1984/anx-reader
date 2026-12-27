@@ -119,13 +119,15 @@ void registerReaderMotionTest() {
       FocusManager.instance.primaryFocus?.unfocus();
       await t.pumpAndSettle();
       events.clear();
-      Future<void>? reversal;
+      Future<bool>? back;
+      Future<void>? hide;
       final samples = <double>[];
       void observe() {
         final height = view.viewInsets.bottom;
         final motion = ReaderKeyboard.motion.value;
         samples.add(height);
-        if (reversal != null ||
+        if (back != null ||
+            hide != null ||
             motion == null ||
             motion.visible != null ||
             height <= 0 ||
@@ -134,9 +136,13 @@ void registerReaderMotionTest() {
         }
         debugPrint('ANX IME reverse viaBack=$viaBack partial=$height '
             'upper=${motion.upper}');
-        reversal = viaBack
-            ? nav.maybePop().then((handled) => expect(handled, isTrue))
-            : SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+        // Platform callbacks can run outside the tester's active pump zone.
+        // Reverse on this exact frame and check the result after pump returns.
+        if (viaBack) {
+          back = nav.maybePop();
+        } else {
+          hide = SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+        }
       }
 
       final frames = _ImeFrames(observe);
@@ -145,9 +151,14 @@ void registerReaderMotionTest() {
       try {
         await t.tap(field);
         await waitForIme(false);
-        expect(reversal, isNotNull,
+        expect(back ?? hide, isNotNull,
             reason: 'No intermediate Android IME frame: $samples, $events');
-        await reversal;
+        if (viaBack) {
+          expect(await back, isTrue,
+              reason: 'Back must be handled by the panel');
+        } else {
+          await hide;
+        }
         checkRestored();
         debugPrint('ANX IME reversed viaBack=$viaBack '
             'top=${t.getTopLeft(grip).dy} initial=$top expanded=$expanded '

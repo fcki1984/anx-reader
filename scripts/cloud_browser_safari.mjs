@@ -96,6 +96,27 @@ export async function checkSafari(port, evidence) {
     if (response.error) throw Error(response.error);
     return response.result;
   }
+  async function drag({ left, right, y }) {
+    const move = (x) => ({ type: 'pointerMove', origin: 'viewport', x, y, duration: 160 });
+    await wd('/actions', {
+      actions: [
+        {
+          type: 'pointer',
+          id: 'reader',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            move(left),
+            { type: 'pointerDown', button: 0 },
+            { type: 'pause', duration: 150 },
+            move(Math.round((left + right) / 2)),
+            move(right),
+            { type: 'pause', duration: 150 },
+            { type: 'pointerUp', button: 0 },
+          ],
+        },
+      ],
+    });
+  }
   const go = (url) => wd('/url', { url });
   const screenshot = async (name) =>
     writeFile(join(out, name + '.png'), Buffer.from(await wd('/screenshot'), 'base64'));
@@ -146,6 +167,15 @@ export async function checkSafari(port, evidence) {
         {
           name: 'disconnect-test-library',
           configureServer(v) {
+            // A separate control page isolates driver input, iframe retargeting
+            // and sandbox policy before loading the real app.
+            v.middlewares.use('/safari-input.html', (_req, res) => {
+              const text = '<span style="font-size:24px">渡口潮声</span>';
+              res.setHeader('Content-Type', 'text/html; charset=utf-8');
+              res.end(`<!doctype html><style>iframe {display:block;border:0;height:60px}</style>
+                ${text}<iframe srcdoc='${text}'></iframe>
+                <iframe sandbox="allow-same-origin" srcdoc='${text}'></iframe>`);
+            });
             // SafariDriver has no network emulation command. Drop actual requests
             // to the disposable API, without replacing fetch or the client queue.
             v.middlewares.use('/api', (req, res, next) => {
@@ -159,6 +189,40 @@ export async function checkSafari(port, evidence) {
     });
     await dev.listen();
     const base = `http://${host}:${dev.httpServer.address().port}`;
+    await go(base + '/safari-input.html');
+    for (const [index, layer] of ['top', 'iframe', 'sandbox'].entries()) {
+      const points = await run(async (index) => {
+        const child = document.querySelectorAll('iframe')[index - 1];
+        const d = child?.contentDocument ?? document;
+        await d.fonts.ready;
+        const rect = d.querySelector('span').getBoundingClientRect();
+        const { left, top } = child?.getBoundingClientRect() ?? { left: 0, top: 0 };
+        const events = (window.__anxInput = []);
+        for (const type of ['pointerdown', 'mousedown', 'selectionchange', 'pointerup', 'mouseup', 'click'])
+          d.addEventListener(type, (e) => events.push([type, e.isTrusted]), true);
+        return {
+          left: Math.round(left + rect.left + 2),
+          right: Math.round(left + rect.right - 2),
+          y: Math.round(top + rect.top + rect.height / 2),
+        };
+      }, index);
+      await drag(points);
+      console.log(
+        'WebDriver control',
+        layer,
+        JSON.stringify(
+          await run((index) => {
+            const d = document.querySelectorAll('iframe')[index - 1]?.contentDocument ?? document;
+            return {
+              webdriver: navigator.webdriver,
+              focus: d.hasFocus(),
+              selected: d.getSelection().toString(),
+              events: window.__anxInput,
+            };
+          }, index),
+        ),
+      );
+    }
     await go(base);
     console.log('Browser', await run(() => navigator.userAgent));
     await input('input[type=password]', password).catch(() => {
@@ -223,13 +287,14 @@ export async function checkSafari(port, evidence) {
     );
     // Observe the synthetic book only. Do not invoke reader callbacks or
     // change the selection. Keep the trace available even if a step times out.
-    await run(() => {
-      const frame = document.querySelector('iframe').contentWindow;
+    const traceDrag = (left, right, y) => {
+      const outer = document.querySelector('iframe');
+      const frame = outer.contentWindow;
       const doc = frame.reader.view.renderer.getContents()[0].doc;
       const frameToken = new URL(frame.location.href).searchParams.get('frameToken');
       const events = (window.__anxSafariTrace = []);
       const trace = (event, detail) => {
-        if (events.length >= 60) return;
+        if (events.length >= 100) return;
         const s = doc.getSelection();
         events.push({
           ms: Math.round(performance.now()),
@@ -240,25 +305,78 @@ export async function checkSafari(port, evidence) {
           end: s?.focusOffset,
         });
       };
+      const chapter = doc.defaultView.frameElement;
+      const a = outer.getBoundingClientRect(),
+        b = chapter.getBoundingClientRect();
       trace('chapter', {
+        webdriver: navigator.webdriver,
+        finePointer: frame.matchMedia('(hover: hover) and (pointer: fine)').matches,
+        sandbox: chapter.getAttribute('sandbox'),
+        top: [a.left, a.top],
+        inner: [b.left, b.top],
+        hits: [left, right].map((x) => [
+          document.elementFromPoint(x, y) === outer,
+          frame.document.elementFromPoint(x - a.left, y - a.top)?.tagName,
+          doc.elementFromPoint(x - a.left - b.left, y - a.top - b.top)?.tagName,
+        ]),
         platform: frame.navigator.platform,
         ready: !!document.querySelector('[title="并排阅读"]:enabled'),
       });
-      for (const type of [
-        'pointerdown',
-        'mousedown',
-        'selectionchange',
-        'pointercancel',
-        'pointerup',
-        'mouseup',
-        'click',
-        'contextmenu',
+      // Sample actual focus, press and selection independently of the
+      // chapter listeners. Keep only changes. Never dispatch input here.
+      let previous = '';
+      const sample = () => {
+        const current = frame.reader.view.renderer.getContents()[0]?.doc;
+        const s = current?.getSelection();
+        const state = {
+          same: current === doc,
+          connected: chapter.isConnected,
+          outer: document.activeElement === outer,
+          inner: frame.document.activeElement.tagName,
+          pressed: chapter.matches(':active'),
+          viewPressed: frame.reader.view.matches(':active'),
+          offsets: [s?.anchorOffset, s?.focusOffset],
+        };
+        const next = JSON.stringify(state);
+        if (next !== previous) trace('state', state);
+        previous = next;
+      };
+      sample();
+      const timer = setInterval(sample, 32);
+      window.__anxEndDrag = () => {
+        clearInterval(timer);
+        sample();
+      };
+      for (const [layer, d] of [
+        ['host', document],
+        ['reader', frame.document],
+        ['chapter', doc],
       ])
-        doc.addEventListener(
-          type,
-          (e) => trace(type, { trusted: e.isTrusted, pointer: e.pointerType }),
-          true,
-        );
+        for (const type of [
+          'focus',
+          'blur',
+          'animationstart',
+          'pointerdown',
+          'mousedown',
+          'selectionchange',
+          'pointercancel',
+          'pointerup',
+          'mouseup',
+          'click',
+          'contextmenu',
+        ])
+          d.addEventListener(
+            type,
+            (e) =>
+              trace(type, {
+                layer,
+                trusted: e.isTrusted,
+                pointer: e.pointerType,
+                target: e.target.tagName,
+                animation: e.animationName,
+              }),
+            true,
+          );
       for (const w of [window, frame, doc.defaultView]) {
         w.addEventListener('error', (e) => trace('error', { message: e.message, line: e.lineno }));
         w.addEventListener('unhandledrejection', (e) => trace('rejection', String(e.reason).slice(0, 200)));
@@ -285,25 +403,11 @@ export async function checkSafari(port, evidence) {
         shown = !!menu;
         trace('menu', { shown, thought: !!menu?.querySelector('[aria-label="写想法"]') });
       }).observe(document.body, { childList: true, subtree: true });
-    });
-    const move = (x) => ({ type: 'pointerMove', origin: 'viewport', x, y, duration: 60 });
-    await wd('/actions', {
-      actions: [
-        {
-          type: 'pointer',
-          id: 'reader',
-          parameters: { pointerType: 'mouse' },
-          actions: [
-            move(left),
-            { type: 'pointerDown', button: 0 },
-            move(Math.round((left + right) / 2)),
-            move(right),
-            { type: 'pointerUp', button: 0 },
-          ],
-        },
-      ],
-    });
+    };
+    await run(traceDrag, left, right, y);
+    await drag({ left, right, y });
     const selected = await run(() => {
+      window.__anxEndDrag();
       const view = document.querySelector('iframe').contentWindow.reader.view;
       return view.renderer.getContents()[0].doc.getSelection().toString();
     });

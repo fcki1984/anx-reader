@@ -770,8 +770,12 @@ try {
     },
     'PUT',
   );
-  console.log('[12/15] Masked credentials, Ctrl+K, preview and chapter jump');
-  await title('返回书架').click();
+  console.log('[12/15] Return to the filtered note, masked credentials, Ctrl+K, preview and chapter jump');
+  await title('返回笔记').click();
+  await page.getByRole('heading', { name: '笔记中心' }).waitFor();
+  await test('note-card-' + region.noteKey).waitFor();
+  assert.equal(await page.getByText(/他把信折好/).count(), 0, 'region filter lost on reader return');
+  await nav('书架');
   await shelf();
   await nav('设置');
   await page.locator('[aria-label="设置分类"]').getByRole('button', { name: 'AI', exact: true }).click();

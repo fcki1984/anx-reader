@@ -20,6 +20,7 @@ import 'package:anx_reader/service/translate/web_view.dart';
 import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/utils/webView/epub_webview.dart';
 import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
+import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -242,19 +243,7 @@ void main() {
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
-    // A native image read may still own a handle when a cover is unmounted.
-    // Retry only Windows sharing violations and fail if the handle stays open.
-    for (var attempt = 0; ; attempt++) {
-      try {
-        await root.delete(recursive: true);
-        break;
-      } on PathAccessException catch (error) {
-        if (!Platform.isWindows || error.osError?.errorCode != 32 || attempt >= 20) {
-          rethrow;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
+    await root.delete(recursive: true);
   });
 
   Future<void> mount(WidgetTester t,
@@ -515,17 +504,24 @@ void main() {
     final book = Book.mock().copyWith(
         id: -1, filePath: 'file/story.epub', coverPath: 'cover/original.png');
     File(book.fileFullPath).writeAsStringSync('synthetic');
-    File(book.coverFullPath).writeAsStringSync('original');
+    final original = img.encodePng(img.Image(width: 20, height: 30));
+    File(book.coverFullPath).writeAsBytesSync(original);
     book.id = (await t.runAsync(() => bookDao.save(book)))!;
     Navigator.of(shelf.context).push(MaterialPageRoute<void>(
       builder: (_) => BookDetail(book: book),
     ));
-    // The detail page shows animated placeholders while SQLite queries run.
-    await _wait(
-        t,
-        () =>
-            shelf.read(bookTagEditorProvider(book.id)).hasValue &&
-            shelf.read(bookDetailTimesProvider(book.id)).hasValue);
+    // Keep pumping until the cover and optional background have decoded.
+    // Once FakeAsync stops, unfinished reads can lock the file on Windows.
+    final covers = find.byType(BookCover);
+    final images = find.descendant(of: covers, matching: find.byType(RawImage));
+    await _wait(t, () {
+      final count = covers.evaluate().length;
+      return shelf.read(bookTagEditorProvider(book.id)).hasValue &&
+          shelf.read(bookDetailTimesProvider(book.id)).hasValue &&
+          count > 0 &&
+          t.widgetList<RawImage>(images).where((w) => w.image != null).length ==
+              count;
+    });
     await t.tap(find.byIcon(Icons.edit));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip(l.bookDetailRestoreOriginalCover));
@@ -536,7 +532,7 @@ void main() {
     await t.tap(find.text(l.commonCancel));
     await t.pumpAndSettle();
     expect(book.coverPath, 'cover/original.png');
-    expect(File(book.coverFullPath).readAsStringSync(), 'original');
+    expect(File(book.coverFullPath).readAsBytesSync(), original);
     await t.pumpWidget(const SizedBox.shrink());
     imageCache.clear();
     imageCache.clearLiveImages();

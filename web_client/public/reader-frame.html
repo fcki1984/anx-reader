@@ -15,6 +15,12 @@
       height: 100vh;
       overflow: hidden;
     }
+    /* The reader can see a press inside the sandbox even if the chapter
+       receives no DOM input events. No visual effect or idle polling. */
+    @keyframes chapter-press { from { --anx-press: 0 } to { --anx-press: 1 } }
+    @media (hover: hover) and (pointer: fine) {
+      foliate-view:active { animation: chapter-press 1ms }
+    }
     #footnote-dialog {
       position: fixed;
       width: 80vw;
@@ -270,8 +276,10 @@
       // Foliate seeing pointerup. Recheck after release, never during a drag
       // or a programmatic selection (search, citation or range expansion).
       let mouseSelection;
+      const mouseDocuments = new WeakSet();
       function watchMouseSelection(doc) {
         doc.addEventListener('mousedown', e => {
+          if (e.isTrusted) mouseDocuments.add(doc);
           mouseSelection = e.isTrusted && e.button === 0 && doc.getSelection()?.isCollapsed ? { doc } : null;
         }, true);
         const finish = e => {
@@ -287,7 +295,27 @@
         doc.addEventListener('mouseup', finish, true);
         doc.addEventListener('click', finish, true);
       }
+      function watchChapterPress(event) {
+        if (event.animationName !== 'chapter-press' || event.target !== window.reader.view) return;
+        const { doc } = event.target.renderer.getContents().find(({ doc }) =>
+          doc.hasFocus() && doc.defaultView?.frameElement?.matches(':active')) ?? {};
+        if (!doc || mouseDocuments.has(doc)) return;
+        // A sandboxed page may still focus and select natively without any
+        // chapter callbacks. Follow only this press, until the actual release.
+        const pending = mouseSelection = { doc };
+        function release() {
+          if (mouseSelection !== pending) return;
+          const frame = doc.defaultView?.frameElement;
+          if (frame?.matches(':active')) return requestAnimationFrame(release);
+          mouseSelection = null;
+          if (!frame?.isConnected || !doc.hasFocus() || window.isFootNoteOpen()) return;
+          if (doc.getSelection()?.isCollapsed === false) window.showContextMenu();
+          else origCallHandler('onSelectionCleared');
+        }
+        requestAnimationFrame(release);
+      }
       function watchNavigation() {
+        window.reader.view.addEventListener('animationstart', watchChapterPress);
         const { renderer, history, isFixedLayout } = window.reader.view;
         let section = isFixedLayout ? renderer.index : renderer.getContents()[0]?.index;
         let scrolling = false;
