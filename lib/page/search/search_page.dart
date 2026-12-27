@@ -10,7 +10,7 @@ import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'library_results.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/widgets/book_notes/note_source.dart';
 import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
@@ -414,8 +414,7 @@ class _SearchNoteResult extends ConsumerWidget {
                             note: note,
                             margin: EdgeInsets.zero,
                             onTap: () {
-                              pushToReadingPage(ref, context, item.book,
-                                  cfi: note.cfi);
+                              openNoteSource(ref, context, item.book, note);
                             },
                           ),
                         ),

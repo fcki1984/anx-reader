@@ -12,6 +12,7 @@ import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/save_img.dart';
 import 'package:anx_reader/utils/share_file.dart';
 import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -173,7 +174,7 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
         : notesColors.first;
 
     try {
-      await showModalBottomSheet<void>(
+      await showReaderSheet<void>(
         context: context,
         isScrollControlled: true,
         sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)

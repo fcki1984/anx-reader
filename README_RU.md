@@ -6,89 +6,30 @@
   <img src="./docs/images/Anx-logo.jpg" alt="Anx-logo" width="100" />
 </p>
 <h1 align="center">Anx Reader</h1>
-<p align="center"><a href="https://trendshift.io/repositories/10329" target="_blank"><img src="https://trendshift.io/api/badge/repositories/10329" alt="Anxcye%2Fanx-reader | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a></p>
 
-<p align="center">
-  <a href="https://github.com/Anxcye/anx-reader#platform-support"><img src="https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20iOS%20%7C%20Android-lightgrey" alt="Платформы"></a>
-  <a href="https://github.com/Anxcye/anx-reader#supported-formats"><img src="https://img.shields.io/badge/formats-epub%20%7C%20fb2%20%7C%20mobi%20%7C%20txt%20%7C%20azw3%20%7C%20pdf-brightgreen" alt="Поддерживаемые форматы"></a>
-</p>
+Ответвление [Anx Reader](https://github.com/Anxcye/anx-reader) для Android, Windows и браузера.
 
-<p align="center">
-  <a href="https://github.com/Anxcye/anx-reader/releases/latest"><img src="https://img.shields.io/github/v/release/anxcye/anx-reader" alt="Последний релиз"></a>
-  <a href="https://github.com/Anxcye/anx-reader/releases"><img src="https://img.shields.io/github/v/release/anxcye/anx-reader?include_prereleases" alt="Предрелиз"></a>
-  <a href="https://github.com/Anxcye/anx-reader/blob/main/LICENSE"><img src="https://img.shields.io/github/license/anxcye/anx-reader" alt="Лицензия" ></a>
-  <a href="https://github.com/Anxcye/anx-reader/releases"><img src="https://img.shields.io/github/downloads/anxcye/anx-reader/total" alt="Скачивания"></a>
-  <a href="https://hellogithub.com/repository/819a2b3050204451bed552a8812114e5" target="_blank"><img src="https://abroad.hellogithub.com/v1/widgets/recommend.svg?rid=819a2b3050204451bed552a8812114e5&claim_uid=WBA1XOQirm2GRqs&theme=small" alt="Рекомендуем｜HelloGitHub"/></a>
-  <a href="https://github.com/anxcye/anx-reader/stargazers"><img src="https://img.shields.io/github/stars/anxcye/anx-reader" alt="звёзды"></a>
-</p>
+[Скачать для Android и Windows](https://github.com/fcki1984/anx-reader/releases) · [Установка Anx Cloud](deploy/cloud/README.md)
 
-Anx Reader — продуманная читалка электронных книг для любителей чтения. Оснащена мощными возможностями искусственного интеллекта и поддерживает различные форматы электронных книг, делая чтение умнее и сосредоточеннее. Благодаря современному дизайну интерфейса мы стремимся подарить вам чистое удовольствие от чтения.
+1. **Чтение без сети.** Выберите версию 2.1.x. Для большинства устройств Android подходит `arm64-v8a`. Если сомневаетесь, скачайте `universal`. Для Windows доступны установщик и переносимый ZIP. Для локальной библиотеки учётная запись не нужна.
+2. **Чтение на разных устройствах.** Разверните личный сервер Anx Cloud с HTTPS и паролем. Откройте сайт в браузере или введите адрес сайта, пароль и имя устройства в настройках синхронизации приложения. Проверьте и выберите библиотеку, затем перезапустите приложение. Веб-интерфейс доступен на упрощённом китайском языке.
+3. **Переход с 2.0.17.** Сохраните резервную копию. Локальные книги останутся на устройстве. Можно скопировать отдельные книги или один раз перенести копию архива на пустой сервер. Синхронизация по WebDAV прекращена.
 
-![](./docs/images/main.jpg)
-
+![](./docs/images/cloud-handoff.png)
 
 | Раздел | Описание | Статус |
 | --- | --- | --- |
-| Поддержка форматов | EPUB/MOBI/AZW3/FB2/TXT/PDF полностью поддерживаются | ✅ |
-| Кроссплатформенная синхронизация | Android/iOS/macOS/Windows охват<br>Синхронизация книг, заметок и прогресса через WebDAV | ✅ |
-| ИИ-ассистент | Упорядочивает книжные полки по прогрессу и настроению<br>Строит интеллект-карты для глубокого понимания<br>ИИ-словарь и мгновенный перевод<br>Проводит анализ точек зрения и готовит дайджесты | ✅ |
+| Поддержка форматов | EPUB / PDF / CBZ / MOBI / AZW3 / FB2 / TXT | ✅ |
+| Облачная библиотека | Книги, заметки, обсуждения и место чтения на всех устройствах | ✅ |
+| Чат с ИИ | Задавайте вопросы о выделенном тексте, проверяйте цитаты и продолжайте диалог с другого устройства | ✅ |
 | Настраиваемое чтение | Регулировка межбуквенного, межстрочного, межабзацного интервалов и полей<br>Настройка размера, начертания и насыщенности шрифта<br>Выбор тем, фоновых изображений, выравнивания и пользовательских стилей | ✅ |
 | Работа с заметками | Цветовые и стилевые пресеты<br>Сортировка по времени или главе с фильтром по цвету<br>Экспорт в TXT/Markdown/CSV<br>Создание опрятных карточек для обмена | ✅ |
 | Аналитика чтения | Отслеживает время чтения<br>Статистика по дням/неделям/месяцам/годам<br>Тепловая карта, показывающая привычки чтения | ✅ |
 | Расширенные возможности | TTS с выбором голосов, скоростью, тембром и таймером сна<br>Полный перевод книги с параллельным отображением<br>Хранение книг в облаке с выборочной загрузкой<br>Мгновенное переключение между упрощённым и традиционным китайским | ✅ |
-| OPDS-каталоги | Поддержка OPDS и добавление собственных каталогов | 🛠️ В работе |
 
+### Возникла проблема? Что делать?
 
-<table border="1">
-  <tr>
-    <th>ОС</th>
-    <th>Ссылка</th>
-  </tr>
-  <tr>
-    <td>iOS</td>
-    <td>
-      <a href="https://apps.apple.com/app/anx-reader/id6743196413" target="_blank">
-        <img src="https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg" alt="App Store" height="45"/>
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>macOS</td>
-    <td>
-      <a href="https://apps.apple.com/app/anx-reader/id6743196413" target="_blank"><img src="https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-mac-app-store.svg" alt="Mac App Store" height="45"/></a>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank"><img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/></a>
-    </td>
-  </tr>
-  <tr>
-    <td>Windows</td>
-    <td>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank">
-        <img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/>
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>Android</td>
-    <td>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank">
-        <img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/>
-      </a>
-      <a href="https://f-droid.org/packages/com.anxcye.anx_reader" target="_blank">
-        <img src="./docs/get-it-on.png" alt="Get it on F-Droid" height="45" />
-      </a>
-    </td>
-  </tr>
-</table>
-
-
-### Возникла проблема? Что делать?  
-Проверьте раздел [Устранение неполадок](./docs/troubleshooting.md#English)
-
-Создайте [issue](https://github.com/Anxcye/anx-reader/issues/new/choose), и мы ответим как можно скорее.
-
-Группа в Telegram: [https://t.me/AnxReader](https://t.me/AnxReader)
-
-Группа в QQ: 1042905699
+Укажите версию, платформу и шаги для воспроизведения проблемы. Удалите личные данные из журналов перед отправкой.
 
 ### Скриншоты
 | ![](./docs/images/wide1.png) | ![](./docs/images/wide2.png) |
@@ -97,13 +38,12 @@ Anx Reader — продуманная читалка электронных кн
 |   ![](./docs/images/wide5.png)   |  ![](./docs/images/wide6.png)  |
 |   ![](./docs/images/wide7.png)   |  ![](./docs/images/wide8.png)  |
 
-
 | ![](./docs/images/mobile1.png) | ![](./docs/images/mobile2.png) | ![](./docs/images/mobile3.png) |
 | :----------------------------: | :----------------------------: | :----------------------------: |
 | ![](./docs/images/mobile4.png) | ![](./docs/images/mobile5.png) | ![](./docs/images/mobile6.png) |
 | ![](./docs/images/mobile7.png) | ![](./docs/images/mobile8.png) | ![](./docs/images/mobile9.png) |
 
-## Пожертвования  
+## Поддержать исходный проект
 Если вам нравится Anx Reader, пожалуйста, рассмотрите возможность поддержки проекта пожертвованиями. Ваша помощь поможет поддерживать и развивать проект.
 
 ❤️ [Пожертвовать](https://anxcye.com/home/7)
@@ -119,7 +59,7 @@ Anx Reader — продуманная читалка электронных кн
 
 Возможно, вы столкнётесь с проблемами совместимости версий Flutter. Пожалуйста, ознакомьтесь с [документацией Flutter](https://flutter.dev/docs/get-started/install).
 
-## Политика подписания кода  
+## Подпись кода и спонсоры исходного проекта
 - Коммитеры и рецензенты: [Команда участников](https://github.com/anxcye/anx-reader/graphs/contributors)  
 - Утверждающие: [Владельцы](https://github.com/anxcye)  
 - [Политика конфиденциальности](https://anx.anxcye.com/privacy.html)  

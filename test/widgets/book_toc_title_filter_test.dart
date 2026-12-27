@@ -15,7 +15,6 @@ import 'package:anx_reader/widgets/reading_page/widgets/book_toc.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _State extends EpubPlayerState {
@@ -141,29 +140,30 @@ void main() {
             localizationsDelegates: L10n.localizationsDelegates,
             supportedLocales: L10n.supportedLocales,
             home: Scaffold(
-                body: ReaderTabs(
-                    tabs: const [Tab(text: 'Contents'), Tab(text: 'Bookmarks')],
-                    children: [
-                      BookToc(
-                          epubPlayerKey: GlobalKey(),
-                          hideAppBarAndBottomBar: (_) {},
-                          closeDrawer: () {}),
-                      BookmarkWidget(epubPlayerKey: key, onNavigate: () {})
-                    ])))));
+                body: ReaderTabs(tabs: const [
+              Tab(text: 'Contents'),
+              Tab(text: 'Bookmarks')
+            ], children: [
+              BookToc(
+                  epubPlayerKey: GlobalKey(),
+                  hideAppBarAndBottomBar: (_) {},
+                  closeDrawer: () {}),
+              BookmarkWidget(epubPlayerKey: key, onNavigate: () {})
+            ])))));
     await tester.pumpAndSettle();
     Finder firstVisibleIn<W extends Widget>(Finder viewport) {
       final bounds = tester.getRect(viewport);
       final visible = find.byType(W).evaluate().where((element) {
         final box = element.renderObject as RenderBox;
         final rect = box.localToGlobal(Offset.zero) & box.size;
-        return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5;
+        return rect.top >= bounds.top - 0.5 &&
+            rect.bottom <= bounds.bottom + 0.5;
       }).toList()
         ..sort((a, b) => (a.renderObject as RenderBox)
             .localToGlobal(Offset.zero)
             .dy
-            .compareTo((b.renderObject as RenderBox)
-                .localToGlobal(Offset.zero)
-                .dy));
+            .compareTo(
+                (b.renderObject as RenderBox).localToGlobal(Offset.zero).dy));
       expect(visible, isNotEmpty);
       final widget = visible.first.widget as W;
       return find.byWidget(widget);
@@ -173,10 +173,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.fling(find.text('Title 2'), const Offset(0, -325), 1800);
     await tester.pump(const Duration(milliseconds: 32));
-    final tocViewport = find.byType(ScrollablePositionedList);
-    final before =
-        tester.widget<TocItemWidget>(firstVisibleIn<TocItemWidget>(tocViewport))
-            .tocItem;
+    final tocViewport = find.descendant(
+      of: find.byType(BookToc),
+      matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down),
+    );
+    final before = tester
+        .widget<TocItemWidget>(firstVisibleIn<TocItemWidget>(tocViewport))
+        .tocItem;
     final target = find.byWidgetPredicate(
         (w) => w is TocItemWidget && identical(w.tocItem, before));
     final offset = tester.getTopLeft(target).dy;
@@ -261,9 +265,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Body result chapter'), findsOneWidget);
 
-    await tester.tap(find.text('Body ⌄'));
+    await tester.tap(find.text('Body'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Titles ⌄').last);
+    await tester.tap(find.text('Titles').last);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(SearchBar), 'matched');
     await tester.pumpAndSettle();
@@ -275,7 +279,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.close));
     await tester.pumpAndSettle();
-    expect(find.text('Body ⌄'), findsOneWidget);
+    expect(find.text('Body'), findsOneWidget);
     expect(find.text('Body result chapter'), findsOneWidget);
     expect(find.textContaining('river'), findsOneWidget);
     expect(container.read(tocSearchProvider).query, 'river');

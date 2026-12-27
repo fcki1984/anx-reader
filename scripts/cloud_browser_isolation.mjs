@@ -404,10 +404,27 @@ try {
     await enable('允许联网搜索');
     await waitFor(async () => (await a.text()).includes('https://search.invalid/search'));
     assert(await a.run("Array.from(document.querySelectorAll('header details select')).every(s=>!s.value)"));
-    await a.run("document.querySelector('header details').scrollIntoView({block:'start'})");
+    const agent = "document.querySelector('header details select[aria-label=联网搜索子代理]')";
+    assert(await a.run(`Array.from(${agent}.options).every(o => o.textContent !== '直接查网页')`));
+    const allowWeb = "[...document.querySelectorAll('header details label')].find(l=>l.innerText.includes('允许联网搜索')).querySelector('input')";
+    await waitFor(async () => (await a.text()).includes('主模型不会代查网页'));
+    await a.fill('[data-testid=ai-chat-input]', '保持这条草稿');
+    await a.run("document.querySelector('[data-testid=ai-chat-send-btn]').click()");
+    await waitFor(async () => (await a.text()).includes('请先选择联网搜索子代理模型'));
+    assert.equal(await a.run("document.querySelector('[data-testid=ai-chat-input]').value"), '保持这条草稿');
+    assert.equal(await a.run("import('/src/api/client.ts').then(async({api})=>(await api.listAiSessions()).sessions[0].messages.length)"), 2);
+    await a.run(`${agent}.scrollIntoView({block:'center'})`);
     await screenshot(a, 'cloud-conversation-controls');
+    await a.run(`${allowWeb}.click()`);
+    await a.run(`const pick=${agent}; pick.selectedIndex=1; pick.dispatchEvent(new Event('change', {bubbles:true}))`);
+    await waitFor(() => a.run(`!!${agent}.value && !${allowWeb}.checked`));
+    await enable('允许联网搜索');
+    await waitFor(() => a.run("document.querySelector('header details summary').innerText.includes('联网子代理')"));
+    assert.deepEqual(unexpectedRequests, []);
+    console.log('PASS missing web agent preserves the draft, model selection grants no access, book lookup stays independent');
     await a.run("document.querySelector('header details summary').click()");
     await waitFor(() => a.run("!document.querySelector('header details').open"));
+    assert(!(await a.text()).includes('请先选择联网搜索子代理模型'));
     await a.run("document.querySelector('header').scrollTop=0");
     await screenshot(a, 'cloud-conversation');
     assert(

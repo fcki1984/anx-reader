@@ -1,4 +1,4 @@
-import { useImperativeHandle, type Ref, useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useImperativeHandle, type Ref, useEffect, useRef, useState } from 'react';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -29,6 +29,7 @@ interface Narration {
 }
 interface Props {
   bridge: Narration | null;
+  closing?: boolean;
   backRef?: Ref<() => void>;
   onClose: () => void;
   initialCfi?: string;
@@ -89,17 +90,28 @@ const sample: Narration = {
 
 export function SpeechPreview({
   config,
+  closing,
   settingsVoice,
 }: {
   config: TtsServiceConfig;
+  closing?: boolean;
   settingsVoice?: string;
 }) {
-  return <TtsControlBar bridge={sample} onClose={() => {}} preview={config} settingsVoice={settingsVoice} />;
+  return (
+    <TtsControlBar
+      closing={closing}
+      bridge={sample}
+      onClose={() => {}}
+      preview={config}
+      settingsVoice={settingsVoice}
+    />
+  );
 }
 
 export function TtsControlBar({
   bridge,
   backRef,
+  closing = false,
   onClose,
   initialCfi,
   section = '章',
@@ -227,15 +239,18 @@ export function TtsControlBar({
     };
   }, [minutes, bridge]);
 
+  useLayoutEffect(() => {
+    if (closing && (session.current || last.current)) stop();
+  }, [closing]);
   useEffect(() => {
-    if (!initialCfi || !bridge || !config || autoplay.current) return;
+    if (closing || !initialCfi || !bridge || !config || autoplay.current) return;
     // Defer one task so React's development mount check cannot start twice.
     const timer = window.setTimeout(() => {
       autoplay.current = true;
       void run('here');
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [initialCfi, bridge, config]);
+  }, [initialCfi, bridge, config, closing]);
 
   async function speak(text: string, signal: AbortSignal) {
     const { rate, voice, onlineVoice, local, config } = options.current;
@@ -455,9 +470,17 @@ export function TtsControlBar({
         <span role="status">{note || (local ? '' : '仅将试听文本发送至已保存的服务。')}</span>
       </div>
     );
+  const motion = {
+    inert: closing,
+    'data-speech-bar': section === '页' ? 'pdf' : 'epub',
+    'data-closing': closing || undefined,
+  };
   if (audition && config)
     return (
-      <div className="anx-panel fixed bottom-16 left-1/2 z-40 max-h-[75dvh] w-[94vw] max-w-lg -translate-x-1/2 overflow-auto p-3 text-sm shadow-2xl">
+      <div
+        {...motion}
+        className="anx-panel fixed bottom-16 left-1/2 z-40 max-h-[75dvh] w-[94vw] max-w-lg -translate-x-1/2 overflow-auto p-3 text-sm shadow-2xl"
+      >
         <div className="mb-2 flex items-center justify-between">
           <button title="返回朗读" className="underline" onClick={() => setAudition(false)}>
             返回朗读
@@ -465,6 +488,7 @@ export function TtsControlBar({
           {minutes > 0 && <span>剩 {Math.ceil(remaining / 60)} 分</span>}
         </div>
         <SpeechPreview
+          closing={closing}
           config={{
             ...config,
             engine: local ? 'browser' : config.engine,
@@ -476,7 +500,10 @@ export function TtsControlBar({
     );
   if (compact)
     return (
-      <div className="anx-panel fixed bottom-16 right-3 z-40 flex max-w-[94vw] items-center gap-2 rounded-full p-2 text-sm shadow-lg">
+      <div
+        {...motion}
+        className="anx-panel fixed bottom-16 right-3 z-40 flex max-w-[94vw] items-center gap-2 rounded-full p-2 text-sm shadow-lg"
+      >
         <button title="展开朗读" onClick={() => setCompact(false)} className="max-w-[52vw] truncate px-2">
           {note || (minutes ? '剩 ' + Math.ceil(remaining / 60) + ' 分' : '朗读')}
         </button>
@@ -501,6 +528,7 @@ export function TtsControlBar({
   const field = 'rounded-lg bg-[var(--anx-surface)] p-1.5';
   return (
     <div
+      {...motion}
       data-testid="tts-control-bar"
       className="anx-panel fixed bottom-16 left-1/2 z-40 max-h-[75dvh] w-[94vw] max-w-2xl -translate-x-1/2 overflow-auto p-3 shadow-2xl"
     >

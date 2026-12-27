@@ -8,7 +8,8 @@ void main() {
     await L10n.delegate.load(const Locale('en'));
   });
   for (final chat in [true, false]) {
-    testWidgets('216 stable top and continuous keyboard inset, chat=$chat',
+    testWidgets(
+        'No Android bounds: one expansion and synchronized return, chat=$chat',
         (tester) async {
       tester.view.physicalSize = const Size(360, 780);
       tester.view.devicePixelRatio = 1;
@@ -31,10 +32,18 @@ void main() {
       await tester.pump();
       expect(tester.getTopLeft(body).dy, closeTo(top, .01));
       await tester.pumpAndSettle();
-      for (final inset in [1.0, 180.0, 300.0, 180.0, 1.0, 0.0]) {
+      for (final inset in [1.0, 180.0, 300.0]) {
         tester.view.viewInsets = FakeViewPadding(bottom: inset);
         await tester.pump();
         expect(tester.getTopLeft(body).dy, 28);
+        expect(tester.getBottomLeft(body).dy, 780 - inset);
+      }
+      // The first complete IME height is now also the return trajectory.
+      for (final inset in [180.0, 1.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump();
+        expect(tester.getTopLeft(body).dy,
+            closeTo(top + (28 - top) * inset / 300, .01));
         expect(tester.getBottomLeft(body).dy, 780 - inset);
       }
       tester.view.physicalSize = const Size(780, 360);
@@ -44,6 +53,9 @@ void main() {
       expect(tester.getBottomLeft(body).dy, 170);
       tester.view.physicalSize = const Size(360, 780);
       tester.view.viewInsets = const FakeViewPadding();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(body).dy, closeTo(top, .01));
+      await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(body).dy, 28);
       await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));

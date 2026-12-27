@@ -118,7 +118,7 @@ body,
 
 /* The reading area also narrows when a desktop panel is open. Keep the
    return button and title out of the tools' minimum-width calculation. */
-.anx-reader-header [aria-label="返回书架"] { flex-shrink: 0; }
+.anx-reader-header :is([aria-label="返回书架"], [aria-label="返回笔记"]) { flex-shrink: 0; }
 @container (max-width: 599px) {
   .anx-reader-header {
     flex-direction: column;
@@ -131,6 +131,27 @@ body,
     gap: 0;
   }
   .anx-reader-actions > button { width: 100%; }
+}
+
+/* A progress receipt must not change the height of a paginated book.
+   Keep the compact button beside the title, below active reader dialogs. */
+[data-reading-pending]:has(+ div [data-epub-reader]) {
+  position: fixed;
+  top: 6px;
+  left: 3.5rem;
+  z-index: 24;
+  border-radius: 999px;
+}
+[data-reading-pending]:has(+ div [data-epub-reader]) > button {
+  padding-inline: 0.4rem;
+  white-space: nowrap;
+}
+[data-reading-pending]:has(+ div [data-epub-reader]) > .anx-panel {
+  position: fixed;
+  top: 46px;
+}
+[data-reading-pending] + div .anx-reader-header > div:first-child > div {
+  margin-inline-start: 5.5rem;
 }
 
 :focus-visible {
@@ -267,4 +288,20 @@ body,
 @media (max-width: 767px) {
   .anx-settings .anx-panel { padding: 14px; }
   .anx-settings .anx-panel > .flex { flex-wrap: wrap; }
+}
+
+[data-thread-note]:focus {
+  outline: 2px solid var(--anx-primary);
+  outline-offset: -2px;
+}
+
+/* The book paper remains behind an uncached destination. Fade in a usable
+   shelf or notes page only after its layout effect has restored the scroll. */
+[data-reader-return] > .anx-home { transition: opacity 180ms ease-out; }
+[data-reader-return] > .anx-home:has([data-return-loading]) {
+  opacity: .14;
+  transition: none;
+}
+@starting-style {
+  [data-reader-return="fade"] > .anx-home { opacity: 0; }
 }

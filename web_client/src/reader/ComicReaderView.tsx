@@ -1,9 +1,9 @@
+import { useReaderExit } from './readerReturn';
 import { comicZoom, useComicGestures } from './useComicGestures';
 import { useReaderBack } from './useReaderBack';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Settings2, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { api, comicPageUrl, libraryStorageKey } from '../api/client';
 import type { CloudBook, CloudSyncEvent } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
@@ -48,7 +48,7 @@ function range(from: number, to: number) {
 
 export function ComicReaderView(props: Props) {
   const { book } = props;
-  const navigate = useNavigate();
+  const exit = useReaderExit();
   const manifest = useQuery({
     queryKey: ['comicManifest', book.bookKey, book.fileSha256],
     queryFn: () => api.getComicManifest(book.bookKey),
@@ -70,7 +70,7 @@ export function ComicReaderView(props: Props) {
       ) : (
         '正在打开漫画…'
       )}
-      <button onClick={() => navigate('/')}>返回书架</button>
+      <button onClick={exit.leave}>{exit.label}</button>
     </div>
   );
 }
@@ -82,7 +82,7 @@ function Comic({
   count,
   defaults, override,
 }: Props & { count: number; defaults: Record<string, unknown>; override: ReturnType<typeof useBookPreferences> }) {
-  const navigate = useNavigate();
+  const exit = useReaderExit();
   const { bookKey, fileSha256 } = book;
   const key = libraryStorageKey('comic.' + bookKey + '.' + fileSha256);
   const [local, setLocal] = useState<LocalPrefs>(() => read(key) ?? {});
@@ -489,7 +489,7 @@ function Comic({
     >
       {chrome && (
         <header className={panel + ' absolute inset-x-0 top-0 z-10 flex items-center gap-1 px-2 py-1.5'}>
-          <button className={button} title="返回书架" onClick={() => navigate('/')}>
+          <button className={button} title={exit.label} onClick={exit.leave}>
             <ArrowLeft size={18} />
           </button>
           <div className="min-w-0 flex-1 truncate text-sm font-medium">

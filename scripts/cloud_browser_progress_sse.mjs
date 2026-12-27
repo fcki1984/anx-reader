@@ -263,8 +263,15 @@ sys.stdout.buffer.write(buf.getvalue())
   await eventually(async () => (await pos()) === initial && (await remote()).lastReadPosition === initial);
   console.log('PASS exact EPUB jump and undo');
   await measure(book, far, 0.72);
+  // The direct device GET can observe the server transaction before the
+  // browser has received its acknowledgement. Check both ends of this write.
+  const acknowledged = page.waitForResponse(
+    (r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/' + endpoint(book) + '/progress',
+  );
   await keep.click();
+  assert.equal((await acknowledged).ok(), true);
   await eventually(async () => (await remote()).lastReadPosition === initial);
+  await eventually(async () => (await pending()).length === 0, 5);
   assert.deepEqual(await pending(), []);
   console.log('PASS keep current');
   await open(book);

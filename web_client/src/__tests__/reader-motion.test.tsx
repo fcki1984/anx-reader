@@ -1,0 +1,541 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, expect, it, vi } from 'vitest';
+import { threadRows } from '../api/threads';
+import { outbox } from '../api/client';
+import { outboxEvent, type Pending } from '../api/readingOutbox';
+import { ReadingSyncStatus } from '../components/ReadingSyncStatus';
+import type { CloudNote } from '../api/types';
+import { MessageInput } from '../components/MessageInput';
+import { TocPanel } from '../pages/ReaderPage';
+import { ReferenceDialog } from '../reader/ReferenceDialog';
+import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
+import { useReaderBack } from '../reader/useReaderBack';
+import { useReaderOverlay, useSpeechBar } from '../reader/useReaderOverlay';
+import { ReaderRoutes } from '../reader/ReaderRoutes';
+import { MemoryRouter, Route, useNavigate } from 'react-router-dom';
+
+vi.mock('../theme/ThemeContext', () => ({
+  useAnxTheme: () => ({ reduceMotion: false, prefs: { openBookAnimation: true }, tokens: { isDark: false } }),
+}));
+
+function mount() {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const target = document.createElement('main');
+  document.body.append(target);
+  const root = createRoot(target);
+  const button = (text: string) =>
+    Array.from(target.querySelectorAll('button')).find((el) => el.textContent === text)!;
+  return { target, button, root };
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+it('mounts only the nearby chapters and reopens at the current chapter after visiting bookmarks', async () => {
+  const { root, button, target } = mount();
+  const toc = Array.from({ length: 3000 }, (_, i) => ({
+    level: 0,
+    label: '第' + i + '章',
+    href: 'text#' + i,
+  }));
+  const jump = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <TocPanel
+          toc={toc}
+          currentHref="text#2300"
+          bookmarks={[]}
+          onClose={vi.fn()}
+          onJumpHref={jump}
+          onJumpCfi={vi.fn()}
+        />,
+      ),
+    );
+    expect(target.querySelectorAll('button').length).toBeLessThan(130);
+    expect(target.querySelector('[aria-current]')?.textContent).toBe('第2300章');
+    await act(async () => button('书签 (0)').click());
+    await act(async () => button('目录 (3000)').click());
+    await act(async () => button('第2300章').click());
+    expect(jump).toHaveBeenCalledWith('text#2300');
+    expect(target.textContent).not.toContain('第2999章');
+    const nested = [{ label: '卷一', href: '', level: 0, subitems: [toc[2300]] }];
+    await act(async () =>
+      root.render(
+        <TocPanel
+          toc={nested}
+          currentHref="text#2300"
+          bookmarks={[]}
+          onClose={vi.fn()}
+          onJumpHref={jump}
+          onJumpCfi={vi.fn()}
+        />,
+      ),
+    );
+    await act(async () => button('卷一').click());
+    expect(target.querySelector('[aria-current]')?.textContent).toBe('卷一');
+    await act(async () => button('卷一').click());
+    expect(target.querySelector('[aria-current]')?.textContent).toBe('第2300章');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps the page shield through drawer exit, and never leaves it on the wide split layout', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('innerWidth', 390);
+  const { root, target } = mount();
+  const close = vi.fn();
+  function Reader({ panel }: { panel: 'toc' | 'none' | 'thought' }) {
+    const layer = useReaderOverlay(panel, 840, true, close);
+    return (
+      <>
+        <div inert={layer.active} data-page />
+        {layer.backdrop}
+        {layer.panel !== 'none' && <aside {...layer.props}>{layer.panel}</aside>}
+      </>
+    );
+  }
+  const render = async (panel: 'toc' | 'none' | 'thought') =>
+    act(async () => root.render(<Reader panel={panel} />));
+  try {
+    await render('toc');
+    const shade = target.querySelector<HTMLElement>('.anx-reader-backdrop')!;
+    await act(async () => shade.dispatchEvent(new Event('pointercancel', { bubbles: true })));
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => shade.click());
+    expect(close).toHaveBeenCalledTimes(1);
+    await render('none');
+    expect(target.querySelector('[data-page]')?.hasAttribute('inert')).toBe(true);
+    expect(target.querySelector('aside')?.dataset.closing).toBe('true');
+    await render('thought');
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(target.querySelector('aside')?.dataset.readerOverlay).toBe('sheet');
+    await render('none');
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(target.querySelector('.anx-reader-backdrop, [inert], aside')).toBeNull();
+    vi.stubGlobal('innerWidth', 1100);
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    await render('toc');
+    expect(target.querySelector('aside')?.textContent).toBe('toc');
+    expect(target.querySelector('.anx-reader-backdrop, [inert]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each(['touchend', 'touchcancel'])(
+  'keeps a held touch off the book until %s, even after the fade',
+  async (end) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('innerWidth', 390);
+    const { root, target } = mount();
+    function Reader({ open }: { open: boolean }) {
+      const layer = useReaderOverlay(open ? 'toc' : 'none', 840, true, vi.fn());
+      return (
+        <>
+          <div inert={layer.active} data-page />
+          {layer.backdrop}
+        </>
+      );
+    }
+    try {
+      await act(async () => root.render(<Reader open />));
+      const shade = target.querySelector<HTMLElement>('.anx-reader-backdrop')!;
+      shade.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      // A scroll can cancel pointer events before the user lifts their finger.
+      shade.dispatchEvent(new Event('pointercancel', { bubbles: true }));
+      await act(async () => root.render(<Reader open={false} />));
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(shade.isConnected).toBe(true);
+      expect(target.querySelector('[data-page]')?.hasAttribute('inert')).toBe(true);
+      const release = new Event(end, { bubbles: true, cancelable: end === 'touchend' });
+      await act(async () => {
+        shade.dispatchEvent(release);
+      });
+      expect(release.defaultPrevented).toBe(end === 'touchend');
+      expect(target.querySelector('.anx-reader-backdrop, [inert]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);
+
+it('keeps the reference TOC modal over both books until the Back touch ends', async () => {
+  const { root, target } = mount();
+  const close = vi.fn();
+  const proto = HTMLDialogElement.prototype;
+  const previous = [proto.showModal, proto.close];
+  proto.showModal = proto.close = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <ReferenceDialog title="参考目录" guardReaderTouch onClose={close}>
+          章节
+        </ReferenceDialog>,
+      ),
+    );
+    const dialog = target.querySelector('dialog')!;
+    dialog.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    const cancel = new Event('cancel', { cancelable: true });
+    dialog.dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    const release = new Event('touchend', { cancelable: true, bubbles: true });
+    dialog.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    [proto.showModal, proto.close] = previous;
+  }
+});
+
+it('resizes only the sheet and consumes the first Back for a visible keyboard', async () => {
+  const { root, target } = mount();
+  const keyboard = Object.assign(new EventTarget(), { height: 371, offsetTop: 16, scale: 1 });
+  vi.stubGlobal('visualViewport', keyboard);
+  vi.stubGlobal('innerHeight', 800);
+  const close = vi.fn();
+  function Reader() {
+    useReaderBack(close);
+    return (
+      <div id="root">
+        <div className="h-dvh">
+          <aside data-reader-overlay="sheet">
+            <MessageInput value={'尚未发送\n第二行'} onChange={vi.fn()} />
+          </aside>
+        </div>
+      </div>
+    );
+  }
+  try {
+    await act(async () => root.render(<Reader />));
+    const input = target.querySelector('textarea')!,
+      sheet = target.querySelector('aside')!;
+    await act(async () => input.focus());
+    expect(sheet.style.getPropertyValue('--anx-keyboard-height')).toBe('371px');
+    expect(sheet.style.getPropertyValue('--anx-keyboard-top')).toBe('16px');
+    expect(sheet.parentElement?.dataset.keyboard).toBeUndefined();
+    const back = () =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+    await back();
+    expect(close).not.toHaveBeenCalled();
+    expect(input.value).toBe('尚未发送\n第二行');
+    expect(sheet.dataset.keyboard).toBeUndefined();
+    await back();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    history.replaceState(null, '', '/');
+  }
+});
+
+const note = (id: string, replyTo?: string) =>
+  ({
+    noteKey: 'key-' + id,
+    thoughtId: id,
+    replyTo,
+    cfi: 'anchor',
+    bookKey: 'book',
+    isThought: true,
+    isAiThought: id === '2',
+    readerNote: '想法内容' + id,
+    updateTimeIso: '2026-01-01T10:00:0' + id + 'Z',
+  }) as CloudNote;
+
+it('numbers follow-ups in time order and targets their immediate sibling, with no deeper indentation', () => {
+  const rows = threadRows([
+    note('1'),
+    note('2', '1'),
+    note('3', '2'),
+    note('4', '1'),
+    note('5', '3'),
+    note('6'),
+  ]);
+  expect(rows.map((r) => r.number)).toEqual(['1', '1-1', '1-2', '1-3', '1-4', '2']);
+  expect(rows.map((r) => r.target?.number)).toEqual([
+    undefined,
+    undefined,
+    '1-1',
+    undefined,
+    '1-2',
+    undefined,
+  ]);
+  expect(rows[0].replyCount).toBe(4);
+  expect(rows[4].target?.noteKey).toBe('key-3');
+  expect(threadRows([note('1', 'unknown')])[0].target).toBeUndefined();
+});
+
+it('links the parent reply, folds only its floor and expands the target of an unfinished reply', async () => {
+  const { root, button, target } = mount();
+  const client = new QueryClient();
+  const done = async () => {};
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThoughtThreadPanel
+            bookKey="book"
+            version="v1"
+            anchorCfi="anchor"
+            anchorQuote="选文"
+            chapterTitle="第一章"
+            initialReplyTo="2"
+            notes={[note('1'), note('2', '1'), note('3', '2'), note('4')]}
+            onClose={vi.fn()}
+            onJumpToCfi={vi.fn()}
+            onUpdateThought={done}
+            onDeleteThought={done}
+            onResolveConflict={done}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+    expect(target.querySelector('form')?.textContent).not.toContain('想法内容2');
+    await act(async () => button('回复 1-1').click());
+    expect(document.activeElement?.getAttribute('data-thread-note')).toBe('key-2');
+    await act(async () => button('收起 2 条回复').click());
+    expect(target.textContent).not.toContain('想法内容3');
+    expect(target.textContent).toContain('想法内容4');
+    await act(async () => button('回复 AI 伴读 · 1-1').click());
+    expect(document.activeElement?.getAttribute('data-thread-note')).toBe('key-2');
+    expect(target.textContent).toContain('想法内容3');
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
+
+it('drags only the sheet heading, snaps back on cancellation and ignores controls and a second finger', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const { root, target } = mount();
+  const close = vi.fn();
+  function Sheet() {
+    const layer = useReaderOverlay('thought', 840, true, close);
+    return (
+      <>
+        {layer.backdrop}
+        <aside {...layer.props}>
+          <header data-reader-grip>
+            <span>标题</span>
+            <button>关闭</button>
+          </header>
+          <main>正文</main>
+        </aside>
+      </>
+    );
+  }
+  try {
+    await act(async () => root.render(<Sheet />));
+    const sheet = target.querySelector('aside')!;
+    Object.defineProperty(sheet, 'offsetHeight', { value: 400 });
+    Object.assign(sheet, {
+      setPointerCapture: vi.fn(),
+      hasPointerCapture: () => true,
+      releasePointerCapture: vi.fn(),
+    });
+    const emit = (type: string, y: number, selector = 'span', id = 2, x = 100, pointerType = 'touch') => {
+      const event = Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), {
+        pointerType,
+        pointerId: id,
+        isPrimary: id === 2,
+      });
+      sheet.querySelector(selector)!.dispatchEvent(event);
+    };
+    for (const selector of ['main', 'button']) {
+      emit('pointerdown', 10, selector);
+      emit('pointermove', 140, selector);
+      emit('pointerup', 140, selector);
+    }
+    emit('pointerdown', 10, 'span', 2, 5);
+    emit('pointermove', 170);
+    emit('pointerup', 170);
+    emit('pointerdown', 10, 'span', 2, 100, 'mouse');
+    emit('pointermove', 170);
+    emit('pointerup', 170);
+    emit('pointerdown', 10);
+    emit('pointermove', 20, 'span', 2, 170);
+    emit('pointermove', 170);
+    emit('pointerup', 170);
+    expect(close).not.toHaveBeenCalled();
+    for (const end of ['pointercancel', 'lostpointercapture', 'another', 'short', 'blur', 'resize']) {
+      emit('pointerdown', 12);
+      emit('pointermove', 128);
+      expect(sheet.style.getPropertyValue('--anx-sheet-drag')).toBe('116px');
+      if (end === 'another') emit('pointerdown', 135, 'span', 3);
+      else if (end === 'blur' || end === 'resize')
+        await act(async () => {
+          window.dispatchEvent(new Event(end));
+        });
+      else if (end === 'short') {
+        emit('pointermove', 34);
+        emit('pointerup', 34);
+      } else emit(end, 128);
+      expect(sheet.hasAttribute('data-dragging')).toBe(false);
+      expect(close).not.toHaveBeenCalled();
+    }
+    emit('pointerdown', 12);
+    emit('pointermove', 152);
+    emit('pointerup', 152);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('reverses a closing speech bar on reopen and removes it immediately at desktop width', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('innerWidth', 390);
+  const { root, target } = mount();
+  function Speech({ open }: { open: boolean }) {
+    return useSpeechBar(open, 840) ? <div data-bar /> : null;
+  }
+  const render = async (open: boolean) => act(async () => root.render(<Speech open={open} />));
+  try {
+    await render(true);
+    await render(false);
+    expect(target.querySelector('[data-bar]')).toBeTruthy();
+    await render(true);
+    await act(async () => {
+      vi.advanceTimersByTime(270);
+    });
+    expect(target.querySelector('[data-bar]')).toBeTruthy();
+    await render(false);
+    await act(async () => {
+      vi.advanceTimersByTime(270);
+    });
+    expect(target.querySelector('[data-bar]')).toBeNull();
+    vi.stubGlobal('innerWidth', 1180);
+    await render(true);
+    await render(false);
+    expect(target.querySelector('[data-bar]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('retains the outgoing dark paper until the returned shelf is ready', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  vi.useFakeTimers();
+  const { root, button, target } = mount();
+  function Reader() {
+    const navigate = useNavigate();
+    return (
+      <button data-reader-paper="#101317" onClick={() => navigate(-1)}>
+        返回书架
+      </button>
+    );
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <MemoryRouter initialEntries={['/', '/read/sample']}>
+          <ReaderRoutes>
+            <Route path="/read/:id" element={<Reader />} />
+            <Route
+              path="/"
+              element={
+                <section className="anx-home">
+                  <div data-return-loading />
+                </section>
+              }
+            />
+          </ReaderRoutes>
+        </MemoryRouter>,
+      ),
+    );
+    await act(async () => button('返回书架').click());
+    const host = target.querySelector<HTMLElement>('[data-reader-return]')!;
+    expect(host.style.backgroundColor).toBe('rgb(16, 19, 23)');
+    await act(async () => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(host.dataset.readerReturn).toBe('fade');
+    await act(async () =>
+      host.querySelector('[data-return-loading]')!.removeAttribute('data-return-loading'),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(host.style.backgroundColor).toBe('');
+    expect(host.hasAttribute('data-reader-return')).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps progress and time compact, with full warnings for conflicts, mixed queues and storage failures', async () => {
+  vi.useFakeTimers();
+  const { target, button, root } = mount();
+  const client = new QueryClient();
+  const progress: Pending = { id: 'a', key: 'book', kind: 'progress', created: 1 };
+  const time: Pending = { ...progress, id: 'b', kind: 'reading-time' };
+  const pending = vi.spyOn(outbox, 'pending').mockReturnValue([progress, time]);
+  vi.spyOn(outbox, 'flush').mockResolvedValue(undefined);
+  const retry = vi.spyOn(outbox, 'retry').mockResolvedValue(undefined);
+  const invalidate = vi.spyOn(client, 'invalidateQueries');
+  const update = (kind: string) =>
+    act(async () => {
+      window.dispatchEvent(new CustomEvent(outboxEvent, { detail: kind }));
+      vi.advanceTimersByTime(60);
+    });
+  const compact = () => target.querySelector('[data-reading-pending]');
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ReadingSyncStatus />
+        </QueryClientProvider>,
+      ),
+    );
+    await update('reading-time');
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+      ['statistics'],
+      ['book'],
+      ['books'],
+    ]);
+    expect(compact()?.textContent).toContain('2 条待同步');
+    await act(async () => button('2 条待同步').click());
+    await act(async () => button('立即重试').click());
+    expect(retry).toHaveBeenCalledOnce();
+    pending.mockReturnValue([
+      { ...progress, conflict: { lastReadPosition: 'x', readingPercentage: 0.3, progressHlc: 'new' } },
+    ]);
+    await update('progress');
+    expect(compact()).toBeNull();
+    expect(target.textContent).toContain('有修改需核对');
+    expect(target.textContent).toContain('使用本地位置');
+    expect(target.textContent).toContain('使用云端位置');
+    pending.mockReturnValue([progress, time, { ...time, kind: 'notes', id: 'c' }]);
+    await update('notes');
+    expect(compact()).toBeNull();
+    expect(target.textContent).toContain('3 条待同步');
+    pending.mockReturnValue([time]);
+    await update('reading-time');
+    expect(compact()).toBeTruthy();
+    await update('storage');
+    expect(compact()).toBeNull();
+    expect(target.textContent).toContain('浏览器存储不可用');
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});

@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/reading_page/reader_tabs.dart';
+import 'package:anx_reader/widgets/reading_page/toc_outline.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/search_result_model.dart';
@@ -71,21 +73,17 @@ class PdfDrawer extends ConsumerStatefulWidget {
   ConsumerState<PdfDrawer> createState() => _PdfDrawerState();
 }
 
-class _PdfDrawerState extends ConsumerState<PdfDrawer>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _PdfDrawerState extends ConsumerState<PdfDrawer> {
+  late int _requestedTab;
   late final TextEditingController _searchController;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'pdf_search_focus');
-  final Set<String> _expandedKeys = {};
+  final _outline = TocOutline();
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(
-      length: 2,
-      initialIndex: widget.initialTabIndex.clamp(0, 1),
-      vsync: this,
-    );
+    _requestedTab =
+        widget.focusSearchToken > 0 ? 0 : widget.initialTabIndex.clamp(0, 1);
     _searchController = TextEditingController(
       text: ref.read(tocSearchProvider).query ?? '',
     );
@@ -97,15 +95,10 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
   void didUpdateWidget(covariant PdfDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.tabSwitchToken != widget.tabSwitchToken) {
-      final target = widget.initialTabIndex.clamp(0, 1);
-      if (_tabController.index != target) {
-        _tabController.animateTo(target);
-      }
+      _requestedTab = widget.initialTabIndex.clamp(0, 1);
     }
     if (oldWidget.focusSearchToken != widget.focusSearchToken) {
-      if (_tabController.index != 0) {
-        _tabController.animateTo(0);
-      }
+      _requestedTab = 0;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _searchFocusNode.requestFocus();
@@ -117,7 +110,6 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
   @override
   void dispose() {
     widget.searchSession.removeListener(_onSearchChanged);
-    _tabController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
@@ -128,8 +120,6 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
       setState(() {});
     }
   }
-
-  String _itemKey(TocItem item) => '${item.id}_${item.href}';
 
   String _formatPages(Set<int> pages) {
     final sorted = pages.toList()..sort();
@@ -142,27 +132,16 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    return Column(
+    return ReaderTabs(
+      initialIndex: _requestedTab,
+      selectionToken: (widget.tabSwitchToken, widget.focusSearchToken),
+      tabs: [
+        Tab(text: l10n.readingContents),
+        Tab(text: l10n.readingBookmark),
+      ],
       children: [
-        TabBar(
-          controller: _tabController,
-          tabs: [
-            Tab(text: l10n.readingContents),
-            Tab(text: l10n.readingBookmark),
-          ],
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildTocAndSearchTab(context),
-                _buildBookmarksTab(context),
-              ],
-            ),
-          ),
-        ),
+        _buildTocAndSearchTab(context),
+        _buildBookmarksTab(context),
       ],
     );
   }
@@ -285,8 +264,10 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
           Expanded(
             child: tocItems.isEmpty
                 ? _buildEmptyTocState(context)
-                : ListView(
-                    children: _buildTocWidgets(context, tocItems),
+                : _outline.build(
+                    items: tocItems,
+                    currentHref: widget.currentChapterHref,
+                    itemBuilder: _buildTocRow,
                   ),
           ),
         ],
@@ -507,87 +488,70 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
     );
   }
 
-  List<Widget> _buildTocWidgets(BuildContext context, List<TocItem> items) {
-    final widgets = <Widget>[];
-    for (final item in items) {
-      final key = _itemKey(item);
-      final isExpanded = _expandedKeys.contains(key);
-      final isCurrent =
-          item.href.isNotEmpty && item.href == widget.currentChapterHref;
-      widgets.add(
-        InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: !widget.isDocumentReady
-              ? null
-              : () async {
-                  await widget.onGoToHref(item.href);
-                  if (mounted) widget.onCloseDrawer();
-                },
-          child: Padding(
-            padding: EdgeInsets.only(
-              left: (item.level * 14.0).clamp(0.0, 56.0),
-              top: 8,
-              bottom: 8,
-              right: 4,
-            ),
-            child: Row(
-              children: [
-                if (item.subitems.isNotEmpty)
-                  GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        if (isExpanded) {
-                          _expandedKeys.remove(key);
-                        } else {
-                          _expandedKeys.add(key);
-                        }
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Icon(
-                        isExpanded ? Icons.expand_more : Icons.chevron_right,
-                        size: 18,
-                      ),
-                    ),
-                  )
-                else
-                  const SizedBox(width: 24),
-                Expanded(
-                  child: Text(
-                    item.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight:
-                          isCurrent ? FontWeight.bold : FontWeight.normal,
-                      color: isCurrent
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                    ),
+  Widget _buildTocRow(
+      BuildContext context,
+      TocItem item,
+      List<TocItem> ancestors,
+      bool selected,
+      bool isExpanded,
+      VoidCallback? onToggle) {
+    final isCurrent = selected && item.href == widget.currentChapterHref;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: !widget.isDocumentReady
+          ? null
+          : () async {
+              await widget.onGoToHref(item.href);
+              if (mounted) widget.onCloseDrawer();
+            },
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: (item.level * 14.0).clamp(0.0, 56.0),
+          top: 8,
+          bottom: 8,
+          right: 4,
+        ),
+        child: Row(
+          children: [
+            if (item.subitems.isNotEmpty)
+              GestureDetector(
+                onTap: onToggle,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Icon(
+                    isExpanded ? Icons.expand_more : Icons.chevron_right,
+                    size: 18,
                   ),
                 ),
-                if (item.startPage > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Text(
-                      '${item.startPage}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ),
-              ],
+              )
+            else
+              const SizedBox(width: 24),
+            Expanded(
+              child: Text(
+                item.label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                  color:
+                      isCurrent ? Theme.of(context).colorScheme.primary : null,
+                ),
+              ),
             ),
-          ),
+            if (item.startPage > 0)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Text(
+                  '${item.startPage}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+          ],
         ),
-      );
-      if (item.subitems.isNotEmpty && isExpanded) {
-        widgets.addAll(_buildTocWidgets(context, item.subitems));
-      }
-    }
-    return widgets;
+      ),
+    );
   }
 
   Widget _buildBookmarksTab(BuildContext context) {

@@ -106,6 +106,30 @@ void main() {
     expect(find.text(hint), findsNothing);
   });
 
+  testWidgets('clearing a sent heading also dismisses the formatting hint',
+      (tester) async {
+    await open(tester);
+    controller.text = '## C';
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final hint = L10n.of(tester.element(field)).aiInputPreviewHint;
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Show Markdown formatting'));
+    await tester.pump();
+    expect(find.text(hint), findsOneWidget);
+    controller.clear();
+    await tester.pump();
+    expect(find.text(hint), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
+    expect(controller.text, isEmpty);
+    await tester.enterText(field, 'My next draft');
+    await tester.pump();
+    expect(controller.text, 'My next draft');
+    expect(find.text(hint), findsNothing);
+  });
+
   testWidgets('a heading is editable immediately, both modes share one draft',
       (tester) async {
     await open(tester);

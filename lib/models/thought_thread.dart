@@ -31,6 +31,9 @@ class ThoughtThread {
   final _parent = <BookNote, BookNote>{};
   final _children = <BookNote, List<BookNote>>{};
 
+  /// The direct parent at this exact passage, even when display depth is capped.
+  BookNote? parentOf(BookNote post) => _parent[post];
+
   List<BookNote> branch(BookNote post) {
     final seen = <BookNote>{};
     final stack = [post];

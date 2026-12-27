@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/models/current_reading_state.dart';
@@ -10,6 +12,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -41,6 +44,67 @@ void main() {
   }
 
   for (final hasCover in [true, false]) {
+    testWidgets('Android fades onto the original surface, cover=$hasCover',
+        (tester) async {
+      const frame = ValueKey('reader-frame');
+      const paper = Color(0xff171e21);
+      const surface = Color(0xffeee6d4);
+      await tester.pumpWidget(RepaintBoundary(
+        key: frame,
+        child: MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.android),
+          home: const Scaffold(
+            backgroundColor: surface,
+            body: Hero(tag: 'cover', child: Text('Shelf')),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final nav = Navigator.of(tester.element(find.text('Shelf')));
+      final route = ReaderRoute<void>(
+        cover: hasCover ? const Hero(tag: 'cover', child: FlutterLogo()) : null,
+        paper: paper,
+        builder: (_) => const Scaffold(
+          backgroundColor: paper,
+          body: Text('Chapter'),
+        ),
+      );
+      nav.push(route);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 36));
+      expect(find.text('Chapter'), findsOneWidget);
+      expect(find.byType(FlutterLogo), findsNothing);
+      expect(
+          find.byKey(const ValueKey('reader-opening-paper')), findsOneWidget);
+      route.revealReader();
+      await tester.pumpAndSettle();
+      nav.pop();
+      await tester.pump();
+      final node =
+          tester.renderObject<RenderRepaintBoundary>(find.byKey(frame));
+      // Check real composited colours. The default Material fallback can
+      // expose its own surface even when the route controller is still moving.
+      for (var i = 0; i <= 5; i++) {
+        if (i != 0) await tester.pump(const Duration(milliseconds: 36));
+        final rgb = await tester.runAsync(() async {
+          final image = await node.toImage(pixelRatio: .1);
+          try {
+            final data =
+                (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+            final offset = (image.width * image.height - 1) * 4;
+            return List.generate(3, (n) => data.getUint8(offset + n));
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(rgb![0], closeTo(23 + 215 * i / 5, 2));
+        expect(rgb[1], closeTo(30 + 200 * i / 5, 2));
+        expect(rgb[2], closeTo(33 + 179 * i / 5, 2));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Shelf'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets('216 paper remains through EPUB positioning, cover=$hasCover',
         (tester) async {
       final context = await shelf(tester);
@@ -62,6 +126,35 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+  testWidgets('reduced motion also skips a paper-backed exit and image fade',
+      (tester) async {
+    final context = await shelf(tester, reducedMotion: true);
+    final nav = Navigator.of(context);
+    final reader = ReaderRoute<void>(
+      paper: Colors.black,
+      cover: null,
+      builder: (_) => const Text('Reader'),
+    );
+    nav.push(reader);
+    reader.revealReader();
+    await tester.pumpAndSettle();
+    final image = readerImageRoute(
+        tester.element(find.text('Reader')), (_) => const Text('Illustration'));
+    expect(image.transitionDuration, Duration.zero);
+    expect(image.reverseTransitionDuration, Duration.zero);
+    nav.push(image);
+    await tester.pump();
+    expect(find.text('Illustration'), findsOneWidget);
+    nav.pop();
+    await tester.pump();
+    expect(find.text('Reader'), findsOneWidget);
+    nav.pop();
+    await tester.pump();
+    expect(find.text('Reader'), findsNothing);
+    expect(find.text('Shelf'), findsOneWidget);
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('216 a failed load cannot trap the user behind the cover',
       (tester) async {
     final context = await shelf(tester);

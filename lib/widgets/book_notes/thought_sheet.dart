@@ -69,19 +69,16 @@ Future<void> showThoughts(
     bool allowAI = false,
     int? revealPost,
     BookNote? edit}) async {
-  await showModalBottomSheet<void>(
+  await showReaderSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       enableDrag: false,
-      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
       constraints: const BoxConstraints(maxWidth: 680),
       clipBehavior: Clip.antiAlias,
       builder: (_) => PointerInterceptor(
           child: ReaderPanel(
-              startExpanded: write || edit != null,
+              startExpanded: edit != null,
               child: ThoughtSheet(
                   book: book,
                   quote: quote,
@@ -124,6 +121,11 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   bool _savingPost = false;
   bool _reloadPending = false;
   int _draftRevision = 0;
+
+  // A save may finish after another sheet starts writing the same draft.
+  // Keep only in-flight saves here, never the contents of the draft.
+  static final _pendingDraftClears = <String, Object>{};
+
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
@@ -136,9 +138,16 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     return raw == null ? fallback : NoteReference.fromJson(raw);
   }
 
+  String _beginDraftWrite() {
+    final key = currentKey;
+    _draftRevision++;
+    _pendingDraftClears.remove(key);
+    return key;
+  }
+
   void setReference(NoteReference? next) {
     reference = next;
-    final key = '$currentKey.reference';
+    final key = '${_beginDraftWrite()}.reference';
     if (next == null && editing?.reference == null) {
       unawaited(Prefs().prefs.remove(key));
     } else {
@@ -147,8 +156,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   }
 
   Future<void> clearDraft(String key) async {
-    await Prefs().prefs.remove(key);
-    await Prefs().prefs.remove('$key.reference');
+    final prefs = Prefs().prefs;
+    // Remove both cached values before yielding to a new edit.
+    await Future.wait([prefs.remove(key), prefs.remove('$key.reference')]);
   }
 
   Future<void> chooseReference() async {
@@ -206,15 +216,6 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     });
     restoreDraft();
     load(reveal: widget.edit?.id ?? widget.revealPost);
-
-    if (widget.write) {
-      // Attach the editor on the first frame, while the sheet is opening.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ModalRoute.isCurrentOf(context) != false) {
-          focus.requestFocus();
-        }
-      });
-    }
   }
 
   // A manual scroll overrides both a pending database write and the later
@@ -267,6 +268,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
 
   @override
   void dispose() {
+    _clearTarget?.cancel();
     changes.cancel();
     input.dispose();
     focus.dispose();
@@ -295,7 +297,12 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       // top-level thought. Resolve its index after concurrent database updates.
       if (revealPost case final id?) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || token != revision || revealPost != id || !scroll.isAttached) return;
+          if (!mounted ||
+              token != revision ||
+              revealPost != id ||
+              !scroll.isAttached) {
+            return;
+          }
           final index = ThoughtThread(data)
               .visible(collapsed)
               .indexWhere((row) => row.post.id == id);
@@ -336,8 +343,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       '$draftKey.${note.thoughtId ?? note.id}.${sha256.convert(utf8.encode(note.readerNote ?? ""))}';
 
   void draft(String value) {
-    _draftRevision++;
-    final key = editing == null ? composerKey : editKey(editing!);
+    final key = _beginDraftWrite();
     if (value.isEmpty) {
       Prefs().prefs.remove(key);
     } else {
@@ -401,8 +407,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         text == ReadingQuestion.text(original);
     if (referenceOnly &&
         jsonEncode(reference) == jsonEncode(original.reference)) {
-      await clearDraft(editKey(original));
-      if (mounted) setState(restoreDraft);
+      await clearDraft(key);
+      if (mounted && submitted == _draftRevision && key == currentKey) {
+        setState(restoreDraft);
+      }
       return;
     }
     final current = original == null
@@ -453,6 +461,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             (key != currentKey || submitted != _draftRevision))) {
       return;
     }
+    final clearKey = remove == null ? key : editKey(remove);
+    final token = Object();
+    _pendingDraftClears[clearKey] = token;
     _savingPost = true;
     setState(() {
       busy = true;
@@ -493,10 +504,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             removeReplies: referenceOnly ? null : branch);
         offerThoughtUndo(overlay, change, floor ?? '–');
       }
-      if (remove != null) {
-        await clearDraft(editKey(remove));
-      } else if (submitted == _draftRevision) {
-        await clearDraft(key);
+      if (_pendingDraftClears[clearKey] == token) {
+        await clearDraft(clearKey);
       }
       if (!mounted) return;
       if (remove == null) {
@@ -527,6 +536,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               : l.inlineCompanionSaveFailed;
       await load();
     } finally {
+      if (_pendingDraftClears[clearKey] == token) {
+        _pendingDraftClears.remove(clearKey);
+      }
       _savingPost = false;
       if (mounted) {
         setState(() => busy = false);
@@ -834,13 +846,79 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                 )));
   }
 
-  Widget item(ThoughtRow row, L10n l, ColorScheme colors, ThoughtThread tree) {
+  Timer? _clearTarget;
+  int? _targetId;
+
+  void _showTarget(int index, BookNote target) {
+    if (!scroll.isAttached) return;
+    _scrollRevision++;
+    revealPost = null;
+    _clearTarget?.cancel();
+    setState(() => _targetId = target.id);
+    scroll.jumpTo(index: index, alignment: .08);
+    _clearTarget = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _targetId = null);
+    });
+  }
+
+  double _tailSpace = 8;
+
+  void _toggleBranch(
+      int index, String id, int count, int length, double height) {
+    final hiding = !collapsed.contains(id);
+    final position = positions.itemPositions.value
+        .where((p) => p.index == index)
+        .firstOrNull;
+    _scrollRevision++;
+    revealPost = null;
+    if (position != null && scroll.isAttached) {
+      // Anchor this row before indices below it change. Near the end of the
+      // list the viewport would otherwise clamp to the shorter content.
+      scroll.jumpTo(index: index, alignment: position.itemLeadingEdge);
+      _tailSpace = (1 - position.itemTrailingEdge) * height;
+      if (_tailSpace < 8) _tailSpace = 8;
+      if (_tailSpace > 8) {
+        final last = length + (hiding ? -count : count) - 1;
+        void trimSpace() {
+          positions.itemPositions.removeListener(trimSpace);
+          if (!mounted) return;
+          final tail = positions.itemPositions.value
+              .where((p) => p.index == last)
+              .firstOrNull;
+          final gap = ((1 - (tail?.itemTrailingEdge ?? 1)) * height)
+              .clamp(8.0, _tailSpace);
+          if (gap < _tailSpace) setState(() => _tailSpace = gap);
+        }
+
+        // Keep only the actual gap after the remaining rows are laid out.
+        positions.itemPositions.addListener(trimSpace);
+      }
+    }
+    setState(() {
+      if (hiding) {
+        collapsed.add(id);
+      } else {
+        collapsed.remove(id);
+      }
+    });
+  }
+
+  Widget item(
+      double viewportHeight,
+      int index,
+      List<ThoughtRow> rows,
+      Map<BookNote, int> indices,
+      L10n l,
+      ColorScheme colors,
+      ThoughtThread tree) {
+    final row = rows[index];
     final note = row.post;
     final when = (note.createTime ?? note.updateTime).toLocal();
     final nested = row.depth != 0;
+    final parent = nested ? indices[tree.parentOf(note)] : null;
     final count = nested ? 0 : tree.branch(note).length - 1;
     final id = note.thoughtId;
-    final selected = (editing ?? reply)?.id == note.id;
+    final selected = (editing ?? reply)?.id == note.id || _targetId == note.id;
     final body = ReadingQuestion.text(note);
     final quoteColor =
         Color.alphaBlend(colors.primary.withValues(alpha: .07), colors.surface);
@@ -848,11 +926,19 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             ? 'MM-dd HH:mm'
             : 'yyyy-MM-dd HH:mm')
         .format(when);
-    return Padding(
-      key: ValueKey('thought-post-${note.id}'),
-      padding: EdgeInsetsDirectional.only(
-          start: nested ? 28 : 14, end: 14, top: nested ? 2 : 8),
+    return Container(
+      margin:
+          EdgeInsetsDirectional.only(start: 14, end: 14, top: nested ? 0 : 8),
+      decoration: nested
+          ? BoxDecoration(
+              border: BorderDirectional(
+                  start: BorderSide(color: colors.outlineVariant, width: 1.5)))
+          : null,
+      padding: nested
+          ? const EdgeInsetsDirectional.only(start: 12, top: 2, bottom: 2)
+          : null,
       child: DecoratedBox(
+        key: ValueKey('thought-post-${note.id}'),
         decoration: BoxDecoration(
           color: nested ? quoteColor : colors.surface,
           borderRadius: nested ? BorderRadius.circular(10) : null,
@@ -888,8 +974,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                         fontWeight: FontWeight.w700,
                         color: colors.onSurface)),
               ),
-              Flexible(
+              Expanded(
                   child: Text(nested ? row.number : l.thoughtFloor(row.floor),
+                      textAlign: TextAlign.end,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -947,40 +1034,63 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               ]),
             Row(children: [
               Expanded(
+                  flex: 2,
+                  child: Row(children: [
+                    if (note.isThought && !pending.containsKey(note.id))
+                      IconButton(
+                        key: ValueKey('thought-reply-$id'),
+                        tooltip: l.thoughtReply,
+                        icon: const Icon(Icons.reply_rounded),
+                        color: colors.primary,
+                        onPressed: busy
+                            ? null
+                            : () => setState(() => start(note, edit: false)),
+                      ),
+                    if (parent != null && rows[parent].depth == 1)
+                      Flexible(
+                        flex: 2,
+                        child: TextButton(
+                          key: ValueKey('thought-target-$id'),
+                          onPressed: () =>
+                              _showTarget(parent, rows[parent].post),
+                          style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 30),
+                              backgroundColor: colors.primaryContainer,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10)),
+                          // Keep the number visible even when the translated
+                          // label wraps at large text sizes.
+                          child: Text(l.thoughtReplyTo(rows[parent].number),
+                              textAlign: TextAlign.center),
+                        ),
+                      ),
+                    if (count > 0 && id != null)
+                      Flexible(
+                        child: TextButton.icon(
+                          key: ValueKey('thought-branch-$id'),
+                          icon: Icon(
+                              collapsed.contains(id)
+                                  ? Icons.expand_more
+                                  : Icons.expand_less,
+                              size: 18),
+                          label: Text(l.thoughtReplyCount(count),
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          style: TextButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4)),
+                          onPressed: () => _toggleBranch(
+                              index, id, count, rows.length, viewportHeight),
+                        ),
+                      ),
+                  ])),
+              Expanded(
                 child: Text(date,
+                    textAlign: TextAlign.end,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         color: colors.onSurfaceVariant, fontSize: 12)),
               ),
-              if (count > 0 && id != null)
-                Flexible(
-                  child: TextButton.icon(
-                    key: ValueKey('thought-branch-$id'),
-                    icon: Icon(
-                        collapsed.contains(id)
-                            ? Icons.expand_more
-                            : Icons.expand_less,
-                        size: 18),
-                    label: Text(l.thoughtReplyCount(count),
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                    style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 4)),
-                    onPressed: () => setState(() {
-                      if (!collapsed.remove(id)) collapsed.add(id);
-                    }),
-                  ),
-                ),
-              if (note.isThought && !pending.containsKey(note.id))
-                IconButton(
-                  key: ValueKey('thought-reply-$id'),
-                  tooltip: l.thoughtReply,
-                  icon: const Icon(Icons.reply_rounded),
-                  color: colors.primary,
-                  onPressed: busy
-                      ? null
-                      : () => setState(() => start(note, edit: false)),
-                ),
             ]),
           ]),
         ),
@@ -1010,7 +1120,12 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       color: colors.surfaceContainer,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-            12, keyboardOnly ? 2 : 8, 12, keyboardOnly ? 2 : 10),
+            12,
+            keyboardOnly ? 2 : 8,
+            12,
+            keyboardOnly || MediaQuery.viewInsetsOf(context).bottom > 0
+                ? 2
+                : 10),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           if (error != null && !keyboardOnly)
             Text(error!,
@@ -1057,6 +1172,31 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                 ignoring: busy,
                 child: NoteReferenceTile(passage,
                     onRemove: () => setState(() => setReference(null)))),
+          if (canMention && !compact)
+            ValueListenableBuilder(
+              valueListenable: input,
+              builder: (_, value, child) => !mention.hasMatch(input.text)
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 5),
+                      child: InkWell(
+                        onTap: () => showHelp(l),
+                        child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                  child: Text(l.thoughtMentionHint,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          color: colors.primary,
+                                          fontSize: 13))),
+                              const SizedBox(width: 4),
+                              Icon(Icons.info_outline,
+                                  color: colors.primary, size: 16),
+                            ]),
+                      )),
+            ),
           Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
             if (!keyboardOnly && reference == null)
               IconButton(
@@ -1133,33 +1273,35 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               },
             )),
           ]),
-          if (canMention && !compact)
-            ValueListenableBuilder(
-              valueListenable: input,
-              builder: (_, value, child) => !mention.hasMatch(input.text)
-                  ? const SizedBox.shrink()
-                  : Padding(
-                      padding: const EdgeInsets.only(top: 5),
-                      child: InkWell(
-                        onTap: () => showHelp(l),
-                        child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Flexible(
-                                  child: Text(l.thoughtMentionHint,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: colors.primary,
-                                          fontSize: 13))),
-                              const SizedBox(width: 4),
-                              Icon(Icons.info_outline,
-                                  color: colors.primary, size: 16),
-                            ]),
-                      )),
-            ),
         ]),
       ),
+    );
+  }
+
+  Widget _discussion(
+      L10n l, ColorScheme colors, ThoughtThread tree, List<ThoughtRow> rows) {
+    if (notes == null) return const Center(child: CircularProgressIndicator());
+    if (rows.isEmpty) {
+      return Center(
+          child: Text(l.thoughtHint,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 16)));
+    }
+    final indices = {for (final (i, row) in rows.indexed) row.post: i};
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: LayoutBuilder(builder: (_, viewport) {
+        return ScrollablePositionedList.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemScrollController: scroll,
+          itemPositionsListener: positions,
+          itemCount: rows.length,
+          padding: EdgeInsets.only(bottom: _tailSpace),
+          itemBuilder: (_, i) =>
+              item(viewport.maxHeight, i, rows, indices, l, colors, tree),
+        );
+      }),
     );
   }
 
@@ -1170,6 +1312,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     final list = notes;
     final tree = ThoughtThread(list ?? []);
     final rows = tree.visible(collapsed);
+    final posts = _discussion(l, colors, tree, rows);
     final locked = list?.any((note) => note.isThought) ?? false;
     return LayoutBuilder(builder: (context, constraints) {
       final line = MediaQuery.textScalerOf(context).scale(17);
@@ -1178,13 +1321,14 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       final fixed = 108 + (composing ? 48 : 0) + (error == null ? 0 : 3 * line);
       final keyboardOnly = height < fixed + 2 * line;
       final compact = height < fixed + 8 * line;
+      final showOriginal =
+          !compact || (widget.write && height >= 130 + 2 * line);
       final showScope = !compact &&
           !composing &&
           list != null &&
           !locked &&
           selection != null &&
           widget.write;
-      final maxLines = height > fixed + 18 * line ? 4 : 2;
       return ColoredBox(
         color: colors.surface,
         child: Column(children: [
@@ -1216,7 +1360,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                 const CloseButton(),
               ]),
             ),
-          if (!compact)
+          if (showOriginal)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: original(
@@ -1230,43 +1374,32 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   onBusy: (value) => setState(() => busy = value),
                   onChanged: changeRange),
             ),
-          Expanded(
-            child: list == null
-                ? const Center(child: CircularProgressIndicator())
-                : list.isEmpty
-                    ? Center(
-                        child: Text(l.thoughtHint,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: colors.onSurfaceVariant, fontSize: 16)))
-                    : NotificationListener<ScrollNotification>(
-                        onNotification: _onScroll,
-                        child: ScrollablePositionedList.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        itemScrollController: scroll,
-                        itemPositionsListener: positions,
-                        itemCount: rows.length,
-                        padding: const EdgeInsets.only(bottom: 8),
-                        itemBuilder: (_, i) {
-                          final row = rows[i];
-                          return item(row, l, colors, tree);
-                        },
-                      )),
-          ),
-          Divider(height: 1, color: colors.outlineVariant),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: height > 1 ? height - 1 : 0),
-            child: SingleChildScrollView(
-              reverse: true,
-              child: composer(l, colors,
-                  tree: tree,
-                  rows: rows,
-                  compact: compact,
-                  keyboardOnly: keyboardOnly,
-                  maxLines: maxLines),
-            ),
-          ),
+          // The quote and selection controls have already taken their space.
+          // Let a tall editor or attachment scroll inside what remains.
+          Expanded(child: LayoutBuilder(builder: (_, room) {
+            // Keep the last typed lines on screen when the keyboard
+            // closes. A typical half sheet also fits a four-line draft.
+            final editorHeight = room.maxHeight - (composing ? 48 : 0);
+            final maxLines = editorHeight >= 56 + line * 6 ? 4 : 2;
+            return Column(children: [
+              Expanded(child: posts),
+              if (room.maxHeight >= 1)
+                Divider(height: 1, color: colors.outlineVariant),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: room.maxHeight >= 1 ? room.maxHeight - 1 : 0),
+                child: SingleChildScrollView(
+                  reverse: true,
+                  child: composer(l, colors,
+                      tree: tree,
+                      rows: rows,
+                      compact: compact,
+                      keyboardOnly: keyboardOnly,
+                      maxLines: maxLines),
+                ),
+              ),
+            ]);
+          })),
         ]),
       );
     });

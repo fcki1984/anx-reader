@@ -12,7 +12,7 @@ import { compressBranch, visibleMessages } from '../api/context';
 import { BranchPicker, MessageExtras, TurnResults, ToolSteps } from '../components/ConversationDetails';
 import { InteractiveReply } from '../components/InteractiveReply';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
-import { ReadingTools, builtinRoles, type TurnOptions } from '../components/ReadingTools';
+import { ReadingTools, builtinRoles, conversationTools, type TurnOptions } from '../components/ReadingTools';
 import { CitationPreview } from '../components/CitationPreview';
 import { useChatDraft } from '../api/useChatDraft';
 import React, { useEffect, useRef, useState } from 'react';
@@ -191,6 +191,11 @@ function BookConversation({
     const retry = resend?.retryMessageId;
     const text = resend?.content ?? refs.question(draft);
     if ((!resend && composer.stale) || !text.trim() || compressing || streaming || !ready || current?.readOnly) return;
+    const tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
+    if (typeof tools === 'string') {
+      setErrorMsg(tools);
+      return;
+    }
     setErrorMsg(null);
 
     const nowMs = Date.now();
@@ -286,7 +291,7 @@ function BookConversation({
           selectedText: resend ? undefined : quote,
           selectedCfi: !resend && quote ? initialQuoteCfi : undefined,
           roleId,
-          ...options,
+          ...tools,
           discussionGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === bookKey
               ? bookKey : undefined,
           replyGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === bookKey && options.replyGrant === bookKey
@@ -377,7 +382,9 @@ function BookConversation({
         }
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && ['search_changed', 'web_agent_changed', 'bad_agent'].includes(err.code)) {
+        void queryClient.invalidateQueries({ queryKey: ['servicesConfig'] });
+      } else if (err instanceof ApiError && err.status === 409) {
         setReady(false);
         void history.refetch();
       }
@@ -394,7 +401,7 @@ function BookConversation({
   };
 
   return (
-    <div className="@container flex h-full min-h-0 flex-col overflow-y-auto">
+    <div className="anx-book-chat @container flex h-full min-h-0 flex-col overflow-y-auto">
       {preview && (
         <CitationPreview
           citation={preview}
@@ -408,6 +415,7 @@ function BookConversation({
       )}
       {/* Header */}
       <div
+        data-reader-grip
         className="flex shrink-0 items-center gap-1 border-b px-3 py-1.5"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
@@ -423,7 +431,7 @@ function BookConversation({
 
       {/* Scope & Role Controls */}
       <div
-        className="min-h-14 max-h-[34%] space-y-2 overflow-auto border-b px-3 py-2.5 text-[12px] @2xl:grid @2xl:grid-cols-2 @2xl:gap-1.5 @2xl:space-y-0"
+        className="anx-chat-tools min-h-14 max-h-[34%] space-y-2 overflow-auto border-b px-3 py-2.5 text-[12px] @2xl:grid @2xl:grid-cols-2 @2xl:gap-1.5 @2xl:space-y-0"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
         {!ready && history.isError ? (
@@ -530,7 +538,10 @@ function BookConversation({
             hasLocation={!!currentCfi}
             conversation
             options={options}
-            change={setOptions}
+            change={(next) => {
+              if (next.webSearch !== options.webSearch || next.webAgent !== options.webAgent) setErrorMsg(null);
+              setOptions(next);
+            }}
             hasBook
             disabled={streaming || !!current?.readOnly}
           />
@@ -696,7 +707,7 @@ function BookConversation({
 
       {quote && (
         <div
-          className="mx-3 flex items-start gap-2 rounded-xl p-3 text-sm"
+          className="anx-chat-quote mx-3 flex items-start gap-2 rounded-xl p-3 text-sm"
           style={{ background: 'var(--anx-surface-container)' }}
         >
           <span className="line-clamp-3 flex-1">「{quote}」</span>

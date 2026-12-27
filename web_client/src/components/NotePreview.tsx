@@ -12,10 +12,12 @@ export function NotePreview({
   note,
   book,
   close,
+  onContinue,
 }: {
   note: NoteExcerpt;
   book?: CloudBook;
   close: () => void;
+  onContinue?: () => string;
 }) {
   const navigate = useNavigate();
   return (
@@ -42,6 +44,7 @@ export function NotePreview({
                 '?cfi=' +
                 encodeURIComponent(note.cfi) +
                 (book.fileSha256 ? '&sha=' + encodeURIComponent(book.fileSha256) : ''),
+              onContinue ? { state: { notesPage: onContinue() } } : undefined,
             )
           }
         >

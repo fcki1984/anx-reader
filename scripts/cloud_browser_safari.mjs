@@ -99,11 +99,10 @@ export async function checkSafari(port, evidence) {
   const go = (url) => wd('/url', { url });
   const screenshot = async (name) =>
     writeFile(join(out, name + '.png'), Buffer.from(await wd('/screenshot'), 'base64'));
+  const find = (value) =>
+    until(value, async () => (await wd('/elements', { using: 'css selector', value }))[0]);
   async function input(value, text) {
-    const element = await until(
-      value,
-      async () => (await wd('/elements', { using: 'css selector', value }))[0],
-    );
+    const element = await find(value);
     const id = element['element-6066-11e4-a52e-4f735466cecf'];
     await wd(`/element/${id}/${text ? 'value' : 'click'}`, text ? { text } : {});
   }
@@ -166,9 +165,8 @@ export async function checkSafari(port, evidence) {
       throw Error('Safari could not enter the temporary library password');
     });
     await input('button[type=submit]');
-    await until('authenticated bookshelf', () =>
-      run(() => !!document.querySelector('nav[aria-label="主导航"]')),
-    );
+    // Login reloads the document. Poll the driver across that navigation.
+    await find('nav[aria-label="主导航"]');
     authenticated = true;
     const upload = (bytes, name, type) =>
       run(
@@ -195,6 +193,8 @@ export async function checkSafari(port, evidence) {
         if (view?.renderer?.getContents().some((c) => c.doc.body.innerText.includes('渡口潮声')))
           return view.lastLocation?.cfi;
       });
+    // A visible CFI can precede onLoadEnd and the reader's event listeners.
+    await find('[title="并排阅读"]:enabled');
     const before = await until('Chinese EPUB', location);
     // Measure the text only. Let Safari focus the nested chapter, create
     // the selection and deliver the mouse release to Foliate itself.
@@ -221,6 +221,71 @@ export async function checkSafari(port, evidence) {
           return { left, right, y, cfi: view.getCFI(index, range) };
       }),
     );
+    // Observe the synthetic book only. Do not invoke reader callbacks or
+    // change the selection. Keep the trace available even if a step times out.
+    await run(() => {
+      const frame = document.querySelector('iframe').contentWindow;
+      const doc = frame.reader.view.renderer.getContents()[0].doc;
+      const frameToken = new URL(frame.location.href).searchParams.get('frameToken');
+      const events = (window.__anxSafariTrace = []);
+      const trace = (event, detail) => {
+        if (events.length >= 60) return;
+        const s = doc.getSelection();
+        events.push({
+          ms: Math.round(performance.now()),
+          event,
+          detail,
+          focus: doc.hasFocus(),
+          start: s?.anchorOffset,
+          end: s?.focusOffset,
+        });
+      };
+      trace('chapter', {
+        platform: frame.navigator.platform,
+        ready: !!document.querySelector('[title="并排阅读"]:enabled'),
+      });
+      for (const type of [
+        'pointerdown',
+        'mousedown',
+        'selectionchange',
+        'pointercancel',
+        'pointerup',
+        'mouseup',
+        'click',
+        'contextmenu',
+      ])
+        doc.addEventListener(
+          type,
+          (e) => trace(type, { trusted: e.isTrusted, pointer: e.pointerType }),
+          true,
+        );
+      for (const w of [window, frame, doc.defaultView]) {
+        w.addEventListener('error', (e) => trace('error', { message: e.message, line: e.lineno }));
+        w.addEventListener('unhandledrejection', (e) => trace('rejection', String(e.reason).slice(0, 200)));
+      }
+      window.addEventListener('message', (e) => {
+        const m = e.data;
+        if (
+          !m?.__anxFoliate ||
+          !['onLoadEnd', 'onSelectionEnd', 'onSelectionCleared', 'onClick'].includes(m.name)
+        )
+          return;
+        trace(m.name, {
+          source: e.source === frame,
+          origin: e.origin === location.origin,
+          token: m.frameToken === frameToken,
+          textLength: m.data?.text?.length,
+          cfi: m.data?.cfi,
+        });
+      });
+      let shown = false;
+      new MutationObserver(() => {
+        const menu = document.querySelector('[aria-label="选文操作"]');
+        if (shown === !!menu) return;
+        shown = !!menu;
+        trace('menu', { shown, thought: !!menu?.querySelector('[aria-label="写想法"]') });
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     const move = (x) => ({ type: 'pointerMove', origin: 'viewport', x, y, duration: 60 });
     await wd('/actions', {
       actions: [
@@ -246,6 +311,7 @@ export async function checkSafari(port, evidence) {
     assert.ok(cfi?.startsWith('epubcfi('));
     assert.equal(selected, '渡口潮声');
     await input('[aria-label="选文操作"] button[aria-label="写想法"]');
+    console.log('EPUB selection trace', JSON.stringify(await run(() => window.__anxSafariTrace)));
     await input('aside form textarea', '渡口的想法');
     await input('[aria-label="发送想法"]:not(:disabled)');
     await until('saved thought', () =>
@@ -346,7 +412,11 @@ export async function checkSafari(port, evidence) {
     await screenshot('04-comic');
     console.log('PASS CBZ decoded, paged and restored');
   } catch (error) {
-    if (authenticated) await screenshot('failure').catch(() => {});
+    if (authenticated) {
+      const trace = await run(() => window.__anxSafariTrace).catch(() => null);
+      if (trace) console.log('EPUB failure trace', JSON.stringify(trace));
+      await screenshot('failure').catch(() => {});
+    }
     throw error;
   } finally {
     if (session) await wd('', undefined, 'DELETE').catch(() => {});

@@ -1,10 +1,8 @@
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
-import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
-import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_bottom_panels.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_drawer.dart';
@@ -13,89 +11,18 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
-import 'package:anx_reader/providers/sync.dart';
-import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
-import 'package:anx_reader/utils/get_path/get_base_path.dart';
-import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
-import 'package:provider/provider.dart' as provider;
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 import '../../integration_test/pdf_fixture.dart';
-
-class _Wake extends WakelockPlusPlatformInterface {
-  @override
-  Future<void> toggle({required bool enable}) async {}
-  @override
-  Future<bool> get enabled async => false;
-}
-
-Future<void> _wait(WidgetTester t, bool Function() check) async {
-  for (int i = 0; i < 140; ++i) {
-    await t.pump(const Duration(milliseconds: 32));
-    if (check()) return;
-    await t
-        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
-  }
-  fail('PDF did not settle');
-}
+import 'pdf_motion_fixture.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  late Directory root;
-  late Book book;
-  setUpAll(() async {
-    SharedPreferences.setMockInitialValues({});
-    await Prefs().initPrefs();
-    root = await Directory.systemTemp.createTemp('reader-pdf-motion');
-    testDocumentsPathOverride = root.path;
-    testCacheDirOverride = root;
-    await Directory('${root.path}/databases').create();
-    await initBasePath();
-    wakelockPlusPlatformInstance = _Wake();
-    Pdfrx.cacheDirectoryPath = root.path;
-    await pdfrxFlutterInitialize();
-    await DBHelper().initDB();
-    await L10n.delegate.load(const Locale('en'));
-    book = Book.mock().copyWith(
-        id: -1, filePath: 'file/motion.pdf', lastReadPosition: 'epubcfi(/6/2)');
-    final file = File(book.fileFullPath);
-    await file.parent.create(recursive: true);
-    await file.writeAsBytes(buildThreePageTestPdf());
-    book.id = await bookDao.insertBook(book);
-  });
-  tearDownAll(() async {
-    try {
-      await PdfPersistenceCoordinator.instance.flushAll();
-      await Sync().closeSyncV2StoreForTesting();
-      await DBHelper.close();
-      for (var attempt = 0; attempt < 30; attempt++) {
-        try {
-          if (root.existsSync()) {
-            await root.delete(recursive: true);
-          }
-          break;
-        } on PathAccessException {
-          if (attempt == 29) rethrow;
-          await PdfPersistenceCoordinator.instance.flushAll();
-          await Sync().closeSyncV2StoreForTesting();
-          await DBHelper.close();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-      }
-    } finally {
-      testDocumentsPathOverride = null;
-      testCacheDirOverride = null;
-    }
-  });
+  final fixture = PdfMotionFixture();
   for (final (size, scale) in [
     (const Size(400, 800), 1.0),
     (const Size(800, 400), 1.0),
@@ -110,8 +37,8 @@ void main() {
       t.view.physicalSize = size;
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
-      final doc =
-          (await t.runAsync(() => PdfDocument.openFile(book.fileFullPath)))!;
+      final doc = (await t
+          .runAsync(() => PdfDocument.openFile(fixture.book.fileFullPath)))!;
       addTearDown(() => t.runAsync(doc.dispose));
       int? target;
       await t.pumpWidget(MaterialApp(
@@ -153,7 +80,7 @@ void main() {
       }
       if (size.height >= 528 && scale == 1) {
         expect(find.byType(PdfPageView), findsOneWidget);
-        await _wait(t, () => find.byType(RawImage).evaluate().isNotEmpty);
+        await waitForPdf(t, () => find.byType(RawImage).evaluate().isNotEmpty);
       }
       await finger.up();
       await t.pump();
@@ -220,34 +147,12 @@ void main() {
       reduced.dispose();
     });
   }
+
   testWidgets(
       'PDF only closes the top layer and keeps the rendered page and narration controls',
       (t) async {
-    t.view.physicalSize = const Size(800, 500);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    t.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => root.path);
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final reduced = ValueNotifier(false);
-    await t.pumpWidget(UncontrolledProviderScope(
-        container: container,
-        child: provider.ChangeNotifierProvider<Prefs>.value(
-            value: Prefs(),
-            child: MaterialApp(
-              navigatorKey: navigatorKey,
-              builder: (context, child) => ValueListenableBuilder<bool>(
-                  valueListenable: reduced,
-                  builder: (context, disabled, _) => MediaQuery(
-                      data: MediaQuery.of(context)
-                          .copyWith(disableAnimations: disabled),
-                      child: child!)),
-              localizationsDelegates: L10n.localizationsDelegates,
-              home: const Scaffold(body: Text('shelf')),
-            ))));
-    await t.pumpAndSettle();
+    final reduced = await fixture.mountReader(t, const Size(800, 500));
+    final book = fixture.book;
     Prefs().savePdfConfigForBook(
         book.id, const PdfConfig(viewMode: PdfViewMode.horizontalScroll));
     final paper = find.byKey(const ValueKey('reader-opening-paper'));
@@ -278,7 +183,7 @@ void main() {
     expect(paper, findsOneWidget);
     final viewer = find.byType(PdfViewer);
     PdfViewerController c() => t.widget<PdfViewer>(viewer).controller!;
-    await _wait(
+    await waitForPdf(
         t,
         () =>
             viewer.evaluate().isNotEmpty &&
@@ -375,7 +280,7 @@ void main() {
     style.onConfigChanged(
         style.config.copyWith(marginCropMode: PdfMarginCropMode.auto));
     await t.pump();
-    await _wait(t, () => c().currentZoom > c().minScale * 1.1);
+    await waitForPdf(t, () => c().currentZoom > c().minScale * 1.1);
     style.onOpenReflow();
     await t.pump();
     expect(find.byType(PdfReflowSheet), findsOneWidget);
@@ -407,7 +312,7 @@ void main() {
     expect(find.byType(PdfDrawer), findsOneWidget);
     final search = t.widget<PdfDrawer>(find.byType(PdfDrawer));
     search.onStartSearch('E2E_SEARCH_TOKEN');
-    await _wait(
+    await waitForPdf(
         t,
         () =>
             t.widget<PdfDrawer>(find.byType(PdfDrawer)).searchStatus ==
@@ -418,11 +323,11 @@ void main() {
     await t.pump();
     await chrome();
     t.widget<PdfTopAppBar>(top).onRecognizeText!();
-    await _wait(t, () => find.byType(PdfOcrSheet).evaluate().isNotEmpty);
+    await waitForPdf(t, () => find.byType(PdfOcrSheet).evaluate().isNotEmpty);
     await back();
     expect(find.byType(PdfOcrSheet), findsNothing);
     c().textSelectionDelegate.selectAllText();
-    await _wait(
+    await waitForPdf(
         t,
         () =>
             c().textSelectionDelegate.hasSelectedText &&
@@ -440,7 +345,7 @@ void main() {
     await t.drag(divider, const Offset(-70, 0));
     await t.pump();
     expect(c().viewSize.width, lessThan(oldWidth));
-    await _wait(
+    await waitForPdf(
         t,
         () => find
             .descendant(
@@ -488,13 +393,6 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
     expect(viewer, findsNothing);
-    await t.pumpWidget(const SizedBox());
-    for (var i = 0; i < 8; i++) {
-      await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 30)));
-      await t.pump();
-    }
-    await t.runAsync(() => PdfPersistenceCoordinator.instance.flushAll());
-    reduced.dispose();
+    await disposePdfReader(t);
   });
 }

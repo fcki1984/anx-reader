@@ -3,6 +3,7 @@ import { localMemory, memoryModels, memorySettings } from '../api/personalMemory
 import { useMemoryChanges } from './PersonalMemory';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import type { CloudServicesConfig } from '../api/types';
 
 export const builtinRoles = {
   companion: '默认伴读',
@@ -69,6 +70,25 @@ export interface TurnOptions {
   memory?: { id: string; text: string };
 }
 
+// A saved conversation is not a lasting grant. Bind each web turn to the
+// service and agent the reader chose here, before committing their question.
+export function conversationTools(options: TurnOptions, config?: CloudServicesConfig) {
+  const { webSearch, webAgent, ...other } = options;
+  if (!webSearch) return other;
+  if (webSearch !== config?.search?.baseUrl)
+    return '联网搜索服务已变化，请关闭联网搜索后重新授权。';
+  if (!webAgent) return '请先选择联网搜索子代理模型，或关闭联网搜索后继续对话。';
+  const agent = memoryModels(config.ai?.providers ?? []).find((model) => model.route === webAgent);
+  if (!agent) return '联网搜索子代理模型或地址已变化，请重新选择或关闭联网搜索。';
+  const [id, model, url, protocol] = JSON.parse(agent.route);
+  return {
+    ...other,
+    webSearch,
+    webAgent: JSON.stringify([id, model]),
+    webTarget: JSON.stringify([url, protocol]),
+  };
+}
+
 export function ReadingTools({
   options,
   change,
@@ -111,10 +131,12 @@ export function ReadingTools({
   const providers = useQuery({
     queryKey: ['servicesConfig'],
     queryFn: () => api.getServicesConfig(),
-    enabled: open && conversation,
+    enabled: conversation && (open || !!options.webSearch),
   });
   const models = (providers.data?.ai?.providers ?? []).filter((p) => p.available !== false);
-  const memoryOptions = memoryModels(models);
+  const agentOptions = memoryModels(models);
+  const prepared = conversation && options.webSearch ? conversationTools(options, providers.data) : null;
+  const webIssue = typeof prepared === 'string' ? prepared : null;
   const modelOptions = models.flatMap((p) =>
     [...new Set([p.model, ...(p.models ?? [])])].filter(Boolean).map((model) => (
       <option key={JSON.stringify([p.id, model])} value={JSON.stringify([p.id, model])}>
@@ -153,7 +175,7 @@ export function ReadingTools({
   const selected = [
     options.model,
     grants.length ? grants.length + ' 项授权' : '',
-    options.webSearch && (options.webAgent ? '联网子代理' : '联网'),
+    options.webSearch && (webIssue ? '需配置联网子代理' : '联网子代理'),
     remembered && '自动记忆',
     options.bookAgent && hasBook && '检索子代理',
     options.useSkills && '技能',
@@ -291,26 +313,43 @@ export function ReadingTools({
                   change({
                     ...options,
                     webSearch: e.target.checked ? providers.data?.search?.baseUrl : undefined,
-                    webAgent: undefined,
                   })
                 }
               />{' '}
               允许联网搜索
             </label>
-            {options.webSearch && (
-              <label>
-                联网检索
-                <select
-                  className="mt-1 w-full rounded-lg border p-2"
-                  value={options.webAgent ?? ''}
-                  onChange={(e) => change({ ...options, webAgent: e.target.value || undefined })}
-                >
-                  <option value="">直接查网页</option>
-                  {modelOptions}
-                </select>
-                <small className="block break-all">搜索词会提交到 {options.webSearch}</small>
-              </label>
+            <label>
+              联网搜索子代理
+              <select
+                aria-label="联网搜索子代理"
+                className="mt-1 w-full rounded-lg border p-2"
+                value={options.webAgent ?? ''}
+                onChange={(e) => change({ ...options, webAgent: e.target.value || undefined })}
+              >
+                <option value="">请选择子代理模型</option>
+                {options.webAgent && !agentOptions.some((m) => m.route === options.webAgent) && (
+                  <option value={options.webAgent} disabled>原模型或地址已变化，请重新选择</option>
+                )}
+                {agentOptions.map((m) => (
+                  <option key={m.route} value={m.route}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+            {webIssue && (
+              <small role="alert">
+                {!options.webAgent && options.webSearch === providers.data?.search?.baseUrl
+                  ? '选择子代理后才能联网，主模型不会代查网页。'
+                  : webIssue}
+              </small>
             )}
+            {!agentOptions.length && providers.data && (
+              <small>还没有可用模型，请先在设置中配置 AI 供应商。</small>
+            )}
+            <small className="block break-all">
+              {options.webSearch
+                ? '本对话的搜索词会提交到 ' + options.webSearch
+                : '选择模型不会自动允许联网。'}
+            </small>
           </>
         )}
         {conversation &&
@@ -360,10 +399,10 @@ export function ReadingTools({
               <option value="off">本对话关闭</option>
               {options.memoryAgent &&
                 options.memoryAgent !== 'off' &&
-                !memoryOptions.some((m) => m.route === options.memoryAgent) && (
+                !agentOptions.some((m) => m.route === options.memoryAgent) && (
                   <option value={options.memoryAgent}>原模型或地址已变化，请重新选择</option>
                 )}
-              {memoryOptions.map((m) => (
+              {agentOptions.map((m) => (
                 <option key={m.route} value={m.route}>
                   {m.label}
                 </option>

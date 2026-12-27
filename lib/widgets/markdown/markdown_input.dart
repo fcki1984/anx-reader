@@ -176,7 +176,10 @@ class _MarkdownSourceButtonState extends State<MarkdownSourceButton> {
       _hint.hide();
     } else {
       _hint.show();
-      _timer = Timer(const Duration(seconds: 3), _hint.hide);
+      _timer = Timer(const Duration(seconds: 3), () {
+        // Sending can remove the portal while the composer stays mounted.
+        if (_hint.isShowing) _hint.hide();
+      });
     }
   }
 

@@ -209,7 +209,8 @@ try {
   assert.equal(await resume.count(), 0);
   const reply = page.getByRole('button', { name: /^继续回复草稿/ });
   await reply.click();
-  await page.getByText('正在回复：未发的第一楼，继续补写').waitFor();
+  await button('回复 我 · 1').waitFor();
+  assert(!(await thought.locator('xpath=ancestor::form').innerText()).includes('未发的第一楼'));
   assert.equal(await thought.inputValue(), '回复草稿');
   const replyPost = await submit(button('发送想法'));
   assert.equal(replyPost.cfi, expected.cfi);

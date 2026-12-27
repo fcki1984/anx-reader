@@ -6,107 +6,30 @@
   <img src="./docs/images/Anx-logo.jpg" alt="Anx-logo" width="100" />
 </p>
 <h1 align="center">Anx Reader</h1>
-<p align="center"><a href="https://trendshift.io/repositories/10329" target="_blank"><img src="https://trendshift.io/api/badge/repositories/10329" alt="Anxcye%2Fanx-reader | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a></p>
 
-<p align="center">
-  <a href="https://github.com/Anxcye/anx-reader#platform-support"><img src="https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20iOS%20%7C%20Android-lightgrey" alt="Platforms"></a>
-  <a href="https://github.com/Anxcye/anx-reader#supported-formats"><img src="https://img.shields.io/badge/formats-epub%20%7C%20fb2%20%7C%20mobi%20%7C%20txt%20%7C%20azw3%20%7C%20pdf-brightgreen" alt="Supported Formats"></a>
-</p>
+A fork of [Anx Reader](https://github.com/Anxcye/anx-reader) for Android, Windows and the web.
 
-<p align="center">
-  <a href="https://github.com/Anxcye/anx-reader/releases/latest"><img src="https://img.shields.io/github/v/release/anxcye/anx-reader" alt="Latest Release"></a>
-  <a href="https://github.com/Anxcye/anx-reader/releases"><img src="https://img.shields.io/github/v/release/anxcye/anx-reader?include_prereleases" alt="Pre-release"></a>
-  <a href="https://github.com/Anxcye/anx-reader/blob/main/LICENSE"><img src="https://img.shields.io/github/license/anxcye/anx-reader" alt="License" ></a>
-  <a href="https://github.com/Anxcye/anx-reader/releases"><img src="https://img.shields.io/github/downloads/anxcye/anx-reader/total" alt="Downloads"></a>
-  <a href="https://hellogithub.com/repository/819a2b3050204451bed552a8812114e5" target="_blank"><img src="https://abroad.hellogithub.com/v1/widgets/recommend.svg?rid=819a2b3050204451bed552a8812114e5&claim_uid=WBA1XOQirm2GRqs&theme=small" alt="Featured｜HelloGitHub"/></a>
-  <a href="https://github.com/anxcye/anx-reader/stargazers"><img src="https://img.shields.io/github/stars/anxcye/anx-reader" alt="stars"></a>
-</p>
+[Download Android and Windows](https://github.com/fcki1984/anx-reader/releases) · [Host Anx Cloud](deploy/cloud/README.md) · [2.1 checks](docs/reading-2.1-prebuild.md)
 
-Anx Reader, a thoughtfully crafted e-book reader for book lovers. Featuring powerful AI capabilities and supporting various e-book formats, it makes reading smarter and more focused. With its modern interface design, we're committed to delivering pure reading pleasure.
+1. **Read offline.** Install a release marked 2.1.x. Most Android devices use `arm64-v8a`. Choose `universal` if unsure. Windows has an installer and a portable ZIP. Neither requires an account.
+2. **Read across devices.** Set up a private, single-user Anx Cloud server with HTTPS. Open its site in a browser or go to **Settings → Sync → Connect to a cloud library** in the app. Enter the site address, password and device name. Preview the library, select it for the next launch, then restart the app. The web interface is in Simplified Chinese.
+3. **Upgrade from 2.0.17.** Keep a copy of the old library. The local collection stays on the device. You can copy individual books or perform a one-time import into an empty server from a snapshot. WebDAV sync has ended.
 
-
-![](./docs/images/main.jpg)
-
+![](./docs/images/cloud-handoff.png)
 
 | Feature | Details | Status |
 | --- | --- | --- |
-| Format Support | EPUB/MOBI/AZW3/FB2/TXT/PDF fully supported | ✅ |
-| Cross-Platform Sync | Android/iOS/macOS/Windows coverage<br>Sync books, notes, and reading progress via WebDAV | ✅ |
-| AI Assistant | Organizes shelves by progress and tone<br>Generates mind maps for deeper understanding<br>On-demand AI dictionary and translation<br>Delivers perspective analysis and summaries | ✅ |
+| Format Support | EPUB / PDF / CBZ / MOBI / AZW3 / FB2 / TXT | ✅ |
+| Cloud library | Share books, notes, discussions and reading progress between devices | ✅ |
+| AI conversations | Ask about selected text, check cited passages and continue a conversation on another device | ✅ |
 | Custom Reading Experience | Tune letter, line, paragraph, and margin spacing<br>Adjust font size, style, and weight<br>Customize themes, backgrounds, alignment, and styles | ✅ |
 | Notes Workspace | Multiple color/style presets<br>Sort by time or chapter with color filters<br>Export to TXT/Markdown/CSV<br>Create shareable, well-designed cards | ✅ |
 | Reading Insights | Track reading time<br>View daily/weekly/monthly/yearly stats<br>Visual heatmap reveals reading habits | ✅ |
 | Advanced Extras | TTS with multi-voice, speed, tone, and sleep timer controls<br>Full-book translation with side-by-side view<br>Store books in the cloud and download on demand<br>One-tap simplified/traditional Chinese conversion | ✅ |
-| OPDS Catalogs | Built-in OPDS support with custom catalog management | 🛠️ In progress |
-
-
-<table border="1">
-  <tr>
-    <th>OS</th>
-    <th>Source</th>
-  </tr>
-  <tr>
-    <td>iOS</td>
-    <td>
-      <a href="https://apps.apple.com/app/anx-reader/id6743196413" target="_blank">
-        <img src="https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg" alt="App Store" height="45"/>
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>macOS</td>
-    <td>
-      <a href="https://apps.apple.com/app/anx-reader/id6743196413" target="_blank"><img src="https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-mac-app-store.svg" alt="Mac App Store" height="45"/></a>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank"><img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/></a>
-    </td>
-  </tr>
-  <tr>
-    <td>Windows</td>
-    <td>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank">
-        <img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/>
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>Android</td>
-    <td>
-      <a href="https://github.com/Anxcye/anx-reader/releases/latest" target="_blank">
-        <img src="https://github.com/user-attachments/assets/cf61e197-d756-4606-a8ad-fb591f79fdfc" alt="GitHub" height="45"/>
-      </a>
-      <a href="https://f-droid.org/packages/com.anxcye.anx_reader" target="_blank">
-        <img src="./docs/get-it-on.png" alt="Get it on F-Droid" height="45" />
-      </a>
-    </td>
-  </tr>
-</table>
-
-
-
-
-
-
-## Community Projects
-The following projects are maintained by the community and not officially supported. For issues or feedback related to these projects, please contact the respective project maintainers.
-
-**Calibre Plugin** [anx-reader-calibre-plugin](https://github.com/ptbsare/anx-reader-calibre-plugin)
-
-A Calibre plugin that enables direct management of your ANX Reader ebook library from Calibre. Particularly useful for NAS users looking to centralize their ebook collection.
-
-
-**[Self-hosted WebDAV for this fork](deploy/webdav/README.md)**
-
-Starting with 2.0.16, this fork uses Sync v2 and stops updating the Calibre Manager database. Existing standard WebDAV storage can still be used. The optional Docker Compose setup includes HTTPS proxy, backup, migration and rollback instructions.
-
 
 ## I Encountered a Problem, What Should I Do?
-Check [Troubleshooting](./docs/troubleshooting.md#English)
 
-Submit an [issue](https://github.com/Anxcye/anx-reader/issues/new/choose), and we will respond as soon as possible.
-
-Telegram Group: [https://t.me/AnxReader](https://t.me/AnxReader)
-
-QQ Group：1042905699
+For this fork, record the app version, platform and reproduction steps. Remove private data before sharing logs.
 
 ### Screenshots
 | ![](./docs/images/wide1.png) | ![](./docs/images/wide2.png) |
@@ -115,13 +38,12 @@ QQ Group：1042905699
 |   ![](./docs/images/wide5.png)   |  ![](./docs/images/wide6.png)  |
 |   ![](./docs/images/wide7.png)   |  ![](./docs/images/wide8.png)  |
 
-
 | ![](./docs/images/mobile1.png) | ![](./docs/images/mobile2.png) | ![](./docs/images/mobile3.png) |
 | :----------------------------: | :----------------------------: | :----------------------------: |
 | ![](./docs/images/mobile4.png) | ![](./docs/images/mobile5.png) | ![](./docs/images/mobile6.png) |
 | ![](./docs/images/mobile7.png) | ![](./docs/images/mobile8.png) | ![](./docs/images/mobile9.png) |
 
-## Donations
+## Upstream donations
 If you like Anx Reader, please consider supporting the project by donating. Your donation will help me maintain and improve the project.
 
 ❤️ [Donate](https://anxcye.com/home/7)
@@ -137,8 +59,7 @@ Want to build Anx Reader from source? Please follow these steps:
 
 You may encounter Flutter version incompatibility issues. Please refer to the [Flutter documentation](https://flutter.dev/docs/get-started/install).
 
-
-## Code signing policy
+## Upstream signing and sponsors
 - Committers and reviewers: [Members team](https://github.com/anxcye/anx-reader/graphs/contributors)
 - Approvers: [Owners](https://github.com/anxcye)
 - [Privacy Policy](https://anx.anxcye.com/privacy.html)
@@ -147,7 +68,6 @@ You may encounter Flutter version incompatibility issues. Please refer to the [F
 ### Sponsors
 | ![signpath](https://signpath.org/assets/favicon-50x50.png) | Free code signing on Windows provided by [SignPath.io](https://about.signpath.io/),certficate by [SignPath Foundation](https://signpath.org/) |
 |------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
-
 
 ## License
 This project is licensed under the [MIT License](./LICENSE).

@@ -1,3 +1,4 @@
+import { ChapterList } from './ChapterList';
 import { ReadingRulesPanel } from './ReadingRulesPanel';
 import { EpubSelectionMenu } from './EpubSelectionMenu';
 import { useEpubThoughtActions } from './useEpubThoughtActions';
@@ -122,6 +123,7 @@ function chapters(book: CloudBook) {
 }
 
 type ReferenceProps = {
+  inert?: boolean;
   book: CloudBook;
   passage?: NoteReference;
   onOpenReference: OpenReference;
@@ -150,6 +152,7 @@ export function ReferencePane(props: ReferenceProps) {
 
 function ReferenceReader({
   refresh,
+  inert,
   book,
   passage,
   onOpenReference,
@@ -297,6 +300,7 @@ function ReferenceReader({
       },
       onReplaceChapterText: async (input) => displayEdits(input, await rules(), book.bookKey),
       onClick: ({ x, y }) => {
+        if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
         const action = pageTap(tapConfig.current, x, y);
         if (action === 2) void reader.prevPage();
         else if (action === 1) void reader.nextPage();
@@ -304,6 +308,7 @@ function ReferenceReader({
       },
       onKeyDown: ({ key }) => {
         if (key === 'Escape') onBack();
+        if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
         if (key === 'ArrowLeft') void reader.prevPage();
         if (key === 'ArrowRight' || key === ' ') void reader.nextPage();
       },
@@ -358,7 +363,10 @@ function ReferenceReader({
       setChecking(false);
     }
   };
-  const flatten = (items: TocItem[]): TocItem[] => items.flatMap((i) => [i, ...flatten(i.subitems ?? [])]);
+  const chapterRows = useMemo(() => {
+    const flatten = (items: TocItem[]): TocItem[] => items.flatMap((i) => [i, ...flatten(i.subitems ?? [])]);
+    return flatten(source.outline?.toc ?? toc);
+  }, [source.outline, toc]);
   const search = async () => {
     if (!query.trim() || !bridge.current) return;
     setResults([]);
@@ -374,6 +382,7 @@ function ReferenceReader({
   return (
     <section
       aria-label="参考阅读"
+      inert={inert}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col border-[var(--anx-outline-variant)] border-t min-[640px]:landscape:border-l min-[640px]:landscape:border-t-0 min-[900px]:border-l min-[900px]:border-t-0"
       onKeyDown={(e) => {
         e.stopPropagation();
@@ -579,9 +588,11 @@ function ReferenceReader({
         </ReferenceDialog>
       )}
       {dialog === 'toc' && (
-        <ReferenceDialog title="参考目录" onClose={() => setDialog(undefined)}>
-          <div className="overflow-auto">
-            {flatten(source.outline?.toc ?? toc).map((item, index) => (
+        <ReferenceDialog title="参考目录" guardReaderTouch onClose={() => setDialog(undefined)}>
+          <ChapterList
+            items={chapterRows}
+            current={chapterRows.find((item) => item.href === location?.chapterHref)}
+            render={(item, index) => (
               <button
                 key={index}
                 className={row}
@@ -595,9 +606,9 @@ function ReferenceReader({
               >
                 {item.label}
               </button>
-            ))}
-            {!source.outline && !toc.length && '暂无目录'}
-          </div>
+            )}
+          />
+          {!chapterRows.length && '暂无目录'}
         </ReferenceDialog>
       )}
       {dialog === 'search' && (

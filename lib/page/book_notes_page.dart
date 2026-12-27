@@ -6,6 +6,7 @@ import 'package:anx_reader/service/notes/export_notes.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/book_notes/book_notes_list.dart';
+import 'package:anx_reader/widgets/book_notes/note_layout_menu.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
@@ -358,85 +359,63 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
       'export': (Icons.ios_share, t.notesPageExport),
       'import': (Icons.file_download_outlined, t.notesJsonImport),
     };
-    final layouts = {
-      NoteLayout.cards: (Icons.view_agenda_outlined, t.notesCard),
-      NoteLayout.compact: (Icons.view_list_outlined, t.notesCompact),
-      NoteLayout.journal: (Icons.auto_stories_outlined, t.notesJournal),
-    };
+    final layout = ref.watch(noteLayoutProvider);
     return Scaffold(
       body: SafeArea(
           top: widget.isMobile,
           bottom: false,
-          child: ListenableBuilder(
-              listenable: Prefs(),
-              builder: (context, _) {
-                final layout = Prefs().noteLayout;
-                return Column(children: [
-                  Padding(
-                      padding: EdgeInsets.fromLTRB(
-                          widget.isMobile ? 0 : 14, 10, 4, 10),
-                      child: Row(children: [
-                        if (widget.isMobile) const BackButton(),
-                        if (MediaQuery.sizeOf(context).width > 345) ...[
-                          BookCover(
-                              book: book, width: 44, height: 64, radius: 5),
-                          const SizedBox(width: 12),
-                        ],
-                        Expanded(
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                              Text(book.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleLarge
-                                      ?.copyWith(fontWeight: FontWeight.w600)),
-                              if (book.author.isNotEmpty)
-                                Text(book.author,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                        color: theme
-                                            .colorScheme.onSurfaceVariant)),
-                            ])),
-                        PopupMenuButton<NoteLayout>(
-                            tooltip: t.notesLayout,
-                            icon: Icon(layouts[layout]!.$1),
-                            initialValue: layout,
-                            onSelected: (v) => Prefs().noteLayout = v,
-                            itemBuilder: (_) => [
-                                  for (final entry in layouts.entries)
-                                    CheckedPopupMenuItem(
-                                        value: entry.key,
-                                        checked: entry.key == layout,
-                                        child: Text(entry.value.$2))
-                                ]),
-                        PopupMenuButton<String>(
-                            tooltip: t.more,
-                            icon: const Icon(Icons.more_horiz),
-                            onSelected: _action,
-                            itemBuilder: (_) => [
-                                  for (final entry in items.entries)
-                                    PopupMenuItem(
-                                        value: entry.key,
-                                        child: Row(children: [
-                                          Icon(entry.value.$1, size: 20),
-                                          const SizedBox(width: 12),
-                                          Flexible(child: Text(entry.value.$2)),
-                                        ]))
-                                ]),
-                      ])),
-                  const Divider(height: 1),
+          child: Column(children: [
+            Padding(
+                padding:
+                    EdgeInsets.fromLTRB(widget.isMobile ? 0 : 14, 10, 4, 10),
+                child: Row(children: [
+                  if (widget.isMobile) const BackButton(),
+                  if (MediaQuery.sizeOf(context).width > 345) ...[
+                    BookCover(book: book, width: 44, height: 64, radius: 5),
+                    const SizedBox(width: 12),
+                  ],
                   Expanded(
-                      child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: BookNotesList(
-                              book: book,
-                              reading: false,
-                              layout: layout,
-                              exportNotes: handleExportNotes))),
-                ]);
-              })),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(book.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.w600)),
+                        if (book.author.isNotEmpty)
+                          Text(book.author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant)),
+                      ])),
+                  NoteLayoutMenu(layout),
+                  PopupMenuButton<String>(
+                      tooltip: t.more,
+                      icon: const Icon(Icons.more_horiz),
+                      onSelected: _action,
+                      itemBuilder: (_) => [
+                            for (final entry in items.entries)
+                              PopupMenuItem(
+                                  value: entry.key,
+                                  child: Row(children: [
+                                    Icon(entry.value.$1, size: 20),
+                                    const SizedBox(width: 12),
+                                    Flexible(child: Text(entry.value.$2)),
+                                  ]))
+                          ]),
+                ])),
+            const Divider(height: 1),
+            Expanded(
+                child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: BookNotesList(
+                        book: book,
+                        reading: false,
+                        layout: layout,
+                        exportNotes: handleExportNotes))),
+          ])),
     );
   }
 }

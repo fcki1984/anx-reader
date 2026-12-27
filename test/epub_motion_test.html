@@ -39,9 +39,9 @@ function epub(dir) {
 }
 
 const bundle = new URLSearchParams(location.search).has('bundle')
-async function load(url, initialCfi = '') {
+async function load(url, initialCfi = '', pageTurnStyle = 'slide') {
   const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
-  const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle:'slide',maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
+  const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle,maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
   const params = {importing:false,url,initialCfi,style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
   const query = new URLSearchParams(Object.entries(params).map(([k,v])=>[k,JSON.stringify(v)]))
   let html = await fetch(readerUrl).then(r => r.text())
@@ -125,6 +125,64 @@ async function trace({ win, r, view }, rtl) {
   }
 }
 
+async function delayedImage({ win, view, events }) {
+  const src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const click = () => view.dispatchEvent(new win.CustomEvent('click-image', { detail: { img: { src } } }))
+  const images = () => events.filter(event => event.name === 'onImageClick').length
+  const native = win.fetch
+  let release
+  try {
+    win.fetch = (url, ...args) => url === src
+      ? new Promise(resolve => { release = () => resolve(native.call(win, url, ...args)) })
+      : native.call(win, url, ...args)
+    click()
+    win.setReaderDrawerOpen(true)
+    win.setReaderDrawerOpen(false)
+    release()
+  } finally {
+    win.fetch = native
+  }
+  await wait(180)
+  check(images() === 0, 'old image opened over the returned reader')
+  click()
+  await until(() => images() === 1, 'new image did not open')
+}
+
+async function scrollReturn(url) {
+  const { win, view, r, frame } = await load(url, '', 'scroll')
+  for (let i = 0; i < 3; i++) await r.next()
+  await wait(340)
+  const { cfi } = view.lastLocation
+  const offset = r.start
+  check(r.scrolled && offset >= 2 * r.size, 'no scroll movement')
+  const raf = win.requestAnimationFrame, cancel = win.cancelAnimationFrame
+  const frames = new Map()
+  let key = 0
+  win.requestAnimationFrame = fn => { frames.set(++key, fn); return key }
+  win.cancelAnimationFrame = id => frames.delete(id)
+  try {
+    const pending = r.next()
+    for (const ms of [0, 85]) {
+      const current = [...frames.values()]
+      frames.clear()
+      current.forEach(fn => fn(ms))
+      await Promise.resolve()
+    }
+    check(r.start > offset && r.start < offset + r.size, 'expected partial scroll')
+    win.setReaderDrawerOpen(true)
+    await pending
+    win.setReaderDrawerOpen(false)
+  } finally {
+    win.requestAnimationFrame = raf
+    win.cancelAnimationFrame = cancel
+  }
+  await wait(360)
+  check(view.lastLocation.cfi === cfi && Math.abs(r.start - offset) <= 1, 'drawer reset scroll origin')
+  await r.next()
+  check(r.start > offset, 'new scroll after closing drawer')
+  frame.remove()
+}
+
 async function turns(ctx, rtl) {
   const { win, view, r } = ctx
   await win.nextPage()
@@ -140,6 +198,19 @@ async function turns(ctx, rtl) {
     check(r.page === 2 && view.lastLocation.cfi === origin, 'stationary tap changed page')
     const key = key => r.getContents()[0].doc.body.dispatchEvent(
       new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    // A return swipe can be in flight when the drawer first appears.
+    fire('start', 350)
+    fire('move', 60)
+    win.setReaderDrawerOpen(true)
+    fire('end', 60)
+    fire('start', 10)
+    fire('move', 330)
+    key('PageDown')
+    win.setReaderDrawerOpen(false)
+    fire('end', 330)
+    await wait(320)
+    check(view.lastLocation.cfi === origin && r.page === 2 &&
+      Math.abs(r.start - r.size * 2) <= 1, pageTurnStyle + ' drawer returned to different text')
     key('ArrowRight')
     await wait(45)
     key('ArrowLeft')
@@ -259,6 +330,7 @@ async function chapters({ win, view, r, events }) {
 try {
   for (const rtl of [false, true]) {
     const url = epub(rtl ? 'rtl' : 'ltr')
+    if (!rtl) await scrollReturn(url)
     const ctx = await load(url)
     const origin = await turns(ctx, rtl)
     ctx.frame.remove()
@@ -266,6 +338,7 @@ try {
     const { r, view, win, frame } = reopened
     check(r.page === 2 && view.lastLocation.cfi === origin, 'reopen lost text')
     if (!rtl) {
+      await delayedImage(reopened)
       await styleAndGestures(reopened)
       await chapters(reopened)
       frame.style.cssText = 'width:800px;height:370px'

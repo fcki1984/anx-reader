@@ -9,12 +9,14 @@ import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_notes.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/widgets/book_notes/note_source.dart';
+import 'package:anx_reader/widgets/book_notes/note_list_view.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
 import 'package:anx_reader/widgets/common/refresh_overlay.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:anx_reader/widgets/tips/notes_tips.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,11 +30,13 @@ class BookNotesList extends ConsumerWidget {
     required this.reading,
     this.layout = NoteLayout.cards,
     this.exportNotes,
+    this.onOpenSource,
   });
 
   final Book book;
   final NoteLayout layout;
   final bool reading;
+  final ValueChanged<BookNote>? onOpenSource;
   final void Function(BuildContext context, Book book, {List<BookNote>? notes})?
       exportNotes;
 
@@ -72,13 +76,20 @@ class BookNotesList extends ConsumerWidget {
         latest[n.cfi] = n.updateTime;
       }
     }
+    DateTime activity(BookNote note) =>
+        (note.isThought ? latest[note.cfi] : null) ?? note.updateTime;
+    late final indices = {
+      for (final (index, note) in state.visibleNotes.indexed)
+        ValueKey(note.id): index + 1,
+    };
     return Column(children: [
       _header(context, ref, state),
       if (notifier.hasActiveFilters &&
           notifier.contentFilter != NotesContentFilter.comments)
         _activeFilters(context, ref, state),
       Expanded(
-          child: ListView.builder(
+          child: NoteListView.builder(
+        findChildIndexCallback: (key) => indices[key],
         key: PageStorageKey(
             (book.id, layout, state.viewSortMode, notifier.contentFilter)),
         padding: const EdgeInsets.only(bottom: 100),
@@ -103,7 +114,11 @@ class BookNotesList extends ConsumerWidget {
               state,
               note,
               note.isThought ? discussions[note.cfi] : null,
-              latest[note.cfi],
+              activity(note),
+              layout != NoteLayout.journal ||
+                  index == 1 ||
+                  !DateUtils.isSameDay(activity(note).toLocal(),
+                      activity(state.visibleNotes[index - 2]).toLocal()),
               note.isThought && note.cfi.isNotEmpty
                   ? previews[note.cfi]
                   : null);
@@ -281,7 +296,7 @@ class BookNotesList extends ConsumerWidget {
   }
 
   void _showFilterSheet(BuildContext context, WidgetRef ref) {
-    showModalBottomSheet(
+    showReaderSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -471,7 +486,8 @@ class BookNotesList extends ConsumerWidget {
     BookNotesState state,
     BookNote bookNote,
     List<BookNote>? discussion,
-    DateTime? latest,
+    DateTime activity,
+    bool showJournalDate,
     BookNote? previewPost,
   ) {
     final notifier = ref.read(bookNotesControllerProvider(book).notifier);
@@ -480,15 +496,11 @@ class BookNotesList extends ConsumerWidget {
     final accentColor =
         Color(int.tryParse('0xFF${bookNote.color}') ?? 0xFF66CCFF);
     void openSource() {
-      if (reading) {
-        final reader = ActiveReaderRegistry.current;
-        if (reader != null) {
-          reader.goToLocation(bookNote.cfi);
-        } else {
-          epubPlayerKey.currentState?.goToCfi(bookNote.cfi);
-        }
+      final source = previewPost ?? bookNote;
+      if (onOpenSource != null) {
+        onOpenSource!(source);
       } else {
-        pushToReadingPage(ref, context, book, cfi: bookNote.cfi);
+        openNoteSource(ref, context, book, source);
       }
     }
 
@@ -503,10 +515,12 @@ class BookNotesList extends ConsumerWidget {
       posts: discussion?.length,
       journalPosts: layout == NoteLayout.journal ? discussion : null,
       onPostTap: state.isSelecting ? null : openPost,
-      activity: bookNote.isThought ? latest : bookNote.updateTime,
+      activity: activity,
+      showJournalDate: showJournalDate,
       onSource: bookNote.isThought && !state.isSelecting ? openSource : null,
       preview: regionAnchor != null
           ? PdfRegionNoteThumbnail(
+              compact: layout == NoteLayout.compact,
               book: book,
               region: regionAnchor,
               accentColor: accentColor,

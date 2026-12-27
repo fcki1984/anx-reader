@@ -8,6 +8,8 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart'
+    show showReaderSheet;
 import 'package:flutter/material.dart';
 
 class BookEvidenceView extends StatelessWidget {
@@ -34,7 +36,7 @@ class BookEvidenceView extends StatelessWidget {
   }) async {
     final l = L10n.of(context);
     if (citation.snapshot case final String text) {
-      await showModalBottomSheet<void>(
+      await showReaderSheet<void>(
           context: context,
           useSafeArea: true,
           showDragHandle: true,
@@ -64,7 +66,7 @@ class BookEvidenceView extends StatelessWidget {
       if (!context.mounted) return;
       final matches = notes?.where(citation.matchesNote).toList();
       final note = matches?.length == 1 ? matches!.single : null;
-      await showModalBottomSheet<void>(
+      await showReaderSheet<void>(
         context: context,
         useSafeArea: true,
         showDragHandle: true,
@@ -109,7 +111,7 @@ class BookEvidenceView extends StatelessWidget {
 
     final result = lookup();
     var quoteOnly = false;
-    final selected = await showModalBottomSheet<BookPassage>(
+    final selected = await showReaderSheet<BookPassage>(
       context: context,
       useSafeArea: true,
       showDragHandle: true,
@@ -238,7 +240,7 @@ class BookEvidenceView extends StatelessWidget {
         TextButton.icon(
             icon: const Icon(Icons.list_alt_outlined, size: 16),
             label: Text(l.notesShowSources(citations.length)),
-            onPressed: () => showModalBottomSheet<void>(
+            onPressed: () => showReaderSheet<void>(
                   context: context,
                   useSafeArea: true,
                   showDragHandle: true,

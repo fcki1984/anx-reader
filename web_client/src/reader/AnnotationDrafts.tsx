@@ -111,7 +111,7 @@ export function AnnotationDrafts({
   }, [bookKey, version]);
   if (!rows.length) return null;
   return (
-    <div className="shrink-0 bg-[var(--anx-primary-container)] px-3 text-sm text-[var(--anx-on-primary-container)]">
+    <div className="anx-reader-drafts shrink-0 bg-[var(--anx-primary-container)] px-3 text-sm text-[var(--anx-on-primary-container)]">
       <div className="flex max-h-[28dvh] flex-col overflow-y-auto">
         {rows.map(({ key, raw, text, kind, anchor }) =>
           anchor ? (

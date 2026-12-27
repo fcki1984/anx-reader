@@ -43,12 +43,14 @@ export function ChapterDiscussion({
     .join(' · ');
   const pathKey = JSON.stringify(path.map((p) => [p.href, p.label]));
   const active = useRef('');
+  // A chapter without a counter only needs an ID if the reader opens it.
+  const showCounter = visible && discussions.size > 0;
   useEffect(() => {
     active.current = pathKey;
     setId('');
     setFailed(false);
     setPending(false);
-    void tocThoughtId(path)
+    if (showCounter) void tocThoughtId(path)
       .then((id) => {
         if (active.current === pathKey) setId(id);
       })
@@ -58,14 +60,17 @@ export function ChapterDiscussion({
     return () => {
       active.current = '';
     };
-  }, [pathKey]);
+  }, [pathKey, showCounter]);
   const posts = discussions.get(id);
   if (!href || !title) return null;
   async function show() {
     setPending(true);
     setFailed(false);
     try {
-      const cfi = posts?.cfi ?? taggedCfi((await resolve(href)) ?? '', id);
+      const current = id || await tocThoughtId(path);
+      if (active.current !== pathKey) return;
+      setId(current);
+      const cfi = discussions.get(current)?.cfi ?? taggedCfi((await resolve(href)) ?? '', current);
       if (active.current === pathKey) open({ cfi, quote: title, chapter });
     } catch {
       if (active.current === pathKey) setFailed(true);
@@ -76,10 +81,10 @@ export function ChapterDiscussion({
   return (
     <button
       type="button"
-      className="flex items-center gap-1 p-2"
+      className="flex min-h-11 items-center gap-1 p-2"
       aria-label={chapter + '的想法'}
       title={failed ? (id ? '无法定位目录，请重试' : '请使用 HTTPS 或本机地址打开目录讨论') : '目录想法'}
-      disabled={!id || pending}
+      disabled={pending || (showCounter && !id && !failed)}
       onClick={() => void show()}
     >
       <MessageSquare size={16} />

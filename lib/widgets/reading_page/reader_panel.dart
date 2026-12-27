@@ -5,16 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart' show PredictiveBackEvent;
 
-/// The keyboard moves the composer, never the top of an expanded panel.
+part 'reader_sheet.dart';
+
+/// The panel follows the IME in both directions and keeps the editor mounted.
 /// Chat's Scaffold consumes its own insets. Other panels consume them here.
 class ReaderPanel extends StatefulWidget {
   const ReaderPanel({
     super.key,
     required this.child,
-    this.initial = .48,
+    this.initial = .5,
     this.minimumHeight = 340,
     this.startExpanded = false,
     this.avoidKeyboard = true,
+    this.dismissOnOverscroll = true,
   });
 
   final Widget child;
@@ -22,6 +25,13 @@ class ReaderPanel extends StatefulWidget {
   final double minimumHeight;
   final bool startExpanded;
   final bool avoidKeyboard;
+  final bool dismissOnOverscroll;
+
+  /// Whether this panel expands for a hardware keyboard without IME insets.
+  static bool handlesDesktopInput(BuildContext context) {
+    final panel = context.findAncestorStateOfType<_ReaderPanelState>();
+    return panel?._trackDesktopFocus ?? false;
+  }
 
   @override
   State<ReaderPanel> createState() => _ReaderPanelState();
@@ -36,6 +46,23 @@ class _ReaderPanelState extends State<ReaderPanel>
   late double _target = _extent.value;
   late double _displayed = _extent.value;
   bool _dragging = false;
+  double _dragOrigin = 0;
+  double _dragDistance = 0;
+  ModalBottomSheetRoute<dynamic>? _route;
+  _ReaderSheetRoute<dynamic>? get _sheet {
+    final route = _route;
+    return route is _ReaderSheetRoute ? route : null;
+  }
+
+  late final _keyboardBack = _KeyboardBack(() {
+    if (mounted && _route?.isCurrent == true) {
+      // Keep focus inside the modal route so the next Escape can dismiss it.
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+  });
+  bool _trackDesktopFocus = false;
+  bool _desktopEditing = false;
+  bool _insetVisible = false;
   double _lastInset = 0;
   bool _hiding = false;
   ({double extent, double inset, double upper})? _opening;
@@ -45,6 +72,67 @@ class _ReaderPanelState extends State<ReaderPanel>
   void initState() {
     super.initState();
     _SheetBack.instance.panels.add(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    final sheet = route is ModalBottomSheetRoute ? route : null;
+    if (_route != sheet) {
+      _route?.unregisterPopEntry(_keyboardBack);
+      ReaderKeyboard.motion.removeListener(_syncBack);
+      _route = sheet;
+      if (sheet != null) {
+        ReaderKeyboard.motion.addListener(_syncBack);
+        sheet.registerPopEntry(_keyboardBack);
+      }
+    }
+    final trackFocus = sheet != null &&
+        switch (Theme.of(context).platform) {
+          TargetPlatform.windows ||
+          TargetPlatform.linux ||
+          TargetPlatform.macOS =>
+            true,
+          _ => false,
+        };
+    if (_trackDesktopFocus != trackFocus) {
+      _trackDesktopFocus = trackFocus;
+      if (trackFocus) {
+        FocusManager.instance.addListener(_syncDesktopFocus);
+      } else {
+        FocusManager.instance.removeListener(_syncDesktopFocus);
+        _desktopEditing = false;
+      }
+    }
+    if (sheet != null) {
+      _insetVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+      _syncBack();
+    }
+  }
+
+  // A button and the editor share the same focus ancestors. Moving between
+  // them changes primaryFocus without toggling an outer Focus.hasFocus.
+  void _syncDesktopFocus() {
+    if (!mounted || _route?.isCurrent != true) return;
+    final target = FocusManager.instance.primaryFocus?.context;
+    final editor = target?.findAncestorWidgetOfExactType<EditableText>();
+    final editing = editor != null &&
+        !editor.readOnly &&
+        editor.focusNode.hasPrimaryFocus &&
+        target?.findAncestorWidgetOfExactType<Drawer>() == null &&
+        target?.findAncestorStateOfType<_ReaderPanelState>() == this;
+    if (_desktopEditing == editing) return;
+    _desktopEditing = editing;
+    _syncBack();
+    if (_lastInset == 0) _moveTo(editing ? 1 : widget.initial);
+  }
+
+  // Update the pop entry synchronously on native start. Waiting for the next
+  // build leaves a window where Back can already pop the whole route.
+  void _syncBack() {
+    _keyboardBack.canPopNotifier.value =
+        !_desktopEditing && !ReaderKeyboard.moving && !_insetVisible;
   }
 
   ModalBottomSheetRoute<dynamic>? get _backRoute {
@@ -69,6 +157,7 @@ class _ReaderPanelState extends State<ReaderPanel>
   double? _keyboardExtent;
   double get _value => _keyboardExtent ?? _extent.value;
   BuildContext? _listDrag;
+  BuildContext? _pullFromTop;
 
   void _place(double value) {
     _extent.stop();
@@ -91,53 +180,113 @@ class _ReaderPanelState extends State<ReaderPanel>
         tolerance: const Tolerance(distance: .0003, velocity: .01)));
   }
 
-  void _startDrag() {
+  _ReaderSheetRoute<dynamic>? get _dragRoute =>
+      _listDrag == null || widget.dismissOnOverscroll ? _sheet : null;
+
+  void _startDrag(double max) {
     _dragging = true;
     _opening = null;
     _keyboardExtent = null;
-    _extent.value = _target = _displayed;
-    FocusScope.of(context).unfocus();
+    _extent.value = _target = _dragOrigin = _displayed;
+    _dragDistance = _dragRoute?.grab(max * _dragOrigin) ?? 0;
+    // Keep an active editor and the keyboard intact until a drag commits.
+    if (_sheet == null) FocusScope.of(context).unfocus();
   }
 
   void _drag(double delta, double max, double collapsed) {
-    _extent.value = _target = (_extent.value - delta / max).clamp(collapsed, 1.0);
+    final sheet = _dragRoute;
+    if (sheet == null) {
+      _extent.value =
+          _target = (_extent.value - delta / max).clamp(collapsed, 1.0);
+      return;
+    }
+    _dragDistance = (_dragDistance + delta)
+        .clamp((_dragOrigin - 1) * max, _dragOrigin * max);
+    // Translate the whole surface on a downward pull. Shrinking the editor
+    // itself would both scroll the draft and lose the position on cancel.
+    final pull = _dragDistance.clamp(0.0, _dragOrigin * max);
+    if (pull > 0 || sheet.displacement > 0) {
+      sheet.follow(pull / (_dragOrigin * max));
+    }
+    _extent.value =
+        _target = (_dragOrigin - _dragDistance / max).clamp(_dragOrigin, 1.0);
   }
 
-  void _release(double velocity, double max, double collapsed) {
+  void _release(double velocity, double max, double collapsed,
+      {bool cancel = false}) {
     if (!_dragging) return;
     _dragging = false;
+    final sheet = _dragRoute;
+    final canDismiss = _listDrag == null || _listDrag == _pullFromTop;
     _listDrag = null;
-    // A fling chooses its destination even if it ended near the other stop.
-    // Dragging down only folds the panel, so a draft cannot be dismissed.
+    _pullFromTop = null;
+    if (sheet != null &&
+        canDismiss &&
+        !cancel &&
+        _dragDistance > 0 &&
+        (velocity >= 700 || (velocity > -700 && sheet.displacement >= .30))) {
+      _dismissByDrag(sheet);
+      return;
+    }
+    sheet?.restore();
+    if (cancel || (sheet != null && _dragDistance >= 0)) {
+      _moveTo(_dragOrigin);
+      return;
+    }
     final expand = velocity.abs() >= 700
         ? velocity < 0
         : _extent.value > (1 + collapsed) / 2;
     _moveTo(expand ? 1 : collapsed, velocity: -velocity / max);
   }
 
+  Future<void> _dismissByDrag(_ReaderSheetRoute<dynamic> sheet) async {
+    // A committed pull explicitly closes the sheet, even while typing. Only
+    // waive this panel's own keyboard guard, preserving child draft guards.
+    _keyboardBack.canPopNotifier.value = true;
+    try {
+      await sheet.dismiss();
+    } finally {
+      if (mounted) _syncBack();
+    }
+  }
+
   bool _onScroll(ScrollNotification n, double max, double collapsed) {
     if (n.depth != 0 || n.metrics.axis != Axis.vertical) return false;
     final source = n.context;
     if (source == null || (_dragging && _listDrag != source)) return false;
-    if (n is ScrollEndNotification && _listDrag == source) {
-      _release(n.dragDetails?.primaryVelocity ?? 0, max, collapsed);
+    if (n is ScrollStartNotification && n.dragDetails != null) {
+      // Finishing a scroll through history can pull the sheet and reverse
+      // smoothly, but only a new gesture from the visual top can close it.
+      final remaining = n.metrics.axisDirection == AxisDirection.up
+          ? n.metrics.extentAfter
+          : n.metrics.extentBefore;
+      _pullFromTop = remaining == 0 ? source : null;
+    } else if (n is ScrollEndNotification) {
+      if (_listDrag == source) {
+        _release(n.dragDetails?.primaryVelocity ?? 0, max, collapsed);
+      }
+      if (_pullFromTop == source) _pullFromTop = null;
     } else if (n is OverscrollNotification && n.dragDetails != null) {
       // Only a list can hand off. Editors, composer scroll views, drawers
       // and inertial scrolling keep their normal native behaviour.
       if (_listDrag == null &&
           (source.findAncestorWidgetOfExactType<EditableText>() != null ||
-           source.findAncestorWidgetOfExactType<SingleChildScrollView>() != null ||
-           source.findAncestorWidgetOfExactType<ComposerScrollView>() != null ||
-           source.findAncestorWidgetOfExactType<Drawer>() != null)) {
+              source.findAncestorWidgetOfExactType<SingleChildScrollView>() !=
+                  null ||
+              source.findAncestorWidgetOfExactType<ComposerScrollView>() !=
+                  null ||
+              source.findAncestorWidgetOfExactType<Drawer>() != null)) {
         return false;
       }
       final dy = n.metrics.axisDirection == AxisDirection.up
           ? n.overscroll
           : -n.overscroll;
       if (_listDrag == null) {
-        if (dy > 0 ? _displayed <= collapsed : _displayed >= 1) return false;
+        final atMinimum = _displayed <= collapsed &&
+            (_sheet == null || !widget.dismissOnOverscroll);
+        if (dy > 0 ? atMinimum : _displayed >= 1) return false;
         _listDrag = source;
-        _startDrag();
+        _startDrag(max);
       }
       _drag(dy, max, collapsed);
     }
@@ -161,8 +310,17 @@ class _ReaderPanelState extends State<ReaderPanel>
     if (_dragging) return;
     if (reduced && _extent.isAnimating) _place(_target);
 
+    final collapsed = widget.initial.clamp(minimum, 1.0);
     final upper =
         motion != null && motion.visible == null ? motion.upper / dpr : 0.0;
+    // Reuse the actual settled height on the way down, even if the native
+    // upper bound was rounded or the platform sent no bounds at all.
+    if (inset < was &&
+        (_opening == null || _opening!.upper == 0) &&
+        _value >= 1) {
+      _opening = (extent: collapsed, inset: 0.0, upper: was);
+      _target = collapsed;
+    }
     if (inset > 0 &&
         (was == 0 || reversed) &&
         _opening == null &&
@@ -183,12 +341,9 @@ class _ReaderPanelState extends State<ReaderPanel>
     }
     final from = _opening;
     if (from == null) return;
-    if (inset == 0 || (changed && motion?.visible == false)) {
+    if (inset == 0) {
       _opening = null;
-      if (from.upper == 0 && _value == 1 && inset == 0 && !changed) {
-        return;
-      }
-      _target = from.extent;
+      _target = from.inset == 0 ? from.extent : collapsed;
       _place(_target);
       return;
     }
@@ -203,7 +358,7 @@ class _ReaderPanelState extends State<ReaderPanel>
       _place(_target = _hiding ? from.extent : 1);
       return;
     }
-    if (changed && upper > was && upper != from.upper) {
+    if (changed && !_hiding && upper > was && upper != from.upper) {
       // Late bounds take over at the last displayed position, not at zero.
       _opening =
           (extent: _displayed.clamp(minimum, 1.0), inset: was, upper: upper);
@@ -214,12 +369,19 @@ class _ReaderPanelState extends State<ReaderPanel>
         ((inset - start.inset) / (start.upper - start.inset)).clamp(0.0, 1.0);
     final origin = start.extent.clamp(minimum, 1.0);
     _place(origin + (1 - origin) * progress);
-    if (progress >= 1) _opening = null;
+    if (progress >= 1) {
+      _target = 1;
+      _opening = null;
+    }
   }
 
   @override
   void dispose() {
     _SheetBack.instance.detach(this);
+    FocusManager.instance.removeListener(_syncDesktopFocus);
+    ReaderKeyboard.motion.removeListener(_syncBack);
+    _route?.unregisterPopEntry(_keyboardBack);
+    _keyboardBack.canPopNotifier.dispose();
     _extent.dispose();
     super.dispose();
   }
@@ -231,7 +393,10 @@ class _ReaderPanelState extends State<ReaderPanel>
     final behavior = ScrollConfiguration.of(context);
     final platform = behavior.getScrollPhysics(context);
     if (_physics?.parent != platform) {
-      _physics = _PanelScrollPhysics(parent: platform);
+      _physics = _PanelScrollPhysics(
+          pull: () =>
+              _listDrag == null || _dragRoute == null ? 0 : _dragDistance,
+          parent: platform);
     }
     return ScrollConfiguration(
       behavior: behavior.copyWith(physics: _physics),
@@ -249,39 +414,48 @@ class _ReaderPanelState extends State<ReaderPanel>
     final current = ModalRoute.isCurrentOf(context) != false;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final reduced = MediaQuery.disableAnimationsOf(context);
-    final route = widget.startExpanded ? ModalRoute.of(context) : null;
-    final bottomPadding = widget.avoidKeyboard
-        ? (inset > bottom ? inset : bottom)
-        : MediaQuery.paddingOf(context).bottom;
+    final route = _route;
+    final bottomPadding =
+        widget.avoidKeyboard ? (inset > 0 ? inset : bottom) : 0.0;
     return LayoutBuilder(builder: (context, constraints) {
       final max = constraints.maxHeight;
       if (max == 0) return const SizedBox.shrink();
       final min = widget.minimumHeight.clamp(0.0, max);
-      _syncKeyboard(
-          inset, min / max, motion, dpr, current, reduced);
+      _syncKeyboard(inset, min / max, motion, dpr, current, reduced);
 
       void toggle() {
         final expanded = _target >= .85;
-        if (expanded) FocusScope.of(context).unfocus();
+        if (expanded) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          // The IME itself supplies the collapse frames, no competing spring.
+          if (_sheet != null && inset > 0) return;
+        }
         _moveTo(expanded ? widget.initial : 1);
       }
 
       final collapsed = widget.initial.clamp(min / max, 1.0);
       Widget content = RepaintBoundary(child: widget.child);
-      if (route is ModalBottomSheetRoute && route.animation != null) {
-        // Direct writing starts the IME while the modal itself is still
-        // translating up. Exclude its off-screen portion from the editor's
-        // layout, keeping the input immediately above the keyboard.
+      if (route != null &&
+          route.animation != null &&
+          (widget.startExpanded || route is _ReaderSheetRoute)) {
+        // A fast tap can bring up the keyboard before entry has finished.
+        // Exclude the remaining offset so the editor touches the IME edge.
         final entry = route.animation!;
-        final curve = route.sheetAnimationStyle?.curve ?? Easing.legacyDecelerate;
+        final curve =
+            route.sheetAnimationStyle?.curve ?? Easing.legacyDecelerate;
         content = AnimatedBuilder(
           animation: entry,
           child: content,
           builder: (_, child) {
-            final offset = entry.status == AnimationStatus.forward
-                ? max * (1 - curve.transform(entry.value))
-                : 0.0;
-            final available = (max - bottomPadding - 28 - 56).clamp(0.0, max);
+            final entering = entry.status == AnimationStatus.forward &&
+                inset > 0 &&
+                !reduced;
+            final offset = !entering
+                ? 0.0
+                : route is _ReaderSheetRoute
+                    ? route.entryOffset
+                    : max * (1 - curve.transform(entry.value));
+            final available = (max - inset - 28 - 56).clamp(0.0, max);
             return Padding(
               padding: EdgeInsets.only(bottom: offset.clamp(0.0, available)),
               child: child,
@@ -289,68 +463,80 @@ class _ReaderPanelState extends State<ReaderPanel>
           },
         );
       }
-      return AnimatedBuilder(
-        animation: _extent,
-        builder: (context, body) {
-          final height = (max * _value).clamp(min, max);
-          _displayed = height / max;
-          return SizedBox(
-            height: height,
-            child: Stack(fit: StackFit.expand, children: [
-              Column(children: [
-                if (max > min)
-                  Semantics(
-                    button: true,
-                    label: _target >= .85
-                        ? l.readerPanelShrink
-                        : l.readerPanelExpand,
-                    child: GestureDetector(
-                      key: const ValueKey('reader-panel-grip'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: toggle,
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: 28,
-                        child: Center(
-                          child: Container(
-                            width: 42,
-                            height: 4,
-                            decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.outlineVariant,
-                                borderRadius: BorderRadius.circular(4)),
+      // After a vertical drag has won the arena, Flutter delivers a pointer
+      // cancellation to its end callback. Intercept it before a fling can
+      // close the sheet or blur the editor.
+      return Listener(
+        onPointerCancel: (_) => _release(0, max, collapsed, cancel: true),
+        child: AnimatedBuilder(
+          animation: _extent,
+          builder: (context, body) {
+            final height = (max * _value).clamp(min, max);
+            _displayed = height / max;
+            return SizedBox(
+              height: height,
+              child: Stack(fit: StackFit.expand, children: [
+                Column(children: [
+                  if (max > min)
+                    Semantics(
+                        button: true,
+                        label: _target >= .85
+                            ? l.readerPanelShrink
+                            : l.readerPanelExpand,
+                        child: TextFieldTapRegion(
+                          child: GestureDetector(
+                            key: const ValueKey('reader-panel-grip'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: toggle,
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: 28,
+                              child: Center(
+                                child: Container(
+                                  width: 42,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .outlineVariant,
+                                      borderRadius: BorderRadius.circular(4)),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
+                        )),
+                  Expanded(child: body!),
+                ]),
+                // The translucent drag target includes the title without
+                // adding padding or blocking taps on title actions.
+                if (max > min || _sheet != null)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: 28 + kMinInteractiveDimension,
+                    child: GestureDetector(
+                      key: const ValueKey('reader-panel-header'),
+                      behavior: HitTestBehavior.translucent,
+                      excludeFromSemantics: true,
+                      onVerticalDragStart: (_) => _startDrag(max),
+                      onVerticalDragUpdate: (event) =>
+                          _drag(event.delta.dy, max, collapsed),
+                      onVerticalDragEnd: (event) =>
+                          _release(event.primaryVelocity ?? 0, max, collapsed),
+                      onVerticalDragCancel: () =>
+                          _release(0, max, collapsed, cancel: true),
                     ),
                   ),
-                Expanded(child: body!),
               ]),
-              // The translucent drag target includes the title without
-              // adding padding or blocking taps on title actions.
-              if (max > min)
-                Positioned(
-                  top: 0, left: 0, right: 0,
-                  height: 28 + kMinInteractiveDimension,
-                  child: GestureDetector(
-                    key: const ValueKey('reader-panel-header'),
-                    behavior: HitTestBehavior.translucent,
-                    excludeFromSemantics: true,
-                    onVerticalDragStart: (_) => _startDrag(),
-                    onVerticalDragUpdate: (event) =>
-                        _drag(event.delta.dy, max, collapsed),
-                    onVerticalDragEnd: (event) =>
-                        _release(event.primaryVelocity ?? 0, max, collapsed),
-                    onVerticalDragCancel: () => _release(0, max, collapsed),
-                  ),
-                ),
-            ]),
-          );
-        },
-        child: NotificationListener<ScrollNotification>(
-          onNotification: (n) => max > min && _onScroll(n, max, collapsed),
-          child: Padding(
-            padding: EdgeInsets.only(bottom: bottomPadding),
-            child: content,
+            );
+          },
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (n) => max > min && _onScroll(n, max, collapsed),
+            child: Padding(
+              padding: EdgeInsets.only(bottom: bottomPadding),
+              child: content,
+            ),
           ),
         ),
       );
@@ -358,15 +544,45 @@ class _ReaderPanelState extends State<ReaderPanel>
   }
 }
 
+class _KeyboardBack extends PopEntry<Object?> {
+  _KeyboardBack(this.unfocus);
+
+  final VoidCallback unfocus;
+  @override
+  final ValueNotifier<bool> canPopNotifier = ValueNotifier(true);
+
+  @override
+  void onPopInvokedWithResult(bool didPop, Object? result) {
+    if (!didPop && !canPopNotifier.value) unfocus();
+  }
+}
+
 // Shrinking a bottom-anchored list moves its *upper* boundary. Keep that
 // boundary under the finger so the next drag isn't consumed scrolling back
 // to the same edge. Preserve the platform physics everywhere else.
 class _PanelScrollPhysics extends ScrollPhysics {
-  const _PanelScrollPhysics({super.parent});
+  const _PanelScrollPhysics({required this.pull, super.parent});
+
+  final ValueGetter<double> pull;
 
   @override
   _PanelScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      _PanelScrollPhysics(parent: buildParent(ancestor));
+      _PanelScrollPhysics(pull: pull, parent: buildParent(ancestor));
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    // When the finger reverses after an edge handoff, first return the sheet
+    // under it. Only the distance beyond the starting point scrolls the list.
+    final distance = pull();
+    if (distance != 0 && position.atEdge && position.axis == Axis.vertical) {
+      final delta = value - position.pixels;
+      final dy = position.axisDirection == AxisDirection.up ? delta : -delta;
+      if (dy * distance < 0) {
+        return delta.clamp(-distance.abs(), distance.abs());
+      }
+    }
+    return super.applyBoundaryConditions(position, value);
+  }
 
   @override
   double adjustPositionForNewDimensions({
@@ -407,7 +623,9 @@ class _SheetBack with WidgetsBindingObserver {
   // The sheet already applies a deceleration curve. Undo it during direct
   // manipulation only, leaving normal opening and closing unchanged.
   double _position(double progress) {
-    if (progress == 0 || progress == 1) return 1 - progress;
+    if (_route is _ReaderSheetRoute || progress == 0 || progress == 1) {
+      return 1 - progress;
+    }
     final curve = _route!.sheetAnimationStyle?.curve ?? Easing.legacyDecelerate;
     double lo = 0, hi = 1;
     for (var i = 0; i < 13; i++) {

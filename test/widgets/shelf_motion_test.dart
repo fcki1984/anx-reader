@@ -341,6 +341,26 @@ void main() {
     expect(find.byType(LibraryResults), findsOneWidget);
   });
 
+  testWidgets('preview skips a brief spinner and reports a slow image',
+      (t) async {
+    final data = img.encodePng(img.Image(width: 4, height: 3));
+    final uri = 'data:image/png;base64,${base64Encode(data)}';
+    await t.pumpWidget(app(ImageViewer(image: uri, bookName: 'title')));
+    final view = t.widget<PhotoView>(find.byType(PhotoView));
+    // Keep the real loading UI mounted independently of host decode speed.
+    final waiting =
+        view.loadingBuilder!(t.element(find.byType(PhotoView)), null);
+    await t.pumpWidget(app(waiting));
+    await t.pump(const Duration(milliseconds: 175));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await t.pump(const Duration(milliseconds: 60));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await t.pumpWidget(app(const SizedBox()));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('large image keeps its bytes until the next illustration',
       (t) async {
     String data(int width) =>

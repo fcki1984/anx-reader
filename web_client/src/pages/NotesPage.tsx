@@ -1,6 +1,9 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { ThreadRow } from '../api/threads';
+import { ReplyTarget } from '../reader/ReplyTarget';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { notePosition, rememberNotes } from '../reader/readerReturn';
 import { BookOpen, Download, Edit3, Search, Share2, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
 import type { CloudNote, CloudBook } from '../api/types';
@@ -39,13 +42,17 @@ const normalize = (color: string) => color.replace(/^#/, '').toUpperCase();
 export function NotesPage() {
   const client = useQueryClient();
   const [params] = useSearchParams();
-  const [query, setQuery] = useState(''),
-    [category, setCategory] = useState<Category>('all');
-  const [bookKey, setBook] = useState(params.get('book') ?? ''),
-    [byBook, setByBook] = useState(false);
-  const [tag, setTag] = useState(''),
-    [color, setColor] = useState(new Set<string>()),
-    [filters, setFilters] = useState(false);
+  const { key } = useLocation();
+  const [saved] = useState(() => notePosition(key));
+  const pendingReturn = useRef(saved);
+  const list = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState(saved?.query ?? ''),
+    [category, setCategory] = useState<Category>(saved?.category ?? 'all');
+  const [bookKey, setBook] = useState(saved?.bookKey ?? params.get('book') ?? ''),
+    [byBook, setByBook] = useState(saved?.byBook ?? false);
+  const [tag, setTag] = useState(saved?.tag ?? ''),
+    [color, setColor] = useState(saved?.color ?? new Set<string>()),
+    [filters, setFilters] = useState(saved?.filters ?? false);
   const [edit, setEdit] = useState<CloudNote>(),
     [resolve, setResolve] = useState<CloudNote>(),
     [share, setShare] = useState<CloudNote>();
@@ -58,7 +65,7 @@ export function NotesPage() {
     [checked, setChecked] = useState(new Set<string>()),
     [excluded, setExcluded] = useState(new Set<string>()),
     [status, setStatus] = useState(''),
-    [limit, setLimit] = useState(40);
+    [limit, setLimit] = useState(saved?.limit ?? 40);
   const [draft, setDraft, clear] = useTextDraft(
     edit?.readerNote ?? '',
     'edit',
@@ -69,7 +76,7 @@ export function NotesPage() {
   const prefs = useSharedPreferences('notes');
   const { values } = prefs;
   const layout = String(values.notesLayout ?? 'cards');
-  const [recent, setRecent] = useState<boolean>();
+  const [recent, setRecent] = useState<boolean | undefined>(saved?.recent);
   const newest =
     recent ??
     (!byBook && !bookKey && values.notesViewSortField == null && values.notesViewSortDirection == null);
@@ -88,6 +95,7 @@ export function NotesPage() {
   const sourceBack = useRef<() => void>(null);
   const closeLayer = useReaderBack(
     source && (() => (sourceBack.current ? sourceBack.current() : setSource(undefined))),
+    thread && (() => setThread(undefined)),
   );
   const openSource: OpenReference = (book, passage) => setSource({ book, passage });
   const [picking, setPicking] = useState(false);
@@ -147,7 +155,10 @@ export function NotesPage() {
     () => (bookKey ? matched.filter((n) => n.bookKey === bookKey) : matched),
     [matched, bookKey],
   );
-  const rows = useMemo(() => discussionRows(filtered), [filtered]);
+  const { rows, positions } = useMemo(() => {
+    const positions = new Map<string, ThreadRow>();
+    return { rows: discussionRows(filtered, positions), positions };
+  }, [filtered]);
   const selection = filtered.filter((n) => checked.has(n.noteKey));
   const exportingNotes = exporting?.filter((n) => !excluded.has(n.noteKey)) ?? [];
   function toggle(keys: Set<string>, key: string) {
@@ -180,9 +191,28 @@ export function NotesPage() {
   useEffect(() => {
     setChecked(new Set());
   }, [query, category, color, tag, bookKey]);
+  const limitKey = JSON.stringify([query, category, [...color], tag, bookKey, sort, desc]);
+  const lastLimitKey = useRef(limitKey);
   useEffect(() => {
-    setLimit(40);
-  }, [query, category, color, tag, bookKey, sort, desc]);
+    if (!pendingReturn.current && lastLimitKey.current !== limitKey) setLimit(40);
+    lastLimitKey.current = limitKey;
+  }, [limitKey]);
+  useLayoutEffect(() => {
+    const position = pendingReturn.current;
+    const container = list.current;
+    if (!position || !container || !notesQuery.data || !booksQuery.data || !prefs.ready) return;
+    const index = rows.findIndex(({ note }) => note.noteKey === position.noteKey);
+    if (index >= limit) {
+      setLimit(Math.ceil((index + 1) / 40) * 40);
+      return;
+    }
+    const card = container.querySelectorAll('article[data-note-card]')[index];
+    container.scrollTop = card
+      ? container.scrollTop + card.getBoundingClientRect().top - position.top
+      : position.scrollTop;
+    lastLimitKey.current = limitKey;
+    pendingReturn.current = undefined;
+  }, [rows, limit, limitKey, notesQuery.data, booksQuery.data, prefs.ready]);
   useEffect(() => {
     if (!status) return;
     const timer = window.setTimeout(() => setStatus(''), 4000);
@@ -262,7 +292,11 @@ export function NotesPage() {
   const failed = notesQuery.isError || booksQuery.isError || tagsQuery.isError;
   const selected = books.get(bookKey);
   return (
-    <div className="h-full overflow-y-auto px-4 pb-8 text-sm sm:px-6">
+    <div
+      ref={list}
+      data-return-loading={notesQuery.isLoading || booksQuery.isLoading || (!prefs.ready && !prefs.failed) || undefined}
+      className="h-full overflow-y-auto px-4 pb-8 text-sm sm:px-6"
+    >
       <header className="space-y-3 py-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-2xl font-semibold">笔记中心</h1>
@@ -514,6 +548,7 @@ export function NotesPage() {
                     <h3 className="mb-2 font-semibold">{day}</h3>
                   )}
                 <article
+                  data-note-card={n.noteKey}
                   data-testid={'note-card-' + n.noteKey}
                   className={
                     '[overflow-wrap:anywhere] ' +
@@ -667,6 +702,8 @@ export function NotesPage() {
                   {[n, ...replies].map((post) => (
                     <div
                       key={post.noteKey}
+                      tabIndex={post.isThought ? -1 : undefined}
+                      data-thread-note={post.isThought ? post.noteKey : undefined}
                       className={post !== n ? 'mt-2 ml-3 rounded-xl bg-[var(--anx-surface)] p-3' : 'mt-2'}
                     >
                       {selecting && (
@@ -687,8 +724,11 @@ export function NotesPage() {
                       {post.isThought && (
                         <small className="opacity-70">
                           {post.isAiThought ? 'AI' : '我'}
-                          {post.replyTo ? ' · 回复' : ''}
+                          {post.replyTo ? ' · 回复 ' + (positions.get(post.noteKey)?.number ?? '') : ''}
                         </small>
+                      )}
+                      {positions.get(post.noteKey)?.target && (
+                        <ReplyTarget list={list} target={positions.get(post.noteKey)!.target!} />
                       )}
                       {post.readerNote && (!isEditing || post !== n) && (
                         <ReadingMarkdown text={post.readerNote} />
@@ -726,6 +766,7 @@ export function NotesPage() {
         <div
           role="dialog"
           aria-label="这段的讨论"
+          data-reader-discussion
           className="fixed inset-0 z-40 grid place-items-center bg-black/40"
         >
           <div className="anx-panel h-[90dvh] w-[min(96vw,38rem)] overflow-hidden">
@@ -758,7 +799,33 @@ export function NotesPage() {
           />
         </Suspense>
       )}
-      {preview && <NotePreview {...preview} close={() => setPreview(undefined)} />}
+      {preview && (
+        <NotePreview
+          {...preview}
+          close={() => setPreview(undefined)}
+          onContinue={() => {
+            const { noteKey, bookKey: book, cfi, content } = preview.note;
+            const card = Array.from(list.current!.querySelectorAll<HTMLElement>('[data-note-card]')).find(
+              (el) => el.dataset.noteCard === noteKey,
+            );
+            return rememberNotes(key, {
+              query,
+              category,
+              bookKey,
+              byBook,
+              tag,
+              color,
+              filters,
+              recent,
+              limit,
+              noteKey,
+              top: card?.getBoundingClientRect().top ?? 0,
+              scrollTop: list.current!.scrollTop,
+              passage: { bookKey: book, cfi, content },
+            });
+          }}
+        />
+      )}
       {share && (
         <ExcerptShareModal
           quote={share.content}

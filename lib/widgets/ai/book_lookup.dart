@@ -9,13 +9,14 @@ import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/widgets/reading_page/semantic_index.dart'
     show semanticStatusMessage;
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 
 import 'book_evidence_view.dart';
 
 Future<AiReadingQuoteContext?> showBookLookup(BuildContext context, Book book,
         {required ValueChanged<BookPassage> onOpen, bool allowQuote = true}) =>
-    showModalBottomSheet<AiReadingQuoteContext>(
+    showReaderSheet<AiReadingQuoteContext>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,

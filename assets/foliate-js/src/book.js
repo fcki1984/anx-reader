@@ -385,6 +385,7 @@ const setSelectionHandler = (view, doc, index) => {
 
     e.preventDefault();
     e.stopPropagation();
+    if (drawerOpen) return;
     const selection = doc.getSelection();
     if (selection && selection.rangeCount > 0) {
       selection.removeAllRanges();
@@ -1228,7 +1229,8 @@ class Reader {
       })
     })
     view.addEventListener('click-image', async e => {
-      // console.log('click-image', e.detail.img.src)
+      if (drawerOpen) return
+      const revision = drawerRevision
       const blobUrl = e.detail.img.src
       const blob = await fetch(blobUrl).then(r => r.blob())
       const base64 = await new Promise((resolve, reject) => {
@@ -1237,7 +1239,8 @@ class Reader {
         reader.onerror = reject
         reader.readAsDataURL(blob)
       })
-      callFlutter('onImageClick', base64)
+      // A slow image can finish even after the reader closed the drawer.
+      if (revision === drawerRevision) callFlutter('onImageClick', base64)
     })
   }
 
@@ -1420,6 +1423,7 @@ class Reader {
   }
 
   #onClickView({ detail: { x, y } }) {
+    if (drawerOpen) return
     const selection = this.#doc?.getSelection?.()
     if (selection && getSelectionRange(selection)) {
       return
@@ -1932,6 +1936,18 @@ window.goToPercent = (percent, seekId) => {
     }
   })
   return seekQueue
+}
+
+// Both the WebView and Flutter can have an in-flight turn when the table of
+// contents opens. Cancel that gesture, not a later, independent swipe.
+let drawerOpen = false, drawerRevision = 0
+window.setReaderDrawerOpen = open => {
+  if (open) drawerRevision++
+  drawerOpen = open
+  const renderer = window.reader?.view?.renderer
+  if (!renderer) return
+  renderer.inert = open
+  renderer.setInputBlocked?.(open)
 }
 
 window.nextPage = () => reader.view.next()

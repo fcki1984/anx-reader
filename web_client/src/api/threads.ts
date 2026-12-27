@@ -1,8 +1,20 @@
 import type { CloudNote } from './types';
 
-// Display two levels, preserving the actual reply chain for editing/undo.
+export interface ThreadRow {
+  note: CloudNote;
+  child: boolean;
+  floor: number;
+  number: string;
+  rootKey: string;
+  replyCount: number;
+  target?: { noteKey: string; number: string };
+}
+
+// Callers supply one passage, in creation order. Keep the actual reply chain
+// for editing/undo but number the entire floor chronologically, as on native.
 export function threadRows(notes: CloudNote[]) {
   const ids = new Set(notes.map((n) => n.thoughtId).filter(Boolean));
+  const order = new Map(notes.map((n, i) => [n, i]));
   const links = new Map<string, CloudNote[]>();
   for (const n of notes)
     if (n.replyTo) {
@@ -11,18 +23,44 @@ export function threadRows(notes: CloudNote[]) {
       links.set(n.replyTo, list);
     }
   const seen = new Set<string>();
-  const result: { note: CloudNote; child: boolean; floor: number }[] = [];
+  const result: ThreadRow[] = [];
   let floor = 0;
   const visit = (root: CloudNote) => {
     if (seen.has(root.noteKey)) return;
     floor++;
-    const queue = [root];
-    for (let i = 0; i < queue.length; i++) {
-      const n = queue[i];
+    const queue = [root],
+      replies: CloudNote[] = [];
+    for (const n of queue) {
       if (seen.has(n.noteKey)) continue;
       seen.add(n.noteKey);
-      result.push({ note: n, child: i > 0, floor });
+      if (n !== root) replies.push(n);
       if (n.thoughtId) queue.push(...(links.get(n.thoughtId) ?? []));
+    }
+    replies.sort((a, b) => order.get(a)! - order.get(b)!);
+    result.push({
+      note: root,
+      child: false,
+      floor,
+      number: String(floor),
+      rootKey: root.noteKey,
+      replyCount: replies.length,
+    });
+    const children = replies.map((note, i) => ({
+      note,
+      child: true,
+      floor,
+      number: floor + '-' + (i + 1),
+      rootKey: root.noteKey,
+      replyCount: 0,
+    }));
+    const byId = new Map(children.map((row) => [row.note.thoughtId, row]));
+    for (const row of children) {
+      const target = row.note.replyTo && byId.get(row.note.replyTo);
+      result.push(
+        target && target !== row
+          ? { ...row, target: { noteKey: target.note.noteKey, number: target.number } }
+          : row,
+      );
     }
   };
   notes.filter((n) => !n.replyTo || !ids.has(n.replyTo)).forEach(visit);

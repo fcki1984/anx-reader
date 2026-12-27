@@ -27,6 +27,7 @@ import 'package:anx_reader/models/reading_rules.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/image_viewer.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/book_toc.dart';
@@ -269,11 +270,25 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool _checkingPassage = false;
   RegisteredBookHandle? _registeredBookHandle;
 
+  int _directoryRevision = 0;
+  bool get _directoryOpen => readingPageKey.currentState?.directoryOpen == true;
+
+  void setDrawerOpen(bool open) {
+    if (open) {
+      _directoryRevision++;
+      pageInput.cancel();
+    }
+    if (mounted && _pageReady) {
+      webViewController.execute('window.setReaderDrawerOpen?.($open);');
+    }
+  }
+
   late final pageInput = EpubPageInput(
     blocked: () =>
         !mounted ||
         !_pageReady ||
         !_isTopOfNavigationStack ||
+        _directoryOpen ||
         _footnoteOpen ||
         focusedReading ||
         hasSelection ||
@@ -963,6 +978,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   void onClick(Map<String, dynamic> location) {
+    if (_directoryOpen) return;
     readingPageKey.currentState?.resetAwakeTimer();
     if (hasSelection) {
       removeOverlay();
@@ -1134,6 +1150,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           }
           _applyTranslationMode();
           _pageReady = true;
+          if (_directoryOpen) setDrawerOpen(true);
           if (!widget.reference) {
             _recordOpen();
             _registerChapterContentBridge();
@@ -1236,6 +1253,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     controller.addJavaScriptHandler(
       handlerName: 'onExternalLink',
       callback: (args) async {
+        if (_directoryOpen) return;
         final payload = args.isNotEmpty ? args.first : null;
         await _handleExternalLink(payload);
       },
@@ -1250,6 +1268,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     controller.addJavaScriptHandler(
         handlerName: 'onSelectionEnd',
         callback: (args) {
+          if (_directoryOpen) return;
           removeOverlay();
           Map<String, dynamic> location = args[0];
           String cfi = location['cfi'];
@@ -1287,6 +1306,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     controller.addJavaScriptHandler(
         handlerName: 'onAnnotationClick',
         callback: (args) {
+          if (_directoryOpen) return;
           removeOverlay();
           Map<String, dynamic> annotation = args[0];
 
@@ -1348,17 +1368,19 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       handlerName: 'onThoughtClick',
       callback: (args) async {
         if (!mounted ||
+            _directoryOpen ||
             args.isEmpty ||
             args.first is! String ||
             _showingThoughts) {
           return;
         }
+        final revision = _directoryRevision;
         final anchor = args.first as String;
         final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
             includeThoughts: true);
         final source =
             notes.where((n) => n.cfi == anchor && n.hasThought).firstOrNull;
-        if (source != null && mounted) {
+        if (source != null && mounted && revision == _directoryRevision) {
           await openThoughts(anchor, source.content);
         }
       },
@@ -1384,14 +1406,18 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     controller.addJavaScriptHandler(
       handlerName: 'onImageClick',
       callback: (args) {
-        String image = args[0];
-        Navigator.push(
-            context,
-            MaterialPageRoute(
-                builder: (context) => ImageViewer(
-                      image: image,
-                      bookName: widget.book.title,
-                    )));
+        if (!mounted ||
+            _directoryOpen ||
+            controller != webViewController ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+        final image = args[0] as String;
+        final title = widget.book.title;
+        Navigator.of(context).push(readerImageRoute(
+          context,
+          (_) => ImageViewer(image: image, bookName: title),
+        ));
       },
     );
     controller.addJavaScriptHandler(

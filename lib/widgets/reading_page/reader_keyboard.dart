@@ -9,6 +9,13 @@ class ReaderKeyboard {
   static const channel = MethodChannel('com.anxcye.anx_reader/keyboard');
   static final motion = ValueNotifier<KeyboardMotion?>(null);
 
+  // Android can dispatch Back between the native start callback and the
+  // first non-zero Flutter inset. Guard that frame as well as visible input.
+  static bool get moving {
+    final current = motion.value;
+    return current != null && current.upper > 0 && current.visible == null;
+  }
+
   static void listen() {
     channel.setMethodCallHandler((call) async {
       switch (call.method) {

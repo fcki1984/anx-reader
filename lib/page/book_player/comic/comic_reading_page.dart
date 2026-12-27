@@ -8,6 +8,7 @@ import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -271,7 +272,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
   }
 
   void _configure() {
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
         context: context,
         sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
             ? AnimationStyle.noAnimation

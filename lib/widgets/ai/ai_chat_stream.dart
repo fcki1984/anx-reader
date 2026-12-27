@@ -64,6 +64,8 @@ import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/markdown/markdown_input.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart'
+    show ReaderPanel, showReaderSheet;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -151,10 +153,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final history = ref.read(aiHistoryProvider).valueOrNull ??
         await AiHistoryStore.readHistory();
     if (!mounted || id != chat.currentSessionId) return;
-    final picked = await showModalBottomSheet<ChatSelection>(
-      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
+    final picked = await showReaderSheet<ChatSelection>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
@@ -1389,89 +1388,102 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ],
       ),
     );
+    // Scaffold reserves Escape for its drawer even while it is closed. Keep
+    // the drawer's own action and forward dismissals from the bar and body
+    // after any text selection menu has handled them.
+    final desktopPanel = ReaderPanel.handlesDesktopInput(context);
+    Widget withSheetDismiss(Widget child) {
+      if (!desktopPanel) return child;
+      return Actions(actions: {
+        DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (intent) => Actions.maybeInvoke(context, intent)),
+      }, child: child);
+    }
+
+    final bar = AppBar(
+      automaticallyImplyLeading: false,
+      centerTitle: true,
+      leadingWidth: widget.showBackButton ? 96 : 48,
+      leading: Row(children: [
+        if (widget.showBackButton) const BackButton(),
+        Builder(
+          builder: (triggerContext) => IconButton(
+              tooltip: l10n.aiHistoryChats,
+              icon: const Icon(Icons.forum_outlined, size: 21),
+              onPressed: () => _openDrawer(triggerContext)),
+        ),
+      ]),
+      titleSpacing: 0,
+      title: Builder(
+        builder: (triggerContext) => InkWell(
+            onTap: () => _openDrawer(triggerContext),
+            child: Text(
+              topic.isNotEmpty
+                  ? topic
+                  : (_scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat),
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            )),
+      ),
+      actions: [
+        IconButton(
+          icon: const Icon(Icons.edit_document),
+          tooltip: l10n.aiHistoryNewTopic,
+          onPressed: _clearMessage,
+        ),
+        Builder(
+          builder: (context) => IconButton(
+            icon: const Icon(Icons.more_vert),
+            onPressed: () => _showFontSizeMenu(context),
+          ),
+        ),
+        if (widget.trailing != null) ...widget.trailing!,
+      ],
+    );
+    final body = EnvVar.isAppStore &&
+            Prefs().shouldShowHint(HintKey.aiDataSharingConsent)
+        ? _buildDataSharingConsent(context)
+        : Column(children: [
+            if (active != null && tips.length > 1)
+              _branchPicker(active, tips, chat),
+            if (active != null &&
+                !chat.branchChanged &&
+                !chat.canContinue(active) &&
+                !_isStreaming)
+              Text(l10n.chatBranchReadOnly,
+                  style: Theme.of(context).textTheme.labelSmall)
+            else if (active?.completed == false && !_isStreaming)
+              Text(active?.interruption?.label(l10n) ?? l10n.aiReplyInterrupted,
+                  style: Theme.of(context).textTheme.labelSmall),
+            Expanded(
+                child: LayoutBuilder(
+                    builder: (context, bounds) => Column(
+                          children: [
+                            transcript,
+                            // A short split pane can have less room than a quoted
+                            // draft plus the keyboard. Keep the editor reachable.
+                            ConstrainedBox(
+                              constraints:
+                                  BoxConstraints(maxHeight: bounds.maxHeight),
+                              child: ComposerScrollView(child: inputBox),
+                            ),
+                          ],
+                        ))),
+          ]);
     final scaffold = Scaffold(
       key: _scaffoldKey,
       backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        centerTitle: true,
-        leadingWidth: widget.showBackButton ? 96 : 48,
-        leading: Row(children: [
-          if (widget.showBackButton) const BackButton(),
-          Builder(
-            builder: (triggerContext) => IconButton(
-                tooltip: l10n.aiHistoryChats,
-                icon: const Icon(Icons.forum_outlined, size: 21),
-                onPressed: () => _openDrawer(triggerContext)),
-          ),
-        ]),
-        titleSpacing: 0,
-        title: Builder(
-          builder: (triggerContext) => InkWell(
-              onTap: () => _openDrawer(triggerContext),
-              child: Text(
-                topic.isNotEmpty
-                    ? topic
-                    : (_scopeBookId == null
-                        ? l10n.aiHistoryChats
-                        : l10n.aiChat),
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.titleMedium,
-              )),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_document),
-            tooltip: l10n.aiHistoryNewTopic,
-            onPressed: _clearMessage,
-          ),
-          Builder(
-            builder: (context) => IconButton(
-              icon: const Icon(Icons.more_vert),
-              onPressed: () => _showFontSizeMenu(context),
-            ),
-          ),
-          if (widget.trailing != null) ...widget.trailing!,
-        ],
-      ),
+      appBar: desktopPanel
+          ? PreferredSize(
+              preferredSize: bar.preferredSize, child: withSheetDismiss(bar))
+          : bar,
       onDrawerChanged: (open) {
         if (open) _selection++;
       },
       drawer: _instantDrawer == null ? drawer : null,
-      body: EnvVar.isAppStore &&
-              Prefs().shouldShowHint(HintKey.aiDataSharingConsent)
-          ? _buildDataSharingConsent(context)
-          : Column(children: [
-              if (active != null && tips.length > 1)
-                _branchPicker(active, tips, chat),
-              if (active != null &&
-                  !chat.branchChanged &&
-                  !chat.canContinue(active) &&
-                  !_isStreaming)
-                Text(l10n.chatBranchReadOnly,
-                    style: Theme.of(context).textTheme.labelSmall)
-              else if (active?.completed == false && !_isStreaming)
-                Text(
-                    active?.interruption?.label(l10n) ??
-                        l10n.aiReplyInterrupted,
-                    style: Theme.of(context).textTheme.labelSmall),
-              Expanded(
-                  child: LayoutBuilder(
-                      builder: (context, bounds) => Column(
-                            children: [
-                              transcript,
-                              // A short split pane can have less room than a quoted
-                              // draft plus the keyboard. Keep the editor reachable.
-                              ConstrainedBox(
-                                constraints:
-                                    BoxConstraints(maxHeight: bounds.maxHeight),
-                                child: ComposerScrollView(child: inputBox),
-                              ),
-                            ],
-                          ))),
-            ]),
+      body: withSheetDismiss(body),
     );
     return Stack(fit: StackFit.expand, children: [
       scaffold,

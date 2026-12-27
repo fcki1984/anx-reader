@@ -518,7 +518,16 @@ jobs:
       - name: Check continuous interaction, motion and background tasks on Windows
         shell: pwsh
         run: |
+          # Load the same PDFium and SQLite DLLs as the release application.
+          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
           flutter test --no-pub -r expanded test/service/chat_stream_usage_test.dart test/providers/storage_info_test.dart test/widgets/book_style_sliders_test.dart test/widgets/book_toc_title_filter_test.dart test/widgets/chat_motion_test.dart test/widgets/epub_battery_test.dart test/widgets/epub_controls_test.dart test/widgets/home_motion_test.dart test/widgets/home_navigation_test.dart test/widgets/notes_library_test.dart test/widgets/pdf_motion_test.dart test/widgets/reader_motion_test.dart test/widgets/reading_statistics_test.dart test/widgets/shelf_motion_test.dart test/widgets/statistics_motion_test.dart
+
+      - name: Exercise reader overlays, keyboard return and retained PDF reflow on Windows
+        shell: pwsh
+        run: |
+          # Load the same PDFium and SQLite DLLs as the release application.
+          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_drawer_test.dart test/widgets/reader_toc_motion_test.dart test/widgets/reader_sheet_test.dart test/widgets/reader_ai_sheet_test.dart test/widgets/reader_toast_test.dart test/widgets/reader_panel_geometry_test.dart test/widgets/pdf_reflow_motion_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

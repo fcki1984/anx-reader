@@ -1,3 +1,6 @@
+import { useBookNoteScroll, useReaderExit } from './readerReturn';
+import { useReaderOverlay, useSpeechBar } from './useReaderOverlay';
+import { ChapterList } from './ChapterList';
 import { notePassage, stagePassage, type NoteReference } from './noteReference';
 import { bookmarkLabel, recoverPdfBookmark } from './bookmarkProgress';
 import { EpubSourcePreview } from './EpubSourcePreview';
@@ -46,7 +49,7 @@ import { useBookPreferences } from './useBookPreferences';
 import './pdfReader.css';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { PdfSelectionMenu, type PdfTextSelectionPopup } from './PdfSelectionMenu';
 import { pageMargins, orderColumns, reflowPage, type ColumnOrder } from './pdfText';
 import { useAnxTheme } from '../theme/ThemeContext';
@@ -803,7 +806,7 @@ function PdfThumbnailItem({
 }
 
 export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfReaderViewProps) {
-  const navigate = useNavigate();
+  const exit = useReaderExit();
   const [params] = useSearchParams();
   const { tokens, prefs: appearance } = useAnxTheme();
   const [aiQuote, setAiQuote] = useState<PdfTextSelectionPopup | null>(null);
@@ -849,8 +852,11 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     }
   }, [shared.ready, shared.values.pdfConfig, prefKey, bookKey, override.enabled, override.ready,
       override.values, override.revision, override.saving]);
-  const [sidePanel, setSidePanel] = useState<PdfSidePanel>('none');
-  const chatPanel = useReaderChatLayout(sidePanel === 'ai');
+  const [requestedPanel, setSidePanel] = useState<PdfSidePanel>('none');
+  const chatPanel = useReaderChatLayout(requestedPanel === 'ai');
+  const overlay = useReaderOverlay(requestedPanel, 721, chatPanel.layout === 'popup', () => setSidePanel('none'));
+  const { panel: sidePanel, blocked } = overlay;
+  const noteScroll = useBookNoteScroll();
   const [outline, setOutline] = useState<PdfOutlineNode[]>([]);
 
   // Annotation states
@@ -878,6 +884,11 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   );
   const { text: draftRegionNote, quote: draftRegionCaption, color: draftRegionColor } = regionFields;
   const [highlightedCfi, setHighlightedCfi] = useState<string | null>(initialCfiParam);
+  useEffect(() => {
+    if (!highlightedCfi || loading) return;
+    const timer = window.setTimeout(() => setHighlightedCfi(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [highlightedCfi, loading]);
   const [thoughtAnchor, setThoughtAnchor] = useState<ThoughtAnchor | null>(null);
   const [shareQuote, setShareQuote] = useState<PdfTextSelectionPopup | null>(null);
 
@@ -907,6 +918,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   const [original, setOriginal] = useState('');
   const ttsBack = useRef<() => void>(null);
   const [showTts, setShowTts] = useState(false);
+  const renderSpeechBar = useSpeechBar(showTts, 721);
   const [speech, setSpeech] = useState<PdfSpeechRange | null>(null);
   const [speechStart, setSpeechStart] = useState<number>();
   useEffect(
@@ -1186,7 +1198,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
       if (!selectionBack.current?.()) closeSelection();
     }),
     showTts && (() => ttsBack.current?.()),
-    sidePanel !== 'none' && (() => setSidePanel('none')),
+    requestedPanel !== 'none' && (() => setSidePanel('none')),
     regionMode && (() => setRegionMode(false)),
     reflow && (() => setReflow(false)),
   );
@@ -1194,7 +1206,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (source || document.querySelector('dialog[open]')) return;
+      if (blocked.current || source || document.querySelector('dialog[open]')) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
@@ -1421,31 +1433,22 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     }
   };
 
-  const renderOutlineItems = (items: PdfOutlineNode[], depth = 0) => (
-    <div className="space-y-0.5">
-      {items.map((item, i) => (
-        <div key={`${depth}-${i}-${item.title}`}>
-          <button
-            type="button"
-            disabled={item.pageNumber == null}
-            onClick={() => item.pageNumber && goToPage(item.pageNumber)}
-            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:opacity-80 disabled:opacity-45"
-            style={{
-              paddingLeft: `${8 + depth * 14}px`,
-              backgroundColor:
-                item.pageNumber === currentPage ? 'var(--anx-primary-container)' : 'transparent',
-            }}
-          >
-            <span className="truncate">{item.title}</span>
-            {item.pageNumber != null && (
-              <span className="ml-2 shrink-0 text-[11px] opacity-65">P.{item.pageNumber}</span>
-            )}
-          </button>
-          {item.children.length > 0 && renderOutlineItems(item.children, depth + 1)}
-        </div>
-      ))}
-    </div>
-  );
+  const chapters = useMemo(() => {
+    const rows: { item: PdfOutlineNode; depth: number }[] = [];
+    function visit(items: PdfOutlineNode[], depth: number) {
+      for (const item of items) {
+        rows.push({ item, depth });
+        visit(item.children, depth + 1);
+      }
+    }
+    if (sidePanel === 'toc') visit(outline, 0);
+    return rows;
+  }, [outline, sidePanel]);
+  const activeChapter = useMemo(() => chapters.reduce<(typeof chapters)[number] | undefined>(
+    (current, row) => row.item.pageNumber && row.item.pageNumber <= currentPage &&
+        row.item.pageNumber > (current?.item.pageNumber ?? 0) ? row : current,
+    undefined,
+  ), [chapters, currentPage]);
 
   const pageWidthForLayout =
     prefs.layout === 'double' && visiblePages.length > 1
@@ -1454,7 +1457,8 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
 
   return (
     <div
-      className="anx-pdf flex h-full flex-col overflow-hidden"
+      className="anx-pdf relative flex h-full flex-col overflow-hidden"
+      data-reader-paper={!reflow && prefs.tone === 'dark' ? '#232323' : undefined}
       style={{
         backgroundColor: 'var(--anx-surface)',
         color: 'var(--anx-on-surface)',
@@ -1462,6 +1466,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     >
       {/* Top Toolbar */}
       <header
+        inert={overlay.active}
         onClickCapture={textSelection ? closeSelection : undefined}
         hidden={hideBars}
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2"
@@ -1473,9 +1478,9 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => navigate('/')}
+            onClick={exit.leave}
             className="flex h-9 w-9 items-center justify-center rounded-xl hover:opacity-80"
-            title="返回书架"
+            title={exit.label}
           >
             <ArrowLeft size={19} />
           </button>
@@ -1780,6 +1785,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         )}
         <div
           ref={viewportRef}
+          inert={overlay.active}
           onCopy={(e) => {
             if (!allowCopy) e.preventDefault();
           }}
@@ -1835,7 +1841,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                 密码仅用于本次在浏览器打开文件。服务器无法为加密页面生成预览或识别文字。
               </p>
               <div className="flex justify-end gap-3">
-                <button type="button" onClick={() => navigate('/')}>
+                <button type="button" onClick={exit.leave}>
                   取消
                 </button>
                 <button className="rounded border px-3 py-2" type="submit">
@@ -1993,12 +1999,14 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         </div>
 
         {/* Right Side Panel */}
+        {overlay.backdrop}
         {sidePanel !== 'none' && (
           <aside
+            {...overlay.props}
             data-chat-layout={sidePanel === 'ai' ? chatPanel.layout : undefined}
             className={sidePanel === 'ai' ? chatPanel.className : 'flex w-80 shrink-0 flex-col border-l sm:w-96'}
             style={{
-              ...(sidePanel === 'ai' ? chatPanel.style : {}),
+              ...(sidePanel === 'ai' && !overlay.sheet ? chatPanel.style : {}),
               backgroundColor: 'var(--anx-surface-container)',
               borderColor: 'var(--anx-outline-variant)',
             }}
@@ -2049,7 +2057,11 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                 onClose={() => setSidePanel('none')}
                 onJumpToCfi={(cfi) => {
                   const targetPage = extractPdfPageNumber(cfi, numPages || undefined);
-                  if (targetPage) goToPage(targetPage);
+                  if (targetPage) {
+                    if (overlay.active) setSidePanel('none');
+                    setHighlightedCfi(cfi);
+                    goToPage(targetPage);
+                  }
                 }}
                 onOpenReference={(book, passage) => setSource({ book, passage })}
                 onUpdateThought={async (noteKey, readerNote, serverSeq, referenceJson) => {
@@ -2112,7 +2124,10 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                   </button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-3">
+                <div
+                  ref={sidePanel === 'notes' ? noteScroll : undefined}
+                  className={sidePanel === 'toc' ? 'flex min-h-0 flex-1 flex-col p-3' : 'flex-1 overflow-y-auto p-3'}
+                >
                   {sidePanel === 'display' && (
                     <div className="flex flex-col gap-4 text-sm">
                       <button
@@ -2276,7 +2291,29 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                         此 PDF 未包含内置目录，可切换至「缩略图」浏览页面。
                       </div>
                     ) : (
-                      renderOutlineItems(outline)
+                      <ChapterList
+                        items={chapters}
+                        current={activeChapter}
+                        render={({ item, depth }, index) => (
+                          <button
+                            key={index}
+                            type="button"
+                            disabled={item.pageNumber == null}
+                            aria-current={item === activeChapter?.item ? 'location' : undefined}
+                            onClick={() => item.pageNumber && goToPage(item.pageNumber)}
+                            className="flex min-h-11 w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[13px] hover:opacity-80 disabled:opacity-45"
+                            style={{
+                              paddingLeft: 8 + Math.min(depth, 5) * 14,
+                              backgroundColor: item === activeChapter?.item ? 'var(--anx-primary-container)' : undefined,
+                            }}
+                          >
+                            <span className="min-w-0 break-words">{item.title}</span>
+                            {item.pageNumber != null && (
+                              <span className="ml-2 shrink-0 text-[11px] opacity-65">P.{item.pageNumber}</span>
+                            )}
+                          </button>
+                        )}
+                      />
                     ))}
 
                   {sidePanel === 'thumbs' && pdfDoc && (
@@ -2505,8 +2542,9 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         )}
       </div>
 
-      {showTts && (
+      {renderSpeechBar && (
         <PdfTtsControl
+          closing={!showTts}
           key={speechStart ?? -1}
           backRef={ttsBack}
           page={currentPage}
@@ -2523,6 +2561,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
       )}
       {/* Bottom Page Navigation Bar */}
       <footer
+        inert={overlay.active}
         hidden={hideBars}
         className="flex shrink-0 items-center gap-3 border-t px-4 py-2"
         style={{

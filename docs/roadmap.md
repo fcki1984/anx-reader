@@ -2,11 +2,13 @@
 
 ## 当前版本规划
 
-2.1 分支按[云书库与单机接手计划](reading-2.1-takeover.md)执行。当前进展见[第二阶段开发与自审](reading-2.1-phase2.md)、[离线副本和原件保护复核](reading-2.1-phase2-recheck.md)及[旧库恢复与跨端续读](reading-2.1-phase3.md) · [第三阶段复核与跨端讨论](reading-2.1-phase3-recheck.md) · [会话、检索和跨端自审](reading-2.1-phase3-ai.md)。下文 WebDAV 和主从授权仅记录 2.0.x 历史。
+2.1 分支按[云书库与单机接手计划](reading-2.1-takeover.md)执行。当前功能与验证见[第三、四阶段](reading-2.1-phase34.md)、[逐项核对](reading-2.1-prebuild.md)和[部署与恢复](../deploy/cloud/README.md)。下方的 WebDAV、Manager 和主从授权只适用于历史版本。已移除的验证入口指向对应旧版源码。
+
+## 历史版本记录
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
-| [2.0.16 正式版](reading-2.0.16-plan.md) | 统一 Sync v2，退出 Manager 兼容，[轻量自托管 WebDAV](../deploy/webdav/README.md)，设备与主从设置，阅读交互 | [下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614) · [分项验证](reading-2.0.16-verification.md) · [250 本书的同步对照](reading-2.0.16-webdav.md) |
+| [2.0.16 正式版](reading-2.0.16-plan.md) | 统一 Sync v2，退出 Manager 兼容，[轻量自托管 WebDAV](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/deploy/webdav/README.md)，设备与主从设置，阅读交互 | [下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614) · [分项验证](reading-2.0.16-verification.md) · [250 本书的同步对照](reading-2.0.16-webdav.md) |
 | [2.0.17 已冻结](reading-2.0.17-plan.md) | 连续操作、中途反向和全应用交互，覆盖阅读器、会话、书架、统计、设置和后台任务 | [两轮独立审查与复现](reading-2.0.17-cross-check.md) · [编译前核对](reading-2.0.17-verification.md) · 19 项分别验收，候选包先实机对比 |
 | 2.0.18 预留 | 根据实机反馈继续迭代，随后转入 2.1.x Web | 不预排新功能，按实际需要使用版号 |
 | 2.0.15 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.15-5c02fb2) · AI 会话、工具、本机检索、设置和两端回归 | [发布记录](reading-2.0-release.md) |
@@ -86,7 +88,7 @@
 
 - 1.19.5 可能将已修改的段评与旧稿拼接后写回，沿用同一版本标识。修复后，能找到这次修改的完整版本记录时，保留该记录中的原文或删除结果。来自独立修改的不同版本仍交由本人核对。不会按分隔线拆改笔记。
 - 如果已经只剩拼接后的文字，无法可靠识别原稿，应用保留现有内容。建议在所有设备上使用同一内测版本。第四轮安装包 `1.19.5-reading.4` 仍不含此修复，正式发布继续暂停。
-- 已用 1.19.5 的合并代码复现旧稿写回，补充[旧版转发及第三台设备离线修改](../test/service/thought_relay_test.dart)和[缓存、断网重试与过期 Calibre 镜像](../test/service/sync_v2_and_font_fix_test.dart)回归。以上使用合成书库，仍需实体设备交叉验收。
+- 已用 1.19.5 的合并代码复现旧稿写回，补充[旧版转发及第三台设备离线修改](../test/service/thought_relay_test.dart)和[缓存、断网重试与过期 Calibre 镜像](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/test/service/sync_v2_and_font_fix_test.dart)回归。以上使用合成书库，仍需实体设备交叉验收。
 
 ## 2.0 开发中 · 第四轮阅读面板与内测验收
 
@@ -133,7 +135,7 @@
 2. 仍需在 Android 和 Windows 试验升级、恢复、离线交叉编辑和删除，验证旧客户端写回和 Calibre 镜像。补测换版失效位置、竖排、极小横屏键盘和大字体。用真实阅读反馈评估本书读法，再考虑是否扩展到主题。
 3. 发布仍需 Android 模拟器、物理设备及 Windows 验收，核对签名和全部安装附件。内测代码不会自行触发正式发布。
 
-本轮回归入口包括[段评与记忆授权](../test/widgets/private_thoughts_test.dart)、[版本核对](../test/widgets/thought_review_test.dart)、[同步中心](../test/widgets/sync_center_test.dart)、[双端缓存和断网重试](../test/service/sync_v2_and_font_fix_test.dart)。
+本轮回归入口包括[段评与记忆授权](../test/widgets/private_thoughts_test.dart)、[版本核对](../test/widgets/thought_review_test.dart)、[同步中心](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/test/widgets/sync_center_test.dart)、[双端缓存和断网重试](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/test/service/sync_v2_and_font_fix_test.dart)。
 
 ## 2.0 开发中 · 第一轮私人段评与阅读页交互
 
@@ -142,7 +144,7 @@
 - 回看和写想法不会调用模型。「问这段」在用户提交后附上书名、章节和当前引文，不自动附上其他想法。只有主动点「保留到想法」才把短答保存为独立的 AI 回复。阅读页弹出的 AI 会话和「问这本书」可以从半屏展开。划词翻译和行间双语已加入分隔线。
 - 使用现有 WebDAV Sync v2 的笔记通道。每条新记录的类型包含版本、来源、独立编号和可选的回复对象编号，原文位置仍使用 CFI。旧批注按原记录读取，首次打开不重写数据库。旧客户端不会显示新段评。已保存的想法和摘录随书库元数据同步，草稿不进入设置备份。仅个人使用，不提供端到端加密保证。
 
-本轮回归入口包括[段评读写与旧批注](../test/widgets/private_thoughts_test.dart)、[双端缓存和断网重试](../test/service/sync_v2_and_font_fix_test.dart)、[段尾定位和双语](../test/epub_sentence_test.html)、[疑问回看](../test/widgets/reading_questions_test.dart)。
+本轮回归入口包括[段评读写与旧批注](../test/widgets/private_thoughts_test.dart)、[双端缓存和断网重试](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/test/service/sync_v2_and_font_fix_test.dart)、[段尾定位和双语](../test/epub_sentence_test.html)、[疑问回看](https://github.com/fcki1984/anx-reader/blob/ac08658c259202edf85491b6c22be22f23d1b8b6/test/widgets/reading_questions_test.dart)。
 
 ## v1.19.5 EPUB 平行双语
 
@@ -167,7 +169,7 @@
 
 同步中心可查看批量任务和同步报告，报告记录上传、下载、跳过、失败及成功传输的索引大小。网络中断时可重试，按书接续，正在传输的单本可能重新传输。自动同步不生成缺少的向量。兼容旧版未启用云端索引的同步库。
 
-回归见[本地模型、双端缓存、断网与 WebDAV 测试](../test/service/vector_cloud_test.dart)、[本机管理](../test/widgets/book_indexes_test.dart)和[Android EPUB 索引导入](../integration_test/book_sources.dart)。
+回归见[本地模型、双端缓存、断网与 WebDAV 测试](https://github.com/fcki1984/anx-reader/blob/89ae3e68e7ef7f4abe7fc1da37998ff8b829ee6d/test/service/vector_cloud_test.dart)、[本机管理](../test/widgets/book_indexes_test.dart)和[Android EPUB 索引导入](../integration_test/book_sources.dart)。
 
 ## v1.19.3 从书架搜索正文
 
@@ -219,7 +221,7 @@ AI 翻译默认手动继续。打开「本书翻译 → 下次打开本书」可
 
 「试着复述」先折叠原文。确认后，模型可指出理解一致、值得核对或可以补充之处，并提出追问。涉及复述原句时从草稿按编号取回，校验书摘中的引文。可修改自己的复述再核对，已经保存的本书讨论保持原样。同一段多处引文分别预览。引文匹配不能证明解读正确，尤其注意同义改写、作者未明说的理由和适用条件。
 
-回归见[反馈与引文](../test/service/book_index/reading_feedback_test.dart)、[选段和模板](../test/widgets/reading_guide_test.dart)。评估回答时对同一段分别提交同义转述、相反主张和扩大范围的复述，逐条核对是否正确区分三者。另查概念解释是否保留条件、论证是否区分明说与推断、质疑是否落在具体前提上。引用、语义分开记录。使用本机 Qwen3-4B-Instruct-2507 试读一个中文段落，六例均匹配到原文，模型能识别反向复述和扩大范围，但对同义改写也提出了不必要的纠正。此小样本无法代表其他模型或书籍。
+回归见[反馈与引文](https://github.com/fcki1984/anx-reader/blob/ac08658c259202edf85491b6c22be22f23d1b8b6/test/service/book_index/reading_feedback_test.dart)、[选段和模板](https://github.com/fcki1984/anx-reader/blob/541d8cd2fc707474656f198a4d485c574545240c/test/widgets/reading_guide_test.dart)。评估回答时对同一段分别提交同义转述、相反主张和扩大范围的复述，逐条核对是否正确区分三者。另查概念解释是否保留条件、论证是否区分明说与推断、质疑是否落在具体前提上。引用、语义分开记录。使用本机 Qwen3-4B-Instruct-2507 试读一个中文段落，六例均匹配到原文，模型能识别反向复述和扩大范围，但对同义改写也提出了不必要的纠正。此小样本无法代表其他模型或书籍。
 
 ## v1.18.3 回顾人物、追踪概念与统一译名
 
@@ -229,7 +231,7 @@ EPUB 和原生 PDF 可从「问这本书 → 人物与概念」查找前文。EP
 
 EPUB「统一译名」也可以从阅读设置中的「本书译名表」进入。词条按书和目标语言保存在本机，不随偏好备份。仅 AI 全文翻译按大小写匹配原文中的词条，支持逐段、逐句双语和按段回退。编辑后重新开启翻译即可使用，遵从程度取决于模型。
 
-离线验证见[人物与概念](../test/service/book_index/recall_test.dart)、[同名筛选](../test/widgets/book_recall_test.dart)、[译名表](../test/widgets/book_glossary_test.dart)和[逐句翻译](../test/service/sentence_translation_test.dart)。
+离线验证见[人物与概念](https://github.com/fcki1984/anx-reader/blob/ac08658c259202edf85491b6c22be22f23d1b8b6/test/service/book_index/recall_test.dart)、[同名筛选](https://github.com/fcki1984/anx-reader/blob/ac08658c259202edf85491b6c22be22f23d1b8b6/test/widgets/book_recall_test.dart)、[译名表](../test/widgets/book_glossary_test.dart)和[逐句翻译](../test/service/sentence_translation_test.dart)。
 
 ## v1.18.2 按需阅读指导
 
@@ -239,7 +241,7 @@ EPUB「统一译名」也可以从阅读设置中的「本书译名表」进入�
 - **接着读**默认使用当前位置之前最近的四个完整片段，可能包含跳过的段落，PDF 不含当前页。可主动切到本章或本页。EPUB 从最近 32 条带文字的笔记里展示至多四条能在当前范围核对的记录。点选后聚焦对应原文，笔记正文不自动发送给模型。跨分段的标注仍可在原笔记中回看。
 - **试着复述**由读者先用自己的话表达理解。EPUB 可只把复述保存为笔记，选中旧笔记时在原处追加，不改变疑问状态。发送复述后，伴读根据选段检查支持和限定条件，给出值得重读的地方。核对引文不代表模型理解一定准确。
 
-离线验证见[阅读指导测试](../test/widgets/reading_guide_test.dart)和[Android 原文范围样例](../integration_test/book_sources.dart)。
+离线验证见[阅读指导测试](https://github.com/fcki1984/anx-reader/blob/541d8cd2fc707474656f198a4d485c574545240c/test/widgets/reading_guide_test.dart)和[Android 原文范围样例](../integration_test/book_sources.dart)。
 
 ## v1.18.1 管理本机索引，找回本书讨论
 
@@ -255,7 +257,7 @@ EPUB 选中原文后点「留个疑问」，不用输入或请求 AI。到「问
 
 读到相关段落时选中原文，在划词伴读点「对照旧疑问」，选择「和这段对照」。可以直接读两处选段、写下自己的想法，也可以补充问题后请求 AI。发送前可展开查看两处选段所在的索引段落，不附上笔记内容。选段跨越索引分段或位置无法核对时，请改选一小段原文。两处都能匹配模型引用的原话时才保存回答。核对引文不能保证解释正确。
 
-点回答中的出处先预览，选择「跳到原文」才离开当前位置。点「接着聊」进入本书会话，默认按全书重新查找，可改选本章或已读部分。只有在范围相同且上一答的引文都能重新核对时，才在确认框中附上前一问和简短答复。全书提问会优先考虑当前章的关键词命中，不影响单独搜索。见[会话与引文测试](../test/service/book_discussion_test.dart)和[疑问列表测试](../test/widgets/reading_questions_test.dart)。
+点回答中的出处先预览，选择「跳到原文」才离开当前位置。点「接着聊」进入本书会话，默认按全书重新查找，可改选本章或已读部分。只有在范围相同且上一答的引文都能重新核对时，才在确认框中附上前一问和简短答复。全书提问会优先考虑当前章的关键词命中，不影响单独搜索。见[会话与引文测试](../test/service/book_discussion_test.dart)和[疑问列表测试](https://github.com/fcki1984/anx-reader/blob/ac08658c259202edf85491b6c22be22f23d1b8b6/test/widgets/reading_questions_test.dart)。
 
 ## v1.17.3 AI 服务、长会话与朗读
 

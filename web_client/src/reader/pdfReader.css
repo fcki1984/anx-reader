@@ -79,3 +79,23 @@
     gap: 4px;
   }
 }
+
+/* PDF's toolbar and footer sit outside the scrolling canvas. Cover both
+   while a modal reader tool is active, without changing the page fit. */
+.anx-pdf .anx-reader-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+}
+.anx-pdf aside[data-reader-overlay='sheet'] {
+  position: fixed;
+  inset: auto 0 0;
+}
+.anx-pdf aside[data-reader-overlay='sheet'][data-keyboard='true'] {
+  inset: var(--anx-keyboard-top) 0 auto;
+}
+.anx-pdf aside[data-reader-overlay='drawer'] {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(100%, 360px);
+}

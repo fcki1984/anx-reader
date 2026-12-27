@@ -637,6 +637,7 @@ export const api = {
       replyGrant?: string;
       webSearch?: string;
       webAgent?: string;
+      webTarget?: string;
       semanticModel?: string;
       grants?: string[];
       additionalMemories?: { id: string; text: string }[];

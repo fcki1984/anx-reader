@@ -20,6 +20,7 @@ import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/widgets/markdown/markdown_input.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -159,7 +160,8 @@ void registerMarkdownTest(Book Function() testBook) {
         if (mode == 'edited') {
           // Keep the Android IME in sync with edits. WidgetTester.enterText
           // only updates Flutter and can leave stale platform text behind.
-          Future<void> replace(String action, String expected) async {
+          Future<void> replace(
+              String action, String expected, String visible) async {
             input.selection = TextSelection(
                 baseOffset: 0, extentOffset: input.value.text.length);
             await tester.pumpAndSettle();
@@ -167,21 +169,38 @@ void registerMarkdownTest(Book Function() testBook) {
             // the IME before adb injects replacement key events.
             await tester.pump(const Duration(milliseconds: 150));
             debugPrint('ANX_MARKDOWN_REPLACE_$action');
+            // Seeing the character on key-down is not a commitment from the
+            // Android editor. Wait for key-up and a stable, committed selection
+            // before switching views or tapping Send on the same connection.
+            final keyboard = HardwareKeyboard.instance;
+            var readyOnLastFrame = false;
             await _waitFor(
               tester,
-              () => input.text == expected,
-              expected,
+              () {
+                final value = input.value;
+                final committed = input.text == expected &&
+                    value.text == visible &&
+                    value.selection.isCollapsed &&
+                    value.selection.extentOffset == visible.length &&
+                    value.composing.isCollapsed &&
+                    editable.focusNode.hasFocus &&
+                    keyboard.logicalKeysPressed.isEmpty;
+                final ready = committed && readyOnLastFrame;
+                readyOnLastFrame = committed;
+                return ready;
+              },
+              'committed $expected',
               detail: () =>
-                  'text=${input.text}, value=${input.value}, source=${input.source}, focus=${editable.focusNode.hasFocus}',
+                  'text=${input.text}, value=${input.value}, source=${input.source}, focus=${editable.focusNode.hasFocus}, keys=${keyboard.logicalKeysPressed}',
             );
           }
 
-          await replace('SOURCE', '## B');
+          await replace('SOURCE', '## B', '## B');
           await tester.tap(find.byType(MarkdownSourceButton));
           await tester.pump();
           expect(_headingSize(tester, 'B'), lessThan(h1));
           expect(editable.focusNode.hasFocus, isTrue);
-          await replace('FORMATTED', '## C');
+          await replace('FORMATTED', '## C', 'C');
         }
         final raw = mode == 'edited' ? '## C' : '# A';
         final shown = mode == 'edited' ? 'C' : 'A';
@@ -216,31 +235,40 @@ void registerMarkdownTest(Book Function() testBook) {
                 rich.text.toPlainText(includePlaceholders: false).trim())
             .toList();
         expect(rendered, contains(shown));
-        expect(input.text, isEmpty);
+        expect(input.text, isEmpty,
+            reason: '$entry $mode submitted $raw, editor=${input.value}');
         if (chatMode) {
           expect(chat.sent, [raw]);
           expect(find.text('Confirmed', findRichText: true), findsWidgets);
         }
         await _capture(tester, '$entry-$mode-sent');
+        expect(input.text, isEmpty,
+            reason: 'A late input update restored $entry $mode');
         await tester.pumpWidget(const SizedBox.shrink());
         if (!chatMode) {
           final saved = (await bookNoteDao.selectBookNotesByBookId(book.id,
                   includeThoughts: true, anchors: {anchor}))
               .single;
           expect(saved.readerNote, raw);
-          if (mode != 'edited') {
-            // Replay a saved @AI response locally, without sending the passage.
-            final reply = await bookNoteDao.addThought(
-                bookId: book.id,
-                cfi: anchor,
-                content: quote.selectedText!,
-                chapter: quote.chapterTitle!,
-                text: '**Confirmed**',
-                ai: true,
-                replyTo: saved.thoughtId,
-                expectedParent: saved);
-            await tester.pumpWidget(
-                _app(Scaffold(body: ThoughtSheet(book: book, quote: quote))));
+          // Replay a saved @AI response locally, without sending the passage.
+          final reply = mode == 'edited'
+              ? null
+              : await bookNoteDao.addThought(
+                  bookId: book.id,
+                  cfi: anchor,
+                  content: quote.selectedText!,
+                  chapter: quote.chapterTitle!,
+                  text: '**Confirmed**',
+                  ai: true,
+                  replyTo: saved.thoughtId,
+                  expectedParent: saved);
+          await tester.pumpWidget(
+              _app(Scaffold(body: ThoughtSheet(book: book, quote: quote))));
+          await _waitFor(tester, () => published.evaluate().isNotEmpty,
+              'reopened $mode heading');
+          expect(tester.widget<TextField>(field).controller!.text, isEmpty,
+              reason: 'Sent $mode heading must not return as a saved draft');
+          if (reply != null) {
             final response = find.text('Confirmed', findRichText: true);
             await _waitFor(tester, () => response.evaluate().isNotEmpty,
                 'reopened AI reply');
@@ -252,9 +280,9 @@ void registerMarkdownTest(Book Function() testBook) {
             await tester.tap(branch);
             await tester.pumpAndSettle();
             expect(response, findsOneWidget);
-            await tester.pumpWidget(const SizedBox.shrink());
-            await bookNoteDao.changeThought(reply, null);
           }
+          await tester.pumpWidget(const SizedBox.shrink());
+          if (reply != null) await bookNoteDao.changeThought(reply, null);
           await bookNoteDao.changeThought(saved, null);
         }
       }

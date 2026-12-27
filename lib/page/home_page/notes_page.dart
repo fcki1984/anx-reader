@@ -6,7 +6,9 @@ import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/page/book_notes_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/providers/book_notes.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/widgets/book_notes/note_layout_menu.dart';
+import 'package:anx_reader/widgets/book_notes/note_list_view.dart';
+import 'package:anx_reader/widgets/book_notes/note_source.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
@@ -129,40 +131,47 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-      bottom: false,
-      child: LayoutBuilder(builder: (context, bounds) {
-        final split = bounds.maxWidth >= 760 && _displayBooks;
-        final current = _selected;
-        final content = _list(context, split);
-        if (!split) {
-          return Center(
-              child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
-                  child: content));
-        }
-        return Row(children: [
-          SizedBox(
-              width: (bounds.maxWidth * .38).clamp(335, 440).toDouble(),
-              child: content),
-          const VerticalDivider(width: 1),
-          Expanded(
-              child: current == null
-                  ? const SizedBox.shrink()
-                  : AbsorbPointer(
-                      absorbing: _replacing,
-                      child: ExcludeFocus(
-                        excluding: _replacing,
-                        child: _BookPreview(selection: current),
-                      ),
-                    )),
-        ]);
-      }));
+  Widget build(BuildContext context) {
+    final layout = ref.watch(noteLayoutProvider);
+    return SafeArea(
+        bottom: false,
+        child: LayoutBuilder(builder: (context, bounds) {
+          final split = bounds.maxWidth >= 760 && _displayBooks;
+          final current = _selected;
+          final content = _list(context, split, layout);
+          if (!split) {
+            return Center(
+                child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: content));
+          }
+          return Row(children: [
+            SizedBox(
+                width: (bounds.maxWidth * .38).clamp(335, 440).toDouble(),
+                child: content),
+            const VerticalDivider(width: 1),
+            Expanded(
+                child: current == null
+                    ? const SizedBox.shrink()
+                    : AbsorbPointer(
+                        absorbing: _replacing,
+                        child: ExcludeFocus(
+                          excluding: _replacing,
+                          child: _BookPreview(selection: current),
+                        ),
+                      )),
+          ]);
+        }));
+  }
 
-  Widget _list(BuildContext context, bool split) {
+  Widget _list(BuildContext context, bool split, NoteLayout layout) {
     final t = L10n.of(context);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    late final indices = {
+      for (final (index, row) in _items.indexed)
+        if (row.post != null) ValueKey(row.post!.id): index,
+    };
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
           padding: const EdgeInsets.fromLTRB(17, 8, 14, 10),
@@ -170,9 +179,16 @@ class _NotesPageState extends ConsumerState<NotesPage> {
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(t.navBarNotes,
-                    style: theme.textTheme.headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.w600)),
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                      child: Text(t.navBarNotes,
+                          style: theme.textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w600))),
+                  if (!_books) ...[
+                    const SizedBox(width: 8),
+                    NoteLayoutMenu(layout),
+                  ],
+                ]),
                 SegmentedButton<bool>(
                     segments: [
                       ButtonSegment(value: false, label: Text(t.notesRecent)),
@@ -195,7 +211,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   hintText: t.notesQuery,
                   isDense: true,
                   filled: true,
-                  fillColor: colors.surfaceContainerLowest,
+                  fillColor: colors.surfaceContainer,
                   enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(16),
                       borderSide: BorderSide(color: colors.outlineVariant)),
@@ -245,8 +261,15 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                           _filter == NotesContentFilter.all
                       ? const SingleChildScrollView(child: NotesTips())
                       : Center(child: Text(t.notesNoMatch)))
-                  : ListView.builder(
-                      key: const PageStorageKey('home-notes'),
+                  : NoteListView.builder(
+                      findChildIndexCallback:
+                          _displayBooks ? null : (key) => indices[key],
+                      key: PageStorageKey((
+                        'home-notes',
+                        _displayBooks ? null : layout,
+                        _displayByTitle,
+                        _filter
+                      )),
                       controller: widget.controller,
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
@@ -282,30 +305,33 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                         final row = _items[index];
                         if (_displayBooks) return _book(row, split);
                         final day = row.latest.toLocal();
-                        final header = !_displayByTitle &&
-                            (index == 0 ||
-                                !DateUtils.isSameDay(
-                                    day, _items[index - 1].latest.toLocal()));
+                        final firstOfDay = index == 0 ||
+                            !DateUtils.isSameDay(
+                                day, _items[index - 1].latest.toLocal());
+                        final header = layout != NoteLayout.journal &&
+                            !_displayByTitle &&
+                            firstOfDay;
                         final today = DateTime.now();
-                        final label = DateUtils.isSameDay(today, day)
-                            ? t.notesToday
-                            : DateUtils.isSameDay(
-                                    DateTime(
-                                        today.year, today.month, today.day - 1),
-                                    day)
-                                ? t.notesYesterday
-                                : DateFormat.yMMMd(
-                                        Localizations.localeOf(context)
-                                            .toLanguageTag())
-                                    .format(day);
+                        final label = !header
+                            ? ''
+                            : DateUtils.isSameDay(today, day)
+                                ? t.notesToday
+                                : DateUtils.isSameDay(
+                                        DateTime(today.year, today.month,
+                                            today.day - 1),
+                                        day)
+                                    ? t.notesYesterday
+                                    : DateFormat.yMMMd(
+                                            Localizations.localeOf(context)
+                                                .toLanguageTag())
+                                        .format(day);
                         final post = row.post!;
                         void source() =>
-                            pushToReadingPage(ref, context, row.book,
-                                cfi: post.cfi);
+                            openNoteSource(ref, context, row.book, post);
                         final region = row.book.isPdf
                             ? PdfLocator.decodeRegionAnchor(post.cfi)
                             : null;
-                        return Column(children: [
+                        return Column(key: ValueKey(post.id), children: [
                           if (header)
                             Padding(
                                 padding:
@@ -321,12 +347,17 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                           BookNoteTile(
                               key: ValueKey(post.id),
                               note: post,
+                              layout: layout,
+                              showJournalDate: firstOfDay ||
+                                  (_displayByTitle &&
+                                      _items[index - 1].book.id != row.book.id),
                               bookTitle: row.book.title,
                               activity: row.latest,
                               posts: post.isThought ? row.entries : null,
                               preview: region == null
                                   ? null
                                   : PdfRegionNoteThumbnail(
+                                      compact: layout == NoteLayout.compact,
                                       book: row.book,
                                       region: region,
                                       accentColor: colors.primary),

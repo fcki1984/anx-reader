@@ -21,6 +21,7 @@ import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
 import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -157,6 +158,68 @@ void main() {
   });
 
   for (final list in [true, false]) {
+    testWidgets(
+        'a tap brakes a 200-book fling and closing the reader restores the same row, list $list',
+        (tester) async {
+      Prefs().bookshelfListView = list;
+      Prefs().sortField = SortFieldEnum.title;
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await _open(
+        tester,
+        List.generate(200, (i) => _book(i + 1)),
+        home: BookshelfPage(controller: controller),
+      );
+      final shelf = find.byKey(const PageStorageKey('home-bookshelf'));
+      final context = tester.element(shelf);
+      final sync = ProviderScope.containerOf(context)
+          .read(syncProvider.notifier) as _OfflineSync;
+      controller.jumpTo(4500);
+      await tester.pumpAndSettle();
+      await tester.fling(shelf, const Offset(0, -450), 4200);
+      await tester.pump();
+      final released = controller.offset;
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(controller.position.isScrollingNotifier.value, isTrue);
+      final visible = find.byType(BookItem).evaluate().where((element) {
+        final box = element.renderObject! as RenderBox;
+        final center = box.localToGlobal(box.size.center(Offset.zero));
+        return center.dy > 320 && center.dy < 720;
+      }).first;
+      final id = (visible.widget as BookItem).book.id;
+      final card =
+          find.byWidgetPredicate((w) => w is BookItem && w.book.id == id);
+      final point = tester.getCenter(card);
+      await tester.tapAt(point);
+      await tester.pumpAndSettle();
+      expect(sync.downloads, 0);
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+      final saved = controller.offset;
+      expect(saved, greaterThan(released));
+      expect(tester.getCenter(card), point);
+      await tester.tapAt(point);
+      await tester.pumpAndSettle();
+      expect(sync.downloads, 1);
+      final nav = Navigator.of(context);
+      final route = ReaderRoute<void>(
+        cover: null,
+        paper: Colors.black,
+        builder: (_) => const Scaffold(backgroundColor: Colors.black),
+      );
+      nav.push(route);
+      route.revealReader();
+      await tester.pumpAndSettle();
+      nav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 75));
+      expect(controller.offset, saved);
+      expect(tester.getCenter(card), point);
+      await tester.pumpAndSettle();
+      expect(controller.offset, saved);
+      expect(tester.getCenter(card), point);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
         '100 books retain the last row and scroll position across tabs, list $list',
         (tester) async {

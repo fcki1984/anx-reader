@@ -295,13 +295,16 @@ void main() {
       }
       await send(t, ReaderKeyboard.channel, 'end', true);
       await send(t, ReaderKeyboard.channel, 'start', 600);
+      // Report 01 supersedes the old keep-expanded-after-hide behaviour.
+      // A reversal must trace the very same path back to the original height.
       for (final value in [270.0, 300.0, 90.0, 0.0]) {
         await inset(value);
-        expect(t.getTopLeft(body).dy, 28);
+        expect(t.getTopLeft(body).dy,
+            closeTo(initial.top + (28 - initial.top) * value / 300, .01));
       }
       await send(t, ReaderKeyboard.channel, 'end', false);
       await t.pumpAndSettle();
-      expect(t.getTopLeft(body).dy, 28);
+      expect(t.getRect(body), initial);
     });
   }
 
@@ -579,9 +582,10 @@ void main() {
   });
 
   testWidgets(
-      'A late host end settles a mismatched inset and does not shrink on hide',
+      'A late host end settles a mismatched inset and restores the panel on hide',
       (t) async {
     await mount(t, true);
+    final initial = t.getRect(body);
     await send(t, ReaderKeyboard.channel, 'start', 600);
     await keyboard(t, 299);
     await send(t, ReaderKeyboard.channel, 'end', true);
@@ -589,10 +593,13 @@ void main() {
     expect(t.getTopLeft(body).dy, 28);
     await send(t, ReaderKeyboard.channel, 'start', 600);
     await keyboard(t, 85);
+    final mid = initial.top + (28 - initial.top) * 85 / 299;
+    expect(t.getTopLeft(body).dy, closeTo(mid, .01));
     await send(t, ReaderKeyboard.channel, 'end', false);
     await t.pump();
+    expect(t.getTopLeft(body).dy, closeTo(mid, .01));
     await keyboard(t, 0);
-    expect(t.getTopLeft(body).dy, 28);
+    expect(t.getRect(body), initial);
     await send(t, ReaderKeyboard.channel, 'reset');
     expect(ReaderKeyboard.motion.value, isNull);
   });
@@ -792,9 +799,9 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
-  for (final reading in [true, false]) {
+  for (final screen in ['reader', 'no cover', 'image', 'settings']) {
     testWidgets(
-        'Android back can reverse, cancel, then commit once, reader=$reading',
+        'Android back can reverse, cancel, then commit once, $screen',
         (t) async {
       final key = GlobalKey();
       await t.pumpWidget(MaterialApp(
@@ -802,20 +809,33 @@ void main() {
           home: const Scaffold(body: Text('Shelf'))));
       final nav = Navigator.of(t.element(find.text('Shelf')));
       final child = Scaffold(key: key, body: const Text('Content'));
-      final route = reading
-          ? ReaderRoute<void>(cover: const FlutterLogo(), builder: (_) => child)
-          : settingsRoute(child);
+      final route = switch (screen) {
+        'reader' => ReaderRoute<void>(
+            cover: const FlutterLogo(), builder: (_) => child),
+        'no cover' => ReaderRoute<void>(
+            paper: Colors.black, cover: null, builder: (_) => child)
+          ..revealReader(),
+        'image' => readerImageRoute(nav.context, (_) => child),
+        _ => settingsRoute(child),
+      };
       var exits = 0;
       nav.push(route).then((_) => exits++);
       await t.pumpAndSettle();
       final state = key.currentState;
       expect(state, isNotNull);
       expect(find.byType(CupertinoPageTransition), findsNothing);
+      final fullWidth = t.getRect(find.byKey(key)).width;
       for (final commit in [false, true]) {
         await gesture(t, 'startBackGesture', 0);
+        var previousWidth = fullWidth;
         for (final progress in [.2, .65, .25, .48]) {
           await gesture(t, 'updateBackGestureProgress', progress);
           expect(route.animation!.value, closeTo(1 - progress, .001));
+          final width = t.getRect(find.byKey(key)).width;
+          expect(width, progress == .25
+              ? greaterThan(previousWidth)
+              : lessThan(previousWidth));
+          previousWidth = width;
           expect(key.currentState, same(state));
           expect(exits, 0);
         }
@@ -823,7 +843,10 @@ void main() {
         await t.pumpAndSettle();
         expect(exits, commit ? 1 : 0);
         expect(nav.userGestureInProgress, isFalse);
-        if (!commit) expect(key.currentState, same(state));
+        if (!commit) {
+          expect(key.currentState, same(state));
+          expect(t.getRect(find.byKey(key)).width, fullWidth);
+        }
       }
       expect(find.text('Shelf'), findsOneWidget);
       expect(t.takeException(), isNull);

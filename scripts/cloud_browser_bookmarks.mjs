@@ -262,7 +262,10 @@ try {
   await shot('native-pdf');
   await fix.click();
   await saved(pdf, (n) => n.cfi === 'epubcfi(/6/6)' && +n.color === 1);
-  await title('笔记与批注').click();
+  // At phone width the sheet deliberately makes the book and its toolbar
+  // inert. Use the actual close action, then verify the toolbar is usable.
+  assert(await title('笔记与批注').evaluate((node) => !!node.closest('[inert]')));
+  await page.getByRole('button', { name: '关闭 PDF 面板', exact: true }).click();
   const jump = page.getByLabel('跳转页码');
   await jump.fill('2');
   await jump.press('Enter');

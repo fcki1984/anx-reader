@@ -217,8 +217,8 @@
     }
   },
   "readerFind": "Find in book",
-  "tocFilterModeBody": "Body ⌄",
-  "tocFilterModeTitles": "Titles ⌄",
+  "tocFilterModeBody": "Body",
+  "tocFilterModeTitles": "Titles",
   "readerLocalMissing": "Semantic search needs an enabled local model and an indexed book. You can still search by keyword.",
   "readerResumeHere": "Continue reading here",
   "readerSourcePreview": "View chapter",

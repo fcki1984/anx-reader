@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
+import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -195,7 +196,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final pane = _referenceKey.currentState;
     if (pane == null || !pane.ready) return;
     final item =
-        await chooseReferenceChapter(context, pane.paneToc, pane.chapterHref);
+        await chooseReferenceChapter(context, pane.paneToc, pane.chapterHref, guard: _directory);
     if (item != null && pane.mounted) pane.goToHref(item.href);
   }
 
@@ -260,6 +261,13 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   late Widget _currentPage = empty;
   final _readingTime = ForegroundReadingTime();
   Timer? _awakeTimer;
+  late final _directory = ReaderDrawerGuard(onBlockedChanged: (blocked) {
+    if (!mounted) return;
+    epubPlayerKey.currentState?.setDrawerOpen(blocked);
+    _referenceKey.currentState?.setDrawerOpen(blocked);
+  });
+
+  bool get directoryOpen => _directory.blocked;
   bool bottomBarOffstage = true;
   int _panelRevision = 0;
   bool _opened = false;
@@ -400,7 +408,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     HardwareKeyboard.instance.removeHandler(_globalReaderKeyHandler);
     _readerFocusNode.dispose();
 
-    // Persist reading time BEFORE triggering WebDAV sync so the newly recorded
+    // Persist reading time BEFORE triggering cloud sync so the newly recorded
     // duration is included in the sync snapshot instead of dirtying the DB right
     // after upload.
     epubPlayerKey.currentState?.saveReadingProgress();
@@ -489,7 +497,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   KeyEventResult _handleReaderKeyEvent(FocusNode node, KeyEvent event,
       {bool requireFocus = true}) {
-    if (ModalRoute.of(context)?.isCurrent != true)
+    if (directoryOpen || ModalRoute.of(context)?.isCurrent != true)
       return KeyEventResult.ignored;
     if (requireFocus && !_readerFocusNode.hasFocus) {
       return KeyEventResult.ignored;
@@ -623,7 +631,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   Future<void> tocHandler() async {
     hideBottomBar();
     if (!_reduced) {
-      _scaffoldKey.currentState?.openDrawer();
+      final scaffold = _scaffoldKey.currentState;
+      if (scaffold != null) _directory.open(scaffold.openDrawer);
       return;
     }
     await showGeneralDialog<void>(
@@ -633,7 +642,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       transitionDuration: Duration.zero,
       pageBuilder: (context, _, __) => Align(
         alignment: AlignmentDirectional.centerStart,
-        child: _drawer(() => Navigator.pop(context)),
+        child: _directory.surface(_drawer(() => Navigator.pop(context)), modal: true),
       ),
     );
   }
@@ -866,7 +875,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         setState(() => _aiChat = null);
         _split.value = 0;
       }
-      showModalBottomSheet(
+      showReaderSheet(
           sheetAnimationStyle: _reduced ? AnimationStyle.noAnimation : null,
           context: navigatorKey.currentContext!,
           isScrollControlled: true,
@@ -876,7 +885,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           clipBehavior: Clip.hardEdge,
           builder: (context) => PointerInterceptor(
                 child: ReaderPanel(
-                  initial: .62,
                   avoidKeyboard: false, // AiChatStream has its own Scaffold.
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),
@@ -1348,20 +1356,25 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     return PopScope(
         canPop: dismiss == null,
         onPopInvokedWithResult: (popped, _) {
-          if (popped || dismiss == null) return;
+          if (popped || (dismiss == null && !directoryOpen)) return;
           // Scaffold drawers (also inside split chat) register local history.
           if (ModalRoute.of(context)?.willHandlePopInternally == true) {
             Navigator.pop(context);
             return;
           }
-          dismiss();
+          if (!directoryOpen) dismiss?.call();
         },
         child: Scaffold(
           key: _scaffoldKey,
           resizeToAvoidBottomInset: false,
+          drawerScrimColor: const Color(0x47000000),
+          onDrawerChanged: _directory.onDrawerChanged,
           drawer: _reduced
               ? null
-              : _drawer(() => _scaffoldKey.currentState?.closeDrawer()),
+              : _directory.surface(
+                  _drawer(() => _scaffoldKey.currentState?.closeDrawer()),
+                  modal: false,
+                ),
           drawerEnableOpenDragGesture: player?.hasSelection != true &&
               _referenceKey.currentState?.hasSelection != true,
           body: Stack(
@@ -1373,7 +1386,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   Expanded(
                     child: MouseRegion(
                       onHover: (PointerHoverEvent detail) {
-                        if (!Prefs().showMenuOnHover) return;
+                        if (directoryOpen || !Prefs().showMenuOnHover) return;
                         var y = detail.position.dy;
                         if (y < 30 || y > size.height - 30) {
                           showOrHideAppBarAndBottomBar(true);
@@ -1385,7 +1398,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                         child: Stack(
                           children: [
                             Positioned.fill(
-                                child: _panes(EpubPlayer(
+                                child: _directory.protect(_panes(EpubPlayer(
                               key: epubPlayerKey,
                               book: _book,
                               cfi: widget.cfi,
@@ -1396,7 +1409,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                               onLoadEnd: onLoadEnd,
                               initialThemes: widget.initialThemes,
                               updateParent: updateState,
-                            ))),
+                            )))),
                             if (_isResizingAiChat)
                               SizedBox.expand(
                                 child: Container(

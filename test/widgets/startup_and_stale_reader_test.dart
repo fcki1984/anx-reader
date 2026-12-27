@@ -43,6 +43,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart' show Pdfrx;
 import 'package:share_handler/share_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -241,7 +242,19 @@ void main() {
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
-    await root.delete(recursive: true);
+    // A native image read may still own a handle when a cover is unmounted.
+    // Retry only Windows sharing violations and fail if the handle stays open.
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await root.delete(recursive: true);
+        break;
+      } on PathAccessException catch (error) {
+        if (!Platform.isWindows || error.osError?.errorCode != 32 || attempt >= 20) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   });
 
   Future<void> mount(WidgetTester t,
@@ -424,7 +437,7 @@ void main() {
     await _wait(t, () => webview.userDataFolder != null);
     await t.pumpAndSettle();
     expect(webview.userDataFolder,
-        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
     expect(WindowsWebView.current!.ready?.platform, same(webview));
     expect(subscription, isNull);
     expect(shares.stream.hasListener, isFalse);
@@ -441,7 +454,7 @@ void main() {
     final a = WindowsWebView.current!;
     await t.runAsync(() => a.ensureReady());
     final first = webview.userDataFolder;
-    expect(first, '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+    expect(first, p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
     await LibraryWorkspace.scheduleCloud({
       'url': 'https://example.test',
       'libraryId': 'other',
@@ -459,7 +472,7 @@ void main() {
     await t.runAsync(() => b.ensureReady());
     expect(webview.userDataFolder, isNot(first));
     expect(webview.userDataFolder,
-        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
     await LibraryWorkspace.scheduleLocal();
     await b.close();
     LibraryWorkspace.simulateRestart();
@@ -489,7 +502,7 @@ void main() {
     await t.tap(find.text(l.commonRetry));
     await _wait(t, () => windows.ready != null);
     expect(webview.userDataFolder,
-        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
   });
 
   testWidgets(
@@ -525,6 +538,8 @@ void main() {
     expect(book.coverPath, 'cover/original.png');
     expect(File(book.coverFullPath).readAsStringSync(), 'original');
     await t.pumpWidget(const SizedBox.shrink());
+    imageCache.clear();
+    imageCache.clearLiveImages();
   });
 
   testWidgets(
@@ -834,7 +849,7 @@ void main() {
     await _wait(t, () => webview.userDataFolder != null);
     await t.pumpAndSettle();
     expect(webview.userDataFolder,
-        '${root.path}/anx-cloud/${LibraryWorkspace.scope}');
+        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
     await t.pumpWidget(const SizedBox.shrink());
     webview.creating!.complete();
     sync.started.complete();
@@ -957,6 +972,7 @@ void main() {
       (t) async {
     final observer = _ReaderObserver();
     await mount(t, observer: observer);
+    final webview = windowsEnvironment();
     for (final passage in [true, false]) {
       final book = Book.mock().copyWith(
           id: -1,
@@ -988,6 +1004,7 @@ void main() {
       observer.opened.clear();
     }
     expect(sync.downloads, hasLength(2));
+    expect(webview.checks, 1);
     expect(t.takeException(), isNull);
   });
 
@@ -995,6 +1012,7 @@ void main() {
       (t) async {
     final observer = _ReaderObserver();
     await mount(t, observer: observer);
+    final webview = windowsEnvironment();
     for (final kind in ['deleted', 'replaced', 'missing', 'navigated']) {
       final book =
           Book.mock().copyWith(id: -1, filePath: 'file/$kind.epub', md5: 'one');
@@ -1024,6 +1042,7 @@ void main() {
     }
     expect(find.text('Another screen'), findsOneWidget);
     expect(await t.runAsync(readingTimeDao.selectAllReadingTime), isEmpty);
+    expect(webview.checks, 1);
     expect(t.takeException(), isNull);
   });
 
@@ -1031,6 +1050,7 @@ void main() {
       'Stale links never download a deleted, removed or replaced edition',
       (t) async {
     await mount(t);
+    final webview = windowsEnvironment();
     for (final kind in ['deleted', 'removed', 'replaced', 'renamed', 'valid']) {
       final original = Book.mock().copyWith(
           id: -1,
@@ -1067,6 +1087,7 @@ void main() {
     }
     expect(sync.downloads.single.lastReadPosition, 'current');
     expect(await t.runAsync(readingTimeDao.selectAllReadingTime), isEmpty);
+    expect(webview.checks, 1);
     expect(t.takeException(), isNull);
   });
 }

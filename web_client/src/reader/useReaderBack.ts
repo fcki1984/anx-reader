@@ -17,7 +17,13 @@ export function useReaderBack(...layers: Layer[]) {
     if (dialog) {
       if (dialog.requestClose) dialog.requestClose();
       else dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-    } else close.current?.();
+    } else {
+      const field = document.activeElement;
+      if (field instanceof HTMLTextAreaElement &&
+          field.closest(':is([data-reader-overlay="sheet"], [data-reader-discussion])[data-keyboard="true"]')) {
+        field.blur();
+      } else close.current?.();
+    }
   }, []);
 
   useLayoutEffect(() => {

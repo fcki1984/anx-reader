@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
@@ -13,11 +14,13 @@ class PdfRegionNoteThumbnail extends StatefulWidget {
     required this.book,
     required this.region,
     required this.accentColor,
+    this.compact = false,
   });
 
   final Book book;
   final PdfRegionAnchor region;
   final Color accentColor;
+  final bool compact;
 
   @override
   State<PdfRegionNoteThumbnail> createState() => _PdfRegionNoteThumbnailState();
@@ -45,11 +48,15 @@ class _PdfRegionNoteThumbnailState extends State<PdfRegionNoteThumbnail> {
   }
 
   Future<void> _load() async {
+    final book = widget.book;
+    final region = widget.region;
     final file = await PdfRegionThumbnailService.getOrRenderThumbnail(
-      book: widget.book,
-      region: widget.region,
+      book: book,
+      region: region,
     );
-    if (!mounted) return;
+    if (!mounted || book.id != widget.book.id || region != widget.region) {
+      return;
+    }
     setState(() {
       _file = file;
       _loading = false;
@@ -58,50 +65,51 @@ class _PdfRegionNoteThumbnailState extends State<PdfRegionNoteThumbnail> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return Container(
-        margin: const EdgeInsets.only(top: 6, bottom: 6),
-        height: 72,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: const Center(
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        ),
-      );
-    }
-
     final file = _file;
-    if (file == null) {
-      return const SizedBox.shrink();
-    }
-
+    final region = widget.region;
+    final colors = Theme.of(context).colorScheme;
+    final ink = Prefs().eInkMode;
+    final unavailable = Icon(Icons.broken_image_outlined,
+        color: colors.onSurfaceVariant, size: 20);
+    // The real page ratio is unknown until PDFium opens the document. Reserve
+    // space from the normalized selection and contain the image once decoded.
+    // A cold thumbnail above a tapped note must not move that note on return.
     return Container(
-      margin: const EdgeInsets.only(top: 6, bottom: 6),
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      constraints: BoxConstraints(
+        minHeight: 40,
+        maxHeight: widget.compact ? 84 : 150,
+      ),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: file == null ? colors.surfaceContainerHighest : Colors.white,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: widget.accentColor.withValues(alpha: 0.7),
+          color: ink
+              ? colors.onSurface
+              : widget.accentColor.withValues(alpha: 0.7),
           width: 1.4,
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(
-          maxHeight: 150,
-          minHeight: 40,
-        ),
-        child: Image.file(
-          file,
-          fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-        ),
+      child: AspectRatio(
+        aspectRatio:
+            (region.right - region.left) / (region.bottom - region.top),
+        child: _loading
+            ? ink || MediaQuery.disableAnimationsOf(context)
+                ? Icon(Icons.image_outlined, color: colors.onSurfaceVariant)
+                : const Center(
+                    child: SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+            : file == null
+                ? unavailable
+                : Image.file(
+                    file,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => unavailable,
+                  ),
       ),
     );
   }

@@ -6,6 +6,7 @@
 // Open with Chromium --allow-file-access-from-files and wait 7 seconds for PASS.
 import { EPUB } from '../assets/foliate-js/src/epub.js'
 import { View } from '../assets/foliate-js/src/view.js'
+import { Overlayer } from '../assets/foliate-js/src/overlayer.js'
 
 const check = (condition, message) => {
   if (!condition) throw new Error(message)
@@ -77,8 +78,24 @@ async function exercise(fixed) {
   requestAnimationFrame(() => requestAnimationFrame(() => view.style.display = 'block'))
   check(await view.showBookPassage(locator, text), 'show again')
   check(getRects().length >= 2, 'highlight both paragraphs after relayout')
+  // A note jump can revisit a range that already has a mark and an underline.
+  // Its temporary layer must neither replace them nor remove them on expiry.
+  // The pane can still reflow after display is restored. Check the surviving
+  // layers and their styles rather than comparing line breaks across layouts.
+  const fills = () => new Set([...getRects()].map(r => r.parentElement.getAttribute('fill')))
+  const hasNotes = () => fills().has('#ffd700') && fills().has('#0066ff')
+  if (!fixed) {
+    view.addEventListener('draw-annotation', ({ detail: { annotation, draw } }) =>
+      draw(Overlayer[annotation.type], { color: annotation.color }))
+    await view.addAnnotation({ id: 21, type: 'highlight', value: locator, color: '#ffd700' })
+    await view.addAnnotation({ id: 22, type: 'underline', value: locator, color: '#0066ff' })
+    check(hasNotes(), 'both permanent annotations are visible')
+    check(await view.showBookPassage(locator, text), 'repeat the jump over existing notes')
+    check(hasNotes() && fills().size === 3, 'transient layer coexists with permanent marks')
+  }
   await new Promise(resolve => setTimeout(resolve, 6100))
-  check(!getRects().length, 'expire highlight')
+  check(fixed ? !getRects().length : hasNotes() && fills().size === 2,
+    'expire only the temporary highlight')
   view.close()
   view.remove()
 }

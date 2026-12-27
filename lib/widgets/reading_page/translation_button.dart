@@ -128,7 +128,7 @@ class ReaderTranslationButton extends StatelessWidget {
 
   Future<void> showOptions(BuildContext context) async {
     final l = L10n.of(context);
-    await showModalBottomSheet<void>(
+    await showReaderSheet<void>(
       context: context,
       sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
@@ -141,6 +141,8 @@ class ReaderTranslationButton extends StatelessWidget {
           child: ReaderPanel(
               initial: .56,
               minimumHeight: 370,
+              // Scrolling back to the controls must not dismiss settings.
+              dismissOnOverscroll: false,
               child: StatefulBuilder(
                 builder: (context, redraw) {
                   void refresh({bool resetCache = false}) {

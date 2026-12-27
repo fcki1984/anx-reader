@@ -75,6 +75,99 @@ class _BackProbe with WidgetsBindingObserver {
   }
 }
 
+// Keep the full reader and Android WebView mounted. Without this, a Flutter
+// route stack can pass while a return swipe still advances the EPUB.
+void registerReaderDrawerTest() {
+  testWidgets('Android drawer back keeps chapter, CFI and first visible text',
+      (t) async {
+    final server = Server();
+    await server.start(portOverride: 0);
+    final oldStyle = Prefs().pageTurnStyle;
+    final propagate = t.binding.shouldPropagateDevicePointerEvents;
+    t.binding.shouldPropagateDevicePointerEvents = true;
+    addTearDown(() async {
+      t.binding.shouldPropagateDevicePointerEvents = propagate;
+      Prefs().pageTurnStyle = oldStyle;
+      await server.stop();
+      debugPrint('ANX_DIRECTORY_DONE');
+    });
+    debugPrint('ANX_DIRECTORY_BEGIN');
+    await t.pump(const Duration(seconds: 2));
+    Prefs().pageTurnStyle = PageTurn.noAnimation;
+    final book = await _epub(longChapter: true);
+    final shelf = await _mount(t);
+    await shelf.open(book);
+    final reader = epubPlayerKey.currentState!;
+    final page = readingPageKey.currentState!;
+    final web = reader.webViewController;
+    await shelf.wait('long chapter',
+        () => reader.chapterCurrentPage == 1 && reader.chapterTotalPages >= 4);
+    reader.nextPage();
+    await shelf.wait('second page', () => reader.chapterCurrentPage == 2);
+    await t.pump(const Duration(milliseconds: 350));
+    final origin = reader.cfi;
+    // Include the paragraph number. Consecutive paragraphs share the
+    // opening phrase, so 60 characters can be identical on different pages.
+    Future<dynamic> firstLine() => web.evaluate(
+        "reader.view.lastLocation.range.toString().trim().slice(0, 120)");
+    final first = await firstLine();
+    expect(origin, startsWith('epubcfi(/6/2'));
+    expect(first, isA<String>().having((v) => v.trim(), 'visible', isNotEmpty));
+    final width = t.view.physicalSize.width;
+    final left = (width * .008).round().clamp(3, 18);
+    final y = (t.view.physicalSize.height * .51).round();
+    final right = (width * .52).round();
+
+    Future<void> check(String stage, {required bool open}) async {
+      expect(reader.mounted, isTrue, reason: stage);
+      expect(page.directoryOpen, open, reason: stage);
+      expect(await web.evaluate('reader.view.renderer.inert'), open,
+          reason: stage);
+      expect(reader.chapterCurrentPage, 2, reason: stage);
+      expect(reader.cfi, origin, reason: stage);
+      expect(await firstLine(), first, reason: stage);
+      debugPrint('Android reader: drawer $stage unchanged, open=$open');
+    }
+
+    for (final stage in ['fast', 'slow', 'cancel']) {
+      await page.tocHandler();
+      await shelf.wait(
+          '$stage directory open',
+          () =>
+              page.directoryOpen && find.byType(Drawer).evaluate().isNotEmpty);
+      await t.pump(const Duration(milliseconds: 450));
+      await check('before $stage', open: true);
+      final x = stage == 'cancel' ? (width * .065).round() : right;
+      debugPrint('ANX_BACK_SWIPE $left $y $x $y $stage');
+      if (stage == 'cancel') {
+        // A short, slow movement cannot commit a system back.
+        await t.pump(const Duration(milliseconds: 2800));
+        await check('cancel', open: true);
+        final logical = t.view.physicalSize / t.view.devicePixelRatio;
+        await t.tapAt(Offset(logical.width * .94, logical.height * .54));
+      }
+      await shelf.wait('$stage directory closed', () => !page.directoryOpen);
+      await t.pump(const Duration(milliseconds: 440));
+      await check(stage == 'cancel' ? 'scrim' : stage, open: false);
+    }
+
+    // Only the next independent touch should turn a page.
+    final start = (width * .84).round();
+    final finish = (width * .14).round();
+    debugPrint('ANX_READER_SWIPE $start $y $finish $y');
+    await shelf.wait(
+        'independent forward turn', () => reader.chapterCurrentPage == 3);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(reader.chapterCurrentPage, 3);
+    expect(reader.cfi, isNot(origin));
+    expect(await firstLine(), isNot(first));
+    await shelf.close();
+    await t.pumpWidget(const SizedBox.shrink());
+    debugPrint(
+        'Android reader: PASS fast, slow, cancel, scrim and next independent turn');
+  });
+}
+
 // The audio test initializes the app's audio service before these cases.
 void registerReaderResumeTest(Book Function() pdfBook) {
   late Book epub;

@@ -10,17 +10,22 @@ import 'package:anx_reader/main.dart' show navigatorKey, flushReadingBeforeWindo
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_style.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/book_player/image_viewer.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/webView/epub_webview.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/widgets/context_menu/context_menu.dart';
+import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
+import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:anx_reader/widgets/reading_page/toc_widget.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
@@ -108,7 +113,7 @@ void main() {
     await root.delete(recursive:true);
   });
 
-  Future<void> mount(WidgetTester t, {bool ready = true, String? initial = 'preview', bool resume = false}) async {
+  Future<void> mountShelf(WidgetTester t, {Widget child = const Text('shelf')}) async {
     t.view.physicalSize = const Size(800, 600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -131,9 +136,13 @@ void main() {
           child: child!,
         ),
       ),
-      home: const Scaffold(body: Text('shelf')),
+      home: Scaffold(body: child),
     )));
     await t.pumpAndSettle();
+  }
+
+  Future<void> mount(WidgetTester t, {bool ready = true, String? initial = 'preview', bool resume = false}) async {
+    await mountShelf(t);
     route = ReaderRoute<void>(cover: null, paper: Colors.white,
       builder: (_) => ReadingPage(key: readingPageKey, book: book, cfi: initial, resumeAtCfi: resume, initialThemes: const []));
     navigatorKey.currentState!.push(route);
@@ -329,6 +338,136 @@ void main() {
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await stored(t, 'peer', .2);
+  }, skip: !Platform.isLinux);
+
+  testWidgets('Android opens a shelf book in place without moving its neighbours',
+      (t) async {
+    await t.runAsync(() async {
+      final db = await DBHelper().database;
+      await db.insert('tb_books', {...book.toMap(), 'id': book.id});
+      await File(book.fileFullPath).create(recursive: true);
+    });
+    final neighbour = book.copyWith(id: 2, title: 'Neighbour');
+    await mountShelf(t, child: Row(children: [
+      for (final item in [book, neighbour])
+        SizedBox(width: 150, height: 320, child: BookItem(book: item)),
+    ]));
+    final first = find.byType(BookCover).first;
+    final second = find.byType(BookCover).last;
+    final origin = t.getRect(first);
+    final untouched = t.getRect(second);
+    await t.tap(first);
+    for (var i = 0; i < 80 && readingPageKey.currentState == null; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await t.pump();
+    }
+    expect(readingPageKey.currentState, isNotNull);
+    await t.pump(const Duration(milliseconds: 80));
+    final enlarged = t.getRect(first);
+    expect(enlarged.center.dx, closeTo(origin.center.dx, .01));
+    expect(enlarged.center.dy, closeTo(origin.center.dy, .01));
+    expect(enlarged.width, greaterThan(origin.width));
+    expect(enlarged.width, lessThanOrEqualTo(origin.width * 1.06));
+    expect(t.getRect(second), untouched);
+    expect(find.byType(BookCover), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('reader-opening-paper')), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(t.getRect(first), origin);
+    expect(t.getRect(second), untouched);
+    expect(readingPageKey.currentState, isNull);
+    expect(t.takeException(), isNull);
+  }, skip: !Platform.isLinux);
+
+  testWidgets('EPUB illustration opens once and returns to the same viewport',
+      (t) async {
+    await startReading(t);
+    final player = epubPlayerKey.currentState!;
+    final page = t.getRect(find.byType(EpubWebView));
+    final position = player.percentage;
+    final image = web.handlers['onImageClick']!;
+    const uri = 'data:image/png;base64,'
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk'
+        '+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    for (final disabled in [false, true]) {
+      reduced.value = disabled;
+      await t.pumpAndSettle();
+      image([uri]);
+      image([uri]);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 80));
+      expect(find.byType(ImageViewer, skipOffstage: false), findsOneWidget);
+      expect(find.descendant(
+          of: find.byType(ImageViewer),
+          matching: find.byType(CircularProgressIndicator)), findsNothing);
+      if (disabled) {
+        await t.binding.handlePopRoute();
+      } else {
+        await t.tap(find.descendant(
+            of: find.byType(ImageViewer), matching: find.byIcon(Icons.close)));
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(ImageViewer, skipOffstage: false), findsNothing);
+      expect(route.isCurrent, isTrue);
+      expect(epubPlayerKey.currentState, same(player));
+      expect(t.getRect(find.byType(EpubWebView)), page);
+      expect(player.percentage, position);
+    }
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    image([uri]);
+    await t.pumpAndSettle();
+    expect(find.byType(ImageViewer), findsNothing);
+    expect(find.text('shelf'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  }, skip: !Platform.isLinux);
+
+  testWidgets('EPUB blocks pending wheel, bridge clicks and keys through drawer exit', (t) async {
+    await mount(t);
+    final page = readingPageKey.currentState!;
+    final player = epubPlayerKey.currentState!;
+    final before = player.cfi;
+    final turns = web.scripts.where((s) => s.contains('nextPage();') || s.contains('prevPage();'));
+    final count = turns.length;
+    final tap = web.handlers['onClick']!;
+    final point = [<String, dynamic>{'x':.89, 'y':.42}];
+    player.pageInput.onSignal(const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+    await page.tocHandler();
+    expect(page.directoryOpen, isTrue);
+    tap(point);
+    await t.pumpAndSettle();
+    expect(find.byType(TocWidget), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    tap(point);
+    web.handlers['onImageClick']!(['data:image/png;base64,']);
+    await t.pump();
+    expect(find.byType(ImageViewer, skipOffstage: false), findsNothing);
+    expect(turns, hasLength(count));
+    final notes = ProviderScope.containerOf(t.element(find.byType(TocWidget)), listen:false);
+    for (var i = 0; i < 80 && notes.read(bookNotesControllerProvider(book)).isLoading; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+      await t.pump();
+    }
+    await t.binding.handlePopRoute();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 45));
+    expect(page.directoryOpen, isTrue);
+    tap(point);
+    await t.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(player.mounted, isTrue);
+    expect(page.directoryOpen, isFalse);
+    expect(player.cfi, before);
+    expect(turns, hasLength(count));
+    expect(web.scripts.where((s)=>s.contains('setReaderDrawerOpen')), [
+      'window.setReaderDrawerOpen?.(true);', 'window.setReaderDrawerOpen?.(false);'
+    ]);
+    tap(point);
+    expect(turns, hasLength(count+1));
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('shelf'), findsOneWidget);
   }, skip: !Platform.isLinux);
 
   testWidgets('EPUB opening, bars, drawer, selection and panes consume one back at a time', (t) async {

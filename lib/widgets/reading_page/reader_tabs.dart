@@ -9,12 +9,17 @@ class ReaderTabs extends StatefulWidget {
     required this.tabs,
     required this.children,
     this.initialIndex = 0,
+    this.selectionToken,
     this.maxPageHeight,
   });
 
   final List<Tab> tabs;
   final List<Widget> children;
   final int initialIndex;
+
+  /// Changing this token reselects [initialIndex], including during a swipe.
+  /// Ordinary reader progress updates leave the user's current tab alone.
+  final Object? selectionToken;
   final double? maxPageHeight;
 
   @override
@@ -33,6 +38,14 @@ class _ReaderTabsState extends State<ReaderTabs>
   );
   final _heights = <int, double>{};
   late double _page = widget.initialIndex.toDouble();
+
+  @override
+  void didUpdateWidget(covariant ReaderTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selectionToken != oldWidget.selectionToken) {
+      _select(widget.initialIndex);
+    }
+  }
 
   void _sync() {
     if (!_pages.hasClients || _pages.page == null || widget.tabs.isEmpty) {

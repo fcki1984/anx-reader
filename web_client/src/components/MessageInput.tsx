@@ -78,9 +78,20 @@ function useKeyboard(view: React.RefObject<HTMLTextAreaElement | null>) {
   useLayoutEffect(() => {
     const input = view.current!;
     const vv = window.visualViewport;
-    const frame = input.closest<HTMLElement>('#root > .h-dvh');
+    // A reader sheet follows the keyboard independently. Resizing the root
+    // would paginate the EPUB or refit the PDF behind it on every IME resize.
+    const owner = () => input.closest<HTMLElement>(
+      '[data-reader-overlay="sheet"], [data-reader-discussion], #root > .h-dvh',
+    );
+    let frame = owner();
     if (!vv || !frame) return;
     const resize = () => {
+      const current = owner();
+      if (current && current !== frame) {
+        reset();
+        frame = current;
+      }
+      if (!frame) return;
       if (vv.scale === 1 && innerHeight - vv.height > 80) {
         frame.style.setProperty('--anx-keyboard-height', vv.height + 'px');
         frame.style.setProperty('--anx-keyboard-top', vv.offsetTop + 'px');
@@ -88,6 +99,7 @@ function useKeyboard(view: React.RefObject<HTMLTextAreaElement | null>) {
       } else reset();
     };
     const reset = () => {
+      if (!frame) return;
       frame.style.removeProperty('--anx-keyboard-height');
       frame.style.removeProperty('--anx-keyboard-top');
       delete frame.dataset.keyboard;
@@ -96,7 +108,7 @@ function useKeyboard(view: React.RefObject<HTMLTextAreaElement | null>) {
     // click. Keep Send under the pointer until the form receives that click.
     const retainFocus = (event: MouseEvent) => {
       if (
-        frame.dataset.keyboard &&
+        frame?.dataset.keyboard &&
         event.target instanceof Element &&
         event.target.closest('button[type="submit"]')
       )
@@ -253,6 +265,9 @@ export function MessageInput({ scope, value, onChange, placeholder, disabled, ed
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (mirror.current) mirror.current.style.width = el.clientWidth + 'px';
+        // A shorter editor can leave the end caret below the visible lines.
+        if (el === document.activeElement && el.selectionStart === el.value.length &&
+            el.closest('[data-keyboard="true"]')) el.scrollTop = el.scrollHeight;
       });
     });
     observer.observe(el);

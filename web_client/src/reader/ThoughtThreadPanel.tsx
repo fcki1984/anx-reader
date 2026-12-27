@@ -1,3 +1,4 @@
+import { focusReply, ReplyTarget } from './ReplyTarget';
 import { MarkSwatches } from './MarkSwatches';
 import { isIndependentNote } from './locators';
 import { PassagePicker, ThoughtReference, type OpenReference } from './ThoughtReference';
@@ -10,7 +11,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ReadingTools, type TurnOptions } from '../components/ReadingTools';
 import { useAnnotationDraft } from './AnnotationDrafts';
 import { useTextDraft } from '../api/useReadingDraft';
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Edit3, MessageSquarePlus, Send, Trash2, X } from 'lucide-react';
 import type { CloudNote } from '../api/types';
 
@@ -84,7 +85,31 @@ export function ThoughtThreadPanel({
       .filter((n) => n.isThought && n.bookKey === bookKey && n.cfi === anchorCfi && !n.isDeleted)
       .sort((a, b) => (a.createTimeIso ?? a.updateTimeIso).localeCompare(b.createTimeIso ?? b.updateTimeIso));
   }, [notes, anchorCfi, bookKey]);
-  const replyTarget = replyTo && threadNotes.find((note) => note.thoughtId === replyTo);
+  const rows = useMemo(() => threadRows(threadNotes), [threadNotes]);
+  const replyTarget = rows.find(({ note }) => note.thoughtId && note.thoughtId === replyTo);
+  const list = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const trigger = useRef<{ button: HTMLButtonElement; top: number }>(null);
+  const reveal = useRef<string>(null);
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const anchor = trigger.current;
+    if (anchor?.button.isConnected) {
+      el.style.paddingBottom = '';
+      const shift = anchor.button.getBoundingClientRect().top - anchor.top;
+      const missing = shift - (el.scrollHeight - el.clientHeight - el.scrollTop);
+      if (missing > 0) el.style.paddingBottom = parseFloat(getComputedStyle(el).paddingBottom) + missing + 'px';
+      el.scrollTop += shift;
+    }
+    if (reveal.current) focusReply(el, reveal.current);
+    trigger.current = reveal.current = null;
+  }, [collapsed]);
+  function toggleFloor(rootKey: string, button?: HTMLButtonElement) {
+    if (button) trigger.current = { button, top: button.getBoundingClientRect().top };
+    const next = new Set(collapsed);
+    if (!next.delete(rootKey)) next.add(rootKey);
+    setCollapsed(next);
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,6 +137,7 @@ export function ThoughtThreadPanel({
       });
       posted = true;
       clearSubmitted();
+      if (replyTarget && collapsed.has(replyTarget.rootKey)) toggleFloor(replyTarget.rootKey);
       setReplyTo('');
       void refresh();
       // A retry or a second tab may deliver a note. Only this live, explicit
@@ -160,14 +186,13 @@ export function ThoughtThreadPanel({
   return (
     <div className="flex h-full flex-col">
       <div
-        className="flex items-center justify-between border-b px-4 py-3"
+        data-reader-grip
+        className="anx-thought-heading flex items-center justify-between border-b px-4 py-3"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
         <div className="flex items-center gap-2">
           <MessageSquarePlus size={18} style={{ color: 'var(--anx-primary)' }} />
-          <span className="font-semibold text-[16px]">
-            想法与批注 ({threadNotes.length})
-          </span>
+          <span className="font-semibold text-[16px]">想法与批注 ({threadNotes.length})</span>
         </div>
         <button
           onClick={onClose}
@@ -184,7 +209,7 @@ export function ThoughtThreadPanel({
           type="button"
           disabled={isIndependentNote(anchorCfi)}
           onClick={() => onJumpToCfi(anchorCfi)}
-          className="mx-4 mt-3 max-h-[20dvh] overflow-auto rounded-xl border-l-4 px-3 py-2 text-left text-[13px] leading-relaxed"
+          className="anx-thought-quote mx-4 mt-3 max-h-[20dvh] overflow-auto rounded-xl border-l-4 px-3 py-2 text-left text-[13px] leading-relaxed"
           style={{
             borderLeftColor: 'var(--anx-primary)',
             backgroundColor: 'var(--anx-primary-container)',
@@ -200,25 +225,43 @@ export function ThoughtThreadPanel({
         </button>
       )}
 
-      {onOpenReference && notes.filter(n => n.bookKey === bookKey && n.cfi === anchorCfi &&
-        !n.isDeleted && (n.type === 'highlight' || n.type === 'underline')).map(n => (
-        <div className="mx-4 mt-2 flex shrink-0 items-center overflow-x-auto text-sm" key={n.noteKey}>
-          <button type="button" className="min-h-12 shrink-0 px-1"
-            onClick={() => void onDeleteThought(n.noteKey, n.serverSeq).catch(() => setStatus('删除标注失败。'))}>
-            删除{n.type === 'highlight' ? '高亮' : '划线'}
-          </button>
-          {onRecolorMark && (
-            <MarkSwatches
-              label={n.type === 'highlight' ? '高亮改色' : '划线改色'}
-              color={n.color}
-              onPick={(color) => void onRecolorMark(n, color).catch(() => setStatus('修改标注颜色失败。'))}
-            />
-          )}
-        </div>
-      ))}
-
       {/* Thread list */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+      <div
+        ref={list}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3 [overflow-anchor:none]"
+      >
+        {onOpenReference &&
+          notes
+            .filter(
+              (n) =>
+                n.bookKey === bookKey &&
+                n.cfi === anchorCfi &&
+                !n.isDeleted &&
+                (n.type === 'highlight' || n.type === 'underline'),
+            )
+            .map((n) => (
+              <div className="flex shrink-0 items-center overflow-x-auto text-sm" key={n.noteKey}>
+                <button
+                  type="button"
+                  className="min-h-12 shrink-0 px-1"
+                  onClick={() =>
+                    void onDeleteThought(n.noteKey, n.serverSeq).catch(() => setStatus('删除标注失败。'))
+                  }
+                >
+                  删除{n.type === 'highlight' ? '高亮' : '划线'}
+                </button>
+                {onRecolorMark && (
+                  <MarkSwatches
+                    label={n.type === 'highlight' ? '高亮改色' : '划线改色'}
+                    color={n.color}
+                    onPick={(color) =>
+                      void onRecolorMark(n, color).catch(() => setStatus('修改标注颜色失败。'))
+                    }
+                  />
+                )}
+              </div>
+            ))}
+
         {threadNotes.length === 0 ? (
           <div
             className="rounded-xl border border-dashed p-6 text-center text-[14px]"
@@ -230,12 +273,15 @@ export function ThoughtThreadPanel({
             这段还没有想法，写下第一条思考吧。
           </div>
         ) : (
-          threadRows(threadNotes).map(({ note, child, floor }) => {
+          rows.map(({ note, child, floor, number, target, rootKey, replyCount }) => {
+            if (child && collapsed.has(rootKey)) return null;
             const reference = parseReference(note.referenceJson);
             const isEditing = editing?.noteKey === note.noteKey;
             return (
               <div
                 key={note.noteKey}
+                tabIndex={-1}
+                data-thread-note={note.noteKey}
                 className={child ? 'ml-5 rounded-xl border-l-2 p-3' : 'rounded-2xl border p-3'}
                 style={{
                   backgroundColor: child ? 'var(--anx-surface-container)' : 'var(--anx-surface)',
@@ -244,22 +290,12 @@ export function ThoughtThreadPanel({
               >
                 <div className="mb-1.5 flex items-center justify-between text-[12px]">
                   <span className="font-medium" style={{ color: 'var(--anx-on-surface-variant)' }}>
-                    {child ? '回复' : floor + ' 楼'} · {note.isAiThought ? 'AI 伴读' : '我的想法'}
+                    {child ? number : floor + ' 楼'} · {note.isAiThought ? 'AI 伴读' : '我的想法'}
                   </span>
                   {note.pendingId ? (
                     <span>待同步</span>
                   ) : (
                     <div className="flex items-center gap-1">
-                      {note.thoughtId && (
-                        <button
-                          type="button"
-                          onClick={() => setReplyTo(note.thoughtId ?? '')}
-                          className="rounded-md px-1.5 py-0.5 hover:underline"
-                          style={{ color: 'var(--anx-primary)' }}
-                        >
-                          回复
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -291,10 +327,22 @@ export function ThoughtThreadPanel({
                         <button type="button" className="p-2" onClick={() => setEditingSource(true)}>
                           {editPassage ? '更换出处' : '添加出处'}
                         </button>
-                        {editPassage && <button type="button" className="p-2" onClick={() => changeEditSource('')}>移除出处</button>}
-                        {editingSource && <PassagePicker bookKey={bookKey} cfi={anchorCfi}
-                          onClose={() => setEditingSource(false)}
-                          onChoose={p => { changeEditSource(JSON.stringify(p)); setEditingSource(false); }} />}
+                        {editPassage && (
+                          <button type="button" className="p-2" onClick={() => changeEditSource('')}>
+                            移除出处
+                          </button>
+                        )}
+                        {editingSource && (
+                          <PassagePicker
+                            bookKey={bookKey}
+                            cfi={anchorCfi}
+                            onClose={() => setEditingSource(false)}
+                            onChoose={(p) => {
+                              changeEditSource(JSON.stringify(p));
+                              setEditingSource(false);
+                            }}
+                          />
+                        )}
                       </div>
                     )}
                     <div className="flex justify-end gap-2">
@@ -313,7 +361,8 @@ export function ThoughtThreadPanel({
                         type="button"
                         onClick={async () => {
                           try {
-                            const nextSource = editSource === (editing.referenceJson ?? '') ? undefined : editSource || null;
+                            const nextSource =
+                              editSource === (editing.referenceJson ?? '') ? undefined : editSource || null;
                             if (editDraft !== (editing.readerNote ?? '') || nextSource !== undefined)
                               await onUpdateThought(note.noteKey, editDraft, editing.serverSeq, nextSource);
                           } catch {
@@ -339,6 +388,29 @@ export function ThoughtThreadPanel({
                 )}
 
                 {!isEditing && reference && <ThoughtReference passage={reference} onOpen={onOpenReference} />}
+
+                <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-[var(--anx-primary)]">
+                  {note.thoughtId && !note.pendingId && (
+                    <button
+                      type="button"
+                      onClick={() => setReplyTo(note.thoughtId!)}
+                      className="min-h-8 rounded-md px-1.5 hover:underline"
+                    >
+                      回复
+                    </button>
+                  )}
+                  {target && <ReplyTarget list={list} target={target} />}
+                  {replyCount > 0 && (
+                    <button
+                      type="button"
+                      className="min-h-8 px-1.5"
+                      aria-expanded={!collapsed.has(rootKey)}
+                      onClick={(event) => toggleFloor(rootKey, event.currentTarget)}
+                    >
+                      {collapsed.has(rootKey) ? '展开' : '收起'} {replyCount} 条回复
+                    </button>
+                  )}
+                </div>
 
                 {/* Offline multi-version conflict resolver */}
                 {note.hasConflict && note.conflictHeads && note.conflictHeads.length > 1 && (
@@ -390,55 +462,93 @@ export function ThoughtThreadPanel({
       {/* Composer pinned at bottom */}
       <form
         onSubmit={handleSubmit}
-        className="max-h-[55dvh] shrink-0 overflow-auto border-t p-3"
+        className="anx-thought-form max-h-[55dvh] shrink-0 overflow-auto border-t p-3"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
-        {status && (
-          <p role="status" className="mb-2 text-sm">
-            {status}
-          </p>
-        )}
-        {onOpenReference && (
-          <div className="mb-1 text-xs">
-            {attached && <ThoughtReference passage={attached} />}
-            <button type="button" className="mr-3 min-h-8 text-[var(--anx-primary)]"
-              disabled={busy} onClick={() => setPicking(true)}>
-              {attached ? '更换出处' : '添加出处'}
+        <div className="anx-thought-tools contents">
+          {status && (
+            <p role="status" className="mb-2 text-sm">
+              {status}
+            </p>
+          )}
+          {onOpenReference && (
+            <div className="mb-1 text-xs">
+              {attached && <ThoughtReference passage={attached} />}
+              <button
+                type="button"
+                className="mr-3 min-h-8 text-[var(--anx-primary)]"
+                disabled={busy}
+                onClick={() => setPicking(true)}
+              >
+                {attached ? '更换出处' : '添加出处'}
+              </button>
+              {attached && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => changeDraft({ referenceJson: undefined })}
+                >
+                  移除出处
+                </button>
+              )}
+              {picking && (
+                <PassagePicker
+                  bookKey={bookKey}
+                  cfi={anchorCfi}
+                  onClose={() => setPicking(false)}
+                  onChoose={(p) => {
+                    changeDraft({ referenceJson: JSON.stringify(p) });
+                    setPicking(false);
+                  }}
+                />
+              )}
+            </div>
+          )}
+          {(draft || attached) && (
+            <button
+              type="button"
+              disabled={busy}
+              className="mb-1 text-xs opacity-75"
+              onClick={() => {
+                if (window.confirm('丢弃这份想法草稿？')) clearSubmitted();
+              }}
+            >
+              丢弃草稿
             </button>
-            {attached && <button type="button" disabled={busy} onClick={() => changeDraft({ referenceJson: undefined })}>移除出处</button>}
-            {picking && <PassagePicker bookKey={bookKey} cfi={anchorCfi} onClose={() => setPicking(false)}
-              onChoose={p => { changeDraft({referenceJson: JSON.stringify(p)}); setPicking(false); }} />}
-          </div>
-        )}
-        {(draft || attached) && (
-          <button
-            type="button"
-            disabled={busy}
-            className="mb-1 text-xs opacity-75"
-            onClick={() => {
-              if (window.confirm('丢弃这份想法草稿？')) clearSubmitted();
-            }}
-          >
-            丢弃草稿
-          </button>
-        )}
-        {invitesAi(draft) && (
-          <div className="mb-2">
-            <small>发送后，AI 会看到选文和此处各楼的想法。</small>
-            <ReadingTools bookKey={bookKey} options={options} change={setOptions} hasBook disabled={busy} />
-          </div>
-        )}
-        {replyTo && (
-          <div
-            className="mb-2 flex items-center justify-between rounded-lg px-2.5 py-1 text-[12px]"
-            style={{ backgroundColor: 'var(--anx-primary-container)' }}
-          >
-            <span className="truncate">正在回复：{replyTarget ? replyTarget.readerNote || replyTarget.content : '原楼暂不可见'}</span>
-            <button type="button" onClick={() => setReplyTo('')}>
-              <X size={14} />
-            </button>
-          </div>
-        )}
+          )}
+          {invitesAi(draft) && (
+            <div className="mb-2">
+              <small>发送后，AI 会看到选文和此处各楼的想法。</small>
+              <ReadingTools bookKey={bookKey} options={options} change={setOptions} hasBook disabled={busy} />
+            </div>
+          )}
+          {replyTo && (
+            <div
+              className="mb-2 flex items-center justify-between rounded-lg px-2.5 py-1 text-[12px]"
+              style={{ backgroundColor: 'var(--anx-primary-container)' }}
+            >
+              <button
+                type="button"
+                className="min-h-8 truncate"
+                disabled={!replyTarget}
+                onClick={() => {
+                  if (!replyTarget) return;
+                  if (replyTarget.child && collapsed.has(replyTarget.rootKey)) {
+                    reveal.current = replyTarget.note.noteKey;
+                    toggleFloor(replyTarget.rootKey);
+                  } else focusReply(list.current!, replyTarget.note.noteKey);
+                }}
+              >
+                {replyTarget
+                  ? '回复 ' + (replyTarget.note.isAiThought ? 'AI 伴读' : '我') + ' · ' + replyTarget.number
+                  : '原楼暂不可见'}
+              </button>
+              <button type="button" aria-label="取消回复" onClick={() => setReplyTo('')}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+        </div>
         <div className="flex items-end gap-2">
           <button
             type="button"

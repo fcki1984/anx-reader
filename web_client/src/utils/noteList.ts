@@ -1,4 +1,4 @@
-import { threadRows } from '../api/threads';
+import { threadRows, type ThreadRow } from '../api/threads';
 import type { CloudBook, CloudNote } from '../api/types';
 import { decodePdfRegionAnchor, extractPdfPageNumber } from '../reader/locators';
 
@@ -23,7 +23,7 @@ export function isCategory(n: CloudNote, kind: Category) {
   return true;
 }
 
-export function discussionRows(matched: CloudNote[]) {
+export function discussionRows(matched: CloudNote[], positions?: Map<string, ThreadRow>) {
   const anchors = new Map<string, CloudNote[]>();
   for (const n of matched)
     if (n.isThought) {
@@ -40,7 +40,9 @@ export function discussionRows(matched: CloudNote[]) {
       (a, b) =>
         Date.parse(a.createTimeIso || a.updateTimeIso) - Date.parse(b.createTimeIso || b.updateTimeIso),
     );
-    for (const { note, child } of threadRows(group)) {
+    for (const row of threadRows(group)) {
+      const { note, child } = row;
+      positions?.set(note.noteKey, row);
       if (child) {
         children.add(note.noteKey);
         current.push(note);

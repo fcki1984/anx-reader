@@ -120,8 +120,11 @@ export function ReadingSyncStatus() {
 
   if (!rows.length && !failed) return null;
   const conflicts = rows.filter((r) => r.conflict || outbox.rejected.has(r.id));
+  const readingOnly =
+    !failed && !conflicts.length && rows.every((r) => r.kind === 'progress' || r.kind === 'reading-time');
   return (
     <section
+      data-reading-pending={readingOnly || undefined}
       className="relative z-[100] shrink-0 text-sm"
       style={{ background: 'var(--anx-primary-container)', color: 'var(--anx-on-primary-container)' }}
       aria-label="待同步修改"

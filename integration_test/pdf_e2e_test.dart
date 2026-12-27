@@ -96,6 +96,9 @@ void main() {
   }
   if (const bool.fromEnvironment('TEST_ONLY_TTS')) {
     registerTtsPlaybackTest();
+    if (const bool.fromEnvironment('TEST_BACK_GESTURE')) {
+      registerReaderDrawerTest();
+    }
     return;
   }
 

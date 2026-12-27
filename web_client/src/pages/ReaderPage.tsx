@@ -1,3 +1,6 @@
+import { useBookNoteScroll, useReaderExit } from '../reader/readerReturn';
+import { useReaderOverlay, useSpeechBar } from '../reader/useReaderOverlay';
+import { ChapterList } from '../reader/ChapterList';
 import { ChapterDiscussion, discussionIndex } from '../reader/ChapterDiscussion';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { isIndependentNote } from '../reader/locators';
@@ -88,7 +91,7 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
   const [searchParams] = useSearchParams();
   const bookKey = rawKey ? decodeURIComponent(rawKey) : '';
   const initialCfiParam = searchParams.get('cfi');
-  const navigate = useNavigate();
+  const exit = useReaderExit();
 
   const bookQuery = useQuery({
     queryKey: ['book', bookKey],
@@ -113,14 +116,14 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
         <div className="font-semibold text-[16px]">未找到该书籍</div>
         <button
           type="button"
-          onClick={() => navigate('/')}
+          onClick={exit.leave}
           className="rounded-xl px-4 py-2 text-[13.5px] font-medium"
           style={{
             backgroundColor: 'var(--anx-primary)',
             color: 'var(--anx-on-primary)',
           }}
         >
-          返回书架
+          {exit.label}
         </button>
       </div>
     );
@@ -135,8 +138,8 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
           : !book.hasFile
             ? '云库中缺少这本书的原件。'
             : '原件版本已变化，无法按原引文定位。'}
-        <button className="rounded-xl bg-[var(--anx-primary-container)] p-3" onClick={() => navigate('/')}>
-          返回书架
+        <button className="rounded-xl bg-[var(--anx-primary-container)] p-3" onClick={exit.leave}>
+          {exit.label}
         </button>
       </div>
     );
@@ -183,6 +186,7 @@ function EpubReaderView({
 }) {
   const bookKey = book.bookKey;
   const navigate = useNavigate();
+  const exit = useReaderExit();
   const queryClient = useQueryClient();
   const { tokens, prefs, reduceMotion } = useAnxTheme();
 
@@ -221,8 +225,11 @@ function EpubReaderView({
   const [choosingReference, setChoosingReference] = useState(false);
   const [reference, setReference] = useState<CloudBook>();
   const [source, setSource] = useState<{ passage: NoteReference; revision: number }>();
-  const [sidePanel, setSidePanel] = useState<SidePanel>('none');
-  const chatPanel = useReaderChatLayout(sidePanel === 'ai', !!reference);
+  const [requestedPanel, setSidePanel] = useState<SidePanel>('none');
+  const chatPanel = useReaderChatLayout(requestedPanel === 'ai', !!reference);
+  const overlay = useReaderOverlay(requestedPanel, 840, chatPanel.layout === 'popup', () => setSidePanel('none'));
+  const { panel: sidePanel, blocked } = overlay;
+  const noteScroll = useBookNoteScroll();
   const [toc, setToc] = useState<TocItem[]>([]);
   const [location, setLocation] = useState<RelocatedPayload | null>(null);
   const originalHeading = useRef<Partial<RelocatedPayload>>({});
@@ -270,6 +277,7 @@ function EpubReaderView({
   const { mode: translationMode, stacked, cachedOnly, resume } = bilingual.session;
   const { current: translationRef, setStacked, reset: resetTranslation } = bilingual;
   const [showTtsBar, setShowTtsBar] = useState(false);
+  const renderSpeechBar = useSpeechBar(showTtsBar, 840);
   const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string } | null>(null);
   const ttsBack = useRef<() => void>(null);
   const referenceBack = useRef<() => void>(null);
@@ -282,7 +290,7 @@ function EpubReaderView({
     showGlossary && (() => setShowGlossary(false)),
     showTranslateMenu && (() => setShowTranslateMenu(false)),
     showTtsBar && (() => ttsBack.current?.()),
-    sidePanel !== 'none' && (() => setSidePanel('none')),
+    requestedPanel !== 'none' && (() => setSidePanel('none')),
     selection && (() => {
       if (!selectionBack.current?.()) closeSelection();
     }),
@@ -575,6 +583,10 @@ function EpubReaderView({
     const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameTokenRef.current, {
       onLoadEnd: ({ initialTarget }) => {
         setPageReady(true);
+        const passage = exit.passage;
+        if (!reload && initialTarget?.resolved && passage?.bookKey === bookKey &&
+            passage.cfi === initialCfiParam && passage.content)
+          void bridge.call('showBookPassage', passage.cfi, passage.content).catch(() => {});
         if (!reload && initialCfiParam?.startsWith('epubcfi(') && initialTarget?.resolved && latestLocationRef.current)
           rememberPosition({ ...latestLocationRef.current, cfi: initialCfiParam });
         if (
@@ -625,6 +637,7 @@ function EpubReaderView({
       },
       onSelectionCleared: () => setSelection(null),
       onClick: ({ x, y }) => {
+        if (blocked.current || document.querySelector('dialog[open]')) return;
         setShowTranslateMenu(false);
         setSelection(null);
         if (hasSelection.current) {
@@ -678,6 +691,7 @@ function EpubReaderView({
         void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
       },
       onKeyDown: ({ key }) => {
+        if (key !== 'Escape' && (blocked.current || document.querySelector('dialog[open]'))) return;
         if (key === 'ArrowRight' || key === ' ') void bridge.nextPage();
         else if (key === 'ArrowLeft') void bridge.prevPage();
         else if (key === 'Escape') closeLayer();
@@ -731,7 +745,7 @@ function EpubReaderView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return;
+      if (blocked.current || document.querySelector('dialog[open]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' && e.key === ' ') return;
       if (e.key === 'ArrowRight' || e.key === ' ') {
@@ -810,10 +824,12 @@ function EpubReaderView({
   return (
     <div
       className={`relative flex h-full w-screen overflow-hidden ${reference ? 'flex-col min-[640px]:landscape:flex-row min-[900px]:flex-row' : chatPanel.vertical ? 'flex-col' : ''}`}
+      data-epub-reader
+      data-reader-paper={activePaper}
       style={{ backgroundColor: activePaper, color: activeInk }}
     >
       {/* Main Reading Viewport */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ containerType: 'inline-size' }}>
+      <div inert={overlay.active} className="relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ containerType: 'inline-size' }}>
         {/* Top Chrome Bar */}
         {chromeVisible && (
           <header
@@ -830,10 +846,10 @@ function EpubReaderView({
                 type="button"
                 onClick={() => {
                   flushProgress();
-                  navigate('/');
+                  exit.leave();
                 }}
                 className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
-                aria-label="返回书架"
+                aria-label={exit.label}
               >
                 <ArrowLeft size={20} />
               </button>
@@ -1194,14 +1210,14 @@ function EpubReaderView({
               <div className="text-[13px] opacity-75">{frameError}</div>
               <button
                 type="button"
-                onClick={() => navigate('/')}
+                onClick={exit.leave}
                 className="rounded-xl px-4 py-2 text-[14px]"
                 style={{
                   backgroundColor: 'var(--anx-primary)',
                   color: 'var(--anx-on-primary)',
                 }}
               >
-                返回书架
+                {exit.label}
               </button>
             </div>
           )}
@@ -1304,6 +1320,7 @@ function EpubReaderView({
       )}
       {reference && (
         <ReferencePane
+          inert={overlay.active}
           key={JSON.stringify([reference.bookKey, reference.filePath, reference.fileSha256, reload, source?.revision])}
           passage={source?.passage}
           onOpenReference={openNoteReference}
@@ -1335,15 +1352,17 @@ function EpubReaderView({
       )}
 
       {/* Collapsible Right Side Panel (TOC / Notes / Search / Style / Thought Thread) */}
+      {overlay.backdrop}
       {sidePanel !== 'none' && (
         <aside
+          {...overlay.props}
           data-chat-layout={sidePanel === 'ai' ? chatPanel.layout : undefined}
           className={sidePanel === 'ai' ? chatPanel.className : `absolute inset-y-0 right-0 z-30 flex h-full w-full max-w-[360px] shrink-0 flex-col border-l shadow-xl ${reference ? '' : 'min-[840px]:static min-[840px]:w-[340px]'}`}
           style={{
             backgroundColor: 'var(--anx-surface-container)',
             borderColor: 'var(--anx-outline-variant)',
             color: 'var(--anx-on-surface)',
-            ...(sidePanel === 'ai' ? chatPanel.style : {}),
+            ...(sidePanel === 'ai' && !overlay.sheet ? chatPanel.style : {}),
           }}
         >
           {sidePanel === 'thought' && thoughtAnchor && (
@@ -1357,7 +1376,10 @@ function EpubReaderView({
               chapterTitle={thoughtAnchor.chapter}
               notes={notes}
               onClose={() => setSidePanel('none')}
-              onJumpToCfi={(cfi) => void bridgeRef.current?.goToCfi(cfi)}
+              onJumpToCfi={(cfi) => {
+                if (overlay.active) setSidePanel('none');
+                void bridgeRef.current?.call('showBookPassage', cfi, thoughtAnchor.quote).catch(() => {});
+              }}
               onOpenReference={openNoteReference}
               {...thoughtActions}
             />
@@ -1395,10 +1417,12 @@ function EpubReaderView({
 
           {sidePanel === 'notes' && (
             <BookNotesPanel
+              scrollRef={noteScroll}
               notes={notes.filter((n) => !n.isDeleted && n.type !== 'bookmark')}
               onClose={() => setSidePanel('none')}
               onSelectNote={(n) => {
-                if (!isIndependentNote(n.cfi)) void bridgeRef.current?.goToCfi(n.cfi);
+                if (!isIndependentNote(n.cfi))
+                  void bridgeRef.current?.call('showBookPassage', n.cfi, n.content).catch(() => {});
                 setThoughtAnchor({
                   cfi: n.cfi,
                   quote: n.content,
@@ -1564,8 +1588,9 @@ function EpubReaderView({
       )}
 
       {/* Floating TTS Read-Aloud Controller */}
-      {showTtsBar && (
+      {renderSpeechBar && (
         <TtsControlBar
+          closing={!showTtsBar}
           backRef={ttsBack}
           bridge={bridgeRef.current}
           onClose={() => setShowTtsBar(false)}
@@ -1675,69 +1700,86 @@ export function TocPanel({
 
   const posts = useMemo(() => discussionIndex(discussions ?? []), [discussions]);
   const [closed, setClosed] = useState<Set<TocItem>>(() => new Set());
-  const flatten = (list: TocItem[]): TocItem[] =>
-    list.flatMap((item) => [item, ...flatten(item.subitems ?? [])]);
-  const all = flatten(toc);
-  const current =
-    currentHref &&
-    (all.find((i) => i.href === currentHref) ??
-      all.find((i) => i.href?.split('#')[0] === currentHref.split('#')[0]));
-  const renderTocItems = (items: TocItem[], depth = 0, path: TocItem[] = []): React.ReactNode =>
-    items.map((item, i) => {
-      const children = !!item.subitems?.length;
-      const open = !closed.has(item);
-      const toggle = () =>
-        setClosed((prev) => {
-          const next = new Set(prev);
-          if (next.has(item)) next.delete(item);
-          else next.add(item);
-          return next;
-        });
-      return (
-        <div key={i}>
-          <div
-            className="flex items-center rounded-xl text-sm"
-            style={{
-              paddingLeft: Math.min(depth * 14, 70),
-              background: item === current ? 'var(--anx-primary-container)' : undefined,
-            }}
+  const all = useMemo(() => {
+    const rows: { item: TocItem; path: TocItem[] }[] = [];
+    function visit(items: TocItem[], path: TocItem[]) {
+      for (const item of items) {
+        const next = [...path, item];
+        rows.push({ item, path: next });
+        if (item.subitems) visit(item.subitems, next);
+      }
+    }
+    visit(toc, []);
+    return rows;
+  }, [toc]);
+  const rows = useMemo(
+    () =>
+      !closed.size
+        ? all
+        : all.filter(({ path }) => !path.some((ancestor, i) => i + 1 < path.length && closed.has(ancestor))),
+    [all, closed],
+  );
+  const current = useMemo(() => {
+    if (!currentHref) return;
+    const match =
+      all.find(({ item }) => item.href === currentHref) ??
+      all.find(({ item }) => item.href?.split('#')[0] === currentHref.split('#')[0]);
+    const ancestor = match?.path.find((item) => closed.has(item));
+    return ancestor ? all.find(({ item }) => item === ancestor) : match;
+  }, [all, currentHref, closed]);
+  const renderItem = ({ item, path }: (typeof all)[number], i: number) => {
+    const children = !!item.subitems?.length;
+    const open = !closed.has(item);
+    const toggle = () =>
+      setClosed((prev) => {
+        const next = new Set(prev);
+        if (next.has(item)) next.delete(item);
+        else next.add(item);
+        return next;
+      });
+    return (
+      <div
+        key={i}
+        className="flex min-h-11 items-center rounded-xl text-sm"
+        style={{
+          paddingLeft: Math.min((path.length - 1) * 14, 70),
+          background: item === current?.item ? 'var(--anx-primary-container)' : undefined,
+        }}
+      >
+        {children && (
+          <button
+            className="size-9 shrink-0"
+            aria-label={(open ? '收起' : '展开') + item.label}
+            aria-expanded={open}
+            onClick={toggle}
           >
-            {children && (
-              <button
-                className="size-9 shrink-0"
-                aria-label={(open ? '收起' : '展开') + item.label}
-                aria-expanded={open}
-                onClick={toggle}
-              >
-                {open ? '▾' : '▸'}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-current={item === current ? 'location' : undefined}
-              className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left"
-              disabled={!item.href && !children}
-              onClick={item.href ? () => onJumpHref(item.href) : toggle}
-            >
-              <span className="break-words">{item.label}</span>
-              {typeof item.startPercentage === 'number' && (
-                <small className="opacity-60">{Math.round(item.startPercentage * 100)}%</small>
-              )}
-            </button>
-            {discussions && resolveChapter && openChapter && (
-              <ChapterDiscussion
-                path={[...path, item]}
-                discussions={posts}
-                visible={showCounts}
-                resolve={resolveChapter}
-                open={openChapter}
-              />
-            )}
-          </div>
-          {children && open && renderTocItems(item.subitems!, depth + 1, [...path, item])}
-        </div>
-      );
-    });
+            {open ? '▾' : '▸'}
+          </button>
+        )}
+        <button
+          type="button"
+          aria-current={item === current?.item ? 'location' : undefined}
+          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left"
+          disabled={!item.href && !children}
+          onClick={item.href ? () => onJumpHref(item.href) : toggle}
+        >
+          <span className="break-words">{item.label}</span>
+          {typeof item.startPercentage === 'number' && (
+            <small className="opacity-60">{Math.round(item.startPercentage * 100)}%</small>
+          )}
+        </button>
+        {discussions && resolveChapter && openChapter && (
+          <ChapterDiscussion
+            path={path}
+            discussions={posts}
+            visible={showCounts}
+            resolve={resolveChapter}
+            open={openChapter}
+          />
+        )}
+      </div>
+    );
+  };
   return (
     <div className="flex h-full flex-col">
       <div
@@ -1776,47 +1818,53 @@ export function TocPanel({
           <button onClick={() => onRules('replacements')}>正文替换</button>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto p-2">
-        {tab === 'toc' ? (
-          toc.length > 0 ? (
-            renderTocItems(toc)
-          ) : (
-            <div className="p-6 text-center text-[13px] opacity-60">暂无目录</div>
-          )
-        ) : bookmarks.length > 0 ? (
-          bookmarks.map((bm) => (
-            <button
-              key={bm.noteKey}
-              type="button"
-              onClick={() => onJumpCfi(bm.cfi)}
-              className="mb-2 w-full rounded-xl border p-3 text-left text-[13px]"
-              style={{
-                borderColor: 'var(--anx-outline-variant)',
-                backgroundColor: 'var(--anx-surface)',
-              }}
-            >
-              <div className="flex justify-between gap-2 font-medium">
-                <span className="truncate">{bm.chapter || '书签'}</span>
-                <span className="shrink-0 tabular-nums">{bookmarkLabel(bm.color)}</span>
-              </div>
-              <div className="mt-1 line-clamp-2 opacity-75">{bm.content}</div>
-            </button>
-          ))
+      {tab === 'toc' ? (
+        rows.length ? (
+          <div className="flex min-h-0 flex-1 flex-col p-2">
+            <ChapterList items={rows} current={current} render={renderItem} />
+          </div>
         ) : (
-          <div className="p-6 text-center text-[13px] opacity-60">暂无书签</div>
-        )}
-      </div>
+          <div className="p-6 text-center text-[13px] opacity-60">暂无目录</div>
+        )
+      ) : (
+        <div className="flex-1 overflow-y-auto overscroll-contain p-2">
+          {bookmarks.length > 0 ? (
+            bookmarks.map((bm) => (
+              <button
+                key={bm.noteKey}
+                type="button"
+                onClick={() => onJumpCfi(bm.cfi)}
+                className="mb-2 w-full rounded-xl border p-3 text-left text-[13px]"
+                style={{
+                  borderColor: 'var(--anx-outline-variant)',
+                  backgroundColor: 'var(--anx-surface)',
+                }}
+              >
+                <div className="flex justify-between gap-2 font-medium">
+                  <span className="truncate">{bm.chapter || '书签'}</span>
+                  <span className="shrink-0 tabular-nums">{bookmarkLabel(bm.color)}</span>
+                </div>
+                <div className="mt-1 line-clamp-2 opacity-75">{bm.content}</div>
+              </button>
+            ))
+          ) : (
+            <div className="p-6 text-center text-[13px] opacity-60">暂无书签</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 function BookNotesPanel({
+  scrollRef,
   notes,
   onClose,
   onSelectNote,
 }: {
   notes: CloudNote[];
   onClose: () => void;
+  scrollRef: React.Ref<HTMLDivElement>;
   onSelectNote: (n: CloudNote) => void;
 }) {
   const prefs = useSharedPreferences('notes');
@@ -1849,7 +1897,7 @@ function BookNotesPanel({
           {conflict ? '想法数偏好有不同版本，请在原生端核对。' : '想法数偏好暂不可用，请检查网络。'}
         </p>
       )}
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+      <div ref={scrollRef} className="flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3">
         {notes.length === 0 ? (
           <div className="p-6 text-center text-[13px] opacity-60">选中正文即可划线或记录想法。</div>
         ) : (

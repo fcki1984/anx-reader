@@ -241,7 +241,7 @@ export async function disableActionLabels(page, readerUrl) {
       json: {
         ai: { activeProviderId: '', providers: [] },
         translate: { provider: 'test', targetLang: 'zh-CN' },
-        tts: { engine: 'system', voice: '', speed: 1 },
+        tts: { engine: 'browser', voice: '', speed: 1 },
         revision: 1,
       },
     }),

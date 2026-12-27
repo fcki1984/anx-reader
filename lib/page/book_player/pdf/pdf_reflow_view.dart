@@ -480,16 +480,113 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
         fg = theme.colorScheme.onSurface;
     }
 
-    return Container(
-      color: bg,
-      child: SafeArea(
-        child: Column(
-          children: [
+    // The split can be much smaller than the window. Keep the same list
+    // mounted when the controls move into a single row.
+    Widget contents(BuildContext context, BoxConstraints bounds) {
+      final oneRow = bounds.maxHeight < 180 || bounds.maxWidth < 160;
+      final compact = oneRow || bounds.maxWidth < 480;
+      final hintSize = MediaQuery.textScalerOf(context)
+          .scale(theme.textTheme.bodySmall?.fontSize ?? 12);
+      final showHint = bounds.biggest.shortestSide >= 24 * hintSize;
+      final page = Text(
+        '$_page / ${widget.totalPages}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: fg.withValues(alpha: 0.7)),
+      );
+      Widget turn(int delta) {
+        final next = _page + delta;
+        final label = delta < 0 ? l10n.pdfPrevPage : l10n.pdfNextPage;
+        final icon = Icon(delta < 0 ? Icons.chevron_left : Icons.chevron_right);
+        final move =
+            next < 1 || next > widget.totalPages ? null : () => _goToPage(next);
+        if (compact) {
+          return IconButton(
+              tooltip: label, onPressed: move, icon: icon, color: fg);
+        }
+        return Flexible(
+            child: TextButton.icon(
+          onPressed: move,
+          icon: icon,
+          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ));
+      }
+
+      final tools = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.onOrderChanged != null)
+            PopupMenuButton<PdfColumnOrder>(
+              icon: Icon(Icons.view_column_outlined, color: fg),
+              tooltip: l10n.pdfColumnOrder,
+              initialValue: widget.columnOrder,
+              onSelected: widget.onOrderChanged,
+              itemBuilder: (_) => [
+                for (final order in PdfColumnOrder.values)
+                  PopupMenuItem(
+                      value: order, child: Text(columnOrderLabel(l10n, order))),
+              ],
+            ),
+          IconButton(
+            icon: Icon(Icons.text_decrease, color: fg, size: 20),
+            onPressed: _fontSize <= 12
+                ? null
+                : () {
+                    final next = (_fontSize - 2).clamp(12.0, 32.0);
+                    setState(() => _fontSize = next);
+                    widget.onFontSizeChanged(next);
+                  },
+          ),
+          if (widget.onCompareOriginal != null)
+            IconButton(
+              tooltip: l10n.pdfReflowCompareOriginal,
+              icon: Icon(Icons.picture_as_pdf_outlined, color: fg, size: 20),
+              onPressed: widget.onCompareOriginal,
+            ),
+          Text(
+            '${_fontSize.round()}',
+            style: TextStyle(color: fg, fontSize: 13),
+          ),
+          IconButton(
+            icon: Icon(Icons.text_increase, color: fg, size: 20),
+            onPressed: _fontSize >= 32
+                ? null
+                : () {
+                    final next = (_fontSize + 2).clamp(12.0, 32.0);
+                    setState(() => _fontSize = next);
+                    widget.onFontSizeChanged(next);
+                  },
+          ),
+          if (!showHint)
+            Tooltip(
+              message: l10n.pdfReflowLimitations,
+              triggerMode: TooltipTriggerMode.tap,
+              child: SizedBox.square(
+                  dimension: kMinInteractiveDimension,
+                  child: Icon(Icons.info_outline, color: fg, size: 20)),
+            ),
+          if (oneRow) ...[turn(-1), page, turn(1)],
+          if (widget.onAskAi != null && _paragraphs.isNotEmpty)
+            IconButton(
+              tooltip: l10n.aiChat,
+              icon: Icon(Icons.auto_awesome, color: fg, size: 20),
+              onPressed: () {
+                final joined = _paragraphs.join('\n\n');
+                widget.onAskAi!(
+                  '[Page $_page]\n${joined.length > 3000 ? joined.substring(0, 3000) : joined}',
+                );
+              },
+            ),
+        ],
+      );
+      return Column(
+        children: [
+          if (bounds.maxHeight >= 60 && bounds.maxWidth >= 70) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
               child: Row(
                 children: [
-                  if (MediaQuery.sizeOf(context).width < 400)
+                  if (compact)
                     IconButton(
                       tooltip: l10n.pdfReflowExit,
                       icon: Icon(Icons.picture_as_pdf_outlined, color: fg),
@@ -505,66 +602,19 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                         style: TextStyle(color: fg),
                       ),
                     ),
-                  const Spacer(),
-                  if (widget.onOrderChanged != null)
-                    PopupMenuButton<PdfColumnOrder>(
-                      icon: Icon(Icons.view_column_outlined, color: fg),
-                      tooltip: l10n.pdfColumnOrder,
-                      initialValue: widget.columnOrder,
-                      onSelected: widget.onOrderChanged,
-                      itemBuilder: (_) => [
-                        for (final order in PdfColumnOrder.values)
-                          PopupMenuItem(
-                              value: order,
-                              child: Text(columnOrderLabel(l10n, order))),
-                      ],
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      reverse: true,
+                      child: tools,
                     ),
-                  IconButton(
-                    icon: Icon(Icons.text_decrease, color: fg, size: 20),
-                    onPressed: _fontSize <= 12
-                        ? null
-                        : () {
-                            final next = (_fontSize - 2).clamp(12.0, 32.0);
-                            setState(() => _fontSize = next);
-                            widget.onFontSizeChanged(next);
-                          },
                   ),
-                  if (widget.onCompareOriginal != null)
-                    IconButton(
-                      tooltip: l10n.pdfReflowCompareOriginal,
-                      icon: Icon(Icons.picture_as_pdf_outlined,
-                          color: fg, size: 20),
-                      onPressed: widget.onCompareOriginal,
-                    ),
-                  Text(
-                    '${_fontSize.round()}',
-                    style: TextStyle(color: fg, fontSize: 13),
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.text_increase, color: fg, size: 20),
-                    onPressed: _fontSize >= 32
-                        ? null
-                        : () {
-                            final next = (_fontSize + 2).clamp(12.0, 32.0);
-                            setState(() => _fontSize = next);
-                            widget.onFontSizeChanged(next);
-                          },
-                  ),
-                  if (widget.onAskAi != null && _paragraphs.isNotEmpty)
-                    IconButton(
-                      tooltip: l10n.aiChat,
-                      icon: Icon(Icons.auto_awesome, color: fg, size: 20),
-                      onPressed: () {
-                        final joined = _paragraphs.join('\n\n');
-                        widget.onAskAi!(
-                          '[Page $_page]\n${joined.length > 3000 ? joined.substring(0, 3000) : joined}',
-                        );
-                      },
-                    ),
                 ],
               ),
             ),
             const Divider(height: 1),
+          ],
+          if (showHint)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
               child: Text(
@@ -574,97 +624,87 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                 ),
               ),
             ),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _paragraphs.isEmpty
-                      ? Center(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.document_scanner_outlined,
-                                  size: 40,
-                                  color: fg.withValues(alpha: 0.6),
+          Expanded(
+            key: const ValueKey('pdf-reflow-body'),
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _paragraphs.isEmpty
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.document_scanner_outlined,
+                                size: 40,
+                                color: fg.withValues(alpha: 0.6),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                widget.onRecognize == null
+                                    ? l10n.pdfReflowNoTextLayer
+                                    : l10n.pdfReflowScanHint,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: fg.withValues(alpha: 0.75),
                                 ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  widget.onRecognize == null
-                                      ? l10n.pdfReflowNoTextLayer
-                                      : l10n.pdfReflowScanHint,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: fg.withValues(alpha: 0.75),
-                                  ),
+                              ),
+                              if (widget.onRecognize != null)
+                                FilledButton(
+                                  onPressed: () async {
+                                    await widget.onRecognize!(_page);
+                                    await _loadCurrentPage();
+                                  },
+                                  child: Text(l10n.pdfOcrTitle),
                                 ),
-                                if (widget.onRecognize != null)
-                                  FilledButton(
-                                    onPressed: () async {
-                                      await widget.onRecognize!(_page);
-                                      await _loadCurrentPage();
-                                    },
-                                    child: Text(l10n.pdfOcrTitle),
-                                  ),
-                              ],
-                            ),
+                            ],
                           ),
-                        )
-                      : SelectionArea(
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 720),
-                              child: ListView.separated(
-                                controller: _scrollController,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 16,
-                                ),
-                                itemCount: _paragraphs.length,
-                                separatorBuilder: (_, __) =>
-                                    const SizedBox(height: 14),
-                                itemBuilder: (_, idx) => Text(
-                                  _paragraphs[idx],
-                                  style: TextStyle(
-                                    color: fg,
-                                    fontSize: _fontSize,
-                                    height: 1.65,
-                                  ),
+                        ),
+                      )
+                    : SelectionArea(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 720),
+                            child: ListView.separated(
+                              controller: _scrollController,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 16,
+                              ),
+                              itemCount: _paragraphs.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 14),
+                              itemBuilder: (_, idx) => Text(
+                                _paragraphs[idx],
+                                style: TextStyle(
+                                  color: fg,
+                                  fontSize: _fontSize,
+                                  height: 1.65,
                                 ),
                               ),
                             ),
                           ),
                         ),
-            ),
+                      ),
+          ),
+          if (!oneRow) ...[
             const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  TextButton.icon(
-                    onPressed: _page > 1 ? () => _goToPage(_page - 1) : null,
-                    icon: const Icon(Icons.chevron_left),
-                    label: Text(l10n.pdfPrevPage),
-                  ),
-                  Text(
-                    '$_page / ${widget.totalPages}',
-                    style: TextStyle(color: fg.withValues(alpha: 0.7)),
-                  ),
-                  TextButton.icon(
-                    onPressed: _page < widget.totalPages
-                        ? () => _goToPage(_page + 1)
-                        : null,
-                    icon: const Icon(Icons.chevron_right),
-                    label: Text(l10n.pdfNextPage),
-                  ),
-                ],
+                children: [turn(-1), Flexible(child: page), turn(1)],
               ),
             ),
           ],
-        ),
-      ),
+        ],
+      );
+    }
+
+    return ColoredBox(
+      color: bg,
+      child: SafeArea(child: LayoutBuilder(builder: contents)),
     );
   }
 }

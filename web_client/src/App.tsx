@@ -1,3 +1,4 @@
+import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import React, { useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5,7 +6,6 @@ import {
   BrowserRouter,
   Navigate,
   Route,
-  Routes,
   useMatch,
   useLocation,
   useNavigationType,
@@ -40,9 +40,7 @@ const queryClient = new QueryClient({
 
 // Animate only a fresh shelf navigation. Don't transform the actual
 // reading frame or replay the animation on refresh, history or sync.
-function ReaderRoute({ event }: { event: CloudSyncEvent | null }) {
-  const { state } = useLocation();
-  const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
+function ReaderRoute({ event, animate }: { event: CloudSyncEvent | null; animate: boolean }) {
   return (
     <div className={animate ? 'h-full anx-opening' : 'h-full'}>
       <ReaderPage latestRemoteEvent={event} />
@@ -71,6 +69,8 @@ function AuthenticatedApp() {
   const authenticated = Boolean(meQuery.data) && !changed && !revoked;
 
   const reader = useMatch('/read/:bookKey');
+  const { state } = useLocation();
+  const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
   const { connected: sseConnected } = useSyncEvents({
     enabled: authenticated,
     currentDeviceId: meQuery.data?.deviceId,
@@ -131,29 +131,27 @@ function AuthenticatedApp() {
     <ThemeProvider key={meQuery.data?.generation}>
       <div className="flex h-dvh flex-col overflow-hidden">
         <ReadingSyncStatus />
-        <div className="relative min-h-0 flex-1">
-          <Routes>
-            <Route element={<AppShell sseConnected={sseConnected} />}>
-              <Route path="/" element={<BookshelfPage />} />
-              <Route path="/statistics" element={<StatisticsPage />} />
-              <Route path="/ai" element={<AiPage />} />
-              <Route path="/notes" element={<NotesPage />} />
-              <Route
-                path="/settings"
-                element={
-                  <SettingsPage
-                    onLoggedOut={() => {
-                      qc.clear();
-                      window.location.reload();
-                    }}
-                  />
-                }
-              />
-            </Route>
-            <Route path="/read/:bookKey" element={<ReaderRoute event={latestRemoteEvent} />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </div>
+        <ReaderRoutes>
+          <Route element={<AppShell sseConnected={sseConnected} />}>
+            <Route path="/" element={<BookshelfPage />} />
+            <Route path="/statistics" element={<StatisticsPage />} />
+            <Route path="/ai" element={<AiPage />} />
+            <Route path="/notes" element={<NotesPage />} />
+            <Route
+              path="/settings"
+              element={
+                <SettingsPage
+                  onLoggedOut={() => {
+                    qc.clear();
+                    window.location.reload();
+                  }}
+                />
+              }
+            />
+          </Route>
+          <Route path="/read/:bookKey" element={<ReaderRoute event={latestRemoteEvent} animate={animate} />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </ReaderRoutes>
       </div>
     </ThemeProvider>
   );

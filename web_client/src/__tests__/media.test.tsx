@@ -98,18 +98,39 @@ async function player() {
   };
   const host = document.createElement('div');
   const root = createRoot(host);
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={query}>
-        <TtsControlBar bridge={bridge} onClose={() => {}} />
-      </QueryClientProvider>,
-    ),
-  );
+  const render = (closing = false) =>
+    act(async () =>
+      root.render(
+        <QueryClientProvider client={query}>
+          <TtsControlBar bridge={bridge} closing={closing} onClose={() => {}} />
+        </QueryClientProvider>,
+      ),
+    );
+  await render();
   const click = async (name: string) =>
     act(async () => host.querySelector<HTMLButtonElement>('[data-testid=tts-' + name + '-btn]')!.click());
   const close = () => act(async () => root.unmount());
-  return { bridge, local, host, click, close };
+  return { bridge, local, host, click, close, render };
 }
+
+it('aborts pending speech at the start of visual exit and stays stopped when reopened', async () => {
+  const synth = vi.spyOn(api, 'synthesizeTts').mockImplementation(() => new Promise(() => {}));
+  const { host, bridge, click, close, render } = await player();
+  try {
+    await click('play');
+    expect(synth.mock.calls[0][1]!.aborted).toBe(false);
+    await render(true);
+    expect(host.querySelector('[data-speech-bar][data-closing][inert]')).toBeTruthy();
+    expect(synth.mock.calls[0][1]!.aborted).toBe(true);
+    expect(bridge.ttsStop).toHaveBeenCalledOnce();
+    await render(false);
+    expect(host.querySelector('[data-speech-bar][inert]')).toBeNull();
+    expect(synth).toHaveBeenCalledOnce();
+    expect(bridge.ttsNext).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
 
 it('failed online synthesis pauses at this sentence without switching service or advancing', async () => {
   vi.spyOn(api, 'synthesizeTts').mockRejectedValue(new Error('断网'));

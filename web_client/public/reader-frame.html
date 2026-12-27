@@ -266,6 +266,27 @@
           ? target : visibleLocation.cfi;
         origCallHandler('onReadingPosition', { ...visibleLocation, cfi });
       }
+      // A mouse drag inside the chapter can leave a live range without
+      // Foliate seeing pointerup. Recheck after release, never during a drag
+      // or a programmatic selection (search, citation or range expansion).
+      let mouseSelection;
+      function watchMouseSelection(doc) {
+        doc.addEventListener('mousedown', e => {
+          mouseSelection = e.isTrusted && e.button === 0 && doc.getSelection()?.isCollapsed ? { doc } : null;
+        }, true);
+        const finish = e => {
+          const pending = mouseSelection;
+          if (!e.isTrusted || e.button !== 0 || pending?.doc !== doc) return;
+          requestAnimationFrame(() => {
+            if (pending !== mouseSelection) return;
+            mouseSelection = null;
+            if (doc.defaultView?.frameElement?.isConnected && !window.isFootNoteOpen()
+                && doc.getSelection()?.isCollapsed === false) window.showContextMenu();
+          });
+        };
+        doc.addEventListener('mouseup', finish, true);
+        doc.addEventListener('click', finish, true);
+      }
       function watchNavigation() {
         const { renderer, history, isFixedLayout } = window.reader.view;
         let section = isFixedLayout ? renderer.index : renderer.getContents()[0]?.index;
@@ -276,6 +297,7 @@
         };
         function listen(doc) {
           if (!doc) return;
+          if (doc !== document) watchMouseSelection(doc);
           for (const type of ['wheel', 'touchmove'])
             doc.addEventListener(type, markScroll, { passive: true, capture: true });
         }
@@ -317,8 +339,10 @@
         }
         if (name === 'onRelocated') visibleLocation = args[0];
         if (name === 'onThoughtClick') args[0] = aliases.get(args[0]) ?? args[0];
+        if (name === 'onSelectionEnd' || name === 'onSelectionCleared') mouseSelection = null;
         if (name === 'onSelectionEnd' && args[0]?.cfi) {
-          const selection = args[0];
+          // A live DOM Range belongs to the chapter, not the message payload.
+          const { range, ...selection } = args[0];
           const target = textAnchor(selection.cfi, selection.text);
           args[0] = {...selection, cfi: aliases.get(target) ?? target};
         }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/utils/save_img.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -84,6 +86,7 @@ class _ImageViewerState extends State<ImageViewer> {
         }
       },
       child: Stack(
+        fit: StackFit.expand,
         children: [
           PhotoView(
             key: ObjectKey(image),
@@ -91,10 +94,12 @@ class _ImageViewerState extends State<ImageViewer> {
             controller: _controller,
             strictScale: reduced,
             backgroundDecoration: const BoxDecoration(color: Colors.black),
-            loadingBuilder: (context, event) => Center(
+            loadingBuilder: (context, event) => ColoredBox(
+              color: Colors.black,
               child: reduced
-                  ? const Icon(Icons.hourglass_top, color: Colors.white)
-                  : const CircularProgressIndicator(),
+                  ? const Center(
+                      child: Icon(Icons.hourglass_top, color: Colors.white))
+                  : const _ImageLoading(),
             ),
             minScale: PhotoViewComputedScale.contained * 0.8,
             maxScale: PhotoViewComputedScale.covered * 3,
@@ -109,7 +114,11 @@ class _ImageViewerState extends State<ImageViewer> {
                       mainAxisAlignment: MainAxisAlignment.start,
                       children: [
                         IconButton(
-                          onPressed: () => Navigator.pop(context),
+                          onPressed: () {
+                            if (ModalRoute.of(context)?.isCurrent == true) {
+                              Navigator.pop(context);
+                            }
+                          },
                           icon: const Icon(Icons.close, color: Colors.white),
                         ),
                       ],
@@ -148,4 +157,42 @@ class _ImageViewerState extends State<ImageViewer> {
       ),
     );
   }
+}
+
+// Cached or quickly decoded illustrations should have no intermediate icon.
+// A slow decode still needs feedback and the close button remains available.
+class _ImageLoading extends StatefulWidget {
+  const _ImageLoading();
+
+  @override
+  State<_ImageLoading> createState() => _ImageLoadingState();
+}
+
+class _ImageLoadingState extends State<_ImageLoading> {
+  late final Timer _delay;
+  bool _visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _delay = Timer(const Duration(milliseconds: 220), () {
+      setState(() => _visible = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _visible
+      ? const Center(
+          child: SizedBox(
+            width: 88,
+            child: LinearProgressIndicator(color: Colors.white),
+          ),
+        )
+      : const SizedBox.expand();
 }

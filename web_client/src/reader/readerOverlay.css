@@ -1,0 +1,187 @@
+.anx-reader-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  background: rgb(0 0 0 / 22%);
+  transition: opacity 150ms ease-out;
+}
+
+[data-reader-overlay] {
+  overscroll-behavior: contain;
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms cubic-bezier(0.15, 0.7, 0.3, 1);
+}
+[data-reader-overlay='drawer'] {
+  --anx-reader-offset: translateX(100%);
+}
+aside[data-reader-overlay='sheet'] {
+  --anx-reader-offset: translateY(24px);
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 35;
+  width: 100%;
+  max-width: none;
+  height: min(94%, max(50%, 284px));
+  border-radius: 18px 18px 0 0;
+  overflow: hidden;
+}
+aside[data-reader-overlay='sheet'][data-keyboard='true'] {
+  position: fixed;
+  top: var(--anx-keyboard-top);
+  bottom: auto;
+  border-radius: 0;
+}
+@starting-style {
+  .anx-reader-backdrop {
+    opacity: 0;
+  }
+  [data-reader-overlay] {
+    opacity: 0;
+    transform: var(--anx-reader-offset);
+  }
+}
+.anx-reader-backdrop[data-closing] {
+  opacity: 0;
+}
+[data-reader-overlay][data-closing] {
+  pointer-events: none;
+  opacity: 0;
+  transform: var(--anx-reader-offset);
+}
+
+/* Reserve room for the original passage, the close control and the native
+   input. Tool menus and long messages can scroll independently of those. */
+aside[data-reader-overlay='sheet'],
+[data-reader-discussion][data-keyboard='true'] {
+  container: reader-sheet / size;
+}
+[data-reader-discussion][data-keyboard='true'] {
+  position: fixed;
+  inset: var(--anx-keyboard-top) 0 auto;
+}
+[data-reader-discussion][data-keyboard='true'] > .anx-panel {
+  height: 100%;
+  min-height: 0;
+}
+@container reader-sheet (height < 560px) {
+  .anx-thought-quote {
+    flex-shrink: 0;
+    max-height: 22cqh;
+    margin-top: 6px;
+  }
+  .anx-thought-quote > :first-child {
+    -webkit-line-clamp: 2;
+  }
+  .anx-thought-form {
+    display: flex;
+    flex-direction: column;
+    max-height: 58%;
+    overflow: hidden;
+    padding-block: 6px;
+  }
+  .anx-thought-tools {
+    display: block;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .anx-thought-form > :last-child {
+    flex-shrink: 0;
+  }
+  .anx-book-chat > form {
+    flex-shrink: 0;
+    padding-block: 6px;
+  }
+  .anx-book-chat [data-chat-scroll] {
+    min-height: 44px;
+  }
+  .anx-book-chat .anx-chat-tools {
+    min-height: 42px;
+    padding-block: 4px;
+  }
+  .anx-chat-quote {
+    padding: 5px 8px;
+  }
+  .anx-chat-quote > span {
+    -webkit-line-clamp: 2;
+  }
+  .anx-book-chat .anx-message-input :is(textarea, .anx-message-format),
+  .anx-thought-form .anx-message-input :is(textarea, .anx-message-format) {
+    max-height: max(70px, 26cqh);
+  }
+}
+@container reader-sheet (height < 365px) {
+  .anx-thought-heading {
+    padding-block: 3px;
+  }
+  .anx-thought-quote {
+    padding-block: 4px;
+  }
+  .anx-thought-quote > :first-child,
+  .anx-chat-quote > span {
+    -webkit-line-clamp: 1;
+  }
+  .anx-thought-quote > :nth-child(2) {
+    display: none;
+  }
+  .anx-book-chat .anx-chat-tools {
+    max-height: 48px;
+  }
+  .anx-book-chat [data-chat-scroll] {
+    min-height: 28px;
+    padding-block: 4px;
+  }
+  .anx-book-chat > form,
+  .anx-thought-form {
+    padding-block: 3px;
+  }
+}
+
+/* The draft remains reachable without changing EPUB pagination or PDF fit. */
+@media (width < 840px) {
+  .anx-reader-drafts {
+    position: absolute;
+    inset: auto 0 3.5rem;
+    z-index: 19;
+    box-shadow: 0 -2px 6px rgb(0 0 0 / 8%);
+  }
+}
+
+[data-reader-overlay='sheet'] [data-reader-grip] {
+  touch-action: pan-x pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+}
+[data-reader-overlay='sheet'][data-dragging] {
+  transform: translateY(var(--anx-sheet-drag));
+  transition: none;
+}
+.anx-reader-backdrop[data-dragging] {
+  transition: none;
+}
+[data-reader-overlay='sheet'][data-swipe-exit][data-closing] {
+  transform: translateY(100%);
+}
+
+@media (width < 840px) {
+  [data-speech-bar] {
+    transition:
+      opacity 150ms ease-out,
+      transform 150ms ease-out;
+  }
+  @starting-style {
+    [data-speech-bar] {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+  [data-speech-bar][data-closing] {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+@media (width >= 721px) {
+  [data-speech-bar='pdf'] {
+    transition: none;
+  }
+}

@@ -7,6 +7,7 @@ import 'package:anx_reader/service/tts/tts_service.dart' as tts_svc;
 import 'package:anx_reader/widgets/reading_page/widget_title.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/more_settings.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 
@@ -117,7 +118,7 @@ class _TtsWidgetState extends State<TtsWidget> {
                     const Spacer(),
                     GestureDetector(
                       onTap: () {
-                        showModalBottomSheet(
+                        showReaderSheet(
                           context: context,
                           sheetAnimationStyle:
                               MediaQuery.disableAnimationsOf(context)

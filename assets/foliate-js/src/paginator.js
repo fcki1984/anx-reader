@@ -1022,6 +1022,23 @@ export class Paginator extends HTMLElement {
     if (motion.queued) return this.#settle(target, Math.sign(motion.queued), reason,
       0, motion.queued - Math.sign(motion.queued))
   }
+  #inputBlocked = false
+  setInputBlocked(blocked) {
+    this.#inputBlocked = blocked
+    if (!blocked) return
+    this.#onTouchCancel()
+    if (this.#motion) {
+      const { origin, from, scrollProp } = this.#motion
+      this.#stopMotion()
+      // Scrolled mode animates a signed pixel offset, not a page number.
+      if (scrollProp) {
+        this.#container[scrollProp] = from
+        this.#anchorScrollOffset = from
+      } else {
+        this.#preview(origin, 0)
+      }
+    }
+  }
   #onTouchCancel() {
     const state = this.#touchState
     if (!state) return
@@ -1043,6 +1060,7 @@ export class Paginator extends HTMLElement {
     return { x: touch.clientX + (rect?.left ?? 0), y: touch.clientY + (rect?.top ?? 0) }
   }
   #onTouchStart(e) {
+    if (this.#inputBlocked) return
     if (e.touches.length > 1) return this.#onTouchCancel()
     const touch = e.changedTouches[0]
     const start = this.#touchPosition(touch)
@@ -1160,7 +1178,7 @@ export class Paginator extends HTMLElement {
     if (this.scrolled && this.#vertical) offset = -offset
     const from = element[scrollProp]
     if (smooth && this.hasAttribute('animated') && Math.abs(from - offset) >= 1) {
-      const motion = {}
+      const motion = { from, scrollProp }
       this.#motion = motion
       const duration = Math.max(32, Math.min(250, 250 * Math.abs(from - offset) / (size || 1)))
       const done = await animate(motion, from, offset, duration, x => element[scrollProp] = x)

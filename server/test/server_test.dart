@@ -389,10 +389,13 @@ void main() {
     final replies = <Object>[];
     final staleStarted = Completer<void>();
     final staleRelease = Completer<void>();
+    final webStarted = Completer<void>();
+    final webRelease = Completer<void>();
     final delayed = Completer<void>();
     final resume = Completer<void>();
     addTearDown(() {
       if (!staleRelease.isCompleted) staleRelease.complete();
+      if (!webRelease.isCompleted) webRelease.complete();
       if (!delayed.isCompleted) delayed.complete();
       if (!resume.isCompleted) resume.complete();
     });
@@ -407,6 +410,10 @@ void main() {
       final reply = replies.isNotEmpty
           ? replies.removeAt(0)
           : {'error': 'unexpected call'};
+      if (reply is Map && reply['id'] == 'wait-for-search-change') {
+        webStarted.complete();
+        await webRelease.future;
+      }
       if (reply is String && reply.contains('stale-answer')) {
         staleStarted.complete();
         await staleRelease.future;
@@ -818,9 +825,11 @@ void main() {
       'ai': {
         'activeProviderId': 'test',
         'providers': [
-          for (final name in ['test', 'worker'])
+          for (final name in ['test', 'worker', 'disabled'])
             {
               'id': name,
+              if (name == 'worker') 'models': ['review'],
+              if (name == 'disabled') 'enabled': false,
               'name': name,
               'protocol': 'openai',
               'baseUrl': 'http://127.0.0.1:${upstream.port}/v1',
@@ -977,7 +986,58 @@ void main() {
     expect(
         jsonDecode(searchConfig.body)['config']['search']['hasApiKey'], true);
     final webTurn = await saveTurn('internet', 'how was it published?');
+    final worker = jsonEncode(['worker', 'review']);
+    final webGrant = {
+      'webSearch': endpoint,
+      'webAgent': worker,
+      'webTarget':
+          jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai'])
+    };
     final beforeWeb = requests.length;
+    // Old pages could request direct web lookup, or name just a provider.
+    // Neither authorizes a particular model. Reject before calling even the
+    // main model, so the same committed question remains available.
+    for (final invalid in [
+      {'webSearch': endpoint},
+      {'webSearch': endpoint, 'webAgent': 'worker'},
+      {'webSearch': endpoint, 'webAgent': '['},
+      {
+        'webSearch': endpoint,
+        'webAgent': jsonEncode(['worker', 'removed'])
+      },
+      {
+        'webSearch': endpoint,
+        'webAgent': jsonEncode(['missing', 'worker'])
+      },
+      {
+        'webSearch': endpoint,
+        'webAgent': jsonEncode(['disabled', 'disabled'])
+      },
+      {'webAgent': worker},
+      {'webTarget': webGrant['webTarget']},
+    ]) {
+      final result = await post('ai/chat/stream', {...webTurn, ...invalid});
+      expect(result.statusCode, 400,
+          reason: 'Rejected $invalid: ${result.body}');
+      expect(jsonDecode(result.body)['message'], contains('联网'));
+      expect(requests, hasLength(beforeWeb));
+    }
+    for (final stale in [
+      {'webSearch': 'https://different.invalid/search'},
+      {
+        'webTarget': jsonEncode(['https://different.invalid/v1', 'openai'])
+      },
+      {
+        'webTarget':
+            jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'gemini'])
+      },
+      {'revision': 0},
+    ]) {
+      final result =
+          await post('ai/chat/stream', {...webTurn, ...webGrant, ...stale});
+      expect(result.statusCode, 409, reason: 'Stale $stale: ${result.body}');
+      expect(requests, hasLength(beforeWeb));
+    }
     expect(
         (await post('ai/chat/stream', {...webTurn, 'webAgent': 'worker'}))
             .statusCode,
@@ -988,26 +1048,27 @@ void main() {
             .statusCode,
         409);
     expect(requests, hasLength(beforeWeb));
-    replies.addAll([
-      {
-        'choices': [
-          {
-            'message': {
-              'role': 'assistant',
-              'tool_calls': [
-                {
-                  'id': 'web-1',
-                  'type': 'function',
-                  'function': {
-                    'name': 'search_web',
-                    'arguments': '{"query":"public bibliography"}'
-                  }
+    final webCall = {
+      'choices': [
+        {
+          'message': {
+            'role': 'assistant',
+            'tool_calls': [
+              {
+                'id': 'web-1',
+                'type': 'function',
+                'function': {
+                  'name': 'search_web',
+                  'arguments': '{"query":"public bibliography"}'
                 }
-              ]
-            }
+              }
+            ]
           }
-        ]
-      },
+        }
+      ]
+    };
+    replies.addAll([
+      webCall,
       {
         'results': [
           {
@@ -1026,13 +1087,14 @@ void main() {
       sse('{"select":[1]}'),
       sse('public result')
     ]);
-    final webReply = await post('ai/chat/stream',
-        {...webTurn, 'webAgent': 'worker', 'webSearch': endpoint});
+    final webReply = await post('ai/chat/stream', {...webTurn, ...webGrant});
     expect(webReply.body, contains('event: done'), reason: webReply.body);
+    expect(requests[beforeWeb]['model'], 'test');
+    expect(jsonEncode(requests[beforeWeb]['tools']), contains('search_web'));
     expect(paths[beforeWeb + 1], '/search');
     expect(requests[beforeWeb + 1],
         {'query': 'public bibliography', 'max_results': 5});
-    expect(requests[beforeWeb + 2]['model'], 'worker');
+    expect(requests[beforeWeb + 2]['model'], 'review');
     expect(requests[beforeWeb + 2].containsKey('tools'), false);
     expect(jsonEncode(requests[beforeWeb + 2]),
         isNot(contains('private earlier turn')));
@@ -1041,12 +1103,70 @@ void main() {
     expect(jsonEncode(requests.last), isNot(contains('discarded-result')));
     expect(jsonEncode(requests.last), contains('https://source.example/book'));
     expect(jsonEncode(requests.last), isNot(contains('local-fixture-private')));
+    // Reopening on another client never inherits the previous web grant.
+    final otherDevice =
+        await app.auth.issueDeviceToken(deviceName: 'web-b', platform: 'web');
+    final savedWeb = jsonDecode((await http
+                .get(Uri.parse('$baseUrl/api/ai/sessions'), headers: headers))
+            .body)['sessions']
+        .singleWhere((s) => s['id'] == 'internet');
+    expect(savedWeb.containsKey('webSearch'), isFalse);
+    expect(savedWeb.containsKey('webAgent'), isFalse);
+    expect(savedWeb.containsKey('webTarget'), isFalse);
+    final switchedHeaders = {
+      ...headers,
+      'authorization': 'Bearer ${otherDevice.token}'
+    };
+    final otherTurn =
+        await http.put(Uri.parse('$baseUrl/api/ai/sessions/internet'),
+            headers: switchedHeaders,
+            body: jsonEncode({
+              ...savedWeb,
+              'messages': [
+                ...savedWeb['messages'],
+                {'role': 'user', 'content': 'Continue offline', 'id': 'user3'}
+              ],
+            }));
+    expect(otherTurn.statusCode, 200, reason: otherTurn.body);
+    replies.add(sse('no web tool'));
+    final countBeforeSwitch = requests.length;
+    final answerWithoutWeb = await http.post(
+        Uri.parse('$baseUrl/api/ai/chat/stream'),
+        headers: switchedHeaders,
+        body: jsonEncode(
+            {...webTurn, 'revision': jsonDecode(otherTurn.body)['seq']}));
+    expect(answerWithoutWeb.body, contains('event: done'),
+        reason: answerWithoutWeb.body);
+    expect(requests, hasLength(countBeforeSwitch + 1));
+    expect(jsonEncode(requests.last['tools']), isNot(contains('search_web')));
+    expect(requests.last['model'], 'test');
+    // Previous web versions pinned a provider/model pair but no URL for
+    // the agent. Keep that explicit selection and never infer it from a grant.
+    final legacy = await saveTurn('legacy-web', 'old page with a chosen model');
+    replies.add(sse('no need to search'));
+    final oldClient = await post('ai/chat/stream',
+        {...legacy, 'webAgent': worker, 'webSearch': endpoint});
+    expect(oldClient.body, contains('event: done'), reason: oldClient.body);
+    expect(jsonEncode(requests.last['tools']), contains('search_web'));
+    expect(paths.where((path) => path == '/search'), hasLength(1));
+    // The main model can take a while to decide whether to call a tool.
+    // Replacing the service in another tab must invalidate that pending call.
+    final pendingWeb = await saveTurn('pending-web', 'Look this up');
+    replies.add({...webCall, 'id': 'wait-for-search-change'});
+    final inFlight = post('ai/chat/stream', {...pendingWeb, ...webGrant});
+    await webStarted.future.timeout(const Duration(seconds: 5));
+    final priorCalls = requests.length;
     final newSearch = await http.put(Uri.parse('$baseUrl/api/services/config'),
         headers: headers,
         body: jsonEncode({
-          'search': {'baseUrl': 'https://updated.example/search'}
+          'search': {'baseUrl': 'http://127.0.0.1:${upstream.port}/replacement'}
         }));
     expect(jsonDecode(newSearch.body)['config']['search']['hasApiKey'], false);
+    webRelease.complete();
+    final staleWeb = await inFlight;
+    expect(staleWeb.body, contains('event: error'), reason: staleWeb.body);
+    expect(requests, hasLength(priorCalls));
+    expect(paths.where((path) => path == '/search'), hasLength(1));
     final beforeUnavailable = requests.length;
     final next = app.db.nextServerHlc(nodeId: device.deviceId);
     await app.db.writeTxn(() => app.db.upsertPreferenceInTxn(

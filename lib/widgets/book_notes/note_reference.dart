@@ -12,6 +12,8 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reference_preview.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/widgets/book_notes/note_source.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
@@ -93,7 +95,7 @@ Future<NoteReference?> chooseNoteReference(
 
   final data = passages();
   var query = '';
-  return showModalBottomSheet<NoteReference>(
+  return showReaderSheet<NoteReference>(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
@@ -276,7 +278,10 @@ Future<void> previewNotePassage(BuildContext context, NoteReference passage,
                     reader.goToLocation(passage.cfi);
                   } else {
                     // Open from the library or notes view without changing the saved location.
-                    await pushToReadingPage(ref, ctx, book, cfi: passage.cfi);
+                    await pushToReadingPage(ref, ctx, book,
+                        cfi: passage.cfi,
+                        targetText:
+                            noteRangeText(passage.cfi, passage.content));
                     return;
                   }
                   navigator.popUntil((r) => r is! PopupRoute);

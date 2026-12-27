@@ -3,10 +3,11 @@ import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/service/book_player/toc_thought.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart';
+import 'package:anx_reader/widgets/reading_page/toc_outline.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/txt_outline_page.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/epub_outline_page.dart';
+import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -15,7 +16,6 @@ import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 class BookToc extends ConsumerStatefulWidget {
   const BookToc({
@@ -37,41 +37,32 @@ class _BookTocState extends ConsumerState<BookToc>
     with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
-  bool _dirty = true;
-  int _interaction = 0;
-  bool _browsing = false;
-
-  void _manualBrowse() {
-    _interaction++;
-    _pendingScrollKey = null;
-    _browsing = true;
-  }
-
-  final TextEditingController searchBarController = TextEditingController();
-  final ScrollController searchResultsScrollController = ScrollController();
-  List<TocItem> tocItems = const [];
-  List<_VisibleTocEntry> _visibleItems = const [];
-  final Set<String> _expandedItemKeys = {};
-  final ItemScrollController _itemScrollController = ItemScrollController();
-  final ItemPositionsListener _itemPositionsListener =
-      ItemPositionsListener.create();
-  String? _lastAutoScrolledHref;
-  String? _pathHref;
-  List<TocItem> _currentPath = const [];
+  final _outline = TocOutline();
+  final _collapsedResults = <SearchResultModel>{};
+  final searchBarController = TextEditingController();
+  late final ScrollController searchResultsScrollController;
   Object? _countedNotes;
   Map<String, int> _thoughtCounts = const {};
-  String? _pendingScrollKey;
-  bool _pendingScrollAnimated = false;
-  bool _hasRestoredScrollPosition = false;
   bool _titleFilterMode = false;
   String _titleFilterQuery = '';
+  String _lastQuery = '';
+  String _bodyDraft = '';
 
   @override
   void initState() {
     super.initState();
-    searchBarController.text = ref.read(tocSearchProvider).query ?? '';
-    // Add listener to save scroll position
-    searchResultsScrollController.addListener(_saveScrollPosition);
+    _lastQuery = ref.read(tocSearchProvider).query ?? '';
+    searchBarController.text = _lastQuery;
+    searchResultsScrollController = _SearchController(
+      () => ref.read(tocSearchProvider).scrollOffset,
+    )..addListener(_saveScrollPosition);
+  }
+
+  void _showQuery(String text) {
+    searchBarController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
   }
 
   void _saveScrollPosition() {
@@ -89,8 +80,6 @@ class _BookTocState extends ConsumerState<BookToc>
     super.dispose();
   }
 
-  String _keyForItem(TocItem item) => '${item.id}_${item.href}_${item.label}';
-
   bool _openingThoughts = false;
 
   Future<void> _openThoughts(TocThought target, bool hasThoughts) async {
@@ -103,7 +92,9 @@ class _BookTocState extends ConsumerState<BookToc>
       if (!mounted ||
           !player.mounted ||
           player.book.id != book.id ||
-          !identical(player, widget.epubPlayerKey.currentState)) return;
+          !identical(player, widget.epubPlayerKey.currentState)) {
+        return;
+      }
       if (quote == null) throw StateError('No chapter position');
       await showThoughts(context, book, quote,
           write: !hasThoughts, allowAI: true);
@@ -118,296 +109,48 @@ class _BookTocState extends ConsumerState<BookToc>
     }
   }
 
-  List<TocItem>? _findPath(List<TocItem> items, String href) {
-    for (final item in items) {
-      if (item.href == href) {
-        return [item];
-      }
-      final nested = _findPath(item.subitems, href);
-      if (nested != null) {
-        return [item, ...nested];
-      }
-    }
-    return null;
-  }
-
-  void _ensureItemVisible(TocItem item, {bool animated = false}) {
-    if (!mounted) {
-      return;
-    }
-    final path = _findPath(tocItems, item.href);
-    if (path == null) {
-      return;
-    }
-
-    final keysToExpand = <String>{};
-    for (final ancestor in path) {
-      if (ancestor.subitems.isNotEmpty) {
-        final key = _keyForItem(ancestor);
-        if (!_expandedItemKeys.contains(key)) {
-          keysToExpand.add(key);
-        }
+  Map<String, int> _countThoughts(AsyncValue<BookNotesState> value) {
+    final notes = value.valueOrNull;
+    if (notes == null) return const {};
+    if (identical(notes, _countedNotes)) return _thoughtCounts;
+    _countedNotes = notes;
+    final counts = <String, int>{};
+    for (final note in notes.allNotes) {
+      if (!note.hasThought) continue;
+      final id = TocThought.idOf(note.cfi);
+      if (id != null) {
+        counts.update(id, (n) => n + 1, ifAbsent: () => 1);
       }
     }
-
-    final interaction = _interaction;
-    void scheduleScroll() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || interaction != _interaction) return;
-        final key = _keyForItem(item);
-        if (!_itemScrollController.isAttached) {
-          _pendingScrollKey = key;
-          _pendingScrollAnimated = animated;
-          return;
-        }
-        final index = _visibleItems.indexWhere((entry) => entry.key == key);
-        if (index == -1) {
-          _pendingScrollKey = key;
-          _pendingScrollAnimated = animated;
-          return;
-        }
-        _pendingScrollKey = null;
-        _pendingScrollAnimated = false;
-        if (!animated || MediaQuery.disableAnimationsOf(context)) {
-          _itemScrollController.jumpTo(index: index);
-          return;
-        }
-        const duration = Duration(milliseconds: 250);
-        _itemScrollController.scrollTo(
-          index: index,
-          duration: duration,
-          curve: Curves.easeInOut,
-          alignment: 0.0,
-        );
-      });
-    }
-
-    if (keysToExpand.isNotEmpty) {
-      setState(() {
-        _dirty = true;
-        _expandedItemKeys.addAll(keysToExpand);
-      });
-    }
-    scheduleScroll();
-  }
-
-  void _scrollToCurrent({bool animated = false}) {
-    final currentHref = widget.epubPlayerKey.currentState?.chapterHref ?? '';
-    if (currentHref.isEmpty) {
-      return;
-    }
-    final path = _findPath(tocItems, currentHref);
-    if (path == null || path.isEmpty) {
-      return;
-    }
-    _ensureItemVisible(path.last, animated: animated);
-  }
-
-  void _toggleExpanded(TocItem item) {
-    _manualBrowse();
-    _dirty = true;
-    final key = _keyForItem(item);
-    setState(() {
-      if (_expandedItemKeys.contains(key)) {
-        _expandedItemKeys.remove(key);
-      } else {
-        _expandedItemKeys.add(key);
-      }
-    });
-  }
-
-  void _pruneExpandedKeys(List<TocItem> items) {
-    final validKeys = <String>{};
-
-    void collect(List<TocItem> children) {
-      for (final child in children) {
-        final key = _keyForItem(child);
-        validKeys.add(key);
-        if (child.subitems.isNotEmpty) {
-          collect(child.subitems);
-        }
-      }
-    }
-
-    collect(items);
-    _expandedItemKeys.removeWhere((key) => !validKeys.contains(key));
-  }
-
-  List<_VisibleTocEntry> _buildVisibleItems(List<TocItem> items,
-      {bool includeCollapsed = false}) {
-    final entries = <_VisibleTocEntry>[];
-
-    void visit(List<TocItem> nodes, List<TocItem> ancestors) {
-      for (final node in nodes) {
-        final key = _keyForItem(node);
-        final isExpanded = _expandedItemKeys.contains(key);
-        entries.add(
-          _VisibleTocEntry(
-            item: node,
-            key: key,
-            target: TocThought([...ancestors, node]),
-            isExpanded: isExpanded,
-          ),
-        );
-        if (node.subitems.isNotEmpty && (isExpanded || includeCollapsed)) {
-          visit(node.subitems, [...ancestors, node]);
-        }
-      }
-    }
-
-    visit(items, const []);
-    return entries;
-  }
-
-  void _fulfillPendingScrollIfPossible() {
-    if (!mounted) {
-      return;
-    }
-    final pendingKey = _pendingScrollKey;
-    if (pendingKey == null) {
-      return;
-    }
-    if (!_itemScrollController.isAttached) {
-      return;
-    }
-
-    final index = _visibleItems.indexWhere((entry) => entry.key == pendingKey);
-    if (index == -1) {
-      return;
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      if (_pendingScrollKey != pendingKey ||
-          !_itemScrollController.isAttached) {
-        return;
-      }
-      _pendingScrollKey = null;
-      final animate =
-          _pendingScrollAnimated && !MediaQuery.disableAnimationsOf(context);
-      _pendingScrollAnimated = false;
-      if (!animate) {
-        _itemScrollController.jumpTo(index: index);
-        return;
-      }
-      const duration = Duration(milliseconds: 250);
-      _itemScrollController.scrollTo(
-        index: index,
-        duration: duration,
-        curve: Curves.easeInOut,
-        alignment: 0.0,
-      );
-    });
+    // A book without chapter discussions needn't rebuild the visible rows
+    // when the unrelated note list finishes loading.
+    return _thoughtCounts = counts.isEmpty ? const {} : counts;
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final items = ref.watch(bookTocProvider);
-    if (!identical(items, tocItems)) {
-      tocItems = items;
-      _dirty = true;
-      _interaction++;
-      _pendingScrollKey = null;
-      _lastAutoScrolledHref = null;
-      _pathHref = null;
-      _pruneExpandedKeys(tocItems);
+    // Saving a search offset should not rebuild the drawer on every pixel.
+    final (query, searchResults, showSearchProgress, progress) = ref.watch(
+      tocSearchProvider
+          .select((s) => (s.query, s.results, s.isSearching, s.progress)),
+    );
+    final currentQuery = query ?? '';
+    if (searchResults.isEmpty) _collapsedResults.clear();
+    if (_lastQuery != currentQuery) {
+      _bodyDraft = _lastQuery = currentQuery;
+      _collapsedResults.clear();
+      if (!_titleFilterMode) _showQuery(currentQuery);
     }
-    if (_dirty) {
-      _visibleItems = _buildVisibleItems(tocItems);
-      _dirty = false;
-    }
-    _fulfillPendingScrollIfPossible();
-    final tocSearchState = ref.watch(tocSearchProvider);
-    final currentQuery = tocSearchState.query ?? '';
-    if (!_titleFilterMode && searchBarController.text != currentQuery) {
-      searchBarController.value = TextEditingValue(
-        text: currentQuery,
-        selection: TextSelection.collapsed(offset: currentQuery.length),
-      );
-    }
-    final isSearchActive = tocSearchState.isActive;
-    final titleFilter = _titleFilterQuery.trim().toLowerCase();
-    final titleEntries = _titleFilterMode
-        ? _buildVisibleItems(tocItems, includeCollapsed: titleFilter.isNotEmpty)
-            .where((entry) =>
-                titleFilter.isEmpty ||
-                entry.item.label.toLowerCase().contains(titleFilter))
-            .toList()
-        : _visibleItems;
-    final searchResults = tocSearchState.results;
-    final showSearchProgress = tocSearchState.isSearching;
-    final progressValue = tocSearchState.progress <= 0.0
-        ? null
-        : tocSearchState.progress.clamp(0.0, 1.0);
-
-    // Restore scroll position when search results are available (only once)
-    if (isSearchActive &&
-        searchResults.isNotEmpty &&
-        !_hasRestoredScrollPosition &&
-        tocSearchState.scrollOffset > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && searchResultsScrollController.hasClients) {
-          final targetOffset = tocSearchState.scrollOffset.clamp(
-            0.0,
-            searchResultsScrollController.position.maxScrollExtent,
-          );
-          searchResultsScrollController.jumpTo(targetOffset);
-          _hasRestoredScrollPosition = true;
-        }
-      });
-    }
-
-    // Reset the flag when search becomes inactive
-    if (!isSearchActive && _hasRestoredScrollPosition) {
-      _hasRestoredScrollPosition = false;
-    }
-
+    final isSearchActive = currentQuery.isNotEmpty;
+    final progressValue = progress <= 0.0 ? null : progress.clamp(0.0, 1.0);
     final currentHref = widget.epubPlayerKey.currentState?.chapterHref ?? '';
-    if (currentHref != _pathHref) {
-      _pathHref = currentHref;
-      _currentPath = currentHref.isEmpty
-          ? const []
-          : (_findPath(tocItems, currentHref) ?? const []);
-    }
-    final currentPath = _currentPath;
-
-    if (!_browsing &&
-        !_titleFilterMode &&
-        !isSearchActive &&
-        currentHref.isNotEmpty &&
-        currentHref != _lastAutoScrolledHref &&
-        currentPath.isNotEmpty) {
-      _lastAutoScrolledHref = currentHref;
-      final interaction = _interaction;
-      final target = currentPath.last;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
-        if (interaction == _interaction) _ensureItemVisible(target);
-      });
-    }
-
-    final selectedKeys = currentPath.map(_keyForItem).toSet();
     final currentState = widget.epubPlayerKey.currentState;
     Map<String, int> counts = const {};
-    if (!isSearchActive && currentState != null) {
-      final notes =
-          ref.watch(bookNotesControllerProvider(currentState.book)).valueOrNull;
-      if (notes != null && !identical(notes, _countedNotes)) {
-        _countedNotes = notes;
-        _thoughtCounts = <String, int>{};
-        for (final note in notes.allNotes) {
-          if (!note.hasThought) continue;
-          final id = TocThought.idOf(note.cfi);
-          if (id != null)
-            _thoughtCounts.update(id, (n) => n + 1, ifAbsent: () => 1);
-        }
-      }
-      if (notes != null) counts = _thoughtCounts;
+    if ((_titleFilterMode || !isSearchActive) && currentState != null) {
+      counts = ref.watch(bookNotesControllerProvider(currentState.book)
+          .select(_countThoughts));
     }
     final currentProgress = currentState == null
         ? ''
@@ -416,7 +159,13 @@ class _BookTocState extends ConsumerState<BookToc>
     var locatingButton = IconButton(
       icon: const Icon(Icons.my_location),
       onPressed: () {
-        _scrollToCurrent(animated: true);
+        setState(() {
+          if (_titleFilterMode) {
+            _titleFilterQuery = '';
+            searchBarController.clear();
+          }
+          _outline.locate();
+        });
       },
     );
 
@@ -425,16 +174,14 @@ class _BookTocState extends ConsumerState<BookToc>
         _titleFilterMode ? l10n.tocFilterModeTitles : l10n.tocFilterModeBody;
     final modeSwitch = PopupMenuButton<bool>(
       tooltip: modeLabel,
+      popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       onSelected: (titles) {
         setState(() {
+          if (!_titleFilterMode) _bodyDraft = searchBarController.text;
           _titleFilterMode = titles;
-          final value = titles
-              ? _titleFilterQuery
-              : (ref.read(tocSearchProvider).query ?? '');
-          searchBarController.value = TextEditingValue(
-            text: value,
-            selection: TextSelection.collapsed(offset: value.length),
-          );
+          _showQuery(titles ? _titleFilterQuery : _bodyDraft);
         });
       },
       itemBuilder: (_) => [
@@ -443,7 +190,10 @@ class _BookTocState extends ConsumerState<BookToc>
       ],
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Text(modeLabel),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text(modeLabel),
+          const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+        ]),
       ),
     );
     var searchBox = SizedBox(
@@ -463,7 +213,10 @@ class _BookTocState extends ConsumerState<BookToc>
                     if (_titleFilterMode) {
                       setState(() {
                         _titleFilterQuery = '';
-                        if (isSearchActive) _titleFilterMode = false;
+                        if (isSearchActive) {
+                          _titleFilterMode = false;
+                          _showQuery(_bodyDraft);
+                        }
                       });
                     } else {
                       widget.epubPlayerKey.currentState?.clearSearch();
@@ -502,11 +255,20 @@ class _BookTocState extends ConsumerState<BookToc>
           child: searchResults.isEmpty
               ? const SizedBox()
               : ListView.builder(
+                  key: ValueKey(currentQuery),
                   controller: searchResultsScrollController,
                   itemCount: searchResults.length,
                   itemBuilder: (context, index) {
-                    return searchResultWidget(
-                      searchResult: searchResults[index],
+                    final result = searchResults[index];
+                    return _searchResultWidget(
+                      context: context,
+                      isExpanded: !_collapsedResults.contains(result),
+                      onToggle: () => setState(() {
+                        if (!_collapsedResults.remove(result)) {
+                          _collapsedResults.add(result);
+                        }
+                      }),
+                      searchResult: result,
                       hideAppBarAndBottomBar: widget.hideAppBarAndBottomBar,
                       epubPlayerKey: widget.epubPlayerKey,
                       closeDrawer: widget.closeDrawer,
@@ -542,40 +304,35 @@ class _BookTocState extends ConsumerState<BookToc>
       !_titleFilterMode && isSearchActive
           ? searchResult
           : Expanded(
-              child: ScrollablePositionedList.builder(
-                itemScrollController: _itemScrollController,
-                itemPositionsListener: _itemPositionsListener,
-                itemCount: titleEntries.length,
-                itemBuilder: (context, index) {
-                  final entry = titleEntries[index];
-                  final tocItem = entry.item;
-                  final key = entry.key;
-                  final isSelected = selectedKeys.contains(key);
-                  final isCurrentLeaf =
-                      currentHref == tocItem.href && tocItem.subitems.isEmpty;
-
-                  final count = counts[entry.target.id] ?? 0;
+              child: _outline.build(
+                items: items,
+                currentHref: currentHref,
+                filter: _titleFilterMode ? _titleFilterQuery : '',
+                itemBuilder:
+                    (context, tocItem, ancestors, selected, expanded, toggle) {
+                  late final target = TocThought([...ancestors, tocItem]);
+                  final count = counts.isEmpty ? 0 : counts[target.id] ?? 0;
                   final href = TocThought.firstHref(tocItem);
                   return TocItemWidget(
                     tocItem: tocItem,
-                    depth: entry.target.path.length - 1,
+                    depth: ancestors.length,
                     thoughtCount: count,
                     onThoughts: currentState == null
                         ? null
-                        : () => _openThoughts(entry.target, count > 0),
-                    isExpanded: entry.isExpanded,
-                    isSelected: isSelected,
-                    showProgress:
-                        isCurrentLeaf && currentState?.customNavigation != true,
+                        : () => _openThoughts(target, count > 0),
+                    isExpanded: expanded,
+                    isSelected: selected,
+                    showProgress: selected &&
+                        currentHref == tocItem.href &&
+                        tocItem.subitems.isEmpty &&
+                        currentState?.customNavigation != true,
                     progressText: currentProgress,
-                    onToggle: tocItem.subitems.isEmpty
-                        ? null
-                        : () => _toggleExpanded(tocItem),
-                    onTap: href == null
+                    onToggle: toggle,
+                    onTap: href == null || currentState == null
                         ? null
                         : () {
                             widget.hideAppBarAndBottomBar(false);
-                            widget.epubPlayerKey.currentState!.goToHref(href);
+                            currentState.goToHref(href);
                             widget.closeDrawer();
                           },
                   );
@@ -583,90 +340,89 @@ class _BookTocState extends ConsumerState<BookToc>
               ),
             ),
     );
-    return Listener(
-        onPointerDown: (_) => _manualBrowse(),
-        onPointerSignal: (_) => _manualBrowse(),
-        child: Column(children: columnChildren));
+    return Column(children: columnChildren);
   }
 }
 
-Widget searchResultWidget({
+// Full-text results detach while the title filter is showing. Read the
+// current query's offset on each attachment, including the first frame back.
+class _SearchController extends ScrollController {
+  _SearchController(this._readOffset) : super(keepScrollOffset: false);
+  final double Function() _readOffset;
+  @override
+  double get initialScrollOffset => _readOffset();
+}
+
+Widget _searchResultWidget({
+  required BuildContext context,
+  required bool isExpanded,
+  required VoidCallback onToggle,
   required SearchResultModel searchResult,
   required Function hideAppBarAndBottomBar,
   required GlobalKey<EpubPlayerState> epubPlayerKey,
   required VoidCallback closeDrawer,
 }) {
-  bool isExpanded = true;
   TextStyle matchStyle = TextStyle(
-    color: Theme.of(navigatorKey.currentContext!).colorScheme.primary,
+    color: Theme.of(context).colorScheme.primary,
     fontWeight: FontWeight.bold,
   );
   TextStyle prePostStyle = const TextStyle(
     color: Colors.grey,
   );
-  return StatefulBuilder(
-    builder: (context, setState) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextButton(
-            onPressed: () {
-              setState(() {
-                isExpanded = !isExpanded;
-              });
-            },
-            child: Row(
-              children: [
-                Flexible(child: Text(searchResult.label)),
-                isExpanded
-                    ? const Icon(Icons.expand_less)
-                    : const Icon(Icons.expand_more),
-                // const Spacer(),
-                Text(
-                  searchResult.subitems.length.toString(),
-                  style: const TextStyle(color: Colors.grey),
-                ),
-              ],
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      TextButton(
+        onPressed: onToggle,
+        child: Row(
+          children: [
+            Flexible(child: Text(searchResult.label)),
+            isExpanded
+                ? const Icon(Icons.expand_less)
+                : const Icon(Icons.expand_more),
+            Text(
+              searchResult.subitems.length.toString(),
+              style: const TextStyle(color: Colors.grey),
             ),
-          ),
-          if (isExpanded)
-            for (var subItem in searchResult.subitems)
-              FilledContainer(
-                margin: EdgeInsets.only(bottom: 5),
-                width: double.infinity,
-                padding: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-                radius: 10,
-                child: InkWell(
-                  onTap: () async {
-                    await previewReaderMatchAndResume(
-                      context,
-                      searchResult.label,
-                      subItem,
-                      onResume: () async {
-                        hideAppBarAndBottomBar(false);
-                        final navigated = await epubPlayerKey.currentState
-                                ?.goToCfiVerified(subItem.cfi, subItem.match) ??
-                            false;
-                        if (!navigated || !context.mounted) return false;
-                        closeDrawer();
-                        return true;
-                      },
-                    );
+          ],
+        ),
+      ),
+      if (isExpanded)
+        for (var subItem in searchResult.subitems)
+          FilledContainer(
+            margin: EdgeInsets.only(bottom: 5),
+            width: double.infinity,
+            padding: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+            radius: 10,
+            child: InkWell(
+              onTap: () async {
+                await previewReaderMatchAndResume(
+                  context,
+                  searchResult.label,
+                  subItem,
+                  onResume: () async {
+                    hideAppBarAndBottomBar(false);
+                    final navigated = await epubPlayerKey.currentState
+                            ?.goToCfiVerified(subItem.cfi, subItem.match) ??
+                        false;
+                    if (!navigated || !context.mounted) return false;
+                    closeDrawer();
+                    return true;
                   },
-                  child: RichText(
-                    text: TextSpan(
-                      children: [
-                        TextSpan(text: subItem.pre, style: prePostStyle),
-                        TextSpan(text: subItem.match, style: matchStyle),
-                        TextSpan(text: subItem.post, style: prePostStyle),
-                      ],
-                    ),
-                  ),
+                );
+              },
+              child: RichText(
+                text: TextSpan(
+                  children: [
+                    TextSpan(text: subItem.pre, style: prePostStyle),
+                    TextSpan(text: subItem.match, style: matchStyle),
+                    TextSpan(text: subItem.post, style: prePostStyle),
+                  ],
                 ),
               ),
-        ],
-      );
-    },
+            ),
+          ),
+    ],
   );
 }
 
@@ -696,104 +452,115 @@ class TocItemWidget extends StatelessWidget {
   final VoidCallback? onThoughts;
   final int thoughtCount;
 
-  TextStyle _baseStyle(BuildContext context) => TextStyle(
-        fontSize: 15,
-        color: Theme.of(context).colorScheme.onSurface,
-      );
-
-  TextStyle _selectedStyle(BuildContext context) => TextStyle(
-        fontSize: 16,
-        color: Theme.of(context).colorScheme.primary,
-        fontWeight: FontWeight.bold,
-      );
-
   @override
   Widget build(BuildContext context) {
-    final labelStyle =
-        isSelected ? _selectedStyle(context) : _baseStyle(context);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final labelStyle = theme.textTheme.labelLarge!.copyWith(
+      color: isSelected ? colors.primary : colors.onSurface,
+      fontSize: isSelected ? 16 : 15,
+      fontWeight: isSelected ? FontWeight.bold : null,
+    );
     final percentageStyle =
-        (isSelected ? _selectedStyle(context) : _baseStyle(context))
-            .copyWith(fontSize: 14, fontWeight: FontWeight.w300);
+        labelStyle.copyWith(fontSize: 14, fontWeight: FontWeight.w300);
+    const bubble = Icon(Icons.chat_bubble_outline_rounded, size: 20);
+    final showCount = thoughtCount > 0 &&
+        (Prefs().prefs.getBool('showThoughtCounts') ?? true);
 
     return Column(
       children: [
-        ConstrainedBox(
-          constraints: BoxConstraints(minHeight: showProgress ? 60 : 40),
-          child: Padding(
-            padding:
-                EdgeInsetsDirectional.only(start: depth.clamp(0, 3) * 16.0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (tocItem.subitems.isNotEmpty)
-                  IconButton(
-                    padding: const EdgeInsets.all(0),
-                    icon: Icon(
-                      isExpanded ? Icons.expand_less : Icons.expand_more,
-                      size: 32,
-                    ),
-                    onPressed: onToggle,
-                  )
-                else if (depth > 0)
-                  const SizedBox(width: 48),
-                Expanded(
-                  child: TextButton(
-                    onPressed: onTap,
-                    style: const ButtonStyle(
-                      alignment: Alignment.centerLeft,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                tocItem.label.trim(),
-                                style: labelStyle,
-                              ),
-                              if (showProgress)
+        Padding(
+          padding: EdgeInsetsDirectional.only(start: depth.clamp(0, 3) * 12.0),
+          child: Row(
+            children: [
+              if (tocItem.subitems.isNotEmpty)
+                IconButton(
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    isExpanded ? Icons.expand_less : Icons.expand_more,
+                    size: 32,
+                  ),
+                  onPressed: onToggle,
+                )
+              else if (depth > 0)
+                // Align leaf titles with the parent title, leaving the full
+                // 48-pixel tap target on actual expansion controls.
+                const SizedBox(width: 36),
+              Expanded(
+                child: Semantics(
+                  selected: isSelected,
+                  button: true,
+                  enabled: onTap != null,
+                  child: InkWell(
+                    onTap: onTap,
+                    borderRadius: BorderRadius.circular(24),
+                    child: Container(
+                      constraints:
+                          BoxConstraints(minHeight: showProgress ? 60 : 48),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        runAlignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (!showProgress)
+                            Text(tocItem.label.trim(), style: labelStyle)
+                          else
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(tocItem.label.trim(), style: labelStyle),
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(
-                                        Icons.keyboard_arrow_right_rounded,
-                                        size: 18),
-                                    Flexible(child: Text(progressText)),
+                                    Icon(Icons.keyboard_arrow_right_rounded,
+                                        color: colors.primary, size: 18),
+                                    Flexible(
+                                      child: Text(progressText,
+                                          style: theme.textTheme.labelLarge!
+                                              .copyWith(
+                                            color: colors.primary,
+                                          )),
+                                    ),
                                   ],
                                 ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          tocItem.percentage,
-                          style: percentageStyle,
-                        ),
-                      ],
+                              ],
+                            ),
+                          Text(tocItem.percentage, style: percentageStyle),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-                if (onThoughts != null)
-                  IconButton(
-                    tooltip: tocItem.href.isEmpty && tocItem.subitems.isNotEmpty
+              ),
+              if (onThoughts != null)
+                Semantics(
+                  button: true,
+                  child: Tooltip(
+                    message: tocItem.href.isEmpty && tocItem.subitems.isNotEmpty
                         ? L10n.of(context).tocThoughtsContainer
                         : L10n.of(context).tocThoughts,
-                    onPressed: onThoughts,
-                    icon: Badge.count(
-                      count: thoughtCount,
-                      isLabelVisible: thoughtCount > 0 &&
-                          (Prefs().prefs.getBool('showThoughtCounts') ?? true),
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      textColor: Theme.of(context).colorScheme.onPrimary,
-                      child: const Icon(Icons.chat_bubble_outline_rounded,
-                          size: 20),
+                    child: InkResponse(
+                      onTap: onThoughts,
+                      child: SizedBox.square(
+                        dimension: 48,
+                        child: Center(
+                          child: showCount
+                              ? Badge.count(
+                                  count: thoughtCount,
+                                  backgroundColor: colors.primary,
+                                  textColor: colors.onPrimary,
+                                  child: bubble,
+                                )
+                              : bubble,
+                        ),
+                      ),
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
         Divider(
@@ -805,18 +572,4 @@ class TocItemWidget extends StatelessWidget {
       ],
     );
   }
-}
-
-class _VisibleTocEntry {
-  const _VisibleTocEntry({
-    required this.item,
-    required this.key,
-    required this.target,
-    required this.isExpanded,
-  });
-
-  final TocItem item;
-  final String key;
-  final TocThought target;
-  final bool isExpanded;
 }

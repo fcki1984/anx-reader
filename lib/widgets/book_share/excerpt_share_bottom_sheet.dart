@@ -14,6 +14,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_card.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:anx_reader/widgets/show_loading.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -401,7 +402,7 @@ Future<void> showExcerptShareBottomSheet({
   required String excerpt,
   String? chapter,
 }) async {
-  await showModalBottomSheet(
+  await showReaderSheet(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,

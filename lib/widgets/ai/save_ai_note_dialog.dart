@@ -6,6 +6,8 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart'
+    show showReaderSheet;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -78,7 +80,7 @@ Future<bool> showSaveAiReplyToNoteSheet({
   bool changed = false;
 
   try {
-    final saved = await showModalBottomSheet<bool>(
+    final saved = await showReaderSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(

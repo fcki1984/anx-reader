@@ -447,13 +447,28 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     --dart-define="EPUB_FOCUS_TEST=$(epub_fixture test/epub_focus_test.html)" \
     --dart-define="EPUB_ANNOTATION_TEST=$(epub_fixture test/epub_annotation_translation_test.html)" \
     --dart-define="EPUB_NARRATION_TEST=$(epub_fixture test/epub_narration_test.html)" \
-    --dart-define="EPUB_SENTENCE_TEST=$(epub_fixture test/epub_sentence_test.html)" |
+    --dart-define="EPUB_SENTENCE_TEST=$(epub_fixture test/epub_sentence_test.html)" | {
+    directory_steps=""
     while IFS= read -r line; do
       printf '%s\n' "$line"
       if [[ "$motion" == true && "$line" == *ANX_PANEL_HIDE_IME* ]]; then
         adb shell input keyevent KEYCODE_BACK </dev/null
-      elif [[ "$motion" == true && "$line" == *ANX_PANEL_REVERSE_IME* ]]; then
+      elif [[ "$motion" == true && "$line" == *ANX_PANEL_CLOSE_SHEET* ]]; then
         adb shell input keyevent KEYCODE_BACK </dev/null
+      elif [[ "$back_gesture" == true && "$line" == *ANX_DIRECTORY_BEGIN* ]]; then
+        directory_steps+=" begin"
+        adb shell cmd overlay enable-exclusive com.android.internal.systemui.navbar.gestural </dev/null
+        for setting in "${ime_settings[@]}"; do
+          adb shell settings put "${setting%:*}" "${setting#*:}" 1 </dev/null
+        done
+      elif [[ "$back_gesture" == true && "$line" == *"Android reader: PASS fast, slow, cancel, scrim and next independent turn"* ]]; then
+        directory_steps+=" pass"
+      elif [[ "$back_gesture" == true && "$line" == *ANX_DIRECTORY_DONE* ]]; then
+        directory_steps+=" done"
+        restore_ime_settings
+      elif [[ "$back_gesture" == true && "$line" =~ ANX_READER_SWIPE[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+) ]]; then
+        adb shell input swipe "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" 380 </dev/null
+        directory_steps+=" page"
       elif [[ "$back_gesture" == true && "$line" =~ ANX_BACK_SWIPE[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([a-z]+) ]]; then
         x1="${BASH_REMATCH[1]}"
         y1="${BASH_REMATCH[2]}"
@@ -467,7 +482,13 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
           echo "::error::API 36 navigation_mode=$nav_mode (expected gestural mode 2 for predictive back check)"
           exit 1
         fi
-        adb shell input swipe "$x1" "$y1" "$x2" "$y2" 240 </dev/null
+        case "$stage" in
+          fast) swipe_ms=105 ;;
+          slow|cancel) swipe_ms=760 ;;
+          *) swipe_ms=240 ;;
+        esac
+        adb shell input swipe "$x1" "$y1" "$x2" "$y2" "$swipe_ms" </dev/null
+        case "$stage" in fast|slow|cancel) directory_steps+=" $stage" ;; esac
         echo "API 36 sent real edge back swipe ($x1,$y1 -> $x2,$y2) for $stage"
         sleep 0.5
         adb logcat -d -t 200 -s CoreBackPreview WindowOnBackDispatcher </dev/null | tail -10 || true
@@ -571,6 +592,14 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
+    if [[ "$back_gesture" == true && "$ONLY_TTS" == true ]]; then
+      if [[ "$directory_steps" != " begin fast slow cancel page pass done" ]]; then
+        echo "::error::API 36 incomplete directory checks:$directory_steps" >&2
+        exit 1
+      fi
+      echo "API 36 directory checks:$directory_steps"
+    fi
+  }
   if [[ "$ONLY_TTS" == true ]]; then
     echo "Android emulator narration integration test PASSED!"
     exit 0

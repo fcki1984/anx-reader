@@ -1,11 +1,12 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/search_result_model.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 
 Future<bool?> previewReaderMatch(
     BuildContext context, String chapter, SearchResultSubitemModel match) {
   final l = L10n.of(context);
-  return showModalBottomSheet<bool>(
+  return showReaderSheet<bool>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,

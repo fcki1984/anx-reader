@@ -3,6 +3,7 @@ import { TtsControlBar } from './TtsControlBar';
 
 type Highlight = { page: number; start: number; end: number };
 interface Props {
+  closing?: boolean;
   page: number;
   total: number;
   goToPage: (p: number) => void;
@@ -110,6 +111,7 @@ export function PdfTtsControl(props: Props) {
       key={revision.current}
       bridge={bridge}
       backRef={props.backRef}
+      closing={props.closing}
       section="页"
       onClose={props.onClose}
       initialCfi={revision.current === 0 ? props.initialOffset?.toString() : undefined}

@@ -5,10 +5,13 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
+import 'package:anx_reader/widgets/reading_page/toc_outline.dart';
 import 'package:flutter/material.dart';
 
 Future<Book?> chooseReference(BuildContext context, Book book) {
-  return showModalBottomSheet<Book>(
+  return showReaderSheet<Book>(
       context: context,
       sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
@@ -138,16 +141,10 @@ class _ReferencePickerState extends State<ReferencePicker> {
 }
 
 Future<TocItem?> chooseReferenceChapter(
-    BuildContext context, List<TocItem> toc, String href) {
-  Iterable<TocItem> flatten(List<TocItem> items) sync* {
-    for (final item in items) {
-      yield item;
-      yield* flatten(item.subitems);
-    }
-  }
-
-  final chapters = flatten(toc).toList();
-  return showModalBottomSheet<TocItem>(
+    BuildContext context, List<TocItem> toc, String href,
+    {ReaderDrawerGuard? guard}) {
+  final outline = TocOutline(expandAll: true);
+  return showReaderSheet<TocItem>(
       context: context,
       sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
@@ -155,22 +152,26 @@ Future<TocItem?> chooseReferenceChapter(
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-          child: FractionallySizedBox(
-              heightFactor: .7,
-              child: ListView.builder(
-                  itemCount: chapters.length,
-                  itemBuilder: (_, i) {
-                    final chapter = chapters[i];
-                    return ListTile(
-                        contentPadding: EdgeInsetsDirectional.only(
-                            start: 18 + 14.0 * chapter.level.clamp(0, 5),
-                            end: 14),
-                        title: Text(chapter.label),
-                        selected: chapter.href == href,
-                        enabled: chapter.href.isNotEmpty,
-                        onTap: () => Navigator.pop(ctx, chapter));
-                  }))));
+      builder: (ctx) {
+        final content = SafeArea(
+            child: FractionallySizedBox(
+                heightFactor: .7,
+                child: outline.build(
+                    items: toc,
+                    currentHref: href,
+                    itemBuilder:
+                        (_, chapter, ancestors, selected, expanded, toggle) {
+                      return ListTile(
+                          contentPadding: EdgeInsetsDirectional.only(
+                              start: 18 + 14.0 * chapter.level.clamp(0, 5),
+                              end: 14),
+                          title: Text(chapter.label),
+                          selected: selected && chapter.href == href,
+                          enabled: chapter.href.isNotEmpty,
+                          onTap: () => Navigator.pop(ctx, chapter));
+                    })));
+        return guard?.surface(content, modal: true) ?? content;
+      });
 }
 
 /// Keep both platform views mounted when the device rotates or a menu opens.

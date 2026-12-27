@@ -1,5 +1,6 @@
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/models/thought_thread.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -26,14 +27,18 @@ import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
+import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/widgets/book_notes/thought_undo.dart';
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/reader_keyboard.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/excerpt_menu.dart';
@@ -185,6 +190,9 @@ void main() {
         ['1', '1-1', '1-2', '1-3', '2']);
     expect(thread.visible({a.thoughtId!}).map((row) => row.post), [a, b]);
     expect(thread.ancestors(d), [a, c, d]);
+    expect(thread.parentOf(d), c);
+    final otherPassage = BookNote.fromDb(c.toMap())..cfi = 'test:elsewhere';
+    expect(ThoughtThread([a, otherPassage, d]).parentOf(d), isNull);
     await expectLater(bookNoteDao.changeThought(c, 'edit', removeReplies: []),
         throwsStateError);
     await bookNoteDao.changeThought(c, 'edit', removeReplies: [d]);
@@ -489,7 +497,7 @@ void main() {
   });
 
   testWidgets(
-      '216 sending and opening a comment menu keep the input connected and the next draft intact',
+      'Writing waits for a tap and sending or opening a menu keeps the next draft',
       (tester) async {
     tester.view.physicalSize = const Size(390, 840);
     tester.view.devicePixelRatio = 1;
@@ -509,14 +517,36 @@ void main() {
     await tester.tap(find.text('Write'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.testTextInput.isVisible, isFalse);
+    final field = find.byType(TextField);
+    final sheet = find.byType(ThoughtSheet);
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    expect(find.text(quote.selectedText!), findsOneWidget);
+    for (int i = 0; i < 10; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.testTextInput.isVisible, isFalse);
+    }
+    await tester.pumpAndSettle();
+    final initialTop = tester.getTopLeft(sheet).dy;
+    expect(initialTop, closeTo(840 / 2 + 28, 1));
+    await tester.tap(field);
+    await tester.pump();
     expect(tester.testTextInput.isVisible, isTrue);
-    expect(ModalRoute.of(tester.element(find.byType(ThoughtSheet)))!
-        .animation!.isCompleted, isFalse);
+    expect(tester.getTopLeft(sheet).dy, initialTop);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    addTearDown(() => ReaderKeyboard.motion.value = null);
     tester.testTextInput.log.clear();
     tester.testTextInput.enterText('Early draft');
     for (final (ms, inset) in [
-      (16, 8.0), (8, 24.0), (32, 90.0), (33, 180.0),
-      (16, 235.0), (32, 275.0), (52, 296.0), (80, 300.0),
+      (16, 8.0),
+      (8, 24.0),
+      (32, 90.0),
+      (33, 180.0),
+      (16, 235.0),
+      (32, 275.0),
+      (52, 296.0),
+      (80, 300.0),
     ]) {
       tester.view.viewInsets = FakeViewPadding(bottom: inset);
       await tester.pump(Duration(milliseconds: ms));
@@ -532,8 +562,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     await tester.pumpAndSettle();
-    final field = find.byType(TextField);
-    final sheet = find.byType(ThoughtSheet);
+    ReaderKeyboard.motion.value = (upper: 300, visible: true);
+    await tester.pump();
     expect(tester.getTopLeft(sheet).dy, 28);
     await tester.enterText(field, '216 test message');
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -560,9 +590,212 @@ void main() {
         isNot(contains('TextInput.hide')));
     expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
     tester.view.viewInsets = FakeViewPadding.zero;
+    ReaderKeyboard.motion.value = (upper: 300, visible: false);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sheet).dy, 28);
+    expect(tester.getTopLeft(sheet).dy, initialTop);
     expect(tester.widget<TextField>(field).controller!.text, 'next draft');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Back returns a multiline draft to half height and drag cancellation leaves it in place',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => ReaderKeyboard.motion.value = null);
+    final original = quote.copyWith(
+        cfi: 'test:bottom-selection',
+        selectedText:
+            'Across the water a lighthouse catches the evening light.');
+    final selection = ReadingSelection(original, (_, __) async {
+      fail('Opening the composer or handling Back must not adjust the passage');
+    }, bounds: const Rect.fromLTWH(16, 736, 320, 32));
+    final reading = ScrollController(initialScrollOffset: 420);
+    addTearDown(reading.dispose);
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: ListView.builder(
+            controller: reading,
+            itemCount: 60,
+            itemExtent: 52,
+            itemBuilder: (context, index) => index == 22
+                ? TextButton(
+                    onPressed: () => showThoughts(
+                        context, Book.mock(), original,
+                        write: true, selection: selection, allowAI: true),
+                    child: const Text('Write here'))
+                : Text('Line $index'),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final entry = find.text('Write here');
+    final entryRect = tester.getRect(entry);
+    expect(entryRect.top, greaterThan(700));
+    final panel = find.byType(ReaderPanel);
+    final field = find.byType(TextField);
+    final grip = find.byKey(const ValueKey('reader-panel-grip'));
+    Future<void> open() async {
+      await tester.tap(entry);
+      await tester.pump();
+      for (int i = 0;
+          i < 15 && find.byType(SelectionScopeBar).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(all);
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(tester.getTopLeft(panel).dy, closeTo(422, 1));
+      expect(find.text(original.selectedText!).hitTestable(), findsOneWidget);
+      expect(reading.offset, 420);
+    }
+
+    await open();
+    await tester.tap(field);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+    ReaderKeyboard.motion.value = (upper: 312, visible: null);
+    for (final (ms, inset) in [
+      (8, 24.0),
+      (16, 80.0),
+      (41, 204.0),
+      (16, 312.0)
+    ]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pump(Duration(milliseconds: ms));
+      expect(844 - inset - tester.getBottomLeft(field).dy,
+          inInclusiveRange(0, 12));
+      expect(reading.offset, 420);
+    }
+    ReaderKeyboard.motion.value = (upper: 312, visible: true);
+    await tester.pump();
+    expect(tester.getTopLeft(panel).dy, closeTo(0, 1));
+    final lines = List.generate(12, (i) => 'Thought $i');
+    final draft = lines.join('\n');
+    for (var i = 1; i <= lines.length; i++) {
+      final text = lines.take(i).join('\n');
+      tester.testTextInput.enterText(text);
+      await tester.pumpAndSettle();
+      final editable =
+          tester.state<EditableTextState>(find.byType(EditableText));
+      final caret = editable.renderEditable
+          .getLocalRectForCaret(TextPosition(offset: text.length));
+      final cursor = editable.renderEditable.localToGlobal(caret.bottomCenter);
+      expect(tester.getRect(field).contains(cursor), isTrue, reason: 'line $i');
+      expect(cursor.dy, lessThan(844 - 312), reason: 'line $i');
+    }
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(panel, findsOneWidget);
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    ReaderKeyboard.motion.value = (upper: 312, visible: null);
+    for (final inset in [248.0, 168.0, 88.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget<TextField>(field).controller!.text, draft);
+      expect(reading.offset, 420);
+    }
+    ReaderKeyboard.motion.value = (upper: 312, visible: false);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(panel).dy, closeTo(422, 1));
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    final lastLine = editable.renderEditable
+        .getLocalRectForCaret(TextPosition(offset: draft.length));
+    expect(
+        tester.getRect(field).contains(
+            editable.renderEditable.localToGlobal(lastLine.bottomCenter)),
+        isTrue);
+    final drag = await tester.startGesture(tester.getCenter(grip));
+    await drag.moveBy(const Offset(0, 26));
+    await drag.moveBy(const Offset(0, 70));
+    await tester.pump();
+    expect(tester.getTopLeft(panel).dy, greaterThan(460));
+    await drag.cancel();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(panel).dy, closeTo(422, 1));
+    expect(tester.widget<TextField>(field).controller!.text, draft);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(tester.getRect(entry), entryRect);
+    await open();
+    expect(tester.widget<TextField>(field).controller!.text, draft);
+    await tester.drag(grip, const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(tester.getRect(entry), entryRect);
+    await open();
+    expect(tester.widget<TextField>(field).controller!.text, draft);
+    await tester.tapAt(const Offset(80, 90));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(entry.hitTestable(), findsOneWidget);
+    expect(tester.getRect(entry), entryRect);
+  });
+
+  testWidgets('A short window keeps the passage and a scrollable editor',
+      (tester) async {
+    tester.view.physicalSize = const Size(280, 540);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final passage = quote.copyWith(cfi: 'test:small-window');
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh', 'CN'),
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: ReaderPanel(
+                child: ThoughtSheet(
+              book: Book.mock(),
+              quote: passage,
+              selection: ReadingSelection(passage, (_, __) async => null),
+              write: true,
+              allowAI: true,
+            )),
+          ),
+        ),
+      ),
+    ));
+    for (int i = 0; i < 10; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.text(passage.selectedText!).hitTestable(), findsOneWidget);
+    final field = find.byType(TextField);
+    const draft = '到岸前\n他转身望向\n海上的灯塔。';
+    await tester.enterText(field, draft);
+    for (final (size, inset) in [
+      (const Size(280, 540), 280.0),
+      (const Size(568, 280), 180.0),
+      (const Size(640, 320), 246.0),
+      (const Size(320, 480), 0.0),
+    ]) {
+      tester.view.physicalSize = size;
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.widget<TextField>(field).controller!.text, draft);
+      expect(size.height - inset - tester.getBottomLeft(field).dy,
+          inInclusiveRange(0, 12));
+      expect(field.hitTestable(), findsOneWidget);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -672,6 +905,147 @@ void main() {
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
   });
+
+  const sent = 'Draft A';
+  for (final (change, text, attach) in [
+    ('new text', 'Draft B', false),
+    ('text and reference', 'Draft B', true),
+    ('reference only', null, true),
+    ('same text again', sent, false),
+    ('no change', null, false),
+  ]) {
+    testWidgets('a delayed submission cannot erase a reopened draft: $change',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final book = Book.mock();
+      final passage = quote.copyWith(cfi: 'test:delayed:$change');
+      final attachment = quote.copyWith(
+          cfi: 'test:delayed:attachment', selectedText: 'New reference');
+      final field = find.byType(TextField);
+      final entry = find.text('Write here');
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('en'),
+          home: Scaffold(
+              body: Builder(
+                  builder: (context) => TextButton(
+                        onPressed: () =>
+                            showThoughts(context, book, passage, write: true),
+                        child: const Text('Write here'),
+                      ))),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      stageNoteReference(tester.element(entry), book, attachment);
+      final staged = stagedNoteReferences.first;
+      addTearDown(() => removeStagedNoteReference(staged));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      Future<void> open() async {
+        await tester.tap(entry);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      Future<void> settle() async {
+        for (int i = 0; i < 10; i++) {
+          await tester.runAsync(all);
+          await tester.pump(const Duration(milliseconds: 30));
+          if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await open();
+      await settle();
+      await tester.enterText(field, sent);
+      await tester.pump();
+      // Hold the real, temporary SQLite connection until the second sheet
+      // has written its draft. The write must not finish by chance.
+      late final Completer<void> release;
+      late final Future<void> hold;
+      await tester.runAsync(() async {
+        final entered = Completer<void>();
+        release = Completer<void>();
+        final db = await DBHelper().database;
+        hold = db.transaction((_) async {
+          entered.complete();
+          await release.future;
+        });
+        await entered.future;
+      });
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await hold;
+        for (final n in (await all()).where((n) => n.cfi == passage.cfi)) {
+          await bookNoteDao.changeThought(n, null);
+        }
+      });
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+      expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+          isNull);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThoughtSheet), findsNothing);
+
+      final reopened = text != null || attach;
+      if (reopened) {
+        // The second sheet can edit its local draft even before SQLite responds.
+        await open();
+        expect(tester.widget<TextField>(field).controller!.text, sent);
+        if (text != null) {
+          if (text == sent) await tester.enterText(field, 'Draft B');
+          await tester.enterText(field, text);
+          await tester.pump();
+        }
+        if (attach) {
+          await tester.tap(find.byIcon(Icons.add_link_rounded));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.tap(find.text('New reference'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.byType(NoteReferenceTile), findsOneWidget);
+        }
+      }
+      await tester.runAsync(() async {
+        release.complete();
+        await hold;
+      });
+      await settle();
+      final saved = (await tester.runAsync(all))!
+          .singleWhere((note) => note.cfi == passage.cfi);
+      expect(saved.readerNote, sent);
+      expect(saved.reference, isNull);
+      if (reopened) {
+        await tester.tap(find.byType(CloseButton));
+        await tester.pumpAndSettle();
+      }
+      await open();
+      await settle();
+      expect(tester.widget<TextField>(field).controller!.text,
+          reopened ? text ?? sent : '');
+      expect(find.byType(NoteReferenceTile),
+          attach ? findsOneWidget : findsNothing);
+      if (attach) {
+        expect(
+            tester
+                .widget<NoteReferenceTile>(find.byType(NoteReferenceTile))
+                .passage
+                .cfi,
+            attachment.cfi);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('Scrolling during save cancels the pending jump to a new post',
       (tester) async {
     const anchor = 'test:manual-scroll';
@@ -680,8 +1054,11 @@ void main() {
     await tester.runAsync(() async {
       for (int i = 0; i < 16; i++) {
         await bookNoteDao.addThought(
-            bookId: book.id, cfi: anchor, content: 'An idea',
-            chapter: 'A', text: 'Old thought $i');
+            bookId: book.id,
+            cfi: anchor,
+            content: 'An idea',
+            chapter: 'A',
+            text: 'Old thought $i');
       }
     });
     addTearDown(() async {
@@ -713,11 +1090,14 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
     }
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty);
     expect(list.hitTestable(), findsOneWidget);
     expect(tester.getTopLeft(list).dy, closeTo(before, 1));
-    expect((await tester.runAsync(all))!.any((n) =>
-        n.cfi == anchor && n.readerNote == 'Read earlier posts'), isTrue);
+    expect(
+        (await tester.runAsync(all))!.any(
+            (n) => n.cfi == anchor && n.readerNote == 'Read earlier posts'),
+        isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -832,6 +1212,148 @@ void main() {
         await bookNoteDao.changeThought(n, null);
       }
     });
+  });
+
+  testWidgets(
+      'Follow-ups link to the actual reply and the last branch stays under the finger',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const anchor = 'test:follow-up';
+    final passage = quote.copyWith(cfi: anchor);
+    Future<BookNote> create(String text, {BookNote? parent, bool ai = false}) =>
+        bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: passage.selectedText!,
+          chapter: 'A',
+          text: text,
+          ai: ai,
+          replyTo: parent?.thoughtId,
+          expectedParent: parent,
+        );
+    final source = await tester.runAsync(() async {
+      for (int i = 0; i < 4; i++) {
+        await create('Earlier post $i');
+      }
+      final root = await create('The last branch');
+      final target =
+          await create('Look at the coastline.', parent: root, ai: true);
+      for (int i = 0; i < 8; i++) {
+        await create('Another reply $i', parent: root);
+      }
+      return (root: root, target: target);
+    });
+    final root = source!.root;
+    final target = source.target;
+    addTearDown(() async {
+      for (final n in (await all()).where((n) => n.cfi == anchor)) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(body: ThoughtSheet(book: Book.mock(), quote: passage)),
+      ),
+    ));
+    for (var i = 0; i < 30 && find.text('Post 1').evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+    final list = find.byType(ScrollablePositionedList);
+    void jump(int index, double alignment) => tester
+        .widget<ScrollablePositionedList>(list)
+        .itemScrollController!
+        .jumpTo(index: index, alignment: alignment);
+    jump(4, .11);
+    await tester.pumpAndSettle();
+    final branch = find.byKey(ValueKey('thought-branch-${root.thoughtId}'));
+    final targetPost = find.byKey(ValueKey('thought-post-${target.id}'));
+    final replyButton =
+        find.byKey(ValueKey('thought-reply-${target.thoughtId}'));
+    expect(find.byKey(ValueKey('thought-target-${target.thoughtId}')),
+        findsNothing);
+    final replyLeft = tester.getTopLeft(targetPost).dx;
+    await tester.tap(replyButton);
+    await tester.pumpAndSettle();
+    const followUp = 'Why the coastline?';
+    await tester.enterText(find.byType(TextField), followUp);
+    await tester.pump();
+    await tester.tap(find.byType(FilledButton));
+    for (var i = 0;
+        i < 30 &&
+            find
+                .descendant(
+                    of: list, matching: find.text(followUp, findRichText: true))
+                .evaluate()
+                .isEmpty;
+        i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+    final saved = (await tester.runAsync(all))!
+        .singleWhere((post) => post.readerNote == followUp);
+    expect(saved.replyTo, target.thoughtId);
+    expect(saved.replyTo, isNot(root.thoughtId));
+    final marker = find.byKey(ValueKey('thought-target-${saved.thoughtId}'));
+    expect(marker, findsOneWidget);
+    expect(marker.hitTestable(), findsOneWidget,
+        reason:
+            'marker ${tester.getRect(marker)}, list ${tester.getRect(list)}');
+    expect(find.descendant(of: marker, matching: find.text('Replying to 5-1')),
+        findsOneWidget);
+    expect(find.descendant(of: marker, matching: find.text(target.readerNote!)),
+        findsNothing);
+    expect(
+        tester.getTopLeft(find.byKey(ValueKey('thought-post-${saved.id}'))).dx,
+        replyLeft);
+    await tester.enterText(find.byType(TextField), 'Keep this draft');
+    await tester.tap(marker);
+    await tester.pumpAndSettle();
+    expect(find.text('5-1').hitTestable(), findsOneWidget);
+    expect(
+        tester.getTopLeft(targetPost).dy,
+        inInclusiveRange(
+            tester.getTopLeft(list).dy, tester.getTopLeft(list).dy + 90));
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Keep this draft');
+    await tester.pump(const Duration(seconds: 2));
+
+    // The branch is last in a long list. Removing its replies must not cause
+    // the list to clamp to its new end and move the button to the bottom.
+    jump(4, .11);
+    await tester.pumpAndSettle();
+    final y = tester.getCenter(branch).dy;
+    for (final hide in [true, false]) {
+      await tester.tap(branch);
+      await tester.pump();
+      expect(tester.getCenter(branch).dy, closeTo(y, 1));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(branch).dy, closeTo(y, 1));
+      expect(replyButton, hide ? findsNothing : findsOneWidget);
+    }
+    tester.view.physicalSize = const Size(280, 540);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    jump(14, .01);
+    await tester.pumpAndSettle();
+    final label = find.descendant(of: marker, matching: find.byType(RichText));
+    expect(
+        tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse,
+        reason: 'The target number must remain visible on narrow screens');
+    expect(marker.hitTestable(), findsOneWidget);
+    await tester.tap(marker);
+    await tester.pumpAndSettle();
+    expect(find.text('5-1').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(

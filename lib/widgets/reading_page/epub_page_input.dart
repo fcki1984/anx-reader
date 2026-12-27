@@ -60,5 +60,10 @@ class EpubPageInput {
     return false;
   }
 
-  void dispose() => _timer?.cancel();
+  void cancel() {
+    _timer?.cancel();
+    _delta = 0;
+  }
+
+  void dispose() => cancel();
 }

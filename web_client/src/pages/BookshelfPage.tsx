@@ -1,5 +1,5 @@
 import { useAnxTheme } from '../theme/ThemeContext';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -17,7 +17,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { rememberShelf, shelfPosition } from '../reader/readerReturn';
 import { api, requestJson } from '../api/client';
 import type { CloudBook, CloudGroup } from '../api/types';
 import { coverWidth } from '../components/ShelfAppearance';
@@ -65,14 +66,18 @@ export function BookshelfPage() {
   const { prefs: theme, reduceMotion } = useAnxTheme();
   const navigate = useNavigate(),
     client = useQueryClient();
+  const { key } = useLocation();
+  const [saved] = useState(() => shelfPosition(key));
+  const pendingReturn = useRef(saved);
+  const shelf = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [trash, setTrash] = useState(false),
-    [format, setFormat] = useState('all'),
-    [query, setQuery] = useState(''),
-    [status, setStatus] = useState('');
-  const [group, setGroup] = useState(''),
-    [tags, setTags] = useState<string[]>([]),
-    [more, setMore] = useState(false);
+    [format, setFormat] = useState(saved?.format ?? 'all'),
+    [query, setQuery] = useState(saved?.query ?? ''),
+    [status, setStatus] = useState(saved?.status ?? '');
+  const [group, setGroup] = useState(saved?.group ?? ''),
+    [tags, setTags] = useState<string[]>(saved?.tags ?? []),
+    [more, setMore] = useState(saved?.more ?? false);
   const [failures, setFailures] = useState<ImportFailure[]>([]);
   const [orderDraft, setOrderDraft] = useState<{ folder: CloudGroup; books: CloudBook[] }>();
   const [detail, setDetail] = useState<CloudBook | null>(null),
@@ -81,7 +86,7 @@ export function BookshelfPage() {
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false),
-    [limit, setLimit] = useState(72),
+    [limit, setLimit] = useState(saved?.limit ?? 72),
     [target, setTarget] = useState('');
   const booksQuery = useQuery({
     queryKey: ['books', { showTrash: trash }],
@@ -139,11 +144,32 @@ export function BookshelfPage() {
             (format === 'all' || (format === 'comic') === (b.format === 'cbz')),
         )
       : undefined;
+  const waiting = booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading ||
+    (!prefs.ready && !prefs.failed);
+  useLayoutEffect(() => {
+    const saved = pendingReturn.current;
+    const container = shelf.current;
+    if (!saved || !container || waiting) return;
+    const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
+      .find((el) => el.dataset.book === saved.bookKey);
+    // A book sorted by recent reading may have moved to the first row.
+    // In that case preserve the part of the shelf that was being browsed.
+    const top = card && saved.top != null
+      ? container.scrollTop + card.getBoundingClientRect().top - saved.top
+      : saved.scrollTop;
+    container.scrollTop = Math.abs(top - saved.scrollTop) < container.clientHeight ? top : saved.scrollTop;
+    pendingReturn.current = undefined;
+  }, [waiting]);
+  const filterKey = JSON.stringify([trash, group, status, format, query, tags]);
+  const lastFilter = useRef(filterKey);
   useEffect(() => {
+    if (filterKey === lastFilter.current) return;
+    lastFilter.current = filterKey;
+    pendingReturn.current = undefined;
     setLimit(72);
     setSelection(null);
     setTarget('');
-  }, [trash, group, status, format, query, tags]);
+  }, [filterKey]);
   function clear() {
     setQuery('');
     setStatus('');
@@ -185,8 +211,16 @@ export function BookshelfPage() {
       setDetail(b);
       return;
     }
+    const container = shelf.current!;
+    const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
+      .find((el) => el.dataset.book === b.bookKey)?.getBoundingClientRect();
+    const shelfPage = rememberShelf(key, {
+      status, format, query, group, tags, more, limit,
+      scrollTop: container.scrollTop, bookKey: b.bookKey,
+      top: card && card.bottom > 0 && card.top < innerHeight ? card.top : undefined,
+    });
     navigate('/read/' + encodeURIComponent(b.bookKey), {
-      state: { animateOpen: theme.openBookAnimation && !reduceMotion },
+      state: { shelfPage, animateOpen: theme.openBookAnimation && !reduceMotion },
     });
   }
   function change(b: CloudBook) {
@@ -325,6 +359,8 @@ export function BookshelfPage() {
   };
   return (
     <div
+      ref={shelf}
+      data-return-loading={waiting || undefined}
       className="h-full overflow-y-auto px-4 pb-8 text-sm sm:px-6"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {

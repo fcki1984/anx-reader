@@ -22,6 +22,7 @@ import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
 import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -70,7 +71,7 @@ class _BookItemState extends ConsumerState<BookItem> {
 
   Future<void> _open() async {
     if (_opening) return;
-    _opening = true;
+    setState(() => _opening = true);
     final book = widget.book;
     try {
       if (!File(book.fileFullPath).existsSync()) {
@@ -91,7 +92,7 @@ class _BookItemState extends ConsumerState<BookItem> {
       }
       await pushToReadingPage(ref, context, book, heroTag: _heroTag);
     } finally {
-      _opening = false;
+      if (mounted) setState(() => _opening = false);
     }
   }
 
@@ -211,9 +212,19 @@ class _BookItemState extends ConsumerState<BookItem> {
       ),
       child: BookCover(book: book, radius: 5),
     );
-    final cover = animateBookOpening(context)
-        ? Hero(tag: _heroTag, child: artwork)
-        : artwork;
+    Widget cover = artwork;
+    if (animateBookOpening(context)) {
+      cover = Hero(tag: _heroTag, child: artwork);
+      if (_opening && defaultTargetPlatform == TargetPlatform.android) {
+        final transition = ModalRoute.of(context)?.secondaryAnimation;
+        if (transition != null) {
+          cover = ScaleTransition(
+            scale: Tween(begin: 1.0, end: 1.06).animate(transition),
+            child: cover,
+          );
+        }
+      }
+    }
     final title = Text(
       book.title,
       maxLines: 2,

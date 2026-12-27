@@ -1,16 +1,20 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { useReaderTouch } from './useReaderTouch';
 
 export function ReferenceDialog({
   title,
   children,
   onClose,
+  guardReaderTouch = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  guardReaderTouch?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const { held, release } = useReaderTouch(guardReaderTouch);
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -20,7 +24,16 @@ export function ReferenceDialog({
     <dialog
       ref={ref}
       aria-label={title}
-      onCancel={onClose}
+      onCancel={(event) => {
+        if (!held.current) return onClose();
+        // Keep the native dialog in the top layer so neither book receives
+        // the end of the edge gesture that dismissed its table of contents.
+        event.preventDefault();
+        release.current = (end) => {
+          if (end.cancelable) end.preventDefault();
+          onClose();
+        };
+      }}
       className="m-auto flex max-h-[85dvh] w-[min(94vw,32rem)] flex-col rounded-2xl bg-[var(--anx-surface)] p-4 text-sm text-[var(--anx-on-surface)] shadow-xl backdrop:bg-black/35"
     >
       <div className="flex items-center justify-between">

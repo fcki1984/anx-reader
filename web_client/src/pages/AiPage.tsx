@@ -14,7 +14,7 @@ import { compressBranch, visibleMessages } from '../api/context';
 import { BranchPicker, MessageExtras, SessionDetails, TurnResults, ToolSteps } from '../components/ConversationDetails';
 import { InteractiveReply } from '../components/InteractiveReply';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
-import { ReadingTools, builtinRoles, type TurnOptions } from '../components/ReadingTools';
+import { ReadingTools, builtinRoles, conversationTools, type TurnOptions } from '../components/ReadingTools';
 import { CitationPreview } from '../components/CitationPreview';
 import { useChatDraft } from '../api/useChatDraft';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -41,7 +41,7 @@ import {
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { SkillGuide, EnableSkill } from '../components/SkillChoices';
-import { api, libraryStorageKey } from '../api/client';
+import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, rememberAiTab, rememberChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
 import type { AiChatMessage, AiCitation, AiSession, CloudBook } from '../api/types';
@@ -375,6 +375,11 @@ export function AiPage() {
     const retry = resend?.retryMessageId;
     const content = resend?.content ?? refs.question(draft);
     if (unavailable || (!resend && composer.stale) || !content.trim() || staleBranch || streaming || compressing || activeSession?.readOnly) return;
+    const tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
+    if (typeof tools === 'string') {
+      setErrorMsg(tools);
+      return;
+    }
     setErrorMsg(null);
 
     const sid = activeSession?.id || `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -455,7 +460,7 @@ export function AiPage() {
           bookKey: selectedBookKey || undefined,
           scope,
           roleId,
-          ...options,
+          ...tools,
           discussionGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey
               ? selectedBookKey : undefined,
           replyGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey && options.replyGrant === selectedBookKey
@@ -519,6 +524,8 @@ export function AiPage() {
       );
     } catch (err) {
       if ((err as Error).name !== 'AbortError' && !ac.signal.aborted) {
+        if (err instanceof ApiError && ['search_changed', 'web_agent_changed', 'bad_agent'].includes(err.code))
+          void queryClient.invalidateQueries({ queryKey: ['servicesConfig'] });
         setErrorMsg(String((err as Error).message || err));
       }
     } finally {
@@ -917,7 +924,10 @@ export function AiPage() {
             notesScope={scope === 'notes'}
               conversation
               options={options}
-              change={setOptions}
+              change={(next) => {
+                if (next.webSearch !== options.webSearch || next.webAgent !== options.webAgent) setErrorMsg(null);
+                setOptions(next);
+              }}
               hasBook={!!selectedBookKey}
               format={bookMap.get(selectedBookKey)?.format}
               disabled={streaming || staleBranch || !!activeSession?.readOnly}
