@@ -79,9 +79,24 @@ class Reader:
         self.process = process
         self.node_count = 0
         self.window = wait("foreground Flutter window", self.find_window)
-        win32gui.ShowWindow(self.window.handle, win32con.SW_MAXIMIZE)
         self.window.set_focus()
         time.sleep(0.8)
+        # Enable Flutter accessibility before the first window resize.
+        self.window.descendants()
+        win32gui.ShowWindow(self.window.handle, win32con.SW_RESTORE)
+        win32gui.MoveWindow(self.window.handle, 16, 8, 976, 672, True)
+        time.sleep(0.5)
+
+    def refresh(self):
+        # If Windows still exposes the preceding page, re-query UIA after
+        # a one-pixel resize. Never replay a click on the preceding page.
+        self.foreground()
+        rect = self.window.rectangle()
+        win32gui.MoveWindow(self.window.handle, 16, 8, 975 if rect.width()==976 else 976, 672, True)
+        time.sleep(0.4)
+        self.window = self.find_window()
+        require(self.window, "No Flutter window after refresh")
+        self.foreground()
 
     def alive(self):
         # PowerShell owns the first process. Later launches use subprocess.Popen.
@@ -129,37 +144,50 @@ class Reader:
                 raw = getattr(element, "CurrentHelpText", "") or ""
             labels = [" ".join(raw.split()), *(line.strip() for line in raw.splitlines())]
             if label == "Sync":
-                if "Sync" in labels:
+                if "Sync" in labels or ("Anx Cloud" in raw and "Export/Import" in raw):
                     return node
                 continue
             if any(name == label or name.startswith((label + " ", label + ",")) or
-                   (label in ("Using this device’s library", "Connect to a cloud library",
-                              "Sign in again or change cloud library", "Use the local library on next launch")
-                    and label in name) or
-                   (label == "Cloud connection enabled" and label in name)
+                   (label in ("Cloud connection enabled", "Using this device’s library",
+                              "Connect to a cloud library", "Use the local library on next launch",
+                              "Sign in again or change cloud library") and label in name)
                    for name in labels):
                 return node
 
     def element(self, label):
         try:
-            return wait("UI " + label, lambda: self.find(label),20)
+            for _ in range(2):
+                node = self.find(label)
+                if node:
+                    print("PASS UI", label, flush=True)
+                    return node
+                time.sleep(0.35)
+            print("Refresh UIA for",label,flush=True)
+            self.refresh()
+            return wait("UI " + label, lambda: self.find(label), 15)
         except RuntimeError as error:
-            visible = self.window.descendants()
-            matches = [(x.element_info.control_type, x.is_visible(), x.is_enabled(), str(x.rectangle()))
-                       for x in visible if label in (x.element_info.name or "")]
             known = ("Sync", "Theme", "Appearance", "Reading", "Cloud connection enabled",
                      "Using this device’s library", "Using the cloud library", "Cloud copies on this device",
                      "Sync preferences", "Connect to a cloud library", "Preview cloud library", "Sync details",
-                     "Switch to cover view", "Settings", "Sign in again or change cloud library")
-            # No labels, field values, or screenshots. Only static fixture states.
-            print("Visible state flags", [idx for idx,name in enumerate(known) if self.find(name)], flush=True)
-            raise RuntimeError(f"{error}. Tree nodes: {self.node_count}, candidate controls: {matches}") from None
+                     "Switch to cover view", "Settings", "Sign in again or change cloud library","Export/Import",
+                     "Anx Cloud", "Comic reading", "Narrate", "Translation","Bookshelf","Statistics", "Notes",
+                     "Book indexes", "Restart", "Search", "Continue", "Login", "Backup", "Skip",
+                     "Use the local library", "Use this device", "Incorrect", "failed", "Reading preferences")
+            for n in self.window.descendants():
+                try:
+                    e=n.element_info
+                    state=(e.name or "") + " " + (getattr(e.element, "CurrentHelpText","") or "")
+                    flags=[i for i,k in enumerate(known) if k in state]
+                    r=n.rectangle()
+                    if flags or r.width()>0 and r.height()>0:
+                        print("UIA",e.control_type,n.is_visible(),n.is_enabled(),r,"static",flags)
+                except (COMError, ElementNotFoundError): pass
+            raise RuntimeError(f"{error}. Visible tree nodes: {self.node_count}") from None
 
     def click(self, label):
         node = self.element(label)
         self.foreground()
-        if label in ("Settings", "Sync"):
-            print("Desktop target", label, node.element_info.control_type, node.rectangle(), flush=True)
+        print("Desktop target", label, node.element_info.control_type, node.rectangle(), flush=True)
         node.click_input()
         time.sleep(0.5)
 
@@ -201,60 +229,8 @@ class Reader:
                 win32clipboard.CloseClipboard()
 
     def sync_settings(self):
-        # Wait until the actual settings list opens, not just the shelf's Sync tooltip.
-        import re
-        import win32api
-        def state():
-            log=profile/"anx_reader.log"
-            errors=([line for line in log.read_text(encoding="utf-8",errors="replace").splitlines()
-                     if line.startswith("SEVERE")] if log.exists() else [])
-            for line in errors[-2:]:
-                # Only known categories and locations, no messages or arbitrary data.
-                print("Error class",re.findall(r"[a-zA-Z]{1,28}(?:Exception|Error)",line)[:4],
-                      "locations",re.findall(r"(?:[a-z_]+\.dart:\d+|#[0-4]\s+[a-zA-Z_.]+)",line)[:5])
-            dc=win32gui.GetDC(0)
-            try:
-                sample=[win32gui.GetPixel(dc,x,y) for y in range(50,665,7) for x in range(138,945,7)]
-            finally:
-                win32gui.ReleaseDC(0,dc)
-            print("Synthetic cover samples",sample.count(0x9320de),"screen colors",len(set(sample)),
-                  "cursor",win32api.GetCursorPos(),"display",win32api.GetSystemMetrics(0),
-                  win32api.GetSystemMetrics(1),"tree",len(self.window.descendants()),
-                  "shelf",bool(self.find("Sync details")),"categories",bool(self.find("Appearance")),
-                  "errors",len(errors),flush=True)
-        for attempt in range(4):
-            node=self.element("Settings")
-            self.foreground()
-            r=node.rectangle()
-            xy=((r.left+r.right)//2, r.top+16)
-            print("Settings rail",r, "window",self.window.rectangle(),"attempt",attempt,flush=True)
-            if attempt==0:
-                state()
-                win32api.SetCursorPos(xy)
-                time.sleep(0.25)
-                self.foreground()
-                print("On app",win32gui.GetAncestor(win32gui.WindowFromPoint(xy),2)==self.window.handle)
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN,0,0,0,0)
-                time.sleep(0.08)
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP,0,0,0,0)
-            elif attempt==1:
-                node.click_input()
-            elif attempt==2:
-                win32gui.ShowWindow(self.window.handle,win32con.SW_RESTORE)
-                win32gui.MoveWindow(self.window.handle,12,10,940,630,True)
-                time.sleep(0.8)
-                if self.find("Appearance"): break
-                self.click("Settings")
-            else:
-                if self.find("Switch to cover view"):
-                    self.click("Switch to cover view")
-                    print("Toggled shelf",bool(self.find("Switch to list view")),flush=True)
-                    if self.find("Switch to list view"): self.click("Switch to list view")
-                self.click("Settings")
-            time.sleep(0.5)
-            state()
-            if self.find("Appearance"): break
-        assert self.find("Appearance"),"Windows settings list did not appear"
+        self.click("Settings")
+        self.element("Appearance")
         self.click("Sync")
 
     def login(self, info, password, again=False):
