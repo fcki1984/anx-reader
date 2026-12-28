@@ -9,7 +9,7 @@ on:
         type: boolean
         default: true
       build_windows:
-        description: "Build Windows packages (.zip portable + .exe installer)"
+        description: "Build Windows EXE + ZIP. Turn both platform builds off for browser/cloud checks only."
         required: false
         type: boolean
         default: true
@@ -655,7 +655,8 @@ jobs:
 
   browser-handoff:
     needs: meta
-    if: ${{ inputs.build_android && inputs.build_windows }}
+    # Both platforms for delivery, neither for a standalone browser/cloud check.
+    if: ${{ inputs.build_android == inputs.build_windows }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -679,7 +680,7 @@ jobs:
           dart run build_runner build --delete-conflicting-outputs
           (cd server && dart pub get --enforce-lockfile)
           pnpm --dir web_client install --frozen-lockfile
-      - name: Exercise the Linux cloud server with the PDF, OCR and MOBI tools
+      - name: Prepare PDF, OCR and MOBI tools for the cloud server
         shell: bash
         working-directory: server
         run: |
@@ -688,11 +689,21 @@ jobs:
           for tool in pdfinfo pdftohtml pdftoppm pdftotext tesseract prlimit mobitool; do
             command -v "$tool"
           done
+      - name: Check server tests and required system tools for the release
+        if: ${{ inputs.build_android && inputs.build_windows }}
+        shell: bash
+        working-directory: server
+        run: |
           dart analyze
           dart test -r expanded -j 3 | tee "$RUNNER_TEMP/server-tests.log"
-          if grep -Ei 'skip:.*(poppler|pdfto|mobitool|libmobi|tesseract)' "$RUNNER_TEMP/server-tests.log"; then
-            exit 1
-          fi
+          # Two opt-in model fixtures also mention PDF tools in their skip reasons.
+          # Fail on missing system tools, even when model fixtures were skipped.
+          awk '
+            /Skip: Requires ANX_TEST_MODELS, ANX_PDF_TEST=1 and Poppler$/ { next }
+            /Skip: Requires pdftoppm, local ONNX runtime and ANX_TEST_RAPIDOCR$/ { next }
+            tolower($0) ~ /skip:.*(poppler|pdfto|mobitool|libmobi|tesseract)/ { print; bad=1 }
+            END { exit bad }
+          ' "$RUNNER_TEMP/server-tests.log"
       - name: Verify web tests and the deployed Vite reader assets
         shell: bash
         run: |

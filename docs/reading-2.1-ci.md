@@ -32,5 +32,6 @@ Android 和 Windows 按新用户首次安装验收。两端都须能离线阅读
 ## 交付检查
 
 - [工作流](../.github/workflows/build-fork-android-windows.yaml)在 `2.1` 分支手动运行，关闭自动发布。使用仓库已有的发布签名，缺签名直接失败。上传诊断仅允许指定的合成截图、步骤和指标，不上传密码、原始 logcat 或读屏 XML。
+- 如果只有网页交接流程需补查，可同时关闭两个平台的构建选项，单跑浏览器和跨端交接。此模式不重跑服务端整套用例，不产生安装包。常规双端构建仍检查服务端原生依赖。测试服务器没有挂载 BGE、E5 或 RapidOCR 文件时，模型实测以同一版本的隔离镜像记录为准。
 - `android-artifacts` 和 `windows-artifacts` 是中间产物，单独出现时不能发布。两端都勾选时，`verify-delivery` 等待 Android 签名打包、Windows 新装及网页交接完成。[验包脚本](../scripts/verify_fork_artifacts.py)核对四个 APK、一个 EXE 和一个 ZIP。检查 APK 签名、包名、版本、架构、内置版本、PDFium 和媒体资源，核对安装版与便携版文件。
 - 发布前重新核对同一提交的计划、测试证据、六份附件和 SHA-256。存在未获接受的缺项时保留草稿。
