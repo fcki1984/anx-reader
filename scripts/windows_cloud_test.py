@@ -79,9 +79,24 @@ class Reader:
         self.process = process
         self.node_count = 0
         self.window = wait("foreground Flutter window", self.find_window)
-        win32gui.ShowWindow(self.window.handle, win32con.SW_MAXIMIZE)
         self.window.set_focus()
         time.sleep(0.8)
+        # Enable Flutter accessibility before the first window resize.
+        self.window.descendants()
+        win32gui.ShowWindow(self.window.handle, win32con.SW_RESTORE)
+        win32gui.MoveWindow(self.window.handle, 16, 8, 976, 672, True)
+        time.sleep(0.5)
+
+    def refresh(self):
+        # If Windows still exposes the preceding page, re-query UIA after
+        # a one-pixel resize. Never replay a click on the preceding page.
+        self.foreground()
+        rect = self.window.rectangle()
+        win32gui.MoveWindow(self.window.handle, 16, 8, 975 if rect.width() == 976 else 976, 672, True)
+        time.sleep(0.4)
+        self.window = self.find_window()
+        require(self.window, "No Flutter window after refresh")
+        self.foreground()
 
     def alive(self):
         # PowerShell owns the first process. Later launches use subprocess.Popen.
@@ -128,13 +143,27 @@ class Reader:
                 element = getattr(node.element_info, "element", None)
                 raw = getattr(element, "CurrentHelpText", "") or ""
             labels = [" ".join(raw.split()), *(line.strip() for line in raw.splitlines())]
+            if label == "Sync":
+                if "Sync" in labels or ("Anx Cloud" in raw and "Export/Import" in raw):
+                    return node
+                continue
             if any(name == label or name.startswith((label + " ", label + ",")) or
-                   (label == "Cloud connection enabled" and label in name)
+                   (label in ("Cloud connection enabled", "Using this device’s library",
+                              "Connect to a cloud library", "Use the local library on next launch",
+                              "Sign in again or change cloud library") and label in name)
                    for name in labels):
                 return node
 
     def element(self, label):
         try:
+            for _ in range(2):
+                node = self.find(label)
+                if node:
+                    print("PASS UI", label, flush=True)
+                    return node
+                time.sleep(0.35)
+            print("Refresh UIA for", label, flush=True)
+            self.refresh()
             return wait("UI " + label, lambda: self.find(label))
         except RuntimeError as error:
             raise RuntimeError(f"{error}. Visible tree nodes: {self.node_count}") from None
@@ -184,7 +213,25 @@ class Reader:
 
     def sync_settings(self):
         self.click("Settings")
-        self.click("Sync")
+        appearance = self.element("Appearance")
+        if self.find("Sync"):
+            self.click("Sync")
+            return
+        # The nested detail navigator may be the only route exported to
+        # UI Automation. Click the visible fourth row in the adjacent pane
+        # on this fixed-scale hosted desktop. Require the real sync page.
+        from pywinauto import mouse
+        self.foreground()
+        origin = win32gui.ClientToScreen(self.window.handle, (0, 0))
+        left = appearance.rectangle().left - origin[0]
+        require(350 < left < 420, "Expected the wide desktop settings page")
+        point = (origin[0] + left - 136, origin[1] + 56 + 4 + 48 * 3 + 24)
+        require(win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) == self.window.handle,
+                "Sync category is not in this window")
+        mouse.click(coords=point)
+        time.sleep(0.6)
+        if not (self.find("Using this device’s library") or self.find("Using the cloud library")):
+            self.refresh()
 
     def login(self, info, password, again=False):
         self.sync_settings()
