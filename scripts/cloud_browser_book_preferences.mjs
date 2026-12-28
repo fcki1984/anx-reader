@@ -55,9 +55,10 @@ try {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const test = (label) => page.getByTestId(label);
   const patch = async (action, route = '/preferences?sha=') => {
-    const response = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(route));
-    await action();
-    const res = await response;
+    const [res] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(route)),
+      action(),
+    ]);
     const data = await res.json();
     assert.equal(res.status(), 200, JSON.stringify(data));
     await delay(120);
@@ -86,10 +87,18 @@ try {
   await goto(3);
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
   assert.equal(await page.getByTitle('切换单页/双页/连续滚动').innerText(), '双页');
-  assert.equal(await page.getByTitle('切换护眼/深色滤镜').innerText(), '护眼');
+  // At phone widths the filter label collapses to an icon. Confirm the
+  // chosen mode as well as the actual filter on the rendered page.
+  assert.equal(await page.getByTitle('切换护眼/深色滤镜').textContent(), '护眼');
+  assert.match(
+    await page.locator('[data-pdf-page="1"] canvas').evaluate((c) => getComputedStyle(c).filter),
+    /sepia\(0\.28\)/,
+  );
   await page.getByTitle('阅读设置', { exact: true }).click();
   await page.getByText('从右向左', { exact: false }).first().waitFor();
   await snap('pdf');
+  await button('关闭 PDF 面板').click();
+  await button('关闭 PDF 面板').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
   const pdf = await patch(() => page.getByTitle('顺时针旋转 90°').click());
   assert.equal(pdf.rotationQuarterTurns, 2);
@@ -189,8 +198,8 @@ try {
     'PASS native service mismatch prompts before selection sends. Selection fr, full text de, actual service remains custom.',
   );
   await page.goto(url + 'settings');
-  await button('服务').click();
-  const language = page.getByLabel('划词目标语言', { exact: true });
+  await button('翻译').click();
+  const language = page.getByLabel('选文目标语言', { exact: true });
   await language.scrollIntoViewIfNeeded();
   await page.getByText(/此前在本机添加过.*跟随云库的设备/).waitFor();
   assert.equal(await language.inputValue(), 'fr');

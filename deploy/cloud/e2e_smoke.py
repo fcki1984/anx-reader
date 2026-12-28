@@ -367,6 +367,7 @@ const until = async (test, desc) => {
 let vite, browser, page;
 const errors = [],
   ranges = [],
+  blocks = [],
   archive = [],
   pages = [],
   streams = [];
@@ -419,6 +420,8 @@ try {
     )
       ranges.push(r.headers()['content-range']);
     const endpoint = new URL(r.url()).pathname;
+    if (r.status() === 200 && decodeURIComponent(endpoint).startsWith('/api/pdf/' + decodeURIComponent(pdf) + '/block/'))
+      blocks.push({ index: Number(endpoint.split('/').pop()), etag: r.headers().etag, url: r.url() });
     if (endpoint === '/api/ai/chat/stream' && r.ok()) streams.push(r.headers()['content-type']);
     if (r.status() >= 400 && !(r.status() === 401 && endpoint === '/api/auth/me'))
       errors.push('HTTP ' + r.status() + ' ' + endpoint);
@@ -431,12 +434,13 @@ try {
   const shot = async (name) => {
     if (cfg.evidence) await page.screenshot({ path: path.join(cfg.evidence, name + '.png') });
   };
-  const shelf = async () => {
+  const shelf = async (category = '书籍') => {
     await page.getByRole('heading', { name: '书架', exact: true }).waitFor();
-    await page.getByText('山中来信', { exact: true }).first().waitFor();
+    await button(category).click();
+    await page.getByLabel(category === '漫画' ? '打开starlight_manga' : '打开山中来信', { exact: true }).waitFor();
   };
   const open = async (name) => {
-    await page.getByText(name, { exact: true }).first().click();
+    await page.getByLabel('打开' + name, { exact: true }).click();
     await page.waitForURL('**/read/**');
   };
   const prose = async (text) =>
@@ -456,13 +460,16 @@ try {
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 820 });
     const rail = page.getByRole('navigation', { name: '主导航' });
-    for (const name of ['书架', '统计', 'AI', '笔记', '设置'])
+    for (const name of ['书架', '统计', 'AI 对话', '笔记', '设置'])
       await rail.getByRole('link', { name, exact: true }).waitFor();
     const box = await rail.boundingBox();
     assert.equal(box.width > box.height, width === 390);
   }
-  for (const name of ['architecture_guide', 'starlight_manga'])
-    await page.getByText(name, { exact: true }).first().waitFor();
+  await page.getByLabel('打开architecture_guide', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('打开starlight_manga', { exact: true }).count(), 0);
+  await shelf('漫画');
+  assert.equal(await page.getByLabel('打开山中来信', { exact: true }).count(), 0);
+  await shelf();
   await shot('01_bookshelf');
   console.log('[3/15] Live Foliate EPUB text');
   await open('山中来信');
@@ -552,21 +559,32 @@ try {
     ],
   });
   assert.equal(push.changedBooks, 1);
-  const jump = button('跳转');
-  await jump.waitFor();
-  assert.match(await jump.locator('..').textContent(), /Pixel 9.*77%/);
+  const warning = page.locator('[data-reading-alert="warning"]');
+  await warning.waitFor();
   const elapsed = Math.ceil(performance.now() - pushTime);
-  console.log('SSE push to prompt (ms)', elapsed);
+  console.log('SSE push to sync warning (ms)', elapsed);
   assert(elapsed <= 1000);
+  assert.equal(await button('跳转').count(), 0);
   await prose('渡口的木船');
-  await shot('04_sse_live_banner');
-  await jump.click();
-  await button('回到原位置').waitFor();
+  assert.equal((await book(epub)).lastReadPosition, initial);
+  await warning.click();
+  const details = page.getByRole('dialog', { name: '同步详情' });
+  await details.getByText(/山中来信.*云端位置已更新/).waitFor();
+  await details.getByRole('button', { name: /使用本地位置/ }).waitFor();
+  const cloud = button('使用云端位置（77%）');
+  await cloud.waitFor();
+  await shot('04_sse_sync_choice');
+  await cloud.click();
+  await details.waitFor({ state: 'hidden' });
   await prose('他把信折好');
-  await button('回到原位置').click();
+  await until(async () => (await position()) === initial, 'selected cloud position');
+  await title('目录与书签').click();
+  await page.locator('aside').getByText('第二章 渡口回音').click();
   await prose('渡口的木船');
   await title('笔记与想法').click();
   await page.getByText('存在冲突').first().click();
+  await page.getByRole('dialog', { name: '笔记预览' })
+    .getByRole('button', { name: '查看/编辑想法' }).click();
   const conflict = page.getByText(/检测到跨端离线并发修改/);
   await conflict.waitFor();
   assert.equal(await button('采用此版').count(), 2);
@@ -577,6 +595,7 @@ try {
     async () => (await notes(epub)).some((n) => n.noteKey === noteKey && !n.hasConflict),
     'resolved thought',
   );
+  await button('关闭想法面板').click();
   console.log('[6/15] Indigo palette, devices and SQLite hot backup');
   await button('返回书架').click();
   await shelf();
@@ -587,9 +606,10 @@ try {
       getComputedStyle(document.documentElement).getPropertyValue('--anx-primary').trim().toUpperCase() ===
       '#4055A1',
   );
-  await button('设备').click();
+  await button('同步').click();
   await page.getByText('Pixel 9', { exact: true }).waitFor();
-  await button('立即 SQLite 热备份').click();
+  await button('存储').click();
+  await button('立即备份数据库').click();
   await page.getByText(/热备份已完成/).waitFor();
   await shot('06_settings_indigo');
   await button('外观').click();
@@ -607,6 +627,20 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('.anx-pdf-text-layer')?.innerText.includes('Anx Cloud PDF Range Streaming'),
   );
+  // Current editions use versioned 64 KiB blocks. Also verify the legacy
+  // Range path directly from the logged-in page against the same edition.
+  const edition = await book(pdf);
+  assert(new Set(blocks.map((b) => b.index)).size >= 2, 'expected multiple PDF blocks');
+  for (const { index, etag } of blocks) {
+    const start = index * 65536;
+    assert.equal(etag, '"' + edition.fileSha256 + '-' + start + '-' + Math.min(start + 65536, edition.fileSizeBytes) + '"');
+  }
+  const query = new URL(blocks[0].url).search;
+  const signature = await page.evaluate(async (url) => {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-7' } });
+    return [r.status, r.headers.get('content-range'), await r.text()];
+  }, '/api/books/' + pdf + '/file' + query);
+  assert.deepEqual(signature, [206, 'bytes 0-7/' + edition.fileSizeBytes, '%PDF-1.4']);
   assert(
     ranges.some((r) => /^bytes \d+-\d+\/\d+$/.test(r)),
     'expected real 206 byte ranges',
@@ -639,15 +673,15 @@ try {
   await page.getByText('核心架构框选', { exact: true }).first().waitFor();
   await shot('07_pdf_reader');
   // Leave the book on a different page so reopening from Notes cannot pass by resuming.
-  await title('笔记与批注').click();
+  await button('关闭 PDF 面板').click();
   await title('上一页').click();
   await rendered(1);
   await until(async () => (await book(pdf)).lastReadPosition === 'epubcfi(/6/2)', 'leave PDF on first page');
-  console.log('PDF 206 responses', ranges.length, 'region', region.cfi);
+  console.log('PDF blocks', blocks.length, 'explicit 206 responses', ranges.length, 'region', region.cfi);
 
   console.log('[8/15] CBZ streaming, RTL, split, pair, strip and resume');
   await title('返回书架').click();
-  await shelf();
+  await shelf('漫画');
   await open('starlight_manga');
   const comic = (n, w) =>
     page.waitForFunction(
@@ -778,7 +812,8 @@ try {
   await nav('书架');
   await shelf();
   await nav('设置');
-  await page.locator('[aria-label="设置分类"]').getByRole('button', { name: 'AI', exact: true }).click();
+  await button('AI 设置').click();
+  await button('供应商配置中心').click();
   await page.getByText('已存密钥 ••••••', { exact: true }).first().waitFor();
   const masked =
     JSON.stringify(await http('services/config')) +
@@ -832,7 +867,10 @@ try {
 
   console.log('[14/15] In-book AI with streamed answer and citation');
   await test('epub-ai-btn').click();
+  const parameters = page.locator('summary[aria-label="对话参数"]');
+  await parameters.click();
   await test('inbook-ai-scope-whole_book').click();
+  await parameters.click();
   await test('inbook-ai-input').fill('渡口回音有什么象征意义？');
   await test('inbook-ai-send-btn').click();
   await page
@@ -850,12 +888,15 @@ try {
   console.log('[15/15] Saved session, new global chat, knowledge and citation jump');
   await button('返回书架').click();
   await shelf();
-  await nav('AI');
+  await nav('AI 对话');
   const conversations = async () => (await http('ai/sessions')).sessions;
   await until(async () => (await conversations()).length === 1, 'committed in-book session');
   await test('ai-new-session-btn').click();
+  await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
   await test('ai-book-select').selectOption(decodeURIComponent(epub));
+  await parameters.click();
   await test('ai-scope-select').selectOption('whole_book');
+  await parameters.click();
   await test('ai-chat-input').fill('请结合渡口一章分析全书意象');
   await test('ai-chat-send-btn').click();
   await page
@@ -864,6 +905,7 @@ try {
     .first()
     .waitFor();
   await test('ai-citation-1').waitFor();
+  await page.locator('summary[aria-label="会话菜单"]').click();
   await test('ai-knowledge-btn').click();
   await button('关闭伴读设置').waitFor();
   await shot('14_ai_workbench');

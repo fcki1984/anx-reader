@@ -50,6 +50,7 @@ class _LocalChat extends AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
+    int? sourceQuestion,
     bool allowCompaction = false,
     Book? memoryBook,
     Set<String> selectedMemories = const {},

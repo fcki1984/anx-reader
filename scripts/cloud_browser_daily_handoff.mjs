@@ -250,7 +250,8 @@ try {
     const selector = page.getByLabel('本书对话', { exact: true });
     await wait(async () => await selector.isEnabled(), 'restored history');
     await selector.selectOption(chat.id);
-    await page.locator('summary[aria-label="会话菜单"]').click();
+    const menu = page.locator('summary[aria-label="会话菜单"]');
+    await menu.click();
     const branches = page.getByLabel('对话分支', { exact: true });
     const old = chat.messages.findIndex((m) => m.content.includes('第二种解释'));
     const other = chat.messages.findIndex((m) => m.content.includes('另一条分支'));
@@ -259,6 +260,10 @@ try {
     await answered('另一条分支');
     await branches.selectOption(String(old));
     await answered('第二种解释');
+    // The branch picker now lives in a menu over the transcript. Dismiss
+    // it like a reader before opening an earlier citation underneath.
+    await menu.click();
+    await branches.waitFor({ state: 'hidden' });
     await preview();
     await ask('接着原来的回答往下说。', '从原分支追问完成');
     const final = await state();
