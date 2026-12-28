@@ -142,7 +142,7 @@ class Reader:
 
     def element(self, label):
         try:
-            return wait("UI " + label, lambda: self.find(label))
+            return wait("UI " + label, lambda: self.find(label),20)
         except RuntimeError as error:
             visible = self.window.descendants()
             matches = [(x.element_info.control_type, x.is_visible(), x.is_enabled(), str(x.rectangle()))
@@ -201,20 +201,60 @@ class Reader:
                 win32clipboard.CloseClipboard()
 
     def sync_settings(self):
-        # The shelf's "Sync details" tooltip and the "Sync" category
-        # can coexist in a transitioning accessibility tree. Wait for the
-        # actual settings list, then click its category, not the shelf icon.
-        for _ in range(3):
-            self.click("Settings")
-            for _ in range(7):
-                if self.find("Appearance"):
-                    break
+        # Wait until the actual settings list opens, not just the shelf's Sync tooltip.
+        import re
+        import win32api
+        def state():
+            log=profile/"anx_reader.log"
+            errors=([line for line in log.read_text(encoding="utf-8",errors="replace").splitlines()
+                     if line.startswith("SEVERE")] if log.exists() else [])
+            for line in errors[-2:]:
+                # Only known categories and locations, no messages or arbitrary data.
+                print("Error class",re.findall(r"[a-zA-Z]{1,28}(?:Exception|Error)",line)[:4],
+                      "locations",re.findall(r"(?:[a-z_]+\.dart:\d+|#[0-4]\s+[a-zA-Z_.]+)",line)[:5])
+            dc=win32gui.GetDC(0)
+            try:
+                sample=[win32gui.GetPixel(dc,x,y) for y in range(50,665,7) for x in range(138,945,7)]
+            finally:
+                win32gui.ReleaseDC(0,dc)
+            print("Synthetic cover samples",sample.count(0x9320de),"screen colors",len(set(sample)),
+                  "cursor",win32api.GetCursorPos(),"display",win32api.GetSystemMetrics(0),
+                  win32api.GetSystemMetrics(1),"tree",len(self.window.descendants()),
+                  "shelf",bool(self.find("Sync details")),"categories",bool(self.find("Appearance")),
+                  "errors",len(errors),flush=True)
+        for attempt in range(4):
+            node=self.element("Settings")
+            self.foreground()
+            r=node.rectangle()
+            xy=((r.left+r.right)//2, r.top+16)
+            print("Settings rail",r, "window",self.window.rectangle(),"attempt",attempt,flush=True)
+            if attempt==0:
+                state()
+                win32api.SetCursorPos(xy)
                 time.sleep(0.25)
-            if self.find("Appearance"):
-                break
-            print("Waiting for categories, shelf still visible:", bool(self.find("Sync details")),
-                  "window bounds", self.window.rectangle(), flush=True)
-        self.element("Appearance")
+                self.foreground()
+                print("On app",win32gui.GetAncestor(win32gui.WindowFromPoint(xy),2)==self.window.handle)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN,0,0,0,0)
+                time.sleep(0.08)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP,0,0,0,0)
+            elif attempt==1:
+                node.click_input()
+            elif attempt==2:
+                win32gui.ShowWindow(self.window.handle,win32con.SW_RESTORE)
+                win32gui.MoveWindow(self.window.handle,12,10,940,630,True)
+                time.sleep(0.8)
+                if self.find("Appearance"): break
+                self.click("Settings")
+            else:
+                if self.find("Switch to cover view"):
+                    self.click("Switch to cover view")
+                    print("Toggled shelf",bool(self.find("Switch to list view")),flush=True)
+                    if self.find("Switch to list view"): self.click("Switch to list view")
+                self.click("Settings")
+            time.sleep(0.5)
+            state()
+            if self.find("Appearance"): break
+        assert self.find("Appearance"),"Windows settings list did not appear"
         self.click("Sync")
 
     def login(self, info, password, again=False):
