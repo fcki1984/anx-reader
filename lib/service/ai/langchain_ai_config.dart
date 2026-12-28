@@ -2,11 +2,13 @@ import 'dart:convert';
 
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_sync_core/model_generation.dart';
 import 'package:http/http.dart' as http;
 import 'package:langchain_anthropic/langchain_anthropic.dart';
 import 'package:langchain_google/langchain_google.dart';
 import 'package:langchain_openai/langchain_openai.dart';
 
+import 'cloud_ai.dart';
 import 'cloud_ai_client.dart';
 
 /// Normalized configuration for LangChain-backed chat providers.
@@ -70,14 +72,25 @@ class LangchainAiConfig {
   // The SDK uses this URL only to build the operation name. The injected
   // client sends the body to the authorized library and discards all headers.
   factory LangchainAiConfig.fromCloud(AiProvider provider,
-      {String? sessionId}) {
+      {String? sessionId, bool taskOutput = false}) {
+    final options = CloudAi.generation(provider);
+    final protocol = CloudAi.wireProtocol(provider.protocol);
+    final effort = supportsModelEffort(protocol, provider.model)
+        ? provider.reasoningEffort
+        : AiReasoningEffort.auto;
     return LangchainAiConfig(
       identifier: provider.id,
       model: provider.model,
       apiKey: '',
       baseUrl: 'https://anx-cloud.invalid',
-      client: CloudAiClient(provider, sessionId: sessionId),
-      reasoningEffort: provider.reasoningEffort,
+      client:
+          CloudAiClient(provider, sessionId: sessionId, taskOutput: taskOutput),
+      reasoningEffort: effort,
+      temperature: modelTemperature(
+          protocol, provider.model, options.temperature,
+          reasoning: effort != AiReasoningEffort.auto),
+      maxTokens: taskOutput ? null : options.output,
+      maxOutputTokens: taskOutput ? null : options.output,
     );
   }
 

@@ -1,3 +1,4 @@
+import type { ChatParts, DraftReference as Reference } from '../api/chatDraftParts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Eye, Pin, Quote, X } from 'lucide-react';
@@ -8,8 +9,6 @@ import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { stagedPassages } from '../reader/noteReference';
 import { digest } from '../reader/useEpubStyle';
 import { usePendingThoughts } from '../reader/usePendingThoughts';
-
-type Reference = { label: string; text: string; pin?: string };
 
 // Match ChatCitation.block in the native client. Every quoted line (including
 // an empty one) is indented so embedded paragraphs cannot become instructions.
@@ -102,22 +101,22 @@ export function useChatReferences(
   session: string,
   book: string,
   branch: AiChatMessage[],
+  parts: ChatParts,
   tip?: number,
   reset = 0,
 ) {
-  const scope = libraryStorageKey(JSON.stringify(['references', session, book, tip, reset]));
+  const scope = libraryStorageKey(JSON.stringify(['references', session, book, tip, reset, parts.key]));
   // Scope identity changes even on A → B → A. A digest that finishes late
   // cannot replace a newer selection or bring back a removed excerpt.
   const ticket = useMemo(() => ({ current: 0, active: true }), [scope]);
   const turn = ticket.current;
-  const [picked, setPicked] = useState<{ ticket: typeof ticket; items: Reference[] }>();
   useLayoutEffect(() => {
     ticket.active = true;
     return () => {
       ticket.active = false;
     };
   }, [ticket]);
-  const items = picked?.ticket === ticket ? picked.items : [];
+  const items = parts.value.references ?? [];
   const [, setRefresh] = useState(0);
   const [resolved, setResolved] = useState<{ source: string; items: Reference[] }>();
   const key = pinKey(session);
@@ -163,7 +162,7 @@ export function useChatReferences(
   const choose = (items: Reference[]) => {
     if (!ticket.active || turn !== ticket.current) return;
     ticket.current++;
-    setPicked({ ticket, items });
+    parts.update({ references: items });
   };
   return {
     scope,
@@ -172,17 +171,18 @@ export function useChatReferences(
     choose,
     hasItems: !!items.length,
     pinIds: pins.size ? [...pins] : undefined,
-    question: (raw: string) => (!raw.trim() && items.length ? '请结合引用的内容谈谈你的看法。' : raw),
+    question(raw: string) {
+      if (raw.trim()) return raw;
+      if (items.length) return '请结合引用的内容谈谈你的看法。';
+      return parts.value.image ? '已附图片' : '';
+    },
     attach: (raw: string) => [...items.map(referenceBlock), raw].join('\n\n'),
     committed(id: string) {
       updatePins(
         id,
         items.flatMap((item) => (item.pin ? [item.pin] : [])),
       );
-      if (ticket.active && turn === ticket.current) {
-        ticket.current++;
-        setPicked(undefined);
-      }
+      if (ticket.active && turn === ticket.current) ticket.current++;
     },
     unpin: (pin: string) => updatePins(session, [], pin),
   };

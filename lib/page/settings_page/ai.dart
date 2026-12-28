@@ -17,6 +17,7 @@ import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:anx_reader/widgets/ai/cloud_model_choices.dart';
 import 'package:anx_reader/widgets/ai/session_tool_dialog.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
@@ -640,10 +641,20 @@ class _AiScenarioSettingsPageState
   }
 
   Future<void> _choose(L10n l10n, AiScenario scenario, AiRoute? current) async {
+    final scope = CloudAi.scope;
+    final recommendation =
+        scenario == AiScenario.followUp ? cloudOptionalRoute('followUp') : null;
     final selection = await _chooseModel(context, l10n, current,
         aiScenarioLabel(l10n, scenario), _default(l10n, scenario),
-        scenario: scenario);
-    if (selection == null) return;
+        scenario: scenario, recommendation: recommendation);
+    if (selection == null || scope != CloudAi.scope) return;
+    if (recommendation != null &&
+        selection.route == recommendation &&
+        current != recommendation) {
+      if (cloudOptionalRoute('followUp') != recommendation) return;
+      await setScenarioEffort(scenario, cloudOptionalEffort('followUp'));
+      if (scope != CloudAi.scope) return;
+    }
     await setAiRoute(scenario, selection.route);
     if (mounted) setState(() {});
   }
@@ -763,18 +774,28 @@ Future<({AiRoute? route})?> showAiSessionModelPicker(
 Future<void> showSearchAgentSettings(
     BuildContext context, SearchAgent agent) async {
   final l = L10n.of(context);
+  final scope = CloudAi.scope;
+  final name = agent == SearchAgent.web ? 'webAgent' : 'bookAgent';
+  final recommendation = cloudOptionalRoute(name);
   final selection = await _chooseModel(
       context,
       l,
       agent.route,
       agent == SearchAgent.web ? l.webAgentTitle : l.bookAgentTitle,
-      l.searchAgentOff);
-  if (selection != null) await agent.select(selection.route);
+      l.searchAgentOff,
+      recommendation: recommendation);
+  if (selection == null || scope != CloudAi.scope) return;
+  if (recommendation != null &&
+      selection.route == recommendation &&
+      cloudOptionalRoute(name) != recommendation) {
+    return;
+  }
+  await agent.select(selection.route);
 }
 
 Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
     AiRoute? current, String title, String fallback,
-    {AiScenario? scenario}) {
+    {AiScenario? scenario, AiRoute? recommendation}) {
   var filter = '';
   // Dismissing the picker and choosing the default have different effects.
   return showDialog<({AiRoute? route})>(
@@ -824,8 +845,9 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
               selectedProvider != null ||
               Prefs().prefs.containsKey('selectedAiService'));
       if (invalid) problems.remove(selected.providerId);
+      final choices = cloudModelChoices(l10n, options, recommendation);
       return StatefulBuilder(builder: (context, update) {
-        final matches = options.entries
+        final matches = choices.entries
             .where((entry) => entry.value.toLowerCase().contains(filter))
             .toList();
         Widget choice(AiRoute? route, String label) => ListTile(

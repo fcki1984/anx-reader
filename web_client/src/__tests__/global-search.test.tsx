@@ -30,6 +30,14 @@ it('uses the exact version, distinguishes page anchors from chapters and refuses
   expect(uri({}).searchParams.get('cfi')).toBe(hit.locator);
   expect(uri({ entityType: 'book' }).searchParams.has('cfi')).toBe(false);
   expect(dest({ entityType: 'ai_session', entityKey: 's&x' })).toBe('/ai?session=s%26x');
+  for (const format of ['mobi', 'azw3', 'fb2']) {
+    expect(uri({ format, entityType: 'book' }).searchParams.has('cfi')).toBe(false);
+    expect(dest({ format, entityType: 'book', fileSha256: null })).toBeUndefined();
+    const cfi = 'epubcfi(/6/4!/4/2/1:22)';
+    expect(uri({ format, entityType: 'note', locator: cfi }).searchParams.get('cfi')).toBe(cfi);
+    expect(dest({ format, entityType: 'note', locator: 'epubcfi(/bad)' })).toBeUndefined();
+    expect(dest({ format, entityType: 'passage', locator: cfi })).toBeUndefined();
+  }
   expect(dest({ format: 'txt', locator: 'txt:section:1' })).toBeUndefined();
   expect(dest({ locator: 'https://example.test/' })).toBeUndefined();
   expect(dest({ fileSha256: null })).toBeUndefined();

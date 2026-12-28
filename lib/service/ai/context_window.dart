@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:anx_sync_core/model_generation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/tools.dart';
@@ -31,16 +32,18 @@ class AiContextTooLong implements Exception {
 /// The estimate is shared by the compaction preview and every outgoing call.
 /// Never rewrite a saved message or an agent's original tool observation.
 class AiContextWindow {
-  const AiContextWindow([this.limit = defaultLimit]);
+  const AiContextWindow([this.limit = defaultLimit, this._output]);
 
-  factory AiContextWindow.forProvider(AiProvider provider) {
+  factory AiContextWindow.forProvider(AiProvider provider,
+      {bool useProviderOutput = true}) {
     final value = (CloudAi.isVirtual(provider)
             ? null
             : localLimit(provider.id, provider.model)) ??
         provider.modelContextLimits[provider.model] ??
         Prefs().prefs.getInt('$localChatBudgetPrefix${target(provider)}');
     return AiContextWindow(
-        value != null && isValidContextLimit(value) ? value : defaultLimit);
+        value != null && isValidContextLimit(value) ? value : defaultLimit,
+        useProviderOutput ? CloudAi.generation(provider).output : null);
   }
 
   // A local edit has priority over a later provider catalog import.
@@ -68,7 +71,8 @@ class AiContextWindow {
 
   static const defaultLimit = 256000;
   final int limit;
-  int get replyTokens => math.min(limit ~/ 4, 8192);
+  final int? _output;
+  int get replyTokens => modelReplyTokens(limit, _output, automatic: 8192);
   int get inputTokens => limit - replyTokens;
 
   static int estimate(String text) => estimateChatTokens(text);

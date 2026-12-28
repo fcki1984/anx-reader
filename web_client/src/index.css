@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./reader/pdfReader.css";
 
 :root {
   --anx-primary: #146550;
@@ -116,10 +117,10 @@ body,
   top: 0;
 }
 
-/* The reading area also narrows when a desktop panel is open. Keep the
-   return button and title out of the tools' minimum-width calculation. */
+/* Allow for history controls and the book menu before they appear so a
+   chapter jump never adds a toolbar row and repaginates the current page. */
 .anx-reader-header :is([aria-label="返回书架"], [aria-label="返回笔记"]) { flex-shrink: 0; }
-@container (max-width: 599px) {
+@container (max-width: 719px) {
   .anx-reader-header {
     flex-direction: column;
     align-items: stretch;
@@ -150,7 +151,10 @@ body,
   position: fixed;
   top: 46px;
 }
-[data-reading-pending] + div .anx-reader-header > div:first-child > div {
+[data-reading-pending] + div .anx-reader-header > div:first-child {
+  gap: 4px;
+}
+[data-reading-pending] + div .anx-reader-header > div:first-child > div:first-of-type {
   margin-inline-start: 5.5rem;
 }
 

@@ -13,7 +13,6 @@ Android, Windows ve web için [Anx Reader](https://github.com/Anxcye/anx-reader)
 
 1. **Çevrimdışı okuma.** 2.1.x sürümünü seçin. Çoğu Android cihazında `arm64-v8a` çalışır. Emin değilseniz `universal` paketini seçin. Windows için kurulum dosyası ve taşınabilir ZIP bulunur. Yerel kitaplık için hesap gerekmez.
 2. **Cihazlar arasında okuma.** HTTPS kullanan tek kullanıcılı bir Anx Cloud sunucusu kurun. Siteyi tarayıcıda açın veya uygulamanın eşitleme ayarlarında site adresini, parolayı ve cihaz adını girin. Kitaplığı kontrol edin, seçin ve uygulamayı yeniden başlatın. Web arayüzü basitleştirilmiş Çince kullanır.
-3. **2.0.17 sürümünden geçiş.** Önce yedek alın. Yerel kitaplar cihazınızda kalır. Seçtiğiniz kitapları kopyalayabilir veya eski arşivin bir kopyasını bir defaya mahsus boş sunucuya aktarabilirsiniz. WebDAV eşitlemesi sona erdi.
 
 ![](./docs/images/cloud-handoff.png)
 

@@ -29,6 +29,33 @@ export function outlineTree(rows: OutlineRow[]) {
   return roots;
 }
 
+export function outlinePreviewRows(rows: OutlineRow[]) {
+  const entries: { parent: string; label: string; href: string; level: number }[] = [];
+  function visit(items: TocItem[], parent: string) {
+    for (const { label, href, level, subitems } of items) {
+      entries.push({ parent, label, href, level });
+      if (subitems?.length) visit(subitems, parent ? parent + ' › ' + label : label);
+    }
+  }
+  visit(outlineTree(rows), '');
+  return entries;
+}
+
+// A volume includes its children. The next sibling or an ancestor's next
+// sibling ends the preview. Publishers can repeat an href for several labels.
+export function nextChapterHref(entries: readonly Pick<TocItem, 'href' | 'level'>[], index: number) {
+  if (!entries[index]) return null;
+  const { href } = entries[index];
+  let level = entries[index].level;
+  for (let i = index + 1; i < entries.length; i++) {
+    const next = entries[i];
+    if (next.level > level) continue;
+    if (next.href && next.href !== href) return next.href;
+    if (next.href === href) level = next.level;
+  }
+  return null;
+}
+
 // Keep these five built-ins in step with chapter_split_presets.dart.
 const space = String.raw`[ \t\u00a0　]`;
 const number = '[0-9０-９一二三四五六七八九十零〇百千万萬两兩壹貳贰參叁肆伍陸陆柒捌玖拾佰仟]+';

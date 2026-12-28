@@ -26,7 +26,10 @@ export function TurnActions({
   disabled: boolean;
   submit: (turn: Resend) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(false);
+  // Edits live outside the main composer. If the conversation moves while
+  // this dialog covers it, preserve the edit and let the reader look first.
+  const [editing, setEditing] = useState<{ through?: string }>();
+  const changed = editing && editing.through !== path.at(-1)?.id;
   const [warning, setWarning] = useState('');
   const question = message.role === 'user' ? message : path.at(-2);
   const last = path.at(-1)?.id === message.id;
@@ -68,14 +71,14 @@ export function TurnActions({
           disabled={disabled}
           onClick={() => {
             setWarning('');
-            setEditing(true);
+            setEditing({ through: path.at(-1)?.id });
           }}
         >
           <Pencil size={15} />
         </button>
       )}
       {editing && (
-        <ReferenceDialog title="编辑并重发" onClose={() => setEditing(false)}>
+        <ReferenceDialog title="编辑并重发" onClose={() => setEditing(undefined)}>
           <p className="mb-3 text-sm">修改后会作为新消息发送，保留原对话。</p>
           <MessageInput
             scope={message.id}
@@ -97,7 +100,9 @@ export function TurnActions({
             </label>
           )}
           {missing && <p>缺少原图或有多张图片，只重发文字。</p>}
-          {warning && <p role="alert">{warning}</p>}
+          {changed
+            ? <p role="alert">会话有新消息。修改已保留，请关闭窗口核对后，再打开这条问题继续。</p>
+            : warning && <p role="alert">{warning}</p>}
           <div className="mt-3 flex justify-end gap-4">
             <button
               type="button"
@@ -105,7 +110,7 @@ export function TurnActions({
               onClick={() => {
                 clear();
                 change(message.content);
-                setEditing(false);
+                setEditing(undefined);
               }}
             >
               放弃修改
@@ -113,7 +118,7 @@ export function TurnActions({
             <button
               type="button"
               className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
-              disabled={disabled || !text.trim()}
+              disabled={disabled || changed || !text.trim()}
               onClick={async () => {
                 let saved = false;
                 await submit({
@@ -123,7 +128,7 @@ export function TurnActions({
                   onSaved: () => {
                     saved = true;
                     clear();
-                    setEditing(false);
+                    setEditing(undefined);
                   },
                 });
                 if (!saved) setWarning('未能发送。修改仍在此处，关闭后可核对会话。');

@@ -1755,6 +1755,17 @@ const applyStyle = oldStyle => {
     if (icon) icon.style.transition = ''
   }
   renderer.setAttribute('flow', scroll ? 'scrolled' : 'paginated')
+  // Keep the paper full size. The user's bottom margin becomes the left
+  // margin in vertical writing, and fixed pages ignore text margins entirely.
+  if (style.navigationInset || oldStyle?.navigationInset) {
+    const inset = Math.max(0, Number(style.navigationInset) || 0)
+    if (reader.view.isFixedLayout) {
+      renderer.style.height = inset ? `calc(100% - ${inset}px)` : ''
+      document.body.style.backgroundColor = inset ? style.backgroundColor : ''
+    } else {
+      renderer.style.setProperty('--navigation-inset', `${inset}px`)
+    }
+  }
   renderer.setAttribute('top-margin', `${style.topMargin}px`)
   renderer.setAttribute('bottom-margin', `${style.bottomMargin}px`)
   renderer.setAttribute('gap', `${style.sideMargin}%`)

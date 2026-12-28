@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/compaction_options.dart';
+import 'package:anx_reader/service/ai/memory_background.dart';
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -78,7 +82,7 @@ void main() {
         'efforts': {'chat': 'low'},
       },
       'search': {'baseUrl': 'https://search.invalid', 'hasApiKey': true},
-      'mineru': {'baseUrl': 'https://ignored.invalid'},
+      'mineru': {'baseUrl': 'https://mineru.net', 'hasApiKey': false},
       'translate': {
         'provider': 'custom',
         'effectiveBaseUrl': 'https://translate.invalid/api?region=private',
@@ -149,6 +153,188 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
+  });
+
+  test('only affected extra requests lose permission after a catalog change',
+      () async {
+    Future<Set<String>> refresh() =>
+        CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true);
+    final ai = config['ai'];
+    ai['scenes']['title'] = {'id': 'echo', 'model': 'm'};
+    final provider = ai['providers'][0];
+    await choose({'ai'});
+    const main = AiRoute(providerId: 'echo', model: 'm');
+    const other = AiRoute(providerId: 'echo', model: 'other');
+    await SearchAgent.book.select(main);
+    await SearchAgent.web.select(other);
+    await MemoryBackground.configure(other, enabled: true);
+    await MemoryBackground.setRules('keep my instructions');
+    await setAiRoute(AiScenario.followUp, main);
+    automaticAiTitles = true;
+    await const CompactionOptions(
+            route: main, enabled: true, batch: 7, template: 'local template')
+        .save();
+    final oldKey = CloudAi.scopedKey('autoChatTitles');
+    final oldReceipts = CloudAi.receiptKey('localReadingMemory.personal.background.');
+    await Prefs().prefs.setString('${oldReceipts}usage', '{"calls":12}');
+    for (var i = 0; i < 128; i++) {
+      await Prefs().prefs.setString('${oldReceipts}last.$i', 'completion-$i');
+    }
+    final first = CloudServiceProfile.client('ai');
+    provider['name'] = 'Renamed';
+    ai['efforts']['chat'] = 'high';
+    ai['optionalModels'] = {
+      'memory': {'id': 'echo', 'model': 'm'}
+    };
+    config['revision']++;
+    expect(await refresh(), {'ai'});
+    expect(CloudAi.scope, isNot(first.scope));
+    await expectLater(first.forward(path, Stream.value([1]), headers), blocked);
+    expect(CloudAi.scopedKey('autoChatTitles'), oldKey);
+    expect(automaticAiTitles, isTrue);
+    expect(SearchAgent.book.route, main);
+    expect(SearchAgent.web.route, other);
+    expect(MemoryBackground.route, other);
+    expect(MemoryBackground.enabled, isTrue);
+    expect(CompactionOptions.read().enabled, isTrue);
+    expect(getAiRoute(AiScenario.followUp), main);
+    provider['modelProtocols']['other'] = 'responses';
+    config['revision']++;
+    expect(await refresh(), {'ai'});
+    expect(SearchAgent.web.route, isNull);
+    expect(MemoryBackground.enabled, isFalse);
+    expect(MemoryBackground.customRules, 'keep my instructions');
+    expect(automaticAiTitles, isTrue);
+    expect(SearchAgent.book.route, main);
+    expect(CompactionOptions.read().enabled, isTrue);
+    expect(getAiRoute(AiScenario.followUp), main);
+    provider['baseUrl'] = 'https://other.invalid/v1';
+    config['revision']++;
+    expect(await refresh(), {'ai'});
+    expect(SearchAgent.book.route, isNull);
+    expect(getAiRoute(AiScenario.followUp), isNull);
+    expect(automaticAiTitles, isFalse);
+    expect(CompactionOptions.read().enabled, isFalse);
+    expect(CompactionOptions.read().template, 'local template');
+    expect(CompactionOptions.read().batch, 7);
+    expect(MemoryBackground.customRules, 'keep my instructions');
+    expect(MemoryBackground.calls, 12);
+    expect(CloudAi.receiptKey('localReadingMemory.personal.background.'), oldReceipts);
+    expect(
+        Prefs().prefs.getKeys().where((key) => key.contains('background.last.')),
+        hasLength(128));
+    await connect(auth);
+    expect(automaticAiTitles, isFalse);
+    expect(MemoryBackground.enabled, isFalse);
+    expect(SearchAgent.web.route, isNull);
+    expect(MemoryBackground.customRules, 'keep my instructions');
+    expect(MemoryBackground.calls, 12);
+    await connect({...auth, 'generation': 'different'});
+    await choose({'ai'});
+    expect(MemoryBackground.customRules, isNull);
+    expect(MemoryBackground.calls, 0);
+    expect(CompactionOptions.read().template, isEmpty);
+    expect(calls.every((c) => c.path == '/api/services/config'), isTrue);
+  });
+
+  test('an open preview cannot reinstate a service replaced in the meantime',
+      () async {
+    final old = await CloudServiceProfile.preview();
+    expect(old.isCurrent, isTrue);
+    config['revision']++;
+    config['ai']['providers'][0]['baseUrl'] = 'https://updated.invalid/v1';
+    await CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true);
+    expect(old.isCurrent, isFalse);
+    await expectLater(CloudServiceProfile.confirm(old, {'ai'}), stale);
+    expect(CloudAi.selected!['providers'][0]['baseUrl'], 'https://updated.invalid/v1');
+    config['revision']--;
+    await expectLater(CloudServiceProfile.preview(), stale);
+    expect(CloudServiceProfile.available('ai'), isTrue);
+    expect(calls.where((c) => c.method == 'POST'), isEmpty);
+  });
+
+  test('withdrawing the service pauses tasks even if restored unchanged',
+      () async {
+    Future<Set<String>> refresh() =>
+        CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true);
+    await refresh();
+    await const CompactionOptions(enabled: true, template: 'local').save();
+    const main = AiRoute(providerId: 'echo', model: 'm');
+    await SearchAgent.book.select(main);
+    await MemoryBackground.configure(main, enabled: true);
+    await MemoryBackground.setRules('keep this');
+    final removed = config.remove('ai');
+    await refresh();
+    config['ai'] = removed;
+    await refresh();
+    expect(SearchAgent.book.route, isNull);
+    expect(MemoryBackground.enabled, isFalse);
+    expect(MemoryBackground.customRules, 'keep this');
+    expect(CompactionOptions.read().enabled, isFalse);
+    expect(CompactionOptions.read().template, 'local');
+  });
+
+  test('a change made during discovery wins over the delayed response',
+      () async {
+    gate = Completer<void>();
+    arrived = Completer<void>();
+    final sync = CloudServiceProfile.reconcile(
+        enabled: {'ai', 'search'}, current: () => true);
+    await arrived!.future;
+    await CloudServiceProfile.disable('ai');
+    gate!.complete();
+    expect(await sync, {'search'});
+    expect(CloudServiceProfile.deviceOnly('ai'), isTrue);
+    expect(CloudServiceProfile.selected('ai'), isNull);
+    expect(CloudServiceProfile.available('search'), isTrue);
+    expect(CloudServiceProfile.available('tts'), isFalse);
+    calls.clear();
+    expect(
+        await CloudServiceProfile.reconcile(
+            enabled: {'ai'}, current: () => true),
+        isEmpty);
+    expect(calls, isEmpty);
+    await CloudServiceProfile.resume('ai');
+    expect(
+        await CloudServiceProfile.reconcile(
+            enabled: {'ai'}, current: () => true),
+        {'ai'});
+    expect(CloudServiceProfile.available('ai'), isTrue);
+  });
+
+  test('disabled grants while fetching discard the response in full', () async {
+    var allowed = true;
+    gate = Completer<void>();
+    arrived = Completer<void>();
+    final sync = CloudServiceProfile.reconcile(
+        enabled: {'ai', 'tts'}, current: () => allowed);
+    await arrived!.future;
+    allowed = false;
+    gate!.complete();
+    await expectLater(sync, blocked);
+    expect(CloudServiceProfile.selected('ai'), isNull);
+    expect(CloudServiceProfile.selected('tts'), isNull);
+  });
+
+  test(
+      'removal deactivates the bound provider without redirecting existing work',
+      () async {
+    Future<Set<String>> refresh() =>
+        CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true);
+    expect(await refresh(), {'ai'});
+    final first = CloudServiceProfile.client('ai');
+    final ai = config.remove('ai');
+    expect(await refresh(), {'ai'});
+    expect(CloudServiceProfile.selected('ai'), isNotNull);
+    expect(CloudServiceProfile.available('ai'), isFalse);
+    expect(() => CloudServiceProfile.client('ai'), stale);
+    expect(await refresh(), isEmpty);
+    config['ai'] = ai;
+    expect(await refresh(), {'ai'});
+    expect(CloudServiceProfile.available('ai'), isTrue);
+    expect(CloudServiceProfile.scope('ai'), isNot(first.scope));
+    await expectLater(first.forward(path, Stream.value([1]), headers), blocked);
+    expect(calls.every((c) => c.path == '/api/services/config'), isTrue);
   });
 
   test(

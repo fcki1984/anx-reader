@@ -2,7 +2,7 @@
 
 ## 问题界定
 
-冻结版 2.0.17 的现役阅读路径与[接手计划](reading-2.1-takeover.md)是验收依据。分支起点为 ea19df34。用户指定旧端保留，原生端独立运行或连云库，浏览器访问同一云库。2.1 不接回 WebDAV、Manager、主从配置，也不恢复已退役功能。由 Codex 开发和复核。本次授权使用最新 Anx 存档的只读独立副本，禁止付费模型调用。
+冻结版 2.0.17 的现役阅读路径与[接手计划](reading-2.1-takeover.md)是验收依据。分支起点为 ea19df34。用户指定保留冻结源码，客户端采用全新安装，原生端独立运行或连云库，浏览器访问同一云库。2.1 不接回 WebDAV、Manager、主从配置，也不恢复已退役功能。由 Codex 开发和复核。本次授权使用最新 Anx 存档的只读独立副本，禁止付费模型调用。
 
 ### 已有证据
 
@@ -19,7 +19,7 @@
 | A2、B2、C1、C3 | 三端权限和离线、共享偏好、会话与个人资料 | 两套 Flutter 数据目录、回环服务与 Chromium 交接后，分支、引文、想法、进度一致。四种云服务按库逐项选择，停用和换目标后要重新确认 |
 | C2、D1–D2、D4 | 阅读、想法、译名与翻译协议、计时 | 三种浏览器环境、回环假服务、跨午夜和夏令时样本已复核。未调用付费服务 |
 | D3、D5 | PDF、OCR、漫画、朗读、全库搜索、书架、统计、窄屏 | 真实副本 78 份原件均已从网页打开，合成漫画核对逐页取图和进度。另见大书、扫描页与音频边界 |
-| E1–E3 | 容灾、登录、大文件、慢响应、升级与持续集成 | 隔离恢复与登录已验证。前三次托管运行仍有失败作业，不能交付，详见[逐次核对](reading-2.1-prebuild.md) |
+| E1–E3 | 容灾、登录、大文件、慢响应、全新安装与持续集成 | 隔离恢复与登录已验证。前三次托管运行仍有失败作业，不能交付，详见[逐次核对](reading-2.1-prebuild.md) |
 | 交付 | 编译前核对、发布前核对、隔离演练、最终迁移、上线及外网验证 | 未切换，未移除原服务 |
 
 编译前与发布前分别核对原计划和追加反馈。每个未满足项记录预期、事实、原因、影响和建议，由用户决定。未核验认证、原件、回退或备份时不开放正式域名。
@@ -34,6 +34,6 @@
 - [阅读和阅读中操作](reading-2.1-acceptance-reader.md) · [原文定位](reading-2.1-phase4-epub-progress.md) · [并排读](reading-2.1-epub-reference.md) · [PDF](reading-2.1-phase4-pdf.md) · [朗读与漫画](reading-2.1-phase4-media.md) · [跨设备冲突](reading-2.1-phase4-progress.md)。真实副本上完成 EPUB、PDF、MOBI 的浏览器抽查。修复浏览器切换时同章节偏移后复验原文首字。书签已走通网页和两套原生目录的创建、修改和回读，旧的未知 EPUB 百分比不猜写。
 - [书架、统计、笔记和导出](reading-2.1-acceptance-library.md) · [书架操作](reading-2.1-phase4-shelf.md) · [全库查找](reading-2.1-phase4-search.md)。真实副本中一份扫描件整本无文字，另一份仅一页有文字。现按页提示，未识别页允许预览，不自动识别。合成书页的校正、查找和进度已回归，正式镜像还要复查真实扫描件。
 - [会话与设置](reading-2.1-acceptance-ai.md) · [草稿](reading-2.1-phase4-drafts.md) · [输入](reading-2.1-phase4-composer.md) · [引用](reading-2.1-phase4-chat-references.md) · [交互回复](reading-2.1-phase4-visual.md) · [书库工具](reading-2.1-phase4-library-tools.md)。直接读取和工具读取均需本轮允许才能带入私人讨论。验证标题与标签、追问建议、编辑与重新生成、旧图片版本失效和新回复分支。模型相关测试全用本地假服务，无付费调用。
-- [浏览器](reading-2.1-phase4-webkit.md) · [本地 WebKit 验证](reading-2.1-phase4-safari.md) · [安装与升级](reading-2.1-ci.md)。Android 16 与 17 之外不再设常规及专项系统版本检查。Windows、Chromium、本地 WebKit、隔离镜像、恢复与认证维持必测，系统 Safari 仅作可选诊断。
+- [浏览器](reading-2.1-phase4-webkit.md) · [本地 WebKit 验证](reading-2.1-phase4-safari.md) · [全新安装与跨端验证](reading-2.1-ci.md)。Android 16 与 17 之外不再设常规及专项系统版本检查。Windows、Chromium、本地 WebKit、隔离镜像、恢复与认证维持必测，系统 Safari 仅作可选诊断。
 
 [编译前逐项复核](reading-2.1-prebuild.md)以本次实现、回归记录与已确认的范围为准。正式切换前旧容器保持运行，发布前另查实际提交和生成的文件。

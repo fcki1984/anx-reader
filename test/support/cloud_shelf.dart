@@ -28,13 +28,14 @@ class _LocalFiles extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => root.path;
 }
 
-Future<CloudSyncClient> _login(String url, String name) async {
+Future<CloudSyncClient> _login(String url, String name,
+    {String platform = 'android'}) async {
   final login = await CloudSyncClient.loginDevice(
       url: url,
       password: cloudTestPassword,
       deviceId: name.padRight(36, '1'),
       deviceName: name,
-      platform: 'android',
+      platform: platform,
       useCertificateTrust: false);
   return CloudSyncClient(
       baseUrl: url,
@@ -73,14 +74,14 @@ Future<void> waitForSync(Future<bool> Function() check) async {
 }
 
 Future<(ProviderContainer, CloudWireMeter, CloudSyncClient, CloudSyncClient)>
-    openCloudShelf() async {
+    openCloudShelf({String platform = 'android'}) async {
   final root = await Directory.systemTemp.createTemp('anx_daily_');
   addTearDown(() => root.delete(recursive: true));
   final (server, url) = await startCloudTestServer(root, 'cloud');
   addTearDown(() => stopCloudTestServer(server));
   final meter = await CloudWireMeter.open(url);
   addTearDown(meter.close);
-  final device = await _login(meter.url, 'daily');
+  final device = await _login(meter.url, 'daily', platform: platform);
   final web = await _login(url, 'other');
   addTearDown(web.close);
   addTearDown(device.close);

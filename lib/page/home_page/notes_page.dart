@@ -435,6 +435,20 @@ class _BookPreviewState extends ConsumerState<_BookPreview> {
   LibraryNote? _displayed;
 
   @override
+  void didUpdateWidget(_BookPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final current = _displayed?.book;
+    final next = widget.selection.book;
+    if (current == null ||
+        current == next ||
+        oldWidget.selection.book == next) {
+      return;
+    }
+    ref.read(bookNotesControllerProvider(next).notifier).continueViewFrom(
+        ref.read(bookNotesControllerProvider(current).notifier));
+  }
+
+  @override
   Widget build(BuildContext context) {
     final provider = bookNotesControllerProvider(widget.selection.book);
     final notes = ref.watch(provider);

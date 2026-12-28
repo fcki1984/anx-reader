@@ -113,6 +113,7 @@ export interface AuthMe {
 }
 
 export interface SyncChangeItem {
+  sessionId?: string;
   progressHlc?:string;
   sourceTab?: string;
   metadataChanged?: boolean;
@@ -212,6 +213,38 @@ export interface PdfTextGaps {
   ranges: [number, number, 'empty' | 'sparse' | 'partial'][];
 }
 
+export interface SemanticModelStatus {
+  key: string;
+  id: string;
+  title: string;
+  dimensions: number;
+  modelBytes: number;
+  tokenizerBytes: number;
+  downloading?: boolean;
+  downloaded?: number;
+  downloadError?: string;
+  source: 'mounted' | 'imported' | 'missing';
+  imported: boolean;
+  available: boolean;
+  readyBooks: number;
+  total: number;
+  done: number;
+  stored: number;
+}
+export interface SemanticStatus {
+  batchSize?: number;
+  runtime: boolean;
+  selected: string;
+  models: SemanticModelStatus[];
+  books: number;
+  running: boolean;
+  paused: boolean;
+  current?: string;
+  failed: number;
+  error?: string;
+}
+export type SemanticAction = 'batch' | 'download' | 'pauseDownload' | 'clearDownload' | 'select' | 'build' | 'rebuild' | 'clear' | 'pause' | 'remove';
+
 export interface SearchIndexStatus {
   pdfGapBooks?: number;
   pdfGapPages?: number;
@@ -235,6 +268,7 @@ export interface ServiceKeySlot {
 }
 
 export interface AiProviderConfig {
+  readonly endpointTag?: string;
   enabled?: boolean;
   available?: boolean;
   primaryEnabled?: boolean;
@@ -248,12 +282,21 @@ export interface AiProviderConfig {
   model: string;
   models?: string[];
   temperature?: number;
-  maxTokens?: number;
+  maxTokens?: number | null;
   contextLimit?: number;
   hasApiKey?: boolean;
   apiKeyPreview?: string;
   apiKey?: string;
   clearApiKey?: boolean;
+}
+
+export interface AiTestDraft {
+  model: string;
+  protocol: AiProviderConfig['protocol'];
+  modelProtocol: AiProviderConfig['protocol'];
+  baseUrl: string;
+  key?: string;
+  savedSlot?: string;
 }
 
 export interface TranslateServiceConfig {
@@ -264,6 +307,10 @@ export interface TranslateServiceConfig {
   region?: string;
   defaultMode: 'off' | 'parallel' | 'bilingual' | 'translation-only' | 'sentence';
   stackedMobile: boolean;
+  effectiveBaseUrl?: string;
+  effectiveProviderId?: string;
+  effectiveProtocol?: string;
+  effectiveModel?: string;
   hasApiKey?: boolean;
   apiKeyPreview?: string;
   apiKey?: string;
@@ -284,6 +331,8 @@ export interface TtsServiceConfig {
 }
 
 export type AiScene = 'chat' | 'inline' | 'translate' | 'ocr' | 'title';
+export type OptionalTask = 'bookAgent' | 'webAgent' | 'followUp' | 'memory' | 'compression';
+export type OptionalModels = Partial<Record<OptionalTask, { id: string; model: string; effort?: string }>>;
 export type SceneRoutes = Partial<Record<AiScene, { id: string; model: string } | null>>;
 export interface CloudServicesConfig {
   revision?: number;
@@ -295,10 +344,12 @@ export interface CloudServicesConfig {
     rpm?: number;
     scenes?: SceneRoutes;
     routes?: SceneRoutes;
+    optionalModels?: OptionalModels;
     efforts?: Partial<Record<AiScene, string>>;
     providers: AiProviderConfig[];
   };
   translate: TranslateServiceConfig;
+  selectionTranslate?: TranslateServiceConfig | null;
   tts: TtsServiceConfig;
 }
 
@@ -314,6 +365,9 @@ export interface AiCitation {
 
 export interface ToolReceipt {
   name: string;
+  skill?: string;
+  skillName?: string;
+  added?: string[];
   status: 'pending' | 'success' | 'failed' | 'unknown';
   expression?: string;
   result?: number;
@@ -356,6 +410,11 @@ export interface AiChatMessage {
 }
 
 export interface AiSession {
+  /** The last actual destination. 7018 sessions may have no selection mode. */
+  serviceId?: string;
+  model?: string;
+  modelSelection?: 'scene' | 'explicit';
+  modelEndpoint?: string;
   leaves?: number[];
   continueFrom?: number;
   customTags?: string[];
@@ -369,7 +428,7 @@ export interface AiSession {
   roleId?: string;
   revision?: number;
   readOnly?: boolean;
-  contextSummary?: { throughId: string; text: string };
+  contextSummary?: { throughId: string; text: string } | null;
   scope?: string;
   messages: AiChatMessage[];
   createdAtMs?: number;

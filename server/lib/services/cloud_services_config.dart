@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:anx_sync_core/ai_request_queue.dart';
 import 'package:anx_sync_core/pdf_mineru.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
@@ -41,6 +42,62 @@ class CloudServicesConfigStore {
     if (provider['_revision'] != revision) throw const ServicesChanged();
   }
 
+  /// Resolve one explicitly requested probe. Never merge a browser draft into
+  /// the stored configuration or reuse credentials from a different target.
+  Map<String, dynamic> providerForTest(String id, Map draft) {
+    const invalid = FormatException('Invalid provider test');
+    const protocols = {'openai', 'responses', 'anthropic', 'gemini'};
+    final model = draft['model'],
+        protocol = draft['protocol'],
+        effective = draft['modelProtocol'];
+    final address = _validateUrl(draft['baseUrl']);
+    if (id.isEmpty ||
+        address.isEmpty ||
+        model is! String ||
+        model.isEmpty ||
+        model.trim() != model ||
+        model.length > 512 ||
+        model.contains(RegExp(r'[\r\n]')) ||
+        !protocols.contains(protocol) ||
+        !protocols.contains(effective)) throw invalid;
+    final slot = draft['savedSlot'];
+    String key;
+    if (slot != null) {
+      if (slot is! String || draft['key'] != null) throw invalid;
+      final saved = resolveAiProvider(providerId: id);
+      if (saved == null ||
+          saved['baseUrl'] != address ||
+          saved['_defaultProtocol'] != protocol ||
+          forModel(saved, model)['protocol'] != effective) throw invalid;
+      if (slot == 'primary') {
+        if (saved['primaryEnabled'] == false) throw invalid;
+        key = saved['apiKey'] as String? ?? '';
+        if (key.isEmpty && (saved['apiKeys'] as List? ?? const []).isNotEmpty)
+          throw invalid;
+      } else {
+        final item = (saved['apiKeys'] as List? ?? const [])
+            .whereType<Map>()
+            .where((k) => k['id'] == slot && k['enabled'] != false)
+            .firstOrNull;
+        key = item?['key'] as String? ?? '';
+        if (key.isEmpty) throw invalid;
+      }
+    } else {
+      key = (draft['key'] as String? ?? '').trim();
+      if (key.isEmpty || key.contains('••') || key.contains(RegExp(r'[\r\n]')))
+        throw invalid;
+    }
+    return {
+      'id': id,
+      '_draftTest': true,
+      '_revision': revision,
+      'model': model,
+      'protocol': effective,
+      'baseUrl': address,
+      'apiKey': key,
+    };
+  }
+
   /// Reserve once per generation, not for each step of the same tool loop.
   Future<String> acquire(Map provider,
       {String? affinity, Future<void>? abort, bool Function()? allowed}) async {
@@ -66,6 +123,7 @@ class CloudServicesConfigStore {
         throw const ServicesChanged();
       return ''; // Explicitly keyless, e.g. a local inference server.
     }
+    if (provider['_draftTest'] == true) return keys.values.single;
     final id = provider['id'] as String;
     final session = (affinity ?? '').isEmpty ? null : (id, affinity!);
     if (session != null) {
@@ -175,7 +233,18 @@ class CloudServicesConfigStore {
     };
   }
 
+  static const translationProviders = {
+    'ai',
+    'deepl',
+    'google',
+    'microsoft',
+    'custom'
+  };
+
   static const scenes = ['chat', 'inline', 'translate', 'ocr', 'title'];
+  static const optionalTasks = {
+    'bookAgent', 'webAgent', 'followUp', 'memory', 'compression'
+  };
   static const efforts = ['', 'auto', 'low', 'medium', 'high'];
 
   static List<String> _modelList(dynamic models, dynamic primary) {
@@ -249,6 +318,12 @@ class CloudServicesConfigStore {
         }
       });
 
+  // A chat can recognize a moved provider without copying its URL or keys
+  // into history. Pair this tag with the resolved model protocol.
+  static String endpointTag(Map provider) => sha256
+      .convert(utf8.encode(jsonEncode([provider['id'], provider['baseUrl']])))
+      .toString();
+
   Map<String, dynamic> loadMaskedConfig() {
     final raw = loadRawConfig();
     final ai = (raw['ai'] as Map).cast<String, dynamic>();
@@ -257,6 +332,7 @@ class CloudServicesConfigStore {
       // Availability must include the primary key even when secondary
       // slots are present but disabled. Only then redact the secret.
       m['available'] = _available(m);
+      m['endpointTag'] = endpointTag(m);
       final key = (m.remove('apiKey') ?? '').toString();
       m['apiKeys'] = [
         for (final slot in (m['apiKeys'] as List? ?? const []))
@@ -272,18 +348,21 @@ class CloudServicesConfigStore {
       return m;
     }).toList();
 
-    final translate = Map<String, dynamic>.from(raw['translate'] as Map);
-    final aiTranslation = translate['provider'] == 'ai';
-    final translator = aiTranslation ? forScene('translate') : null;
-    translate['effectiveBaseUrl'] = aiTranslation
-        ? (translator?['baseUrl'] ?? '')
-        : translationUrl(translate);
-    translate['effectiveProviderId'] = translator?['id'] ?? '';
-    translate['effectiveProtocol'] = translator?['protocol'] ?? '';
-    translate['effectiveModel'] = translator?['model'] ?? '';
-    final tKey = (translate.remove('apiKey') ?? '').toString();
-    translate['hasApiKey'] = tKey.isNotEmpty;
-    translate['apiKeyPreview'] = maskSecret(tKey);
+    Map<String, dynamic> maskedTranslation(Map saved) {
+      final translate = Map<String, dynamic>.from(saved);
+      final aiTranslation = translate['provider'] == 'ai';
+      final translator = aiTranslation ? forScene('translate') : null;
+      translate['effectiveBaseUrl'] = aiTranslation
+          ? (translator?['baseUrl'] ?? '')
+          : translationUrl(translate);
+      translate['effectiveProviderId'] = translator?['id'] ?? '';
+      translate['effectiveProtocol'] = translator?['protocol'] ?? '';
+      translate['effectiveModel'] = translator?['model'] ?? '';
+      final key = (translate.remove('apiKey') ?? '').toString();
+      translate['hasApiKey'] = key.isNotEmpty;
+      translate['apiKeyPreview'] = maskSecret(key);
+      return translate;
+    }
 
     final search = raw['search'] as Map;
     final mineru = raw['mineru'] as Map;
@@ -296,6 +375,8 @@ class CloudServicesConfigStore {
       'revision': revision,
       'ai': {
         'rpm': ai['rpm'] ?? 0,
+        if (ai['optionalModels'] case Map choices when choices.isNotEmpty)
+          'optionalModels': choices,
         'scenes': {for (final scene in scenes) scene: _sceneDisplay(scene)},
         'routes': {
           for (final scene in scenes)
@@ -317,7 +398,10 @@ class CloudServicesConfigStore {
         'baseUrl': search['baseUrl'],
         'hasApiKey': (search['apiKey'] ?? '').toString().isNotEmpty
       },
-      'translate': translate,
+      'translate': maskedTranslation(raw['translate']),
+      'selectionTranslate': raw['selectionTranslate'] == null
+          ? null
+          : maskedTranslation(raw['selectionTranslate']),
       'tts': tts,
     };
   }
@@ -374,6 +458,13 @@ class CloudServicesConfigStore {
           } else {
             pMap['apiKey'] = sameTarget ? (prev?['apiKey'] ?? '') : '';
           }
+          final output = pMap.containsKey('maxTokens')
+              ? pMap['maxTokens']
+              : prev?['maxTokens'];
+          if (output != null &&
+              (output is! int || output < 1 || output > 2500000)) {
+            throw const FormatException('Invalid output limit');
+          }
           nextProviders.add({
             'id': id,
             'name': (pMap['name'] ?? id).toString().trim(),
@@ -393,14 +484,20 @@ class CloudServicesConfigStore {
                 pMap['modelContextLimits'] ?? prev?['modelContextLimits'],
                 models,
                 limit: true),
-            'temperature': (pMap['temperature'] as num?)?.toDouble() ?? 0.4,
+            'temperature': switch (pMap['temperature'] ?? prev?['temperature']) {
+              num value when value.isFinite && value >= 0 && value <= 2 =>
+                value.toDouble(),
+              null => 0.4,
+              _ => throw const FormatException('Invalid temperature')
+            },
             'contextLimit': switch (
                 pMap['contextLimit'] ?? prev?['contextLimit']) {
               int value when value >= 1024 && value <= 10000000 => value,
               null => 256000,
               _ => throw const FormatException('Invalid context limit')
             },
-            'maxTokens': (pMap['maxTokens'] as num?)?.toInt() ?? 2048,
+            if (output != null) 'maxTokens': output,
+            if (output == 2048) 'maxTokensExplicit': true,
           });
         }
       } else {
@@ -448,9 +545,43 @@ class CloudServicesConfigStore {
       final rpm = inAi['rpm'] ?? exAi['rpm'] ?? 0;
       if (rpm is! int || rpm < 0 || rpm > 100000)
         throw const FormatException('Invalid RPM');
+      // These picks only populate model lists. They must never authorize a
+      // request, grant a tool, or become the fallback for a required scene.
+      final hints = inAi['optionalModels'] ?? exAi['optionalModels'] ?? const {};
+      if (hints is! Map ||
+          hints.keys.any((key) => !optionalTasks.contains(key))) {
+        throw const FormatException('Unknown optional task');
+      }
+      final optional = <String, dynamic>{};
+      for (final name in optionalTasks) {
+        final item = hints[name];
+        if (item == null) continue;
+        if (item is! Map ||
+            item['id'] is! String || item['model'] is! String ||
+            item.keys.any((key) => !const {'id', 'model', 'effort'}.contains(key)) ||
+            !efforts.contains(item['effort'] ?? '')) {
+          throw const FormatException('Invalid optional task model');
+        }
+        final model = item['model'] as String;
+        if (model.trim().isEmpty ||
+            !nextProviders.any((p) => p['id'] == item['id'] &&
+                (p['model'] == model || (p['models'] as List?)?.contains(model) == true))) {
+          // A client that edits a provider without sending optionalModels may
+          // have removed that model. Do not retain or silently replace it.
+          if (!inAi.containsKey('optionalModels')) continue;
+          throw const FormatException('Unknown optional task model');
+        }
+        optional[name] = {
+          'id': item['id'], 'model': model,
+          if (name != 'bookAgent' && name != 'webAgent' &&
+              const {'low', 'medium', 'high'}.contains(item['effort']))
+            'effort': item['effort'],
+        };
+      }
       merged['ai'] = {
         'rpm': rpm,
         'activeProviderId': activeId,
+        if (optional.isNotEmpty) 'optionalModels': optional,
         'providers': nextProviders,
       };
     }
@@ -478,9 +609,34 @@ class CloudServicesConfigStore {
                     : ''
       };
     }
-    if (incoming['translate'] is Map) {
-      final inTr = Map<String, dynamic>.from(incoming['translate'] as Map);
-      final exTr = Map<String, dynamic>.from(existing['translate'] as Map);
+    // Omission preserves a saved selection service when an older client saves
+    // the full-text service. Only an explicit null restores inheritance.
+    for (final slot in ['translate', 'selectionTranslate']) {
+      if (!incoming.containsKey(slot)) continue;
+      if (slot == 'selectionTranslate' && incoming[slot] == null) {
+        merged.remove(slot);
+        continue;
+      }
+      if (incoming[slot] is! Map) {
+        throw const FormatException('Invalid translation service');
+      }
+      final inTr = Map<String, dynamic>.from(incoming[slot] as Map);
+      if (existing[slot] == null && !inTr.containsKey('provider')) {
+        throw const FormatException('Missing selection service');
+      }
+      // An independent service must never inherit the other slot's secret.
+      final exTr = Map<String, dynamic>.from(
+          (existing[slot] ?? defaultConfig()['translate']) as Map);
+      if (inTr.containsKey('provider') &&
+          !translationProviders.contains(inTr['provider'])) {
+        throw const FormatException('Unknown translation service');
+      }
+      if (inTr.containsKey('provider') &&
+          inTr['provider'] != exTr['provider']) {
+        // A provider-only patch cannot reuse the previous provider's gateway.
+        inTr['baseUrl'] ??= '';
+        inTr['region'] ??= '';
+      }
       final clearKey = inTr.remove('clearApiKey') == true;
       inTr.removeWhere((k, v) => !{
             'provider',
@@ -494,7 +650,6 @@ class CloudServicesConfigStore {
           }.contains(k));
       if (inTr.containsKey('baseUrl'))
         inTr['baseUrl'] = _validateUrl(inTr['baseUrl'], query: true);
-      inTr.remove('apiKeyPreview');
       final submittedKey = (inTr['apiKey'] ?? '').toString().trim();
       final nextKey = clearKey
           ? ''
@@ -503,7 +658,7 @@ class CloudServicesConfigStore {
               : _sameTarget(exTr, inTr, 'provider')
                   ? (exTr['apiKey'] ?? '').toString()
                   : '');
-      merged['translate'] = {
+      merged[slot] = {
         ...exTr,
         ...inTr,
         'apiKey': nextKey,
@@ -630,10 +785,12 @@ class CloudServicesConfigStore {
   }
 
   // Never send material to a default service if a specific selection is missing.
-  Map<String, dynamic>? forScene(String scene) {
+  Map<String, dynamic>? forScene(String scene, {String? providerId}) {
     try {
-      final choice = _choice(scene, strict: true);
-      final provider = resolveAiProvider(providerId: choice?['providerId']);
+      // A conversation can override the destination, never the scene's effort.
+      final choice = providerId == null ? _choice(scene, strict: true) : null;
+      final provider =
+          resolveAiProvider(providerId: providerId ?? choice?['providerId']);
       if (provider == null) return null;
       final model = choice?['model'] ?? provider['model'];
       // Pre-catalogue configurations may use arbitrary compatible gateway aliases.
@@ -749,6 +906,18 @@ class CloudServicesConfigStore {
     final ai = input['ai'] is Map
         ? Map<String, dynamic>.from(input['ai'] as Map)
         : Map<String, dynamic>.from(def['ai'] as Map);
+    // Older builds stored 2048 even though the UI offered no output control.
+    // Interpret only that unmarked legacy value as automatic. A newly chosen
+    // 2048, or any other explicit value, must survive restarts and edits.
+    if (ai['providers'] case final List providers) {
+      ai['providers'] = [
+        for (final p in providers)
+          if (p is Map && p['maxTokens'] == 2048 && p['maxTokensExplicit'] != true)
+            Map<String, dynamic>.from(p)..remove('maxTokens')
+          else
+            p,
+      ];
+    }
     final translate = {
       ...(def['translate'] as Map<String, dynamic>),
       if (input['translate'] is Map)
@@ -764,6 +933,14 @@ class CloudServicesConfigStore {
       'mineru': input['mineru'] is Map ? input['mineru'] : def['mineru'],
       'search': input['search'] is Map ? input['search'] : def['search'],
       'translate': translate,
+      if (input['selectionTranslate'] != null)
+        'selectionTranslate': {
+          ...(def['translate'] as Map<String, dynamic>),
+          // A malformed independent choice must not turn into the default AI.
+          'provider': '',
+          if (input['selectionTranslate'] is Map)
+            ...Map<String, dynamic>.from(input['selectionTranslate'] as Map),
+        },
       'tts': tts,
     };
   }

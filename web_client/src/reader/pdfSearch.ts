@@ -1,6 +1,14 @@
-type Hit = { pageNumber: number; snippet: string; matchIndex: number };
+type Hit = { pageNumber: number; snippet: string; snippetOffset: number; matchIndex: number };
 export type PdfSearch = { hits: Hit[]; failed: number[]; attempted: number };
 export const emptySearch: PdfSearch = { hits: [], failed: [], attempted: 0 };
+
+// Match in the original UTF-16 string. Lowercasing the entire page can
+// expand a character such as İ and shift every later selection anchor.
+export function* pdfMatches(text: string, query: string) {
+  if (!query) return;
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const match of text.matchAll(new RegExp(literal, 'giu'))) yield match.index!;
+}
 
 export async function scanPdf(
   query: string,
@@ -10,29 +18,27 @@ export async function scanPdf(
   report: (state: PdfSearch) => void,
   retry?: PdfSearch,
 ) {
-  const lowerQuery = query.toLowerCase();
   const hits = retry?.hits.slice() ?? [];
   const failed: number[] = [];
-  if (!lowerQuery) return;
+  if (!query) return;
   const count = retry?.failed.length ?? total;
   for (let i = 0; i < count && active(); i++) {
     const pageNumber = retry ? retry.failed[i] : i + 1;
     try {
       const text = await read(pageNumber);
       if (!active()) return;
-      const lower = text.toLowerCase();
-      let index = lower.indexOf(lowerQuery);
       // A recovered page can precede hits already displayed at the 200-hit limit.
       const pageHits: Hit[] = [];
-      while (index !== -1 && pageHits.length < 200) {
+      for (const index of pdfMatches(text, query)) {
         const start = Math.max(0, index - 28);
         const end = Math.min(text.length, index + query.length + 40);
         pageHits.push({
           pageNumber,
           snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`,
           matchIndex: index,
+          snippetOffset: index - start + (start > 0 ? 1 : 0),
         });
-        index = lower.indexOf(lowerQuery, index + query.length);
+        if (pageHits.length >= 200) break;
       }
       hits.push(...pageHits);
       if (retry && pageHits.length) hits.sort((a, b) => a.pageNumber - b.pageNumber);

@@ -6,6 +6,9 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/comic/comic_images.dart';
 import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
+import 'package:anx_reader/providers/book_filters.dart';
+import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:archive/archive.dart';
@@ -15,6 +18,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'reader_bars_probe.dart';
 
 void main() {
   late Directory temp;
@@ -81,6 +86,22 @@ void main() {
     await t.pump(const Duration(milliseconds: 140));
     await t.pump();
   }
+
+  testWidgets('Android comic viewport and controls clear navigation once',
+      (t) async {
+    t.view.viewPadding = t.view.padding = const FakeViewPadding(bottom: 24);
+    await open(t, page: 2);
+    await tap(t, const Offset(200, 320));
+    for (final bottom in [24.0, 48.0]) {
+      t.view.viewPadding = t.view.padding = FakeViewPadding(bottom: bottom);
+      await t.pumpAndSettle();
+      expect(t.getRect(find.byType(InteractiveViewer)),
+          Rect.fromLTWH(0, 0, 400, 720 - bottom));
+      expect(t.getBottomLeft(find.byType(Slider)).dy,
+          lessThanOrEqualTo(720 - bottom));
+    }
+    expect(events, [(2, 6, 0.0)]);
+  });
 
   testWidgets('toolbar, slider preview and settings reuse the comic viewport',
       (t) async {
@@ -416,6 +437,30 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('Comic respects an explicitly visible status bar', (t) async {
+    Prefs().saveHideStatusBar(false);
+    expect(Prefs().hideStatusBar, isFalse);
+    final bars = statusVisibility(t);
+    await open(t);
+    await t.pumpAndSettle();
+    expect(bars, [true]);
+  });
+
+  testWidgets('Both Android system edges leave a comic on the same page',
+      (t) async {
+    t.view.systemGestureInsets = const FakeViewPadding(left: 24, right: 24);
+    await open(t, page: 2);
+    for (final x in [4.0, 396.0]) {
+      await t.dragFrom(Offset(x, 320), Offset(x < 200 ? 160 : -160, 0));
+      await t.pumpAndSettle();
+      expect(events, [(2, 6, 0.0)]);
+    }
+    await t.dragFrom(const Offset(370, 320), const Offset(-160, 0));
+    await waitFor(t, () => events.last.$1 == 3);
+    await tap(t, const Offset(4, 320));
+    await waitFor(t, () => events.last.$1 == 2);
+  });
+
   testWidgets(
       'immersive paged reading, reverse direction and remember per volume',
       (t) async {
@@ -616,9 +661,9 @@ void main() {
     expect(find.byType(BackButton), findsOneWidget);
   });
 
-  void numberedVolume({int widePage = 4}) {
+  void numberedVolume({int widePage = 4, int count = 8, int? broken}) {
     final archive = Archive();
-    for (var n = 1; n <= 8; n++) {
+    for (var n = 1; n <= count; n++) {
       final image = img.Image(width: n == widePage ? 160 : 90, height: 120);
       img.fill(image, color: img.ColorRgb8(255, 255, 255));
       img.fillRect(image,
@@ -630,9 +675,75 @@ void main() {
       img.drawString(image, '$n', font: img.arial24, x: 30, y: 30);
       if (n == 3) image.setPixelRgb(0, 40, 0, 0, 0);
       if (n == 5) img.fill(image, color: img.ColorRgb8(18, 18, 18));
-      archive.addFile(ArchiveFile.bytes('$n.png', img.encodePng(image)));
+      archive.addFile(ArchiveFile.bytes(
+          '$n.png', n == broken ? [1, 2, 3] : img.encodePng(image)));
     }
     File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+  }
+
+  for (final rtl in [false, true]) {
+    testWidgets('last comic spread finishes only after both pages appear, rtl=$rtl',
+        (t) async {
+      numberedVolume(count: 5, widePage: 0);
+      await Prefs().prefs.setString('comicDefaultLayout', 'pair');
+      if (rtl) await Prefs().prefs.setString('comicDefaultMode', 'rtl');
+      await open(t);
+      await tap(t, const Offset(200, 320));
+      final next = rtl ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight;
+      final back = rtl ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft;
+      final images = find.byType(RawImage);
+      await t.sendKeyEvent(next);
+      await waitFor(t, () => find.text('2–3 / 5').evaluate().isNotEmpty);
+      final gesture = await t.startGesture(const Offset(200, 320));
+      await gesture.moveBy(Offset(rtl ? 100 : -100, 0));
+      await waitFor(t, () => images.evaluate().length == 4);
+      await gesture.cancel();
+      await t.pumpAndSettle();
+      expect(events, [(1, 5, 0.0), (2, 5, 0.0)]);
+
+      await t.sendKeyEvent(next);
+      await waitFor(t, () => find.text('4–5 / 5').evaluate().isNotEmpty);
+      expect(images, findsNWidgets(2));
+      expect(events.last, (5, 5, 0.0));
+      await t.pump();
+      expect(t.widget<Slider>(find.byType(Slider)).value, 5);
+      final (page, total, fraction) = events.last;
+      final point = ComicProgress(page: page, total: total, fraction: fraction);
+      final saved = book.copyWith(
+          lastReadPosition: point.encode(), readingPercentage: point.percentage);
+      expect(shelfStatus(saved), ReadingStatusFilter.finished);
+      expect(shelfPercent(saved), 100);
+      await t.pumpWidget(const SizedBox());
+      events.clear();
+      await open(t, page: ComicProgress.parse(saved.lastReadPosition).page);
+      await tap(t, const Offset(200, 320));
+      expect(find.text('4–5 / 5'), findsOneWidget);
+      expect(images, findsNWidgets(2));
+      await t.sendKeyEvent(back);
+      await waitFor(t, () => find.text('2–3 / 5').evaluate().isNotEmpty);
+      expect(events, [(5, 5, 0.0), (3, 5, 0.0)]);
+    });
+  }
+
+  for (final broken in [false, true]) {
+    testWidgets('last comic spread does not count a wide or broken partner, broken=$broken',
+        (t) async {
+      numberedVolume(count: 5, widePage: 5, broken: broken ? 5 : null);
+      await Prefs().prefs.setString('comicDefaultLayout', 'pair');
+      await open(t, page: 4, fraction: .25);
+      await tap(t, const Offset(200, 320));
+      expect(find.text('4 / 5'), findsOneWidget);
+      expect(find.byType(RawImage), findsOneWidget);
+      expect(events, [(4, 5, .25)]);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+      if (broken) {
+        expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+        expect(events, [(4, 5, .25)]);
+      } else {
+        expect(events.last, (5, 5, 0.0));
+      }
+    });
   }
 
   testWidgets(
@@ -831,6 +942,107 @@ void main() {
     expect(events.length, 1);
     await t.pump(const Duration(milliseconds: 1));
     expect(feedback, findsNothing);
+    await waitFor(t, () => events.length == 2);
+    expect(events.last.$1, 3);
+  });
+
+  for (final landscape in [false, true]) {
+    testWidgets('Android Back cannot strand a comic turn, landscape=$landscape',
+        (t) async {
+      t.view.systemGestureInsets = const FakeViewPadding(left: 24, right: 24);
+      await open(t, page: 2);
+      if (landscape) t.view.physicalSize = const Size(720, 400);
+      await t.pumpAndSettle();
+      final scans = find.byType(RawImage);
+      final original = t.getRect(scans);
+      final width = t.view.physicalSize.width;
+      final center = original.center;
+      final frame = Duration(milliseconds: landscape ? 8 : 16);
+      Future<void> check({required int direction, bool cancel = false}) async {
+        final before = events.length;
+        final drag = await t.startGesture(center);
+        await drag.moveBy(Offset(-105.0 * direction, 0));
+        await t.pump();
+        await waitFor(t, () => scans.evaluate().length == 2);
+        if (cancel) {
+          await drag.cancel();
+        } else {
+          await drag.up();
+        }
+        await t.pump();
+        await t.pump(frame);
+        final shift = (t.getTopLeft(scans.first) - original.topLeft).dx;
+        expect(shift.abs(), inExclusiveRange(0, width));
+        expect(events, hasLength(before));
+
+        final edge = await t.startGesture(
+            Offset(direction > 0 ? 4 : width - 4, center.dy));
+        await edge.moveBy(Offset(60.0 * direction, 0));
+        await t.pump(frame);
+        final next = (t.getTopLeft(scans.first) - original.topLeft).dx;
+        expect(next.abs(), cancel ? lessThan(shift.abs()) : greaterThan(shift.abs()));
+        // Android may cancel the touch immediately or after the turn settles.
+        if (direction > 0) await edge.cancel();
+        await t.pumpAndSettle();
+        if (direction < 0) await edge.up();
+        await t.pump(const Duration(milliseconds: 350));
+        expect(scans, findsOneWidget);
+        expect(t.getRect(scans), original);
+        expect(events, hasLength(before + (cancel ? 0 : 1)));
+      }
+
+      await check(direction: 1);
+      await check(direction: -1);
+      await check(direction: 1, cancel: true);
+      expect(events, [(2, 6, 0.0), (3, 6, 0.0), (2, 6, 0.0)]);
+    });
+  }
+
+  testWidgets('Android Back held while reduced motion settles a comic turn',
+      (t) async {
+    final platform = t.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    t.view.systemGestureInsets = const FakeViewPadding(left: 24);
+    await open(t, page: 2);
+    final scans = find.byType(RawImage);
+    final original = t.getRect(scans);
+    final drag = await t.startGesture(original.center);
+    await drag.moveBy(const Offset(-100, 0));
+    await t.pump();
+    await waitFor(t, () => scans.evaluate().length == 2);
+    await drag.up();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 16));
+    final edge = await t.startGesture(const Offset(4, 300));
+    platform.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await t.pumpAndSettle();
+    await edge.cancel();
+    await t.pumpAndSettle();
+    expect(scans, findsOneWidget);
+    expect(t.getRect(scans), original);
+    expect(events, [(2, 6, 0.0), (3, 6, 0.0)]);
+  });
+
+  testWidgets('a held comic gesture cannot turn the next viewport',
+      (t) async {
+    t.view.systemGestureInsets = const FakeViewPadding(left: 24, right: 24);
+    await open(t, page: 2);
+    final scans = find.byType(RawImage);
+    final drag = await t.startGesture(const Offset(250, 300));
+    await drag.moveBy(const Offset(-100, 0));
+    await t.pump();
+    await waitFor(t, () => scans.evaluate().length == 2);
+    t.view.physicalSize = const Size(720, 400);
+    await t.pumpAndSettle();
+    final rect = t.getRect(scans);
+    await drag.moveBy(const Offset(-60, 0));
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(t.getRect(scans), rect);
+    expect(events, [(2, 6, 0.0)]);
+    await t.dragFrom(rect.center, const Offset(-160, 0));
     await waitFor(t, () => events.length == 2);
     expect(events.last.$1, 3);
   });
@@ -1097,16 +1309,7 @@ void main() {
       'leaving during decode cannot reveal or restore bars over a new comic',
       (t) async {
     final nav = await shelf(t);
-    final bars = <bool>[];
-    t.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
-        bars.add((call.arguments as List).isNotEmpty);
-      }
-      return null;
-    });
-    addTearDown(() => t.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null));
+    final bars = statusVisibility(t);
     nav.push(route(cover: const FlutterLogo()));
     await t.pump();
     await t.pump(const Duration(milliseconds: 220));

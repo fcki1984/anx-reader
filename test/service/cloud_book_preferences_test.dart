@@ -10,6 +10,7 @@ import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/v2/preference_sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:archive/archive.dart';
@@ -231,7 +232,19 @@ void main() {
     final desktop = Prefs();
     expect(desktop.translateTo, LangListEnum.japanese);
     expect(desktop.fullTextTranslateTo, LangListEnum.german);
-    expect(desktop.translateService.name, 'googleWeb');
+    // The local WebView engine from the first device is dormant. Check the
+    // route actually used by the reader and the language seen by the service.
+    final provider = desktop.translateService.effectiveProvider;
+    expect(provider, isA<CloudTranslateProvider>());
+    expect(CloudTranslateProvider.providerName, 'custom');
+    expect(desktop.prefs.getString('translateService'), isNull);
+    expect(CloudTranslateProvider.autoSelection, isFalse);
+    expect(sent.toSet(), {'fr', 'de'});
+    expect(
+        await provider.translateTextOnly(
+            'fresh selection', desktop.translateFrom, desktop.translateTo),
+        'Translated');
+    expect(sent.last, 'ja');
     final first = EpubTranslationSession(101, bookKey: keys.first);
     expect(first.active, isFalse);
     expect(first.stacked, isFalse);

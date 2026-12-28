@@ -44,8 +44,34 @@ function serveRepoFoliateJs(): Plugin {
   };
 }
 
+// Older Chromium caches a failed module request for the lifetime of the tab.
+// Only change the URL of a previously failed chunk, when it is requested again.
+// Rollup still resolves the path, the export names and the content hash.
+function retryFailedImports(): Plugin {
+  return {
+    name: 'retry-failed-imports',
+    apply: 'build',
+    renderDynamicImport({ format, targetModuleId }) {
+      if (format !== 'es' || !targetModuleId?.startsWith(path.join(__dirname, 'src') + path.sep)) {
+        return null;
+      }
+      return {
+        left: `((file) => {
+          const errors = import.meta.failedChunks ??= new Map();
+          const n = errors.get(file) || 0;
+          return import(n ? file + '?retry=' + n : file).catch(error => {
+            errors.set(file, n + 1);
+            throw error;
+          });
+        })(`,
+        right: ')',
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), serveRepoFoliateJs()],
+  plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), serveRepoFoliateJs(), retryFailedImports()],
   server: {
     proxy: {
       '/api': {

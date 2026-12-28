@@ -4,8 +4,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/cloud_task_preferences.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/network/certificate_trust.dart';
+import 'package:anx_sync_core/pdf_mineru.dart';
 import 'package:crypto/crypto.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -37,6 +39,9 @@ class CloudServicePreview {
   final int _session;
   final int revision;
   final CloudServiceConfig _groups;
+  bool get isCurrent =>
+      _session == CloudServiceProfile._session &&
+      revision == CloudServiceProfile._latestRevision;
   CloudServiceConfig? group(String name) =>
       jsonDecode(jsonEncode(_groups[name])) as CloudServiceConfig?;
 
@@ -50,13 +55,15 @@ class CloudServicePreview {
   }
 }
 
-/// Only the device's explicit choices live in this workspace-local entry.
-/// Logout and pause retain the choice to prevent a fallback to local credentials.
+/// Only public destinations and per-device choices live in this workspace.
+/// Logout, pause and withdrawal retain the last destination so an old operation
+/// cannot silently fall back to a different local provider.
 abstract final class CloudServiceProfile {
-  static const groups = ['ai', 'translate', 'tts', 'search'];
+  static const groups = ['ai', 'translate', 'tts', 'search', 'mineru'];
   static const _key = 'localSyncAccount.cloudServices.v1';
   static final changes = ValueNotifier<int>(0);
   static int _session = 0;
+  static int _latestRevision = 0;
   static bool _accessLost = false;
 
   /// Keep old service choices visible but stop in-flight transfers on SSE revocation.
@@ -96,6 +103,7 @@ abstract final class CloudServiceProfile {
     if (_current?.$1 != next.$1 || _current?.$2 != next.$2) _accessLost = false;
     _current = next;
     _session++;
+    _latestRevision = 0;
     if (!first) {
       _clearSearch(_read().keys.toSet());
       changes.value++;
@@ -134,15 +142,90 @@ abstract final class CloudServiceProfile {
     throw _unavailable;
   }
 
+  static bool deviceOnly(String group) => _read()[group]?['deviceOnly'] == true;
+
   static CloudServiceConfig? selected(String group) =>
       _read()[group]?['config'] as CloudServiceConfig?;
-  static String? scope(String group) {
-    final row = _read()[group];
-    if (row == null) return null;
+  static String? _scope(String group, dynamic row) {
+    if (row?['config'] == null) return null;
     return '${LibraryWorkspace.scope}:${row["config"]["revision"]}:${row["nonce"]}:$group';
   }
 
-  static bool changed(String group) => _stale.contains(scope(group));
+  static String? scope(String group) => _scope(group, _read()[group]);
+
+  static const ttsModeKey = 'localSyncAccount.cloudSpeechMode';
+
+  // The endpoint is a device choice. The nonce still binds each synthesis
+  // request to one voice, model, speed and set of instructions.
+  static String? get ttsPreferenceScope {
+    final config = selected('tts');
+    if (config == null) return null;
+    if (config['baseUrl'] == null) return scope('tts');
+    return sha256.convert(utf8.encode(jsonEncode([
+      LibraryWorkspace.scope,
+      config['engine'],
+      config['baseUrl'],
+      config['destinationHash'],
+    ]))).toString();
+  }
+
+  static String? get aiPreferenceScope {
+    final row = _read()['ai'];
+    return row?['preferenceScope'] as String? ?? _scope('ai', row);
+  }
+
+  // Memory extraction receipts do not authorize any future calls. Never
+  // duplicate a potentially long history to rotate a model selection.
+  static String? get aiReceiptScope =>
+      _read()['ai']?['receiptScope'] as String? ?? aiPreferenceScope;
+
+  static bool changed(String group) =>
+      _read()[group]?['withdrawn'] == true || _stale.contains(scope(group));
+
+  /// Follow services on a full sync, including the first sync after a previously
+  /// empty library has been configured on the Web. Never import API keys or
+  /// turn on automatic requests. A destination change invalidates bound jobs.
+  static Future<Set<String>> reconcile(
+      {required Set<String> enabled, required bool Function() current}) async {
+    final initial = _read();
+    final eligible = groups
+        .where((name) =>
+            enabled.contains(name) && initial[name]?['deviceOnly'] != true)
+        .toSet();
+    if (eligible.isEmpty || !current()) return const {};
+    final view = await preview();
+    if (!current() || _connected() != view._session) throw _unavailable;
+    if (!view.isCurrent) throw _changed;
+    final saved = _read();
+    final updated = <String>{};
+    for (final name in eligible) {
+      final previous = saved[name];
+      // The reader may have changed their choice while the GET was in flight.
+      if (!const DeepCollectionEquality().equals(previous, initial[name])) {
+        continue;
+      }
+      final previousConfig = previous?['config'] as CloudServiceConfig?;
+      final value = view.group(name);
+      if (value == null) {
+        if (previousConfig == null || previous['withdrawn'] == true) continue;
+        saved[name] = {
+          'config': previousConfig,
+          'withdrawn': true,
+          'nonce': const Uuid().v4(),
+        };
+      } else {
+        if (previousConfig != null &&
+            !changed(name) &&
+            view.matches(name, previousConfig)) {
+          continue;
+        }
+        saved[name] = {'config': value, 'nonce': const Uuid().v4()};
+      }
+      updated.add(name);
+    }
+    if (updated.isNotEmpty) await _save(saved, updated);
+    return updated;
+  }
 
   static Future<CloudServicePreview> preview({CancelToken? cancelToken}) async {
     final session = _connected();
@@ -152,12 +235,17 @@ abstract final class CloudServiceProfile {
     if (revision is! int || revision < 0) throw _unavailable;
     final groups = _publicGroups(result, revision);
     if (_connected() != session) throw _unavailable;
+    // Both the settings page and background sync can read the catalog. A
+    // delayed older response must not undo the newer selection or revocation.
+    if (revision < _latestRevision) throw _changed;
+    _latestRevision = revision;
     return CloudServicePreview._(session, revision, groups);
   }
 
   static Future<void> confirm(
       CloudServicePreview preview, Set<String> choices) async {
     if (_connected() != preview._session) throw _unavailable;
+    if (!preview.isCurrent) throw _changed;
     final saved = _read();
     for (final name in choices) {
       final config = preview.group(name);
@@ -168,19 +256,58 @@ abstract final class CloudServiceProfile {
   }
 
   static Future<void> disable(String group) async {
+    if (!groups.contains(group) || !LibraryWorkspace.cloud) throw _denied;
     final saved = _read();
-    if (saved.remove(group) != null) await _save(saved, {group});
+    if (saved[group]?['deviceOnly'] == true) return;
+    saved[group] = {'deviceOnly': true};
+    await _save(saved, {group});
+  }
+
+  static Future<void> resume(String group) async {
+    if (!groups.contains(group) || !LibraryWorkspace.cloud) throw _denied;
+    final saved = _read();
+    if (saved[group]?['deviceOnly'] != true) return;
+    saved.remove(group);
+    await _save(saved, {group});
   }
 
   static Future<void> _save(
       CloudServiceConfig data, Set<String> choices) async {
     final prefs = Prefs().prefs;
+    final writes = <Future<bool>>[];
+    if (choices.contains('tts')) {
+      // Upgrade the old nonce-bound setting before replacing its profile.
+      // An unmatched nonce cannot grant access to the new destination.
+      final old = scope('tts');
+      final mode = prefs.get(ttsModeKey);
+      if (old != null && (mode == '$old:system' || mode == '$old:cloud')) {
+        final choice = mode == '$old:cloud' ? 'cloud' : 'system';
+        writes.add(prefs.setString(ttsModeKey, '$ttsPreferenceScope:$choice'));
+      }
+    }
+    if (choices.contains('ai')) {
+      final previous = _read()['ai'], next = data['ai'];
+      final oldScope = aiPreferenceScope, newScope = _scope('ai', next);
+      if (oldScope != null && newScope != null) {
+        next['receiptScope'] = aiReceiptScope;
+        writes.addAll(CloudTaskPreferences.reconcile(
+          prefs: prefs,
+          oldScope: oldScope,
+          newScope: newScope,
+          before: previous['withdrawn'] == true ? null : previous['config'],
+          after: next['withdrawn'] == true ? null : next['config'],
+          nextRow: next,
+        ));
+      }
+    }
     final write = data.isEmpty
         ? prefs.remove(_key)
         : prefs.setString(_key, jsonEncode(data));
     _clearSearch(choices);
     changes.value++;
-    if (!await write) throw _unavailable;
+    if ((await Future.wait([...writes, write])).contains(false)) {
+      throw _unavailable;
+    }
   }
 
   static CloudServiceClient client(String group) {
@@ -188,7 +315,7 @@ abstract final class CloudServiceProfile {
     final choice = selected(group);
     final id = scope(group);
     if (choice == null || id == null || !groups.contains(group)) throw _denied;
-    if (_stale.contains(id)) throw _changed;
+    if (changed(group)) throw _changed;
     return CloudServiceClient._(session, group, id, choice);
   }
 
@@ -217,7 +344,7 @@ class CloudServiceClient {
     if (CloudServiceProfile._connected() != _session) throw _unavailable;
     if (_group.isEmpty) return;
     if (CloudServiceProfile.scope(_group) != scope) throw _denied;
-    if (CloudServiceProfile._stale.contains(scope)) throw _changed;
+    if (CloudServiceProfile.changed(_group)) throw _changed;
   }
 
   Future<CloudServiceConfig> get(String path,
@@ -237,7 +364,7 @@ class CloudServiceClient {
     if (_group == 'translate') {
       revision = await _revision(cancelToken);
       final query = <String, String>{
-        for (final name in ['bookKey', 'sourceLang', 'targetLang'])
+        for (final name in ['bookKey', 'sourceLang', 'targetLang', 'usage'])
           if (payload[name] case String value when value.isNotEmpty)
             name: value,
       };
@@ -245,10 +372,14 @@ class CloudServiceClient {
           'GET', '/api/translate/profile', null, const {}, cancelToken,
           query: query, revision: revision));
       final id = profile['scope'];
-      final model = _config['effectiveModel'];
+      final effective = payload['usage'] == 'selection'
+          ? _config['selection'] as CloudServiceConfig? ?? _config
+          : _config;
+      final model = effective['effectiveModel'];
       if (id is! String ||
           id.isEmpty ||
-          _config['provider'] != profile['provider'] ||
+          profile['available'] == false ||
+          effective['provider'] != profile['provider'] ||
           (payload.containsKey('provider') &&
               payload['provider'] != profile['provider']) ||
           (model is String && model.isNotEmpty && model != profile['model']) ||
@@ -325,6 +456,8 @@ class CloudServiceClient {
       ('', 'GET', '/api/services/config') ||
       ('translate', 'GET', '/api/translate/profile') ||
       ('translate', 'POST', '/api/translate') ||
+      ('mineru', 'POST', '/api/services/mineru/recognize') ||
+      ('mineru', 'POST', '/api/pdf/mineru/test') ||
       ('tts', 'POST', '/api/tts/synthesize') ||
       ('search', 'POST', '/api/services/search') =>
         true,
@@ -336,8 +469,10 @@ class CloudServiceClient {
     final protocol = headers['x-anx-protocol'];
     final stream = headers['x-anx-stream'];
     final affinity = headers['x-anx-affinity'];
+    final budget = headers['x-anx-output-mode'];
     if (!_protocols.contains(protocol) ||
         !{'0', '1'}.contains(stream) ||
+        budget != null && !{'provider', 'task'}.contains(budget) ||
         affinity != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(affinity)) {
       throw _denied;
     }
@@ -356,6 +491,7 @@ class CloudServiceClient {
             'x-anx-model': encoded,
             'x-anx-protocol': protocol!,
             'x-anx-stream': stream!,
+            if (budget != null) 'x-anx-output-mode': budget,
             if (affinity != null) 'x-anx-affinity': affinity
           };
         }
@@ -440,8 +576,9 @@ class CloudServiceClient {
         await request.addStream(data);
         guard();
       }
-      final response =
-          await request.close().timeout(const Duration(minutes: 2));
+      final response = await request.close().timeout(_group == 'mineru'
+          ? const Duration(minutes: 5)
+          : const Duration(minutes: 2));
       guard();
       final status = response.statusCode;
       if (status == 409 && _group.isNotEmpty) {
@@ -512,6 +649,13 @@ class CloudServiceClient {
 
 const _protocols = {'anthropic', 'gemini', 'responses', 'openai'};
 const _scenes = ['chat', 'inline', 'translate', 'ocr', 'title'];
+const _optionalTasks = [
+  'bookAgent',
+  'webAgent',
+  'followUp',
+  'memory',
+  'compression'
+];
 
 String _address(Object? raw) {
   if (raw is! String) return '';
@@ -559,6 +703,11 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
         'models': models.toList(),
         'protocol': p['protocol'] ?? 'openai',
         if (p['contextLimit'] is int) 'contextLimit': p['contextLimit'],
+        if (p['temperature'] case num t when t.isFinite && t >= 0 && t <= 2)
+          'temperature': t.toDouble(),
+        if (p['maxTokens'] case int n
+            when n > 0 && (n != 2048 || p['maxTokensExplicit'] == true))
+          'maxTokens': n,
         'modelProtocols': {
           for (final m in models)
             if (protocols is Map && _protocols.contains(protocols[m]))
@@ -577,6 +726,18 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
       groups['ai'] = {
         'revision': revision,
         'providers': providers,
+        if (ai['optionalModels'] case Map choices when choices.isNotEmpty)
+          'optionalModels': {
+            for (final name in _optionalTasks)
+              if (choices[name] case {'id': String id, 'model': String model})
+                name: {
+                  'id': id,
+                  'model': model,
+                  if (const {'low', 'medium', 'high'}
+                      .contains(choices[name]['effort']))
+                    'effort': choices[name]['effort'],
+                },
+          },
         'activeProviderId':
             ai['activeProviderId'] is String ? ai['activeProviderId'] : '',
         if (scenes is Map)
@@ -606,14 +767,26 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
       };
     }
   }
-  for (final group in ['translate', 'tts', 'search']) {
+  for (final group in [
+    'translate',
+    'selectionTranslate',
+    'tts',
+    'search',
+    'mineru'
+  ]) {
     final config = raw[group];
     if (config is! Map) continue;
-    final endpoint = group == 'translate'
+    final translation = group == 'translate' || group == 'selectionTranslate';
+    final endpoint = translation
         ? config['effectiveBaseUrl'] ?? config['baseUrl']
         : config['baseUrl'];
     final address = _address(endpoint);
-    if (address.isEmpty ||
+    if (address.isEmpty && !translation ||
+        group == 'mineru' &&
+            !MineruClient.validConfig(
+                url: address,
+                token: '',
+                requireToken: config['hasApiKey'] != true) ||
         group == 'tts' && (config['engine'] ?? 'browser') == 'browser') {
       continue;
     }
@@ -623,7 +796,12 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
       if (endpoint is String && Uri.parse(endpoint).hasQuery)
         'destinationHash': sha256.convert(utf8.encode(endpoint)).toString(),
       'hasApiKey': config['hasApiKey'] == true,
-      if (group == 'translate') ...{
+      if (translation) ...{
+        'available': address.isNotEmpty &&
+            (config['provider'] == 'ai' ||
+                config['hasApiKey'] == true ||
+                (config['baseUrl'] ?? '') != '' ||
+                !config.containsKey('hasApiKey')),
         for (final field in [
           'provider',
           'effectiveProviderId',
@@ -642,7 +820,28 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
         for (final field in ['engine', 'model', 'voice'])
           if (config[field] is String) field: config[field],
         if (config['speed'] is num) 'speed': config['speed'],
+        // A legacy profile has no hash even if the cached voice once had
+        // instructions. Hash the empty value too, so clearing them is safe.
+        if (const {'openai', 'custom'}.contains(config['engine']))
+          'instructionsHash': sha256
+              .convert(utf8.encode(config['instructions']?.toString().trim() ?? ''))
+              .toString(),
       },
+    };
+  }
+  // Only the enclosing service holds the global revision. Comparing a nested
+  // revision would revoke translation consent on every unrelated service edit.
+  final selection = groups.remove('selectionTranslate') as CloudServiceConfig?;
+  selection?.remove('revision');
+  final full = groups['translate'];
+  if (full?['available'] != true && selection?['available'] != true) {
+    groups.remove('translate');
+  } else if (selection != null) {
+    groups['translate'] = {
+      'revision': revision,
+      'available': false,
+      ...?full as CloudServiceConfig?,
+      'selection': selection,
     };
   }
   return groups;

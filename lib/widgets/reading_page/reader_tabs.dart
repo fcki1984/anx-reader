@@ -38,6 +38,24 @@ class _ReaderTabsState extends State<ReaderTabs>
   );
   final _heights = <int, double>{};
   late double _page = widget.initialIndex.toDouble();
+  ScrollableState? _movingList;
+
+  bool _onScrollStart(ScrollStartNotification event) {
+    if (event.depth == 1 && event.metrics.axis == Axis.vertical) {
+      _movingList = Scrollable.maybeOf(event.context!, axis: Axis.vertical);
+    } else if (event.depth == 0 && event.metrics.axis == Axis.horizontal) {
+      // A horizontal swipe starts inside the list and already holds it. A
+      // tab tap starts outside it, so stop the outgoing fling at this frame.
+      final list = _movingList;
+      _movingList = null;
+      if (list != null &&
+          list.mounted &&
+          list.position.isScrollingNotifier.value) {
+        list.position.jumpTo(list.position.pixels);
+      }
+    }
+    return false;
+  }
 
   @override
   void didUpdateWidget(covariant ReaderTabs oldWidget) {
@@ -106,7 +124,13 @@ class _ReaderTabsState extends State<ReaderTabs>
     return Column(mainAxisSize: MainAxisSize.min, children: [
       TabBar(controller: _tabs, tabs: widget.tabs, onTap: _select),
       if (max == null)
-        Expanded(child: Padding(padding: const EdgeInsets.all(16), child: view))
+        Expanded(
+            child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: NotificationListener<ScrollStartNotification>(
+                  onNotification: _onScrollStart,
+                  child: view,
+                )))
       else ...[
         const Divider(height: 0),
         Flexible(

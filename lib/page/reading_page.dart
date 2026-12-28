@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/reading_page/reader_desktop.dart';
+import 'package:anx_reader/widgets/book_notes/note_source.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -19,7 +21,6 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/dao/theme.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
-import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -136,15 +137,26 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     hideBottomBar();
     final pane = _referenceKey.currentState;
     if (_reference?.id == book.id && pane != null && pane.ready) {
-      _activatePane(true);
+      _focusReference();
       pane.goToCfi(cfi);
       return;
     }
     _showReference(book, cfi);
   }
 
-  void _showReference(Book selected, String? initial) {
+  void _focusReference() {
+    if (_desktop.open) _desktop.openSource(comparing: true);
     _activatePane(true);
+  }
+
+  void _focusPrimarySource() {
+    if (!_desktop.enabled(context)) return;
+    _activatePane(false);
+    if (_desktop.open) _desktop.openSource();
+  }
+
+  void _showReference(Book selected, String? initial) {
+    _focusReference();
     setState(() {
       _aiChat = null;
       _referenceKey = GlobalKey<EpubPlayerState>();
@@ -219,6 +231,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final ready = pane?.ready == true;
     return ReadingPanes(
       primary: primary,
+      panelBelow: _aiChat != null &&
+          Prefs().aiPanelPosition == AiPanelPositionEnum.bottom,
       onPrimary: () => _activatePane(false),
       onReference: () => _activatePane(true),
       reference: reference == null
@@ -254,6 +268,13 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     );
   }
 
+  late final _desktop = ReaderDesktopController(
+    changed: () => setState(() {}),
+    hideChrome: hideBottomBar,
+    focusReader: requestReaderFocus,
+    closeChatHistory: () => aiChatKey.currentState?.dismissHistory() ?? false,
+  );
+
   static const empty = SizedBox.shrink();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final Book _book;
@@ -263,8 +284,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   Timer? _awakeTimer;
   late final _directory = ReaderDrawerGuard(onBlockedChanged: (blocked) {
     if (!mounted) return;
-    ReaderSystemBars.directory(this,
-        open: blocked, immersive: bottomBarOffstage && Prefs().hideStatusBar);
     epubPlayerKey.currentState?.setDrawerOpen(blocked);
     _referenceKey.currentState?.setDrawerOpen(blocked);
   });
@@ -510,6 +529,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
 
     final logicalKey = event.logicalKey;
+    // Escape is handled by the innermost menu, then the desktop reader.
+    // Ctrl+[ and Escape can both report the same character on Windows.
+    if (logicalKey == LogicalKeyboardKey.escape && _desktop.enabled(context)) {
+      return KeyEventResult.ignored;
+    }
 
     if (logicalKey == LogicalKeyboardKey.arrowRight ||
         logicalKey == LogicalKeyboardKey.arrowDown ||
@@ -592,7 +616,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   void showBottomBar() {
     if (!bottomBarOffstage || !mounted) return;
     setState(() {
-      showStatusBarWithoutResize();
+      ReaderSystemBars.chrome(this, visible: true);
       bottomBarOffstage = false;
       if (_reduced) {
         _chrome.value = 1;
@@ -603,7 +627,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     });
   }
 
-  void hideBottomBar({bool openingDirectory = false}) {
+  void hideBottomBar() {
     if (bottomBarOffstage || !mounted) return;
     _panelRevision++;
     setState(() {
@@ -616,7 +640,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         _chrome.reverse();
       }
       if (Prefs().hideStatusBar) {
-        ReaderSystemBars.hideChrome(this, openingDirectory: openingDirectory);
+        ReaderSystemBars.chrome(this, visible: false);
       }
       requestReaderFocus();
     });
@@ -631,7 +655,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> tocHandler() async {
-    hideBottomBar(openingDirectory: true);
+    if (_desktop.enabled(context)) {
+      _desktop.showDirectory();
+      return;
+    }
+    hideBottomBar();
     if (!_reduced) {
       final scaffold = _scaffoldKey.currentState;
       if (scaffold != null) _directory.open(scaffold.openDrawer);
@@ -650,6 +678,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   void noteHandler() {
+    if (_desktop.enabled(context)) {
+      _desktop.showNotes();
+      return;
+    }
     _panelRevision++;
     setState(() {
       _currentPage = ReadingNotes(book: _book);
@@ -851,28 +883,24 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
   }) async {
-    // Determine display mode
-    final displayMode = Prefs().aiChatDisplayMode;
-    final screenWidth = MediaQuery.sizeOf(navigatorKey.currentContext!).width;
-
-    bool shouldShowAsPopup = false;
-
-    switch (displayMode) {
-      case AiChatDisplayMode.adaptive:
-        // Show as popup if width < 600
-        shouldShowAsPopup = screenWidth < 600;
-        break;
-      case AiChatDisplayMode.popup:
-        // Always show as popup
-        shouldShowAsPopup = true;
-        break;
-      case AiChatDisplayMode.split:
-        // Always show as split screen
-        shouldShowAsPopup = false;
-        break;
+    final split = _desktop.splitChat(context);
+    if (_desktop.enabled(context) && split) {
+      _desktop.showChat(AiChatStream(
+        bookId: _book.id,
+        bookTitle: _book.title,
+        key: aiChatKey,
+        readerBook: _book,
+        onOpenPassage: _openBookSource,
+        initialMessage: content,
+        initialQuoteContext: quoteContext,
+        sendImmediate: sendImmediate,
+      ));
+      if (quoteContext != null && !quoteContext.isEmpty) {
+        aiChatKey.currentState?.setQuoteContext(quoteContext);
+      }
+      return;
     }
-
-    if (shouldShowAsPopup || _reference != null) {
+    if (!split || _reference != null) {
       if (_aiChat != null) {
         setState(() => _aiChat = null);
         _split.value = 0;
@@ -893,7 +921,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                     child: AiChatStream(
                       bookId: _book.id,
                       bookTitle: _book.title,
-                      key: aiChatKey,
+                      key: _desktop.hasChat ? null : aiChatKey,
                       readerBook: _book,
                       onOpenPassage: (passage) {
                         Navigator.pop(context);
@@ -956,7 +984,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     hideBottomBar();
     final found = await epubPlayerKey.currentState
         ?.goToCfiVerified(passage.locator, passage.text);
-    if (mounted && found != true) {
+    if (!mounted) return;
+    if (found == true) {
+      _focusPrimarySource();
+    } else {
       AnxToast.show(L10n.of(context).bookPassageUnavailable);
     }
   }
@@ -970,24 +1001,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   void _toggleChat() {
-    // Determine if should show as split based on display mode
-    final displayMode = Prefs().aiChatDisplayMode;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-
-    bool shouldShowAsSplit = false;
-    switch (displayMode) {
-      case AiChatDisplayMode.adaptive:
-        shouldShowAsSplit = screenWidth >= 600;
-        break;
-      case AiChatDisplayMode.split:
-        shouldShowAsSplit = true;
-        break;
-      case AiChatDisplayMode.popup:
-        shouldShowAsSplit = false;
-        break;
+    if (_desktop.showingChat) {
+      hideBottomBar();
+      _desktop.closeTool();
+      return;
     }
-
-    if (shouldShowAsSplit && _splitOpen) {
+    if (_splitOpen) {
       _closeSplit();
       return;
     }
@@ -1044,6 +1063,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
     final overlay = _activePane?.dismissOverlay;
     if (overlay != null) return overlay;
+    if (_desktop.open) return _desktop.dismiss;
     if (_splitOpen) return _closeSplit;
     if (_reference != null) return _endCompare;
     return primary?.dismissOverlay;
@@ -1371,7 +1391,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           resizeToAvoidBottomInset: false,
           drawerScrimColor: const Color(0x47000000),
           onDrawerChanged: _directory.onDrawerChanged,
-          drawer: _reduced
+          drawerEdgeDragWidth: ReaderDrawerGuard.edgeWidth(context),
+          drawer: _reduced || _desktop.enabled(context)
               ? null
               : _directory.surface(
                   _drawer(() => _scaffoldKey.currentState?.closeDrawer()),
@@ -1379,7 +1400,29 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                 ),
           drawerEnableOpenDragGesture: player?.hasSelection != true &&
               _referenceKey.currentState?.hasSelection != true,
-          body: Stack(
+          body: ReaderDesktop(
+            controller: _desktop,
+            protectViewport: _reference != null,
+            directory: (navigate) => _drawer(() {
+              _activatePane(false);
+              navigate();
+            }),
+            onOpenChat: showAiChat,
+            notes: (_) => ReadingNotes(
+              book: _book,
+              onOpenSource: (note) {
+                hideBottomBar();
+                final text = noteSourceText(note);
+                if (text == null) {
+                  _focusPrimarySource();
+                  epubPlayerKey.currentState?.goToCfi(note.cfi);
+                } else {
+                  _openBookSource(BookPassage(
+                      text: text, chapter: note.chapter, locator: note.cfi));
+                }
+              },
+            ),
+            child: Stack(
             children: [
               Flex(
                 direction: horizontal ? Axis.horizontal : Axis.vertical,
@@ -1495,7 +1538,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
               ),
               Positioned(
                 right: 16,
-                bottom: 24,
+                bottom: 24 + readerNavigationInset(context),
                 child: IgnorePointer(
                   ignoring: !bottomBarOffstage,
                   child: FadeTransition(
@@ -1513,6 +1556,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   ),
                 ),
             ],
+          ),
           ),
         ));
   }

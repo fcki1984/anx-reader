@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookMarked, Plus, Trash2, Pencil, Check, X } from 'lucide-react';
@@ -45,7 +46,7 @@ export function GlossaryModal({ bookKey, bookTitle, onClose, onUpdated }: Glossa
   };
   const resolve = useMutation({
     mutationFn: ({ revision, stamp }: { revision: string; stamp: string }) =>
-      api.resolveGlossary(id, revision, stamp),
+      api.resolveReadingItem('glossaries', id, revision, stamp),
     onError: () => void glossaryQuery.refetch(),
     onSuccess: saved,
   });
@@ -112,7 +113,7 @@ export function GlossaryModal({ bookKey, bookTitle, onClose, onUpdated }: Glossa
         </div>
 
         {shared.conflicts.includes('fullTextTranslateTo') && (
-          <p role="alert">全文翻译目标语言有冲突，请先在手机或电脑上处理。</p>
+          <PreferenceConflicts group="translation" fields={shared.conflicts} />
         )}
         {(shared.failed || services.isError || glossaryQuery.isError) && (
           <p role="alert">
@@ -169,7 +170,7 @@ export function GlossaryModal({ bookKey, bookTitle, onClose, onUpdated }: Glossa
                 </button>
               </div>
             ))}
-            {!current.conflictVersions?.length && <p>请在原生端的同步冲突列表中核对译名表。</p>}
+            {!current.conflictVersions?.length && <p>未取得待核对的版本，请刷新或检查云库版本。</p>}
           </section>
         )}
         <form onSubmit={addTerm} className="flex items-center gap-2">

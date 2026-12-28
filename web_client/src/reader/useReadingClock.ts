@@ -1,24 +1,32 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { api } from '../api/client';
 import { formatLocalDateIso } from './locators';
 
+const idleLimit = 180000;
+
 // Match the native ForegroundReadingTime stopwatch. Each foreground visit
 // qualifies once at five seconds. Checkpointing never starts another visit.
-export function useReadingClock(bookKey: string, ready: boolean, onLeave: () => void) {
-  const activity = useRef(Date.now());
+export function useReadingClock(
+  bookKey: string,
+  ready: boolean,
+  onLeave: () => void,
+  narrating?: { current: boolean },
+) {
+  const frameInput = useRef<(() => void) | null>(null);
   const leave = useRef(onLeave);
   useEffect(() => {
     leave.current = onLeave;
   });
   useEffect(() => {
     if (!ready) return;
+    let activity = Date.now();
     let start: number | undefined;
     let wallStart = 0;
     let reported = 0;
     let away = false;
     let left = false;
     const touch = () => {
-      activity.current = Date.now();
+      activity = Date.now();
     };
     const resume = () => {
       if (away || document.hidden || !document.hasFocus() || start !== undefined) return;
@@ -30,7 +38,7 @@ export function useReadingClock(bookKey: string, ready: boolean, onLeave: () => 
     };
     const checkpoint = (finish: boolean) => {
       if (start === undefined) return;
-      const idle = Math.max(0, Date.now() - activity.current - 180000);
+      const idle = narrating?.current ? 0 : Math.max(0, Date.now() - activity - idleLimit);
       const elapsed = Math.floor((performance.now() - start - idle) / 1000);
       if (elapsed >= 5 && (finish || idle || elapsed - reported >= 30)) {
         // Count complete seconds at each local midnight, including DST days.
@@ -69,14 +77,20 @@ export function useReadingClock(bookKey: string, ready: boolean, onLeave: () => 
       if (!document.hasFocus()) pause();
     };
     const input = () => {
+      // A throttled interval might not have closed an idle visit yet.
+      if (Date.now() - activity > idleLimit) checkpoint(false);
       touch();
       resume();
     };
+    // Iframe events don't bubble to the shell. Resume on the actual turn,
+    // even if the next timer callback comes more than a second later.
+    frameInput.current = input;
     resume();
     const tick = window.setInterval(() => {
       if (document.hidden || !document.hasFocus()) return pause();
-      // EPUB turns can originate inside an iframe and refresh the shared ref.
-      if (start === undefined && Date.now() - activity.current < 1000) resume();
+      // Only audio actually playing in this reader counts as activity. A
+      // stalled request, paused sentence or voice audition does not.
+      if (narrating?.current) input();
       checkpoint(false);
     }, 1000);
     for (const name of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(name, input);
@@ -86,6 +100,7 @@ export function useReadingClock(bookKey: string, ready: boolean, onLeave: () => 
     window.addEventListener('blur', blur);
     window.addEventListener('focus', resume);
     return () => {
+      frameInput.current = null;
       window.clearInterval(tick);
       for (const name of ['pointerdown', 'keydown', 'wheel']) window.removeEventListener(name, input);
       document.removeEventListener('visibilitychange', visibility);
@@ -95,6 +110,6 @@ export function useReadingClock(bookKey: string, ready: boolean, onLeave: () => 
       window.removeEventListener('focus', resume);
       pause();
     };
-  }, [ready, bookKey]);
-  return activity;
+  }, [ready, bookKey, narrating]);
+  return useCallback(() => frameInput.current?.(), []);
 }

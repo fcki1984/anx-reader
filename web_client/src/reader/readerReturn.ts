@@ -70,11 +70,27 @@ export function useReaderExit() {
 // offset belongs to this copy of the book, independently of the notes page.
 export function useBookNoteScroll() {
   const top = useRef(0);
-  return useCallback((list: HTMLDivElement | null) => {
+  const current = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useCallback((list: HTMLDivElement | null) => {
     if (!list) return;
+    current.current = list;
     list.scrollTop = top.current;
-    return () => {
+    // During unmount the PDF header may already be gone, increasing the
+    // list height and clamping its offset. Track the scroll while visible.
+    const remember = () => {
       top.current = list.scrollTop;
     };
+    list.addEventListener('scroll', remember);
+    return () => {
+      list.removeEventListener('scroll', remember);
+      current.current = null;
+    };
   }, []);
+  return {
+    scrollRef,
+    reset() {
+      top.current = 0;
+      if (current.current) current.current.scrollTop = 0;
+    },
+  };
 }

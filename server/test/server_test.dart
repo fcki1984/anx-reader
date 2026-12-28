@@ -4,9 +4,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_cloud_server/events/event_bus.dart';
-import 'package:anx_cloud_server/import/anx_dir_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/search/fts_service.dart' show SearchHit;
+import 'package:anx_cloud_server/services/model_transport.dart' show ReaderTool;
+import 'package:anx_cloud_server/services/other_book_tools.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
@@ -192,7 +193,9 @@ void main() {
     final key = await createBook(
         '第一章 街上\n下雨的时候，小明出门总是带一把伞。\n第二章 球场\n蓝队赢了比赛，代号Zebra740。\n第三章 书房\n猫咪在窗前打盹。');
     final other = await createBook('第一章 月亮\n巷子尽头是一家卖雨具的小店。');
-    final model = app.fts.semantic!.model;
+    final model = app.fts.semantics.selected!.key;
+    await app.fts.semantics.change('build', model);
+    await app.fts.semantics.idle;
     final word = await app.fts.searchBook(key, 'Zebra740');
     expect(word.first.snippetMatch, 'Zebra740');
     final hits = await app.fts.searchBook(key, '如何防止淋湿', model: model);
@@ -224,6 +227,8 @@ void main() {
             },
     ];
     final journal = await createBook(chapters.join('\n'));
+    await app.fts.semantics.change('build', model, book: journal);
+    await app.fts.semantics.idle;
     final count = await app.fts.indexBookIfNeeded(journal);
     expect(count, greaterThanOrEqualTo(120));
     final timer = Stopwatch()..start();
@@ -236,14 +241,37 @@ void main() {
           ('${h.snippetPre}${h.snippetMatch}${h.snippetPost}')
               .contains(target));
       final keyword = rank(await app.fts.searchBook(journal, question));
+      final semantic = rank(
+          await app.fts.searchSemantic(question, model, book: journal));
+      expect(semantic, inInclusiveRange(0, 2), reason: question);
       timer.reset();
       final found = await app.fts.searchBook(journal, question, model: model);
       final pos = rank(found);
       print(
-          '$model $count passages, $question: keyword=${keyword + 1}, hybrid=${pos + 1}, ${timer.elapsedMilliseconds} ms');
+          '$model $count passages, $question: keyword=${keyword + 1}, semantic=${semantic + 1}, hybrid=${pos + 1}, ${timer.elapsedMilliseconds} ms');
       expect(found.every((h) => h.bookKey == journal), isTrue);
       expect(pos, greaterThanOrEqualTo(0), reason: question);
       if (question == 'QXZ992') expect(pos, 0);
+      // Exercise the same selected-book tool that receives the model's call.
+      final tools = <String, ReaderTool>{};
+      final citations = <Map<String, dynamic>>[];
+      addOtherBookTools(tools,
+          fts: app.fts,
+          selected: [
+            {
+              'bookKey': journal,
+              'fileSha256': app.db.getBook(journal)!.fileSha256,
+              'passages': true,
+              'annotations': false,
+              'semanticModel': model,
+            }
+          ],
+          attached: key, citations: citations, check: () {},
+          abort: Completer<void>().future, offset: 0);
+      await tools['search_book']!.invoke({'query': question, 'bookKey': journal});
+      expect(citations[pos]['excerpt'], contains(target));
+      expect(citations[pos]['index'], pos + 1);
+      expect(citations.every((r) => r['bookKey'] == journal), isTrue);
     }
     await expectLater(
         app.fts.searchBook(key, 'topic', model: 'other'), throwsStateError);
@@ -361,7 +389,8 @@ void main() {
     }
 
     final key = await createBook('Chapter 1\nRemarkable quay in the old city.');
-    await createBook('Chapter 1\nRemarkable secret in the wrong volume.');
+    final otherKey =
+        await createBook('Chapter 1\nRemarkable secret in the wrong volume.');
     await put('reading-data/roles/role1', {
       'data': {'name': '口吻', 'body': 'ROLE_TEXT'}
     });
@@ -945,6 +974,69 @@ void main() {
     expect(jsonEncode(upstreamCalls[3]), isNot(contains('quay')));
     expect(jsonEncode(app.db.getReadingDataRecords('memories')),
         contains('I prefer concise explanations.'));
+    final extra = await saveTurn('book-additional', 'What is in another book?');
+    final edition = {
+      'bookKey': otherKey,
+      'fileSha256': app.db.getBook(otherKey)!.fileSha256,
+      'passages': true,
+      'annotations': false,
+    };
+    final extraTurn = {
+      ...extra,
+      'otherBooks': [edition],
+      'otherBookAgent': jsonEncode(['worker', 'review']),
+      'otherBookTarget': jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai']),
+    };
+    final prior = requests.length;
+    for (final (override, code) in <(Map, int)>[
+      ({'otherBooks': []}, 400),
+      ({'otherBooks': [{...edition, 'annotations': true, 'passages': false}]}, 400),
+      ({'otherBookTarget': 'removed'}, 409),
+      ({'otherBookTarget': null}, 409),
+      ({'otherBookAgent': 'disabled'}, 409),
+      ({'otherBooks': [{...edition, 'semanticModel': 'unavailable'}]}, 409),
+      ({'otherBooks': [{...edition, 'fileSha256': 'another'}]}, 409),
+    ]) {
+      final response = await post('ai/chat/stream', {...extraTurn, ...override});
+      expect(response.statusCode, code, reason: response.body);
+    }
+    expect(requests, hasLength(prior));
+    replies.addAll([
+      {
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': 'lookup-other',
+                  'type': 'function',
+                  'function': {
+                    'name': 'search_book',
+                    'arguments': jsonEncode({'query': 'Remarkable', 'bookKey': otherKey}),
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      sse('{"select":[1]}'),
+      sse('From this edition [1]'),
+    ]);
+    final extraReply = await post('ai/chat/stream', extraTurn);
+    expect(extraReply.body, contains('event: done'), reason: extraReply.body);
+    final callsForExtra = requests.skip(prior).toList();
+    expect(callsForExtra.map((r) => r['model']), ['test', 'review', 'test']);
+    final workerRequest = callsForExtra[1];
+    expect(workerRequest.containsKey('tools'), isFalse);
+    expect(jsonEncode(workerRequest), contains('wrong volume'));
+    for (final secret in ['quay', 'first-floor', 'private earlier turn', 'MY_MEMORY']) {
+      expect(jsonEncode(workerRequest), isNot(contains(secret)));
+    }
+    expect(jsonEncode(callsForExtra.last), contains('wrong volume'));
+    expect(jsonEncode(callsForExtra.last), isNot(contains('quay')));
+    final beforeNotes = requests.length;
     final plainTurn = await saveTurn('private-discussion', 'first-floor');
     replies.add(sse('no access'));
     final plainReply =
@@ -964,7 +1056,7 @@ void main() {
     expect(jsonEncode(requests.last), contains('读者想法：first-floor'));
     expect(jsonEncode(requests.last), isNot(contains('other-place')));
     expect((await post('ai/compress', {...turn, 'tip': 2})).statusCode, 409);
-    expect(requests, hasLength(n + 6));
+    expect(requests, hasLength(beforeNotes + 2));
     final compact = await saveTurn('to-compact', 'protected new question');
     replies.add(sse('earlier conversation'));
     final summary = await post('ai/compress', {...compact, 'tip': 2});
@@ -2077,198 +2169,6 @@ void main() {
       expect(generations, contains(reopened.db.generation));
       await reopened.close();
     }
-  });
-
-  test(
-      'VPS anx-calibre-manager directory importer (dry-run + hardlink, sync_v2 + retired + database7.db)',
-      () async {
-    final legacyRoot =
-        Directory(p.join(tempDir.path, 'webdav', 'reader', 'anx'))
-          ..createSync(recursive: true);
-    Directory(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a'))
-        .createSync(recursive: true);
-    Directory(p.join(legacyRoot.path, 'sync_v2', 'retired'))
-        .createSync(recursive: true);
-    Directory(p.join(legacyRoot.path, 'data', 'file'))
-        .createSync(recursive: true);
-    Directory(p.join(legacyRoot.path, 'data', 'cover'))
-        .createSync(recursive: true);
-    Directory(p.join(legacyRoot.path, 'data', 'font'))
-        .createSync(recursive: true);
-
-    final epub1 = _buildMinimalEpub(title: '云端来信', author: '作者甲');
-    final epub2 = _buildMinimalEpub(title: '旧库新推书', author: 'Calibre');
-    final md5_1 = md5.convert(epub1).toString();
-    final md5_2 = md5.convert(epub2).toString();
-    File(p.join(legacyRoot.path, 'data', 'file', 'book1.epub'))
-        .writeAsBytesSync(epub1);
-    File(p.join(legacyRoot.path, 'data', 'file', 'book2.epub'))
-        .writeAsBytesSync(epub2);
-    File(p.join(legacyRoot.path, 'data', 'cover', 'cover1.png'))
-        .writeAsBytesSync([1, 2, 3, 4]);
-    File(p.join(legacyRoot.path, 'data', 'font', 'MySerif.ttf'))
-        .writeAsBytesSync([9, 8, 7, 6]);
-
-    final bookKey1 =
-        SyncKeyBuilder.bookKey(fileMd5: md5_1, filePath: 'file/book1.epub');
-    const t1 =
-        HlcTimestamp(wallTimeMs: 1700000000000, counter: 0, nodeId: 'phone_a');
-    const tRetired =
-        HlcTimestamp(wallTimeMs: 1690000000000, counter: 0, nodeId: 'old_pc');
-
-    final phoneSnap = DeviceStateSnapshot(
-      deviceId: 'phone_a',
-      deviceName: 'My Phone',
-      generatedAtIso: '2026-12-20T00:00:00Z',
-      latestHlc: t1,
-      books: {
-        bookKey1: SyncBookRecord(
-          bookKey: bookKey1,
-          fileMd5: md5_1,
-          title: '云端来信',
-          author: '作者甲',
-          coverPath: 'cover/cover1.png',
-          filePath: 'file/book1.epub',
-          rating: 5.0,
-          groupKey: 'group:root',
-          createTimeIso: '2026-01-01T00:00:00Z',
-          metaHlc: t1,
-          lastReadPosition: 'epubcfi(/6/6)',
-          readingPercentage: 0.55,
-          progressUpdateTimeIso: '2026-12-20T00:00:00Z',
-          progressHlc: t1,
-          isDeleted: false,
-          deleteHlc: t1,
-        ),
-      },
-      notes: {},
-      groups: {},
-      tags: {},
-      bookTags: {},
-      themes: {},
-      ownReadingTime: {'$bookKey1|2026-12-20': 600},
-    );
-    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a', 'state.json'))
-        .writeAsStringSync(jsonEncode(phoneSnap.toJson()));
-    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a',
-            'ai_history.json'))
-        .writeAsStringSync(jsonEncode({
-      'conversations': [
-        {
-          'id': 'chat_1',
-          'updatedAt': 123,
-          'createdAt': 120,
-          'messages': [],
-          'bookKey': bookKey1,
-          'customTitle': '讨论信件'
-        }
-      ]
-    }));
-
-    // Retired device with additional reading seconds on the same book
-    final retiredSnap = DeviceStateSnapshot(
-      deviceId: 'old_pc',
-      deviceName: 'Old Windows',
-      generatedAtIso: '2026-11-01T00:00:00Z',
-      latestHlc: tRetired,
-      books: {},
-      notes: {},
-      groups: {},
-      tags: {},
-      bookTags: {},
-      themes: {},
-      ownReadingTime: {'$bookKey1|2026-12-20': 300},
-    );
-    final retiredHash = retiredSnap.computeSemanticHash();
-    File(p.join(
-            legacyRoot.path, 'sync_v2', 'retired', 'old_pc-$retiredHash.json'))
-        .writeAsStringSync(jsonEncode(retiredSnap.toJson()));
-    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'retired.json'))
-        .writeAsStringSync(jsonEncode({
-      'version': 1,
-      'devices': {
-        'old_pc': DeviceManifest(
-          schemaVersion: 2,
-          deviceId: 'old_pc',
-          deviceName: 'Old Windows',
-          platform: 'windows',
-          updatedAtIso: '2026-11-01T00:00:00Z',
-          latestHlc: tRetired,
-          stateHash: retiredHash,
-        ).toJson(),
-      }
-    }));
-
-    // Legacy database7.db (like anx-calibre-manager) holding an extra book + tag
-    final legacyDb = sqlite3.open(p.join(legacyRoot.path, 'database7.db'));
-    legacyDb.execute('''
-      CREATE TABLE tb_books (
-        id INTEGER PRIMARY KEY, title TEXT, cover_path TEXT, file_path TEXT,
-        last_read_position TEXT, reading_percentage REAL, author TEXT,
-        is_deleted INTEGER, description TEXT, create_time TEXT, update_time TEXT,
-        rating REAL, group_id INTEGER, file_md5 TEXT
-      );
-      CREATE TABLE tb_groups (
-        id INTEGER PRIMARY KEY, name TEXT, parent_id INTEGER, is_deleted INTEGER,
-        create_time TEXT, update_time TEXT
-      );
-      CREATE TABLE tb_styles (
-        id INTEGER PRIMARY KEY, font_size REAL, font_family TEXT, line_height REAL,
-        letter_spacing REAL
-      );
-      INSERT INTO tb_groups VALUES (0, 'Root', NULL, 0, '2026-01-01', '2026-01-01');
-      INSERT INTO tb_books VALUES
-        (1, '旧库新推书', '', 'file/book2.epub', '', 0.0, 'Calibre', 0, NULL,
-         '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z', 0.0, 0, '$md5_2');
-      CREATE TABLE tb_reading_time(book_id INTEGER,date TEXT,reading_time INTEGER);
-      INSERT INTO tb_reading_time VALUES (1,'2026-01-01',40);
-      INSERT INTO tb_styles VALUES (10, 1.0, '精选', 16711680.0, NULL);
-      INSERT INTO tb_styles VALUES (11, 2.0, NULL, 1.0, 10.0);
-    ''');
-    legacyDb.dispose();
-
-    final importer = AnxDirImporter(db: app.db, blobStore: app.blobStore);
-
-    // Dry run writes nothing
-    final dry = await importer.importDirectory(
-      p.join(tempDir.path, 'webdav', 'reader'),
-      dryRun: true,
-      hardlink: true,
-    );
-    expect(dry.syncV2DevicesFound, 1);
-    expect(dry.retiredDevicesFound, 1);
-    expect(dry.legacyDbFound, isTrue);
-    expect(dry.legacyExtraBooks, 1);
-    expect(dry.activeBooks, 2);
-    expect(dry.totalReadingSeconds,
-        940); // phone, retired PC, and SQLite-only book
-    expect(app.db.listBooks(), isEmpty);
-
-    // Real hardlink import
-    final real = await importer.importDirectory(
-      legacyRoot.path,
-      dryRun: false,
-      hardlink: true,
-    );
-    expect(real.activeBooks, 2);
-    expect(real.bookBlobsIngested, 2);
-    expect(real.coverBlobsIngested, 1);
-    expect(real.fontBlobsIngested, 1);
-    expect(real.aiSessionsImported, 1);
-
-    final importedBooks = app.db.listBooks();
-    expect(importedBooks.length, 2);
-    final b1 = app.db.getBook(bookKey1)!;
-    expect(b1.totalReadingSeconds, 900);
-    expect(b1.record.readingPercentage, 0.55);
-    expect(b1.fileSha256, sha256.convert(epub1).toString());
-
-    final b2Key =
-        SyncKeyBuilder.bookKey(fileMd5: md5_2, filePath: 'file/book2.epub');
-    final b2 = app.db.getBook(b2Key)!;
-    expect(b2.record.title, '旧库新推书');
-    expect(b2.totalReadingSeconds, 40);
-    expect(b2.tagKeys.length, 1);
   });
 
   test(

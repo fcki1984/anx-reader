@@ -61,6 +61,28 @@ void main() {
         isEmpty);
   });
 
+  testWidgets('Only Android panes on the bottom edge reserve navigation',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.viewPadding = t.view.padding = const FakeViewPadding(bottom: 48);
+    addTearDown(t.view.reset);
+    for (final wide in [false, true]) {
+      t.view.physicalSize = wide ? const Size(800, 360) : const Size(360, 800);
+      for (final panelBelow in [false, true]) {
+        await t.pumpWidget(MaterialApp(
+            home: ReadingPanes(
+          primary: const Text('A'),
+          reference: const Text('B'),
+          panelBelow: panelBelow,
+        )));
+        double inset(String pane) =>
+            MediaQuery.of(t.element(find.text(pane))).viewPadding.bottom;
+        expect(inset('A'), wide && !panelBelow ? 48 : 0);
+        expect(inset('B'), panelBelow ? 0 : 48);
+      }
+    }
+  });
+
   testWidgets(
       'panes preserve state on rotation, close and explicit promotion differ',
       (t) async {

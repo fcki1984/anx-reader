@@ -1,0 +1,177 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../api/client';
+import { lastUsed, recordLastUse, mergeReceipt, saveLocalMemory } from '../api/personalMemory';
+import type { AiSession } from '../api/types';
+import { useSessionRole } from '../components/SessionRole';
+import { UsedMemories } from '../components/PersonalMemory';
+
+const session: AiSession = {
+  id: 'one',
+  roleId: 'custom',
+  revision: 10,
+  bookKey: 'book',
+  messages: [
+    { role: 'user', id: 'u', content: 'question' },
+    { role: 'assistant', id: 'a', content: 'answer' },
+  ],
+};
+const role = { id: 'custom', data: { name: '例子', body: '举例说明' } };
+const memories = [
+  { id: '1', revision: 'a', data: { text: 'selected-one', tags: [] } },
+  { id: '2', revision: 'b', data: { text: 'selected-two', tags: [] } },
+  { id: '3', revision: 'c', data: { text: 'private-unrelated', tags: [] } },
+];
+const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+const host = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+let state: ReturnType<typeof useSessionRole>;
+const updated = vi.fn(),
+  conflict = vi.fn();
+const show = (content: React.ReactNode) =>
+  act(async () => {
+    root.render(<QueryClientProvider client={client}>{content}</QueryClientProvider>);
+  });
+function Role({ active }: { active?: AiSession }) {
+  state = useSessionRole(active, updated, conflict);
+  return state.picker(false);
+}
+const picker = () => host.querySelector('select')!;
+const choose = (value: string) =>
+  act(async () => {
+    picker().value = value;
+    picker().dispatchEvent(new Event('change', { bubbles: true }));
+  });
+const originalShow = HTMLDialogElement.prototype.showModal;
+const originalClose = HTMLDialogElement.prototype.close;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  root = createRoot(host);
+  client.setQueryData(['readingData', 'roles'], { items: [role] });
+});
+afterEach(() => {
+  act(() => root.unmount());
+  client.clear();
+  localStorage.clear();
+  HTMLDialogElement.prototype.showModal = originalShow;
+  HTMLDialogElement.prototype.close = originalClose;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+it('does not create empty chats and saves only an existing version with its original messages', async () => {
+  const save = vi
+    .spyOn(api, 'upsertAiSession')
+    .mockResolvedValue({ ok: true, seq: 11, session: { ...session, roleId: 'scholar', revision: 11 } });
+  await show(<Role />);
+  await choose('critical');
+  expect(state.id).toBe('critical');
+  expect(save).not.toHaveBeenCalled();
+  await show(<Role active={session} />);
+  await choose('scholar');
+  expect(save).toHaveBeenCalledExactlyOnceWith('one', { ...session, roleId: 'scholar' });
+  expect(updated).toHaveBeenCalledExactlyOnceWith(session, 11, {
+    ...session,
+    roleId: 'scholar',
+    revision: 11,
+  });
+  await show(<Role active={{ ...session, readOnly: true }} />);
+  expect(picker().disabled).toBe(true);
+  await choose('feynman');
+  expect(save).toHaveBeenCalledTimes(1);
+});
+it('rejects conflicting or missing roles, rechecks custom roles before submission and allows deliberate reset', async () => {
+  vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
+  const save = vi
+    .spyOn(api, 'upsertAiSession')
+    .mockResolvedValue({ ok: true, seq: 11, session: { ...session, roleId: '', revision: 11 } });
+  await show(<Role active={session} />);
+  expect(state.blocked).toBe(false);
+  await act(async () => {
+    expect(await state.verify()).toBe(false);
+  });
+  await show(<Role active={session} />);
+  expect(state.blocked).toBe(true);
+  expect(host.textContent).toContain('原角色不可用，请重选');
+  expect(picker().value).toBe('custom');
+  await choose('');
+  expect(save).toHaveBeenCalledExactlyOnceWith('one', { ...session, roleId: '' });
+  client.setQueryData(['readingData', 'roles'], { items: [{ ...role, hasConflict: true }] });
+  await show(<Role active={session} />);
+  expect(state.blocked).toBe(true);
+  expect(picker().selectedOptions[0].disabled).toBe(true);
+});
+it('leaves the old revision intact after a conflicting save and never uses an unconfirmed choice in another chat', async () => {
+  let reject!: (e: Error) => void;
+  vi.spyOn(api, 'upsertAiSession').mockImplementation(
+    () =>
+      new Promise((_, no) => {
+        reject = no;
+      }),
+  );
+  await show(<Role active={session} />);
+  await choose('critical');
+  expect(picker().disabled).toBe(true);
+  expect(state.blocked).toBe(true);
+  await show(<Role active={{ ...session, id: 'two', roleId: 'scholar' }} />);
+  await act(async () => reject(new ApiError(409, 'conversation_changed', 'Conflict')));
+  expect(conflict).toHaveBeenCalledExactlyOnceWith(session);
+  expect(updated).not.toHaveBeenCalled();
+  expect(picker().value).toBe('scholar');
+  expect(host.querySelector('[role=alert]')).toBeNull();
+});
+it('binds a streamed selection to the exact answer, ignores stale updates and drops the shortcut on a memory-free turn', async () => {
+  const turn = { sessionId: 'one', revision: 10, messages: [{ role: 'user', content: 'fixture' }] };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('event: done\ndata: {"text":"saved","messageId":"a","revision":11}\n\n')),
+  );
+  await api.streamAiChat({ ...turn, memory: { id: '1', text: 'selected-one' } }, {});
+  expect(lastUsed('one', 'a')).toEqual(['1']);
+  expect(lastUsed('two', 'a')).toEqual([]);
+  expect(lastUsed('one', 'other')).toEqual([]);
+  recordLastUse('one', ['2'], 'older', 9);
+  expect(lastUsed('one', 'a')).toEqual(['1']);
+  await api.streamAiChat(turn, {});
+  expect(lastUsed('one')).toEqual([]);
+  recordLastUse('one', ['2'], 'older', 9);
+  expect(lastUsed('one')).toEqual([]);
+  recordLastUse('one', ['2']);
+  expect(lastUsed('one', 'a')).toEqual([]);
+  expect(lastUsed('one')).toEqual(['2']);
+});
+it('a direct memory view starts filtered, never shows pending unrelated merges, and does not follow another turn or library', async () => {
+  client.setQueryData(['readingData', 'memories'], { kind: 'memories', items: memories });
+  saveLocalMemory('3', { source: 'private-unrelated-source' });
+  mergeReceipt([memories[2]], {});
+  recordLastUse('one', ['1', '2'], 'a', 11);
+  recordLastUse('two', ['3'], 'a', 11);
+  await show(<UsedMemories sessionId="one" messageId="a" />);
+  expect(host.textContent).toContain('本轮用过 2 条个人记忆');
+  await act(async () => host.querySelector('button')!.click());
+  const dialog = host.querySelector('dialog')!;
+  expect(dialog.querySelectorAll('article')).toHaveLength(2);
+  expect(dialog.textContent).not.toContain('private-unrelated');
+  expect(dialog.textContent).not.toContain('新增记忆');
+  expect(dialog.textContent).toContain('暂停');
+  await show(<UsedMemories sessionId="two" messageId="a" />);
+  expect(host.querySelector('dialog')).toBeNull();
+  expect(host.textContent).toContain('本轮用过 1 条个人记忆');
+  await show(<UsedMemories sessionId="one" messageId="b" />);
+  expect(host.textContent).toBe('');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ libraryId: 'second', generation: 'new' })),
+  );
+  await api.me();
+  await show(<UsedMemories sessionId="one" messageId="a" />);
+  expect(host.textContent).toBe('');
+});

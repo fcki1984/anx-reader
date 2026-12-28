@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:anx_sync_core/chat_transcript.dart';
+import 'package:anx_sync_core/web_citation_limits.dart';
 import 'package:crypto/crypto.dart';
 import 'package:mime/mime.dart';
 
@@ -19,7 +20,7 @@ class ConversationConflict implements Exception {
 /// receipt inside its response, wait for the full parser before displaying it.
 /// The marker itself may be split across network chunks.
 class PublicChatDeltas {
-  static const _markers = ['<think>', '<tool-step ', '<think-block ', '<reply '];
+  static const _markers = ['<think>', '<tool-step ', '<think-block ', '<reply ', '<followup'];
   var _pending = '';
   var _withheld = false;
 
@@ -134,10 +135,19 @@ abstract final class ConversationCodec {
       if (i >= messages.length ||
           messages[i]['type'] != 'ai' ||
           meta is! Map ||
-          meta['citations'] is! List ||
-          evidence.containsKey('$i')) continue;
+          meta['citations'] is! List) continue;
+      // Older clients echoed back only the first 160 web snapshots. Recover
+      // the original numbering from the metadata aligned with this answer,
+      // but never replace an independently verified native citation.
+      final existing = evidence['$i'];
+      if (existing != null &&
+          (existing is! Map ||
+              existing['citations'] is! List ||
+              !(existing['citations'] as List)
+                  .every((c) => c is Map && c['snapshot'] is String))) continue;
       final citations = <Document>[];
       final used = <int>{};
+      var remaining = WebCitationLimits.totalExcerpt;
       for (final c in (meta['citations'] as List).whereType<Map>()) {
         final key = c['bookKey'];
         final title = c['bookTitle'];
@@ -145,15 +155,17 @@ abstract final class ConversationCodec {
         final index = c['index'];
         if (index is! int ||
             index < 1 ||
-            index > 160 ||
+            index > WebCitationLimits.count ||
             key is! String ||
             !RegExp(r'^md5:[a-f0-9]{32}$').hasMatch(key) ||
             title is! String ||
             title.isEmpty ||
             text is! String ||
             text.isEmpty ||
-            text.length > 8192 ||
+            text.length > WebCitationLimits.excerpt ||
+            text.length > remaining ||
             !used.add(index)) continue;
+        remaining -= text.length;
         final digest = sha256.convert(utf8.encode(text)).toString();
         citations.add({
           'source': {'fingerprint': key.substring(4), 'title': title},
@@ -283,6 +295,11 @@ abstract final class ConversationCodec {
           (m['images'] != null &&
               (!includeCurrentImage || !identical(m, all.last))))
         text = '${text.trim()}\n[Image omitted]'.trim();
+      // A synced native image may not include a text part.
+      if (text.trim().isEmpty && includeCurrentImage &&
+          m['images'] != null && identical(m, all.last)) {
+        text = '已附图片';
+      }
       if (text.trim().isEmpty) continue;
       if (result.isEmpty && boundary >= 0)
         text = '上文摘要\n${summary['text']}\n\n当前问题\n$text';
@@ -331,6 +348,7 @@ abstract final class ConversationCodec {
         if (meta is Map && meta['id'] is String) meta['id']
     };
     final displayed = <Document>[];
+    String? modelSelection, modelEndpoint;
     for (var i = 0; i < messages.length; i++) {
       final m = messages[i] as Map;
       final human = m['type'] == 'human';
@@ -347,6 +365,20 @@ abstract final class ConversationCodec {
       final meta = i < extra.length && extra[i] is Map
           ? Document.from(extra[i] as Map)
           : <String, dynamic>{};
+      // Tie the mode to the actual answer. A later native turn may use a
+      // different destination, or have no record of how it was selected.
+      final route = meta.remove('_route');
+      if (m['type'] == 'ai' && !toolStep) {
+        modelSelection = route is Map &&
+                route['id'] == data['serviceId'] &&
+                meta['model'] == data['model'] &&
+                const ['explicit', 'scene'].contains(route['mode'])
+            ? route['mode'] as String
+            : null;
+        modelEndpoint = modelSelection == 'explicit' && route['endpoint'] is String
+            ? route['endpoint'] as String
+            : null;
+      }
       final savedSteps = meta.remove('toolSteps');
       final steps = messageToolReceipts(m, savedSteps,
           allowLegacy: i >= extra.length || extra[i] == null);
@@ -422,6 +454,12 @@ abstract final class ConversationCodec {
         'contextSummary'
       ])
         if (data[k] != null) k: data[k],
+      if (messages.isNotEmpty) ...{
+        if (data['serviceId'] is String) 'serviceId': data['serviceId'],
+        if (data['model'] is String) 'model': data['model'],
+        if (modelSelection != null) 'modelSelection': modelSelection,
+        if (modelEndpoint != null) 'modelEndpoint': modelEndpoint,
+      },
       'title': data['generatedTitle'] ?? data['title'],
       'createdAtMs': data['createdAt'],
       'updatedAtMs': data['updatedAt'],
@@ -550,6 +588,17 @@ abstract final class ConversationCodec {
       if (images.length != 1) throw const ConversationConflict();
       combined.last = {...last, 'upload': checkedImage(images.single['data']).data};
     }
+    // Normalize only newly appended questions. Never rewrite saved history.
+    for (var i = before.length; i < combined.length; i++) {
+      final message = combined[i] as Map;
+      if (message['role'] == 'user' &&
+          (message['content'] as String).trim().isEmpty) {
+        if (message['upload'] == null) {
+          throw const FormatException('Empty question without image');
+        }
+        combined[i] = {...message, 'content': '已附图片'};
+      }
+    }
     final ids = <String>{};
     for (final message in combined) {
       if (message is! Map ||
@@ -599,12 +648,21 @@ abstract final class ConversationCodec {
         }
         continue;
       }
-      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection']) {
+      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection', '_route']) {
         if (oldMeta[i][key] != null) meta[i][key] = oldMeta[i][key];
       }
     }
     if (combined.length > before.length &&
         combined.last['role'] == 'assistant') {
+      // Supplied by the authenticated stream only. A title/role edit or a
+      // browser PUT may echo public fields but cannot assign the destination.
+      if (next['_modelSelection'] != null) {
+        meta.last['_route'] = {
+          'id': next['_service'],
+          'mode': next['_modelSelection'],
+          if (next['_modelEndpoint'] != null) 'endpoint': next['_modelEndpoint'],
+        };
+      }
       if (next['_quotedSelection'] == true) {
         meta.last['quotedSelection'] = true;
       }

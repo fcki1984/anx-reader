@@ -1,4 +1,4 @@
-import { ruleEnabled } from './ruleSelection';
+import { orderedRules, ruleEnabled } from './ruleSelection';
 import type { ReadingDataItem } from '../api/types';
 import type { DisplayEdit, DisplayRule } from './replaceNodes';
 
@@ -16,8 +16,19 @@ export async function displayEdits(
       new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(key)))),
       (b) => b.toString(16).padStart(2, '0'),
     ).join('');
-  const rules = items
-    .filter((item) => !item.hasConflict && ruleEnabled(item.id))
+  const rules = activeDisplayRules(items, hash, translation);
+  if (!rules.length) return [];
+  return previewEdits(input, rules).catch(() => []);
+}
+
+export function activeDisplayRules(
+  items: ReadingDataItem<DisplayRule>[],
+  hash: string | undefined,
+  translation: boolean,
+  previewId?: string,
+) {
+  return orderedRules(items)
+    .filter((item) => !item.hasConflict && (item.id === previewId || ruleEnabled(item.id)))
     .map((item) => item.data)
     .filter(
       (r) =>
@@ -26,8 +37,6 @@ export async function displayEdits(
         (r.book === null || (!!hash && r.book === hash)) &&
         r.translation === translation,
     );
-  if (!rules.length) return [];
-  return previewEdits(input, rules).catch(() => []);
 }
 
 export function previewEdits(input: string[], rules: DisplayRule[]): Promise<DisplayEdit[]> {

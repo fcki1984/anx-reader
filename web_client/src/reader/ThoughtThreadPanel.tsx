@@ -7,8 +7,10 @@ import { MessageInput } from '../components/MessageInput';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { threadRows } from '../api/threads';
 import { api, outbox, libraryStorageKey } from '../api/client';
+import { sceneEnabled, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReadingTools, type TurnOptions } from '../components/ReadingTools';
+import { ReadingTools } from '../components/ReadingTools';
+import { useToolPermissions } from '../components/ToolPermissions';
 import { useAnnotationDraft } from './AnnotationDrafts';
 import { useTextDraft } from '../api/useReadingDraft';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -77,7 +79,8 @@ export function ThoughtThreadPanel({
   const [editingSource, setEditingSource] = useState(false);
   const editPassage = parseReference(editSource);
   const queryClient = useQueryClient();
-  const [options, setOptions] = useState<TurnOptions>({});
+  const permissions = useToolPermissions('', { book: true, thought: true });
+  const { options, setOptions } = permissions;
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const threadNotes = useMemo(() => {
@@ -90,6 +93,7 @@ export function ThoughtThreadPanel({
   const list = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const trigger = useRef<{ button: HTMLButtonElement; top: number }>(null);
+  const inline = useSceneEnabled('inline');
   const reveal = useRef<string>(null);
   useLayoutEffect(() => {
     const el = list.current!;
@@ -118,6 +122,7 @@ export function ThoughtThreadPanel({
     setBusy(true);
     setStatus('');
     const library = libraryStorageKey('thought');
+    const invited = invitesAi(text) && inline && sceneEnabled('inline');
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
     let posted = false;
     try {
@@ -144,6 +149,10 @@ export function ThoughtThreadPanel({
       // submission may call the model, never a later offline outbox replay.
       if (!invitesAi(text)) return;
       setOptions((prev) => ({ ...prev, memory: undefined, discussionGrant: undefined, replyGrant: undefined }));
+      if (!invited || !sceneEnabled('inline')) {
+        setStatus('已记录想法。' + sceneOff('inline'));
+        return;
+      }
       await outbox.flush();
       if (libraryStorageKey('thought') !== library) return;
       if (outbox.pending().some((item) => item.id === operationId)) {
@@ -516,10 +525,12 @@ export function ThoughtThreadPanel({
               丢弃草稿
             </button>
           )}
-          {invitesAi(draft) && (
+          {!inline && <small>{sceneOff('inline')} 仍可保存想法。</small>}
+          {inline && invitesAi(draft) && (
             <div className="mb-2">
               <small>发送后，AI 会看到选文和此处各楼的想法。</small>
-              <ReadingTools bookKey={bookKey} options={options} change={setOptions} hasBook disabled={busy} />
+              <ReadingTools permissions={permissions} bookKey={bookKey} options={options}
+                change={permissions.change} hasBook disabled={busy} />
             </div>
           )}
           {replyTo && (
@@ -553,7 +564,7 @@ export function ThoughtThreadPanel({
           <button
             type="button"
             className="min-h-11 text-sm font-medium"
-            disabled={busy || invitesAi(draft)}
+            disabled={busy || !inline || invitesAi(draft)}
             onClick={(e) => {
               setDraft('@AI ' + draft);
               e.currentTarget.form?.querySelector('textarea')?.focus();

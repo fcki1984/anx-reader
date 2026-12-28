@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useState } from 'react';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 
@@ -110,11 +111,12 @@ export function ComicSettings({
 }
 
 export function ComicDefaults() {
-  const { values, save, ready, failed } = useSharedPreferences('comicPdf');
+  const { values, save, ready, failed, conflicts } = useSharedPreferences('comicPdf');
   const prefs = comicPrefs(values);
   return (
     <section className="anx-panel space-y-3 p-4">
       <h3 className="font-semibold">漫画阅读默认设置</h3>
+      <PreferenceConflicts group="comicPdf" fields={conflicts} />
       {ready && (
         <>
           <div

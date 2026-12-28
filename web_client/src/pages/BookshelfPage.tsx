@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ import {
 } from '../components/ShelfDialogs';
 import {
   hasTags,
+  inShelf,
   manualKeys,
   orderedBooks,
   readable,
@@ -45,6 +47,9 @@ import {
   shelfPercent,
   pageLabel,
   shelfStatus,
+  shelfHome,
+  shelfViews,
+  type ShelfView,
   toggleKey,
 } from '../utils/shelf';
 import { useSharedPreferences } from '../theme/sharedPreferences';
@@ -72,7 +77,10 @@ export function BookshelfPage() {
   const shelf = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [trash, setTrash] = useState(false),
-    [format, setFormat] = useState(saved?.format ?? 'all'),
+    [category, setCategory] = useState<ShelfView | undefined>(
+      saved && shelfHome(saved.format),
+    ),
+    [trashCategory, setTrashCategory] = useState<ShelfView>('all'),
     [query, setQuery] = useState(saved?.query ?? ''),
     [status, setStatus] = useState(saved?.status ?? '');
   const [group, setGroup] = useState(saved?.group ?? ''),
@@ -95,6 +103,14 @@ export function BookshelfPage() {
   const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.listGroups() });
   const tagsQuery = useQuery({ queryKey: ['tags'], queryFn: () => api.listTags() });
   const prefs = useSharedPreferences('shelf');
+  // The preference is a starting point, never a remote instruction to switch
+  // the shelf someone is browsing. Returning from a reader takes precedence.
+  const home = shelfHome(prefs.values.webShelfHome);
+  const format = trash ? trashCategory : category ?? home;
+  const setFormat = trash ? setTrashCategory : setCategory;
+  useEffect(() => {
+    if (prefs.checked || prefs.failed) setCategory((current) => current ?? home);
+  }, [home, prefs.checked, prefs.failed]);
   const sort = String(prefs.values.sortField ?? 'lastReadTime'),
     asc = prefs.values.sortOrder === 'ascending',
     list = prefs.values.bookshelfListView === true;
@@ -107,12 +123,12 @@ export function BookshelfPage() {
   const active = folder?.groupKey ?? (group === root ? root : '');
   const manual = manualKeys(folder?.manualOrder);
   const chosen = tags.filter((k) => k === 'none' || allTags.some((t) => t.tagKey === k));
-  const filtered = !!(status || chosen.length || query.trim() || format !== 'all');
+  const filtered = !!(status || chosen.length || query.trim());
   const sorted = useMemo(() => orderedBooks(books, sort, asc), [books, sort, asc]);
   const live = new Set(allTags.map((t) => t.tagKey));
   const matches = sorted.filter(
     (b) =>
-      (format === 'all' || (format === 'comic') === (b.format === 'cbz')) &&
+      inShelf(b, format) &&
       (!status || (status === '缺原件' ? !b.hasFile : shelfStatus(b) === status)) &&
       hasTags(b, chosen, live) &&
       (b.title + ' ' + b.author).toLowerCase().includes(query.trim().toLowerCase()),
@@ -123,7 +139,9 @@ export function BookshelfPage() {
     groupBooks.push(b);
     members.set(b.groupKey, groupBooks);
   }
-  const inGroup = active ? matches.filter((b) => b.groupKey === active) : matches;
+  // Folder buttons are filters. A change of start view must not hide the
+  // books already filed away or change the positions of mixed-folder items.
+  const inGroup = active ? members.get(active) ?? empty : matches;
   const shown = manual.length ? orderedBooks(inGroup, sort, asc, manual) : inGroup;
   const resume =
     !list &&
@@ -141,7 +159,7 @@ export function BookshelfPage() {
             (b.format === 'cbz'
               ? shelfStatus(b) === '在读'
               : shelfStatus(b) !== '已读完' && !!(b.lastReadPosition || b.readingPercentage > 0)) &&
-            (format === 'all' || (format === 'comic') === (b.format === 'cbz')),
+            inShelf(b, format),
         )
       : undefined;
   const waiting = booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading ||
@@ -174,7 +192,6 @@ export function BookshelfPage() {
     setQuery('');
     setStatus('');
     setTags([]);
-    setFormat('all');
     setGroup('');
     setMore(false);
     setSelection(null);
@@ -250,6 +267,7 @@ export function BookshelfPage() {
         deleted = 0,
         repaired = 0;
       const failed: ImportFailure[] = [];
+      const imported = new Set<ShelfView>();
       for (const [index, item] of files.entries()) {
         const { file, destination } = item;
         setMessage('正在导入 ' + (index + 1) + ' / ' + files.length + ' · ' + file.name);
@@ -257,8 +275,11 @@ export function BookshelfPage() {
           const result = await api.importBookFile(file, destination);
           if (result.isDeleted) deleted++;
           else if (result.alreadyExists) skipped++;
-          else if (books.some((b) => b.bookKey === result.bookKey && !b.hasFile)) repaired++;
-          else ok++;
+          else {
+            if (books.some((b) => b.bookKey === result.bookKey && !b.hasFile)) repaired++;
+            else ok++;
+            imported.add(/\.cbz$/i.test(file.name) ? 'comic' : 'book');
+          }
         } catch (e) {
           failed.push({ ...item, reason: shelfError(e) });
         }
@@ -273,6 +294,8 @@ export function BookshelfPage() {
         skipped && '跳过重复 ' + skipped + ' 本',
         deleted && deleted + ' 本仍在最近删除，可从那里恢复',
         failed.length && failed.length + ' 本导入失败',
+        format === 'book' && imported.has('comic') && '漫画请在「漫画」中查看',
+        format === 'comic' && imported.has('book') && '电子书请在「书籍」中查看',
       ]
         .filter(Boolean)
         .join('，');
@@ -383,6 +406,7 @@ export function BookshelfPage() {
             onClick={() => {
               clear();
               setMessage('');
+              setTrashCategory('all');
               setTrash(!trash);
             }}
           >
@@ -408,6 +432,7 @@ export function BookshelfPage() {
           />
         </div>
       </header>
+      <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className={pill + ' min-w-0 flex-1'}>
           <Search size={16} />
@@ -436,19 +461,15 @@ export function BookshelfPage() {
         </button>
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {['全部', '书籍', '漫画'].map((name, i) => {
-          const f = ['all', 'book', 'comic'][i];
+        {(Object.keys(shelfViews) as ShelfView[]).map((f) => {
           return (
             <button
-              key={name}
+              key={f}
+              aria-pressed={format === f}
               className={choice(format === f)}
-              onClick={() => {
-                setFormat(f);
-                setStatus('');
-                setTags([]);
-              }}
+              onClick={() => setFormat(f)}
             >
-              {name}
+              {shelfViews[f]}
             </button>
           );
         })}
@@ -687,7 +708,7 @@ export function BookshelfPage() {
           书架未能完整加载，点击重试
         </button>
       )}
-      {resume && (
+      {!waiting && resume && (
         <section className="anx-panel mb-4 flex items-center gap-4 p-3">
           <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg">
             <ShelfCover book={resume} small display={prefs.values} />
@@ -705,7 +726,7 @@ export function BookshelfPage() {
           </button>
         </section>
       )}
-      {booksQuery.isLoading ? (
+      {waiting ? (
         <p>正在读取书架…</p>
       ) : !shown.length && !booksQuery.isError ? (
         <div className="anx-panel p-8 text-center">
@@ -713,7 +734,15 @@ export function BookshelfPage() {
             ? '没有符合条件的书。'
             : trash
               ? '最近删除为空'
+              : format === 'comic'
+                ? '还没有漫画，可以导入 CBZ 文件。'
+              : format === 'book' && books.length
+                ? '还没有电子书。'
               : '把电子书拖到这里，或点击「导入电子书」。'}
+          {format !== 'all' && books.some((b) => !inShelf(b, format) && (!active || b.groupKey === active)) && (
+            <button type="button" className={pill + ' mt-3 block mx-auto'}
+              onClick={() => setFormat('all')}>查看全部类型</button>
+          )}
         </div>
       ) : (
         <div

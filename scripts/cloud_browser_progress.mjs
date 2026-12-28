@@ -9,7 +9,8 @@ import http from 'node:http';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
-const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const { chromium, webkit } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const wk = process.env.ENGINE === 'webkit';
 const root = await mkdtemp(path.join(tmpdir(), 'anx-progress-'));
 const password = crypto.randomUUID();
 const running = new Set();
@@ -61,17 +62,17 @@ try {
     server: { host, port: 0, hmr: false, watch: null, proxy: { '/api': { target } } },
   });
   await vite.listen();
-  browser = await chromium.launch({
+  browser = await (wk ? webkit : chromium).launch({
     executablePath: process.env.CHROME,
     headless: true,
-    args: [
+    args: wk ? [] : [
       '--no-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     ],
   });
-  console.log('Chromium', browser.version());
+  console.log(wk ? 'WebKit' : 'Chromium', browser.version());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   page = await context.newPage();
   page.setDefaultTimeout(12000);

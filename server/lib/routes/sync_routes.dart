@@ -9,7 +9,7 @@ import 'package:shelf_router/shelf_router.dart';
 import '../db/cloud_database.dart';
 import '../services/preference_policy.dart';
 import '../events/event_bus.dart';
-import '../import/legacy_archive.dart' show matchesTextSource;
+import '../import/text_source.dart' show matchesTextSource;
 import '../storage/blob_store.dart';
 import 'api_helpers.dart';
 import 'upload_body.dart';

@@ -5,6 +5,11 @@ import 'dart:typed_data';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/library_tools.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
+import 'package:anx_cloud_server/services/conversation_codec.dart';
+import 'package:anx_cloud_server/services/other_book_tools.dart';
+import 'package:anx_cloud_server/services/tool_intent.dart';
+import 'package:anx_cloud_server/services/tool_receipts.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:anx_sync_core/epub_extractor.dart';
 import 'package:archive/archive.dart';
 import 'package:test/test.dart';
@@ -72,6 +77,242 @@ void main() {
     return tools;
   }
 
+  test(
+      'tool status and explicit operations use the question, not quoted examples',
+      () {
+    expect(statusOnly('你能看到哪些工具？'), isTrue);
+    expect(statusOnly('列出可用工具，并帮我计算 2+3'), isFalse);
+    expect(localOnly('请不要联网，查一下本书。'), isTrue);
+    expect(requestsTool('create_book_note', '不要联网，请只用本书写一篇笔记。'), isTrue);
+    expect(localOnly('Search online'), isFalse);
+    for (final item in {
+      'create_book_note': '请写一篇读书笔记',
+      'bookshelf_organize': '整理书架的分组',
+      'companion_catalog': '请修改自定义技能',
+      'manage_chats': '为这次对话改名',
+      'apply_book_tags': '合并标签',
+      'personal_memory': '请记住我爱短句',
+      'cleanup_rule': '请新建替换规则',
+      'chapter_rule': '生成分章规则',
+    }.entries) {
+      expect(requestsTool(item.key, item.value), isTrue, reason: item.key);
+      for (final sample in [
+        '> ${item.value}',
+        '不要${item.value}',
+        '说明“${item.value}”的意思'
+      ]) {
+        expect(requestsTool(item.key, readerToolIntent(sample)), isFalse,
+            reason: sample);
+      }
+    }
+    expect(
+        toolReceipt('discover_tools', 'success', {
+          'added': ['calculator', 'unknown']
+        })['added'],
+        ['calculator']);
+    expect(
+        toolReceipt('load_reading_skill', 'success', {
+          'skill': 'original',
+          'skillName': '核对原话',
+          'method': 'private',
+          'body': 'private',
+        }),
+        {
+          'name': 'load_reading_skill',
+          'status': 'success',
+          'skill': 'original',
+          'skillName': '核对原话'
+        });
+  });
+
+  test(
+      'other books use independent passage/note grants and exact current file, never private discussion',
+      () async {
+    final stamp = app.db.nextServerHlc(nodeId: 'test');
+    await app.db.writeTxn(() {
+      for (final type in ['highlight', 'thought:v1:user:private']) {
+        app.db.upsertMergedNoteInTxn(
+            SyncNoteRecord(
+              noteKey: type,
+              bookKey: 'two',
+              cfi: here,
+              type: type,
+              content: '摘录',
+              chapter: '第一章',
+              color: '66CCFF',
+              styleHlc: stamp,
+              readerNote: type,
+              readerNoteHlc: stamp,
+              createTimeIso: '2025-03-02',
+              updateTimeIso: '2025-03-02',
+              isDeleted: false,
+              deleteHlc: stamp,
+            ),
+            sourceDevice: 'test');
+      }
+    });
+    final selected = {
+      'bookKey': 'two',
+      'fileSha256': sha,
+      'passages': false,
+      'annotations': true
+    };
+    final citations = <Document>[];
+    var active = true;
+    Map<String, ReaderTool> build(List items, {ReaderTool? current}) {
+      final tools = <String, ReaderTool>{
+        if (current != null) 'search_notes': current
+      };
+      addOtherBookTools(tools,
+          fts: app.fts,
+          selected: items,
+          attached: 'one',
+          citations: citations, check: () {
+        if (!active) throw const ConversationConflict();
+      }, abort: Future<void>.delayed(const Duration(seconds: 1)), offset: 0);
+      return tools;
+    }
+
+    for (final values in [
+      [selected, selected],
+      [
+        {...selected, 'bookKey': 'one'}
+      ],
+      [
+        {...selected, 'extra': 'all'}
+      ],
+      [
+        {...selected, 'semanticModel': 'not-for-annotations'}
+      ],
+      [
+        {...selected, 'passages': true, 'semanticModel': ' '}
+      ],
+      [
+        {...selected, 'passages': true, 'semanticModel': 'm', 'extra': 1}
+      ],
+      [
+        {...selected, 'annotations': false}
+      ],
+      List.filled(9, selected),
+    ]) {
+      expect(() => build(values), throwsFormatException);
+    }
+    expect(
+        () => build([
+              {...selected, 'fileSha256': 'changed'}
+            ]),
+        throwsA(isA<ConversationConflict>()));
+    expect(
+        () => build([
+              {...selected, 'bookKey': 'deleted'}
+            ]),
+        throwsA(isA<ConversationConflict>()));
+    final noteOnly = build([selected]);
+    expect(noteOnly.keys, ['search_notes']);
+    final notes = noteOnly['search_notes']!;
+    expect(notes.schema['properties']['bookKey']['enum'], ['two']);
+    for (final args in [
+      {},
+      {'bookKey': 'one'},
+      {'bookKey': 'deleted'},
+      {'bookKey': 'two', 'kind': 'discussion'},
+      {'bookKey': 'two', 'kind': 'thoughts'},
+      {'bookKey': 'two', 'thread': 'private'}
+    ]) {
+      await expectLater(notes.invoke(args), throwsFormatException);
+    }
+    final result = await notes.invoke({'bookKey': 'two'});
+    expect(jsonEncode(result), contains('highlight'));
+    expect(jsonEncode(result), isNot(contains('private')));
+    expect(citations.single['bookKey'], 'two');
+    final original = ReaderTool.structured(
+        'only attachment', notes.schema, (args) async => {'attached': true});
+    final combined = build([selected], current: original)['search_notes']!;
+    expect(await combined.invoke({}), {'attached': true});
+    expect((await combined.invoke({'bookKey': 'two'}))['total'], 1);
+    final text = build([
+      {...selected, 'passages': true, 'annotations': false}
+    ]);
+    expect(text.keys, ['search_book']);
+    await expectLater(
+        text['search_book']!.invoke({'bookKey': 'one', 'query': '渡口'}),
+        throwsFormatException);
+    final found =
+        await text['search_book']!.invoke({'bookKey': 'two', 'query': '渡口'});
+    expect(found['passages'], isNotEmpty);
+    expect(citations.every((item) => item['bookKey'] == 'two'), isTrue);
+    final selectedPassages = {
+      ...selected,
+      'passages': true,
+      'annotations': false
+    };
+    final ready = build([selectedPassages])['search_book']!;
+    // Even a previously populated index must not supply a missing book.
+    final missing = await File(path).rename('$path.missing');
+    expect(
+        () => build([selectedPassages]), throwsA(isA<ConversationConflict>()));
+    await expectLater(ready.invoke({'bookKey': 'two', 'query': '渡口'}),
+        throwsA(isA<ConversationConflict>()));
+    await missing.rename(path);
+    final beforeSelection = citations.length;
+    final delayed = <String, ReaderTool>{};
+    addOtherBookTools(delayed,
+        fts: app.fts,
+        selected: [selectedPassages],
+        attached: 'one',
+        citations: citations,
+        check: () {},
+        select: (query, lookup, verify) async {
+          expect(await lookup('空无一物'), isEmpty);
+          final results = await lookup(query);
+          expect(results, isNotEmpty);
+          expect(citations, hasLength(beforeSelection));
+          verify();
+          await File(path).rename('$path.missing');
+          expect(verify, throwsA(isA<ConversationConflict>()));
+          return results;
+        },
+        abort: Future<void>.delayed(const Duration(seconds: 1)),
+        offset: 0);
+    await expectLater(
+        delayed['search_book']!.invoke({'bookKey': 'two', 'query': '渡口'}),
+        throwsA(isA<ConversationConflict>()));
+    expect(citations, hasLength(beforeSelection));
+    await missing.rename(path);
+    active = false;
+    await expectLater(combined.invoke({'bookKey': 'two'}),
+        throwsA(isA<ConversationConflict>()));
+    active = true;
+    app.db.db
+        .execute("UPDATE books SET file_sha256='new' WHERE book_key='two'");
+    await expectLater(combined.invoke({'bookKey': 'two'}),
+        throwsA(isA<ConversationConflict>()));
+  });
+
+  test('discovery and combined chapter grants cannot survive revocation',
+      () async {
+    final scopes = {
+      'current_chapter_content',
+      'chapter_content_by_href',
+      'current_time'
+    };
+    final available = grant(scopes, '你好');
+    expect(
+        await available['discover_tools']!
+            .invoke({'query': 'chapter_content_by_href'}),
+        {
+          'added': ['read_chapter']
+        });
+    scopes.remove('chapter_content_by_href');
+    await expectLater(available['read_chapter']!.invoke({'href': 'part.xhtml'}),
+        throwsFormatException);
+    expect((await available['read_chapter']!.invoke({}))['content'],
+        contains('北风'));
+    scopes.remove('current_time');
+    await available['discover_tools']!.invoke({'query': '现在几点'});
+    await expectLater(
+        available['current_time']!.invoke({}), throwsFormatException);
+  });
   test(
       'default deny; discovery exposes only granted read tools, never user data',
       () async {

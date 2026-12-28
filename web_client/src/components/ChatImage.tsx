@@ -1,26 +1,37 @@
+import type { ChatParts } from '../api/chatDraftParts';
 import { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, X } from 'lucide-react';
 import type { CapturePage, PageSnapshot } from '../reader/pageCapture';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 
-export function useChatImage(scope: string) {
-  const [picked, setPicked] = useState<{ scope: string; url: string }>();
+export function useChatImage(scope: string, parts: ChatParts) {
   const [reading, setReading] = useState(false);
   const [warning, warn] = useState('');
   const token = useRef(0);
   useEffect(() => {
     token.current += 1;
-    setPicked(undefined);
     setReading(false);
     warn('');
     return () => {
       token.current += 1;
     };
   }, [scope]);
-  const image = picked?.scope === scope ? picked.url : undefined;
+  const image = parts.value.image;
+  // A fast reply can advance the revision before the browser fetches the
+  // committed question's image. Keep the chosen bytes until history catches up.
+  const [outgoing, setOutgoing] = useState<{ session: string; id: string; url: string }>();
+  function sending(session: string, id: string) {
+    if (image) setOutgoing({ session, id, url: image });
+  }
+  function preview(session: string, id: string) {
+    return outgoing?.session === session && outgoing.id === id ? outgoing.url : undefined;
+  }
+  function settled(id: string) {
+    setOutgoing((last) => last?.id === id ? undefined : last);
+  }
   const remove = () => {
     token.current += 1;
-    setPicked(undefined);
+    parts.update({ image: undefined });
     setReading(false);
     warn('');
   };
@@ -41,15 +52,17 @@ export function useChatImage(scope: string) {
         warn('图片无法读取，请重新选择。');
         return;
       }
-      setPicked({ scope, url: reader.result });
+      parts.update({ image: reader.result });
     };
     reader.readAsDataURL(file);
   }
   function attach(snapshot: PageSnapshot) {
-    remove();
-    setPicked({ scope, url: snapshot.url });
+    token.current += 1;
+    setReading(false);
+    warn('');
+    parts.update({ image: snapshot.url });
   }
-  return { image, upload: image?.split(',')[1], reading, warning, remove, select, attach };
+  return { image, upload: image?.split(',')[1], reading, warning, remove, select, attach, sending, preview, settled };
 }
 
 export function ChatImage({

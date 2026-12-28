@@ -7,7 +7,15 @@ import { openPdfFile, PdfPageCanvas } from './PdfReaderView';
 
 // Render only the cited PDF and its neighbours. Never mount a second reader,
 // start a reading clock, or route a preview through the main progress queue.
-export default function PdfReferencePreview({ book, passage }: { book: CloudBook; passage: NoteReference }) {
+export default function PdfReferencePreview({
+  book,
+  passage,
+  onPage,
+}: {
+  book: CloudBook;
+  passage: NoteReference;
+  onPage?: (page: number) => void;
+}) {
   const cited = extractPdfPageNumber(passage.cfi)!;
   const [page, setPage] = useState(cited);
   const [doc, setDoc] = useState<PDFDocumentProxy>();
@@ -50,6 +58,10 @@ export default function PdfReferencePreview({ book, passage }: { book: CloudBook
       void task.destroy();
     };
   }, [book, passage.cfi, cited]);
+
+  useEffect(() => {
+    if (doc) onPage?.(page);
+  }, [doc, page, onPage]);
 
   const rect = decodePdfRegionAnchor(passage.cfi);
   return (

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 class SettingsPageBuilder extends StatelessWidget {
   const SettingsPageBuilder(
       {super.key,
+      this.focusNode,
       required this.isMobile,
       required this.id,
       required this.selectedIndex,
@@ -14,6 +15,7 @@ class SettingsPageBuilder extends StatelessWidget {
       required this.sections,
       required this.subTitles});
 
+  final FocusNode? focusNode;
   final bool isMobile;
   final int id;
   final int selectedIndex;
@@ -27,6 +29,7 @@ class SettingsPageBuilder extends StatelessWidget {
   Widget build(BuildContext context) {
     return settingsTitle(
       context: context,
+      focusNode: focusNode,
       icon: icon,
       title: title,
       isMobile: isMobile,
@@ -46,6 +49,7 @@ class SettingsPageBuilder extends StatelessWidget {
 class SettingsPageBody extends StatefulWidget {
   const SettingsPageBody({
     super.key,
+    this.onBack,
     required this.title,
     required this.isMobile,
     required this.sections,
@@ -53,6 +57,7 @@ class SettingsPageBody extends StatefulWidget {
 
   final String title;
   final bool isMobile;
+  final VoidCallback? onBack;
   final Widget sections;
 
   @override
@@ -62,8 +67,28 @@ class SettingsPageBody extends StatefulWidget {
 class _SettingsPageBodyState extends State<SettingsPageBody> {
   @override
   Widget build(BuildContext context) {
-    if (widget.isMobile &&
-        Theme.of(context).platform == TargetPlatform.android) {
+    final platform = Theme.of(context).platform;
+    if (platform == TargetPlatform.windows) {
+      return Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: widget.isMobile,
+          leading: widget.onBack == null
+              ? null
+              : BackButton(onPressed: widget.onBack),
+          centerTitle: false,
+          title:
+              Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        body: Align(
+          alignment: AlignmentDirectional.topStart,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: widget.sections,
+          ),
+        ),
+      );
+    }
+    if (widget.isMobile && platform == TargetPlatform.android) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
         body: widget.sections,

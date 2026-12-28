@@ -1,6 +1,8 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useState } from 'react';
 import { libraryStorageKey } from '../api/client';
 import { useSharedPreferences } from '../theme/sharedPreferences';
+import { shelfHome, shelfViews } from '../utils/shelf';
 
 const widthKey = () => libraryStorageKey('bookCoverWidth');
 
@@ -25,6 +27,20 @@ export function ShelfAppearance() {
   return (
     <section className="mt-5 space-y-3 border-t border-[var(--anx-outline-variant)] pt-4 text-sm">
       <h2 className="font-semibold">书架外观</h2>
+      <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
+      <label className="flex flex-wrap items-center justify-between gap-2">
+        打开网页主页时显示
+        <select
+          disabled={!prefs.ready || prefs.saving || prefs.conflicts.includes('webShelfHome')}
+          className="rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2"
+          value={shelfHome(prefs.values.webShelfHome)}
+          onChange={(e) => save('webShelfHome', e.target.value)}
+        >
+          {Object.entries(shelfViews).map(([id, label]) => (
+            <option key={id} value={id}>{id === 'book' ? '书架（仅书籍）' : label}</option>
+          ))}
+        </select>
+      </label>
       <label className="flex flex-wrap items-center gap-3">
         网格封面宽度
         <input
@@ -83,7 +99,7 @@ export function ShelfAppearance() {
           </label>
         ))}
       </fieldset>
-      {prefs.failed && <p role="alert">书架外观未同步，请检查网络或在原生端核对冲突。</p>}
+      {prefs.failed && <p role="alert">书架外观未同步，请检查网络或核对冲突。</p>}
     </section>
   );
 }

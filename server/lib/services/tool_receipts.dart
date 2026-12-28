@@ -29,6 +29,24 @@ _Map toolReceipt(String name, String status, [Map? result]) {
         : 'unknown',
   };
   if (status != 'success' || result == null) return step;
+  if (name == 'load_reading_skill') {
+    final id = result['skill'], label = result['skillName'];
+    if (id is String && RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
+      step['skill'] = id;
+      if (label is String &&
+          label.length <= 80 &&
+          !label.contains(RegExp(r'[\r\n]'))) {
+        step['skillName'] = label;
+      }
+    }
+  }
+  if (name == 'discover_tools' && result['added'] is List) {
+    step['added'] = (result['added'] as List)
+        .whereType<String>()
+        .where(_known.contains)
+        .take(3)
+        .toList();
+  }
   if (name == 'calculator') {
     final expression = result['expression'];
     final answer = num.tryParse(result['result'].toString());

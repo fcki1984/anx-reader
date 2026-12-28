@@ -5,6 +5,7 @@ import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/compaction_options.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
+import 'package:anx_reader/widgets/ai/cloud_model_choices.dart';
 import 'package:flutter/material.dart';
 
 class CompactionSettingsPage extends StatefulWidget {
@@ -19,6 +20,7 @@ class CompactionSettingsPage extends StatefulWidget {
 class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
   final _form = GlobalKey<FormState>();
   final _initial = CompactionOptions.read();
+  final _scope = CloudAi.scope;
   final _providers = loadAiProviders();
   late final _chat =
       widget.chat ?? resolveAiProvider(_providers, AiScenario.chat);
@@ -88,7 +90,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
 
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
-    final ok = await _config.save();
+    final ok = _scope == CloudAi.scope && await _config.save();
     if (!mounted) return;
     if (ok) {
       Navigator.pop(context);
@@ -137,14 +139,17 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
     final budget = model == null ? null : config.budgetFor(model);
     final hint = Theme.of(context).textTheme.bodySmall;
     const followChat = AiRoute(providerId: '', model: '');
-    final models = {
-      followChat: l.aiTitleDefault,
-      for (final provider
-          in _providers.where((p) => p.enabled && CloudAi.available(p)))
-        for (final model in provider.availableModels)
-          AiRoute(providerId: provider.id, model: model):
-              '${provider.title} · $model',
-    };
+    final recommendation = cloudOptionalRoute('compression');
+    final models = cloudModelChoices(
+        l,
+        {
+          for (final provider
+              in _providers.where((p) => p.enabled && CloudAi.available(p)))
+            for (final model in provider.availableModels)
+              AiRoute(providerId: provider.id, model: model):
+                  '${provider.title} · $model',
+        },
+        recommendation);
     if (_route != null && !models.containsKey(_route)) {
       models[_route!] = '${l.aiServiceNotConfigured} · ${_route!.model}';
     }
@@ -184,18 +189,27 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                 isExpanded: true,
                 initialValue: _route ?? followChat,
                 decoration: InputDecoration(labelText: l.compactModel),
+                itemHeight: null,
                 items: [
+                  DropdownMenuItem(
+                      value: followChat, child: Text(l.aiTitleDefault)),
                   for (final entry in models.entries)
                     DropdownMenuItem(
                         value: entry.key,
-                        child:
-                            Text(entry.value, overflow: TextOverflow.ellipsis)),
+                        child: Text(entry.value,
+                            maxLines: 3, overflow: TextOverflow.ellipsis)),
                 ],
                 onChanged: (value) => setState(() {
+                  if (value != null &&
+                      value != _route &&
+                      value == recommendation) {
+                    _effort = cloudOptionalEffort('compression');
+                  }
                   _route = value == followChat ? null : value;
                 }),
               ),
               DropdownButtonFormField<AiReasoningEffort>(
+                key: ValueKey(_route),
                 initialValue: _effort,
                 decoration: InputDecoration(
                     labelText: l.settingsAiProviderReasoningEffort),

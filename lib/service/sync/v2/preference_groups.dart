@@ -69,26 +69,13 @@ enum _Access {
   oldAi
 }
 
-enum _Following {
-  narration,
-  search,
-  translation,
-  reading,
-  shelf,
-  notes,
-  comicPdf,
-  ai,
-  books
-}
-
 class PreferenceAccess {
   final String? scope;
   final Set<PreferenceGroup> active;
   final Set<PreferenceGroup> _configured;
-  final Set<PreferenceGroup> _paused;
   final bool includeServiceKeys;
   final bool general, appearance;
-  PreferenceAccess._(this.scope, this.active, this._configured, this._paused,
+  PreferenceAccess._(this.scope, this.active, this._configured,
       this.includeServiceKeys, this.general, this.appearance);
 
   static String _key(String scope, String key) =>
@@ -100,7 +87,6 @@ class PreferenceAccess {
         scope == null ? null : p.prefs.getBool(_key(scope, name));
     final active = <PreferenceGroup>{};
     final configured = <PreferenceGroup>{};
-    final paused = <PreferenceGroup>{};
     for (final g in PreferenceGroup.values) {
       if (g == PreferenceGroup.credentials) {
         continue;
@@ -108,15 +94,12 @@ class PreferenceAccess {
       final v = choice(g.name);
       if (scope != null) configured.add(g);
       if (scope != null && v != false) active.add(g);
-      if (choice('follow.${g.name}') == false) paused.add(g);
     }
     return PreferenceAccess._(scope, Set.unmodifiable(active), configured,
-        paused, false, p.syncGeneralSettings, p.syncAppearanceSettings);
+        false, p.syncGeneralSettings, p.syncAppearanceSettings);
   }
 
   bool enabled(PreferenceGroup g) => active.contains(g);
-  bool follows(PreferenceGroup g) =>
-      g != PreferenceGroup.credentials && enabled(g) && !_paused.contains(g);
   bool inherited(PreferenceGroup g) =>
       !_configured.contains(g) &&
       switch (g) {
@@ -159,13 +142,8 @@ class PreferenceAccess {
     return true;
   }
 
-  // Pausing a follower changes how we apply data, not WebDAV access.
-  Iterable<Enum> get transferGrants => grants.where((g) => g is! _Following);
-
   Set<Enum> get grants => {
         ...active,
-        for (final g in active)
-          if (follows(g)) _Following.values.byName(g.name),
         if (includeServiceKeys) _Access.secrets,
         if (inherited(PreferenceGroup.ai)) _Access.oldAi,
         if (inherited(PreferenceGroup.narration)) _Access.oldNarration,
@@ -188,9 +166,4 @@ class PreferenceAccess {
     }
     return _write(g.name, value);
   }
-
-  Future<void> setFollow(PreferenceGroup g, bool value) =>
-      _write('follow.${g.name}', value);
-  Future<void> setIncludeServiceKeys(bool value) =>
-      _write('includeKeys', value);
 }

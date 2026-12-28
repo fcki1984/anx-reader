@@ -1,5 +1,60 @@
 import { modelList } from './ModelRoutes';
-import type { AiProviderConfig, ServiceKeySlot } from '../api/types';
+import type { AiProviderConfig, AiTestDraft, ServiceKeySlot } from '../api/types';
+
+// Submit one model and one enabled credential. The server independently checks
+// the saved revision, address, provider protocol, model protocol and key slot.
+export function testDraft(
+  p: AiProviderConfig,
+  saved: AiProviderConfig | undefined,
+  model: string,
+): AiTestDraft | undefined {
+  const baseUrl = p.baseUrl.trim();
+  if (!model || !modelList(p).includes(model) || p.enabled === false || !baseUrl) return;
+  try {
+    const url = new URL(baseUrl);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      /[\s\\?#]/.test(baseUrl) ||
+      url.username ||
+      url.password
+    )
+      return;
+  } catch {
+    return;
+  }
+  const draft = {
+    model,
+    baseUrl,
+    protocol: p.protocol,
+    modelProtocol: p.modelProtocols?.[model] ?? p.protocol,
+  };
+  const keys = (p.apiKeys ?? []).filter((k) => k.enabled !== false);
+  const entered =
+    (p.primaryEnabled !== false && !p.clearApiKey && p.apiKey?.trim()) ||
+    keys.find((k) => k.key?.trim())?.key?.trim();
+  if (entered) return { ...draft, key: entered };
+  if (
+    !saved ||
+    saved.id !== p.id ||
+    saved.available === false ||
+    saved.enabled === false ||
+    saved.baseUrl !== baseUrl ||
+    saved.protocol !== p.protocol ||
+    (saved.modelProtocols?.[model] ?? saved.protocol) !== draft.modelProtocol
+  )
+    return;
+  if (
+    p.primaryEnabled !== false &&
+    !p.clearApiKey &&
+    saved.primaryEnabled !== false &&
+    ((p.hasApiKey && saved.hasApiKey) || (!saved.hasApiKey && !saved.apiKeys?.length))
+  )
+    return { ...draft, savedSlot: 'primary' };
+  const slot = keys.find(
+    (k) => k.hasApiKey && saved.apiKeys?.some((s) => s.id === k.id && s.enabled && s.hasApiKey),
+  );
+  if (slot) return { ...draft, savedSlot: slot.id };
+}
 
 export function clearKeys(provider: AiProviderConfig): Partial<AiProviderConfig> {
   return {
@@ -13,9 +68,13 @@ export function clearKeys(provider: AiProviderConfig): Partial<AiProviderConfig>
 export function ProviderDetails({
   provider: p,
   onPatch: patch,
+  onTest,
+  canTest,
 }: {
   provider: AiProviderConfig;
   onPatch: (changes: Partial<AiProviderConfig>) => void;
+  onTest?: (model: string) => void;
+  canTest?: (model: string) => boolean;
 }) {
   const keys = p.apiKeys ?? [];
   const updateKey = (id: string, data: Partial<ServiceKeySlot>) =>
@@ -38,7 +97,20 @@ export function ProviderDetails({
             key={model}
             className="mt-3 grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_8rem]"
           >
-            <span className="break-all">{model}</span>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="break-all">{model}</span>
+              {onTest && (
+                <button
+                  type="button"
+                  className="rounded border px-2 py-1 disabled:opacity-50"
+                  aria-label={'测试模型 ' + model}
+                  disabled={!canTest?.(model)}
+                  onClick={() => onTest(model)}
+                >
+                  测试
+                </button>
+              )}
+            </div>
             <select
               className="anx-field"
               aria-label={model + ' 的协议'}
@@ -47,7 +119,15 @@ export function ProviderDetails({
                 const next = { ...p.modelProtocols };
                 if (e.target.value) next[model] = e.target.value as AiProviderConfig['protocol'];
                 else delete next[model];
-                patch({ modelProtocols: next });
+                // Re-enter draft secrets after changing the selected destination protocol.
+                // Keep saved-key indicators so unchanged models remain testable.
+                const changed = (next[model] ?? p.protocol) !== (p.modelProtocols?.[model] ?? p.protocol);
+                const reset = changed && (p.apiKey || keys.some((k) => k.key));
+                if (reset && !window.confirm('更改模型协议将清空该供应商尚未保存的密钥。继续吗？')) return;
+                patch({
+                  modelProtocols: next,
+                  ...(reset ? { apiKey: '', apiKeys: keys.map((k) => ({ ...k, key: '' })) } : {}),
+                });
               }}
             >
               <option value="">跟随供应商</option>

@@ -384,6 +384,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _scaffoldKey.currentState?.closeDrawer();
   }
 
+  /// A retained desktop panel must release its own route history before
+  /// going offstage, without popping a different menu or the reader itself.
+  bool dismissHistory() {
+    if (_instantDrawer == null && _scaffoldKey.currentState?.isDrawerOpen != true) {
+      return false;
+    }
+    _closeDrawer();
+    return true;
+  }
+
   Widget? _providerLogo(AiProvider? provider) {
     final logo = provider?.logoAsset;
     if (logo == null || logo.isEmpty) return null;

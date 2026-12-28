@@ -15,6 +15,7 @@
 !server/bin/**
 !server/lib/**
 !server/tool/semantic_search.py
+!server/tool/rapid_ocr.py
 !server/tool/requirements-semantic.txt
 !assets/foliate-js/src/**
 !assets/images/bgimg/**

@@ -1,20 +1,23 @@
+import { SemanticIndex } from '../components/SemanticIndex';
 import { CustomPalette } from '../components/CustomPalette';
 import { ReaderHelp } from '../components/ReaderHelp';
 import { CloudStoragePanel } from '../components/CloudStoragePanel';
 import { SharedTranslationSettings } from '../components/SharedTranslationSettings';
-import { ProviderDetails, clearKeys } from '../components/ProviderDetails';
+import { ProviderDetails, clearKeys, testDraft } from '../components/ProviderDetails';
 import { AutomaticMemory } from '../components/PersonalMemory';
 import { ShelfAppearance } from '../components/ShelfAppearance';
 import { MessageInputSetting } from '../components/MessageInput';
-import { TranslationLanguages } from '../components/TranslationLanguages';
+import { TranslationServiceEditor } from '../components/TranslationServiceEditor';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { memorySettings } from '../api/personalMemory';
 import { compressionOptions } from '../api/compaction';
 import { assistanceOptions } from '../components/TurnAssistance';
-import { ModelRoutes, dependentUses, modelList, type Routes, type Efforts } from '../components/ModelRoutes';
+import { ModelRoutes, dependentUses, modelList, remainingModels, type Routes, type Efforts } from '../components/ModelRoutes';
 import { MineruSettings } from '../reader/MineruSettings';
+import { OcrSettings } from '../reader/OcrSettings';
 import { SpeechSettings } from '../components/SpeechSettings';
 import { CompanionSettings } from '../components/CompanionSettings';
+import { ScenePermissions } from '../components/ScenePermissions';
 import { CompressionSettings } from '../components/CompressionSettings';
 import { ReadingRulesPanel } from '../reader/ReadingRulesPanel';
 import { EpubStylePanel } from '../reader/EpubStylePanel';
@@ -43,9 +46,15 @@ import {
 } from 'lucide-react';
 import { api, ApiError, requestJson } from '../api/client';
 import { triggerDownload } from '../reader/locators';
-import type { AiProviderConfig, CloudServicesConfig, TranslateServiceConfig } from '../api/types';
+import type { AiProviderConfig, CloudServicesConfig, OptionalModels, TranslateServiceConfig } from '../api/types';
 import { READER_PALETTES, type PaletteId, type ThemeModePref } from '../theme/readerPalette';
 import { useAnxTheme } from '../theme/ThemeContext';
+
+function validGeneration(p: AiProviderConfig) {
+  const temperature = p.temperature ?? 0.4;
+  return Number.isFinite(temperature) && temperature >= 0 && temperature <= 2 &&
+    (p.maxTokens == null || (Number.isInteger(p.maxTokens) && p.maxTokens >= 1 && p.maxTokens <= 2500000));
+}
 
 interface SettingsPageProps {
   onLoggedOut: () => void;
@@ -73,12 +82,16 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   const [rpm, setRpm] = useState(0);
   const [routes, setRoutes] = useState<Routes>({});
   const [efforts, setEfforts] = useState<Efforts>({});
+  const [optional, setOptional] = useState<OptionalModels>({});
   const [activeProviderId, setActiveProviderId] = useState('');
   const translation = useSharedPreferences('translation');
   const [requirements, setRequirements] = useState<string>();
   const [translateDraft, setTranslateDraft] = useState<TranslateServiceConfig | null>(null);
+  const [selectionDraft, setSelectionDraft] = useState<TranslateServiceConfig | null>(null);
   const [searchDraft, setSearchDraft] = useState({ baseUrl: '', apiKey: '', clearApiKey: false });
-  const [section, setSection] = useState('外观');
+  const [section, setSection] = useState(() =>
+    new URLSearchParams(location.search).get('section') === 'ocr' ? '文字识别' : '外观',
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const archive = useQuery({
     queryKey: ['legacyReading'],
@@ -135,8 +148,12 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
       setRpm(data.ai.rpm ?? 0);
       setRoutes({});
       setEfforts({});
+      setOptional(data.ai.optionalModels ?? {});
     }
-    if (!dirty.current.has('translate')) setTranslateDraft({ ...data.translate, apiKey: '' });
+    if (!dirty.current.has('translate')) {
+      setTranslateDraft({ ...data.translate, apiKey: '' });
+      setSelectionDraft(data.selectionTranslate ? { ...data.selectionTranslate, apiKey: '' } : null);
+    }
     if (!dirty.current.has('search')) {
       setSearchDraft({ baseUrl: data.search?.baseUrl ?? '', apiKey: '', clearApiKey: false });
     }
@@ -182,7 +199,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
       queryClient.setQueryData<CloudServicesConfig>(['servicesConfig'], (current) =>
         (current?.revision ?? 0) > (config.revision ?? 0) ? current : { ...current, ...config },
       );
-      setServiceNotice('已保存到当前云库。密钥仅由服务器保管。');
+      setServiceNotice('已保存。手机和电脑下次同步即可使用，密钥仅由云库保管。设置为「仅用本机配置」的服务不受影响。');
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === 'services_changed') {
@@ -207,12 +224,29 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     disabled: saveServicesMut.isPending || !basis,
   });
 
-  const testAiMut = useMutation({
-    mutationFn: (providerId?: string) => api.testAiProvider(providerId, basis?.revision),
-    onSuccess: (res) =>
-      setServiceNotice(`AI 连通测试成功：${res.model}（${res.latencyMs} ms）· ${res.preview}`),
-    onError: (e) => setServiceNotice(`AI 连通测试失败：${String((e as Error).message || e)}`),
-  });
+  const [testing, setTesting] = useState(false);
+  const currentProvider = providers.find(p => p.id === activeProviderId);
+  const probe = (p?: AiProviderConfig, model = p?.model.trim()) => {
+    if (testing || cannotSave || !p || !model || basis?.revision === undefined) return;
+    return testDraft(p, basis.ai.providers.find(saved => saved.id === p.id), model);
+  };
+  const testProvider = async (p?: AiProviderConfig, model?: string) => {
+    const draft = probe(p, model);
+    if (!p || !draft || !window.confirm([
+      '发送一条测试消息，可能产生费用。本次不会保存草稿或修改默认模型。',
+      p.name + ' · ' + draft.model + ' · ' + draft.modelProtocol,
+      draft.baseUrl,
+      draft.key ? '使用本次填写的密钥。' : '使用当前云库中与目标一致的配置。',
+    ].join('\n'))) return;
+    setTesting(true);
+    setServiceNotice(null);
+    try {
+      const res = await api.testAiProvider(p.id, basis?.revision, draft);
+      setServiceNotice(`AI 连通测试成功：${res.model}（${res.latencyMs} ms）· ${res.preview}`);
+    } catch (e) {
+      setServiceNotice('AI 连通测试失败：' + (e instanceof ApiError ? e.message : '请检查网络或配置。'));
+    } finally { setTesting(false); }
+  };
 
   const clearTranslateCacheMut = useMutation({
     mutationFn: () => api.clearTranslateCache(),
@@ -271,6 +305,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         自动记忆: memory.enabled ? memory.route : '',
         会话压缩: compressionOptions().route,
       },
+      optional,
     );
     return uses.length
       ? '当前用于' + uses.join('、') + '。保存后这些用途需重新配置，也请检查单独指定过模型的会话。'
@@ -288,7 +323,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         baseUrl: 'https://api.openai.com/v1',
         model: 'gpt-4o-mini',
         temperature: 0.4,
-        maxTokens: 2048,
         apiKey: '',
       },
     ]);
@@ -320,6 +354,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         {[
           '外观',
           '阅读',
+          '文字识别',
           'AI',
           '服务',
           '设备',
@@ -452,7 +487,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
 
             <p role="status" className="mb-3 text-sm">
               {failed
-                ? '设置未能同步。请检查网络或在原生端核对冲突。'
+                ? '设置未能同步。请检查网络或核对冲突。'
                 : saving
                   ? '正在保存…'
                   : '外观与导航随云库同步。减少动画和选文操作标签仅在此浏览器生效。'}
@@ -605,11 +640,28 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             <ReadingRulesPanel />
           </>
         )}
+        {section === '文字识别' && (
+          <OcrSettings
+            configure={(service) => {
+              setSection(service === 'vision' ? 'AI' : '服务');
+              setServiceNotice(null);
+              requestAnimationFrame(() => {
+                const target = service === 'vision'
+                  ? scroller.current?.querySelector<HTMLElement>('[aria-label="文字识别模型"]') ??
+                    scroller.current?.querySelector<HTMLElement>('#ocr-ai button')
+                  : scroller.current?.querySelector<HTMLElement>('#ocr-mineru input');
+                target?.scrollIntoView({ block: 'center' });
+                target?.focus({ preventScroll: true });
+              });
+            }}
+          />
+        )}
         {section === 'AI' && <MessageInputSetting />}
+        {section === 'AI' && <ScenePermissions />}
         {section === 'AI' && <CompanionSettings />}
         {section === 'AI' && <AutomaticMemory />}
         {section === 'AI' && <CompressionSettings />}
-        <fieldset {...editing('ai')} hidden={section !== 'AI' || locked} className="anx-panel min-w-0 p-5">
+        <fieldset id="ocr-ai" {...editing('ai')} hidden={section !== 'AI' || locked} className="anx-panel min-w-0 p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-[16px]">
               <Sparkles size={18} style={{ color: 'var(--anx-primary)' }} />
@@ -628,23 +680,12 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               <button
                 type="button"
                 data-testid="settings-test-ai-btn"
-                disabled={
-                  !activeProviderId ||
-                  dirty.current.has('ai') ||
-                  testAiMut.isPending ||
-                  cannotSave ||
-                  !servicesQuery.data?.ai.providers.some(
-                    (p) => p.id === activeProviderId && p.available !== false,
-                  )
-                }
-                onClick={() => {
-                  if (window.confirm('向已保存的供应商发送一条测试消息，可能产生费用。继续？'))
-                    testAiMut.mutate(activeProviderId);
-                }}
+                disabled={!probe(currentProvider)}
+                onClick={() => void testProvider(currentProvider)}
                 className="rounded-full border px-3 py-1 text-[12.5px]"
                 style={{ borderColor: 'var(--anx-outline-variant)' }}
               >
-                {testAiMut.isPending ? '测试中…' : '测试连通性'}
+                {testing ? '测试中…' : '测试连通性'}
               </button>
               <button
                 type="button"
@@ -655,16 +696,18 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   !Number.isInteger(rpm) ||
                   rpm < 0 ||
                   rpm > 100000 ||
-                  providers.some((p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim())
+                  providers.some((p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim() ||
+                    !validGeneration(p))
                 }
                 onClick={() =>
                   saveServicesMut.mutate({
                     ai: {
                       activeProviderId,
                       rpm,
-                      providers: providers.map((p) => ({ ...p, models: modelList(p) })),
+                      providers: providers.map((p) => ({ ...p, models: modelList(p), maxTokens: p.maxTokens ?? null })),
                       routes,
                       efforts,
+                      optionalModels: remainingModels(optional, providers),
                     },
                   })
                 }
@@ -682,7 +725,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
           <div className="space-y-3">
             <p className="text-sm">
               {providers.length
-                ? '切换协议或更改接口地址时，请重新填写密钥。保存后可以测试连通性。'
+                ? '可直接测试草稿，或展开「按模型调整协议与上下文」逐个测试。更改地址或协议后请重新填写密钥。测试不会保存设置。'
                 : '添加服务后即可按用途选择模型。'}
             </p>
             {providers.length > 0 && (
@@ -846,7 +889,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       onChange={(e) => patchProv({ models: e.target.value.split('\n') })}
                     />
                   </label>
-                  <ProviderDetails provider={prov} onPatch={patchProv} />
+                  <ProviderDetails provider={prov} onPatch={patchProv}
+                    canTest={model => !!probe(prov, model)} onTest={model => void testProvider(prov, model)} />
                   {prov.hasApiKey && (
                     <label className="block">
                       <input
@@ -875,7 +919,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         borderColor: 'var(--anx-outline-variant)',
                       }}
                     />
-                    <div className="flex items-center gap-2 text-[12px]">
+                    <label className="flex items-center gap-2 text-[12px]">
                       <span className="opacity-70">温度</span>
                       <input
                         type="number"
@@ -890,8 +934,26 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           borderColor: 'var(--anx-outline-variant)',
                         }}
                       />
-                    </div>
+                    </label>
+                    <label className="flex items-center gap-2 text-[12px] sm:col-span-2">
+                      输出上限（tokens）
+                      <input
+                        type="number"
+                        min={1}
+                        max={2500000}
+                        step={1}
+                        placeholder="自动"
+                        value={prov.maxTokens ?? ''}
+                        onChange={(e) => patchProv({ maxTokens: e.target.value === '' ? null : Number(e.target.value) })}
+                        className="h-9 w-28 rounded-xl border px-2 outline-none"
+                      />
+                    </label>
                   </div>
+                  {!validGeneration(prov) && <p role="alert">温度应在 0 到 2 之间，输出上限请留空或填写 1 到 2500000 的整数。</p>}
+                  <p className="text-xs opacity-80">
+                    输出留空为自动，最多占模型上下文的四分之一。压缩、追问等任务保留各自的上限。
+                    Anthropic 温度最高为 1，Responses 和推理模型不发送温度。
+                  </p>
                 </div>
               );
             })}
@@ -905,6 +967,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               efforts={efforts}
               onRoutes={setRoutes}
               onEfforts={setEfforts}
+              optional={optional}
+              onOptional={setOptional}
             />
           )}
         </fieldset>
@@ -937,10 +1001,11 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       disabled={cannotSave || translation.saving}
                       onClick={() =>
                         saveServicesMut.mutate(
-                          { translate: translateDraft },
+                          { translate: translateDraft, selectionTranslate: selectionDraft },
                           {
                             onSuccess: async () => {
-                              if (requirements === undefined || translateDraft.provider !== 'ai') return;
+                              if (requirements === undefined ||
+                                  (translateDraft.provider !== 'ai' && selectionDraft?.provider !== 'ai')) return;
                               try {
                                 await translation.save({ translationRequirements: requirements });
                                 setRequirements(undefined);
@@ -962,63 +1027,38 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 text-[13px]">
-                  <label className="space-y-1">
-                    <span className="text-[12px] opacity-70">翻译引擎</span>
-                    <select
-                      value={translateDraft.provider}
-                      onChange={(e) =>
-                        setTranslateDraft({
-                          ...translateDraft,
-                          apiKey: '',
-                          baseUrl: '',
-                          hasApiKey: false,
-                          provider: e.target.value as TranslateServiceConfig['provider'],
-                        })
-                      }
-                      className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    >
-                      <option value="ai">
-                        AI 翻译 · {servicesQuery.data?.ai.scenes?.translate?.model || '待配置'}
-                      </option>
-                      <option value="deepl">DeepL API</option>
-                      <option value="google">Google Translate</option>
-                      <option value="microsoft">Microsoft Translator</option>
-                      <option value="custom">自定义 HTTP 接口</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-[12px] opacity-70">目标语言</span>
-                    <select
-                      value={translateDraft.targetLang}
-                      onChange={(e) => setTranslateDraft({ ...translateDraft, targetLang: e.target.value })}
-                      className="h-9 w-full rounded-xl border px-2.5 outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    >
-                      <TranslationLanguages value={translateDraft.targetLang} />
-                    </select>
-                  </label>
-                </div>
-
-                <label className="block text-sm">
-                  源语言
-                  <select
-                    className="anx-field"
-                    value={translateDraft.sourceLang}
-                    onChange={(e) => setTranslateDraft({ ...translateDraft, sourceLang: e.target.value })}
-                  >
-                    <TranslationLanguages source value={translateDraft.sourceLang} />
-                  </select>
+                <TranslationServiceEditor
+                  label="全文"
+                  value={translateDraft}
+                  change={setTranslateDraft}
+                  model={servicesQuery.data?.ai.scenes?.translate?.model}
+                />
+                <label className="block border-t border-[var(--anx-outline-variant)] pt-3 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={!selectionDraft}
+                    onChange={(e) => setSelectionDraft(e.target.checked ? null : {
+                      provider: 'ai',
+                      baseUrl: '',
+                      sourceLang: translateDraft.sourceLang,
+                      targetLang: translateDraft.targetLang,
+                      defaultMode: translateDraft.defaultMode,
+                      stackedMobile: translateDraft.stackedMobile,
+                    })}
+                  />{' '}
+                  划词翻译跟随全文服务
                 </label>
-                {translateDraft.provider === 'ai' && (
+                {selectionDraft ? (
+                  <TranslationServiceEditor
+                    label="划词"
+                    value={selectionDraft}
+                    change={setSelectionDraft}
+                    model={servicesQuery.data?.ai.scenes?.translate?.model}
+                  />
+                ) : basis?.selectionTranslate && (
+                  <p className="text-sm">保存后将清除单独的划词服务和密钥。</p>
+                )}
+                {(translateDraft.provider === 'ai' || selectionDraft?.provider === 'ai') && (
                   <label className="block text-sm">
                     翻译要求
                     <textarea
@@ -1031,84 +1071,13 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                     />
                     {translation.failed && <span role="alert">无法同步翻译要求，请重试。</span>}
                     {translation.conflicts.length > 0 && (
-                      <span role="alert">请先在设备端解决翻译要求冲突。</span>
+                      <span role="alert">请在下方核对翻译设置。</span>
                     )}
                   </label>
                 )}
-                {translateDraft.provider === 'microsoft' && (
-                  <label className="block text-sm">
-                    服务区域
-                    <input
-                      className="anx-field"
-                      value={translateDraft.region ?? ''}
-                      onChange={(e) =>
-                        setTranslateDraft({
-                          ...translateDraft,
-                          region: e.target.value,
-                          apiKey: '',
-                          hasApiKey: false,
-                        })
-                      }
-                    />
-                  </label>
-                )}
-                {translateDraft.hasApiKey && (
-                  <label className="block text-sm">
-                    <input
-                      type="checkbox"
-                      checked={!!translateDraft.clearApiKey}
-                      onChange={(e) =>
-                        setTranslateDraft({ ...translateDraft, clearApiKey: e.target.checked, apiKey: '' })
-                      }
-                    />{' '}
-                    清除已保存的翻译密钥
-                  </label>
-                )}
-                {translateDraft.provider !== 'ai' && (
-                  <div className="space-y-2 text-[13px]">
-                    <input
-                      value={translateDraft.baseUrl}
-                      onChange={(e) =>
-                        setTranslateDraft({
-                          ...translateDraft,
-                          baseUrl: e.target.value,
-                          apiKey: '',
-                          hasApiKey: false,
-                        })
-                      }
-                      placeholder="接口地址（留空使用官方默认地址）"
-                      className="h-9 w-full rounded-xl border px-3 outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    />
-                    <input
-                      type="password"
-                      value={translateDraft.apiKey ?? ''}
-                      onChange={(e) =>
-                        setTranslateDraft({
-                          ...translateDraft,
-                          apiKey: e.target.value,
-                          clearApiKey: false,
-                        })
-                      }
-                      placeholder={
-                        translateDraft.hasApiKey
-                          ? `已保存密钥 (${translateDraft.apiKeyPreview})，留空不变`
-                          : '翻译服务 API Key'
-                      }
-                      className="h-9 w-full rounded-xl border px-3 outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    />
-                  </div>
-                )}
               </fieldset>
             )}
-            <SharedTranslationSettings />
+            <SharedTranslationSettings revision={servicesQuery.data?.revision} />
             <fieldset {...editing('search')} className="anx-panel min-w-0 space-y-3 p-5">
               <div className="flex items-center justify-between">
                 <strong>联网搜索 · Tavily 兼容</strong>
@@ -1156,7 +1125,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             </fieldset>
             {basis && (
               <>
-                <fieldset key={'ocr' + reloadId} {...editing('mineru')} className="min-w-0">
+                <fieldset id="ocr-mineru" key={'ocr' + reloadId} {...editing('mineru')} className="min-w-0">
                   <MineruSettings
                     saved={basis.mineru}
                     pending={cannotSave}
@@ -1175,11 +1144,12 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               </>
             )}
           </div>
+          {section === '服务' && <section className="anx-panel p-5"><SemanticIndex /></section>}
           <section className="anx-panel space-y-3 p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-[16px]">
                 <Search size={18} style={{ color: 'var(--anx-primary)' }} />
-                SQLite FTS5 全库全文索引
+                全库关键词索引 · SQLite FTS5
               </div>
               <button
                 type="button"

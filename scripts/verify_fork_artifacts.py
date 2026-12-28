@@ -1,4 +1,4 @@
-"""Check the signed 2.0.17 upgrade contract and inventory the exact CI outputs."""
+"""Verify release identity and inventory the exact CI outputs."""
 
 import argparse
 import hashlib
@@ -31,7 +31,7 @@ def check_signer(apk, info):
     # Build Tools 37 names the scheme instead of numbering the v2 signer.
     prefixes = ("Signer #1 certificate SHA-256 digest: ", "V2 Signer: certificate SHA-256 digest: ")
     digests = [line[len(prefix):] for line in lines for prefix in prefixes if line.startswith(prefix)]
-    require(digests == [CERTIFICATE], f"{apk} lacks a unique match for the 2.0.17 certificate")
+    require(digests == [CERTIFICATE], f"{apk} lacks a unique match for the release certificate")
 
 
 def verify_apk(apk, abi, version, build, sdk):
@@ -75,7 +75,7 @@ def main():
     parser.add_argument("build", type=int)
     parser.add_argument("--all", action="store_true", help="Require the Windows pair too")
     args = parser.parse_args()
-    require(6865 < args.build <= 65535, "Build must upgrade 2.0.17 and fit Windows metadata")
+    require(6865 < args.build <= 65535, "Build number must increase and fit Windows metadata")
     apks = {f"Anx-Reader-android-{args.version}-{abi}.apk": abi for abi in ABIS | {"universal"}}
     expected = set(apks)
     windows = f"Anx-Reader-windows-{args.version}"

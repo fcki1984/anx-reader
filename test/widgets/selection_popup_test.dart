@@ -31,6 +31,7 @@ void main() {
     ColorScheme? scheme,
     bool autoTranslate = false,
     VoidCallback? outside,
+    VoidCallback? onClose,
     Axis axis = Axis.horizontal,
   }) async {
     t.view.physicalSize = size;
@@ -69,7 +70,8 @@ void main() {
                               'bottom': .90
                             }
                           }),
-                  onClose: () => fail('Inside tap dismissed the selection'),
+                  onClose: onClose ??
+                      () => fail('Inside tap dismissed the selection'),
                   request: request))
         ]))));
     for (var i = 0; i < 10 && card.evaluate().isEmpty; i++) {
@@ -170,6 +172,31 @@ void main() {
     expect(prompt(SelectionMode.explain), contains('zh-CN'));
     expect(prompt(SelectionMode.explain), contains('Only for sense'));
     expect(prompt(SelectionMode.explain), isNot(contains('Français')));
+  });
+
+  testWidgets('Back closes More, the result, then the selection', (t) async {
+    var closed = 0;
+    await open(
+        t,
+        (mode, text, {required from, required to, contextText}) =>
+            Stream.value('Traduction'),
+        onClose: () => closed++);
+    await tap(t, '翻译');
+    await t.tap(more);
+    await t.pumpAndSettle();
+    expect(find.text('搜索'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('搜索'), findsNothing);
+    expect(find.text('Traduction'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(output, findsNothing);
+    expect(card, findsOneWidget);
+    expect(closed, 0);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(closed, 1);
   });
 
   testWidgets(

@@ -10,6 +10,9 @@ import android.os.StatFs
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -47,6 +50,34 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.anxcye.anx_reader/reader_bars"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "visibleBars") {
+                val insets = ViewCompat.getRootWindowInsets(window.decorView)
+                result.success(insets?.let {
+                    mapOf(
+                        "status" to it.isVisible(WindowInsetsCompat.Type.statusBars()),
+                        "navigation" to it.isVisible(WindowInsetsCompat.Type.navigationBars())
+                    )
+                })
+                return@setMethodCallHandler
+            }
+            if (call.method != "setStatusHidden") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            // Keep the paper edge-to-edge even on older Android versions.
+            // Back remains available on the very first swipe, also in a drawer.
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            bars.show(WindowInsetsCompat.Type.navigationBars())
+            val status = WindowInsetsCompat.Type.statusBars()
+            if (call.arguments == true) bars.hide(status) else bars.show(status)
+            result.success(null)
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.anxcye.anx_reader/library"

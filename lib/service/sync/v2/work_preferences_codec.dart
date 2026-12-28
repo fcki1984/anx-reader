@@ -244,7 +244,12 @@ abstract final class WorkPreferencesCodec {
         continue;
       }
       final value = entry.value;
-      if (value == null) {
+      // Older native pickers offered Auto as a target. It cannot be sent to
+      // a provider or shared as a target. Treat it as following the default.
+      final legacyTarget =
+          (key == 'translateTo' || key == 'fullTextTranslateTo') &&
+              (value == 'Auto' || value == 'auto');
+      if (value == null || legacyTarget) {
         if (local != null || sanitizing) result[key] = null;
         continue;
       }
@@ -327,8 +332,12 @@ abstract final class WorkPreferencesCodec {
       case 'translateTo':
       case 'fullTextTranslateFrom':
       case 'fullTextTranslateTo':
-        return _choice(value == 'auto' ? 'Auto' : value,
-            LangListEnum.values.map((e) => e.code));
+        final language = switch (value) {
+          'auto' => 'Auto',
+          'en-US' => 'en',
+          _ => value,
+        };
+        return _choice(language, LangListEnum.values.map((e) => e.code));
       case 'translationRequirements':
       case 'aiPrompt_ocr':
       case 'aiPrompt_test':

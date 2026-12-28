@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/sync_status.dart';
 import 'package:anx_reader/page/settings_page/sync.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
@@ -18,6 +20,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _EmptyLibrary extends SyncStatus {
+  @override
+  Future<SyncStatusModel> build() async => const SyncStatusModel(
+      localOnly: [],
+      remoteOnly: [],
+      both: [],
+      nonExistent: [],
+      downloading: [],
+      uploading: []);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -37,6 +50,7 @@ void main() {
     LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
     final container = ProviderContainer(overrides: [
+      syncStatusProvider.overrideWith(_EmptyLibrary.new),
       syncV2ReportProvider.overrideWith((ref) async => SyncV2Report(
           completedAt: DateTime(2026),
           modules: const {SyncV2Module.library: SyncV2Status.completed})),
@@ -98,7 +112,8 @@ void main() {
     });
   }
 
-  testWidgets('settings and shelf offer sign-in over a stale success report',
+  testWidgets(
+      'sync progress and lost access take priority over a stale success',
       (tester) async {
     final container =
         (await tester.runAsync(() => open('https://example.test')))!;
@@ -121,6 +136,21 @@ void main() {
     await show(const SyncSetting());
     final t = L10n.of(tester.element(find.byType(SyncSetting)));
     expect(find.text(t.cloudConnected), findsOneWidget);
+    await show(SyncStatusBottomSheet(dbPath: testDocumentsPathOverride!));
+    expect(find.text(t.webdavSyncComplete), findsOneWidget);
+    sync.changeState(Sync.initialState.copyWith(isSyncing: true));
+    await tester.pump();
+    expect(find.text(t.webdavSyncing), findsOneWidget);
+    expect(find.text(t.webdavSyncComplete, skipOffstage: false), findsNothing);
+    expect(find.text(t.syncV2NoHistory), findsNothing);
+    expect(find.text(t.syncNow), findsNothing);
+    sync.changeState(Sync.initialState);
+    await tester.pumpAndSettle();
+    expect(find.text(t.webdavSyncing), findsNothing);
+    expect(find.text(t.webdavSyncComplete), findsOneWidget);
+    expect(find.text(t.syncNow), findsOneWidget);
+
+    await show(const SyncSetting());
     container.read(cloudAuthRevokedProvider.notifier).state = true;
     await tester.pumpAndSettle();
     expect(find.text(t.cloudConnected), findsNothing);

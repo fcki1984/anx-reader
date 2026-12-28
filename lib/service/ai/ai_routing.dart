@@ -7,12 +7,36 @@ import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_key_rotator.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_sync_core/model_generation.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
 import 'cloud_ai.dart';
 export 'cloud_ai.dart';
 
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
+
+// Cloud choices are suggestions in the picker. They never enable a background
+// request, a web grant, or an agent on behalf of this device.
+AiRoute? cloudOptionalRoute(String name) {
+  if (!CloudAi.connected) return null;
+  final choices = CloudAi.selected?['optionalModels'];
+  if (choices is! Map) return null;
+  if (choices[name] case {'id': String id, 'model': String model}) {
+    final list = CloudAi.providers();
+    if (list == null) return null;
+    final choice = AiRoute(providerId: id, model: model);
+    final provider = resolveAiProvider(list, AiScenario.chat, override: choice);
+    if (provider != null && CloudAi.available(provider)) return choice;
+  }
+  return null;
+}
+
+AiReasoningEffort cloudOptionalEffort(String name) {
+  final choices = CloudAi.selected?['optionalModels'];
+  return choices is Map && choices[name] is Map
+      ? AiReasoningEffort.fromCode(choices[name]['effort'] as String?)
+      : AiReasoningEffort.auto;
+}
 
 // A synced default is a choice, not a declaration that the model exists in
 // this device's catalog. Never add it to AiProvider.availableModels implicitly.
@@ -142,19 +166,10 @@ Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
   if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
-// Compatible gateways can expose arbitrary model aliases. Hide the control
-// for known non-reasoning families, and let unknown aliases opt in explicitly.
-final _withoutEffort = RegExp(
-  r'^(?:openai/)?(?:gpt-3\.5|gpt-4(?:o|\.1|\.5)?|text-embedding|o1-(?:mini|preview))(?:-|$)',
-  caseSensitive: false,
-);
-
 bool supportsScenarioEffort(
     AiScenario scenario, AiProvider provider, String model) {
-  if (model.trim().isEmpty) return false;
-  final protocol = provider.protocolFor(model);
-  return (protocol == AiProtocol.openai || protocol == AiProtocol.responses) &&
-      !_withoutEffort.hasMatch(model.trim());
+  return supportsModelEffort(
+      CloudAi.wireProtocol(provider.protocolFor(model)), model);
 }
 
 /// Pin the old effective effort before a later model or default change can

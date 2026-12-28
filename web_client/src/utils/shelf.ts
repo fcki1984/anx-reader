@@ -3,6 +3,16 @@ import type { CloudBook } from '../api/types';
 import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
 export const root = 'group:root';
+export const shelfViews = { book: '书籍', comic: '漫画', all: '全部' } as const;
+export type ShelfView = keyof typeof shelfViews;
+
+export function shelfHome(value: unknown): ShelfView {
+  return value === 'comic' || value === 'all' ? value : 'book';
+}
+
+export function inShelf(book: CloudBook, view: ShelfView) {
+  return view === 'all' || (book.format.toLowerCase() === 'cbz') === (view === 'comic');
+}
 
 export function readable(book: CloudBook) {
   return (

@@ -8,6 +8,7 @@ import 'package:anx_reader/page/settings_page/translation_template.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/book_glossary.dart';
@@ -141,8 +142,7 @@ class ReaderTranslationButton extends StatelessWidget {
           child: ReaderPanel(
               initial: .56,
               minimumHeight: 370,
-              // Scrolling back to the controls must not dismiss settings.
-              dismissOnOverscroll: false,
+              isTool: true,
               child: StatefulBuilder(
                 builder: (context, redraw) {
                   void refresh({bool resetCache = false}) {
@@ -157,9 +157,11 @@ class ReaderTranslationButton extends StatelessWidget {
                           loadAiProviders(), AiScenario.translate)
                       : null;
                   final title = Theme.of(context).textTheme.titleMedium;
-                  final service = prefs
-                      .fullTextTranslateService.effectiveProvider
-                      .getLabel(context);
+                  final service = session.isCloud
+                      ? CloudTranslateProvider(prefs.fullTextTranslateService,
+                              fullText: true)
+                          .getLabel(context)
+                      : prefs.fullTextTranslateService.getLabel(context);
                   final language = prefs.fullTextTranslateTo.getNative(context);
                   final description = target == null
                       ? '$service · $language'

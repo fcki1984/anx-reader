@@ -5,6 +5,17 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PredictiveBackEvent, SwipeEdge;
+
+import 'reader_drawer.dart';
+
+// Full-screen Android readers hide only the status bar. The navigation bar
+// stays visible, even when the keyboard temporarily consumes padding.bottom.
+bool get readerUsesNavigationInset =>
+    defaultTargetPlatform == TargetPlatform.android;
+
+double readerNavigationInset(BuildContext context) =>
+    readerUsesNavigationInset ? MediaQuery.viewPaddingOf(context).bottom : 0;
 
 bool animateBookOpening(BuildContext context) =>
     Prefs().openBookAnimation &&
@@ -116,7 +127,119 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
       return super
           .buildTransitions(context, animation, secondaryAnimation, child);
     }
-    return _readerFade(this, context, animation, secondaryAnimation, child);
+    // A horizontal reveal keeps the actual source fixed under the book.
+    // The stock Android transition scales the entire page down and exposes
+    // a strip of the source above the paper as soon as the gesture starts.
+    return SlideTransition(
+      position:
+          Tween(begin: Offset(_edge, 0), end: Offset.zero).animate(animation),
+      child: FadeTransition(
+        opacity: _edge == 0 ? animation : kAlwaysCompleteAnimation,
+        child: child,
+      ),
+    );
+  }
+
+  double _edge = 0;
+  NavigatorState? _dragNavigator;
+  FocusNode? _focusBeforeDrag;
+
+  @override
+  void install() {
+    super.install();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      _ReaderBack.instance.readers.add(this);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      _ReaderBack.instance.detach(this);
+    }
+    super.dispose();
+  }
+
+  double _startOffset = 0;
+
+  bool get _canStart {
+    if (!isCurrent) return false;
+    if (_dragNavigator == null) return popGestureEnabled;
+    // The animation during a cancelled swipe belongs to this reader, so a
+    // second swipe may take over. A new overlay must still get first refusal.
+    return controller!.isAnimating &&
+        !isFirst &&
+        !willHandlePopInternally &&
+        popDisposition == RoutePopDisposition.pop;
+  }
+
+  void _start(PredictiveBackEvent event) {
+    if (_dragNavigator != null) {
+      _startOffset = _edge * (1 - controller!.value);
+      _update(event);
+      return;
+    }
+    _startOffset = 0;
+    _edge = event.swipeEdge == SwipeEdge.left ? 1 : -1;
+    _dragNavigator = navigator;
+    _focusBeforeDrag = FocusManager.instance.primaryFocus;
+    handleStartBackGesture(progress: 1 - event.progress);
+  }
+
+  void _update(PredictiveBackEvent event) {
+    if (!isCurrent) return;
+    final target = event.swipeEdge == SwipeEdge.left ? 1 : -1;
+    final offset = _startOffset + (target - _startOffset) * event.progress;
+    if (offset * _edge < 0) {
+      _edge = offset.sign;
+      changedInternalState();
+    }
+    handleUpdateBackGestureProgress(progress: 1 - offset.abs());
+  }
+
+  void _cancel() {
+    if (!isActive) return;
+    // Cover motion may be disabled (forward duration zero). Return from
+    // exactly the current offset even if a dialog just covered this route.
+    final position = controller!;
+    position
+        .animateTo(1, duration: _duration * (1 - position.value))
+        .then((_) => _endDrag());
+  }
+
+  void _endDrag() {
+    final nav = _dragNavigator;
+    _dragNavigator = null;
+    _edge = 0;
+    if (nav != null && nav.mounted) nav.didStopUserGesture();
+    // ModalRoute disables its whole focus scope during a gesture. A cancelled
+    // swipe must leave hardware page keys on the reader, without stealing
+    // focus back from a dialog that appeared in the meantime.
+    final previous = _focusBeforeDrag;
+    _focusBeforeDrag = null;
+    if (previous != null && isCurrent) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isCurrent &&
+            previous.context?.mounted == true &&
+            previous.canRequestFocus &&
+            !previous.hasFocus &&
+            FocusManager.instance.primaryFocus is FocusScopeNode) {
+          previous.requestFocus();
+        }
+      });
+    }
+  }
+
+  // A normal pop reverses from the current value. Flutter's default
+  // handleCommitBackGesture rewinds to 1 for its own scale-and-fade effect.
+  void _commit() {
+    if (!isCurrent ||
+        willHandlePopInternally ||
+        popDisposition != RoutePopDisposition.pop) {
+      _cancel();
+      return;
+    }
+    navigator!.pop();
   }
 
   // The reader owns readiness. A late frame can only reveal its own route.
@@ -159,7 +282,10 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
 
   @override
   Widget buildContent(BuildContext context) {
-    final reader = ScaffoldMessenger(child: super.buildContent(context));
+    final content = ScaffoldMessenger(child: super.buildContent(context));
+    final reader = defaultTargetPlatform == TargetPlatform.android
+        ? ReaderBackEdges(child: content)
+        : content;
     if (cover == null && paper == null) return reader;
     // Hero discovery briefly sets ModalRoute.animation to completed offstage.
     // Listen to the underlying controller so that pass cannot mount the reader.
@@ -176,6 +302,58 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
         paper: paper,
         ready: _ready.future,
         onReady: revealReader);
+  }
+}
+
+// Keep the observer across route disposal. Otherwise Flutter would deliver
+// a late commit as an ordinary Back to a completely different page.
+class _ReaderBack with WidgetsBindingObserver {
+  _ReaderBack() {
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  static final instance = _ReaderBack();
+  final readers = <ReaderRoute<dynamic>>{};
+  ReaderRoute<dynamic>? _active;
+
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent event) {
+    if (event.isButtonEvent || _active != null) return false;
+    for (final route in readers) {
+      if (!route._canStart) continue;
+      final media =
+          route.navigator?.context.getInheritedWidgetOfExactType<MediaQuery>();
+      if (media?.data.disableAnimations == true) return false;
+      _active = route;
+      route._start(event);
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress(PredictiveBackEvent event) {
+    _active?._update(event);
+  }
+
+  @override
+  void handleCancelBackGesture() {
+    _active?._cancel();
+    _active = null;
+  }
+
+  @override
+  void handleCommitBackGesture() {
+    _active?._commit();
+    _active = null;
+  }
+
+  void detach(ReaderRoute<dynamic> route) {
+    readers.remove(route);
+    if (_active == route) _active = null;
+    if (route._dragNavigator != null) {
+      route.completed.then((_) => route._endDrag());
+    }
   }
 }
 

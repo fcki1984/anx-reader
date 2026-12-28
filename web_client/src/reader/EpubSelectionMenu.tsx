@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useImperativeHandle, useState, type Ref } from 'react';
 import {
   ArrowUpToLine,
   BookOpen,
@@ -19,15 +19,13 @@ import {
   TextCursor,
   Underline,
   Undo2,
-  X,
 } from 'lucide-react';
 import type { ReadingDataItem } from '../api/types';
-import { displayEdits } from './displayRules';
 import type { DisplayRule } from './replaceNodes';
-import { explainText } from './explainText';
 import type { FoliateBridge, SelectionPayload } from './foliateBridge';
 import { SelectionSearch } from './SelectionSearch';
-import { translateSelection } from './translationPreferences';
+import { SelectionResult } from './SelectionResult';
+import { useAutomaticSelection } from './useAutomaticSelection';
 import type { useReadingMarks } from './useReadingMarks';
 import { selectionActions, SelectionPalette } from './SelectionActions';
 
@@ -43,7 +41,7 @@ interface Props {
   backRef?: Ref<() => boolean>;
   reference?: boolean;
   close: () => void;
-  mark: (value: SelectionPayload, color: string) => Promise<void>;
+  mark: (value: SelectionPayload, color: string, automatic?: boolean) => Promise<void>;
   thought?: Action;
   ask?: Action;
   replace?: Action;
@@ -71,22 +69,19 @@ export function EpubSelectionMenu({
   const [history, setHistory] = useState([{ value: original, scope: '' }]);
   const { value, scope } = history.at(-1)!;
   const [mode, setMode] = useState<Mode>('range');
-  const [result, setResult] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const request = useRef(0);
-  useEffect(
-    () => () => {
-      request.current++;
-    },
-    [],
-  );
   const anchored = !value.footnote && !!value.cfi?.trim();
   const inline = mode === 'translate' || mode === 'explain';
+  const auto = useAutomaticSelection(
+    anchored && history.length === 1 ? original.gesture : undefined,
+    async () => !!bridge && await bridge.call<boolean>('__anxSelectionCurrent', original.gesture),
+    () => setMode('translate'),
+    () => mark(original, marks.color, true),
+  );
   const reset = (next: Mode) => {
-    request.current++;
+    auto.manual();
     setError('');
-    setResult(undefined);
     setMode(next);
   };
   useImperativeHandle(backRef, () => () => {
@@ -94,27 +89,6 @@ export function EpubSelectionMenu({
     reset(mode === 'color' || mode === 'search' ? 'extra' : 'range');
     return true;
   });
-  const read = async (next: 'translate' | 'explain') => {
-    if (mode === next) return reset('range');
-    reset(next);
-    const id = request.current;
-    const current = () => request.current === id;
-    const source = value.text.trim();
-    try {
-      let text =
-        next === 'explain'
-          ? await explainText(source, bookKey, value.contextText)
-          : await translateSelection(source, bookKey, current);
-      if (!current()) return;
-      if (next === 'translate') {
-        const edits = await displayEdits([text], await rules(), bookKey, true);
-        if (edits.length) text = edits[0][1];
-      }
-      if (current()) setResult(text || '没有返回内容。');
-    } catch (e) {
-      if (current()) setError(String((e as Error).message || e));
-    }
-  };
   const adjust = async (kind: string) => {
     const undo = kind === 'restore';
     const origin = undo ? history.at(-2)?.value : kind === 'previous' ? value : original;
@@ -169,6 +143,7 @@ export function EpubSelectionMenu({
     <div
       role="group"
       aria-label={reference ? '参考选文操作' : '选文操作'}
+      {...auto.events}
       className={
         'anx-panel @container overflow-auto overscroll-contain text-[var(--anx-on-surface)] ' +
         (reference ? 'shrink-0' : 'absolute left-1/2 z-30 w-[96%] max-w-lg -translate-x-1/2 shadow-xl')
@@ -196,12 +171,12 @@ export function EpubSelectionMenu({
           {item(
             Languages,
             '翻译',
-            () => read('translate'),
+            () => reset(mode === 'translate' ? 'range' : 'translate'),
             mode === 'translate',
             false,
             'epub-sel-translate-btn',
           )}
-          {item(BookOpen, '解释', () => read('explain'), mode === 'explain')}
+          {item(BookOpen, '解释', () => reset(mode === 'explain' ? 'range' : 'explain'), mode === 'explain')}
           {ask && item(MessageCircle, '问 AI', () => ask(value), undefined, false, 'epub-sel-ai-btn')}
           {anchored &&
             item(marks.markType === 'highlight' ? Highlighter : Underline, '标记', () => save(marks.color))}
@@ -237,33 +212,20 @@ export function EpubSelectionMenu({
             </div>
           )}
           {inline && (
-            <div data-testid="epub-inline-translation" className="px-4 pb-4">
-              <div className="flex items-center gap-2">
-                <strong className="flex-1 text-sm text-[var(--anx-primary)]">
-                  {mode === 'explain' ? '临时解释' : '划词译文'}
-                </strong>
-                <button
-                  className="grid size-12 place-items-center rounded-full"
-                  aria-label="关闭结果"
-                  title="关闭结果"
-                  onClick={() => reset('range')}
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              <blockquote className="mb-2 max-h-24 overflow-auto whitespace-pre-wrap border-l-2 border-[var(--anx-primary)] pl-3 text-sm leading-relaxed [overflow-wrap:anywhere]">
-                {value.text}
-              </blockquote>
-              {!error && (
-                <div
-                  role="status"
-                  className="select-text whitespace-pre-wrap text-base leading-7 [overflow-wrap:anywhere]"
-                >
-                  {result ?? (mode === 'explain' ? '正在解释…' : '正在翻译…')}
-                </div>
-              )}
+            <div data-testid="epub-inline-translation">
+              <SelectionResult
+                key={mode}
+                bookKey={bookKey}
+                source={value.text.trim()}
+                context={value.contextText}
+                explain={mode === 'explain'}
+                automatic={auto.automatic}
+                rules={rules}
+                onClose={() => reset('range')}
+              />
             </div>
           )}
+          {auto.notice && <p role="status" className="px-4 pb-2 text-sm">{auto.notice}</p>}
           {(error || marks.error) && (
             <div role="alert" className="px-4 pb-3 text-sm">
               {error || marks.error}

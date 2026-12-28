@@ -192,7 +192,7 @@ try {
   await button('服务').click();
   const language = page.getByLabel('划词目标语言', { exact: true });
   await language.scrollIntoViewIfNeeded();
-  await page.getByText(/原生端已添加/).waitFor();
+  await page.getByText(/此前在本机添加过.*跟随云库的设备/).waitFor();
   assert.equal(await language.inputValue(), 'fr');
   assert.equal(await page.getByLabel('全文目标语言', { exact: true }).inputValue(), 'de');
   await snap('translation-settings');

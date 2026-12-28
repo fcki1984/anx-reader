@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/cloud_services_config.dart';
+import 'package:anx_sync_core/reading_skill.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as shelf;
 import 'package:test/test.dart';
@@ -17,6 +18,8 @@ void main() {
   late Uri base;
   late List<({String path, String? key, Map body})> calls;
   late int status;
+  String? probeReply;
+  String? requestedSkill;
   String getUrl() => 'http://127.0.0.1:${provider.port}/v1';
   Map<String, dynamic> providerData() => {
         'id': 'cloud',
@@ -89,6 +92,8 @@ void main() {
       'x-anx-generation': app.db.generation,
     };
     status = 200;
+    probeReply = null;
+    requestedSkill = null;
     calls = [];
     provider = await HttpServer.bind('127.0.0.1', 0);
     provider.listen((r) async {
@@ -97,6 +102,7 @@ void main() {
           r.headers.value('x-api-key') ??
           r.headers.value('x-goog-api-key');
       expect(r.headers.value('x-anx-library'), isNull);
+      expect(r.headers.value('x-anx-output-mode'), isNull);
       expect(r.headers.value('cookie'), isNull);
       calls.add((path: r.uri.toString(), key: key, body: body));
       r.response.statusCode = status;
@@ -114,6 +120,32 @@ void main() {
             {'url': 'https://example.org/2', 'content': 'mock-tavily'}
           ]
         }));
+      } else if (requestedSkill != null) {
+        r.response.headers.contentType = ContentType.json;
+        final ran = (body['messages'] as List).any((m) => m['role'] == 'tool');
+        final reply = {
+          'role': 'assistant',
+          'content': ran ? 'Finished' : null,
+          if (!ran)
+            'tool_calls': [
+              {
+                'type': 'function',
+                'id': 'request',
+                'function': {
+                  'name': 'load_reading_skill',
+                  'arguments': jsonEncode({'skill': requestedSkill}),
+                }
+              }
+            ],
+        };
+        r.response.write(jsonEncode({
+          'choices': [
+            {'message': reply}
+          ]
+        }));
+      } else if (probeReply != null) {
+        r.response.headers.contentType = ContentType.json;
+        r.response.write(probeReply);
       } else if (body['stream'] == true || r.uri.query == 'alt=sse') {
         r.response.write('data: ok\n\n');
       } else {
@@ -128,6 +160,314 @@ void main() {
     await app.close();
     root.deleteSync(recursive: true);
   });
+  test(
+      'draft tests pin saved keys and route one model without saving or echoing private data',
+      () async {
+    await configure(providerData());
+    final rev = config.revision;
+    expect(await config.acquire(config.resolveAiProvider()!), 'mock-primary');
+    Future<http.Response> probe(Map draft,
+            {int? version, String id = 'cloud'}) =>
+        http.post(base.resolve('/api/services/test-ai'),
+            headers: headers,
+            body: jsonEncode({
+              'providerId': id,
+              'draft': draft,
+              'revision': version ?? rev,
+            }));
+    final original = {
+      'baseUrl': getUrl(),
+      'protocol': 'openai',
+      'modelProtocol': 'openai',
+      'model': 'default',
+      'savedSlot': 'primary',
+    };
+    expect((await probe(original, version: rev - 1)).statusCode, 409);
+    expect((await probe(original, id: 'unknown')).statusCode, 400);
+    for (final change in [
+      {'baseUrl': '${getUrl()}/changed'},
+      {'protocol': 'responses'},
+      {'modelProtocol': 'gemini'},
+      {'model': 'responses'},
+      {'savedSlot': 'off'},
+      {'savedSlot': 'gone'},
+      {'savedSlot': null},
+      {'key': 'ambiguous'},
+      {'baseUrl': '${getUrl()}?x=1', 'savedSlot': null, 'key': 'new'},
+      {'baseUrl': false},
+    ]) {
+      expect((await probe({...original, ...change})).statusCode, 400,
+          reason: '$change');
+    }
+    expect(calls, isEmpty);
+    probeReply =
+        '{"output":[{"type":"message","content":[{"type":"output_text","text":"mock-sensitive-value"}]}]}';
+    final draft = {
+      ...original,
+      'baseUrl': '${getUrl()}/changed',
+      'savedSlot': null,
+      'key': 'mock-draft',
+      'model': 'unsaved',
+      'modelProtocol': 'responses'
+    };
+    final result = await probe(draft, id: 'unsaved-provider');
+    expect(result.statusCode, 200, reason: result.body);
+    expect(result.body, isNot(contains('mock-')));
+    expect(calls.single.key, 'Bearer mock-draft');
+    expect(calls.single.path, '/v1/changed/responses');
+    expect(calls.single.body['model'], 'unsaved');
+    expect(
+        (await probe({
+          ...original,
+          'model': 'responses',
+          'modelProtocol': 'responses',
+          'savedSlot': 'a'
+        }))
+            .statusCode,
+        200);
+    expect(calls.last.path, '/v1/responses');
+    expect(calls.last.key, 'Bearer mock-secondary');
+    probeReply = '{"choices":[{"message":{"content":"OK"}}]}';
+    expect((await probe(original)).statusCode, 200);
+    expect(calls.last.key, 'Bearer mock-primary');
+    expect(calls.last.path, '/v1/chat/completions');
+    probeReply = '{"choices":[{"message":{"content":" "}}]}';
+    expect((await probe(original)).statusCode, 502);
+    status = 307;
+    final redirect = await probe(original);
+    expect(redirect.statusCode, 502);
+    expect(redirect.body, isNot(contains('confidential')));
+    expect(calls, hasLength(5));
+    expect(config.revision, rev);
+    expect(config.resolveAiProvider()!['model'], 'default');
+    expect(config.resolveAiProvider()!['baseUrl'], getUrl());
+    expect(config.resolveAiProvider()!['apiKey'], 'mock-primary');
+    expect(await config.acquire(config.resolveAiProvider()!), 'mock-secondary');
+  });
+
+  test(
+      'skill trials are opt-in, target-bound and cannot include a conversation',
+      () async {
+    await configure(providerData());
+    final target = jsonEncode(['cloud', 'default', getUrl(), 'openai']);
+    Future<http.Response> attempt([Map? extra]) =>
+        http.post(base.resolve('/api/ai/skill-trial'),
+            headers: headers,
+            body: jsonEncode({
+              'target': target,
+              'method': 'Synthetic instructions',
+              'sample': 'Example only',
+              ...?extra,
+            }));
+    expect(
+        (await attempt({
+          'target':
+              jsonEncode(['cloud', 'default', '${getUrl()}/other', 'openai'])
+        }))
+            .statusCode,
+        409);
+    expect(
+        (await attempt({
+          'target': jsonEncode(['cloud', 'default', getUrl(), 'responses'])
+        }))
+            .statusCode,
+        409);
+    expect((await attempt({'sessionId': 'not-a-session'})).statusCode, 400);
+    expect((await attempt({'method': ' '})).statusCode, 400);
+    expect((await attempt({'sample': 'x' * 8001})).statusCode, 400);
+    expect(calls, isEmpty);
+    probeReply =
+        '{"choices":[{"message":{"content":"<think>private</think>Answer<followups>again?</followups>"}}]}';
+    final result = await attempt();
+    expect(result.statusCode, 200);
+    expect(jsonDecode(result.body)['answer'], 'Answer');
+    final request = calls.single.body;
+    expect(request['tools'], isNull);
+    expect(request['messages'], hasLength(2));
+    expect(jsonDecode(request['messages'].last['content']),
+        {'body': 'Synthetic instructions', 'request': 'Example only'});
+    probeReply = '{"choices":[{"message":{"content":"<think>private"}}]}';
+    expect((await attempt()).statusCode, 502);
+  });
+
+  test(
+      'all eight reading methods load their exact procedure only when selected',
+      () async {
+    await configure(providerData());
+    Future<http.Response> send(String sid, String selection) async {
+      final question = {
+        'role': 'user',
+        'id': 'q',
+        'content': 'Read the example.'
+      };
+      final session = await http.put(base.resolve('/api/ai/sessions/$sid'),
+          headers: headers,
+          body: jsonEncode({
+            'title': 'Test',
+            'messages': [question]
+          }));
+      expect(session.statusCode, 200, reason: session.body);
+      return http.post(base.resolve('/api/ai/chat/stream'),
+          headers: headers,
+          body: jsonEncode({
+            'sessionId': sid,
+            'revision': jsonDecode(session.body)['seq'],
+            'messages': [question],
+            'useSkills': true,
+            'skillIds': [selection],
+          }));
+    }
+
+    expect(ReadingSkill.values, hasLength(8));
+    for (final skill in ReadingSkill.values) {
+      calls.clear();
+      requestedSkill = skill.name;
+      final reply = await send('method-${skill.name}', skill.name);
+      expect(reply.body, contains('event: done'), reason: reply.body);
+      expect(calls, hasLength(2));
+      final first = calls.first.body;
+      final declaration = first['tools'].single['function'];
+      expect(declaration['name'], 'load_reading_skill');
+      expect(declaration['parameters']['properties']['skill']['enum'],
+          [skill.name]);
+      expect(jsonEncode(first), isNot(contains('Self-check:')));
+      final result = jsonDecode(calls.last.body['messages'].last['content']);
+      expect(result['method'], skill.procedure);
+      expect(result['skill'], skill.name);
+      expect(reply.body, isNot(contains('Self-check:')));
+      expect(reply.body, contains('"skill":"${skill.name}"'));
+    }
+    calls.clear();
+    requestedSkill = 'terms';
+    final outside = await send('out-of-scope', 'inspection');
+    expect(outside.body, contains('event: error'));
+    expect(outside.body, contains('"status":"failed"'));
+    expect(calls, hasLength(1));
+  });
+
+  test(
+      'automatic legacy value, explicit 2048, omitted fields and reset stay distinct',
+      () async {
+    await configure({...providerData(), 'maxTokens': 2048, 'temperature': 0});
+    expect(config.resolveAiProvider()!['maxTokens'], 2048);
+    final old = config.loadRawConfig();
+    old['ai']['providers'].single.remove('maxTokensExplicit');
+    app.db.setPrivateServiceConfig(config.vault.seal(old));
+    expect(config.loadMaskedConfig()['ai']['providers'].single['maxTokens'],
+        isNull);
+    expect((await request('default')).statusCode, 200);
+    expect(calls.single.body['max_tokens'], 8192);
+    expect(calls.single.body['temperature'], 0);
+    await configure({...providerData(), 'maxTokens': 2048});
+    final view = await configure(providerData());
+    final provider = view['ai']['providers'].single;
+    expect(provider['maxTokens'], 2048);
+    expect(provider['maxTokensExplicit'], true);
+    expect(provider['temperature'], 0);
+    await configure({...providerData(), 'maxTokens': null});
+    expect(config.resolveAiProvider()!['maxTokens'], isNull);
+    final before = config.revision;
+    for (final change in [
+      {'temperature': -0.01},
+      {'temperature': 2.01},
+      {'temperature': '1'},
+      {'maxTokens': 0},
+      {'maxTokens': 3.5},
+      {'maxTokens': '24'},
+      {'maxTokens': 2500001},
+    ]) {
+      final response = await http.put(base.resolve('/api/services/config'),
+          headers: headers,
+          body: jsonEncode({
+            'ai': {
+              'providers': [
+                {...providerData(), ...change}
+              ]
+            },
+          }));
+      expect(response.statusCode, 400, reason: response.body);
+      expect(config.revision, before);
+    }
+    expect(calls, hasLength(1));
+  });
+
+  test(
+      'native requests use provider generation controls while explicit task budgets survive',
+      () async {
+    await configure({...providerData(), 'maxTokens': 3333, 'temperature': 1.4});
+    for (final (protocol, model, field, temperature, output) in [
+      ('openai', 'default', 'max_tokens', 1.4, 3333),
+      ('responses', 'responses', 'max_output_tokens', null, 3333),
+      ('anthropic', 'anthropic', 'max_tokens', 1, 3333),
+      ('gemini', 'gemini', 'maxOutputTokens', 1.4, 1024),
+    ]) {
+      for (final mode in ['provider', 'task']) {
+        final options = {
+          'temperature': 0.01,
+          (protocol == 'openai' ? 'max_completion_tokens' : field): 512,
+        };
+        final reply = await request(model, protocol: protocol, other: {
+          'x-anx-output-mode': mode
+        }, body: {
+          if (protocol == 'gemini') ...{
+            'contents': [],
+            'generationConfig': {...options, 'topP': 0.8}
+          } else ...{
+            'model': model,
+            'messages': [],
+            ...options,
+          },
+          'tools': [
+            {'name': 'tool'}
+          ]
+        });
+        expect(reply.statusCode, 200, reason: reply.body);
+        final actual = calls.last.body;
+        final settings = actual['generationConfig'] ?? actual;
+        expect(settings[field], mode == 'task' ? 512 : output);
+        expect(settings['temperature'], temperature);
+        expect(settings.containsKey('max_completion_tokens'), false);
+        if (protocol == 'gemini') expect(settings['topP'], 0.8);
+        expect(actual['tools'].single['name'], 'tool');
+      }
+    }
+    await configure({...providerData(), 'maxTokens': 100, 'temperature': 0.65});
+    for (final option in [null, 'task', 'provider']) {
+      final reply = await request('default', other: {
+        if (option != null) 'x-anx-output-mode': option
+      }, body: {
+        'model': 'default',
+        'messages': [],
+        'reasoning_effort': 'high',
+        'max_tokens': 8192
+      });
+      expect(reply.statusCode, 200);
+      expect(calls.last.body['max_completion_tokens'],
+          option == 'provider' ? 100 : 8192);
+      expect(calls.last.body.containsKey('max_tokens'), isFalse);
+      expect(calls.last.body.containsKey('temperature'), isFalse);
+      expect(calls.last.body['reasoning_effort'], 'high');
+    }
+    final n = calls.length;
+    for (final raw in [
+      {},
+      {'max_tokens': -1},
+      {'max_tokens': 1, 'max_completion_tokens': 1}
+    ]) {
+      expect(
+          (await request('default',
+                  other: {'x-anx-output-mode': 'task'},
+                  body: {'model': 'default', 'messages': [], ...raw}))
+              .statusCode,
+          400);
+    }
+    expect(
+        (await request('default', other: {'x-anx-output-mode': 'other'}))
+            .statusCode,
+        400);
+    expect(calls.length, n);
+  });
+
   test('an enabled primary key stays available when extra keys are off',
       () async {
     final view = await configure({

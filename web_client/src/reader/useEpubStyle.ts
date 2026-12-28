@@ -212,9 +212,26 @@ export async function stylePatch(
   return result;
 }
 
+// A slider draft made while a field was disputed is local only. It must
+// never flush on unmount over the version just chosen in conflict review.
+export function syncableEdits(edits: Partial<ReaderStyleConfig>, conflicts: string[]) {
+  if (!conflicts.length) return edits;
+  const blocked = new Set(conflicts);
+  const fields: Record<string, string> = {
+    ...simple,
+    ...Object.fromEntries(Object.keys(dimensions).map((key) => [key, 'readStyle'])),
+    convertChineseMode: 'readingRules', fontName: 'font', fontPath: 'font',
+    customPaperColor: 'readTheme', customInkColor: 'readTheme', paper: 'readTheme',
+    bgimgOpacity: 'bgimg', bgimgBlur: 'bgimg', selectedMode: 'bgimg', nightImage: 'bgimg',
+  };
+  if (blocked.has('pageCurlEnabled')) blocked.add('pageTurnStyle');
+  return Object.fromEntries(Object.entries(edits)
+    .filter(([key]) => !blocked.has(fields[key] ?? key))) as Partial<ReaderStyleConfig>;
+}
+
 export function useEpubStyle() {
   const { tokens, prefs } = useAnxTheme();
-  const { values, ready, failed, save } = useSharedPreferences('reading');
+  const { values, ready, failed, save, conflicts } = useSharedPreferences('reading');
   const fonts = useQuery({ queryKey: ['assets', 'font'], queryFn: () => api.listAssets('font') });
   const fontOptions = useMemo(() => readerFonts(fonts.data?.items), [fonts.data]);
   const images = useQuery({ queryKey: ['assets', 'bgimg'], queryFn: () => api.listAssets('bgimg') });
@@ -224,8 +241,11 @@ export function useEpubStyle() {
   const pending = useRef<Partial<ReaderStyleConfig>>({});
   const timer = useRef<number | undefined>(undefined);
   const last = useRef(base);
-  const latest = useRef({ values, save, tokens });
-  latest.current = { values, save, tokens };
+  const latest = useRef({ values, save, tokens, conflicts });
+  latest.current = { values, save, tokens, conflicts };
+  useEffect(() => {
+    if (conflicts.length) pending.current = syncableEdits(pending.current, conflicts);
+  }, [conflicts]);
   const { annotationColor: _color, annotationType: _type, ...typography } = values;
   const snapshot = JSON.stringify(typography);
   useEffect(() => {
@@ -256,6 +276,7 @@ export function useEpubStyle() {
     const { values, save, tokens } = latest.current;
     try {
       const patch = await stylePatch(values, last.current, draft, tokens.paper, tokens.ink);
+      if (draft !== pending.current) return;
       if (Object.keys(patch).length) await save(patch);
       if (draft === pending.current) pending.current = {};
       setError('');
@@ -274,7 +295,7 @@ export function useEpubStyle() {
     last.current = next;
     setBase(next);
     saveReaderStyle(next);
-    pending.current = { ...pending.current, ...patch };
+    pending.current = { ...pending.current, ...syncableEdits(patch, latest.current.conflicts) };
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(flush, 350);
   };
@@ -311,6 +332,7 @@ export function useEpubStyle() {
   }, [base, prefs.paletteId, tokens.isDark, factoryPair]);
   return {
     cfg,
+    conflicts,
     unknownPair: !base.paper && base.autoAdjustReadingTheme && !factoryPair,
     change,
     fontOptions,

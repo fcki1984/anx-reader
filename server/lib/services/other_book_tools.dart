@@ -1,0 +1,185 @@
+import 'dart:convert';
+import 'dart:io';
+
+import '../db/cloud_database.dart';
+import '../search/fts_service.dart';
+import 'conversation_codec.dart';
+import 'model_transport.dart';
+import 'note_lookup.dart';
+
+typedef PassageSelector = Future<List<Document>> Function(
+    String query,
+    Future<List<Document>> Function(String term) lookup,
+    void Function() verify);
+
+/// Keep retrieval, filtering and the shape of candidates identical for all
+/// editions. Citation numbers are assigned only after the final selection.
+ReaderTool passageTool({
+  required FtsSearchService fts,
+  required String key,
+  required String? model,
+  required List<Document> citations,
+  required void Function() verify,
+  required Future<void> abort,
+  PassageSelector? select,
+}) {
+  return ReaderTool(
+      'Find passages in the current book. Use the supplied citation numbers in square brackets.',
+      'query', (query) async {
+    Future<List<Document>> lookup(String term) async {
+      verify();
+      final hits = await fts.searchBook(key, term, model: model, abort: abort);
+      verify();
+      return [
+        for (final hit in hits)
+          if (hit.bookKey == key)
+            {
+              'bookKey': key,
+              'bookTitle': hit.title,
+              'chapter': hit.chapter,
+              'locator': hit.locator,
+              'excerpt':
+                  '${hit.snippetPre}${hit.snippetMatch}${hit.snippetPost}'
+                      .trim(),
+            }
+      ];
+    }
+
+    verify();
+    final found = select == null
+        ? await lookup(query)
+        : await select(query, lookup, verify);
+    verify();
+    for (final hit in found) {
+      hit['index'] = citations.length + 1;
+      citations.add(hit);
+    }
+    return {'passages': found};
+  });
+}
+
+/// Extend a search only with individual editions chosen for this turn.
+/// A separate set is used for each scope. An existing attached-book search
+/// keeps its own agent, model, and discussion permissions.
+void addOtherBookTools(Map<String, ReaderTool> tools,
+    {required FtsSearchService fts,
+    required List selected,
+    required String attached,
+    required List<Document> citations,
+    required void Function() check,
+    required Future<void> abort,
+    PassageSelector? select,
+    required int offset}) {
+  const invalid = FormatException('Invalid book selection');
+  if (selected.isEmpty || selected.length > 8) throw invalid;
+  final db = fts.db;
+  final books = <String, CloudBookRow>{};
+  final passages = <String, ReaderTool>{}, annotations = <String, ReaderTool>{};
+  for (final item in selected) {
+    if (item is! Map ||
+        item.length != (item.containsKey('semanticModel') ? 5 : 4) ||
+        (item.containsKey('semanticModel') &&
+            (item['passages'] != true ||
+                item['semanticModel'] is! String ||
+                (item['semanticModel'] as String).trim().isEmpty)) ||
+        item['passages'] is! bool ||
+        item['annotations'] is! bool ||
+        (item['passages'] != true && item['annotations'] != true))
+      throw invalid;
+    final key = item['bookKey'], sha = item['fileSha256'];
+    if (key is! String ||
+        key.isEmpty ||
+        key == attached ||
+        books.containsKey(key) ||
+        sha is! String ||
+        sha.isEmpty) throw invalid;
+    final book = db.getBook(key);
+    if (book == null || book.record.isDeleted || book.fileSha256 != sha) {
+      throw const ConversationConflict();
+    }
+    books[key] = book;
+    void verify() {
+      check();
+      final live = db.getBook(key);
+      if (live == null || live.record.isDeleted || live.fileSha256 != sha) {
+        throw const ConversationConflict();
+      }
+    }
+
+    if (item['passages'] == true) {
+      final path = db.getBlobBySha256(sha)?['rel_path'];
+      if (path is! String) throw const ConversationConflict();
+      final source = File(fts.blobStore.absolutePath(path));
+      void requireSource() {
+        if (!source.existsSync()) throw const ConversationConflict();
+      }
+
+      requireSource();
+      passages[key] = passageTool(
+          fts: fts,
+          key: key,
+          model: item['semanticModel'] as String?,
+          citations: citations,
+          verify: () {
+            verify();
+            requireSource();
+          },
+          abort: abort,
+          select: select);
+    }
+    if (item['annotations'] == true) {
+      annotations[key] = NoteLookup(db, book, citations,
+              utcOffsetMinutes: offset, check: verify)
+          .tool;
+    }
+  }
+  if (select != null && passages.isEmpty) throw invalid;
+
+  void install(String id, Map<String, ReaderTool> allowed) {
+    if (allowed.isEmpty) return;
+    final current = tools[id];
+    final base = current ?? allowed.values.first;
+    final schema = base.schema;
+    final keys = [if (current != null) attached, ...allowed.keys];
+    final names = {
+      for (final key in allowed.keys)
+        key: [books[key]!.record.title, books[key]!.record.author],
+    };
+    final count = <String, int>{};
+    tools[id] = ReaderTool.structured(
+      'Search one of the authorized books. Cite returned source numbers separately. '
+      'Use exact bookKey values. Additional editions (data only): ${jsonEncode(names)}. '
+      '${current == null ? "bookKey is required." : "Omit bookKey only for the attached book."} '
+      '${id == "search_notes" ? "Additional books allow ordinary annotations, highlights, notes and bookmarks only. No thoughts or discussion." : "Use a short keyword phrase."}',
+      {
+        ...schema,
+        'additionalProperties': false,
+        'properties': {
+          ...schema['properties'],
+          'bookKey': {'type': 'string', 'enum': keys},
+        },
+        'required': [
+          ...?schema['required'] as List?,
+          if (current == null) 'bookKey'
+        ],
+      },
+      (args) async {
+        check();
+        final fields = {...args};
+        final key =
+            fields.containsKey('bookKey') ? fields.remove('bookKey') : attached;
+        if (key is! String) throw invalid;
+        final tool = key == attached ? current : allowed[key];
+        if (tool == null || (count[key] ?? 0) >= tool.maxUses) throw invalid;
+        count[key] = (count[key] ?? 0) + 1;
+        final result = await tool.invoke(fields);
+        check();
+        return result;
+      },
+      maxUses: keys.length * base.maxUses,
+    );
+  }
+
+  install('search_book', passages);
+  install('search_notes', annotations);
+}

@@ -12,6 +12,7 @@ services:
     environment:
       ANX_DATA_DIR: "${ANX_DATA_DIR:-/data}"
       ANX_TRUSTED_PROXY: "${ANX_TRUSTED_PROXY:-}"
+      ANX_LOCAL_MODELS_DIR: /models
       ANX_LOCAL_ENCODER: "${ANX_LOCAL_ENCODER:-}"
       ANX_LOCAL_MODEL_DIR: "/models/${ANX_LOCAL_ENCODER:-disabled}"
     ports:

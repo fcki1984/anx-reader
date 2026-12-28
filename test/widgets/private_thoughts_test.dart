@@ -592,13 +592,97 @@ void main() {
     tester.view.viewInsets = FakeViewPadding.zero;
     ReaderKeyboard.motion.value = (upper: 300, visible: false);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sheet).dy, initialTop);
+    expect(tester.getTopLeft(sheet).dy, 28);
     expect(tester.widget<TextField>(field).controller!.text, 'next draft');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
-      'Back returns a multiline draft to half height and drag cancellation leaves it in place',
+      'An open thought menu preserves first-show cancellation and completion',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 840);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => ReaderKeyboard.motion.value = null);
+    final passage = quote.copyWith(cfi: 'test:menu-during-first-show');
+    final note = await tester.runAsync(() => bookNoteDao.addThought(
+        bookId: 1,
+        cfi: passage.cfi!,
+        content: passage.selectedText!,
+        chapter: 'A',
+        text: 'Previous thought'));
+    addTearDown(() async {
+      await bookNoteDao.changeThought(note!, null);
+    });
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+                body: Builder(
+                    builder: (ctx) => TextButton(
+                        onPressed: () => showThoughts(ctx, Book.mock(), passage,
+                            write: true),
+                        child: const Text('Write here')))))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Write here'));
+    await tester.pump();
+    final more = find.byIcon(Icons.more_horiz).hitTestable();
+    for (int i = 0; i < 20 && more.evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+    expect(more, findsOneWidget);
+    final panel = find.byType(ReaderPanel);
+    final field = find.byType(TextField);
+    final editor = tester.widget<TextField>(field);
+    expect(tester.getTopLeft(panel).dy, 420);
+    await tester.tap(field);
+    await tester.pump();
+    tester.testTextInput.enterText('Menu draft');
+    await tester.pump();
+    const caret = TextSelection.collapsed(offset: 4);
+    editor.controller!.selection = caret;
+    tester.testTextInput.log.clear();
+    for (final complete in [false, true]) {
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(panel).dy, 210);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(ModalRoute.of(tester.element(panel))!.isCurrent, isFalse);
+      expect(editor.focusNode!.hasPrimaryFocus, isTrue);
+      tester.view.viewInsets = FakeViewPadding(bottom: complete ? 300 : 0);
+      ReaderKeyboard.motion.value = (upper: 300, visible: complete);
+      await tester.pump();
+      expect(tester.getTopLeft(panel).dy, complete ? 0 : 420);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(ModalRoute.of(tester.element(panel))!.isCurrent, isTrue);
+      expect(tester.getTopLeft(panel).dy, complete ? 0 : 420);
+      expect(editor.focusNode!.hasPrimaryFocus, isTrue);
+      expect(editor.controller!.text, 'Menu draft');
+      expect(editor.controller!.selection, caret);
+    }
+    expect(tester.testTextInput.log.map((e) => e.method),
+        isNot(contains('TextInput.hide')));
+    await tester.binding.handlePopRoute();
+    ReaderKeyboard.motion.value = (upper: 300, visible: false);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(panel).dy, 0);
+    expect(tester.widget<TextField>(field).controller!.text, 'Menu draft');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Back keeps a multiline draft expanded and drag cancellation leaves it in place',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -703,10 +787,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.widget<TextField>(field).controller!.text, draft);
       expect(reading.offset, 420);
+      expect(tester.getTopLeft(panel).dy, closeTo(0, 1));
+      expect(844 - inset - tester.getBottomLeft(field).dy,
+          inInclusiveRange(0, 12));
     }
     ReaderKeyboard.motion.value = (upper: 312, visible: false);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(panel).dy, closeTo(422, 1));
+    expect(tester.getTopLeft(panel).dy, closeTo(0, 1));
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
     final lastLine = editable.renderEditable
         .getLocalRectForCaret(TextPosition(offset: draft.length));
@@ -718,10 +805,10 @@ void main() {
     await drag.moveBy(const Offset(0, 26));
     await drag.moveBy(const Offset(0, 70));
     await tester.pump();
-    expect(tester.getTopLeft(panel).dy, greaterThan(460));
+    expect(tester.getTopLeft(panel).dy, closeTo(70, 1));
     await drag.cancel();
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(panel).dy, closeTo(422, 1));
+    expect(tester.getTopLeft(panel).dy, closeTo(0, 1));
     expect(tester.widget<TextField>(field).controller!.text, draft);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

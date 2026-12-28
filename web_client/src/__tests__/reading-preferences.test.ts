@@ -94,3 +94,12 @@ it('keeps native colors absent from the web palette and avoids duplicating a sel
   expect(markColors('66ccff').filter((c) => c.hex === '66CCFF')).toHaveLength(1);
   expect(markColors('not-hex')).toEqual(markColors('66CCFF'));
 });
+
+it('a contested layout draft cannot overwrite a chosen version on leaving the book', async () => {
+  const { syncableEdits } = await import('../reader/useEpubStyle');
+  const edits = { fontSize: 1.5, lineHeight: 1.8, customPaperColor: '#123456',
+    pageTurnStyle: 'curl' as const, letterSpacing: 1, useBookStyles: true };
+  const clean = syncableEdits(edits, ['readStyle', 'readTheme', 'pageCurlEnabled']);
+  expect(clean).toEqual({ useBookStyles: true });
+  expect(syncableEdits(clean, [])).toEqual({ useBookStyles: true });
+});

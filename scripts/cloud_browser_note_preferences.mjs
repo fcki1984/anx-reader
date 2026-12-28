@@ -84,7 +84,14 @@ try {
   await page.getByTitle('生成摘录分享卡').first().waitFor();
   if (process.env.ANX_PHASE === 'conflict') {
     await card();
-    await page.getByText(/分享偏好有不同版本/).waitFor();
+    const share = page.getByRole('dialog', { name: '摘录分享卡' });
+    await share.getByRole('button', { name: '核对笔记设置（1 项冲突）' }).click();
+    const review = page.getByRole('dialog', { name: '核对笔记设置' });
+    await review.getByRole('heading', { name: '摘录模板' }).waitFor();
+    assert.equal(await review.getByRole('button', { name: /^使用版本/ }).count(), 2);
+    await page.keyboard.press('Escape');
+    await review.waitFor({ state: 'hidden' });
+    await share.waitFor();
     assert(await label('摘录模板').isDisabled());
     await choose('摘录配色', '1');
     assert.deepEqual((await read()).conflicts, ['excerptShareTemplate']);

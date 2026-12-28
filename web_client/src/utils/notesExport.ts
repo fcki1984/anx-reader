@@ -1,5 +1,6 @@
 import type { CloudBook, CloudNote } from '../api/types';
 import { decodePdfRegionAnchor, extractPdfPageNumber, parseComicProgress } from '../reader/locators';
+import { parseReference as readReference } from '../reader/noteReference';
 
 export function describeNoteLocation(note: Pick<CloudNote, 'cfi' | 'chapter'>, book?: CloudBook): string {
   const fmt = book?.format?.toLowerCase();
@@ -15,6 +16,61 @@ export function describeNoteLocation(note: Pick<CloudNote, 'cfi' | 'chapter'>, b
     if (parsed.total > 0) return `第 ${parsed.page} / ${parsed.total} 页`;
   }
   return note.chapter || '';
+}
+
+// Keep the first occurrence of each discussion in the chosen sort order.
+// Only selected posts at the same passage in the same book may be relatives.
+function* discussions(list: CloudNote[]) {
+  const groups = new Map<string, CloudNote[]>();
+  for (const post of list) {
+    if (!post.isThought || !post.cfi) continue;
+    const group = groups.get(post.cfi) ?? [];
+    group.push(post);
+    groups.set(post.cfi, group);
+  }
+  for (const post of list) {
+    if (!post.isThought || !post.cfi) yield [post];
+    else {
+      const group = groups.get(post.cfi);
+      if (group) yield group;
+      groups.delete(post.cfi);
+    }
+  }
+}
+
+// An iterative walk also preserves orphans, cycles and duplicate imported IDs.
+function* threadOrder(posts: CloudNote[]) {
+  const byId = new Map<string, number>();
+  for (const [i, post] of posts.entries()) {
+    if (post.thoughtId) byId.set(post.thoughtId, byId.has(post.thoughtId) ? -1 : i);
+  }
+  const children = new Map<number, number[]>();
+  for (const [i, post] of posts.entries()) {
+    const parent = post.replyTo ? (byId.get(post.replyTo) ?? -1) : -1;
+    const replies = children.get(parent) ?? [];
+    replies.push(i);
+    children.set(parent, replies);
+  }
+  const seen = new Set<number>();
+  for (const root of [...(children.get(-1) ?? []), ...posts.keys()]) {
+    const stack = [{ index: root, depth: 0 }];
+    while (stack.length) {
+      const { index, depth } = stack.pop()!;
+      if (seen.has(index)) continue;
+      seen.add(index);
+      yield { post: posts[index], depth };
+      const replies = children.get(index) ?? [];
+      for (let j = replies.length - 1; j >= 0; j--) stack.push({ index: replies[j], depth: depth + 1 });
+    }
+  }
+}
+
+const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
+function position(cfi: string) {
+  const token = '`';
+  const fence = token.repeat(1 + (cfi.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0));
+  const pad = fence.length > 1 ? ' ' : '';
+  return fence + pad + oneLine(cfi) + pad + fence;
 }
 
 export function exportNotesAsMarkdown(
@@ -41,14 +97,21 @@ export function exportNotesAsMarkdown(
     const book = bookMap.get(bookKey);
     const title = book?.title ?? bookKey;
     const author = book?.author ? ` — ${book.author}` : '';
-    lines.push((plain ? '' : '## ') + title + author, '');
+    lines.push((plain ? '' : '## ') + oneLine(title + author), '');
 
     let previousChapter = '';
-    for (const n of list) {
-      if (mergeChapters && n.chapter && n.chapter !== previousChapter) {
-        lines.push((plain ? '' : '### ') + n.chapter, '');
-        previousChapter = n.chapter;
+    function passage(text: string, cfi: string, indent = '') {
+      if (text) {
+        for (const line of text.split(/\r\n?|\n/)) lines.push(indent + (plain ? '' : '> ') + line);
       }
+      if (cfi) lines.push(indent + (plain ? '位置 ' + oneLine(cfi) : '> ' + position(cfi)));
+    }
+    for (const posts of discussions(list)) {
+      const n = posts[0];
+      if (mergeChapters && n.chapter && n.chapter !== previousChapter) {
+        lines.push((plain ? '' : '### ') + oneLine(n.chapter), '');
+      }
+      previousChapter = n.chapter;
       const loc = describeNoteLocation(n, book);
       const badge =
         n.type === 'bookmark'
@@ -61,23 +124,56 @@ export function exportNotesAsMarkdown(
       const meta = [
         badge,
         mergeChapters && loc === n.chapter ? '' : loc,
-        n.isThought && (n.isAiThought ? 'AI' : '我'),
-        n.thoughtId && '#' + n.thoughtId,
-        n.replyTo && '回复 #' + n.replyTo,
-        n.updateTimeIso?.slice(0, 10),
+        !n.isThought && n.updateTimeIso?.slice(0, 10),
       ]
         .filter(Boolean)
         .join(' · ');
-      lines.push((plain ? '' : mergeChapters ? '#### ' : '### ') + meta);
-      if (n.content) {
-        lines.push(plain ? n.content : `> ${n.content.replace(/\n/g, '\n> ')}`);
+      lines.push((plain ? '' : mergeChapters ? '#### ' : '### ') + oneLine(meta));
+      passage(n.content, n.cfi);
+      lines.push('');
+      for (const { post, depth } of threadOrder(posts)) {
+        const indent = '  '.repeat(depth);
+        const continuation = post.isThought ? indent + '  ' : indent;
+        if (post.isThought) {
+          const identity = post.isAiThought ? 'AI' : '我';
+          const info = [
+            plain ? identity : '**' + identity + '**',
+            post.thoughtId && '#' + post.thoughtId,
+            post.replyTo && '回复 #' + post.replyTo,
+            post.replyTo && !depth && '上级未关联',
+            post.updateTimeIso?.slice(0, 10),
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          const value = post.readerNote ?? '';
+          lines.push(
+            indent +
+              (plain ? '' : '- ') +
+              oneLine(info) +
+              '  ' +
+              (plain ? value : value.replace(/\r\n?|\n/g, '\n' + continuation)),
+          );
+        } else if (post.readerNote) lines.push(post.readerNote);
+        if (post.content && post.content !== n.content) {
+          lines.push('');
+          passage(post.content, post.cfi, continuation);
+        }
+        const reference = readReference(post.referenceJson);
+        if (reference) {
+          const label = ['出处', reference.bookTitle, reference.author, reference.chapter]
+            .filter(Boolean)
+            .join(' · ');
+          lines.push('', continuation + oneLine(label));
+          passage(reference.content, reference.cfi, continuation);
+        } else if (post.referenceJson) lines.push('', continuation + '出处 ' + post.referenceJson);
+        for (const head of post.conflictHeads ?? []) {
+          lines.push(
+            '',
+            continuation + '待核对版本 · ' + head.nodeId + ' · ' + head.hlc,
+            continuation + (head.text ?? '（已删除）'),
+          );
+        }
       }
-      if (n.readerNote) {
-        lines.push('', n.readerNote);
-      }
-      if (n.referenceJson) lines.push('', '出处 ' + n.referenceJson);
-      for (const head of n.conflictHeads ?? [])
-        lines.push('', '待核对版本 · ' + head.nodeId + ' · ' + head.hlc, head.text ?? '（已删除）');
       lines.push('');
     }
   }
@@ -127,8 +223,8 @@ export function exportNotesAsJson(notes: CloudNote[], bookMap: Map<string, Cloud
 }
 
 function escapeCsvCell(value: string): string {
-  if (/^\s*[=+@-]/.test(value)) value = "'" + value;
-  if (/[",\r\n]/.test(value)) {
+  if (/^[\t\r\n]|^[\s\u0000-\u001f\u200b]*[=+@＝＋＠－-]/u.test(value)) value = "'" + value;
+  if (/[",;\r\n]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`;
   }
   return value;
@@ -152,16 +248,25 @@ export function exportNotesAsCsv(notes: CloudNote[], bookMap: Map<string, CloudB
     'Reply To',
     'Reference',
     'Conflict Versions',
+    // Keep the existing web columns and their order for older spreadsheets.
+    'Created At',
+    'Chapter',
+    'Related Book',
+    'Related Author',
+    'Related Chapter',
+    'Related Content',
+    'Related Position',
   ];
   const rows = [header.map(escapeCsvCell).join(',')];
   for (const n of notes) {
     const book = bookMap.get(n.bookKey);
+    const reference = readReference(n.referenceJson);
     const cols = [
       book?.title ?? n.bookKey,
       book?.author ?? '',
       n.type,
       describeNoteLocation(n, book),
-      n.type === 'bookmark' ? n.color : `#${n.color.replace(/^#/, '')}`,
+      n.type === 'bookmark' ? n.color : n.color ? `#${n.color.replace(/^#/, '')}` : '',
       n.content,
       n.readerNote ?? '',
       n.cfi,
@@ -173,6 +278,13 @@ export function exportNotesAsCsv(notes: CloudNote[], bookMap: Map<string, CloudB
       n.replyTo,
       n.referenceJson,
       n.hasConflict ? JSON.stringify(n.conflictHeads) : '',
+      n.createTimeIso,
+      n.chapter,
+      reference?.bookTitle,
+      reference?.author,
+      reference?.chapter,
+      reference?.content,
+      reference?.cfi,
     ];
     rows.push(cols.map((c) => escapeCsvCell(String(c ?? ''))).join(','));
   }

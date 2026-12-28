@@ -30,7 +30,7 @@ const panel = location.search==='?settings' ? h(CompressionSettings) : location.
   bookKey:(await api.listBooks()).books[0].bookKey,bookTitle:'合成读本',currentCfi:'pos',chapterTitle:'第一章',
   getChapterText:async()=>'',onClose:()=>{},onJumpToLocator:()=>{}
 }) : h(AiPage);
-const router=h(MemoryRouter,{initialEntries:['/ai?session=global']},panel);
+const router=h(MemoryRouter,{initialEntries:[location.search==='?split'?'/ai?session=split':'/ai?session=global']},panel);
 createRoot(document.querySelector('#root')).render(h(QueryClientProvider,{client:new QueryClient()},router));
 </script></body></html>`;
 let browser, vite;
@@ -116,6 +116,17 @@ try {
   for (const entry of ['global', 'book']) {
     await page.goto(url + '?' + entry);
     await page.getByText('archive4', { exact: true }).first().waitFor();
+    const dialog = (tab) => tab.getByRole('dialog', { name: '会话压缩' });
+    const open = async (tab) => {
+      await tab.getByRole('button', { name: '压缩上下文', exact: true }).click();
+      const panel = dialog(tab);
+      await panel.getByText('压缩模型 · fixture · compact', { exact: true }).waitFor();
+      await panel.getByText('会话预算 · 4096 tokens', { exact: true }).waitFor();
+      return panel;
+    };
+    const action = (panel, name) => panel.getByRole('button', { name, exact: true }).click();
+    const pauseBox = (tab) => dialog(tab).getByLabel('暂停本会话自动压缩');
+    const preview = (tab) => dialog(tab).getByText('临时摘要 · 下一问发送时保存', { exact: true });
     const draft = page.locator('textarea:visible').first();
     const submit = async (text) => {
       await draft.fill(text);
@@ -155,6 +166,11 @@ try {
     const response = await completed;
     assert.equal((await response.json()).summary, 'saved summary');
     await page.getByText('new answer', { exact: true }).nth(1).waitFor();
+    const panel = await open(page);
+    await preview(page).waitFor();
+    assert.equal(await pauseBox(page).isChecked(), false);
+    assert.equal(post.length, 2);
+    await action(panel, '关闭');
     const write = page.waitForRequest(
       (r) => r.method() === 'PUT' && r.url().endsWith('/api/ai/sessions/' + entry),
     );
@@ -180,7 +196,118 @@ try {
       entry,
       'saved reply while pending, failed task preserves draft, later retry, next-turn checkpoint, three ranked original pairs',
     );
+    await draft.fill(entry + ' keep my draft');
+    await open(page);
+    await preview(page).waitFor();
+    await panel.getByText(/已保存的摘要 · 覆盖前/).waitFor();
+    await panel.getByText('本轮回忆了 3 轮早期对话', { exact: true }).click();
+    await panel.getByText('archive4', { exact: true }).waitFor();
+    if (process.env.EVIDENCE)
+      await page.screenshot({ path: path.join(process.env.EVIDENCE, entry + '-panel.png') });
+    const peer = await ctx.newPage();
+    peer.setDefaultTimeout(9500);
+    await peer.goto(url + '?' + entry);
+    await open(peer);
+    await pauseBox(peer).check();
+    await panel.getByText('本会话已暂停自动压缩', { exact: true }).waitFor();
+    await preview(page).waitFor({ state: 'detached' });
+    assert.equal(await pauseBox(page).isChecked(), true);
+    await peer.reload();
+    await open(peer);
+    assert.equal(await pauseBox(peer).isChecked(), true);
+    await peer.close();
+    const manual = [];
+    let fail = true;
+    const inspect = async (r) => {
+      const body = r.request().postDataJSON();
+      manual.push(body);
+      if (fail) await r.fulfill({ status: 502, json: { message: 'mock rebuild failed' } });
+      else await r.continue();
+    };
+    await page.route('**/api/ai/compress', inspect);
+    await action(panel, '从原文重新生成');
+    await panel.getByRole('alert').waitFor();
+    await panel.getByText('saved summary', { exact: true }).waitFor();
+    fail = false;
+    await action(panel, '从原文重新生成');
+    await panel.waitFor({ state: 'detached' });
+    assert.equal(manual.length, 2);
+    assert.ok(manual.every((b) => b.rebuild && !b.automatic && Number.isInteger(b.configRevision)));
+    assert.equal(await draft.inputValue(), entry + ' keep my draft');
+    await open(page);
+    await action(panel, '清除摘要');
+    await action(panel, '确认清除');
+    await panel.waitFor({ state: 'detached' });
+    assert.equal(await draft.inputValue(), entry + ' keep my draft');
+    await open(page);
+    await panel.getByText('当前分支尚未保存摘要。', { exact: true }).waitFor();
+    await action(panel, '关闭');
+    const next = page.waitForRequest(
+      (r) => r.method() === 'PUT' && r.url().endsWith('/api/ai/sessions/' + entry),
+    );
+    await submit('after clear ' + entry);
+    assert.ok(!(await next).postDataJSON().contextSummary);
+    await page.getByText('new answer', { exact: true }).nth(3).waitFor();
+    await open(page);
+    assert.equal(await pauseBox(page).isChecked(), true);
+    assert.equal(manual.length, 2);
+    await action(panel, '关闭');
+    await page.unroute('**/api/ai/compress', inspect);
+    console.log(
+      'PASS',
+      entry,
+      'open without charge, pause across tabs and reload, discard preview, failed and successful rebuild, clear, draft and raw next question',
+    );
   }
+  await page.goto(url + '?split');
+  const branch = page.getByLabel('对话分支');
+  await branch.waitFor();
+  assert.equal(await branch.inputValue(), '10');
+  const show = () => page.getByRole('button', { name: '压缩上下文', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: '会话压缩' });
+  const choose = (name) => panel.getByRole('button', { name, exact: true }).click();
+  await show();
+  await panel.getByText('已有摘要不适用于当前分支，本次不会使用。', { exact: true }).waitFor();
+  assert.equal(await panel.getByText('split answer only', { exact: true }).count(), 0);
+  assert.equal(await panel.getByRole('button', { name: '清除摘要' }).count(), 0);
+  await choose('关闭');
+  await branch.selectOption('9');
+  const draft = page.getByTestId('ai-chat-input');
+  await draft.fill('keep this branch draft');
+  await show();
+  await panel.getByText('split answer only', { exact: true }).waitFor();
+  await choose('清除摘要');
+  await choose('确认清除');
+  await panel.waitFor({ state: 'detached' });
+  assert.equal(await branch.inputValue(), '9');
+  assert.equal(await draft.inputValue(), 'keep this branch draft');
+  await show();
+  await panel.getByText('当前分支尚未保存摘要。', { exact: true }).waitFor();
+  let releaseManual;
+  const delayed = new Promise((resolve) => {
+    releaseManual = resolve;
+  });
+  let attemptedWrite = false;
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().endsWith('/api/ai/sessions/split')) attemptedWrite = true;
+  });
+  await page.route('**/api/ai/compress', async (route) => {
+    await delayed;
+    await route
+      .fulfill({ status: 200, json: { ok: true, throughId: 'a3', summary: 'late response' } })
+      .catch(() => {});
+  });
+  const pending = page.waitForRequest((r) => r.url().endsWith('/api/ai/compress'));
+  await choose('立即压缩');
+  assert.equal((await pending).postDataJSON().tip, 9);
+  await page.goto(url + '?book');
+  releaseManual();
+  await page.getByText('after clear book', { exact: true }).first().waitFor();
+  assert.equal(attemptedWrite, false);
+  assert.equal(await page.getByText('late response', { exact: true }).count(), 0);
+  console.log(
+    'PASS sibling hides unrelated summary, clear preserves selected leaf and draft, leaving a pending manual compression does not write',
+  );
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

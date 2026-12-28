@@ -16,8 +16,9 @@ const _resourceLimit = 8 << 20;
 
 /// Reads only the package and text resources, off the UI isolate.
 Future<List<BookPassage>> extractEpub(String path,
-        {String? onlyLocator, int? spineIndex}) =>
-    Isolate.run(() => _extract(path, onlyLocator, spineIndex: spineIndex));
+        {String? onlyLocator, int? spineIndex, bool bounded = false}) =>
+    Isolate.run(() =>
+        _extract(path, onlyLocator, spineIndex: spineIndex, bounded: bounded));
 
 /// Navigation order and hierarchy are independent of chapter text. Map each
 /// local target to the same DOM steps as [extractEpub], including duplicate
@@ -307,13 +308,17 @@ T _withSpine<T>(
 }
 
 List<BookPassage> _extract(String path, String? onlyLocator,
-        {int? spineIndex, String? expectedHref, _MatchSection? find}) =>
+        {int? spineIndex,
+        String? expectedHref,
+        _MatchSection? find,
+        bool bounded = false}) =>
     _withSpine(path, (archive, opf, package, spine, items) {
       // Even quote lookup needs these boundaries. Joining text across
       // adjacent chapter anchors can change a phrase's occurrence number.
       final titles = _chapterTitles(archive, opf, items.values);
       final spineStep = _step(package, spine);
       final passages = <BookPassage>[];
+      var decoded = 0, characters = 0;
       for (final (index, ref) in spine.childElements.indexed) {
         if (ref.name.local != 'itemref') continue;
         if (spineIndex != null && spineIndex != index) continue;
@@ -327,10 +332,14 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         if (type != null && !type.contains('html')) continue;
         final file = _resolve(opf, href);
         if (expectedHref != null && expectedHref != file) continue;
-        if (archive.findFile(file) == null) continue;
+        final entry = archive.findFile(file);
+        if (entry == null) continue;
+        if (bounded && (decoded += entry.size) > 256 << 20) {
+          throw const FormatException('EPUB sections too large');
+        }
         final root = _parseContent(
             _read(archive, file,
-                limit: spineIndex == null ? null : _resourceLimit),
+                limit: spineIndex == null && !bounded ? null : _resourceLimit),
             type);
         final body = _child(root, 'body');
         if (body == null) continue;
@@ -341,6 +350,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
                 (labels.containsKey(_anchor(body)) ||
                     body.descendantElements
                         .any((e) => labels.containsKey(_anchor(e))));
+        final previous = passages.length;
         final section = _Section(
           passages,
           '/$spineStep/${(index + 1) * 2}',
@@ -353,11 +363,19 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         );
         section.visit(body, '/${_step(root, body)}');
         section.flush();
+        if (bounded) {
+          for (var i = previous; i < passages.length; i++) {
+            characters += passages[i].text.length;
+            if (characters > 32000000 || i >= 100000) {
+              throw const FormatException('EPUB text too large');
+            }
+          }
+        }
       }
       return onlyLocator == null
           ? passages
           : passages.where((p) => p.locator == onlyLocator).toList();
-    }, metadataLimit: spineIndex == null ? null : _resourceLimit);
+    }, metadataLimit: spineIndex == null && !bounded ? null : _resourceLimit);
 
 String _read(Archive archive, String name, {int? limit}) {
   final entry = archive.findFile(name);

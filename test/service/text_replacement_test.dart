@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/book_player/text_replacement.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,5 +57,37 @@ void main() {
     expect(rules[0].enabled, isFalse);
     expect(rules[1].translation, isTrue);
     expect(rules[1].appliesTo('B'), isTrue);
+  });
+  test('priority stays local across reordered, edited and new cloud rules',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    const first = TextReplacement('甲', '乙', id: 'a', book: null);
+    const second = TextReplacement('乙', '丙', id: 'b', book: null);
+    const kind = ReadingData.replacements;
+    const store = ReadingDataStore();
+    Future<String> shown() async =>
+        (await replaceForDisplay(['甲'], TextReplacement.load()))[0]!.text;
+    await TextReplacement.save([first, second]);
+    final before = store.readPreferences(kind);
+    expect(await shown(), '丙');
+    await TextReplacement.save([second, first]);
+    expect(await shown(), '乙');
+    expect(store.readPreferences(kind), equals(before));
+    for (final entry in before.entries) {
+      kind.validate(entry.key, entry.value);
+      expect((jsonDecode(entry.value) as Map).keys,
+          unorderedEquals(['find', 'replacement', 'book', 'regex', 'translation']));
+    }
+
+    await store.apply(kind, {
+      'a': before['a']!.replaceFirst('乙', '丁'),
+      'c': before['a'],
+      'b': before['b'],
+    }, () {});
+    final loaded = TextReplacement.load();
+    expect(loaded.map((rule) => rule.id), ['b', 'a', 'c']);
+    expect(loaded.map((rule) => rule.enabled), [true, true, false]);
+    expect(await shown(), '丁');
   });
 }

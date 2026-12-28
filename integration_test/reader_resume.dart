@@ -70,6 +70,32 @@ Future<Book> _epub({bool longChapter = false, bool drawer = false}) async {
   return book;
 }
 
+// After each test, TestWidgetsFlutterBinding clears lifecycleState.
+// WidgetsApp then ignores navigation notifications until Android reports an
+// attached app. Resume the actual activity before mounting the test shelf;
+// never register Back ourselves or synthesize the gesture under test.
+Future<void> _foregroundForBack(WidgetTester t) async {
+  if (t.binding.lifecycleState != AppLifecycleState.resumed) {
+    debugPrint('ANX_READER_HOME initial=${t.binding.lifecycleState}');
+    for (final state in [AppLifecycleState.paused, AppLifecycleState.resumed]) {
+      final deadline = Stopwatch()..start();
+      while (t.binding.lifecycleState != state &&
+          deadline.elapsed < const Duration(seconds: 20)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(t.binding.lifecycleState, state);
+    }
+  }
+  debugPrint('Android reader: Back lifecycle=${t.binding.lifecycleState}');
+}
+
+Future<void> _checkBars(String stage, {required bool status}) async {
+  const channel = MethodChannel('com.anxcye.anx_reader/reader_bars');
+  final bars = await channel.invokeMapMethod<String, bool>('visibleBars');
+  debugPrint('Android reader: $stage system bars=$bars');
+  expect(bars, {'status': status, 'navigation': true}, reason: stage);
+}
+
 // Record Android's navigation notification without handling it. A system
 // overlay can otherwise consume Back before the activity sees it.
 class _BackProbe with WidgetsBindingObserver {
@@ -108,6 +134,7 @@ void registerReaderDrawerTest() {
     });
     debugPrint('ANX_DIRECTORY_BEGIN');
     await t.pump(const Duration(seconds: 2));
+    await _foregroundForBack(t);
     Prefs().pageTurnStyle = PageTurn.noAnimation;
     final probe = _BackProbe();
     t.binding.addObserver(probe);
@@ -144,6 +171,7 @@ void registerReaderDrawerTest() {
       expect(reader.chapterCurrentPage, 2, reason: stage);
       expect(reader.cfi, origin, reason: stage);
       expect(await firstLine(), first, reason: stage);
+      await _checkBars(stage, status: false);
       debugPrint('Android reader: drawer $stage unchanged, open=$open');
     }
 
@@ -186,7 +214,39 @@ void registerReaderDrawerTest() {
     expect(reader.chapterCurrentPage, 3);
     expect(reader.cfi, isNot(origin));
     expect(await firstLine(), isNot(first));
-    await shelf.close();
+
+    // The same real WebView now receives a cancelled edge swipe and a
+    // committed one, with no tool or local history entry above the page.
+    final position = reader.cfi;
+    final line = await firstLine();
+    final route = ModalRoute.of(page.context)!;
+    final nav = route.navigator!;
+    expect(route.popGestureEnabled, isTrue);
+    final count = probe.gestures;
+    var moved = false;
+    void sample() {
+      if (nav.userGestureInProgress && route.animation!.value < 1) moved = true;
+    }
+    route.animation!.addListener(sample);
+    await _checkBars('before reader cancel', status: false);
+    debugPrint('ANX_BACK_SWIPE $left $y ${(width * .065).round()} $y bookcancel');
+    await shelf.wait('cancelled reader gesture', () =>
+        moved && !nav.userGestureInProgress && route.animation!.isCompleted);
+    route.animation!.removeListener(sample);
+    expect(probe.gestures, count + 1);
+    expect(page.directoryOpen, isFalse);
+    expect(reader.cfi, position);
+    expect(await firstLine(), line);
+    expect(reader.chapterCurrentPage, 3);
+    await _checkBars('after reader cancel', status: false);
+    debugPrint('ANX_BACK_SWIPE $left $y $right $y bookexit');
+    await shelf.wait('reader really returned to its shelf', () =>
+        !reader.mounted && find.text('Test shelf').evaluate().isNotEmpty);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(probe.gestures, count + 2);
+    expect(nav.userGestureInProgress, isFalse);
+    await _checkBars('after reader exit', status: true);
+    debugPrint('Android reader: PASS full screen cancel and exit to shelf');
     await t.pumpWidget(const SizedBox.shrink());
     debugPrint(
         'Android reader: PASS fast, slow, cancel, scrim and next independent turn');
@@ -535,6 +595,7 @@ void registerReaderResumeTest(Book Function() pdfBook) {
     });
 
     testWidgets('system Back closes just the footnote', (t) async {
+      await _foregroundForBack(t);
       final probe = _BackProbe();
       t.binding.addObserver(probe);
       addTearDown(() => t.binding.removeObserver(probe));

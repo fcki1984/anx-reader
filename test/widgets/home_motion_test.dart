@@ -41,7 +41,9 @@ void main() {
           expect(route.transitionDuration, Duration.zero);
           expect(route.reverseTransitionDuration, Duration.zero);
         } else if (platform == TargetPlatform.windows) {
-          expect(route, isA<CupertinoPageRoute<void>>());
+          expect(route, isA<PageRouteBuilder<void>>());
+          expect(route.transitionDuration, greaterThan(Duration.zero));
+          expect(route.reverseTransitionDuration, greaterThan(Duration.zero));
         } else {
           expect(route, isA<MaterialPageRoute<void>>());
         }

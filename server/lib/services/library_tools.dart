@@ -20,9 +20,10 @@ void addLibraryTools(Map<String, ReaderTool> tools,
     String? fileSha256,
     String? currentCfi,
     int? utcOffsetMinutes,
+    bool listOnly = false,
     void Function()? check}) {
   if (grants.isEmpty) return;
-  final intent = _intent(readerQuery);
+  final intent = readerToolIntent(readerQuery);
   final library = _Library(fts, bookKey, fileSha256, currentCfi, readerQuery);
   final available = <String, ReaderTool>{};
   final bound = bookKey != null &&
@@ -34,7 +35,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
       {List<String> required = const [], int uses = 1}) {
     void checked() {
       check?.call();
-      if (id == 'bookshelf_lookup' && !grants.contains(id)) {
+      if (id != 'query_tags' && id != 'read_chapter' && !grants.contains(id)) {
         throw const FormatException('Tool access changed.');
       }
     }
@@ -140,10 +141,17 @@ void addLibraryTools(Map<String, ReaderTool> tools,
             'minimum': 500,
             'maximum': 12000
           },
-        },
-        library.chapter,
-        required: current ? const [] : const ['href'],
-        uses: 3);
+        }, (args) async {
+      final grant = args.containsKey('href')
+          ? 'chapter_content_by_href'
+          : 'current_chapter_content';
+      if (!grants.contains(grant))
+        throw const FormatException('Chapter access changed');
+      final result = await library.chapter(args);
+      if (!grants.contains(grant))
+        throw const FormatException('Chapter access changed');
+      return result;
+    }, required: current ? const [] : const ['href'], uses: 3);
   }
   if (grants.contains('calculator')) {
     add(
@@ -179,9 +187,15 @@ void addLibraryTools(Map<String, ReaderTool> tools,
       };
     });
   }
+  if (listOnly) {
+    tools.addAll(available);
+    return;
+  }
   List<String> select(String task) => [
         for (final id in available.keys)
           if (task.contains(id) ||
+              (id == 'query_tags' && task.contains('tags_list')) ||
+              (id == 'read_chapter' && task.contains('chapter_content')) ||
               RegExp(_hints[id]!, caseSensitive: false).hasMatch(task))
             id
       ];
@@ -218,7 +232,7 @@ const _hints = <String, String>{
       r'几点|幾點|现在|現在|时间|時間|日期|星期|周几|今天|昨天|本周|最近|time|date|clock|today|yesterday',
   'calculator': r'计算|計算|算一算|算式|等于|等於|[0-9]\s*[-+*/^]|calculat|arithmetic|math',
 };
-String _intent(String query) => query
+String readerToolIntent(String query) => query
     .replaceAll(RegExp(r'```.*?(?:```|$)|~~~.*?(?:~~~|$)', dotAll: true), ' ')
     .split('\n')
     .where((s) => !s.trimLeft().startsWith('>'))
@@ -371,7 +385,7 @@ class _Library {
   Future<Json> history(Json args) async {
     final all = args['scope'] == 'library';
     final selected = args['bookKey'] as String? ?? bookKey;
-    final intent = _intent(query);
+    final intent = readerToolIntent(query);
     final restricted = RegExp(
             r'(?:不要?|別|别|禁止|排除|無需|无需).{0,8}(?:跨[书書]|全[库庫]|[书書]架|其他|所有|全部)|只.{0,4}(?:本|[这這]本)[书書]|this book only|(?:not|except|exclude|avoid).{0,16}(?:other books|all books|library)',
             caseSensitive: false)

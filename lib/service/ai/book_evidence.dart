@@ -5,6 +5,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_sync_core/web_citation_limits.dart';
 import 'package:crypto/crypto.dart';
 
 /// A thematic discussion has no single parent book. Keep the identity of
@@ -109,19 +110,22 @@ class BookCitation {
           'start': int a,
           'end': int b
         }) {
+      final text = map['snapshot'];
       if (n >= 1 &&
-          n <= BookEvidence.maxCitations &&
+          n <=
+              (text == null
+                  ? BookEvidence.maxCitations
+                  : WebCitationLimits.count) &&
           l.isNotEmpty &&
           l.length <= 8192 &&
           RegExp(r'^[a-f0-9]{64}$').hasMatch(d) &&
           a >= 0 &&
           a < b) {
-        final text = map['snapshot'];
         if (text != null &&
             (text is! String ||
                 source == null ||
                 text.isEmpty ||
-                text.length > 8192 ||
+                text.length > WebCitationLimits.excerpt ||
                 a != 0 ||
                 b != text.length ||
                 l != 'anx-web:$d' ||
@@ -144,7 +148,8 @@ class BookCitation {
 }
 
 class BookEvidence {
-  // A turn may contain several full note pages. Bound imported metadata too.
+  // Native tools keep their existing collection budget. Web tools support
+  // more short note pages, but share the same bounded excerpt payload.
   static const maxCitations = 160;
   const BookEvidence({required this.scope, required this.citations});
   final String scope;
@@ -157,14 +162,22 @@ class BookEvidence {
     if (map case {'scope': String scope, 'citations': List citations}) {
       if (const {'whole', 'chapter', 'read'}.contains(scope) &&
           citations.isNotEmpty &&
-          citations.length <= maxCitations &&
+          citations.length <= WebCitationLimits.count &&
           citations.whereType<Map>().map((c) => c['number']).toSet().length ==
               citations.length &&
           citations.every((c) => c is Map<String, dynamic>)) {
-        return BookEvidence(scope: scope, citations: [
-          for (final c in citations)
-            BookCitation.fromJson(c as Map<String, dynamic>)
-        ]);
+        var remaining = WebCitationLimits.totalExcerpt;
+        final entries = <BookCitation>[];
+        for (final c in citations) {
+          final item = BookCitation.fromJson(c as Map<String, dynamic>);
+          remaining -= item.snapshot?.length ?? 0;
+          if (remaining < 0 ||
+              (citations.length > maxCitations && item.snapshot == null)) {
+            throw const FormatException('Invalid evidence size');
+          }
+          entries.add(item);
+        }
+        return BookEvidence(scope: scope, citations: entries);
       }
     }
     throw const FormatException('Invalid evidence');

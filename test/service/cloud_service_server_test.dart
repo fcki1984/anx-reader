@@ -155,7 +155,7 @@ void main() {
     expect(preview.group('ai')!['providers'], hasLength(1));
     expect(routes, isEmpty);
     await CloudServiceProfile.confirm(
-        preview, CloudServiceProfile.groups.toSet());
+        preview, {'ai', 'translate', 'search', 'tts'});
     expect(routes, isEmpty);
     final response = await CloudServiceProfile.client('ai').forward(
         '/api/services/model/p',

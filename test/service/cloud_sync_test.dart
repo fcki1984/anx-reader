@@ -18,7 +18,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/ai/companion_catalog.dart' show SessionRole;
+import 'package:anx_reader/service/ai/companion_catalog.dart'
+    show CatalogItem, CompanionCatalog, SessionRole;
+import 'package:anx_reader/service/ai/tools/load_reading_skill.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/sync/book_files.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
@@ -422,80 +424,10 @@ void main() {
     expect(await syncPreferences(second), 0);
   });
 
-  test(
-      'portable preferences survive CLI import, Web edits and native reconnect',
-      () async {
-    final old = Directory(p.join(serverTempDir.path, 'old-settings'))
-      ..createSync();
-    final data = p.join(serverTempDir.path, 'imported-settings');
+  test('portable preferences survive Web edits and native reconnect', () async {
     const font = '书体.otf', paper = '纸.jpg';
-    for (final name in ['font/$font', 'bgimg/$paper']) {
-      final file = File(p.join(old.path, name));
-      await file.create(recursive: true);
-      await file.writeAsString('synthetic $name');
-    }
-    final fields = <String, dynamic>{
-      'themeMode': 'dark',
-      'bookshelfListView': true,
-      'ttsRate': .85,
-      'aiPrompt_fullTextTranslate': '  保留专名  ',
-      'aiPrompt_translate': '次选',
-      'translateTo': 'fr',
-      'notesLayout': 'journal',
-      'comicDefaultWidth': 82,
-      'readStyle': '{"fontSize":1.65,"lineHeight":1.7}',
-      'readTheme':
-          '{"id":13,"backgroundColor":"FFF1E2D3","textColor":"FF16425A","backgroundImagePath":""}',
-      'autoAdjustReadingTheme': false,
-      'font': jsonEncode({'name': 'test', 'path': font, 'label': 'test'}),
-      'bgimg': jsonEncode(
-          {'type': 'localFile', 'path': paper, 'alignment': 'center'}),
-      'codeHighlightTheme': 'github',
-      'pageTurnStyle': 'slide',
-      'pageCurlEnabled': true,
-      'customCSS': 'p {color:green}',
-      'customCSSEnabled': true,
-      'autoTranslateSelection': true,
-      'syncComicFiles': true,
-      'syncAiApiKeys': true,
-      'translateService': 'ai',
-      'ttsService': 'openai',
-      'enableJsForEpub': true,
-    };
-    await File(p.join(old.path, 'anx_shared_prefs.json'))
-        .writeAsString(jsonEncode({
-      '__prefsBackupVersion': 1,
-      for (final e in fields.entries)
-        e.key: {
-          'type': e.value.runtimeType.toString().toLowerCase(),
-          'value': e.value
-        }
-    }));
-    Future<Map> importSettings(List<String> args) async {
-      final r = await Process.run(
-          'dart',
-          [
-            'bin/server.dart',
-            '--data-dir',
-            data,
-            'import',
-            '--from-anx-dir',
-            old.path,
-            ...args
-          ],
-          workingDirectory: 'server');
-      expect(r.exitCode, 0, reason: '${r.stdout} ${r.stderr}');
-      return jsonDecode(r.stdout);
-    }
-
-    final preview = await importSettings(['--dry-run']);
-    expect(preview['errors'], isEmpty);
-    expect(
-        (await importSettings(
-            ['--confirm', preview['fingerprint']]))['applied'],
-        true);
     final original = documentPath, originalUrl = serverUrl;
-    final (server, url) = await startServer('imported-settings');
+    final (server, url) = await startServer('portable-settings');
     serverUrl = url;
     final devices = <_TestDevice>[];
     addTearDown(() async {
@@ -605,11 +537,36 @@ void main() {
       }
     }
 
+    await web.client.uploadAsset('font', font, utf8.encode('synthetic font'));
+    await web.client.uploadAsset('bgimg', paper, utf8.encode('synthetic paper'));
+    await patch('reading', {
+      'readStyle': '{"fontSize":1.65,"lineHeight":1.7}',
+      'readTheme':
+          '{"id":13,"backgroundColor":"FFF1E2D3","textColor":"FF16425A","backgroundImagePath":""}',
+      'autoAdjustReadingTheme': false,
+      'font': jsonEncode({'name': FontModel.cssFamilyForFileName(font)}),
+      'bgimg': jsonEncode({
+        'type': 'localFile',
+        'path': sha256.convert(utf8.encode(paper)).toString(),
+        'alignment': 'center'
+      }),
+      'codeHighlightTheme': 'github',
+      'pageTurnStyle': 'slide',
+      'pageCurlEnabled': true,
+      'customCSS': 'p {color:green}',
+    });
+    await patch(
+        'translation', {'translateTo': 'fr', 'translationRequirements': '保留专名'});
+    await patch('appearance', {'themeMode': 'dark'});
+    await patch('shelf', {'bookshelfListView': true});
+    await patch('notes', {'notesLayout': 'journal'});
+    await patch('comicPdf', {'comicDefaultWidth': 82});
+    await patch('narration', {'ttsRate': .85});
     await start(phone);
     await pull(phone);
     verify(edited: false);
     stdout.writeln(
-        'PASS CLI import, phone reads original style, font, paper, shelf, notes, audio and translation without grants');
+        'PASS phone reads shared style, font, paper, shelf, notes, audio and translation without grants');
     expect((await read('reading'))['pageCurlEnabled'], true);
     expect((await read('translation'))['translationRequirements'], '保留专名');
     await PreferenceAccess.current().setEnabled(PreferenceGroup.reading, false);
@@ -767,6 +724,132 @@ void main() {
       expect(await ReadingDataSync(pc.metaStore).localEdits(kind), isEmpty);
     },
   );
+
+  test(
+      'Web edits require fresh skill consent on native sync and conflict review',
+      () async {
+    final phone = await createDevice('Skill-phone', 'android');
+    addTearDown(() => destroyDevice(phone));
+    final web = await createDevice('Skill-web', 'web');
+    addTearDown(() => destroyDevice(web));
+    SharedPreferences.setMockInitialValues({});
+    await LibraryWorkspace.scheduleCloud(phone.client.config);
+    Future<void> restart() async {
+      LibraryWorkspace.simulateRestart();
+      await Prefs().initPrefs();
+    }
+
+    await restart();
+    addTearDown(() async {
+      SharedPreferences.setMockInitialValues({});
+      await restart();
+    });
+    const kind = ReadingData.skills;
+    final data = ReadingDataSync(phone.metaStore);
+    Future<void> sync() => data.sync(
+          account: ReadingData.account!,
+          kind: kind,
+          client: phone.client,
+          device: phone.client.deviceId,
+          onUploaded: () {},
+          onApplied: () {},
+        );
+    const original = (name: 'Find examples', body: 'Find the first example');
+    await CompanionCatalog.save(skill: true, draft: original);
+    final id = CompanionCatalog.items(skill: true).single.id;
+    final query = {'skill': id};
+    final before = LoadReadingSkill();
+    expect(before.run(query)['method'], original.body);
+    await sync();
+    final list = Uri.parse('$serverUrl/api/reading-data/skills');
+    final url = Uri.parse('$list/$id');
+    final headers = {
+      'Authorization': 'Bearer ${web.client.token}',
+      'Content-Type': 'application/json',
+      'X-Anx-Library': web.client.libraryId,
+      'X-Anx-Generation': web.client.generation,
+    };
+    Future<Map?> visible() async {
+      final response = await http.get(list, headers: headers);
+      expect(response.statusCode, 200);
+      return (jsonDecode(response.body)['items'] as List)
+          .whereType<Map>()
+          .where((m) => m['id'] == id)
+          .firstOrNull;
+    }
+
+    Future<void> edit(String? body) async {
+      final current = await visible();
+      final seen = {
+        ...headers,
+        if (current != null)
+          'x-anx-item-revision': current['revision'] as String,
+      };
+      final response = body == null
+          ? await http.delete(url, headers: seen)
+          : await http.put(url,
+              headers: seen,
+              body: jsonEncode({
+                'data': {'name': original.name, 'body': body}
+              }));
+      expect(response.statusCode, 200, reason: response.body);
+    }
+
+    CatalogItem item() => CompanionCatalog.items(skill: true)
+        .singleWhere((skill) => skill.id == id);
+    expect((await visible())!['data'],
+        {'name': original.name, 'body': original.body});
+    final stale = item();
+    const revised = 'Compare the examples';
+    await edit(revised);
+    await sync();
+    await restart();
+    expect(item().body, revised);
+    expect(item().previous, original);
+    expect(item().enabled, isFalse);
+    expect(CompanionCatalog.skillNames, isNot(contains(original.name)));
+    expect(() => before.run(query), throwsStateError);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+    await expectLater(stale.setEnabled(true), throwsStateError);
+    await item().setEnabled(true);
+    expect(LoadReadingSkill().run(query)['method'], revised);
+    expect(await data.localEdits(kind), isEmpty);
+    await edit(revised);
+    await sync();
+    expect(item().previous, original);
+    expect(LoadReadingSkill().run(query)['method'], revised);
+
+    // Independent edits stay separate until the reader chooses a version.
+    const local = (name: 'Find examples', body: 'Local revision');
+    await CompanionCatalog.save(skill: true, original: item(), draft: local);
+    const remote = 'Independent Web revision';
+    await edit(remote);
+    await sync();
+    final conflict = (await data.pending()).singleWhere((e) => e.id == id);
+    expect(LoadReadingSkill().run(query)['method'], local.body);
+    final other = conflict.versions.heads.values
+        .whereType<String>()
+        .singleWhere((v) => jsonDecode(v)['body'] == remote);
+    await data.resolve(conflict, other);
+    expect(item().body, remote);
+    expect(item().enabled, isFalse);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+    await item().setEnabled(true);
+    await sync();
+    final last = LoadReadingSkill();
+    expect(last.run(query)['method'], remote);
+    final deleted = item();
+    await edit(null);
+    await sync();
+    expect(CompanionCatalog.items(skill: true).any((e) => e.id == id), isFalse);
+    expect(() => last.run(query), throwsStateError);
+    await expectLater(deleted.setEnabled(true), throwsStateError);
+    await edit(remote);
+    await sync();
+    expect(item().enabled, isFalse);
+    expect(item().previous, isNull);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+  });
 
   test('both reading-data interfaces reject unreadable rows before publishing',
       () async {
@@ -3027,42 +3110,18 @@ void main() {
       timeout: const Timeout(Duration(minutes: 4)));
 
   test(
-      'legacy TXT through phone, real web and new desktop survives a second backup',
+      'CLI TXT through phone, real web and new desktop survives backup and restore',
       () async {
-    final old = Directory(p.join(serverTempDir.path, 'old'))..createSync();
-    final data = p.join(serverTempDir.path, 'migration');
-    final src = databaseFactoryFfi;
-    final db = await src.openDatabase(p.join(old.path, 'database7.db'));
-    await db.execute(
-        'CREATE TABLE tb_books (id INTEGER, file_path TEXT, title TEXT, author TEXT, description TEXT, cover_path TEXT)');
+    final data = p.join(serverTempDir.path, 'handoff');
     final assets = {
       'font/书体.otf': 'assets/fonts/SourceHanSerifSC-Regular.otf',
       'bgimg/纸.jpg': 'assets/images/bgimg/bg1.jpg'
     };
     final samples = {
-      '旅途.TXT': '第一章 启程\n起始章节。\n第二章 山中\n手机已读到这里。\n第三章 归来\n网页新想法的原文。',
-      '旅途.txt': '第一章 开篇\n这是另一版本。',
+      '合成行记.TXT': '第一章 启程\n起始章节。\n第二章 山中\n手机已读到这里。\n第三章 归来\n网页新想法的原文。',
+      '合成行记.txt': '第一章 开篇\n这是另一版本。',
       'CON.txt': 'Reserved file name'
     };
-    for (final e in {
-      ...assets.map((k, v) => MapEntry(k, File(v).readAsBytesSync())),
-      ...samples.map((k, v) => MapEntry('file/$k', utf8.encode(v)))
-    }.entries) {
-      final f = File(p.join(old.path, e.key));
-      await f.parent.create(recursive: true);
-      await f.writeAsBytes(e.value);
-    }
-    var i = 0;
-    for (final name in samples.keys) {
-      await db.insert('tb_books', {
-        'id': ++i,
-        'file_path': 'C:\\file\\$name',
-        'title': i == 1 ? '合成行记' : name,
-        'author': '测试',
-        'cover_path': 'cover/missing$i.jpg'
-      });
-    }
-    await db.close();
     Future<String> run(String dir, List<String> args) async {
       final r = await Process.run(
           'dart', ['bin/server.dart', '--data-dir', dir, ...args],
@@ -3071,41 +3130,11 @@ void main() {
       return r.stdout as String;
     }
 
-    final input = ['import', '--from-anx-dir', old.path];
-    final frozen = jsonDecode(
-        File('server/test/fixtures/frozen/export.json').readAsStringSync());
-    final chat = frozen['docs/ai_history.json'].single;
-    chat['bookId'] = 1;
-    final image = File(assets['bgimg/纸.jpg']!).readAsBytesSync();
-    final name = 'img_${sha256.convert(image).toString().substring(0, 16)}.jpg';
-    chat['messages'].add({
-      'type': 'human',
-      'content': {'type': 'image', 'data': 'anx-img-cache://$name'}
-    });
-    await File(p.join(old.path, 'ai_history.json'))
-        .writeAsString(jsonEncode([chat]));
-    final missing = await Process.run(
-        'dart', ['bin/server.dart', '--data-dir', data, ...input, '--dry-run'],
-        workingDirectory: 'server');
-    expect(missing.exitCode, 0, reason: missing.stderr.toString());
-    final missingPreview = jsonDecode(missing.stdout as String);
-    expect(missingPreview['errors'], isEmpty);
-    expect(missingPreview['warnings'], contains(contains('Missing chat images: 1')));
-    expect(missingPreview['aiSessionsImported'], 1);
-    expect(missingPreview['embeddedImages'], 0);
-    expect(Directory(data).existsSync(), false);
-    final attachment = File(p.join(old.path, 'ai_history_images', name));
-    await attachment.parent.create();
-    await attachment.writeAsBytes(image);
-    stdout.writeln(
-        'PASS missing conversation image reported before destination creation');
-    final preview = jsonDecode(await run(data, [...input, '--dry-run']));
-    expect(preview['missingCoverFiles'], hasLength(3));
-    expect(preview['embeddedImages'], 1);
-    expect(Directory(data).existsSync(), false);
-    final applied = jsonDecode(
-        await run(data, [...input, '--confirm', preview['fingerprint']]));
-    expect(applied['applied'], true, reason: applied.toString());
+    for (final sample in samples.entries) {
+      final file = File(p.join(serverTempDir.path, sample.key));
+      await file.writeAsString(sample.value);
+      await run(data, ['import-file', '--file', file.path]);
+    }
     final url = serverUrl;
     final devices = <_TestDevice>[];
     Process? running;
@@ -3116,9 +3145,41 @@ void main() {
       }
       if (running != null) await stopCloudTestServer(running);
     });
-    (running, serverUrl) = await startServer('migration');
+    (running, serverUrl) = await startServer('handoff');
     final digest = md5.convert(utf8.encode(samples.values.first)).toString();
     final key = 'md5:$digest';
+    final seed = await createDevice('upload', 'web');
+    devices.add(seed);
+    for (final e in assets.entries) {
+      await seed.client.uploadAsset(
+          p.dirname(e.key), p.basename(e.key), await File(e.value).readAsBytes());
+    }
+    final image = File(assets['bgimg/纸.jpg']!).readAsBytesSync();
+    final chat = {
+      'id': 'sample-chat',
+      'bookKey': key,
+      'serviceId': 'local',
+      'model': 'test',
+      'updatedAt': 123000,
+      'createdAt': 100000,
+      'completed': true,
+      'customTitle': '合成会话',
+      'messages': [
+        {
+          'type': 'human',
+          'content': {'type': 'text', 'content': '合成问题'}
+        },
+        {'type': 'ai', 'content': '合成回答', 'toolCalls': []},
+        {
+          'type': 'human',
+          'content': {'type': 'image', 'data': base64Encode(image)}
+        }
+      ]
+    };
+    await seed.client.putAiHistory({
+      'baseRevision': (await seed.client.getAiHistory())['revision'],
+      'conversations': [chat]
+    });
     Future<_TestDevice> fresh(String name, String platform) async {
       final dev = await createDevice(name, platform);
       devices.add(dev);
@@ -3162,7 +3223,7 @@ void main() {
       return dev;
     }
 
-    final phone = await fresh('migratePhone', 'android');
+    final phone = await fresh('handoffPhone', 'android');
     await phone.db.update(
         'tb_books',
         {
@@ -3338,7 +3399,7 @@ void main() {
     expect((await resolve({...ref, 'position': 2})).statusCode, 404);
     stdout.writeln(
         'PASS native EPUB citation verified by web against exact passage, stale revision and wrong message refused');
-    final desktop = await fresh('migratePC', 'windows');
+    final desktop = await fresh('handoffPC', 'windows');
     Future<void> checkChat(_TestDevice dev) async {
       final doc = turn(await dev.client.getAiHistory());
       expect(doc['bookKey'], key);
@@ -3365,7 +3426,7 @@ void main() {
     running = null;
     await run(data, ['backup', '--to', '$data-backup']);
     await run('$data-restored', ['restore', '--from', '$data-backup']);
-    (running, serverUrl) = await startServer('migration-restored');
+    (running, serverUrl) = await startServer('handoff-restored');
     final empty = await fresh('emptyPC', 'windows');
     await checkChat(empty);
     expect(empty.client.libraryId, phone.client.libraryId);
@@ -3383,7 +3444,7 @@ void main() {
       skip: Platform.environment['CHROME'] == null || !Platform.isLinux
           ? 'Set CHROME for the local browser integration'
           : false,
-      // Preview, import, serve, backup and restore run nine cold Dart CLIs.
+      // Single-file imports, serve, backup and restore run multiple cold Dart CLIs.
       // Keep individual browser checks and server startup deadlines bounded.
       timeout: const Timeout(Duration(minutes: 12)));
 }

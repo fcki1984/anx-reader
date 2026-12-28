@@ -52,7 +52,7 @@ export function useBookPreferences(book: CloudBook) {
     [enabled, mutation.mutate],
   );
   const message = query.data?.conflict
-    ? '本书设置存在冲突，请先在手机或电脑上处理。'
+    ? '本书设置有不同版本，核对后可继续同步。'
     : mutation.isError
       ? '本书设置未能保存，请核对后重试。'
       : query.isError || query.data?.verified === false
@@ -63,6 +63,7 @@ export function useBookPreferences(book: CloudBook) {
             ? '本书的阅读设置在同一云库共享。'
             : '正在核对本书设置…';
   return {
+    conflicts: query.data?.conflict ? [book.bookKey] : [],
     values: query.data?.values,
     revision: query.data?.revision,
     ready: query.isFetchedAfterMount || query.isError,

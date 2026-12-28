@@ -23,7 +23,7 @@
 | Flutter 对话与同步 | 90 项通过。含[分支请求与重新打开](../test/service/chat_branch_test.dart)、[选择菜单与译名编辑](../test/widgets/chat_branch_picker_test.dart)、会话抽屉、路由、滚动、引文、压缩、书内提问和同步更改检测。用本机模拟模型核对实际请求，另一分支的固定引文、历史图像字节和错误路径的摘要均未发出。 |
 | 临时 Anx Cloud | [3 项专项](../test/service/cloud_sync_test.dart)通过。手机数据目录新增同书两语和另一书，网页接口修改及删除，手机读回后从空白电脑数据目录再取，电脑删除后回看网页。另测版本失效、错误数据、离线删除与修改冲突、历史图片及网页沿旧回复追问。 |
 | 翻译服务 | [模拟服务专项](../server/test/media_test.dart)确认英文、简中请求只带对应词条，没有日文译名时不借用其他语言。 |
-| 旧数据 | [冻结版合成档案](../server/test/legacy_import_test.dart)仍以六类阅读资料核对。旧版译名保存在设备偏好中，不能从不含这些偏好的旧档案恢复。 |
+| 旧数据 | 冻结版合成档案（旧版 `git show 82eec24f:server/test/legacy_import_test.dart`）仍以六类阅读资料核对。旧版译名保存在设备偏好中，不能从不含这些偏好的旧档案恢复。 |
 
 证据目录为工作区外的 `../anx-reader-2.1-review/evidence/phase34/native/`。运行其中的 `recheck.sh` 可复跑上述检查并生成 `branch-menu.png`、`branch-selected.png` 和 `glossary.png`。截图为 Flutter 组件在 390 × 844 逻辑像素下的实际绘制，使用测试字体。首轮临时服务启动曾因检索服务清理方法尚未补齐而失败，修正后重跑通过。相关文件静态分析有 21 条提示，零错误和警告。
 

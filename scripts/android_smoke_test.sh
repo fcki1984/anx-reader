@@ -20,7 +20,7 @@ adb logcat -c
 adb logcat -v threadtime -s flutter AndroidRuntime ActivityManager > android-session.txt &
 LOG_PID=$!
 trap 'kill "$LOG_PID" 2>/dev/null || true' EXIT
-adb install -r "$APK"
+adb install "$APK"
 FLAGS=$(adb shell dumpsys package com.anxcye.anx_reader | grep -E '^ *flags=|^ *pkgFlags=')
 if grep -qw DEBUGGABLE <<< "$FLAGS"; then
   echo "Release APK is debuggable" >&2
@@ -30,6 +30,13 @@ echo "Release APK check passed (DEBUGGABLE absent)"
 # Inspect the installed merged manifest. Media-session notifications are
 # exempt from Android 13's general notification permission.
 manifest="$(adb shell dumpsys package com.anxcye.anx_reader)"
+if [[ -n "${EXPECTED_BUILD:-}" ]]; then
+  grep -Eq "versionCode=${EXPECTED_BUILD}([[:space:]]|$)" <<<"$manifest" || {
+    echo "::error::Signed APK has the wrong build number"
+    exit 1
+  }
+  echo "Android signed clean install: PASS versionCode=$EXPECTED_BUILD"
+fi
 for permission in WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PLAYBACK; do
   grep -qw "android.permission.$permission" <<<"$manifest" || {
     echo "::error::Missing installed permission $permission"
@@ -41,9 +48,9 @@ if grep -qw android.permission.POST_NOTIFICATIONS <<<"$manifest"; then
 else
   echo 'Installed APK uses the media session notification exemption'
 fi
-if [[ "$RUN_PDF_E2E" != "--tts-only" ]]; then
 adb shell am start -W -n com.anxcye.anx_reader/.MainActivity
 
+export RUN_PDF_E2E
 # Wait for Flutter engine, DB init, pdfrx warmup, and UI render while dismissing
 # any emulator system ANR dialogs (e.g. "Pixel Launcher isn't responding").
 python3 - <<'PY'
@@ -184,7 +191,13 @@ def tap_tab(name, xml_path):
 
 # Keep the signed app on the empty dashboard beyond the reported 45–65s
 # disconnect window. Verify it still handles input, not just that a PID exists.
-if ready:
+if not ready or skip_coords is None:
+    raise SystemExit("Expected the first start of a clean installation")
+if not dump_ui("android-first-shelf.xml") or "Import books" not in open("android-first-shelf.xml").read():
+    raise SystemExit("The new reader did not open its bookshelf")
+print("Android signed clean install: PASS welcome and empty shelf")
+
+if os.environ["RUN_PDF_E2E"] != "--tts-only":
     original = adb('shell', 'pidof', APP_PKG, check=True).stdout.strip()
     tap_tab('Statistics', 'android-home-ui-dump.xml' if skip_coords else 'android-ui-dump.xml')
     for index in range(7):
@@ -201,8 +214,6 @@ if ready:
     assert dump_ui('android-returned.xml') and 'Import books' in open('android-returned.xml').read()
     print('Android release dashboard: PASS 70s empty statistics and return to books')
 
-if not ready:
-    print("WARNING: UI dump did not reach labeled Flutter nodes within polling window; checking logcat + screenshot next.")
 PY
 
 PID="$(adb shell pidof com.anxcye.anx_reader | tr -d '\r' || true)"
@@ -296,15 +307,10 @@ if labeled_nodes < 1 and not (splash_exited and fully_drawn):
     )
 PY
 
-# Exercise the signed app before the upgrade suite removes its empty library.
-# The fixture contains only generated pixels.
-PYTHONPATH=scripts python3 -c 'from android_upgrade_test import import_comic; import_comic()'
-
 echo "Android emulator release APK smoke test PASSED!"
 
-if [[ "${TEST_2017_UPGRADE:-false}" == "true" ]]; then
+if [[ "${CHECK_CLOUD:-false}" == "true" ]]; then
   adb shell settings put secure immersive_mode_confirmations confirmed
-  python3 scripts/android_upgrade_test.py stable2017.apk "$APK" "${EXPECTED_VERSION:?}"
   # Never capture the account dialog or authentication traffic in artifacts.
   kill "$LOG_PID"
   wait "$LOG_PID" || true
@@ -314,12 +320,6 @@ if [[ "${TEST_2017_UPGRADE:-false}" == "true" ]]; then
   adb logcat -v threadtime -s flutter AndroidRuntime ActivityManager >> android-session.txt &
   LOG_PID=$!
   trap 'kill "$LOG_PID" 2>/dev/null || true' EXIT
-fi
-
-if [[ "${TEST_READING16_UPGRADE:-false}" == "true" ]]; then
-  python3 scripts/android_upgrade_test.py reading16.apk "$APK" "${EXPECTED_VERSION:?}"
-fi
-
 fi
 
 if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; then
@@ -385,6 +385,22 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     fi
     echo "Android narration sent $command to Anx Reader media session"
   }
+  # A backgrounded Flutter test no longer pumps frames. Fail with the actual
+  # focused window instead of hanging until the workflow is cancelled.
+  check_reader_window() {
+    local stage="$1" focus attempt
+    for attempt in 1 2 3; do
+      focus="$(adb shell dumpsys window </dev/null | grep -E 'mCurrentFocus=|mFocusedApp=' || true)"
+      if grep -Eq 'mCurrentFocus=.*com[.]anxcye[.]anx_reader/.*MainActivity' <<<"$focus"; then
+        echo "Android reader foreground after $stage: $focus"
+        return 0
+      fi
+      sleep 0.4
+    done
+    echo "::error::Reader lost foreground after $stage: $focus" >&2
+    adb shell am force-stop com.anxcye.anx_reader </dev/null
+    return 1
+  }
   # The normal CI suite disables Android animation. Check the real keyboard
   # channel on disposable API 36/37 AVDs before restoring their prior settings.
   motion=false
@@ -436,7 +452,18 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
       echo "API $sdk_int navigation_mode=$(adb shell settings get secure navigation_mode | tr -d '\r' || true)"
     fi
   fi
-  flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
+  # The AVD can stop delivering frames if an activity is dismissed. Bound
+  # both sides of the pipe. Keep the last host action visible on failure.
+  adb() {
+    local rc
+    timeout --kill-after=5s 45s adb "$@" && return 0
+    rc=$?
+    if (( rc == 124 || rc == 137 )); then
+      echo "::error::Timed out on Android $sdk_int during adb ${1:-} ${2:-}" >&2
+    fi
+    return "$rc"
+  }
+  timeout --kill-after=20s 22m flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
     --dart-define="TEST_READER_MOTION=$motion" \
     --dart-define="TEST_BACK_GESTURE=$back_gesture" \
@@ -493,20 +520,21 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
           slow) swipe_ms=760 ;;
           # Cross gesture slop before the system long-press timeout while
           # keeping the short drag below the release velocity of a fling.
-          cancel) swipe_ms=600 ;;
+          cancel|bookcancel) swipe_ms=600 ;;
           *) swipe_ms=240 ;;
         esac
-        if [[ "$stage" =~ ^(fast|slow|cancel)$ ]]; then
+        if [[ "$stage" =~ ^(fast|slow|cancel|bookcancel|bookexit)$ ]]; then
           adb exec-out screencap -p </dev/null > "android-directory-$stage-before.png"
         fi
         adb shell input swipe "$x1" "$y1" "$x2" "$y2" "$swipe_ms" </dev/null
-        case "$stage" in fast|slow|cancel) directory_steps+=" $stage" ;; esac
+        case "$stage" in fast|slow|cancel|bookcancel|bookexit) directory_steps+=" $stage" ;; esac
         echo "API $sdk_int sent real edge back swipe ($x1,$y1 -> $x2,$y2) for $stage"
         sleep 0.5
         adb logcat -d -s CoreBackPreview WindowOnBackDispatcher </dev/null | tail -8 || true
-        if [[ "$stage" =~ ^(fast|slow|cancel)$ ]]; then
+        if [[ "$stage" =~ ^(fast|slow|cancel|bookcancel|bookexit)$ ]]; then
           adb exec-out screencap -p </dev/null > "android-directory-$stage-after.png"
         fi
+        check_reader_window "$stage"
       elif [[ "$motion" == true && "$line" == *"Missing native IME callback"* ]]; then
         adb logcat -d -s ImeTracker InputMethodManager InsetsController </dev/null | grep -E 'show\(|hide\(|onRequest|onFailed|onShown|onHidden|onCancelled' | tail -16 || true
       elif [[ "$motion" == true && "$line" == *ANX_PANEL_IME_DONE* ]]; then
@@ -547,7 +575,7 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         adb shell wm dismiss-keyguard </dev/null
         adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
           -n com.anxcye.anx_reader/.MainActivity </dev/null
-      elif [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* ]]; then
+      elif [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* || "$line" == *ANX_READER_HOME* ]]; then
         if [[ "$line" != *ANX_TTS_SLEEP* ]]; then
           adb shell input keyevent KEYCODE_HOME </dev/null
         else
@@ -589,6 +617,7 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         sleep 1
         adb exec-out screencap -p </dev/null > android-reader-after-back.png
         adb logcat -d -t 300 -s CoreBackPreview WindowOnBackDispatcher InputDispatcher </dev/null | tail -15
+        check_reader_window footnote
       elif [[ "$line" == *ANX_MARKDOWN_TYPE* ]]; then
         adb shell "input text '#'; input keyevent KEYCODE_SPACE; input text A" </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_REPLACE_SOURCE* ]]; then
@@ -610,7 +639,7 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
       fi
     done
     if [[ "$back_gesture" == true ]]; then
-      if [[ "$directory_steps" != " begin fast slow cancel page pass done" ]]; then
+      if [[ "$directory_steps" != " begin fast slow cancel page bookcancel bookexit pass done" ]]; then
         echo "::error::API $sdk_int incomplete directory checks:$directory_steps" >&2
         exit 1
       fi

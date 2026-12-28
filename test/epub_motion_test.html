@@ -13,7 +13,7 @@ async function until(test, message) {
 
 // Exercise the production bridge with a small two-chapter EPUB. Add ?bundle
 // to force the packaged loader even on recent Chromium versions.
-function epub(dir) {
+function epub(dir, fixed = false) {
   const section = name => '<html xmlns="http://www.w3.org/1999/xhtml" dir="' + dir +
     '"><head/><body>' + Array.from({length: 100}, (_, i) =>
       '<p>' + name + i + '. Follow the path from the river to the village.</p>').join('') + '</body></html>'
@@ -22,6 +22,14 @@ function epub(dir) {
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
     'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="' + dir + '"><itemref idref="a"/><itemref idref="b"/></spine></package>',
     'a.xhtml': section('First'), 'b.xhtml': section('Second')
+  }
+  if (fixed) {
+    files['book.opf'] = files['book.opf'].replace('<metadata/>',
+      '<metadata><meta property="rendition:layout">pre-paginated</meta></metadata>')
+    for (const name of ['a.xhtml', 'b.xhtml']) {
+      files[name] = files[name].replace('<head/>',
+        '<head><meta name="viewport" content="width=200,height=600"/></head>')
+    }
   }
   const header = (size, magic) => { const d = new DataView(new ArrayBuffer(size)); d.setUint32(0, magic, true); return d }
   const body = [], directory = []
@@ -39,7 +47,7 @@ function epub(dir) {
 }
 
 const bundle = new URLSearchParams(location.search).has('bundle')
-async function load(url, initialCfi = '', pageTurnStyle = 'slide') {
+async function load(url, initialCfi = '', pageTurnStyle = 'slide', fixed = false) {
   const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
   const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle,maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
   const params = {importing:false,url,initialCfi,style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
@@ -58,8 +66,27 @@ async function load(url, initialCfi = '', pageTurnStyle = 'slide') {
   win.document.close()
   await until(() => events.some(e => e.name === 'onLoadEnd'), 'reader startup')
   const view = win.reader.view, r = view.renderer
-  check(view.lastLocation?.cfi && r.pages > 6, 'missing initial readable page')
+  if (fixed) check(view.isFixedLayout, 'expected fixed pages')
+  else check(view.lastLocation?.cfi && r.pages > 6, 'missing initial readable page')
   return { win, view, r, events, frame }
+}
+
+// A zero user margin must still keep the last line above Android navigation.
+// The paper and the WebView stay full height, including with vertical text.
+async function navigationInset({ win, view, r }) {
+  const size = win.innerHeight
+  const area = view.isFixedLayout ? r : r.shadowRoot.querySelector('#container')
+  win.changeStyle({ topMargin: 0, bottomMargin: 0, sideMargin: 0 })
+  for (const inset of [24, 48, 0]) {
+    win.changeStyle({ navigationInset: inset })
+    await until(() => Math.abs(area.getBoundingClientRect().bottom - (size - inset)) < 1,
+      'navigation inset ' + inset + ' did not match the page')
+    check(win.innerHeight === size, 'navigation inset resized the WebView')
+    if (!view.isFixedLayout) {
+      const paper = r.shadowRoot.querySelector('#background')
+      check(paper.getBoundingClientRect().height === size, 'paper was shortened')
+    }
+  }
 }
 
 function finger(r, rtl = false) {
@@ -180,6 +207,7 @@ async function scrollReturn(url) {
   check(view.lastLocation.cfi === cfi && Math.abs(r.start - offset) <= 1, 'drawer reset scroll origin')
   await r.next()
   check(r.start > offset, 'new scroll after closing drawer')
+  await navigationInset({ win, view, r })
   frame.remove()
 }
 
@@ -333,6 +361,7 @@ try {
     if (!rtl) await scrollReturn(url)
     const ctx = await load(url)
     const origin = await turns(ctx, rtl)
+    await navigationInset(ctx)
     ctx.frame.remove()
     const reopened = await load(url, origin)
     const { r, view, win, frame } = reopened
@@ -356,10 +385,16 @@ try {
       fire('move', 120, 60)
       fire('end', 120, 60)
       check(r.vertical && r.page === 2 && view.lastLocation.range.toString(), 'vertical drag')
+      await navigationInset(reopened)
     }
     frame.remove()
     URL.revokeObjectURL(url)
   }
+  const fixed = epub('ltr', true)
+  const fixedReader = await load(fixed, '', 'slide', true)
+  await navigationInset(fixedReader)
+  fixedReader.frame.remove()
+  URL.revokeObjectURL(fixed)
   document.body.innerText = 'PASS EPUB turns, chapter recovery, seeks, selection, bookmarks and motion ' +
     (bundle ? 'bundle' : 'source')
 } catch (error) {

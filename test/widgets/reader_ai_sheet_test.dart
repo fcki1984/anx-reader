@@ -85,7 +85,8 @@ void main() {
     return original;
   }
 
-  testWidgets('Windows first Escape restores the chat draft, second closes',
+  testWidgets(
+      'Windows keeps the chat height and draft on first Escape, second closes',
       (t) async {
     var closes = 0;
     final original = await showDesktopChat(t, () => closes++);
@@ -107,11 +108,11 @@ void main() {
     await t.tap(field);
     await t.pumpAndSettle();
     expect(editor.focusNode.hasPrimaryFocus, isTrue);
-    expect(t.getTopLeft(grip).dy, 0);
+    expect(t.getTopLeft(grip).dy, 400);
     await t.enterText(field, draft);
     await t.pumpAndSettle();
     expect(t.view.viewInsets.bottom, 0);
-    expect(t.getTopLeft(grip).dy, 0);
+    expect(t.getTopLeft(grip).dy, 400);
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(closes, 0);
@@ -153,7 +154,7 @@ void main() {
       await t.pumpAndSettle();
       expect(editor.selectionOverlay?.toolbarIsVisible, isFalse);
       expect(editor.widget.focusNode.hasPrimaryFocus, isTrue);
-      expect(t.getTopLeft(grip).dy, 0);
+      expect(t.getTopLeft(grip).dy, 400);
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
       expect(t.getTopLeft(grip).dy, 400);
@@ -269,11 +270,14 @@ void main() {
 
       expectCaretVisible(size.height);
       ReaderKeyboard.motion.value = (upper: upper, visible: null);
+      var expanded = false;
       for (final fraction in [.05, .3, .65, 1.0, .72, .86, 1.0]) {
+        if (fraction == 1) expanded = true;
         final height = upper * fraction;
         t.view.viewInsets = FakeViewPadding(bottom: height);
         await t.pump(const Duration(milliseconds: 16));
-        expect(t.getTopLeft(grip).dy, closeTo(initial * (1 - fraction), .1));
+        expect(t.getTopLeft(grip).dy,
+            closeTo(expanded ? 0 : initial * (1 - fraction), .1));
         expect(t.getBottomLeft(find.byType(ComposerScrollView)).dy,
             closeTo(size.height - height, .1));
         expect(t.getRect(source), original);
@@ -292,7 +296,8 @@ void main() {
         final height = upper * fraction;
         t.view.viewInsets = FakeViewPadding(bottom: height);
         await t.pump(const Duration(milliseconds: 8));
-        expect(t.getTopLeft(grip).dy, closeTo(initial * (1 - fraction), .1));
+        expect(t.getTopLeft(grip).dy, 0);
+        expectCaretVisible(size.height - height);
         expect(t.getBottomLeft(find.byType(ComposerScrollView)).dy,
             closeTo(size.height - height, .1));
       }
@@ -342,7 +347,7 @@ void main() {
         await t.pumpAndSettle();
         await closed;
         expect(evidence, findsNothing);
-        expect(t.getTopLeft(grip).dy, initial);
+        expect(t.getTopLeft(grip).dy, 0);
         expect(state.inputController.text, draft);
         expect(find.text(quote), findsNWidgets(2));
         expect(t.getRect(source), original);

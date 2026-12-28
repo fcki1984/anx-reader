@@ -135,3 +135,15 @@ it('distinguishes an unread page from no match, caps at 200 and ignores cancelle
   );
   expect(state).toEqual({ attempted: 1, failed: [], hits: [] });
 });
+
+it('keeps literal PDF hit and excerpt offsets in the original UTF-16 text', async () => {
+  const page = 'İ 🏮 One [word]? then ' + 'x'.repeat(40) + ' two [WORD]?';
+  await scanPdf('[word]?', 1, async () => page, () => true, ({ hits }) => {
+    expect(hits.map((hit) => hit.matchIndex)).toEqual([page.indexOf('[word]?'), page.indexOf('[WORD]?')]);
+    for (const hit of hits) {
+      expect(hit.snippet.slice(hit.snippetOffset, hit.snippetOffset + 7)).toBe(
+        page.slice(hit.matchIndex, hit.matchIndex + 7),
+      );
+    }
+  });
+});

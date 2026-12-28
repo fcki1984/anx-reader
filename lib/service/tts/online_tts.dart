@@ -79,6 +79,12 @@ class _Transport {
     return _sync();
   }
 
+  Future<void> applyPlaybackRate(AudioPlayer player) async {
+    if (backend case CloudTtsProvider cloud when cloud.rateOnPlayer) {
+      await player.setPlaybackRate(cloud.speed.clamp(0.25, 2.0));
+    }
+  }
+
   Future<void> _sync({bool start = false}) {
     final clip = _clip;
     final player = _player;
@@ -89,7 +95,10 @@ class _Transport {
       if (cancelled || clip.isCompleted || _clip != clip) return;
       if (_paused == null) {
         checkConfig();
-        if (start || player.state != PlayerState.playing) await player.resume();
+        if (start || player.state != PlayerState.playing) {
+          await player.resume();
+          if (!cancelled && !clip.isCompleted) await applyPlaybackRate(player);
+        }
       } else if (player.state == PlayerState.playing) {
         await player.pause();
       }
@@ -168,6 +177,7 @@ class OnlineTts extends BaseTts {
   static const _capacity = 5;
   static const _maxRetries = 2;
   final _buffer = <TtsSegment>[];
+  double? _bufferedCloudRate;
   _Transport? _run;
   _Transport? _sample;
   String? _currentVoiceText;
@@ -234,6 +244,7 @@ class OnlineTts extends BaseTts {
   set rate(double rate) {
     if (backend case CloudTtsProvider cloud) {
       cloud.speed = rate;
+      if (cloud.rateOnPlayer) return;
     } else {
       Prefs().ttsRate = rate;
     }
@@ -338,6 +349,13 @@ class OnlineTts extends BaseTts {
   /// that exact cursor, so its prefix is already buffered, even without CFIs.
   /// Never key by text or retain a growing history of played positions.
   Future<void> _fill(_Transport run, String? current) async {
+    if (backend case CloudTtsProvider(rateOnPlayer: false)
+        when _bufferedCloudRate != rate) {
+      // A synced edit bypasses the slider, so invalidate the old lookahead
+      // before advancing to the next sentence as well.
+      _buffer.clear();
+      _bufferedCloudRate = rate;
+    }
     if (_buffer.length > _capacity ~/ 2) return;
     // A jump is often followed by another one. Synthesize only the target
     // until the reader has actually listened to that sentence.
@@ -532,6 +550,7 @@ class OnlineTts extends BaseTts {
       run.checkConfig();
       final complete = previewPlayer.onPlayerComplete.first;
       await previewPlayer.play(BytesSource(bytes, mimeType: 'audio/mp3'));
+      await run.applyPlaybackRate(previewPlayer);
       await complete;
     } finally {
       await previewPlayer.dispose();

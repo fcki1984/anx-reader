@@ -6,6 +6,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
 import 'package:anx_reader/widgets/reading_page/toc_outline.dart';
 import 'package:flutter/material.dart';
@@ -179,11 +180,13 @@ class ReadingPanes extends StatelessWidget {
   const ReadingPanes(
       {super.key,
       required this.primary,
+      this.panelBelow = false,
       this.reference,
       this.toolbar,
       this.onPrimary,
       this.onReference});
   final Widget primary;
+  final bool panelBelow;
   final Widget? reference;
   final Widget? toolbar;
   final VoidCallback? onPrimary, onReference;
@@ -193,13 +196,23 @@ class ReadingPanes extends StatelessWidget {
         final wide = box.maxWidth >= 640 &&
             (box.maxWidth > box.maxHeight || box.maxWidth >= 900);
         final colors = Theme.of(context).colorScheme;
+        Widget pane(Widget child, {bool aboveReference = false}) {
+          if (!readerUsesNavigationInset) return child;
+          return MediaQuery.removeViewPadding(
+            context: context,
+            removeBottom: panelBelow || aboveReference,
+            child: child,
+          );
+        }
         return Flex(
           direction: wide ? Axis.horizontal : Axis.vertical,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
                 child: Listener(
-                    onPointerDown: (_) => onPrimary?.call(), child: primary)),
+                    onPointerDown: (_) => onPrimary?.call(),
+                    child: pane(primary,
+                        aboveReference: reference != null && !wide))),
             if (reference != null) ...[
               if (wide)
                 VerticalDivider(
@@ -215,7 +228,7 @@ class ReadingPanes extends StatelessWidget {
                             color: colors.surfaceContainerHigh,
                             child: SafeArea(
                                 top: wide, bottom: false, child: toolbar!)),
-                      Expanded(child: reference!),
+                      Expanded(child: pane(reference!)),
                     ]),
               )),
             ],

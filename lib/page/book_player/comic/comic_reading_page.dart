@@ -7,6 +7,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
+import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
@@ -99,8 +100,11 @@ class _ComicSettingsState extends State<ComicSettings> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(l.comicReadingDefaults,
-                  style: Theme.of(context).textTheme.titleLarge),
+              // Windows already labels the defaults pane in its app bar.
+              if (book != null ||
+                  Theme.of(context).platform != TargetPlatform.windows)
+                Text(l.comicReadingDefaults,
+                    style: Theme.of(context).textTheme.titleLarge),
               if (book == null) ...[
                 const SizedBox(height: 16),
                 ExcludeSemantics(
@@ -370,7 +374,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
   @override
   void initState() {
     super.initState();
-    ReaderSystemBars.enter(this, immersive: true);
+    ReaderSystemBars.enter(this, immersive: Prefs().hideStatusBar);
     _readPreferences();
     _open();
   }
@@ -872,7 +876,14 @@ class _ComicViewportState extends State<_ComicViewport>
         if (!mounted) return;
         ReaderRoute.markReady(context);
         if (!widget.strip) {
-          widget.onProgress(_index + 1, widget.initialFraction);
+          // A paired screen looks identical from either anchor. Count the
+          // final page only once the committed viewport has painted both
+          // portraits. Neither a neighbour preview nor a failed scan counts.
+          final lastPair = widget.partner == widget.images.length &&
+              _first.portrait &&
+              _other?.portrait == true;
+          widget.onProgress(lastPair ? widget.images.length : _index + 1,
+              lastPair ? 0 : widget.initialFraction);
         }
       });
     }
@@ -893,6 +904,8 @@ class _ComicViewportState extends State<_ComicViewport>
   @override
   void dispose() {
     _single?.cancel();
+    // A held pointer can outlive this viewport across rotation or a jump.
+    _start = null;
     _offset.dispose();
     _first.removeListener(_ready);
     _other?.removeListener(_ready);
@@ -940,10 +953,14 @@ class _ComicViewportState extends State<_ComicViewport>
       _dragging = true;
       return;
     }
-    _offset.stop();
+    _start = !widget.strip && !_zoomed && !ReaderBackEdges.contains(context, event)
+        ? event.localPosition
+        : null;
+    // Only a new page drag can take over a settling turn. Android can
+    // cancel an edge contact without ever giving the pager a release.
+    if (_start != null) _offset.stop();
     _origin = _offset.value;
     _dragging = _origin != 0;
-    _start = !widget.strip && !_zoomed ? event.localPosition : null;
   }
 
   void _tapUp(TapUpDetails event) {
@@ -1016,7 +1033,9 @@ class _ComicViewportState extends State<_ComicViewport>
     if (MediaQuery.disableAnimationsOf(context) && _offset.isAnimating) {
       _offset.stop();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _pointers.isEmpty) _finishTurn();
+        // A system-edge contact does not own the pager. Pinch or zoom
+        // cancels the turn by clearing the offset instead.
+        if (mounted && _start == null && _offset.value != 0) _finishTurn();
       });
     }
   }

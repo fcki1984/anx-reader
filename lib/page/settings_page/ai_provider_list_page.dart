@@ -140,6 +140,7 @@ class AiProviderListPage extends ConsumerWidget {
                       Switch(
                         value: provider.enabled,
                         onChanged: (value) {
+                          if (CloudAi.active) return;
                           if (!value) {
                             _confirmStop(context, ref, provider, delete: false);
                           } else {
@@ -152,6 +153,7 @@ class AiProviderListPage extends ConsumerWidget {
                       PopupMenuButton<_ProviderAction>(
                         key: ValueKey('provider-actions:${provider.id}'),
                         onSelected: (action) {
+                          if (CloudAi.active) return;
                           if (action == _ProviderAction.delete) {
                             _confirmStop(context, ref, provider);
                           } else {
@@ -178,11 +180,12 @@ class AiProviderListPage extends ConsumerWidget {
                     ],
                   ),
                   onTap: () async {
+                    if (CloudAi.active) return;
                     await Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (context) =>
-                            AiProviderDetailPage(providerId: provider.id),
+                        builder: (context) => AiProviderDetailPage(
+                            providerId: provider.id, preset: provider),
                       ),
                     );
                   },
@@ -245,7 +248,7 @@ class AiProviderListPage extends ConsumerWidget {
         ],
       ),
     );
-    if (choice == null || !context.mounted) return;
+    if (choice == null || !context.mounted || CloudAi.active) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -261,6 +264,7 @@ class AiProviderListPage extends ConsumerWidget {
     AiProvider provider, {
     bool delete = true,
   }) async {
+    if (CloudAi.active) return;
     final l10n = L10n.of(context);
     final providers = ref.read(aiProvidersProvider);
     final chat = aiDestination(providers, AiScenario.chat);
@@ -324,7 +328,7 @@ class AiProviderListPage extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true && context.mounted) {
+    if (confirmed == true && context.mounted && !CloudAi.active) {
       final editor = ref.read(aiProvidersProvider.notifier);
       if (delete) {
         editor.deleteProvider(provider.id);

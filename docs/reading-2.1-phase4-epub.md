@@ -35,9 +35,10 @@ export PATH=/tmp/flutter/bin/cache/dart-sdk/bin:/tmp/flutter/bin:$PATH
 (cd web_client && node_modules/.bin/tsc --noEmit && node_modules/.bin/vitest run src/__tests__/{epub-phase4.test.ts,reader-handoff.test.tsx,web_client.test.ts,reading-outbox.test.tsx})
 PLAYWRIGHT=/tmp/curl170/node_modules/playwright-core/index.js CHROME=/tmp/chromium EVIDENCE="$ev" node scripts/cloud_browser_epub.mjs
 PLAYWRIGHT="$review/work/pdf/node_modules/playwright-core/index.mjs" CHROME="$review/work/pdf/chromium" EVIDENCE="$ev/158" node scripts/cloud_browser_epub.mjs
-(cd server && dart analyze test/epub_handoff_test.dart && dart test -r expanded test/epub_handoff_test.dart test/legacy_import_test.dart --name 'missing chat image|damaged local attachment')
+(cd server && dart analyze test/epub_handoff_test.dart && dart test -r expanded test/epub_handoff_test.dart)
 mkdir -p "$ev/handoff"
-CHROME=/tmp/chromium EVIDENCE="$ev/handoff" flutter test --no-pub -r expanded test/service/cloud_sync_test.dart --plain-name 'legacy TXT through phone'
+# 2.1.1 起使用当前的日常导入，保留跨端和空目录恢复对照。
+CHROME=/tmp/chromium EVIDENCE="$ev/handoff" flutter test --no-pub -r expanded test/service/cloud_sync_test.dart --plain-name 'CLI TXT through phone'
 ```
 
 [网页专项脚本](../scripts/cloud_browser_epub.mjs)和[七项新增单测](../web_client/src/__tests__/epub-phase4.test.ts)可单独复查。四个单测文件共 31 项通过，TypeScript 检查通过。复核中验证了两个反例。退出聚焦后有时只返回一个位置点，区间判断会漏掉该处书签，现同时核对起点相等。旧脚本只发 mouseup 不触发真实桥接，改用引擎实际监听的 pointerup。详见 `bookmark-before.log`、`bookmark-cfi.log` 和 `mouseup-fixture.log`。

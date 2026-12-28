@@ -96,6 +96,7 @@ try {
   });
   page.on('response', async (res) => {
     const { pathname } = new URL(res.url());
+    if (pathname === '/api/ai/attachment' && !res.ok()) errors.push('attachment ' + res.status());
     if (pathname.startsWith('/api/ai/') && (!res.ok() || process.env.DETAIL))
       console.log(res.status(), pathname, res.ok() ? '' : (await res.text().catch(() => '')).slice(0, 100));
   });
@@ -230,9 +231,10 @@ try {
       const v = f.contentWindow.reader.view;
       return { cfi: v.lastLocation.cfi, text: v.lastLocation.range.toString().replace(/\s/g, '') };
     });
-  const send = async (expected) => {
+  const send = async (expected, question = '请描述这张截图。') => {
     const count = hits.length;
-    await inside.fill('请描述这张截图。');
+    await inside.fill(question);
+    assert(await page.getByTestId('inbook-ai-send-btn').isEnabled());
     // The response can already be in the database while the last SSE
     // packet is still on the wire. Let this send finish before closing.
     const streamFinished = page.waitForEvent('requestfinished', (request) =>
@@ -242,7 +244,9 @@ try {
     await streamFinished;
     await page.getByTestId('inbook-ai-send-btn').waitFor();
     await wait(() => hits.length === count + 1);
-    assert(JSON.stringify(hits.at(-1)).includes(expected.split(',')[1]));
+    const wire = JSON.stringify(hits.at(-1));
+    assert.equal(wire.split(expected.split(',')[1]).length, 2);
+    assert(wire.includes(question || '已附图片'));
     await wait(async () =>
       page
         .getByAltText('对话附图')
@@ -250,10 +254,15 @@ try {
         .evaluate((img) => img.naturalWidth > 200),
     );
     await wait(async () => (await selected.count()) === 0);
-    await wait(
-      async () =>
-        (await read('ai/sessions')).sessions.filter((s) => s.messages.length === 2).length === count + 1,
-    );
+    await wait(async () => {
+      const completed = (await read('ai/sessions')).sessions.filter((s) => s.messages.length === 2);
+      if (completed.length !== count + 1) return false;
+      const image = page.getByAltText('对话附图').first();
+      const ref = new URL(await image.getAttribute('src'), url).searchParams;
+      return completed.some((session) => session.id === ref.get('sessionId') &&
+        session.revision === Number(ref.get('revision'))) && await image.evaluate((img) => img.naturalWidth > 200);
+    });
+    console.log('PASS the displayed attachment resolves to the completed session revision');
     assert(!JSON.stringify(await read('ai/sessions')).includes(expected.split(',')[1]));
   };
   await page.waitForFunction(
@@ -447,16 +456,20 @@ try {
   await button('替换附图').click();
   assert.equal(await selected.getAttribute('src'), page3);
   assert.equal(hits.length, 1);
-  await send(page3);
+  await send(page3, '');
   assert(!JSON.stringify(hits.at(-1)).includes(page1.split(',')[1]));
   console.log(
-    'PASS PDF first page and scan-only page differ, discard preserves draft, replace and send selected original only',
+    'PASS PDF first page and scan-only page differ, discard preserves draft, replace and send selected original alone without typing',
   );
   await page.setViewportSize({ width: 390, height: 800 });
   await delay(600);
   assert.equal(await capture(), page3);
   await snap('pdf-mobile');
   await button('放弃').click();
+  const { checkBookSessions } = await import('./cloud_browser_book_sessions.mjs');
+  await checkBookSessions({ page, api, read, headers, key, epubKey, wait, snap, open, ai, hits });
+  const { checkModelHistory } = await import('./cloud_browser_model_history.mjs');
+  await checkModelHistory({ page, browser, password, url, api, read, headers, epubKey, wait, snap, open, ai, hits });
   assert.deepEqual(errors, []);
   console.log('PASS mobile PDF matches desktop, no external traffic, no uncaught errors');
 } catch (e) {

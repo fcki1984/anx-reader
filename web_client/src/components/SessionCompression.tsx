@@ -1,0 +1,329 @@
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Minimize2, X } from 'lucide-react';
+import { api, ApiError, libraryStorageKey } from '../api/client';
+import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
+import {
+  cancelSessionCompression,
+  compressionOptions,
+  compressionPaused,
+  compressionStatus,
+  compressionVersion,
+  preparedSummary,
+  resetSessionCompression,
+  watchCompression,
+  type CompressionModel,
+} from '../api/compaction';
+import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
+import { clearBranchSummary, compressBranch, summaryBoundary, visibleMessages } from '../api/context';
+import type { AiSession } from '../api/types';
+import { CompressionSettings, RecalledTurns } from './CompressionSettings';
+
+type Props = {
+  session: AiSession;
+  tip?: number;
+  model: CompressionModel;
+  disabled: boolean;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  saved: (session: AiSession, notice: string) => void;
+  conflict: () => void;
+};
+
+export function SessionCompression(props: Props) {
+  const [open, setOpen] = useState(false);
+  const { session, tip, disabled, busy } = props;
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled || busy || session.readOnly}
+        onClick={() => setOpen(true)}
+        className="flex h-8 items-center justify-self-start gap-1 rounded-xl border px-2.5 text-[12px]"
+        style={{ borderColor: 'var(--anx-outline-variant)' }}
+        title="查看摘要、暂停自动压缩或重新生成"
+      >
+        <Minimize2 size={13} />
+        压缩上下文
+      </button>
+      {open &&
+        !disabled &&
+        createPortal(
+          <Panel
+            key={JSON.stringify([session.id, tip, session.revision])}
+            {...props}
+            close={() => setOpen(false)}
+          />,
+          document.body,
+        )}
+    </>
+  );
+}
+
+function Panel({
+  session,
+  tip,
+  model,
+  busy,
+  setBusy,
+  saved,
+  conflict,
+  close,
+}: Props & { close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const working = useRef(false);
+  const [error, report] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const client = useQueryClient();
+  const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
+  useSyncExternalStore(watchCompression, compressionVersion);
+  const settings = compressionOptions();
+  const enabled = useSceneEnabled('chat');
+  const route = compressionRoute(services.data, model, settings);
+  const messages = visibleMessages(session.messages, tip);
+  const boundary = summaryBoundary(messages, session.contextSummary);
+  const checkpoint = preparedSummary(session, tip);
+  const paused = compressionPaused(session.id);
+  const status = compressionStatus(session, tip);
+  const previous = messages.at(-1)?.usage?.inputTokens;
+  const allow =
+    !busy &&
+    (enabled || !!settings.route) &&
+    !status.automatic &&
+    !!route.model &&
+    !services.isFetching &&
+    !services.isError &&
+    services.data?.revision != null;
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => {
+      element.close();
+      if (working.current) {
+        working.current = false;
+        cancelSessionCompression(session.id);
+        setBusy(false);
+      }
+    };
+  }, [session.id, setBusy]);
+
+  async function run(action: 'clear' | 'compress' | 'rebuild') {
+    if (working.current || (action !== 'clear' && !allow)) return;
+    if (action !== 'clear' && JSON.stringify(settings) !== JSON.stringify(compressionOptions())) {
+      report('压缩设置已在别处更新，请核对后继续。');
+      return;
+    }
+    const scope = libraryStorageKey('chat');
+    working.current = true;
+    setBusy(true);
+    report('');
+    try {
+      const result =
+        action === 'clear'
+          ? await clearBranchSummary(session, tip)
+          : await compressBranch(session, tip, {
+              providerId: model.providerId,
+              model: model.model,
+              configRevision: services.data?.revision,
+              rebuild: action === 'rebuild',
+            });
+      if (libraryStorageKey('chat') !== scope) return;
+      if (result) {
+        client.setQueriesData<{ sessions: AiSession[] }>(
+          { queryKey: ['aiSessions'] },
+          (old) =>
+            old && {
+              ...old,
+              sessions: old.sessions.map((s) =>
+                s.id === session.id && s.revision === session.revision ? result.session : s,
+              ),
+            },
+        );
+        void client.invalidateQueries({ queryKey: ['aiSessions'] });
+      }
+      if (!working.current) return;
+      saved(
+        result?.session ?? session,
+        action === 'clear'
+          ? '已清除摘要并丢弃临时结果，历史原文已保留。'
+          : '已压缩当前分支的早期对话，历史原文已保留。',
+      );
+      close();
+    } catch (e) {
+      if (!working.current) return;
+      if (e instanceof ApiError && e.code === 'conversation_changed') {
+        void client.invalidateQueries({ queryKey: ['servicesConfig'] });
+        void client.invalidateQueries({ queryKey: ['aiSessions'] });
+        conflict();
+        close();
+      } else if (e instanceof DOMException && e.name === 'AbortError') {
+        report('已停止压缩，原文和此前的摘要仍保留。');
+      } else report(e instanceof Error ? e.message : '压缩未完成，原文已保留。');
+    } finally {
+      if (working.current) {
+        working.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="anx-panel m-auto max-h-[90dvh] w-[min(94vw,540px)] space-y-3 overflow-auto p-4 text-sm leading-relaxed [overflow-wrap:anywhere] backdrop:bg-black/40"
+      aria-label="会话压缩"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">会话压缩</h2>
+        <button type="button" aria-label="关闭会话压缩" className="p-2" onClick={close} disabled={busy}>
+          <X size={18} />
+        </button>
+      </div>
+      <div>
+        <p>
+          压缩模型 ·{' '}
+          {services.isFetching
+            ? '正在核对…'
+            : services.isError
+              ? '读取失败'
+              : (route.model ?? '不可用，请核对模型和地址')}
+        </p>
+        <p>会话预算 · {route.budget ? route.budget + ' tokens' : '未配置对话模型'}</p>
+        {!enabled && <p role="status">{sceneOff('chat')} 自动压缩已暂停。{!settings.route && '压缩模型跟随对话，手动压缩也已暂停。'}</p>}
+        <p>
+          当前分支文本约 {compressionSize(messages, checkpoint ?? session.contextSummary)} tokens
+          {previous ? '，上轮实际输入 ' + previous + ' tokens' : ''}
+        </p>
+        <p>
+          自动压缩在占用达到 {settings.trigger}% 时触发，目标 {settings.release}%，至少保留最近{' '}
+          {settings.recent} 轮。
+        </p>
+      </div>
+      <div className="rounded-xl border p-3">
+        <p role="status">
+          {status.automatic
+            ? '后台正在压缩…'
+            : paused
+              ? '本会话已暂停自动压缩'
+              : settings.enabled
+                ? '已启用自动压缩'
+                : '本书库未开启自动压缩'}
+        </p>
+        {status.failed && <p>上次后台压缩未完成，原文和此前的摘要仍保留。</p>}
+        <label className="my-1 flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={paused}
+            disabled={busy}
+            onChange={(e) => {
+              report('');
+              try {
+                resetSessionCompression(session.id, e.target.checked);
+              } catch {
+                report('浏览器无法保存暂停状态。');
+              }
+            }}
+          />
+          暂停本会话自动压缩
+        </label>
+        <p className="text-xs">暂停在本浏览器的当前书库生效，丢弃待保存结果。已保存的摘要仍会使用。</p>
+      </div>
+      <RecalledTurns sessionId={session.id} messages={messages} />
+      {boundary >= 0 ? (
+        <section>
+          <h3 className="font-semibold">
+            已保存的摘要 · 覆盖前 {messages.slice(0, boundary + 1).filter((m) => m.role === 'user').length} 轮
+          </h3>
+          <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">
+            {session.contextSummary?.text}
+          </p>
+        </section>
+      ) : (
+        <p>
+          {session.contextSummary ? '已有摘要不适用于当前分支，本次不会使用。' : '当前分支尚未保存摘要。'}
+        </p>
+      )}
+      {checkpoint && (
+        <section>
+          <h3 className="font-semibold">临时摘要 · 下一问发送时保存</h3>
+          <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">{checkpoint.text}</p>
+        </section>
+      )}
+      {(boundary >= 0 || checkpoint || status.automatic || (settings.enabled && !paused)) &&
+        (confirmClear ? (
+          <div className="space-y-2 rounded-xl border p-3">
+            <p>
+              清除当前分支使用的摘要，并丢弃本浏览器内此会话待保存的结果。共用该摘要的分支也会恢复使用原文。
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              className="mr-4 font-semibold"
+              onClick={() => void run('clear')}
+            >
+              确认清除
+            </button>
+            <button type="button" disabled={busy} onClick={() => setConfirmClear(false)}>
+              取消
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="rounded-lg border px-3 py-1.5"
+            disabled={busy}
+            onClick={() => setConfirmClear(true)}
+          >
+            {boundary >= 0 || checkpoint ? '清除摘要' : '丢弃待保存结果'}
+          </button>
+        ))}
+      <fieldset className="min-w-0" disabled={busy}>
+        <CompressionSettings embedded />
+      </fieldset>
+      <p>手动压缩会调用以上模型，可能产生费用。保留最近一轮和全部历史原文，重新生成时只用当前分支原文。</p>
+      {!canCompress(messages) && <p>没有可压缩的完整早期问答。</p>}
+      {error && <p role="alert">{error}</p>}
+      {busy ? (
+        <p role="status">
+          正在处理…
+          {status.manual && (
+            <button type="button" className="px-3" onClick={() => cancelSessionCompression(session.id)}>
+              停止压缩
+            </button>
+          )}
+        </p>
+      ) : (
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className="rounded-lg px-3 py-2" onClick={close}>
+            关闭
+          </button>
+          {(boundary >= 0 || checkpoint) && (
+            <button
+              type="button"
+              disabled={!allow || !canCompress(messages)}
+              className="rounded-lg border px-3 py-2 disabled:opacity-50"
+              onClick={() => void run('rebuild')}
+            >
+              从原文重新生成
+            </button>
+          )}
+          {canCompress(messages.slice(boundary + 1)) && (
+            <button
+              type="button"
+              disabled={!allow}
+              className="rounded-lg bg-[var(--anx-primary)] px-3 py-2 text-[var(--anx-on-primary)] disabled:opacity-50"
+              onClick={() => void run('compress')}
+            >
+              {boundary >= 0 ? '继续压缩' : '立即压缩'}
+            </button>
+          )}
+        </div>
+      )}
+    </dialog>
+  );
+}

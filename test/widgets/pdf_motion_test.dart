@@ -21,6 +21,8 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../integration_test/pdf_fixture.dart';
 import 'pdf_motion_fixture.dart';
 
+import 'reader_bars_probe.dart';
+
 void main() {
   final fixture = PdfMotionFixture();
   for (final (size, scale) in [
@@ -148,21 +150,40 @@ void main() {
     });
   }
 
+  testWidgets('Android PDF clears navigation once and keeps status changes out of layout',
+      (t) async {
+    await fixture.mountReader(t, const Size(400, 800));
+    t.view.viewPadding = t.view.padding = const FakeViewPadding(bottom: 24);
+    navigatorKey.currentState!.push(ReaderRoute<void>(
+        cover: null,
+        paper: Colors.white,
+        builder: (_) => PdfReadingPage(book: fixture.book, initialThemes: const [])));
+    final viewer = find.byType(PdfViewer);
+    await waitForPdf(t, () => viewer.evaluate().isNotEmpty &&
+        t.widget<PdfViewer>(viewer).controller!.isReady);
+    final controller = t.widget<PdfViewer>(viewer).controller!;
+    for (final bottom in [24.0, 48.0, 0.0]) {
+      for (final top in [24.0, 0.0]) {
+        t.view.viewPadding = t.view.padding =
+            FakeViewPadding(top: top, bottom: bottom);
+        await t.pump(const Duration(milliseconds: 16));
+        expect(t.getRect(viewer), Rect.fromLTWH(0, 0, 400, 800 - bottom));
+        expect(t.widget<PdfViewer>(viewer).controller, same(controller));
+      }
+    }
+    await waitForPdf(t, () =>
+        controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
+    expect(viewer, findsNothing);
+    await disposePdfReader(t);
+  });
+
   testWidgets(
       'PDF only closes the top layer and keeps the rendered page and narration controls',
       (t) async {
-    final bars = <String>[];
-    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,
-        (call) async {
-      if (call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
-        bars.add((call.arguments as List).isEmpty ? 'hidden' : 'shown');
-      } else if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
-        bars.add(call.arguments as String);
-      }
-      return null;
-    });
-    addTearDown(() => t.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null));
+    final bars = statusVisibility(t);
     final reduced = await fixture.mountReader(t, const Size(800, 500));
     final book = fixture.book;
     Prefs().savePdfConfigForBook(
@@ -211,21 +232,39 @@ void main() {
     expect(paper, findsNothing);
     final top = find.byType(PdfTopAppBar);
     final fab = t.state(find.byType(TtsFab));
-    Future<void> gesture(String method) async {
+    Future<void> gesture(String method,
+        {bool accepted = false, double progress = 0}) async {
       final channel = SystemChannels.backGesture;
       final data = await t.binding.defaultBinaryMessenger.handlePlatformMessage(
           channel.name,
           channel.codec.encodeMethodCall(MethodCall(method, {
             'touchOffset': [1.0, 200.0],
-            'progress': 0.0,
+            'progress': progress,
             'swipeEdge': 0,
           })),
           null);
       if (method == 'startBackGesture') {
-        expect(channel.codec.decodeEnvelope(data!), isFalse);
+        expect(channel.codec.decodeEnvelope(data!), accepted);
       }
       await t.pump(const Duration(milliseconds: 16));
     }
+
+    final controller = c();
+    final focus = FocusManager.instance.primaryFocus;
+    final before = bars.length;
+    await gesture('startBackGesture', accepted: true);
+    for (final progress in [.2, .65, .25, .48]) {
+      await gesture('updateBackGestureProgress', progress: progress);
+      expect(route.animation!.value, closeTo(1 - progress, .001));
+    }
+    await gesture('cancelBackGesture');
+    await t.pump(const Duration(milliseconds: 250));
+    await t.pump();
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    expect(bars.length, before);
+    expect(c(), same(controller));
+    expect(c().pageNumber, page);
+    expect(c().viewSize, original);
 
     Future<void> back({bool predictive = false}) async {
       if (predictive) {
@@ -308,10 +347,10 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 350));
     expect(find.byType(PdfDrawer), findsOneWidget);
-    expect(bars.last, 'SystemUiMode.edgeToEdge');
+    expect(bars.last, isFalse);
     await back(predictive: true);
     expect(find.byType(PdfDrawer), findsNothing);
-    expect(bars.last, 'hidden');
+    expect(bars.last, isFalse);
     reduced.value = true;
     await t.pump();
     await chrome();
@@ -324,7 +363,7 @@ void main() {
     await t.tap(find.byIcon(Icons.toc));
     await t.pump();
     expect(find.byType(PdfDrawer), findsOneWidget);
-    expect(bars.last, 'SystemUiMode.edgeToEdge');
+    expect(bars.last, isFalse);
     final search = t.widget<PdfDrawer>(find.byType(PdfDrawer));
     search.onStartSearch('E2E_SEARCH_TOKEN');
     await waitForPdf(

@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:flutter/material.dart';
 
 class TavilySearchPage extends StatefulWidget {
@@ -11,29 +12,52 @@ class TavilySearchPage extends StatefulWidget {
 
 class _TavilySearchPageState extends State<TavilySearchPage> {
   final _form = GlobalKey<FormState>();
-  final _initial = TavilySettings.load();
-  late final _url = TextEditingController(text: _initial.url);
-  late final _key = TextEditingController(text: _initial.apiKey);
-  late bool _enabled = _initial.enabled;
+  final _local = TavilySettings.load(localOnly: true);
+  late final _url = TextEditingController(text: _local.url);
+  late final _key = TextEditingController(text: _local.apiKey);
+  late bool _localEnabled = _local.enabled;
+  var _current = TavilySettings.load();
+  late bool _enabled = _current.enabled;
   bool _saving = false;
   bool _testing = false;
+  int _revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    CloudServiceProfile.changes.addListener(_refresh);
+  }
+
+  void _refresh() {
+    final next = TavilySettings.load();
+    setState(() {
+      if (next.cloudScope == _current.cloudScope) return;
+      if (_current.cloudScope == null) _localEnabled = _enabled;
+      _current = next;
+      _enabled = next.cloudScope == null ? _localEnabled : next.enabled;
+      _revision++;
+      _testing = _saving = false;
+    });
+  }
 
   TavilySettings get _config => TavilySettings(
         enabled: _enabled,
-        cloudScope: _initial.cloudScope,
-        cloudHasKey: _initial.cloudHasKey,
-        url: _url.text.trim(),
-        apiKey: _key.text.trim(),
+        cloudScope: _current.cloudScope,
+        cloudHasKey: _current.cloudHasKey,
+        url: _current.cloudScope == null ? _url.text.trim() : _current.url,
+        apiKey: _current.cloudScope == null ? _key.text.trim() : '',
       );
 
   @override
   void dispose() {
+    CloudServiceProfile.changes.removeListener(_refresh);
     _url.dispose();
     _key.dispose();
     super.dispose();
   }
 
   Future<void> _test() async {
+    final revision = _revision;
     final config = _config;
     final l = L10n.of(context);
     if (!_form.currentState!.validate()) return;
@@ -51,7 +75,7 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
     } catch (_) {
       // Service errors can contain private response data.
     }
-    if (!mounted) return;
+    if (!mounted || revision != _revision) return;
     setState(() => _testing = false);
     if (config.url != _config.url || config.apiKey != _config.apiKey) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -60,18 +84,19 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
   }
 
   Future<void> _save() async {
+    final revision = _revision;
     if (!_form.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
       final saved = await _config.save();
-      if (saved && mounted) {
+      if (saved && mounted && revision == _revision) {
         Navigator.of(context).pop();
         return;
       }
     } catch (_) {
       // Storage errors may include the credential. Never display them.
     }
-    if (!mounted) return;
+    if (!mounted || revision != _revision) return;
     setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(L10n.of(context).commonFailed)),
@@ -81,12 +106,24 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final cloud = _current.cloudScope != null;
+    final problem = !cloud
+        ? null
+        : CloudServiceProfile.changed('search')
+            ? l.cloudServicesChanged
+            : !CloudServiceProfile.available('search')
+                ? l.cloudServicesFailed
+                : !_current.validKey || _current.endpoint == null
+                    ? l.cloudServicesUnavailable
+                    : null;
     return Scaffold(
       appBar: AppBar(
         title: Text(l.tavilyTitle),
         actions: [
           TextButton(
-            onPressed: _saving || _testing ? null : _save,
+            onPressed: _saving || _testing || (problem != null && _enabled)
+                ? null
+                : _save,
             child: Text(l.commonSave),
           ),
         ],
@@ -101,14 +138,17 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(l.tavilyEnable),
                 value: _enabled,
-                onChanged: (value) => setState(() => _enabled = value),
+                // Withdrawing permission must also work while sync is paused.
+                onChanged: problem != null && !_enabled
+                    ? null
+                    : (value) => setState(() => _enabled = value),
               ),
               Text(l.tavilyPrivacy,
                   style: Theme.of(context).textTheme.bodyMedium),
               const SizedBox(height: 24),
-              if (_initial.cloudScope != null) ...[
-                Text(l.cloudServicesManaged),
-                if (_initial.endpoint case final endpoint?)
+              if (cloud) ...[
+                Text(problem ?? l.cloudServicesManaged),
+                if (_current.endpoint case final endpoint?)
                   Text('${l.tavilyRecipient}  ${endpoint.authority}'),
               ] else ...[
                 TextFormField(

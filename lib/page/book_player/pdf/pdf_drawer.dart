@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/search_hits.dart';
 import 'package:anx_reader/widgets/reading_page/reader_tabs.dart';
 import 'package:anx_reader/widgets/reading_page/toc_outline.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
@@ -140,8 +141,8 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
         Tab(text: l10n.readingBookmark),
       ],
       children: [
-        _buildTocAndSearchTab(context),
-        _buildBookmarksTab(context),
+        _DrawerTab(child: _buildTocAndSearchTab(context)),
+        _DrawerTab(child: _buildBookmarksTab(context)),
       ],
     );
   }
@@ -166,6 +167,13 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
             hintText: L10n.of(context).contextMenuSearch,
             leading: const Icon(Icons.search, size: 20),
             trailing: [
+              if (!hasQuery &&
+                  tocItems.isNotEmpty &&
+                  widget.currentChapterHref.isNotEmpty)
+                IconButton(
+                    tooltip: L10n.of(context).readingPageCurrentPage,
+                    onPressed: () => setState(_outline.locate),
+                    icon: const Icon(Icons.my_location)),
               if (_searchController.text.isNotEmpty)
                 IconButton(
                   icon: const Icon(Icons.close, size: 18),
@@ -267,6 +275,10 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
                 : _outline.build(
                     items: tocItems,
                     currentHref: widget.currentChapterHref,
+                    marker: (item) => (
+                      widget.isDocumentReady,
+                      widget.currentChapterHref == item.href
+                    ),
                     itemBuilder: _buildTocRow,
                   ),
           ),
@@ -343,75 +355,68 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
       }
     }
 
-    return ListView.builder(
-      itemCount: groupedResults.length,
-      itemBuilder: (context, groupIndex) {
-        final group = groupedResults[groupIndex];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                group.label,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              const SizedBox(height: 4),
-              for (final sub in group.subitems)
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () async {
-                    final generation = session.searchSession;
-                    final go =
-                        await previewReaderMatch(context, group.label, sub);
-                    if (go != true ||
-                        !mounted ||
-                        generation != session.searchSession) return;
-                    // Results can change while the preview is open. Resolve
-                    // the exact hit again, never fall back to a page-only jump.
-                    final matchIdx = session.matches.indexWhere((m) =>
-                        PdfLocator.encodeSelectionAnchor(
-                          startPage: m.pageNumber,
-                          startOffset: m.start,
-                          endOffset: m.end,
-                        ) ==
-                        sub.cfi);
-                    if (matchIdx < 0) return;
-                    final navigated = await widget.onGoToSearchMatch(matchIdx);
-                    if (mounted && navigated) widget.onCloseDrawer();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    child: RichText(
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      text: TextSpan(
-                        style: Theme.of(context).textTheme.bodySmall,
-                        children: [
-                          TextSpan(text: sub.pre),
-                          TextSpan(
-                            text: sub.match,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: Theme.of(context).colorScheme.primary,
-                              backgroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .primaryContainer
-                                  .withValues(alpha: 0.6),
-                            ),
-                          ),
-                          TextSpan(text: sub.post),
-                        ],
-                      ),
+    return SearchHits(
+      key: ValueKey(session.searchSession),
+      groups: groupedResults,
+      rowBuilder: (context, group, sub) {
+        if (sub == null) {
+          return Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 4),
+            child: Text(group.label,
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w600)),
+          );
+        }
+        return InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () async {
+            final generation = session.searchSession;
+            final go = await previewReaderMatch(context, group.label, sub);
+            if (go != true || !mounted || generation != session.searchSession) {
+              return;
+            }
+            // Results can change while the preview is open. Resolve
+            // the exact hit again, never fall back to a page-only jump.
+            final matchIdx = session.matches.indexWhere((m) =>
+                PdfLocator.encodeSelectionAnchor(
+                  startPage: m.pageNumber,
+                  startOffset: m.start,
+                  endOffset: m.end,
+                ) ==
+                sub.cfi);
+            if (matchIdx < 0) return;
+            final navigated = await widget.onGoToSearchMatch(matchIdx);
+            if (mounted && navigated) widget.onCloseDrawer();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 6,
+            ),
+            child: RichText(
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              text: TextSpan(
+                style: Theme.of(context).textTheme.bodySmall,
+                children: [
+                  TextSpan(text: sub.pre),
+                  TextSpan(
+                    text: sub.match,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.primary,
+                      backgroundColor: Theme.of(context)
+                          .colorScheme
+                          .primaryContainer
+                          .withValues(alpha: 0.6),
                     ),
                   ),
-                ),
-            ],
+                  TextSpan(text: sub.post),
+                ],
+              ),
+            ),
           ),
         );
       },
@@ -579,12 +584,14 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
           );
         }
         return ListView.builder(
+          primary: false,
           itemCount: bookmarks.length,
           itemBuilder: (context, index) {
             final bookmark = bookmarks[index];
             return Padding(
               padding: const EdgeInsets.only(bottom: 8.0),
               child: BookmarkItem(
+                key: ValueKey((bookmark.id, bookmark.cfi)),
                 bookmark: bookmark,
                 onTap: (cfi) async {
                   if (!widget.isDocumentReady) return;
@@ -610,5 +617,27 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer> {
       error: (error, stackTrace) => errorHandler(error, stack: stackTrace),
       loading: () => const Center(child: CircularProgressIndicator()),
     );
+  }
+}
+
+// Keep each visited drawer list, including its partially visible rows, until
+// the drawer closes. PageView still builds the second tab on demand.
+class _DrawerTab extends StatefulWidget {
+  const _DrawerTab({required this.child});
+  final Widget child;
+
+  @override
+  State<_DrawerTab> createState() => _DrawerTabState();
+}
+
+class _DrawerTabState extends State<_DrawerTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

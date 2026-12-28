@@ -74,8 +74,8 @@ export async function handoff(a, waitFor, screenshot, network) {
     .some(c => Array.from(c.doc.fonts).some(f => f.family.includes('书体') && f.status==='loaded'))`),
   );
   await a.run(`document.querySelector('[title="排版与主题"]').click()`);
-  console.log('PASS narrow single column, migrated font loaded by the actual reader style control');
-  console.log('PASS decoded migrated font and paper, resumed at the phone chapter in Foliate');
+  console.log('PASS narrow single column, synced font loaded by the actual reader style control');
+  console.log('PASS decoded synced font and paper, resumed at the phone chapter in Foliate');
   await a.run(`document.querySelector('[title="目录与书签"]').click()`);
   await waitFor(() => a.run(`document.querySelector('aside')?.innerText.includes('归来')`));
   await button('归来', 'aside button');
@@ -215,10 +215,10 @@ export async function handoff(a, waitFor, screenshot, network) {
       document.querySelector('[data-testid="inbook-ai-input"]')?.placeholder.includes('这段话')`),
   );
   const size = await api(
-    "api.listAiSessions({archived:true}).then(async ({sessions})=>{const chat=sessions.find(s=>s.id==='frozen-chat');const img=chat.messages.flatMap(m=>m.images??[])[0];if(!img)return null;const res=await fetch(libraryUrl('/api/ai/attachment?'+new URLSearchParams(img)));if(!res.ok)return res.status;const bm=await createImageBitmap(await res.blob());return [bm.width,bm.height]})",
+    "api.listAiSessions({archived:true}).then(async ({sessions})=>{const chat=sessions.find(s=>s.id==='sample-chat');const img=chat.messages.flatMap(m=>m.images??[])[0];if(!img)return null;const res=await fetch(libraryUrl('/api/ai/attachment?'+new URLSearchParams(img)));if(!res.ok)return res.status;const bm=await createImageBitmap(await res.blob());return [bm.width,bm.height]})",
   );
-  assert.ok(Array.isArray(size) && size.every((v) => v > 0), 'frozen cloud attachment must decode');
-  console.log('PASS authenticated old mobile image decoded in Chromium');
+  assert.ok(Array.isArray(size) && size.every((v) => v > 0), 'shared cloud attachment must decode');
+  console.log('PASS authenticated shared image decoded in Chromium');
   await enter('为什么归来？');
   await a.run(`document.querySelector('[data-testid="inbook-ai-send-btn"]').click()`);
   await waitFor(() => a.run(`!!document.querySelector('[data-testid="inbook-ai-citation-1"]')`));

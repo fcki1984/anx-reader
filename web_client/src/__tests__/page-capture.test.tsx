@@ -1,16 +1,18 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { forgetChatParts, useChatParts } from '../api/chatDraftParts';
 import { ChatImage, useChatImage } from '../components/ChatImage';
 import type { CapturePage, PageSnapshot } from '../reader/pageCapture';
 
 afterEach(() => {
+  forgetChatParts();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 function Composer({ capture, page, scope }: { capture: CapturePage; page: string; scope: string }) {
-  const draft = useChatImage(scope);
+  const draft = useChatImage(scope, useChatParts(scope));
   return <ChatImage key={scope} draft={draft} capturePage={capture} pageKey={page} disabled={false} />;
 }
 
@@ -62,6 +64,8 @@ it('discards late captures after cancellation, page changes and switching conver
     await act(async () => finish(picture));
     expect(target.querySelector('img')).toBeNull();
     expect(target.querySelector('dialog')).toBeNull();
+    await render('2', 'a');
+    expect(target.querySelector('img')?.src).toBe(picture.url);
   } finally {
     await act(async () => root.unmount());
     [dialog.showModal, dialog.close] = previous;

@@ -75,6 +75,7 @@ void main() {
     const deepl = TranslateService.deepl;
     Future<void> tap(Finder f) async {
       await t.ensureVisible(f);
+      await t.pumpAndSettle();
       await t.tap(f);
       await t.pumpAndSettle();
     }

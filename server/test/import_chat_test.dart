@@ -1,8 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:anx_cloud_server/import/anx_dir_importer.dart';
-import 'package:anx_cloud_server/import/legacy_conversations.dart';
+import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:http/http.dart' as http;
@@ -15,210 +14,62 @@ List<Document> nativeRows() =>
             as List)
         .cast<Document>();
 
-List<Document> samples() =>
-    [for (final row in nativeRows()) row..remove('interruption')];
-
-Document snapshot(String device, List rows) => {
-      'schemaVersion': 2,
-      'deviceId': device,
-      'tombstones': {},
-      'conversations': rows,
+Document checkpoint(Document row) => {
+      '_webMeta': [
+        for (int i = 1; i < row['messages'].length; i++) null,
+        {'interruption': 'interrupted'},
+      ],
+      ...row,
     };
 
 void main() {
-  test('only identical plain v2 checkpoints receive both markers on import',
-      () {
-    for (final row in samples()) {
-      final before = jsonEncode(row);
-      final history = LegacyConversations();
-      for (final device in ['A', 'B']) {
-        history.read(snapshot(device, [jsonDecode(before)]), device: device);
-      }
-      history.finish();
-      final original = history.bundle(0)['conversations'].single;
-      final base = ConversationCodec.web(original, 1);
-      expect(base['readOnly'], true);
-      expect(
-          ConversationCodec.web(
-              {...row, 'interruption': 'interrupted'}, 1)['readOnly'],
-          true);
-      final imported = history
-          .bundle(0, importing: true)['conversations']
-          .single as Document;
-      final web = ConversationCodec.web(imported, 1);
+  test('native checkpoints require both markers for explicit web retry', () {
+    for (final row in nativeRows()) {
+      final original = {...row}..remove('interruption');
+      expect(ConversationCodec.web(original, 1)['readOnly'], true);
+      expect(ConversationCodec.web(row, 1)['readOnly'], true);
+      final marked = checkpoint(row);
+      final web = ConversationCodec.web(marked, 1);
       expect(web['readOnly'], false);
       expect(web['messages'].last['interruption'], 'interrupted');
       expect(web['messages'].last['content'], row['messages'].last['content']);
       expect(
           ConversationCodec.questionForRetry(web, web['messages'].last['id']),
           row['messages'].length - 2);
-      expect(ConversationCodec.cleanupVersion(imported),
+      expect(ConversationCodec.cleanupVersion(marked),
           ConversationCodec.cleanupVersion(original));
-      expect(ConversationCodec.messageVersions(imported),
+      expect(ConversationCodec.messageVersions(marked),
           ConversationCodec.messageVersions(original));
-      expect(jsonEncode(history.bundle(0)['conversations'].single), before);
-      final meta = imported.remove('_webMeta') as List;
-      expect(meta.take(meta.length - 1), everyElement(isNull));
-      expect(imported, {...row, 'interruption': 'interrupted'});
     }
-  });
-  test(
-      'branches, different peers, other formats and invalid data stay protected',
-      () {
-    final row = samples().first;
-    final q = row['messages'].first, a = row['messages'].last;
-    for (final other in <Document>[
-      {
-        ...row,
-        'messageParents': {'1': -1}
-      },
-      {
-        ...row,
-        'messages': [q, a, a],
-        'messageParents': {'2': 0}
-      },
-      {
-        ...row,
-        'messages': [a, a]
-      },
-      {
-        ...row,
-        'messages': [
-          {'type': 'human', 'content': 'old'},
-          a
-        ]
-      },
-      {
-        ...row,
-        'messages': [
-          {
-            'type': 'human',
-            'content': {'type': 'text', 'content': ' '}
-          },
-          a
-        ]
-      },
-      {
-        ...row,
-        'messages': [
-          q,
-          {
-            ...a,
-            'toolCalls': [
-              {'name': 'call', 'argumentsRaw': '{}', 'id': 'tool'}
-            ]
-          }
-        ]
-      },
-      {
-        ...row,
-        'attachmentHashes': {'0': 'missing'}
-      },
-      {...row, '_webMeta': []},
-      {...row, 'interruption': 'stopped'},
-      {...row, 'completed': true},
-    ]) {
-      final history = LegacyConversations()
-        ..read(snapshot('A', [jsonDecode(jsonEncode(other))]), device: 'A')
-        ..finish();
-      expect(history.bundle(0, importing: true), history.bundle(0));
-    }
-    for (final doc in [
-      snapshot('A', [row])..remove('schemaVersion'),
-      {
-        'conversations': [row]
-      },
-      [row]
-    ]) {
-      final history = LegacyConversations()
-        ..read(doc, device: 'A')
-        ..finish();
-      expect(history.bundle(0, importing: true), history.bundle(0));
-    }
-    final mixed = LegacyConversations()
-      ..read(snapshot('A', [row]), device: 'A')
-      ..read(
-          snapshot('B', [
-            {...row, 'updatedAt': 123456}
-          ]),
-          device: 'B')
-      ..finish();
-    expect(mixed.bundle(0, importing: true), mixed.bundle(0));
-    final deleted = LegacyConversations()
-      ..read(snapshot('A', [row]), device: 'A')
-      ..read({
-        ...snapshot('B', []),
-        'tombstones': {row['id']: 100}
-      }, device: 'B')
-      ..finish();
-    expect(deleted.bundle(0, importing: true)['conversations'], isEmpty);
-    final cleared = LegacyConversations()
-      ..read({
-        ...snapshot('A', [row]),
-        'ordinaryClears': {
-          row['id']: [ConversationCodec.cleanupVersion(row)]
-        }
-      }, device: 'A')
-      ..finish();
-    expect(cleared.bundle(0, importing: true)['conversations'], isEmpty);
-    expect(
-        () => LegacyConversations().read(
-            snapshot('A', [
-              {
-                ...row,
-                'messages': [
-                  q,
-                  {'type': 'ai', 'content': 18}
-                ]
-              }
-            ]),
-            device: 'A'),
-        throwsFormatException);
   });
 
-  test(
-      'one-time import, stable replay and native round trip, explicit retry only',
-      () async {
-    final root = await Directory.systemTemp.createTemp('anx-import-chat-');
+  test('native checkpoint round trip, explicit retry only', () async {
+    final root = await Directory.systemTemp.createTemp('anx-native-chat-');
     addTearDown(() => root.delete(recursive: true));
-    final source = Directory('${root.path}/anx');
-    final inputs = <File, String>{};
-    for (final d in ['A', 'B']) {
-      final f = File('${source.path}/sync_v2/devices/$d/ai_history.json')
-        ..createSync(recursive: true);
-      inputs[f] = jsonEncode(snapshot(d, samples()));
-      f.writeAsStringSync(inputs[f]!);
-    }
-    final frozen =
-        jsonDecode(File('test/fixtures/frozen/export.json').readAsStringSync());
-    const state = 'sync_v2/devices/A/state.json';
-    File('${source.path}/$state')
-        .writeAsStringSync(jsonEncode(frozen['anx/$state']));
-    const epub = 'data/file/test.epub';
-    (File('${source.path}/$epub')..createSync(recursive: true))
-        .writeAsBytesSync(base64Decode(frozen['anx/$epub']));
     final app = AnxCloudApp(dataDir: '${root.path}/hub');
     addTearDown(app.close);
     final db = app.db;
-    final importer = AnxDirImporter(db: db, blobStore: app.blobStore);
-    final preview = await importer.importDirectory(source.path, dryRun: true);
-    expect(preview.errors, isEmpty);
-    expect(db.latestSeq, 0);
-    Future<ImportReport> apply() => importer.importDirectory(source.path,
-        expectedFingerprint: preview.fingerprint);
-    final applied = await apply();
-    expect(applied.applied, true, reason: applied.errors.toString());
+    final book = await BookImporter(db, app.blobStore, app.comics).add(
+        fileName: '合成读本.txt',
+        bytes: utf8.encode('第一章 合成数据\n为何远行？'),
+        device: 'fixture');
+    final rows = [
+      for (final row in nativeRows())
+        {...row, 'bookKey': book.book.record.bookKey}
+    ];
+    await db.writeTxn(() {
+      db.putAiHistoryBundleInTxn(sourceDevice: 'fixture', bundle: {
+        'baseRevision': db.historyRevision,
+        'conversations': [for (final row in rows) checkpoint(row)]
+      });
+    });
     List<Map> records() => db.db
         .select(
             'SELECT session_id,hlc,server_seq,payload_json FROM ai_sessions ORDER BY session_id')
         .map((r) => Map.of(r))
         .toList();
-    final saved = records(), seq = db.latestSeq;
+    final saved = records();
     expect(saved, hasLength(2));
-    expect((await apply()).alreadyApplied, true);
-    expect(db.latestSeq, seq);
-    expect(records(), saved);
-    for (final e in inputs.entries) expect(e.key.readAsStringSync(), e.value);
     final server = await io.serve(app.buildHandler(), '127.0.0.1', 0);
     addTearDown(() => server.close(force: true));
     final token =
@@ -276,15 +127,15 @@ void main() {
       }
     });
     final history = await ok('sync/ai-history');
-    for (final row in samples()) {
+    for (final row in rows) {
       final stored =
           history['conversations'].singleWhere((r) => r['id'] == row['id']);
-      expect(stored, {...row, 'interruption': 'interrupted'});
+      expect(stored, row);
     }
-    final live = {...samples().first, 'id': 'live'};
+    final live = {...rows.first, 'id': 'live'}..remove('interruption');
     await ok('sync/ai-history', method: 'PUT', data: {
       'baseRevision': history['revision'],
-      'conversations': [...nativeRows(), live]
+      'conversations': [...rows, live]
     });
     expect(records().where((r) => r['session_id'] != 'live'), saved);
     Future<Document> get(String id) async =>
@@ -351,9 +202,6 @@ void main() {
     expect(regenerated['messages'][11], empty['messages'].last);
     expect(continued['messages'], hasLength(4));
     expect(continued['messages'][1], partial['messages'].last);
-    final after = records();
-    expect((await apply()).alreadyApplied, true);
-    expect(records(), after);
     expect(await get('live'), active);
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

@@ -36,18 +36,162 @@ class SettingsPage extends ConsumerStatefulWidget {
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   int selectedIndex = 0;
 
+  // On Windows the same detail navigator stays mounted when the sidebar
+  // disappears. Its page, editing state and scroll position travel together.
+  final _details = GlobalKey<NavigatorState>();
+  final _detailFocus = FocusNode(skipTraversal: true);
+  final _categories = <int, FocusNode>{};
+  final _detailStorage = PageStorageBucket();
+  bool _detailOpen = false;
+  bool _visible = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (Theme.of(context).platform != TargetPlatform.windows) return;
+    final visible = TickerMode.valuesOf(context).enabled;
+    // The compact chat excludes the underlying page from keyboard focus.
+    // On return let Escape reach the detail again, unless a control already
+    // restored its own focus.
+    if (!_visible && visible && _detailOpen) {
+      FocusScope.of(context).autofocus(_detailFocus);
+    }
+    _visible = visible;
+  }
+
+  @override
+  void dispose() {
+    _detailFocus.dispose();
+    for (final node in _categories.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _selectDesktop(int index) {
+    final nav = _details.currentState;
+    if (nav != null && nav.canPop()) {
+      // A settings form can protect an unfinished edit. Never replace its
+      // navigator or silently discard the guard when switching categories.
+      nav.popUntil((route) =>
+          route.isFirst || route.popDisposition != RoutePopDisposition.pop);
+      if (nav.canPop()) {
+        nav.maybePop();
+        return;
+      }
+    }
+    setState(() {
+      selectedIndex = index;
+      _detailOpen = true;
+    });
+    _detailFocus.requestFocus();
+  }
+
+  Widget _windowsLayout(BuildContext context, double width, Widget categories,
+      String title, Widget sections) {
+    final wide = width >= 760;
+    if (wide) _detailOpen = true;
+
+    void back() {
+      final nav = _details.currentState;
+      if (nav != null && nav.canPop()) {
+        nav.maybePop();
+        return;
+      }
+      void focusCategory() {
+        if (!mounted) return;
+        final target = _categories[selectedIndex];
+        if (target == null || target.context == null) return;
+        target.requestFocus();
+        // Preserve the list offset if the row is already visible. Otherwise
+        // reveal just the part clipped at the top or bottom of this pane.
+        for (final edge in [
+          ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ]) {
+          Scrollable.ensureVisible(target.context!, alignmentPolicy: edge);
+        }
+      }
+
+      if (!wide && _detailOpen) {
+        setState(() => _detailOpen = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) => focusCategory());
+      } else {
+        focusCategory();
+      }
+    }
+
+    // The compact home chat can keep this page mounted underneath it. Its
+    // own Back action must not change the setting the reader will return to.
+    final active = _detailOpen && _visible;
+    return PopScope(
+        canPop: !active,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped && active) back();
+        },
+        child: WindowsSettingsHost(
+          onBack: back,
+          child: Row(children: [
+            if (wide || !_detailOpen)
+              SizedBox(
+                width: wide ? (width * .27).clamp(240, 304) : width,
+                child: Column(children: [
+                  AppBar(
+                    automaticallyImplyLeading: false,
+                    centerTitle: false,
+                    title: Text(L10n.of(context).navBarSettings),
+                  ),
+                  Expanded(child: categories),
+                ]),
+              ),
+            if (wide) const VerticalDivider(thickness: 1, width: 1),
+            if (_detailOpen)
+              Expanded(
+                key: const ValueKey('settings-detail-host'),
+                child: Focus(
+                  focusNode: _detailFocus,
+                  child: Navigator(
+                    key: _details,
+                    onDidRemovePage: (_) {},
+                    pages: [
+                      MaterialPage<void>(
+                        child: PageStorage(
+                          bucket: _detailStorage,
+                          child: ScaffoldMessenger(
+                            key: ValueKey(selectedIndex),
+                            child: SettingsPageBody(
+                              key: PageStorageKey('settings-$selectedIndex'),
+                              isMobile: false,
+                              onBack: wide ? null : back,
+                              title: title,
+                              sections: sections,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ]),
+        ));
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Prefs(),
       builder: (context, _) {
         final showDeveloperEntry = Prefs().developerOptionsEnabled;
+        final desktop = Theme.of(context).platform == TargetPlatform.windows;
         return Scaffold(
-          appBar: AppBar(
-            automaticallyImplyLeading: false,
-            centerTitle: false,
-            title: Text(L10n.of(context).navBarSettings),
-          ),
+          appBar: desktop
+              ? null
+              : AppBar(
+                  automaticallyImplyLeading: false,
+                  centerTitle: false,
+                  title: Text(L10n.of(context).navBarSettings),
+                ),
           body: LayoutBuilder(builder: (context, constraints) {
             List<Map<String, dynamic>> settings = [
               {
@@ -160,13 +304,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ];
 
             void setDetail(Widget detail, int id) {
-              setState(() => selectedIndex = id);
+              if (desktop) {
+                _selectDesktop(id);
+              } else {
+                setState(() => selectedIndex = id);
+              }
             }
 
             Widget settingsList(bool isMobile, bool showDeveloper) {
               final children = <Widget>[
                 for (int index = 0; index < settings.length; index++)
                   SettingsPageBuilder(
+                    focusNode: desktop
+                        ? _categories.putIfAbsent(index, FocusNode.new)
+                        : null,
                     isMobile: isMobile,
                     id: index,
                     selectedIndex: selectedIndex,
@@ -210,6 +361,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const About(leadingColor: true),
               ];
 
+              if (desktop) {
+                // All category targets stay available for keyboard focus,
+                // even if the previously selected row is off screen.
+                return SingleChildScrollView(
+                  key: const PageStorageKey('home-settings'),
+                  controller: widget.controller,
+                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
+                  child: Column(children: children),
+                );
+              }
               return ListView(
                 key: const PageStorageKey('home-settings'),
                 controller: widget.controller,
@@ -218,6 +379,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               );
             }
 
+            if (desktop) {
+              return _windowsLayout(
+                context,
+                constraints.maxWidth,
+                settingsList(false, showDeveloperEntry),
+                settings[selectedIndex]["title"],
+                settings[selectedIndex]["sections"],
+              );
+            }
             if (constraints.maxWidth > 600) {
               return Row(
                 children: [

@@ -16,6 +16,8 @@ import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/tools/companion_catalog_tool.dart';
 import 'package:anx_reader/service/ai/tools/load_reading_skill.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
 import 'package:flutter/material.dart';
@@ -121,6 +123,100 @@ void main() {
         isNot(contains(first.body)));
     await CompanionCatalog.delete(item());
     expect(CompanionCatalog.items(skill: true), isEmpty);
+  });
+
+  testWidgets('a downloaded skill stays off until its current text is enabled',
+      (tester) async {
+    const store = ReadingDataStore();
+    const skills = ReadingData.skills;
+    const id = 'skill-from-another-device';
+    const query = {'skill': id};
+    String definition(String name) =>
+        jsonEncode({'name': name, 'body': 'Look up each example'});
+    await store.apply(skills, {id: definition('Compare')}, () {});
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: CompanionCatalogPage(skills: true),
+    ));
+    await tester.pumpAndSettle();
+    final toggle = find.byType(Switch);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final offered = LoadReadingSkill();
+    expect(offered.run(query)['method'], 'Look up each example');
+
+    // The model sees the name before loading a method. A rename changes
+    // when it may select the method even if the body stays the same.
+    await store.apply(skills, {id: definition('Different use')}, () {});
+    expect(() => offered.run(query), throwsStateError);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+    // A switch still showing the old version cannot reapply its contents.
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('Different use'), findsOneWidget);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(CompanionCatalog.skillNames, contains('Different use'));
+    expect(LoadReadingSkill().run(query)['method'], 'Look up each example');
+  });
+
+  test('mixed sync keeps unchanged skill history, role edits and stale guards',
+      () async {
+    const store = ReadingDataStore();
+    const skills = ReadingData.skills;
+    const initial = (name: 'Find examples', body: 'First method');
+    const local = (name: 'Use examples', body: 'Edited locally');
+    await CompanionCatalog.save(skill: true, draft: initial);
+    final original = CompanionCatalog.items(skill: true).single;
+    final before = store.readPreferences(skills);
+    await CompanionCatalog.save(skill: true, original: original, draft: local);
+    await expectLater(
+        store.apply(skills, {original.id: null}, () {}, expected: before),
+        throwsA(isA<ThoughtChangedDuringSync>()));
+    final current = store.readPreferences(skills);
+    await store.apply(
+        skills,
+        {
+          original.id: jsonEncode({'body': local.body, 'name': local.name}),
+          'other': jsonEncode({'name': 'Different', 'body': 'Other method'}),
+        },
+        () {},
+        expected: current);
+    final saved = CompanionCatalog.items(skill: true)
+        .singleWhere((item) => item.id == original.id);
+    expect(saved.previous, initial);
+    expect(saved.enabled, isTrue);
+    expect(
+        LoadReadingSkill().run({'skill': original.id})['method'], local.body);
+    expect(CompanionCatalog.methods.containsKey('other'), isFalse);
+    await store.apply(
+        skills,
+        {
+          'other': jsonEncode({'name': 'Different', 'body': 'Remote update'}),
+        },
+        () {});
+    expect(CompanionCatalog.methods.containsKey('other'), isFalse);
+
+    await CompanionCatalog.save(skill: false, draft: initial);
+    final role = CompanionCatalog.items(skill: false).single;
+    await CompanionCatalog.selectRole(role);
+    await store.apply(
+        ReadingData.roles,
+        {
+          role.id:
+              jsonEncode({'name': 'Tutor', 'body': 'New role instructions'})
+        },
+        () {});
+    expect(CompanionCatalog.selectedRole?.id, role.id);
+    expect(CompanionCatalog.selectedRole?.enabled, role.enabled);
+    expect(CompanionCatalog.roleInstruction, 'New role instructions');
+    await store.apply(ReadingData.roles, {role.id: null}, () {});
+    expect(CompanionCatalog.selectedRole, isNull);
+    expect(CompanionCatalog.roleInstruction,
+        Prefs().aiReadingPersona.systemInstruction);
   });
 
   test(

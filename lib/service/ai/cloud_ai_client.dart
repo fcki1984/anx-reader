@@ -11,7 +11,7 @@ import 'cloud_ai.dart';
 /// The SDK builds the native protocol body. Its headers, target URL, cookies
 /// and query string are never forwarded to the cloud library.
 class CloudAiClient extends http.BaseClient {
-  CloudAiClient(this.provider, {String? sessionId})
+  CloudAiClient(this.provider, {String? sessionId, this.taskOutput = false})
       : _cloud = CloudServiceProfile.client('ai'),
         affinity = sessionId == null || sessionId.isEmpty
             ? null
@@ -19,6 +19,7 @@ class CloudAiClient extends http.BaseClient {
 
   final CloudServiceClient _cloud;
   final AiProvider provider;
+  final bool taskOutput;
   final String? affinity;
   final _cancel = CancelToken();
 
@@ -55,6 +56,7 @@ class CloudAiClient extends http.BaseClient {
           'x-anx-model': base64Url.encode(utf8.encode(provider.model)),
           'x-anx-protocol': CloudAi.wireProtocol(provider.protocol),
           'x-anx-stream': streaming ? '1' : '0',
+          'x-anx-output-mode': taskOutput ? 'task' : 'provider',
           if (affinity != null) 'x-anx-affinity': affinity!,
         },
         cancelToken: _cancel);

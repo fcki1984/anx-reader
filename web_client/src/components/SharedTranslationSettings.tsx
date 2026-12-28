@@ -1,15 +1,18 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { serviceName } from '../reader/translationPreferences';
 import { TranslationLanguages } from './TranslationLanguages';
+import { SelectionSettings } from './SelectionSettings';
+import { SelectionSearchSettings } from './SelectionSearchSettings';
 
-export function SharedTranslationSettings() {
+export function SharedTranslationSettings({ revision }: { revision?: number }) {
   const { values, ready, saving, failed, conflicts, save } = useSharedPreferences('translation');
   const services = values.translationServices;
   return (
     <section className="space-y-3 rounded-xl bg-[var(--anx-surface)] p-3 text-sm">
       <h3 className="font-semibold">划词和全文翻译语言</h3>
       <p className="text-xs opacity-75">
-        与手机和电脑共享。单独指定的语言优先于云库服务默认值。网页始终使用云库配置的翻译引擎。
+        与手机和电脑共享。这里指定的语言优先于对应云库服务的默认语言。
       </p>
       {[
         ['划词', 'translateFrom', 'translateTo', 'translateService'],
@@ -18,7 +21,7 @@ export function SharedTranslationSettings() {
         <div key={from}>
           <div className="flex items-center justify-between gap-2">
             <strong>{label}翻译</strong>
-            {values[provider] != null && <small>原生端 · {serviceName(values[provider])}</small>}
+            {values[provider] != null && <small>此前的本机设置 · {serviceName(values[provider])}</small>}
           </div>
           <div className="grid grid-cols-2 gap-2">
             {[from, to].map((field) => {
@@ -47,10 +50,14 @@ export function SharedTranslationSettings() {
         </div>
       ))}
       {Array.isArray(services) && services.length > 0 && (
-        <p className="text-xs opacity-75">原生端已添加 · {services.map(serviceName).join('、')}</p>
+        <p className="text-xs opacity-75">
+          此前在本机添加过 {services.map(serviceName).join('、')}。跟随云库的设备使用上方保存的云库服务。
+        </p>
       )}
-      {conflicts.length > 0 && <p role="alert">部分设置有冲突，请先在手机或电脑上处理。</p>}
+      <PreferenceConflicts group="translation" fields={conflicts} />
       {failed && <p role="alert">翻译偏好未能同步，请联网后重试。</p>}
+      <SelectionSettings revision={revision} />
+      <SelectionSearchSettings />
     </section>
   );
 }

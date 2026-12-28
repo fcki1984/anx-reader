@@ -157,7 +157,22 @@ try {
   assert.deepEqual((await read('preferences/values/appearance')).values, {});
   console.log('PASS empty library login and no default write');
 
-  if (process.env.CHECK_SHELF_PROPOSALS) {
+  if (process.env.CHECK_SCENE_PERMISSIONS) {
+    const {checkScenePermissions} = await import('./cloud_browser_scene_permissions.mjs');
+    await checkScenePermissions({page, tab, button, read, api, headers, wait, snap, width, url});
+    assert.deepEqual(errors, []);
+    console.log('PASS no page errors, unexpected AI errors or external traffic');
+  } else if (process.env.CHECK_AI_OPTIONS) {
+    const {checkAiOptions} = await import('./cloud_browser_ai_options.mjs');
+    await checkAiOptions({page, tab, button, read, wait, snap, width});
+    assert.deepEqual(errors, []);
+    console.log('PASS model probes and inline suggestions without external traffic');
+  } else if (process.env.CHECK_READING_TOOLS) {
+    const {checkReadingTools} = await import('./cloud_browser_reading_tools.mjs');
+    await checkReadingTools({page, tab, button, read, api, headers, address, wait, snap, width, url});
+    assert.deepEqual(errors, []);
+    console.log('PASS no page errors, unexpected AI errors or external traffic');
+  } else if (process.env.CHECK_SHELF_PROPOSALS) {
     const {checkShelfProposals} = await import('./cloud_browser_shelf_proposals.mjs');
     await checkShelfProposals({page, tab, button, read, api, headers, address, wait, snap});
     assert.deepEqual(errors, ['/api/ai/proposals 409']);

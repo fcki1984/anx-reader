@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import '../services/cloud_services_config.dart';
+import '../services/service_vault.dart';
 import '../events/event_bus.dart';
 import '../storage/pdf_ocr_engines.dart';
+import '../storage/rapid_ocr.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -19,33 +21,61 @@ class PdfRoutes {
   final CloudDatabase db;
   final BlobStore blobStore;
   bool _recognizing = false;
+  late final _rapid = RapidOcr(blobStore.dataDir);
+  bool _updatingModel = false;
+  Future<Map<String, dynamic>>? _checking;
 
   Router get router => Router()
     ..get('/api/pdf/engines', _engines)
-    ..post('/api/pdf/mineru/test', _testMineru)
+    ..get('/api/pdf/rapid', _modelStatus)
+    ..post('/api/pdf/rapid', _updateModel)
+    ..delete('/api/pdf/rapid', _updateModel)
     ..post('/api/pdf/<bookKey>/resolve/<page>', _resolve)
     ..get('/api/pdf/<bookKey>/corrections', _corrections)
     ..get('/api/pdf/<bookKey>/thumbnail/<page>', _thumbnail)
     ..post('/api/pdf/<bookKey>/ocr/<page>', _ocr);
 
-  Response _engines(Request request) => jsonOk({
-        'engines': [
-          for (final name in ['vision', 'mineru'])
-            if (PdfOcrEngine.read(configStore, name)
-                case final PdfOcrEngine engine)
-              engine.description,
-        ]
-      });
-
-  Future<Response> _testMineru(Request request) async {
+  Future<Response> _engines(Request request) async {
+    final engines = [if (await _rapid.verified()) RapidOcr.description];
     try {
-      final body = await readJsonBody(request);
-      final engine = PdfOcrEngine.read(configStore, 'mineru');
-      if (engine == null || engine.url != body['baseUrl'])
-        return jsonError(409, 'changed_service', '请核对已保存的服务地址。');
-      if (await engine.testMineru()) return jsonOk({'ok': true});
-    } on Object {/* Never return upstream messages or signed URLs. */}
-    return jsonError(422, 'ocr_failed', '测试失败，请核对服务配置。');
+      for (final name in ['vision', 'mineru']) {
+        final engine = PdfOcrEngine.read(configStore, name);
+        if (engine != null) engines.add(engine.description);
+      }
+    } on ServiceKeyUnavailable {
+      // Local models do not depend on third-party service credentials.
+      return jsonOk({'engines': engines, 'locked': true});
+    }
+    return jsonOk({'engines': engines});
+  }
+
+  Future<Response> _modelStatus(Request request) async {
+    final check =
+        _checking ??= _rapid.status().whenComplete(() => _checking = null);
+    return jsonOk(await check);
+  }
+
+  Future<Response> _updateModel(Request request) async {
+    if ((await readJsonBody(request))['confirm'] != true) {
+      return jsonError(400, 'confirmation_required', '请确认对本云库模型的操作。');
+    }
+    if (_recognizing || _updatingModel) {
+      return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
+    }
+    _updatingModel = true;
+    try {
+      if (request.method == 'DELETE') {
+        await _rapid.remove();
+      } else {
+        await _rapid.install();
+      }
+      _checking = null;
+      return jsonOk({'ok': true});
+    } on Object {
+      return jsonError(422, 'model_failed', '模型操作未完成，请检查云库的网络、存储和 ONNX 运行环境。');
+    } finally {
+      _updatingModel = false;
+    }
   }
 
   Future<Response> _resolve(Request request, String raw, String number) async {
@@ -152,18 +182,39 @@ class PdfRoutes {
     }
     List<double>? area;
     PdfOcrEngine? engine;
-    String? proofread;
+    final sha = _book(raw)?.fileSha256;
+    bool changed() => _book(raw)?.fileSha256 != sha;
+    Response stale() => jsonError(409, 'source_changed', '原件已更新，请先刷新并重新选择。');
+    Response serviceChanged() =>
+        jsonError(409, 'changed_service', '识别服务已变更，请重新确认。');
+    String? proofread, extract, transcription;
+    var rapid = false;
     try {
       final body = await readJsonBody(request);
+      if ((body['sha'] != null && sha != body['sha']) || changed())
+        return stale();
       final box = body['area'];
       final name = body['engine'] ?? 'local';
-      if (name != 'local') {
+      rapid = name == 'rapid';
+      if (rapid) {
+        if (body['scope'] != RapidOcr.description['scope'] ||
+            !await _rapid.verified()) {
+          return serviceChanged();
+        }
+      } else if (name != 'local') {
         engine = PdfOcrEngine.read(configStore, name as String);
         if (engine == null || body['scope'] != engine.scope) {
-          return jsonError(409, 'changed_service', '识别服务已变更，请重新确认。');
+          return serviceChanged();
         }
       }
       proofread = body['proofread'] as String?;
+      extract = body['extract'] as String?;
+      if (extract != null &&
+          (name != 'vision' ||
+              box == null ||
+              proofread != null ||
+              !['text', 'formula'].contains(extract)))
+        throw const FormatException();
       if (proofread != null &&
           (name != 'vision' ||
               box == null ||
@@ -183,17 +234,42 @@ class PdfRoutes {
     } on Object {
       return jsonError(400, 'invalid_area', '请重新选择识别区域。');
     }
-    if (_recognizing) return jsonError(429, 'ocr_busy', '正在识别其他页面，请稍后重试。');
+    if (_recognizing || (rapid && _updatingModel))
+      return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
     _recognizing = true;
     try {
       final lines = await PdfTools.recognize(path, page, area,
+          localPpm: rapid ? _rapid.recognize : null,
           external: engine == null
               ? null
-              : (png) => engine!.recognize(png, proofread: proofread));
+              : (png) async {
+                  if (changed()) return [];
+                  final confirmed =
+                      PdfOcrEngine.read(configStore, engine!.name);
+                  if (confirmed == null || confirmed.scope != engine.scope) {
+                    throw const _ServiceChanged();
+                  }
+                  if (extract != null) {
+                    transcription = await confirmed.extract(png,
+                        formula: extract == 'formula');
+                    return [];
+                  }
+                  return confirmed.recognize(png, proofread: proofread);
+                });
+      if (changed()) return stale();
+      if (extract != null) return jsonOk({'text': transcription});
       return jsonOk({'lines': lines, if (area != null) 'partial': true});
+    } on _ServiceChanged {
+      return serviceChanged();
+    } on ServicesChanged {
+      return serviceChanged();
+    } on ServiceKeyUnavailable {
+      return serviceChanged();
     } on PdfBusy {
       return jsonError(429, 'pdf_busy', '正在处理其他页面，请稍后重试。');
     } on Object {
+      if (rapid)
+        return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
       if (engine != null)
         return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
       return jsonError(
@@ -202,4 +278,8 @@ class PdfRoutes {
       _recognizing = false;
     }
   }
+}
+
+class _ServiceChanged implements Exception {
+  const _ServiceChanged();
 }

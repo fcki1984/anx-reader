@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:anx_cloud_server/auth/password_hasher.dart';
 import 'package:anx_cloud_server/db/cloud_database.dart';
-import 'package:anx_cloud_server/import/anx_dir_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/blob_store.dart';
 import 'package:anx_cloud_server/storage/comic_archive.dart';
@@ -12,6 +11,7 @@ import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
 import 'package:anx_cloud_server/storage/library_gc.dart';
 import 'package:anx_cloud_server/services/service_vault.dart';
+import 'package:anx_cloud_server/version.dart';
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -38,22 +38,6 @@ Future<void> main(List<String> args) async {
     ..addOption('password',
         help: 'Master password (auto-generated if omitted).');
 
-  final importCmd = ArgParser()
-    ..addOption('from-anx-dir',
-        help:
-            'Read-only path to existing VPS /webdav/<user>/anx/ or local backup directory.')
-    ..addOption('from-local-backup',
-        help: 'Frozen client ZIP or backup directory.')
-    ..addOption('confirm',
-        help: 'Apply the previewed snapshot to a fresh library.')
-    ..addOption('link-mode',
-        allowed: ['copy', 'hardlink'],
-        defaultsTo: 'copy',
-        help:
-            'copy (safe default) or hardlink (zero extra disk on same VPS filesystem).')
-    ..addFlag('dry-run',
-        negatable: false, help: 'Preview import stats without writing.');
-
   final importFileCmd = ArgParser()
     ..addOption('file',
         help:
@@ -76,7 +60,6 @@ Future<void> main(List<String> args) async {
   parser
     ..addCommand('serve', serveCmd)
     ..addCommand('init-auth', initAuthCmd)
-    ..addCommand('import', importCmd)
     ..addCommand('import-file', importFileCmd)
     ..addCommand('gc', gcCmd)
     ..addCommand('backup', backupCmd)
@@ -93,6 +76,7 @@ Future<void> main(List<String> args) async {
   }
 
   if (results['help'] == true || results.command == null) {
+    if (results['help'] != true && results.rest.isNotEmpty) exitCode = 64;
     _printUsage(parser);
     return;
   }
@@ -117,60 +101,6 @@ Future<void> main(List<String> args) async {
         }
       } finally {
         await app.close();
-      }
-
-    case 'import':
-      final paths = [cmd['from-anx-dir'], cmd['from-local-backup']]
-          .whereType<String>()
-          .toList();
-      final expected = cmd['confirm'] as String?;
-      if (paths.length != 1 ||
-          paths.single.trim().isEmpty ||
-          expected != null &&
-              (cmd['dry-run'] == true ||
-                  !RegExp(r'^[a-f0-9]{64}$').hasMatch(expected))) {
-        stderr.writeln(
-            'Use --from-anx-dir <path> or --from-local-backup <ZIP|directory>, with --dry-run or --confirm <fingerprint>.');
-        exitCode = 64;
-        return;
-      }
-      final source = p.canonicalize(paths.single);
-      final destination = p.canonicalize(dataDir);
-      if (p.equals(source, destination) ||
-          p.isWithin(source, destination) ||
-          p.isWithin(destination, source)) {
-        stderr.writeln('Source and destination must be separate.');
-        exitCode = 64;
-        return;
-      }
-      // Never initialize or open a real target just to inspect a source.
-      final scratch = expected == null
-          ? await Directory.systemTemp.createTemp('anx-preview-')
-          : null;
-      final root = scratch?.path ?? destination;
-      CloudDatabase? db;
-      try {
-        db = CloudDatabase.open(root);
-        final importer = AnxDirImporter(db: db, blobStore: BlobStore(root));
-        final report = await importer.importDirectory(
-          source,
-          dryRun: expected == null,
-          expectedFingerprint: expected,
-          hardlink: cmd['link-mode'] == 'hardlink',
-        );
-        stdout.writeln(
-            const JsonEncoder.withIndent('  ').convert(report.toJson()));
-        if (report.errors.isNotEmpty) {
-          exitCode = 1;
-        } else if (expected == null) {
-          stderr.writeln(
-              'Source preview only. Review missing files and warnings. Apply to a fresh library with --confirm ${report.fingerprint}');
-        }
-      } on Object catch (e) {
-        _failOperation('Import', e);
-      } finally {
-        db?.close();
-        await scratch?.delete(recursive: true);
       }
 
     case 'import-file':
@@ -287,7 +217,7 @@ Future<void> main(List<String> args) async {
       final server = await shelf_io.serve(app.buildHandler(), host, port);
       server.autoCompress = true;
       stdout.writeln(
-        'Anx Cloud Server v2.1.0 listening on http://${server.address.host}:${server.port} (data: $dataDir)',
+        'Anx Cloud Server v$cloudVersion listening on http://${server.address.host}:${server.port} (data: $dataDir)',
       );
       if (!app.auth.isPasswordConfigured) {
         stderr.writeln(
@@ -326,9 +256,8 @@ void _printUsage(ArgParser parser) {
   stdout.writeln(
       'Usage: anx_cloud_server [--data-dir <dir>] <command> [options]');
   stdout.writeln(
-      'Commands: serve, init-auth, import, import-file, backup, restore, gc');
-  stdout.writeln(
-      'import (--from-anx-dir DIR | --from-local-backup ZIP_OR_DIR) [--dry-run | --confirm FINGERPRINT]');
+      'Commands: serve, init-auth, import-file, backup, restore, gc');
+  stdout.writeln('import-file --file EBOOK [--hardlink]');
   stdout.writeln(
       'backup [--to NEW_DIRECTORY] | restore --from RECOVERY_DIRECTORY');
   stdout.writeln(

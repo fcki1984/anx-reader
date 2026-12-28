@@ -138,8 +138,12 @@ abstract final class CompanionCatalog {
       if (old != null) await delete(old);
       return;
     }
-    final item =
-        CatalogItem._(id, skill, content, old?.enabled ?? false, old?.current);
+    // Both the name offered to the model and the instructions it may load
+    // belong to the reviewed version. Replaying a definition must preserve
+    // the local choice and its undo history, even in a mixed sync batch.
+    if (old?.current == content) return;
+    final item = CatalogItem._(
+        id, skill, content, !skill && (old?.enabled ?? false), old?.current);
     if (!await prefs.setString(_prefix + id, item._encoded)) {
       throw StateError('Catalog write failed');
     }

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
@@ -42,6 +43,14 @@ enum SyncFailure {
   unknown;
 
   static SyncFailure classify(Object error) {
+    if (error is CloudServiceException) {
+      return switch (error.statusCode) {
+        401 || 403 => access,
+        409 => conflict,
+        null => network,
+        _ => server,
+      };
+    }
     if (error is CloudAuthRevokedException) return access;
     if (error is UnsupportedError) return unsupported;
     if (error is SocketException || error is HandshakeException) return network;

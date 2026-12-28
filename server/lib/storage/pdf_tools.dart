@@ -112,7 +112,8 @@ abstract final class PdfTools {
 
   static Future<List<Map<String, dynamic>>> recognize(
       String path, int page, List<double>? area,
-      {Future<List<OcrLine>> Function(Uint8List)? external}) async {
+      {Future<List<OcrLine>> Function(Uint8List)? external,
+      Future<List<OcrLine>> Function(Uint8List)? localPpm}) async {
     // Crop before OCR. P6 is an uncompressed, row-major RGB raster from
     // pdftoppm. Never accept a client-supplied raster or tool arguments.
     final rgb = await _render(path, page, 1920);
@@ -140,6 +141,7 @@ abstract final class PdfTools {
     // Only the cropped, newly encoded image is ever given to a remote engine.
     // It has no document metadata or hidden pixels outside the region.
     final raster = _Raster(input, x, y, width, height, w, h);
+    if (localPpm != null) return raster.mapLines(await localPpm(input));
     if (external != null) {
       final result = await external(await raster.png());
       return raster.mapLines(result);

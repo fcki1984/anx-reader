@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/page/settings_page/cloud_services.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
@@ -73,16 +74,18 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   void initState() {
     super.initState();
 
-    _original = widget.providerId == null
-        ? widget.preset ??
-            AiProvider(
+    // Keep the local item tapped in the list. A background sync can replace
+    // the catalog between the tap and the first frame of the editor.
+    _original = widget.preset ??
+        (widget.providerId == null
+            ? AiProvider(
                 id: const Uuid().v4(),
                 title: '',
                 url: '',
                 protocol: AiProtocol.openai)
-        : ref
-            .read(aiProvidersProvider)
-            .firstWhere((p) => p.id == widget.providerId);
+            : ref
+                .read(aiProvidersProvider)
+                .firstWhere((p) => p.id == widget.providerId));
     _nameController = TextEditingController(text: _original.title);
     _urlController = TextEditingController(text: _original.url);
     _models = _original.availableModels.toList();
@@ -90,7 +93,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     _contextLimits = Map.of(_original.modelContextLimits);
     _defaultModel = defaultAiModel(_original);
     _selectedProtocol = _original.protocol;
-    _isModified = widget.preset != null;
+    _isModified = widget.providerId == null && widget.preset != null;
     _apiKeys = _original.apiKeys.toList();
 
     _nameController.addListener(() => setState(() => _isModified = true));
@@ -106,6 +109,24 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    ref.watch(aiProvidersProvider);
+    if (CloudAi.active) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l10n.settingsAiProviders)),
+        body: ListView(children: [
+          ListTile(
+            leading: const Icon(Icons.cloud_outlined),
+            title: Text(l10n.cloudServicesTitle),
+            subtitle: Text(l10n.cloudServicesManaged),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CloudServicesPage()),
+            ),
+          ),
+        ]),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.providerId == null
@@ -657,6 +678,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   }
 
   void _saveProvider() {
+    if (CloudAi.active) return;
     final l10n = L10n.of(context);
     final provider = _draft();
     if (provider.title.isEmpty || !validServiceAddress(provider.url)) {
@@ -687,6 +709,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   }
 
   Future<void> _testModel(String model) async {
+    if (CloudAi.active) return;
     final l10n = L10n.of(context);
     final draft = _draft();
     if (!validServiceAddress(draft.url) || !draft.hasValidKey) {

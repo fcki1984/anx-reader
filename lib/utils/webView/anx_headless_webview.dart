@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -46,6 +48,22 @@ class AnxHeadlessWebView {
     this.onLoadHttpError,
   });
 
+  // Android terminates the host app if any view sharing a lost renderer
+  // fails to handle the event. Finish this job through its normal error path.
+  void _processFailed(InAppWebViewController raw, ProcessFailedDetail failure) {
+    if (webPageExited(failure)) _rendererGone(raw);
+  }
+
+  void _rendererGone(InAppWebViewController raw) {
+    if (_disposed) return;
+    final controller = _controller ?? InAppEpubWebViewController(raw);
+    try {
+      onLoadError?.call(controller, null, -1, 'WebView renderer stopped');
+    } finally {
+      unawaited(dispose());
+    }
+  }
+
   Future<void> run() async {
     final windows = WindowsWebView.current;
     if (windows == null && AnxPlatform.isLinux) {
@@ -66,6 +84,8 @@ class AnxHeadlessWebView {
       webViewEnvironment: environment,
       initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
       initialSettings: initialSettings,
+      onRenderProcessGone: (raw, _) => _rendererGone(raw),
+      onProcessFailed: _processFailed,
       onWebViewCreated: (controller) {
         final wrapped = InAppEpubWebViewController(controller);
         _controller = wrapped;
@@ -153,6 +173,8 @@ class AnxHeadlessWebView {
               webViewEnvironment: environment,
               initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
               initialSettings: initialSettings,
+              onRenderProcessGone: (raw, _) => _rendererGone(raw),
+              onProcessFailed: _processFailed,
               onWebViewCreated: (controller) {
                 final wrapped = InAppEpubWebViewController(controller);
                 _controller = wrapped;
@@ -192,15 +214,15 @@ class AnxHeadlessWebView {
   }
 
   Future<void> dispose() async {
+    if (_disposed) return;
     _disposed = true;
-    if (_headlessWebView != null) {
-      await _headlessWebView?.dispose();
-      _headlessWebView = null;
-    }
+    final view = _headlessWebView;
+    _headlessWebView = null;
     if (_overlayEntry != null) {
       _overlayEntry?.remove();
       _overlayEntry = null;
     }
     _controller = null;
+    await view?.dispose();
   }
 }

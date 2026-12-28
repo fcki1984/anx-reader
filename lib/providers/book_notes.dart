@@ -61,31 +61,42 @@ class BookNotesController extends _$BookNotesController {
     prefs.notesExportSortDirectionPref = mode.direction;
   }
 
+  // The by-book pane receives a new Book object after every library query.
+  // Carry its controls only into the replacement view of the same edition.
+  BookNotesState? _initialView;
+
+  void continueViewFrom(BookNotesController source) {
+    final previous = source.state.valueOrNull;
+    if (previous == null ||
+        previous.book.id != book.id ||
+        previous.book.filePath != book.filePath ||
+        previous.book.md5 != book.md5 ||
+        state.hasValue) {
+      return;
+    }
+    _initialView = previous;
+    _contentFilter = source.contentFilter;
+  }
+
+  int _readRevision = 0;
+
   @override
-  Future<BookNotesState> build(Book book) async {
+  Future<BookNotesState> build(Book book) => _load(book, ++_readRevision);
+
+  Future<BookNotesState> _load(Book book, int revision) async {
     final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
         includeThoughts: true);
-    return _createState(
-      book: book,
-      notes: notes,
-    );
+    // The reader can change filters or selection while the query is pending.
+    // A superseded query must not consume the next pane's initial settings.
+    final previous = state.valueOrNull ?? _initialView;
+    if (revision == _readRevision) _initialView = null;
+    return _createState(book: book, notes: notes, previous: previous);
   }
 
   Future<void> refresh() async {
-    final current = state.valueOrNull;
-    try {
-      final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
-          includeThoughts: true);
-      state = AsyncValue.data(
-        _createState(
-          book: book,
-          notes: notes,
-          previous: current,
-        ),
-      );
-    } catch (error, stackTrace) {
-      state = AsyncValue.error(error, stackTrace);
-    }
+    final revision = ++_readRevision;
+    final result = await AsyncValue.guard(() => _load(book, revision));
+    if (revision == _readRevision) state = result;
   }
 
   void toggleSelection(BookNote note) {
@@ -132,18 +143,8 @@ class BookNotesController extends _$BookNotesController {
   void toggleShowBookmarks() {
     final current = state.valueOrNull;
     if (current == null) return;
-    final next = current.copyWith(showBookmarks: !current.showBookmarks);
-    _emit(
-      next.copyWith(
-        visibleNotes: _filterAndSort(
-          next.allNotes,
-          next.enabledTypeColors,
-          next.showBookmarks,
-          next.viewSortMode,
-          _contentFilter,
-        ),
-      ),
-    );
+    _emit(_recomputeVisible(
+        current.copyWith(showBookmarks: !current.showBookmarks)));
   }
 
   void toggleTypeColors(String type) {
@@ -208,18 +209,7 @@ class BookNotesController extends _$BookNotesController {
                 ? SortDirection.asc
                 : SortDirection.desc);
     _persistViewSort(newMode);
-    _emit(
-      current.copyWith(
-        viewSortMode: newMode,
-        visibleNotes: _filterAndSort(
-          current.allNotes,
-          current.enabledTypeColors,
-          current.showBookmarks,
-          newMode,
-          _contentFilter,
-        ),
-      ),
-    );
+    _emit(_recomputeVisible(current.copyWith(viewSortMode: newMode)));
   }
 
   void setExportSortField(NotesSortField field) {
@@ -280,46 +270,42 @@ class BookNotesController extends _$BookNotesController {
     return _sortNotes(baseList, current.exportSortMode);
   }
 
-  BookNotesState _recomputeVisible(BookNotesState state) {
-    return state.copyWith(
-      visibleNotes: _filterAndSort(
-        state.allNotes,
-        state.enabledTypeColors,
-        state.showBookmarks,
-        state.viewSortMode,
-        _contentFilter,
-      ),
-    );
-  }
+  BookNotesState _recomputeVisible(BookNotesState current) => _createState(
+      book: current.book, notes: current.allNotes, previous: current);
 
   BookNotesState _createState({
     required Book book,
     required List<BookNote> notes,
-    BookNotesState? previous,
+    required BookNotesState? previous,
   }) {
     final enabledTypeColors = previous?.enabledTypeColors ??
         NoteFilterDefaults.initialTypeColorSelection();
     final showBookmarks = previous?.showBookmarks ?? true;
     final viewSort = previous?.viewSortMode ?? _viewSortFromPrefs();
     final exportSort = previous?.exportSortMode ?? _exportSortFromPrefs();
-    final validSelection = (previous?.selectedNoteIds ?? {})
-        .where((id) => notes.any((note) => note.id == id))
-        .toSet();
+    final visible = _filterAndSort(
+      notes,
+      enabledTypeColors,
+      showBookmarks,
+      viewSort,
+      _contentFilter,
+    );
+    final selected = previous?.selectedNoteIds ?? const <int>{};
     return BookNotesState(
       book: book,
       allNotes: notes,
-      visibleNotes: _filterAndSort(
-        notes,
-        enabledTypeColors,
-        showBookmarks,
-        viewSort,
-        _contentFilter,
-      ),
+      visibleNotes: visible,
       viewSortMode: viewSort,
       exportSortMode: exportSort,
       showBookmarks: showBookmarks,
       enabledTypeColors: enabledTypeColors,
-      selectedNoteIds: validSelection,
+      // A recolored mark may still exist but no longer be visible. Never
+      // include a hidden row in a later bulk delete or export.
+      selectedNoteIds: {
+        if (selected.isNotEmpty)
+          for (final note in visible)
+            if (selected.contains(note.id)) note.id!,
+      },
     );
   }
 

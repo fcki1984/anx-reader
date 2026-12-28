@@ -126,7 +126,7 @@ export function SessionManagement({
   );
 }
 
-export function chatMarkdown(session: AiSession, path: AiChatMessage[], book?: CloudBook) {
+export function chatMarkdown(session: AiSession, path: AiChatMessage[], book?: Pick<CloudBook, 'title'> & {author?: string}) {
   const title = session.customTitle || session.title || 'AI伴读对话';
   const lines = [
     `# ${title}`,

@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/storage/rapid_ocr.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:test/test.dart';
@@ -95,6 +97,99 @@ void main() {
     render = Process.runSync('pdftoppm', ['-v']).exitCode == 0;
   } on ProcessException {/* tested in the Poppler environment */}
   test(
+      'stale edition, unconfirmed model operations and invalid extraction stay local',
+      () async {
+    final status = await http.get(url('pdf/rapid'), headers: headers);
+    expect(jsonDecode(status.body)['installed'], isFalse);
+    for (final body in [
+      {'engine': 'local', 'sha': 'stale'},
+      {'engine': 'rapid', 'scope': RapidOcr.description['scope']},
+    ]) {
+      expect(
+          (await http.post(url('pdf/$key/ocr/3'),
+                  headers: headers, body: jsonEncode(body)))
+              .statusCode,
+          409);
+    }
+    expect(
+        (await http.post(url('pdf/$key/ocr/3'),
+                headers: headers,
+                body: jsonEncode({
+                  'extract': 'text',
+                  'area': [0, 0, 1, 1]
+                })))
+            .statusCode,
+        400);
+    expect(
+        (await http.post(url('pdf/rapid'), headers: headers, body: '{}'))
+            .statusCode,
+        400);
+    expect(
+        (await http.delete(url('pdf/rapid'), headers: headers, body: '{}'))
+            .statusCode,
+        400);
+  });
+  final wheel = Platform.environment['ANX_TEST_RAPIDOCR'];
+  test(
+      'pinned RapidOCR installation, real local inference, crop, damage and removal',
+      () async {
+    final rapid = RapidOcr(dir.path);
+    final bytes = await File(wheel!).readAsBytes();
+    final client = MockClient((req) async {
+      expect(req.method, 'GET');
+      expect(req.url.host, 'files.pythonhosted.org');
+      expect(req.bodyBytes, isEmpty);
+      expect(req.headers['authorization'], isNull);
+      return http.Response.bytes(bytes, 200);
+    });
+    addTearDown(client.close);
+    bytes[0] ^= 1;
+    await expectLater(rapid.install(client: client), throwsFormatException);
+    expect((await rapid.status())['installed'], isFalse);
+    bytes[0] ^= 1;
+    await rapid.install(client: client);
+    final status =
+        jsonDecode((await http.get(url('pdf/rapid'), headers: headers)).body);
+    expect(status['valid'], isTrue);
+    expect(status['available'], isTrue);
+    final engine =
+        jsonDecode((await http.get(url('pdf/engines'), headers: headers)).body)[
+                'engines']
+            .single;
+    expect(engine['name'], 'rapid');
+    Future<http.Response> recognize([List<num>? area]) =>
+        http.post(url('pdf/$key/ocr/3'),
+            headers: headers,
+            body: jsonEncode({
+              'engine': 'rapid',
+              'scope': engine['scope'],
+              'sha': sha256.convert(pdfFixture()).toString(),
+              if (area != null) 'area': area,
+            }));
+    final result = await recognize();
+    expect(result.statusCode, 200, reason: result.body);
+    final lines = jsonDecode(result.body)['lines'] as List;
+    expect(lines.first['text'], contains('READ'));
+    expect(lines.first['charBoxes'].length, lines.first['text'].length);
+    expect(lines.last['text'], contains('LOCAL'));
+    final crop = await recognize([0, 0, 1, .28]);
+    expect(jsonDecode(crop.body)['lines'].single['text'], contains('READ'));
+    expect(crop.body, isNot(contains('LOCAL')));
+    final file =
+        Directory('${dir.path}/models').listSync().whereType<File>().single;
+    await file.writeAsBytes([1, 2, 3]);
+    expect(await rapid.verified(), isFalse);
+    expect((await recognize()).statusCode, 409);
+    final deleted = await http.delete(url('pdf/rapid'),
+        headers: headers, body: jsonEncode({'confirm': true}));
+    expect(deleted.statusCode, 200);
+    expect(await file.exists(), isFalse);
+    expect((await recognize()).statusCode, 409);
+  },
+      skip: render && wheel != null
+          ? false
+          : 'Requires pdftoppm, local ONNX runtime and ANX_TEST_RAPIDOCR');
+  test(
       'only the confirmed image crop reaches mock OCR, without hidden text or other pages',
       () async {
     final remote = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -132,18 +227,23 @@ void main() {
         expect(image.width, 720);
         expect(image.height, 480);
         expect(utf8.decode(bytes), isNot(contains('LOCAL READER')));
+        final prompt = content.first['text'] as String;
         reply.write(jsonEncode({
           'choices': [
             {
               'message': {
-                'content': (content.first['text'] as String).contains('错字')
-                    ? jsonEncode({'text': '改字'})
-                    : jsonEncode([
-                        {
-                          'text': '框选',
-                          'box': [0, 0, 1000, 1000]
-                        }
-                      ])
+                'content': prompt.contains('only the formula')
+                    ? 'a^2+b^2=c^2'
+                    : prompt.contains('only the visible text')
+                        ? '第一行\n第二行'
+                        : prompt.contains('错字')
+                            ? jsonEncode({'text': '改字'})
+                            : jsonEncode([
+                                {
+                                  'text': '框选',
+                                  'box': [0, 0, 1000, 1000]
+                                }
+                              ])
               }
             }
           ]
@@ -213,5 +313,33 @@ void main() {
     expect(jsonDecode(fixed.body)['lines'].single['text'], '改字');
     expect(observed,
         ['/v1/chat/completions', '/file_parse', '/v1/chat/completions']);
+    Future<http.Response> quick(Map args) => http.post(url('pdf/$key/ocr/3'),
+        headers: headers,
+        body: jsonEncode({
+          'engine': 'vision',
+          'scope': engines.first['scope'],
+          'area': [0.25, 0, .75, .25],
+          ...args,
+        }));
+    for (final bad in [
+      {'extract': 'formula', 'area': null},
+      {'extract': 'formula', 'proofread': '错字'},
+      {'extract': 'other'},
+    ]) {
+      expect((await quick(bad)).statusCode, 400);
+    }
+    expect(
+        (await quick({'extract': 'text', 'sha': 'changed'})).statusCode, 409);
+    expect(observed, hasLength(3));
+    expect(jsonDecode((await quick({'extract': 'formula'})).body),
+        {'text': 'a^2+b^2=c^2'});
+    expect(jsonDecode((await quick({'extract': 'text'})).body),
+        {'text': '第一行\n第二行'});
+    expect(observed, hasLength(5));
+    expect(
+        jsonDecode(
+            (await http.get(url('pdf/$key/corrections'), headers: headers))
+                .body)['items'],
+        isEmpty);
   }, skip: render ? false : 'Requires pdftoppm');
 }

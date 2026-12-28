@@ -43,6 +43,7 @@ class SharedPreferences {
     'narration': {'ttsRate', 'ttsPitch'},
     'appearance': {'themeColor', 'themeMode', 'eInkMode', 'trueDarkMode'},
     'shelf': {
+      'webShelfHome',
       'bottomNavigatorShowStatistics',
       'bottomNavigatorShowAI',
       'bottomNavigatorShowNote',
@@ -153,6 +154,7 @@ class SharedPreferences {
     'vi'
   };
   static const _choices = {
+    'webShelfHome': {'book', 'comic', 'all'},
     'themeMode': {'system', 'dark', 'light'},
     'sortField': {'title', 'author', 'lastReadTime', 'progress', 'importTime'},
     'sortOrder': {'ascending', 'descending'},
@@ -218,9 +220,7 @@ class SharedPreferences {
   );
   String get wire => group == 'appearance' ? 'legacy_settings' : 'group_$group';
 
-  bool _valid(String field, dynamic value) => _validFor(group, field, value);
-
-  static bool _validFor(String group, String field, dynamic value) {
+  bool _valid(String field, dynamic value) {
     if (group == 'books') {
       return RegExp(r'^md5:[a-f0-9]{32}$').hasMatch(field) &&
           (value == null ||
@@ -539,88 +539,6 @@ class SharedPreferences {
   Map<String, dynamic> _snapshot() => PreferencePolicy.filter(
       wire, db.getPreferenceGroup(wire)?['payload'] as Map? ?? {});
 
-  // Only portable values from the frozen client. Grouped records, including
-  // deletions and unresolved edits, always outrank the flat backup.
-  static final _importGroups = {
-    for (final name in [
-      'reading',
-      'shelf',
-      'notes',
-      'comicPdf',
-      'narration',
-      'translation',
-      'ai'
-    ])
-      for (final key in _fields[name]!)
-        if (!const {
-          'translateService',
-          'fullTextTranslateService',
-          'translationServices',
-          'localReadingSkill.selectedRole'
-        }.contains(key))
-          key: name,
-  };
-
-  static Map filterBackup(Map entries) {
-    final safe = PreferencePolicy.filter(
-        'legacy_settings', {'entries': entries})['entries'] as Map;
-    // Local ZIP files may carry more portable display settings than the
-    // old general register. Keep the same credential checks as a native PUT.
-    final grouped = <String, Map<String, dynamic>>{};
-    for (final item in entries.entries) {
-      final name = _importGroups[item.key];
-      if (name != null) {
-        (grouped[name] ??= {})[item.key] = item.value;
-      }
-    }
-    for (final group in grouped.entries) {
-      safe.addAll(PreferencePolicy.filter(
-          'group_${group.key}', {'entries': group.value})['entries'] as Map);
-    }
-    return safe;
-  }
-
-  static void materializeBackup(Map<String, Map<String, dynamic>> documents) {
-    final flat = documents['legacy_settings']?['entries'];
-    if (flat is! Map) return;
-    flat.remove('customCSSEnabled');
-    for (final field in _importGroups.keys) {
-      final source = flat.remove(field);
-      final name = _importGroups[field]!;
-      final wire = 'group_$name';
-      if (source is! Map ||
-          source['entry'] is! Map ||
-          documents[wire]?['entries']?.containsKey(field) == true) continue;
-      try {
-        final stamp = HlcTimestamp.parse(source['hlc'] as String?);
-        if (stamp.wallTimeMs <= 0 ||
-            !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(stamp.nodeId)) continue;
-        dynamic value = source['entry']['value'];
-        if ((name == 'reading' || field == 'excerptShareFont') &&
-            value is String &&
-            value.length <= 32768) {
-          value = _portableLegacyReading(field, value);
-        }
-        if (value == null || !_validFor(name, field, value)) continue;
-        if (name == 'narration') value = (value as num).toDouble();
-        final document = documents.putIfAbsent(
-            wire,
-            () => {
-                  'version': 1,
-                  'device': 'migration',
-                  'entries': <String, dynamic>{}
-                });
-        document['entries'][field] =
-            ThoughtVersions.initial(stamp, jsonEncode(value)).toJson();
-      } on FormatException {
-        // An unreadable optional setting cannot invalidate the other fields.
-      } on TypeError {
-        // A malformed nested value is not a portable preference.
-      }
-    }
-    if (flat.isEmpty) documents.remove('legacy_settings');
-  }
-
   // Legacy file paths are never opened. Match the filename-derived IDs
   // in WorkPreferencesCodec, including separate day and night images.
   static String _portableLegacyReading(String field, String value) {
@@ -765,6 +683,99 @@ class SharedPreferences {
     return {'values': values, 'conflicts': conflicts};
   }
 
+  // Expose the competing values of editable Web settings only. Keep the
+  // register, device identifiers, grants and provider configuration private.
+  static const _destinationFields = {
+    'translateService',
+    'fullTextTranslateService',
+    'translationServices',
+  };
+
+  Map<String, dynamic>? _review(String field, ThoughtVersions current,
+      {String? book, String? sha}) {
+    if (!current.pending || group == 'appearance') return null;
+    final kind = group == 'books' && field == book ? _bookKind(field, sha) : null;
+    if (group == 'books'
+        ? kind == null
+        : _fields[group]?.contains(field) != true ||
+            _destinationFields.contains(field)) {
+      return null;
+    }
+    final choices = <Map<String, dynamic>>[];
+    for (final stamp in current.ordered) {
+      final raw = current.heads[stamp];
+      final value = raw == null ? null : jsonDecode(raw);
+      if (raw != null && !_valid(field, value)) return null;
+      if (kind != null && value != null && value[kind] == null) return null;
+      choices.add({
+        'time': stamp.wallTimeMs,
+        'value': kind == null ? value : value?[kind],
+      });
+    }
+    return {
+      'field': field,
+      'revision': sha256.convert(utf8.encode(jsonEncode(current.toJson()))).toString(),
+      'choices': choices,
+    };
+  }
+
+  List<Map<String, dynamic>> reviews({String? book, String? sha}) {
+    final entries = _snapshot()['entries'] as Map? ?? {};
+    final result = <Map<String, dynamic>>[];
+    for (final field in group == 'books' ? [book] : _fields[group]!) {
+      if (field is! String || entries[field] is! Map) continue;
+      try {
+        final review = _review(field, ThoughtVersions.fromJson(entries[field]),
+            book: book, sha: sha);
+        if (review != null) result.add(review);
+      } on FormatException {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    return result;
+  }
+
+  // Called in a write transaction. Resolve by reviewed index, never by
+  // accepting a replacement value from the browser.
+  int resolve(Map<String, dynamic> choice, String device,
+      {String? book, String? sha}) {
+    final field = choice['field'];
+    final index = choice['index'];
+    if (choice.length != 3 || field is! String || index is! int || index < 0 ||
+        choice['revision'] is! String) {
+      throw const FormatException();
+    }
+    final snapshot = _snapshot();
+    final entries = Map<String, dynamic>.from(snapshot['entries'] as Map? ?? {});
+    if (entries[field] is! Map) throw StateError('Setting changed');
+    final current = ThoughtVersions.fromJson(entries[field]);
+    final review = _review(field, current, book: book, sha: sha);
+    if (review == null || review['revision'] != choice['revision'] ||
+        index >= current.heads.length) {
+      throw StateError('Versions changed');
+    }
+    final selected = current.heads[current.ordered[index]];
+    if (field == 'localReadingSkill.selectedRole' && selected != null) {
+      final role = jsonDecode(selected);
+      if (role is String) _requireRole(role);
+    }
+    final stamp = db.nextServerHlc(nodeId: device, observe: current.ordered.first);
+    entries[field] = current.write(stamp, selected).toJson();
+    return _save(snapshot, entries, [field], device);
+  }
+
+  void _requireRole(String value) {
+    final row = db.db.select(
+        'SELECT payload_json FROM reading_data_items WHERE kind = ? AND item_key = ?',
+        ['roles', value]);
+    if (row.isEmpty) throw StateError('Unknown role');
+    final role = ThoughtVersions.fromJson(
+        jsonDecode(row.single['payload_json'] as String));
+    if (role.deleted || role.pending) throw StateError('Unavailable role');
+  }
+
   int write(Map<String, dynamic> patch, String device) {
     final snapshot = _snapshot();
     final entries =
@@ -775,11 +786,7 @@ class SharedPreferences {
       // The service chosen on a device is informative. A Web language edit
       // must not change a native destination, available services, or grants.
       if (group == 'translation' &&
-          {
-            'translateService',
-            'fullTextTranslateService',
-            'translationServices'
-          }.contains(field)) {
+          _destinationFields.contains(field)) {
         throw const FormatException();
       }
       if (!_valid(field, value)) throw const FormatException();
@@ -810,14 +817,7 @@ class SharedPreferences {
         // Clearing the default custom role must be visible to existing native
         // clients. A register deletion suppresses both stale and legacy values.
         if (field == 'localReadingSkill.selectedRole' && value is String) {
-          final row = db.db.select(
-              'SELECT payload_json FROM reading_data_items WHERE kind = ? AND item_key = ?',
-              ['roles', value]);
-          if (row.isEmpty) throw StateError('Unknown role');
-          final role = ThoughtVersions.fromJson(
-              jsonDecode(row.single['payload_json'] as String));
-          if (role.deleted || role.pending)
-            throw StateError('Unavailable role');
+          _requireRole(value);
         }
         final encoded = value == null
             ? null
@@ -828,6 +828,11 @@ class SharedPreferences {
             .toJson();
       }
     }
+    return _save(snapshot, entries, patch.keys, device);
+  }
+
+  int _save(Map<String, dynamic> snapshot, Map<String, dynamic> entries,
+      Iterable<String> fields, String device) {
     final result = PreferencePolicy.filter(wire, {
       ...snapshot,
       if (group == 'appearance')
@@ -839,7 +844,7 @@ class SharedPreferences {
       },
       'entries': entries,
     });
-    if (!patch.keys.every((result['entries'] as Map).containsKey)) {
+    if (!fields.every((result['entries'] as Map).containsKey)) {
       throw const FormatException();
     }
     return db.upsertPreferenceInTxn(

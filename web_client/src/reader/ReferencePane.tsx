@@ -9,7 +9,7 @@ import { MarkSwatches } from './MarkSwatches';
 import { useReadingMarks } from './useReadingMarks';
 import { pageTap } from './readingPreferences';
 import { ReadingInfoBars } from './ReadingInfo';
-import { useImperativeHandle, type Ref, useEffect, useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, type Ref, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronRight, List, Search, X } from 'lucide-react';
 import { api, bookFileUrl, libraryStorageKey } from '../api/client';
@@ -22,9 +22,9 @@ import { parseReference, notePassage, stagePassage, type NoteReference } from '.
 import { useAnxTheme } from '../theme/ThemeContext';
 import { displayEdits } from './displayRules';
 import { outlineTree, type Outline } from './epubOutline';
+import { useEpubLocation } from './useEpubLocation';
 import {
   FoliateBridge,
-  type RelocatedPayload,
   type SearchResultPayload,
   type SelectionPayload,
   type TocItem,
@@ -116,7 +116,7 @@ function chapters(book: CloudBook) {
   try {
     const key = libraryStorageKey('epub-outline:' + JSON.stringify([book.bookKey, book.fileSha256]));
     const outline: Outline | null = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (outline?.rows.length) return { rows: outline.rows, toc: outlineTree(outline.rows) };
+    if (outline?.rows.length) return outline;
   } catch {
     // Use the original table of contents.
   }
@@ -131,6 +131,12 @@ type ReferenceProps = {
   cfg: ReaderStyleConfig;
   fontUrl: string;
   rules: () => Promise<ReadingDataItem<DisplayRule>[]>;
+  // Same edition: null explicitly restores the publisher's table of contents.
+  // Other books and standalone previews read their own saved outline.
+  sharedOutline?: Outline | null;
+  ruleRevision?: number;
+  onRefresh?: (target: string | null) => void;
+  onActivity?: () => void;
   onChange: () => void;
   onBack: () => void;
   backRef: Ref<() => void>;
@@ -140,32 +146,39 @@ type ReferenceProps = {
 
 export function ReferencePane(props: ReferenceProps) {
   const [revision, setRevision] = useState(0);
+  // The pane is keyed by edition and source. Keep its own deliberate location
+  // across rule reloads even if the browser cannot store a reference cursor.
+  const anchor = useRef('');
   return (
     <ReferenceReader
-      key={revision}
+      key={props.ruleRevision ?? revision}
       {...props}
-      passage={revision ? undefined : props.passage}
-      refresh={() => setRevision((value) => value + 1)}
+      anchor={anchor}
+      onRefresh={props.onRefresh ?? (() => setRevision((value) => value + 1))}
     />
   );
 }
 
 function ReferenceReader({
-  refresh,
+  anchor,
+  onRefresh,
+  sharedOutline,
   inert,
   book,
-  passage,
+  passage: initialPassage,
   onOpenReference,
   fallback,
   cfg,
   fontUrl,
   rules,
+  onActivity,
   onChange,
   onBack,
   backRef,
   onClose,
   onContinue,
-}: ReferenceProps & { refresh: () => void }) {
+}: ReferenceProps & { anchor: RefObject<string> }) {
+  const [passage] = useState(() => (anchor.current ? undefined : initialPassage));
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<FoliateBridge | null>(null);
   const footnote = useRef(false);
@@ -178,7 +191,6 @@ function ReferenceReader({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
-  const [location, setLocation] = useState<RelocatedPayload>();
   const [toc, setToc] = useState<TocItem[]>([]);
   const client = useQueryClient();
   const [selection, setSelection] = useState<SelectionPayload>();
@@ -223,7 +235,7 @@ function ReferenceReader({
   const [source] = useState(() => {
     const token = crypto.randomUUID?.() ?? Date.now() + '-' + Math.random();
     const cursor = referencePosition(book);
-    const initialCfi = passage?.cfi || cursor.read(fallback);
+    const initialCfi = passage?.cfi || anchor.current || cursor.read(fallback);
     const url = buildReaderFrameUrl({
       bookUrl: bookFileUrl(book),
       initialCfi,
@@ -233,9 +245,8 @@ function ReferenceReader({
     return { token, url, cursor, initialCfi, outline: chapters(book) };
   });
 
-  // A change in the space available for text can move both ends of a
-  // visible range. Continue at the last deliberate navigation instead.
-  const anchor = useRef('');
+  const outline = sharedOutline === undefined ? source.outline : sharedOutline ?? undefined;
+  const [location, relocate] = useEpubLocation(bridge, ready, outline, setError);
   const checkingPassage = useRef(!!passage);
   useEffect(() => {
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, source.token, {
@@ -262,15 +273,19 @@ function ReferenceReader({
           source.cursor.save(anchor.current);
         }
         setReady(true);
-        if (source.outline) void reader.call('__anxChapters', source.outline.rows).catch(() => {});
       },
       onFrameError: () => setError('无法打开参考书，请换一本书或稍后再试。'),
       onRelocated: (loc) => {
-        anchor.current ||= loc.cfi;
-        setLocation(loc);
+        // A passive relocation is not proof of a quoted passage. A failed
+        // verification must still be checked after a rule reload.
+        if (!passage) anchor.current ||= loc.cfi;
+        relocate(loc);
       },
       onReadingPosition: (loc) => {
-        if (checkingPassage.current) return;
+        if (checkingPassage.current || !loc.cfi) return;
+        // Only deliberate navigation refreshes the main visit. A passive
+        // reflow or initial reference restore must not keep the clock alive.
+        onActivity?.();
         setVerified(true);
         anchor.current = loc.cfi;
         source.cursor.save(loc.cfi);
@@ -322,7 +337,7 @@ function ReferenceReader({
       bridge.current = null;
       reader.dispose();
     };
-  }, [source, rules, book.bookKey, onBack, notesRef, passage]);
+  }, [source, rules, book.bookKey, onBack, notesRef, passage, onActivity, anchor, relocate]);
 
   useEffect(() => {
     if (!ready) return;
@@ -365,8 +380,8 @@ function ReferenceReader({
   };
   const chapterRows = useMemo(() => {
     const flatten = (items: TocItem[]): TocItem[] => items.flatMap((i) => [i, ...flatten(i.subitems ?? [])]);
-    return flatten(source.outline?.toc ?? toc);
-  }, [source.outline, toc]);
+    return flatten(outline ? outlineTree(outline.rows) : toc);
+  }, [outline, toc]);
   const search = async () => {
     if (!query.trim() || !bridge.current) return;
     setResults([]);
@@ -470,12 +485,14 @@ function ReferenceReader({
               labels={prefs.showActionLabels}
               marks={marks}
               close={closeMark}
-              mark={async ({ cfi, text }, color) => {
+              mark={async ({ cfi, text }, color, automatic) => {
+                if (automatic && !bookNotes.isSuccess) throw Error('尚未核对已有笔记');
+                if (automatic && notes.some((n) => !n.isDeleted && n.cfi === cfi)) return;
                 await api.createNote(book.bookKey, {
                   type: marks.markType, cfi, content: text, chapter: location?.chapterTitle ?? '', color,
                 }, notes);
                 marks.rememberColor(color);
-                closeMark();
+                if (!automatic) closeMark();
                 void client.invalidateQueries({ queryKey: ['bookNotes', book.bookKey] });
               }}
               replace={!verified ? undefined : ({ text }) => {
@@ -507,7 +524,7 @@ function ReferenceReader({
               bookKey={book.bookKey}
               bridge={bridge.current}
               selection={replacement}
-              onRefresh={refresh}
+              onRefresh={onRefresh}
             />
           </div>
         </ReferenceDialog>

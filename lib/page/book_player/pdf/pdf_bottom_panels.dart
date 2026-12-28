@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
@@ -558,9 +560,11 @@ class _PdfTtsPanelState extends State<PdfTtsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<TtsStateEnum>(
-      valueListenable: _ttsHandler.ttsStateNotifier,
-      builder: (context, ttsState, _) {
+    final playback = _ttsHandler.ttsStateNotifier;
+    return ListenableBuilder(
+      listenable: Listenable.merge([playback, Prefs(), CloudServiceProfile.changes]),
+      builder: (context, _) {
+        final ttsState = playback.value;
         final isPlaying = ttsState == TtsStateEnum.playing;
         final isPaused = ttsState == TtsStateEnum.paused;
 

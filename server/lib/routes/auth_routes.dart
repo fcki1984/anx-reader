@@ -3,6 +3,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../auth/auth_service.dart';
 import '../db/cloud_database.dart';
+import '../version.dart';
 import 'api_helpers.dart';
 
 class AuthRoutes {
@@ -31,7 +32,7 @@ class AuthRoutes {
 
   Response _health(Request req) => jsonOk({
         'status': 'ok',
-        'version': '2.1.0',
+        'version': cloudVersion,
         'configured': auth.isPasswordConfigured,
       });
 

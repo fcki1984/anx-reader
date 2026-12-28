@@ -54,6 +54,7 @@ import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/webView/epub_webview.dart';
+import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
 import 'package:anx_reader/utils/webView/webview_console_message.dart';
@@ -103,7 +104,7 @@ class EpubPlayer extends ConsumerStatefulWidget {
 }
 
 class EpubPlayerState extends ConsumerState<EpubPlayer> {
-  late EpubWebViewController webViewController;
+  EpubWebViewController webViewController = const DetachedEpubController();
   late ContextMenu contextMenu;
   String cfi = '';
   double percentage = 0.0;
@@ -126,6 +127,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   int _displayRevision = 0;
+  bool _hasDisplayed = false;
+  bool _rendererLost = false;
   bool _bookScripts = false;
   bool get bookScripts => _bookScripts && !widget.reference;
   bool fixedLayout = false;
@@ -145,6 +148,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   void _reloadAtCurrentPosition() {
+    webViewController = const DetachedEpubController();
     _pageReady = false;
     focusedReading = false;
     _footnoteOpen = false;
@@ -153,6 +157,25 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _pendingStyle.clear();
     _sentStyle.clear();
     _resetSeek();
+  }
+
+  void _onRendererLost(int revision) {
+    if (!mounted || revision != _displayRevision || _rendererLost) return;
+    pageInput.cancel();
+    _narration?.clear();
+    setState(() {
+      _rendererLost = true;
+      _reloadAtCurrentPosition();
+      _selectionClearLocked = false;
+      _selection = null;
+      selectionRevision++;
+      _thoughtRevision++;
+      showHistory = canGoBack = canGoForward = false;
+    });
+    // Reveal the retry button even on a cold open. Do not mark the book as
+    // opened, promote a preview to progress or start indexing on failure.
+    if (!widget.reference) ReaderRoute.markReady(context);
+    widget.updateParent();
   }
 
   bool _ruleError = false;
@@ -169,7 +192,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   Future<List<String>> replacementSample() async {
     final result = await webViewController.callAsyncJavaScript(
         functionBody: 'return window.cleanupSample()');
-    return (result.value as List).cast<String>().toList();
+    return (result.value as List?)?.cast<String>().toList() ?? [];
   }
 
   Future<void> editReplacements({String? selection}) async {
@@ -257,6 +280,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   String? backgroundColor;
   String? textColor;
   String? _initialUrl;
+  double _navigationInset = 0;
   bool _reduceMotion = false;
   final _pendingStyle = <String, Object?>{};
   final _sentStyle = <String, Object?>{};
@@ -842,7 +866,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   Future<bool> isFootNoteOpen() async =>
-      (await webViewController.evaluate("window.isFootNoteOpen()"));
+      (await webViewController.evaluate("window.isFootNoteOpen()")) == true;
 
   void backHistory() {
     webViewController.execute("back()");
@@ -1110,14 +1134,27 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   Future<void> setHandler(EpubWebViewController controller) async {
-    controller.addJavaScriptHandler(
+    void listen({
+      required String handlerName,
+      required EpubJavaScriptHandler callback,
+    }) {
+      controller.addJavaScriptHandler(
+        handlerName: handlerName,
+        callback: (args) {
+          if (!mounted || controller != webViewController) return null;
+          return callback(args);
+        },
+      );
+    }
+
+    listen(
         handlerName: 'onReadingFocusClosed',
         callback: (_) {
           if (!mounted || controller != webViewController) return;
           setState(() => focusedReading = false);
           widget.updateParent();
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onLoadEnd',
         callback: (args) async {
           if (!mounted || controller != webViewController) return;
@@ -1131,9 +1168,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             chapterNavigation = capabilities['chapterNavigation'] == true;
             // Publish readiness only after the verified handoff is persisted.
             // A style reload has no quoted text and cannot promote a preview.
-            if (widget.resumeAtCfi &&
-                !widget.reference &&
-                _displayRevision == 0) {
+            if (widget.resumeAtCfi && !widget.reference && !_hasDisplayed) {
               final target = capabilities['initialTarget'];
               if (widget.cfi == null) {
                 // A comparison pane was promoted to the main reading view.
@@ -1149,6 +1184,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             }
           }
           _applyTranslationMode();
+          _hasDisplayed = true;
           _pageReady = true;
           if (_directoryOpen) setDrawerOpen(true);
           if (!widget.reference) {
@@ -1161,7 +1197,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           if (!widget.reference) widget.updateParent();
         });
 
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onReadingPosition',
         callback: (args) async {
           if (!mounted ||
@@ -1181,7 +1217,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
                 position, fraction.clamp(0.0, 1.0).toDouble());
           }
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onRelocated',
         callback: (args) {
           if (!mounted || controller != webViewController) return;
@@ -1244,13 +1280,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           if (_pageReady) _recordOpen();
           readingPageKey.currentState?.resetAwakeTimer();
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onClick',
         callback: (args) {
           Map<String, dynamic> location = args[0];
           onClick(location);
         });
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onExternalLink',
       callback: (args) async {
         if (_directoryOpen) return;
@@ -1258,14 +1294,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         await _handleExternalLink(payload);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onSetToc',
         callback: (args) {
           List<dynamic> t = args[0];
           final toc = t.map((i) => TocItem.fromJson(i)).toList();
           unawaited(_receiveToc(toc));
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onSelectionEnd',
         callback: (args) {
           if (_directoryOpen) return;
@@ -1295,7 +1331,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             contextText: _lastSelectionContextText,
           );
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onSelectionCleared',
         callback: (args) {
           if (_selectionClearLocked) return;
@@ -1303,7 +1339,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           removeOverlay();
           restoreReaderFocus();
         });
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'onAnnotationClick',
         callback: (args) {
           if (_directoryOpen) return;
@@ -1348,7 +1384,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             contextText: _lastSelectionContextText,
           );
         });
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onSearch',
       callback: (args) {
         if (!mounted || widget.reference) return;
@@ -1364,7 +1400,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         });
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onThoughtClick',
       callback: (args) async {
         if (!mounted ||
@@ -1385,13 +1421,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'renderAnnotations',
       callback: (args) {
         renderAnnotations(controller);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onPushState',
       callback: (args) {
         Map<String, dynamic> state = args[0];
@@ -1403,7 +1439,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         });
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onImageClick',
       callback: (args) {
         if (!mounted ||
@@ -1420,7 +1456,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         ));
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onFootnoteOpen',
       callback: (_) {
         if (!mounted || controller != webViewController) return;
@@ -1428,7 +1464,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         widget.updateParent();
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onFootnoteClose',
       callback: (_) {
         if (!mounted || controller != webViewController) return;
@@ -1437,13 +1473,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         widget.updateParent();
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onPullUp',
       callback: (args) {
         widget.showOrHideAppBarAndBottomBar(true);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'onBookmarkRendered',
       callback: (args) {
         if (!mounted || controller != webViewController) return;
@@ -1452,7 +1488,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         widget.updateParent();
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'handleBookmark',
       callback: (args) async {
         Map<String, dynamic> detail = args[0]['detail'];
@@ -1489,7 +1525,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         setState(() {});
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'parallelReturnTap',
       callback: (_) {
         if (mounted && _translation.mode == TranslationModeEnum.parallel) {
@@ -1498,7 +1534,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'parallelMenu',
       callback: (_) {
         if (mounted && _translation.mode == TranslationModeEnum.parallel) {
@@ -1506,7 +1542,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
         handlerName: 'replaceChapterText',
         callback: (args) async {
           if (!mounted ||
@@ -1521,7 +1557,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
               [entry.key, entry.value.text, entry.value.passes]
           ];
         });
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'translateParallel',
       callback: (args) async {
         if (!mounted || widget.reference) return null;
@@ -1534,7 +1570,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'translateText',
       callback: (args) async {
         try {
@@ -1604,6 +1640,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final inset = readerNavigationInset(context);
+    if (_navigationInset != inset) {
+      _navigationInset = inset;
+      if (_initialUrl != null || _pageReady) {
+        _queueStyle({'navigationInset': inset});
+      }
+    }
     final reduced = MediaQuery.disableAnimationsOf(context);
     if (_reduceMotion != reduced) {
       _reduceMotion = reduced;
@@ -1785,7 +1828,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     return Align(
       alignment: Alignment.bottomCenter,
       child: Padding(
-        padding: const EdgeInsets.only(bottom: 40),
+        padding: EdgeInsets.only(bottom: 40 + _navigationInset),
         child: Container(
           height: 32,
           decoration: BoxDecoration(
@@ -1949,7 +1992,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         const Spacer(),
         Padding(
           padding: EdgeInsets.only(
-            bottom: readingInfo.footer.verticalMargin,
+            bottom: readingInfo.footer.verticalMargin + _navigationInset,
             left: readingInfo.footer.leftMargin,
             right: readingInfo.footer.rightMargin,
           ),
@@ -1967,8 +2010,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     final generatedUrl = _initialUrl ??= generateUrl(
       url,
       initialCfi,
-      initialTargetText:
-          _displayRevision == 0 ? widget.initialTargetText : null,
+      navigationInset: _navigationInset,
+      initialTargetText: _hasDisplayed ? null : widget.initialTargetText,
       replaceText: _rules.any((r) => !r.translation),
       allowBookScripts: bookScripts,
       reduceMotion: _reduceMotion,
@@ -1977,11 +2020,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       isDarkMode: Theme.of(context).brightness == Brightness.dark,
     );
 
+    final revision = _displayRevision;
     final webView = EpubWebView(
       url: generatedUrl,
       initialSettings: initialSettings,
       contextMenu: contextMenu,
-      onWebViewCreated: onWebViewCreated,
+      onWebViewCreated: (controller) {
+        if (revision == _displayRevision && !_rendererLost) {
+          return onWebViewCreated(controller);
+        }
+      },
+      onRendererLost: () => _onRendererLost(revision),
       onConsoleMessage: webviewConsoleMessage,
     );
 
@@ -2007,10 +2056,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   @override
   Widget build(BuildContext context) {
+    if (_rendererLost) {
+      return Scaffold(
+        body: WebViewInterrupted(
+          onRetry: () => setState(() => _rendererLost = false),
+        ),
+      );
+    }
     _registeredBookHandle ??=
         Server().registerBookFile(widget.book.fileFullPath);
     String url = _registeredBookHandle!.url;
-    String initialCfi = _displayRevision > 0 && cfi.isNotEmpty
+    String initialCfi = _hasDisplayed && cfi.isNotEmpty
         ? cfi
         : widget.cfi ?? widget.book.lastReadPosition;
 

@@ -10,7 +10,7 @@ import '../services/conversation_codec.dart';
 import '../storage/blob_store.dart';
 import '../storage/book_text_extractor.dart';
 import '../storage/pdf_corrections.dart';
-import 'local_semantic.dart';
+import 'semantic_index.dart';
 
 typedef _PassageBatch = ({
   List<List<Object>> rows,
@@ -101,7 +101,32 @@ class FtsSearchService {
     _initialize();
   }
 
-  final semantic = LocalSemantic.configured();
+  late final semantics = SemanticIndex(db, blobStore, indexBookIfNeeded);
+
+  Future<List<SearchHit>> searchSemantic(String query, String model,
+      {String? book, int limit = 20, Future<void>? abort}) async {
+    final results = await semantics.search(query, model,
+        book: book, limit: limit, abort: abort);
+    return [
+      for (final h in results)
+        SearchHit(
+            entityType: 'passage',
+            entityKey: 'semantic:${h.id}:${h.n}',
+            bookKey: h.book,
+            fileSha256: h.sha,
+            format: h.format,
+            title: h.title,
+            chapter: h.chapter,
+            locator: h.locator,
+            snippetPre: '',
+            snippetMatch: '',
+            snippetPost: h.text,
+            preview: h.text,
+            sectionIndex: 0,
+            sectionTotal: 1,
+            rank: h.score)
+    ];
+  }
 
   /// Fuse by rank, without comparing incompatible BM25 and cosine scores.
   /// Only the currently attached, active book can provide evidence.
@@ -117,24 +142,20 @@ class FtsSearchService {
         relaxed: true,
         limit: model == null ? 5 : 10);
     if (model == null) return words;
-    if (semantic?.model != model) throw StateError('Local model unavailable');
-    final rows = db.db.select('''
-      SELECT p.entity_key,b.title AS title_raw,p.chapter_raw,p.locator,p.body_raw,p.section_index,p.section_total,b.file_sha256,s.revision
-      FROM fts_passages p JOIN books b ON p.book_key=b.book_key JOIN fts_current s ON s.book_key=b.book_key AND p.rowid BETWEEN s.first_row AND s.last_row
-      WHERE p.entity_type='passage' AND p.book_key=? AND b.is_deleted=0 AND s.file_sha256=b.file_sha256
-      ORDER BY p.rowid
-    ''', [book]);
-    if (rows.isEmpty) return [];
-    final ranked = await semantic!.query(db.libraryId, book,
-        [for (final r in rows) r['body_raw'] as String], query,
-        abort: abort);
-    if (db.db.select(
-        'SELECT 1 FROM fts_current WHERE book_key=? AND file_sha256=? AND revision IS ?',
-        [
-          book,
-          rows.first['file_sha256'],
-          rows.first['revision']
-        ]).isEmpty) return [];
+    if (semantics.selected?.key != model)
+      throw StateError('Local model unavailable');
+    final snapshot = db.db.select(
+        'SELECT file_sha256,revision FROM fts_current WHERE book_key=?',
+        [book]).firstOrNull;
+    final ranked =
+        await searchSemantic(query, model, book: book, limit: 10, abort: abort);
+    final current = db.db.select(
+        'SELECT file_sha256,revision FROM fts_current WHERE book_key=?',
+        [book]).firstOrNull;
+    if (current == null ||
+        snapshot == null ||
+        current['file_sha256'] != snapshot['file_sha256'] ||
+        current['revision'] != snapshot['revision']) return [];
     final scores = <String, double>{}, hits = <String, SearchHit>{};
     void add(SearchHit hit, int rank) {
       scores[hit.entityKey] = (scores[hit.entityKey] ?? 0) + 1 / (60 + rank);
@@ -144,23 +165,15 @@ class FtsSearchService {
     for (final (i, word) in words.indexed) {
       add(word, i);
     }
-    for (final (i, index) in ranked.indexed) {
-      final r = rows[index];
-      add(
-          SearchHit(
-              entityType: 'passage',
-              entityKey: r['entity_key'],
-              bookKey: book,
-              title: r['title_raw'],
-              chapter: r['chapter_raw'],
-              locator: r['locator'],
-              snippetPre: '',
-              snippetMatch: '',
-              snippetPost: r['body_raw'],
-              sectionIndex: r['section_index'],
-              sectionTotal: r['section_total'],
-              rank: i.toDouble()),
-          i);
+    for (final (i, hit) in ranked.indexed) {
+      // An FTS paragraph and a native-sized range have different boundaries.
+      // Merge only if the excerpt identifies a single matching range.
+      final same = words.where((w) =>
+          w.snippetMatch.isNotEmpty &&
+          hit.snippetPost.contains(w.snippetMatch) &&
+          ranked.where((h) => h.snippetPost.contains(w.snippetMatch)).length ==
+              1);
+      add(same.length == 1 ? same.single : hit, i);
     }
     final ids = hits.keys.toList();
     final order = {for (final (i, id) in ids.indexed) id: i};
@@ -454,6 +467,7 @@ class FtsSearchService {
                   [id]).firstOrNull;
               if (book == null) {
                 _remove('passage', id);
+                semantics.discardDeletedBook(id);
                 continue;
               }
               key = id;
@@ -532,7 +546,7 @@ class FtsSearchService {
 
   Future<void> close() async {
     _closed = true;
-    semantic?.dispose();
+    await semantics.close();
     await _metadata;
     await _library;
     await Future.wait(_running.values);
@@ -918,7 +932,9 @@ class FtsSearchService {
 
     const score = 'bm25(fts_passages,0,0,0,0,0,0,0,0,0,2.0,1.0)';
     const fields = """
-      entity_type, entity_key, p.book_key,b.file_sha256,b.format,
+      entity_type, entity_key, p.book_key,
+      CASE WHEN EXISTS (SELECT 1 FROM blobs bl WHERE bl.sha256=b.file_sha256)
+           THEN b.file_sha256 END AS file_sha256,b.format,
       CASE WHEN entity_type='ai_session' THEN title_raw ELSE b.title END AS title_raw,
       CASE WHEN entity_type='ai_session' THEN COALESCE(b.title,'全局伴读') ELSE chapter_raw END AS chapter_raw,
       locator, body_raw, section_index, section_total

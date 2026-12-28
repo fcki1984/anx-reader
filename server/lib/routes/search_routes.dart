@@ -3,6 +3,8 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../search/fts_service.dart';
+import '../search/semantic_index.dart';
+import '../search/semantic_model.dart';
 import 'api_helpers.dart';
 
 class SearchRoutes {
@@ -14,6 +16,9 @@ class SearchRoutes {
     final r = Router();
     r.get('/api/search', _search);
     r.get('/api/search/status', _status);
+    r.get('/api/search/semantic', _semanticStatus);
+    r.post('/api/search/semantic', _semanticChange);
+    r.post('/api/search/semantic/import/<id>', _importModel);
     r.get('/api/search/pdf-gaps', (Request request) {
       final offset =
           int.tryParse(request.url.queryParameters['offset'] ?? '0') ?? 0;
@@ -36,6 +41,35 @@ class SearchRoutes {
     if (q.length > 256 ||
         !const {'all', 'books', 'notes', 'ai', 'passages'}.contains(scope)) {
       return jsonError(400, 'invalid_search', '请检查范围或缩短关键词。');
+    }
+
+    final model = req.url.queryParameters['semanticModel'];
+    if (model != null) {
+      if (scope != 'passages' ||
+          q.isEmpty ||
+          offset != 0 ||
+          model.isEmpty ||
+          bookKey == '') {
+        return jsonError(400, 'invalid_search', '语义检索仅支持正文，请输入问题。');
+      }
+      try {
+        final hits = await fts.searchSemantic(q, model,
+            book: bookKey, limit: limit.clamp(1, 20));
+        return jsonOk({
+          'query': q,
+          'scope': scope,
+          'count': hits.length,
+          'hasMore': false,
+          'hits': hits.map((h) => h.toJson()).toList(),
+          'status': fts.getStatus(),
+          'semanticModel': model
+        });
+      } on SemanticUnavailable catch (e) {
+        return jsonError(409, 'semantic_changed', e.message);
+      } catch (_) {
+        return jsonError(
+            503, 'semantic_unavailable', '本地语义模型暂不可用，请检查模型和运行环境或改用关键词。');
+      }
     }
 
     if (q.isEmpty) {
@@ -142,6 +176,70 @@ class SearchRoutes {
       'hasEarlier': at > 3,
       'hasLater': at + 4 < rows.length,
     });
+  }
+
+  Future<Response> _importModel(Request req, String id) async {
+    final m = SemanticModel.values.where((m) => m.key == id).firstOrNull;
+    if (m == null) return jsonError(400, 'unknown_model', '请选择已支持的模型版本。');
+    final length = req.contentLength;
+    if (length != null && length != m.modelBytes + m.tokenizerBytes) {
+      return jsonError(400, 'invalid_model', '请检查这两个文件的大小和版本。');
+    }
+    try {
+      await fts.semantics.files.install(m, req.read());
+      return jsonOk({'ok': true});
+    } on FormatException {
+      return jsonError(400, 'invalid_model', '模型或分词器校验失败，请检查版本。');
+    } on StateError {
+      return jsonError(409, 'model_busy', '模型已存在或正在处理，请刷新后再试。');
+    } catch (_) {
+      return jsonError(503, 'model_import_failed', '导入未完成，请检查连接和剩余空间。');
+    }
+  }
+
+  Future<Response> _semanticStatus(Request req) async =>
+      jsonOk(await fts.semantics.status(req.url.queryParameters['bookKey']));
+
+  Future<Response> _semanticChange(Request req) async {
+    final body = await readJsonBody(req, maxBytes: 2 << 20);
+    final selection = body['selection'], batch = body['batchSize'];
+    final action = body['action'],
+        model = body['model'],
+        book = body['bookKey'];
+    if (action is! String ||
+        model is! String ||
+        (book != null && (book is! String || book.trim().isEmpty)) ||
+        (batch != null && (batch is! int || action != 'batch')) ||
+        (selection != null &&
+            (book != null ||
+                action != 'build' ||
+                selection is! Map ||
+                selection.isEmpty ||
+                selection.values.any((v) => v is! String || v.isEmpty))) ||
+        !{
+          'select',
+          'build',
+          'rebuild',
+          'pause',
+          'clear',
+          'remove',
+          'batch',
+          'download',
+          'pauseDownload',
+          'clearDownload'
+        }.contains(action)) {
+      return jsonError(400, 'invalid_search', '索引操作无效。');
+    }
+    try {
+      await fts.semantics.change(action, model,
+          book: book,
+          batch: batch,
+          selection:
+              selection == null ? null : Map<String, String>.from(selection));
+      return jsonOk(await fts.semantics.status(book));
+    } on SemanticUnavailable catch (e) {
+      return jsonError(409, 'semantic_changed', e.message);
+    }
   }
 
   Response _status(Request req) => jsonOk(fts.getStatus());

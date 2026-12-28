@@ -44,6 +44,9 @@ export function ShelfDialog({
       ref={ref}
       aria-label={title}
       onCancel={(e) => {
+        // React delivers a nested dialog's cancel to its ancestors as well.
+        // Esc in a conflict review must leave the share card and its draft open.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         e.stopPropagation();
         if (!busy) close();
@@ -137,12 +140,14 @@ export function BookDetail({
   close,
   done,
   open,
+  openNotes,
 }: {
   book: CloudBook;
   books: CloudBook[];
   groups: CloudGroup[];
   tags: CloudTag[];
   open: () => void;
+  openNotes?: () => void;
 } & DialogProps) {
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -325,7 +330,9 @@ export function BookDetail({
           <button
             className="min-h-9 text-[var(--anx-primary)]"
             onClick={() => {
-              if (leave()) navigate('/notes?book=' + encodeURIComponent(book.bookKey));
+              if (!leave()) return;
+              if (openNotes) openNotes();
+              else navigate('/notes?book=' + encodeURIComponent(book.bookKey));
             }}
           >
             {book.noteCount} 条笔记与想法 ›
@@ -389,7 +396,7 @@ export function BookDetail({
                 if (leave()) open();
               }}
             >
-              打开阅读
+              {openNotes ? '返回阅读' : '打开阅读'}
             </button>
           )}
           <button

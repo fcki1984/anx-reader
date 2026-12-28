@@ -14,7 +14,7 @@ import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 class TtsHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler, WidgetsBindingObserver {
@@ -56,6 +56,7 @@ class TtsHandler extends BaseAudioHandler
   bool _wasPlaying = false;
   int _control = 0;
   int _audition = 0;
+  bool _reviewingDestination = false;
   Narration? _book;
   Future<void> _focusCommands = Future.value();
   Object? _focusOwner;
@@ -102,6 +103,9 @@ class TtsHandler extends BaseAudioHandler
     final active = _engine != null;
     if (CloudTtsProvider.currentId == serviceId &&
         (!active || tts == _currentEngine())) {
+      if (CloudTtsProvider.scope != null) {
+        await CloudTtsProvider.select(serviceId);
+      }
       return;
     }
     final sample = _cancelSample();
@@ -241,9 +245,63 @@ class TtsHandler extends BaseAudioHandler
   @override
   Future<void> play() => _play();
 
+  Future<void> speakPreview(String text, {String? bookHash}) async {
+    if (text.trim().isEmpty) return;
+    if (CloudTtsProvider.needsReview && !await _reviewDestination()) return;
+    // A selection is a new request. The paused book can still own an older
+    // transport after a voice or instruction update.
+    await _currentEngine().speakPreview(text, bookHash: bookHash);
+  }
+
+  Future<bool> _reviewDestination() async {
+    final context = navigatorKey.currentContext;
+    if (context == null || _reviewingDestination) return false;
+    _reviewingDestination = true;
+    final scope = CloudTtsProvider.scope;
+    var control = _control;
+    bool current() => control == _control && scope == CloudTtsProvider.scope;
+    final target = CloudTtsProvider.destination;
+    try {
+      final t = L10n.of(context);
+      final chosen = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: Text(t.settingsNarrate),
+          content: Text('${t.ttsReviewDestination}\n\n$target'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(t.commonCancel)),
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, 'system'),
+                child: Text(t.ttsTypeSystem)),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, 'cloud'),
+                child: Text(t.cloudServicesTitle)),
+          ],
+        ),
+      );
+      if (chosen == null || !current() || !CloudTtsProvider.needsReview) {
+        return false;
+      }
+      // Discard any paused transport bound to the old destination. The
+      // reader cursor remains on the same sentence for the new engine.
+      final change = switchTtsType(chosen);
+      control = _control;
+      await change;
+      return current() && CloudTtsProvider.currentId == chosen;
+    } finally {
+      _reviewingDestination = false;
+    }
+  }
+
   Future<void> _play({ReadPassage? move}) async {
     final book = _book;
     if (book == null || (isPlaying && move == null)) return;
+    if (CloudTtsProvider.needsReview && !await _reviewDestination()) {
+      return;
+    }
     final control = ++_control;
     final engine = _engine ??= _currentEngine();
     bool current() => control == _control && _book == book;
@@ -386,7 +444,14 @@ class TtsHandler extends BaseAudioHandler
   double get pitch => tts.pitch;
 
   set rate(double rate) {
-    tts.rate = rate;
+    final engine = tts;
+    // Both reader sliders go through the handler. A direct engine adjustment
+    // remains temporary and must not publish the service default as a choice.
+    if (engine case OnlineTts(backend: CloudTtsProvider cloud)) {
+      if (!cloud.current) return;
+      Prefs().ttsRate = rate;
+    }
+    engine.rate = rate;
   }
 
   double get rate => tts.rate;

@@ -110,12 +110,14 @@ Stream<String> aiGenerateStream(
   if (!CloudAi.available(provider) || !sameAiDestination(resolve(), provider)) {
     unavailable();
   }
-  final window = AiContextWindow.forProvider(provider);
+  final window = AiContextWindow.forProvider(provider,
+      useProviderOutput: maxOutputTokens == null);
   final output = (maxOutputTokens ?? window.replyTokens)
       .clamp(1, window.replyTokens)
       .toInt();
   final config = (CloudAi.isVirtual(provider)
-          ? LangchainAiConfig.fromCloud(provider, sessionId: sessionId)
+          ? LangchainAiConfig.fromCloud(provider,
+              sessionId: sessionId, taskOutput: maxOutputTokens != null)
           : LangchainAiConfig.fromProvider(
               providerId: provider.id,
               model: provider.model,

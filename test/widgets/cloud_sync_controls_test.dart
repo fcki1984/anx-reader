@@ -8,6 +8,7 @@ import 'package:anx_reader/page/settings_page/sync.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
@@ -49,6 +50,7 @@ void main() {
       (tester) async {
     int? free;
     int requests = 0;
+    int catalogReads = 0;
     int? selected;
     final issue = PreferenceIssue(
         PreferenceGroup.shelf, 'bookSort', ['offline choice', 'cloud choice'],
@@ -58,6 +60,15 @@ void main() {
     final container = (await tester.runAsync(() async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((req) async {
+        if (req.uri.path == '/api/services/config' && req.method == 'GET') {
+          catalogReads++;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write('{"revision":7,"ai":{"providers":['
+              '{"id":"web","name":"Reading","model":"small",'
+              '"baseUrl":"https://example.invalid/v1","enabled":true}]}}');
+          await req.response.close();
+          return;
+        }
         requests++;
         req.response.statusCode = 503;
         await req.response.close();
@@ -162,6 +173,25 @@ void main() {
       expect(Prefs().syncAiHistory, isFalse);
       await tap(find.text(t.syncV2AiHistoryTitle));
       expect(Prefs().syncAiHistory, isTrue);
+      // Service discovery can complete while the settings page is idle.
+      // Its subtitle must reflect the change without closing and reopening it.
+      await tester.scrollUntilVisible(find.text(t.cloudServicesTitle), -140,
+          scrollable: find.byType(Scrollable).last);
+      await tester.ensureVisible(find.text(t.cloudServicesTitle));
+      await tester.pumpAndSettle();
+      expect(find.text(t.cloudServicesAbout), findsOneWidget);
+      final adopted = await tester.runAsync(() =>
+          CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true));
+      expect(adopted, {'ai'});
+      await tester.pumpAndSettle();
+      expect(find.text(t.syncPreferenceAi), findsOneWidget);
+      expect(find.text(t.cloudServicesAbout), findsNothing);
+      await CloudServiceProfile.disable('ai');
+      await tester.pumpAndSettle();
+      expect(find.textContaining(t.cloudServicesDisabled), findsOneWidget);
+      await CloudServiceProfile.resume('ai');
+      await tester.pumpAndSettle();
+      expect(find.text(t.cloudServicesAbout), findsOneWidget);
       await show(const PreferenceSyncPage(), locale);
       expect(syncPreferenceGroups, hasLength(9));
       expect(Prefs().syncGeneralSettings, isFalse);
@@ -284,5 +314,6 @@ void main() {
             L10n.of(tester.element(find.byType(AlertDialog))).commonDownload),
         findsNothing);
     expect(requests, 0);
+    expect(catalogReads, 4);
   });
 }

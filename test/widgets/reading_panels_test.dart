@@ -4,6 +4,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
+import 'package:anx_reader/widgets/reading_page/reader_keyboard.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:anx_reader/widgets/reading_page/translation_button.dart';
 import 'package:flutter/material.dart';
@@ -92,7 +93,29 @@ void main() {
     await tester.pumpAndSettle();
     final list = find.byType(ListView);
     final original = tester.getSize(list).height;
-    await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));
+    final grip = find.byKey(const ValueKey('reader-panel-grip'));
+    final top = tester.getTopLeft(grip).dy;
+    expect(top, closeTo(680 * .44, .1));
+    addTearDown(() => ReaderKeyboard.motion.value = null);
+    ReaderKeyboard.motion.value = (upper: 230, visible: null);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 230);
+    await tester.pump();
+    expect(tester.getTopLeft(grip).dy, 0);
+    ReaderKeyboard.motion.value = (upper: 230, visible: true);
+    await tester.pump();
+    ReaderKeyboard.motion.value = (upper: 230, visible: null);
+    for (final h in [115.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: h);
+      await tester.pump();
+      expect(tester.getTopLeft(grip).dy, closeTo(top * (1 - h / 230), .1));
+    }
+    ReaderKeyboard.motion.value = (upper: 230, visible: false);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(list).height, original);
+    await tester.fling(list, const Offset(0, 200), 1600);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(grip).dy, closeTo(top, .1));
+    await tester.tap(grip);
     await tester.pumpAndSettle();
     expect(tester.getSize(list).height, greaterThan(original));
     await tester.drag(list, const Offset(0, -800));

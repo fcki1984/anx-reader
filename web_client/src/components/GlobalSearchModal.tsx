@@ -1,3 +1,4 @@
+import { ManageSemantic, useSemanticIndex } from './SemanticIndex';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BookOpen, FileText, RefreshCw, Search, Sparkles, StickyNote, X } from 'lucide-react';
@@ -24,7 +25,13 @@ const PAGE_SIZE = 20;
 export function searchDestination(hit: SearchHit) {
   if (hit.entityType === 'ai_session') return '/ai?session=' + encodeURIComponent(hit.entityKey);
   const format = hit.format?.toLowerCase();
-  if (!hit.bookKey || !hit.fileSha256 || !format || !['pdf', 'epub', 'cbz'].includes(format)) return;
+  if (
+    !hit.bookKey ||
+    !hit.fileSha256 ||
+    !format ||
+    !['pdf', 'epub', 'cbz', 'mobi', 'azw3', 'fb2'].includes(format)
+  )
+    return;
   const params = new URLSearchParams({ sha: hit.fileSha256 });
   if (hit.entityType !== 'book') {
     const cfi = hit.locator.trim();
@@ -34,6 +41,8 @@ export function searchDestination(hit: SearchHit) {
       if (hit.entityType === 'passage' && hit.snippet.match) params.set('quote', hit.snippet.match);
     } else if (format === 'cbz') {
       if (!parseComicProgress(cfi).total) return;
+    } else if (format !== 'epub') {
+      if (hit.entityType !== 'note' || !/^epubcfi\(\/6\/\d+[^\r\n]*\)$/.test(cfi)) return;
     } else if (
       /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(cfi) ||
       (hit.entityType === 'note' && !cfi.startsWith('epubcfi('))
@@ -71,6 +80,10 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [term, setTerm] = useState('');
   const [scope, setScope] = useState('all');
+  const semantic = useSemanticIndex();
+  const [encoder, setEncoder] = useState('');
+  const byMeaning = scope === 'semantic';
+  const unavailable = byMeaning && (!encoder || encoder !== semantic.ready?.key);
   const [page, setPage] = useState(0);
   const [preview, setPreview] = useState<SearchHit>();
   const [gapOffset, setGapOffset] = useState<number>();
@@ -103,9 +116,10 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
     };
   }, []);
   useEffect(() => {
+    if (byMeaning) return;
     const id = setTimeout(() => setTerm(query.trim()), 180);
     return () => clearTimeout(id);
-  }, [query]);
+  }, [query, byMeaning]);
   const rebuild = useMutation({
     mutationFn: () => api.reindexSearch(true),
     onSettled: () => {
@@ -122,14 +136,23 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
     retry: false,
   });
   const search = useQuery({
-    queryKey: ['globalSearch', term, scope, page],
+    queryKey: ['globalSearch', term, scope, page, encoder],
     queryFn: ({ signal }) =>
-      api.searchLibrary({ q: term, scope, offset: page * PAGE_SIZE, limit: PAGE_SIZE }, signal),
-    enabled: ready,
+      api.searchLibrary(
+        {
+          q: term,
+          scope: byMeaning ? 'passages' : scope,
+          semanticModel: byMeaning ? encoder : undefined,
+          offset: page * PAGE_SIZE,
+          limit: PAGE_SIZE,
+        },
+        signal,
+      ),
+    enabled: ready && !unavailable,
     gcTime: 0,
     networkMode: 'always',
     retry: false,
-    refetchInterval: (q) => (q.state.data?.status.indexing && !q.state.error ? 1100 : false),
+    refetchInterval: (q) => (!byMeaning && q.state.data?.status.indexing && !q.state.error ? 1100 : false),
   });
   const [rangeLimit, setRangeLimit] = useState(40);
   const status = ready && !rebuild.isPending ? search.data?.status : progress.data;
@@ -148,7 +171,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const selectedRange = selectedPdf?.ranges.find(
     ([first, last]) => pdfPage && pdfPage.page >= first && pdfPage.page <= last,
   );
-  const hits = ready && !search.isError ? (search.data?.hits ?? []) : [];
+  const hits = !unavailable && ready && !search.isError ? (search.data?.hits ?? []) : [];
   const active = hits.find(
     (h) =>
       h.entityType === preview?.entityType &&
@@ -157,7 +180,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
       h.locator === preview.locator &&
       h.preview === preview.preview,
   );
-  const epub = active?.entityType === 'passage' && active.format?.toLowerCase() === 'epub';
+  const epub = !byMeaning && active?.entityType === 'passage' && active.format?.toLowerCase() === 'epub';
   const context = useQuery({
     queryKey: ['globalSearch', 'epub', active?.bookKey, active?.fileSha256, active?.entityKey, term],
     queryFn: ({ signal }) => api.previewSearchEpub(active!, term, signal),
@@ -210,7 +233,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             maxLength={256}
             className="min-w-0 flex-1 bg-transparent py-2 text-base outline-none"
             aria-label="全库关键词"
-            placeholder="搜书名、正文、笔记或对话"
+            placeholder={byMeaning ? '用自己的话查找正文…' : '搜书名、作者、正文、笔记或对话'}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 setTerm(query.trim());
@@ -218,10 +241,21 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
               }
             }}
             onChange={(e) => {
+              if (byMeaning) setTerm('');
               setQuery(e.target.value);
               reset();
             }}
           />
+          {byMeaning && (
+            <button
+              type="button"
+              className="p-2 text-sm"
+              disabled={!query.trim() || unavailable}
+              onClick={() => setTerm(query.trim())}
+            >
+              搜索
+            </button>
+          )}
           {query && (
             <button
               type="button"
@@ -249,6 +283,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                 aria-pressed={id === scope}
                 className="rounded-full px-2.5 py-2 text-[13px] aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]"
                 onClick={() => {
+                  setEncoder('');
                   setScope(id);
                   reset();
                 }}
@@ -256,35 +291,59 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                 {label}
               </button>
             ))}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--anx-on-surface-variant)]">
-            <span role="status">
-              {status
-                ? '正文 ' +
-                  status.indexedBooks +
-                  '/' +
-                  status.totalBooks +
-                  ' 本' +
-                  (pending
-                    ? ' · 正在更新'
-                    : status.failedBooks
-                      ? ' · ' + status.failedBooks + ' 本不可检索'
-                      : ' · ' + status.totalPassages + ' 段')
-                : progress.isError
-                  ? '无法获取索引状态'
-                  : '正在核对索引…'}
-            </span>
             <button
               type="button"
-              data-testid="global-search-reindex-btn"
-              disabled={pending}
-              onClick={() => rebuild.mutate()}
-              className="flex items-center gap-1 rounded-full px-2 py-2 text-[var(--anx-primary)] disabled:opacity-70"
+              className="rounded-full px-2.5 py-2 text-[13px] aria-pressed:bg-[var(--anx-primary-container)] disabled:opacity-45"
+              disabled={!semantic.ready}
+              aria-pressed={byMeaning}
+              onClick={() => {
+                setScope('semantic');
+                setEncoder(semantic.ready!.key);
+                setTerm(query.trim());
+                reset();
+              }}
             >
-              <RefreshCw size={13} className={pending ? 'animate-spin' : ''} />
-              {pending ? '更新中' : '重建索引'}
+              语义
             </button>
+            <ManageSemantic />
           </div>
+          {byMeaning && (
+            <p className="text-xs">
+              {unavailable
+                ? '模型或索引已变化，请重新选择或切回关键词。'
+                : `${semantic.ready?.title} · ${semantic.ready?.readyBooks}/${semantic.status?.books} 本就绪，按语义相关度显示前 20 段。`}
+            </p>
+          )}
+          {!byMeaning && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--anx-on-surface-variant)]">
+              <span role="status">
+                {status
+                  ? '关键词正文 ' +
+                    status.indexedBooks +
+                    '/' +
+                    status.totalBooks +
+                    ' 本' +
+                    (pending
+                      ? ' · 正在更新'
+                      : status.failedBooks
+                        ? ' · ' + status.failedBooks + ' 本不可检索'
+                        : ' · ' + status.totalPassages + ' 段')
+                  : progress.isError
+                    ? '无法获取索引状态'
+                    : '正在核对索引…'}
+              </span>
+              <button
+                type="button"
+                data-testid="global-search-reindex-btn"
+                disabled={pending}
+                onClick={() => rebuild.mutate()}
+                className="flex items-center gap-1 rounded-full px-2 py-2 text-[var(--anx-primary)] disabled:opacity-70"
+              >
+                <RefreshCw size={13} className={pending ? 'animate-spin' : ''} />
+                {pending ? '更新中' : '重建关键词索引'}
+              </button>
+            </div>
+          )}
           {!!status?.pdfGapBooks && !preview && !showGaps && (
             <button
               type="button"
@@ -298,10 +357,10 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
               {status.pdfGapBooks} 本 PDF 有 {status.pdfGapPages} 页文字不足，查看书名和页码
             </button>
           )}
-          {!!status?.limitedBooks && (
+          {!byMeaning && !!status?.limitedBooks && (
             <p className="text-xs">{status.limitedBooks} 本未完整提取，部分正文可能漏搜。</p>
           )}
-          {(rebuild.isError || status?.indexError) && (
+          {!byMeaning && (rebuild.isError || status?.indexError) && (
             <div role="alert" className="text-xs">
               索引更新失败，请检查云库连接后重试。
             </div>
@@ -312,13 +371,17 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           hidden={showGaps || (!!preview && !search.isError)}
           className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 text-sm [overflow-wrap:anywhere]"
         >
-          {!query.trim() ? (
+          {unavailable ? (
+            <p className="p-3">请在管理语义索引中检查本地模型。</p>
+          ) : byMeaning && !ready ? (
+            <p className="p-3">输入问题，按回车或点击搜索。</p>
+          ) : !query.trim() ? (
             <p className="p-6 text-center opacity-75">输入关键词查找当前云库。首次搜索会在后台整理正文。</p>
           ) : !ready || search.isLoading ? (
             <p className="p-5 text-center">正在查找…</p>
           ) : search.isError ? (
             <div role="alert" className="p-5 text-center">
-              暂时无法搜索。
+              {byMeaning ? '语义检索不可用，请检查模型和索引或改用关键词。' : '暂时无法搜索。'}
               <button
                 className="p-2 underline"
                 onClick={() => {
@@ -331,7 +394,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             </div>
           ) : (
             <>
-              {partial && (
+              {!byMeaning && partial && (
                 <p className="pb-2 text-xs opacity-80">
                   当前只显示已索引的结果。
                   {pending

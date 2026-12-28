@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../api/client';
+import { api, libraryStorageKey } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
 import { digest } from './useEpubStyle';
-import { ruleEnabled, enableRule } from './ruleSelection';
+import { ruleEnabled, enableRule, orderedRules, saveRuleOrder, swapRules } from './ruleSelection';
 import type { DisplayRule } from './replaceNodes';
-import { previewEdits } from './displayRules';
+import { activeDisplayRules, previewEdits } from './displayRules';
+import { OutlinePreview } from './OutlinePreview';
 import { presets, type ChapterRule, type Outline, type OutlineRow } from './epubOutline';
 import type { FoliateBridge } from './foliateBridge';
 
@@ -24,7 +26,8 @@ type Props = {
   replacementsOnly?: boolean;
   outline?: Outline;
   onOutline?: (outline?: Outline) => void;
-  onRefresh?: () => void;
+  // A null book means the rule applies across the library.
+  onRefresh?: (book: string | null) => void;
   start?: 'chapters' | 'replacements';
   targetId?: string;
 };
@@ -63,15 +66,42 @@ export function ReadingRulesPanel({
   const [draft, setDraft] = useState<Draft>();
   const [note, setNote] = useState('');
   const [sample, setSample] = useState('');
+  const [trialSample, setTrialSample] = useState('');
+  const [trialBook, setTrialBook] = useState('');
+  const [trialTranslation, setTrialTranslation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Outline>();
   const [, refresh] = useState(0);
   const [choice, setChoice] = useState(start === 'chapters' && targetId ? targetId : 'supplement');
-  const items = (query.data?.items ?? []).filter(
+  const allItems = query.data?.items ?? [];
+  const items = (chapter ? allItems : orderedRules(allItems)).filter(
     (i) => !bookKey || !('book' in i.data) || i.data.book === null || i.data.book === scope.data,
   );
   const target = kind === start && targetId ? items.find((i) => i.id === targetId) : undefined;
-  if (target) items.sort((a, b) => Number(b === target) - Number(a === target));
+  if (chapter && target) items.sort((a, b) => Number(b === target) - Number(a === target));
+  // A proposal can focus a rule, but must not change its execution priority.
+  const targetRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!chapter && target && !draft) targetRow.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [chapter, target, draft]);
+  const movable = items.filter((item) => !item.hasConflict && 'find' in item.data);
+  const refreshReaders = (...changes: (Rule | null | undefined)[]) => {
+    const global = changes.some((rule) => rule && 'book' in rule && rule.book === null);
+    onRefresh?.(global ? null : bookKey ?? null);
+  };
+  const move = (item: Draft, step: number) => {
+    const adjacent = movable[movable.indexOf(item) + step];
+    if (!adjacent) return;
+    try {
+      swapRules(allItems, item.id, adjacent.id);
+    } catch {
+      setNote('此浏览器未能保存替换顺序，请检查本机存储。');
+      return;
+    }
+    setNote('');
+    refresh((n) => n + 1);
+    refreshReaders(item.data, adjacent.data);
+  };
   const candidates = [
     ...presets,
     ...items.filter((i) => !i.hasConflict && 'pattern' in i.data).map((i) => i.data as ChapterRule),
@@ -113,6 +143,7 @@ export function ReadingRulesPanel({
   };
   const commit = async (item: Draft, remove = false) => {
     const { id, revision, data } = item;
+    const library = libraryStorageKey(kind);
     if (remove && !confirm('从云库删除这条规则？已经应用的分章目录仍会保留。')) return;
     if (remove) await api.deleteReadingData(kind, id, revision);
     else {
@@ -123,11 +154,22 @@ export function ReadingRulesPanel({
       } else if (!data.find) throw Error('请填写查找内容。');
       await api.upsertReadingData(kind, id, data, revision);
     }
-    if (!chapter && (remove || !revision)) enableRule(id, !remove);
+    if (library !== libraryStorageKey(kind)) return;
+    if (!chapter && (remove || !revision)) {
+      try {
+        enableRule(id, !remove);
+        const ids = orderedRules(allItems).map((i) => i.id).filter((key) => key !== id);
+        if (!remove) ids.push(id);
+        saveRuleOrder(ids);
+      } catch {
+        setNote('云端规则已更新，此浏览器未能保存启用状态或顺序。');
+      }
+    }
     setDraft(undefined);
     setPreview(undefined);
     await client.invalidateQueries({ queryKey: ['readingData', kind] });
-    if (!chapter) onRefresh?.();
+    // Narrowing a global rule must also remove it from the other book.
+    if (!chapter) refreshReaders(data, allItems.find((i) => i.id === id)?.data);
     else if (!remove) setChoice(id);
   };
   const scan = async (proposal?: ChapterRule) => {
@@ -136,6 +178,7 @@ export function ReadingRulesPanel({
       throw Error('请选择可用的分章规则。');
     if (selected && (!selected.pattern || new RegExp(selected.pattern).test('')))
       throw Error('分章表达式不能匹配空行。');
+    setPreview(undefined);
     const rows: OutlineRow[] = JSON.parse(
       await bridge.call<string>(
         'scanEpubOutline',
@@ -145,10 +188,27 @@ export function ReadingRulesPanel({
     if (!rows.length) throw Error('没有匹配的标题，已保留原目录。');
     setPreview({ name: selected?.name || (choice === 'supplement' ? '补齐目录' : '正文标题'), rows });
   };
-  const test = async (r: DisplayRule) => {
-    const lines = sample ? [sample] : await bridge?.call<string[]>('cleanupSample');
+  const test = async (proposal?: Draft) => {
+    const rule = proposal && 'find' in proposal.data ? proposal.data : undefined;
+    if (rule && !rule.find) throw Error('请填写查找内容。');
+    const list = allItems.filter((item): item is ReadingDataItem<DisplayRule> => 'find' in item.data);
+    if (proposal && rule) {
+      const index = list.findIndex((item) => item.id === proposal.id);
+      if (index < 0) list.push({ id: proposal.id, data: rule });
+      else list[index] = { ...list[index], data: rule };
+    }
+    const translation = rule?.translation ?? trialTranslation;
+    const rules = activeDisplayRules(
+      list,
+      rule?.book ?? scope.data ?? (proposal ? undefined : trialBook),
+      translation,
+      proposal?.id,
+    );
+    if (!rules.length) throw Error('当前范围没有启用的替换规则。');
+    const text = proposal ? sample : trialSample;
+    const lines = text ? [text] : translation ? undefined : await bridge?.call<string[]>('cleanupSample');
     if (!lines?.length) throw Error('请填写一段试用文字。');
-    const edits = await previewEdits(lines, [r]);
+    const edits = await previewEdits(lines, rules);
     setNote(
       edits.length
         ? '匹配 ' +
@@ -228,7 +288,7 @@ export function ReadingRulesPanel({
       )}
       {!chapter && (
         <p className="text-xs leading-relaxed opacity-75">
-          仅修改显示，原书和译文缓存保持原样。规则随库同步，启用状态保留在此浏览器。
+          按列表从上到下依次替换，仅修改显示，原书和译文缓存保持原样。规则随库同步，启用状态和顺序只保留在此浏览器的当前云库。
         </p>
       )}
       {!chapter && !crypto.subtle && <p>单书规则需要 HTTPS 或本机地址。</p>}
@@ -236,6 +296,30 @@ export function ReadingRulesPanel({
         <button className={action} disabled={!!bookKey && !chapter && !scope.data} onClick={create}>
           {chapter ? '新建分章规则' : selection ? '替换选文' : '新增替换'}
         </button>
+      )}
+      {!chapter && !draft && movable.length > 0 && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer py-1">试用已启用的规则</summary>
+          {!bookKey && !!books.data?.length && (
+            <select className={field} aria-label="试用范围" value={trialBook}
+              onChange={(e) => { setTrialBook(e.target.value); setNote(''); }}>
+              <option value="">仅全库规则</option>
+              {books.data.map((book) => (
+                <option key={book.id} value={book.id}>{book.title} · {book.id.slice(0, 6)}</option>
+              ))}
+            </select>
+          )}
+          <select className={field} aria-label="试用内容" value={trialTranslation ? 'translation' : 'source'}
+            onChange={(e) => { setTrialTranslation(e.target.value === 'translation'); setNote(''); }}>
+            <option value="source">原文</option>
+            <option value="translation">译文</option>
+          </select>
+          <textarea className={field} aria-label="顺序试用文字"
+            placeholder={bridge && !trialTranslation ? '留空用本章样例' : '请填写试用文字'}
+            value={trialSample} onChange={(e) => { setTrialSample(e.target.value); setNote(''); }} />
+          <button type="button" className={action} disabled={!!bookKey && scope.isLoading}
+            onClick={() => void run(() => test())}>预览当前顺序</button>
+        </details>
       )}
       {rule && draft && (
         <div className="space-y-3">
@@ -351,11 +435,12 @@ export function ReadingRulesPanel({
               </div>
               <textarea
                 className={field}
-                placeholder={bridge ? '试用文字，留空用本章样例' : '试用文字'}
+                placeholder={bridge && !rule.translation ? '试用文字，留空用本章样例' : '试用文字'}
                 value={sample}
-                onChange={(e) => setSample(e.target.value)}
+                onChange={(e) => { setSample(e.target.value); setNote(''); }}
               />
-              <button className={action} onClick={() => void run(() => test(rule))}>
+              <p className="text-xs opacity-75">预览时将这条规则视为已启用，与其他已启用的规则按顺序执行。</p>
+              <button className={action} onClick={() => void run(() => test(draft))}>
                 预览替换
               </button>
             </>
@@ -379,13 +464,8 @@ export function ReadingRulesPanel({
       {preview && (
         <div className="space-y-2">
           <p>匹配 {preview.rows.length} 项 · 仅在本机应用</p>
-          <ol className="max-h-52 overflow-auto">
-            {preview.rows.map((r, i) => (
-              <li className="py-1" key={i}>
-                {r.label}
-              </li>
-            ))}
-          </ol>
+          <p className="text-xs opacity-75">点标题预览章头，最多 800 字，不改变阅读位置。</p>
+          {bridge && <OutlinePreview rows={preview.rows} bridge={bridge} />}
           <button
             className={action}
             onClick={() =>
@@ -408,6 +488,7 @@ export function ReadingRulesPanel({
         items.map((item) => (
           <div
             key={item.id}
+            ref={item === target ? targetRow : undefined}
             aria-current={item === target ? 'true' : undefined}
             className="aria-[current=true]:bg-[var(--anx-primary-container)] flex flex-wrap items-center gap-2 border-t border-[var(--anx-outline-variant)] py-2"
           >
@@ -419,8 +500,9 @@ export function ReadingRulesPanel({
                 checked={ruleEnabled(item.id)}
                 onChange={(e) => {
                   enableRule(item.id, e.target.checked);
+                  setNote('');
                   refresh((n) => n + 1);
-                  onRefresh?.();
+                  refreshReaders(item.data);
                 }}
               />
             )}
@@ -443,11 +525,49 @@ export function ReadingRulesPanel({
               )}
             </span>
             {item.hasConflict ? (
-              <span>请先在原生端核对冲突</span>
+              <details className="w-full rounded-xl border p-3">
+                <summary className="cursor-pointer">核对规则版本</summary>
+                {item.conflictVersions?.map(({ stamp, data }, index) => (
+                  <div key={stamp} className="mt-3 space-y-2 border-t pt-2">
+                    <p>版本 {index + 1}</p>
+                    <pre className="whitespace-pre-wrap break-words font-sans">
+                      {data == null ? '删除规则' : JSON.stringify(data, null, 2)}
+                    </pre>
+                    <button className={action} type="button" disabled={busy || !item.revision}
+                      onClick={() => void run(async () => {
+                        try {
+                          await api.resolveReadingItem(kind, item.id, item.revision!, stamp);
+                        } catch {
+                          throw Error('未能保存，规则可能已经变化。请核对最新版本再选择。');
+                        } finally {
+                          await client.invalidateQueries({ queryKey: ['readingData', kind] });
+                        }
+                        if (!chapter) refreshReaders(item.data, data);
+                      })}>
+                      使用版本 {index + 1}
+                    </button>
+                  </div>
+                ))}
+                {!item.conflictVersions?.length && <p>当前版本暂时无法核对，请检查云库连接。</p>}
+              </details>
             ) : (
               <>
+                {'find' in item.data && movable.length > 1 && (
+                  <div className="flex">
+                    <button type="button" aria-label={'上移 ' + item.data.find} title="上移"
+                      className="grid size-10 place-items-center rounded-lg disabled:opacity-30"
+                      disabled={item === movable[0]} onClick={() => move(item, -1)}>
+                      <ArrowUp size={18} />
+                    </button>
+                    <button type="button" aria-label={'下移 ' + item.data.find} title="下移"
+                      className="grid size-10 place-items-center rounded-lg disabled:opacity-30"
+                      disabled={item === movable.at(-1)} onClick={() => move(item, 1)}>
+                      <ArrowDown size={18} />
+                    </button>
+                  </div>
+                )}
                 {item === target && 'find' in item.data && bridge && (
-                  <button className="p-1" onClick={() => void run(() => test(item.data as DisplayRule))}>预览替换</button>
+                  <button className="p-1" onClick={() => void run(() => test(item))}>预览替换</button>
                 )}
                 <button
                   className="p-1"

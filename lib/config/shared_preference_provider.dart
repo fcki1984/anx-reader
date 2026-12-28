@@ -1,4 +1,5 @@
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
+import 'package:anx_reader/service/translate/cloud_translate.dart';
 import 'dart:convert';
 import 'dart:core';
 
@@ -45,7 +46,6 @@ import 'package:anx_reader/widgets/statistic/dashboard_tiles/dashboard_tile_regi
 import 'package:anx_reader/models/window_info.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/get_current_language_code.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
@@ -785,9 +785,9 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  double get ttsRate {
-    return prefs.getDouble('ttsRate') ?? 0.6;
-  }
+  // The device default must not shadow a cloud voice's configured speed.
+  double? get explicitTtsRate => prefs.getDouble('ttsRate');
+  double get ttsRate => explicitTtsRate ?? 0.6;
 
   void setTtsVoiceModel(String serviceId, String shortName) {
     prefs.setString('ttsVoiceModel_$serviceId', shortName);
@@ -953,23 +953,78 @@ class Prefs extends ChangeNotifier {
         prefs.getString('translateService') ?? 'bingWeb');
   }
 
-  set translateFrom(LangListEnum from) {
-    prefs.setString('translateFrom', from.code);
+  String _languageKey(bool fullText, bool source) => fullText
+      ? (source ? 'fullTextTranslateFrom' : 'fullTextTranslateTo')
+      : (source ? 'translateFrom' : 'translateTo');
+
+  // An explicit choice can equal today's default. Keep the two distinct when
+  // a library later changes the defaults of just one translation service.
+  ({
+    LangListEnum? selected,
+    LangListEnum fallback,
+    LangListEnum value,
+    String code,
+  }) translationLanguage({required bool source, bool fullText = false}) {
+    LangListEnum? parse(Object? code) {
+      if (code == 'Auto' || code == 'auto') {
+        return source ? LangListEnum.auto : null;
+      }
+      if (code == 'en-US') return LangListEnum.english;
+      return LangListEnum.values.where((lang) => lang.code == code).firstOrNull;
+    }
+
+    LangListEnum defaultLanguage() {
+      if (source) return LangListEnum.auto;
+      // Older public profiles can omit targetLang. Match the cloud route's
+      // default. Only a locally managed service follows the app's language.
+      if (CloudTranslateProvider.scope != null) {
+        return LangListEnum.simplifiedChinese;
+      }
+      final app = locale ?? WidgetsBinding.instance.platformDispatcher.locale;
+      if (app.languageCode == 'zh') {
+        return app.scriptCode == 'Hant' ||
+                const {'TW', 'HK', 'MO', 'HANT'}
+                    .contains(app.countryCode?.toUpperCase())
+            ? LangListEnum.traditionalChinese
+            : LangListEnum.simplifiedChinese;
+      }
+      return parse(app.toLanguageTag()) ??
+          parse(app.languageCode) ??
+          LangListEnum.english;
+    }
+
+    final selected = parse(prefs.get(_languageKey(fullText, source)));
+    final configured = CloudTranslateProvider.language(
+        source ? 'sourceLang' : 'targetLang', fullText: fullText);
+    final fallback = parse(configured) ?? defaultLanguage();
+    final value = selected ?? fallback;
+    // Older cloud libraries use en-US. Do not silently change their provider
+    // request (or glossary/cache key) to en while following that default.
+    final code = selected == null && configured == 'en-US'
+        ? 'en-US'
+        : value == LangListEnum.auto
+            ? 'auto'
+            : value.code;
+    return (selected: selected, fallback: fallback, value: value, code: code);
+  }
+
+  void setTranslationLanguage(LangListEnum? language,
+      {required bool source, bool fullText = false}) {
+    final key = _languageKey(fullText, source);
+    if (language == null || !source && language == LangListEnum.auto) {
+      prefs.remove(key);
+    } else {
+      prefs.setString(key, language.code);
+    }
     notifyListeners();
   }
 
-  LangListEnum get translateFrom {
-    return getLang(prefs.getString('translateFrom') ?? 'auto');
-  }
+  set translateFrom(LangListEnum from) =>
+      setTranslationLanguage(from, source: true);
+  LangListEnum get translateFrom => translationLanguage(source: true).value;
 
-  set translateTo(LangListEnum to) {
-    prefs.setString('translateTo', to.code);
-    notifyListeners();
-  }
-
-  LangListEnum get translateTo {
-    return getLang(prefs.getString('translateTo') ?? getCurrentLanguageCode());
-  }
+  set translateTo(LangListEnum to) => setTranslationLanguage(to, source: false);
+  LangListEnum get translateTo => translationLanguage(source: false).value;
 
   String get translationRequirements {
     // Both the selection menu and the reader used the body template. Keep
@@ -1021,24 +1076,15 @@ class Prefs extends ChangeNotifier {
     return getTranslateService(serviceName);
   }
 
-  set fullTextTranslateFrom(LangListEnum from) {
-    prefs.setString('fullTextTranslateFrom', from.code);
-    notifyListeners();
-  }
+  set fullTextTranslateFrom(LangListEnum from) =>
+      setTranslationLanguage(from, fullText: true, source: true);
+  LangListEnum get fullTextTranslateFrom =>
+      translationLanguage(fullText: true, source: true).value;
 
-  LangListEnum get fullTextTranslateFrom {
-    return getLang(prefs.getString('fullTextTranslateFrom') ?? 'auto');
-  }
-
-  set fullTextTranslateTo(LangListEnum to) {
-    prefs.setString('fullTextTranslateTo', to.code);
-    notifyListeners();
-  }
-
-  LangListEnum get fullTextTranslateTo {
-    return getLang(
-        prefs.getString('fullTextTranslateTo') ?? getCurrentLanguageCode());
-  }
+  set fullTextTranslateTo(LangListEnum to) =>
+      setTranslationLanguage(to, fullText: true, source: false);
+  LangListEnum get fullTextTranslateTo =>
+      translationLanguage(fullText: true, source: false).value;
 
   set aiRpm(int rpm) {
     prefs.setInt('aiRpm', rpm);

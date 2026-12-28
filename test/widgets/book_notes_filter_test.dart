@@ -43,6 +43,119 @@ void main() {
   });
   tearDown(() => container.dispose());
 
+  Future<BookNote> addMark(Book book, String label,
+      {String type = 'highlight', String color = '66CCFF'}) async {
+    final note = BookNote(
+      bookId: book.id,
+      content: label,
+      cfi: 'pdf-page:$label',
+      chapter: 'Chapter A',
+      type: type,
+      color: color,
+      updateTime: DateTime.now(),
+    );
+    note.id = await bookNoteDao.save(note);
+    return note;
+  }
+
+  test('reader invalidation keeps the view and only still visible selections',
+      () async {
+    final pdf = book.copyWith(id: 12, filePath: 'selected.pdf');
+    final shown = await addMark(pdf, 'kept');
+    final deleted = await addMark(pdf, 'deleted');
+    final recolored = await addMark(pdf, 'recolored');
+    await addMark(pdf, 'bookmark', type: 'bookmark');
+    await addMark(pdf, 'hidden', color: 'FFD700');
+    await bookNoteDao.addThought(
+        bookId: pdf.id,
+        cfi: shown.cfi,
+        content: shown.content,
+        chapter: shown.chapter,
+        text: 'Not an annotation');
+
+    final provider = bookNotesControllerProvider(pdf);
+    final sub = container.listen(provider, (_, __) {});
+    await container.read(provider.future);
+    final controller = container.read(provider.notifier)
+      ..setContentFilter(NotesContentFilter.annotations)
+      ..toggleShowBookmarks()
+      ..toggleTypeColor('highlight', 'FFD700')
+      ..toggleViewSort(NotesSortField.cfi)
+      ..selectAllVisible();
+    final before = container.read(provider).requireValue;
+    expect(before.selectedNoteIds, {shown.id, deleted.id, recolored.id});
+
+    // Match the native PDF selection overlay after annotation changes.
+    await bookNoteDao.deleteBookNoteById(deleted.id!);
+    await bookNoteDao.updateBookNoteById(recolored..color = 'FFD700');
+    final added = await addMark(pdf, 'new');
+    container.invalidate(provider);
+    final changed = await container.read(provider.future);
+    expect(changed.showBookmarks, isFalse);
+    expect(changed.enabledTypeColors, before.enabledTypeColors);
+    expect(changed.viewSortMode, before.viewSortMode);
+    expect(controller.contentFilter, NotesContentFilter.annotations);
+    expect(changed.visibleNotes.map((n) => n.id),
+        unorderedEquals([shown.id, added.id]));
+    expect(changed.selectedNoteIds, {shown.id});
+    expect(changed.selectedNotes.single.content, 'kept');
+
+    // A family-wide refresh can follow a conflict review in a different book
+    // while a new copy of this book is still loading in the by-book pane.
+    final updated =
+        bookNotesControllerProvider(pdf.copyWith(title: 'New title'));
+    container.listen(updated, (_, __) {});
+    container.read(updated.notifier).continueViewFrom(controller);
+    container.invalidate(bookNotesControllerProvider);
+    final next = await container.read(updated.future);
+    expect(next.showBookmarks, isFalse);
+    expect(next.selectedNoteIds, {shown.id});
+    final reloaded = await container.read(provider.future);
+    expect(reloaded.selectedNoteIds, {shown.id});
+    expect(reloaded.showBookmarks, isFalse);
+    await bookNoteDao.deleteBookNoteById(shown.id!);
+    await bookNoteDao.deleteBookNoteById(added.id!);
+    await controller.refresh();
+    final empty = container.read(provider).requireValue;
+    expect(empty.visibleNotes, isEmpty);
+    expect(empty.isSelecting, isFalse);
+    expect(controller.hasActiveFilters, isTrue);
+
+    // Closing the actual view should not turn its choices into global prefs.
+    sub.close();
+    await container.pump();
+    expect(container.exists(provider), isFalse);
+    container.listen(provider, (_, __) {});
+    final fresh = await container.read(provider.future);
+    expect(fresh.showBookmarks, isTrue);
+    expect(fresh.visibleNotes, hasLength(4));
+    expect(fresh.selectedNoteIds, isEmpty);
+  });
+
+  test('refresh respects filter and selection changes made during the read',
+      () async {
+    final pdf = book.copyWith(id: 13, filePath: 'active.pdf');
+    final shown = await addMark(pdf, 'kept');
+    await addMark(pdf, 'bookmark', type: 'bookmark');
+    await addMark(pdf, 'hidden', color: 'FFD700');
+    final provider = bookNotesControllerProvider(pdf);
+    container.listen(provider, (_, __) {});
+    await container.read(provider.future);
+    final controller = container.read(provider.notifier);
+    final pending = controller.refresh();
+    controller
+      ..toggleShowBookmarks()
+      ..toggleTypeColor('highlight', 'FFD700')
+      ..toggleSelection(shown);
+    await pending;
+    final after = container.read(provider).requireValue;
+    expect(after.visibleNotes.single.id, shown.id);
+    expect(after.selectedNoteIds, {shown.id});
+    expect(after.showBookmarks, isFalse);
+    controller.resetFilters();
+    expect(container.read(provider).requireValue.visibleNotes, hasLength(3));
+  });
+
   test(
       'latest activity leads, replies fold into the root, and filters spare colors',
       () async {

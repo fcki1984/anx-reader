@@ -13,6 +13,7 @@ import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -42,6 +43,166 @@ void main() {
     await tester.pumpAndSettle();
     return tester.element(find.text('Shelf'));
   }
+
+  Future<dynamic> gesture(WidgetTester t, String method,
+      {int edge = 0, double progress = 0}) async {
+    const channel = SystemChannels.backGesture;
+    final result = await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall(method, {
+          'touchOffset': [edge == 0 ? 1.0 : 799.0, 200.0],
+          'progress': progress,
+          'swipeEdge': edge,
+        })),
+        null);
+    await t.pump();
+    return channel.codec.decodeEnvelope(result!);
+  }
+
+  testWidgets(
+      'Android reveals only the side of the live source, including reversal and commit',
+      (t) async {
+    const frame = ValueKey('reader-edge-frame');
+    const page = ValueKey('reader-edge-paper');
+    const paper = Color(0xff171e21);
+    const source = Color(0xffeee6d4);
+    final scroll = ScrollController(initialScrollOffset: 156);
+    addTearDown(scroll.dispose);
+    await t.pumpWidget(RepaintBoundary(
+        key: frame, child: const MaterialApp(home: Text('Shelf'))));
+    final nav = Navigator.of(t.element(find.text('Shelf')));
+    nav.push(MaterialPageRoute<void>(
+        builder: (_) => ColoredBox(
+            color: source,
+            child: ListView(
+                controller: scroll,
+                children: const [SizedBox(height: 2000)]))));
+    await t.pumpAndSettle();
+    final route = ReaderRoute<void>(
+        cover: null,
+        paper: paper,
+        builder: (_) => const ColoredBox(key: page, color: paper))
+      ..revealReader();
+    var exits = 0;
+    nav.push(route).then((_) => exits++);
+    await t.pumpAndSettle();
+    final original = t.getRect(find.byKey(page));
+    final node = t.renderObject<RenderRepaintBoundary>(find.byKey(frame));
+    for (final (edge, commit) in [(0, false), (1, false), (0, true)]) {
+      expect(await gesture(t, 'startBackGesture', edge: edge), isTrue);
+      for (final progress in [.17, .73, .22, .58]) {
+        await gesture(t, 'updateBackGestureProgress',
+            edge: edge, progress: progress);
+        final rect = t.getRect(find.byKey(page));
+        expect(rect.top, 0);
+        expect(rect.size, original.size);
+        expect(rect.left,
+            closeTo((edge == 0 ? 1 : -1) * original.width * progress, .01));
+        final pixels = await t.runAsync(() async {
+          final image = await node.toImage(pixelRatio: .1);
+          try {
+            final bytes =
+                (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+            return [
+              for (final y in [0, image.height ~/ 2, image.height - 1])
+                for (final x in [1, image.width - 2])
+                  bytes.getUint32((y * image.width + x) * 4)
+            ];
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(pixels, [
+          for (var row = 0; row < 3; row++)
+            ...(edge == 0 ? [0xeee6d4ff, 0x171e21ff] : [0x171e21ff, 0xeee6d4ff])
+        ]);
+        expect(scroll.offset, 156);
+        expect(exits, 0);
+      }
+      final before = t.getRect(find.byKey(page)).left.abs();
+      await gesture(t, commit ? 'commitBackGesture' : 'cancelBackGesture',
+          edge: edge);
+      expect(t.getRect(find.byKey(page)).left.abs(), closeTo(before, .01));
+      await t.pump(const Duration(milliseconds: 32));
+      expect(t.getRect(find.byKey(page)).left.abs(),
+          commit ? greaterThan(before) : lessThan(before));
+      await t.pumpAndSettle();
+      expect(nav.userGestureInProgress, isFalse);
+      expect(exits, commit ? 1 : 0);
+      if (!commit) expect(t.getRect(find.byKey(page)), original);
+    }
+    expect(find.text('Shelf'), findsNothing);
+    expect(scroll.offset, 156);
+  });
+
+  testWidgets('New swipes can reverse a cancellation before the book settles',
+      (t) async {
+    final nav = Navigator.of(await shelf(t));
+    const page = ValueKey('interrupt-cancel');
+    final route = ReaderRoute<void>(
+        cover: null,
+        paper: Colors.white,
+        builder: (_) => const ColoredBox(key: page, color: Colors.white))
+      ..revealReader();
+    nav.push(route);
+    await t.pumpAndSettle();
+    double x() => t.getRect(find.byKey(page)).left;
+    expect(await gesture(t, 'startBackGesture'), isTrue);
+    await gesture(t, 'updateBackGestureProgress', progress: .62);
+    for (final edge in [0, 1, 0]) {
+      await gesture(t, 'cancelBackGesture');
+      await t.pump(const Duration(milliseconds: 16));
+      final before = x();
+      expect(before.abs(), greaterThan(0));
+      expect(await gesture(t, 'startBackGesture', edge: edge), isTrue);
+      expect(x(), closeTo(before, .01));
+      await gesture(t, 'updateBackGestureProgress', edge: edge, progress: .75);
+      expect(edge == 0 ? x() : -x(), greaterThan(0));
+      expect(nav.userGestureInProgress, isTrue);
+    }
+    await gesture(t, 'cancelBackGesture');
+    await t.pumpAndSettle();
+    expect(x(), 0);
+    expect(nav.userGestureInProgress, isFalse);
+    nav.pop();
+    await t.pumpAndSettle();
+    expect(find.text('Shelf'), findsOneWidget);
+  });
+
+  testWidgets('A new dialog or external pop owns the reader before late commit',
+      (t) async {
+    final nav = Navigator.of(await shelf(t));
+    nav.push(MaterialPageRoute<void>(builder: (_) => const Text('Results')));
+    await t.pumpAndSettle();
+    final route = ReaderRoute<void>(
+        cover: null, paper: Colors.white, builder: (_) => const Text('Reader'))
+      ..revealReader();
+    nav.push(route);
+    await t.pumpAndSettle();
+    for (final dialog in [true, false]) {
+      expect(await gesture(t, 'startBackGesture'), isTrue);
+      await gesture(t, 'updateBackGestureProgress', progress: .5);
+      if (dialog) {
+        showDialog<void>(
+            context: t.element(find.text('Reader')),
+            builder: (_) => const AlertDialog(title: Text('Confirm')));
+      } else {
+        nav.pop();
+      }
+      await t.pumpAndSettle();
+      await gesture(t, 'commitBackGesture');
+      await t.pumpAndSettle();
+      expect(nav.userGestureInProgress, isFalse);
+      if (dialog) {
+        expect(find.text('Confirm'), findsOneWidget);
+        nav.pop();
+        await t.pumpAndSettle();
+        expect(route.animation!.isCompleted, isTrue);
+      } else {
+        expect(find.text('Results'), findsOneWidget);
+      }
+    }
+  });
 
   for (final hasCover in [true, false]) {
     testWidgets('Android fades onto the original surface, cover=$hasCover',

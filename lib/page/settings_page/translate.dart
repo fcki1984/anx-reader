@@ -9,6 +9,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/service/translate/cloud_translate.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/widgets/settings/service_config_form.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
@@ -49,7 +50,7 @@ class TranslateSetting extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-      listenable: Prefs(),
+      listenable: Listenable.merge([Prefs(), CloudServiceProfile.changes]),
       builder: (context, _) {
         final l = L10n.of(context);
         final prefs = Prefs();
@@ -202,11 +203,11 @@ class _TranslationPreferences extends StatelessWidget {
     }
 
     Widget lang(bool from) {
-      final value = full
-          ? (from ? prefs.fullTextTranslateFrom : prefs.fullTextTranslateTo)
-          : (from ? prefs.translateFrom : prefs.translateTo);
+      final choice = prefs.translationLanguage(source: from, fullText: full);
       return Expanded(
           child: TextButton(
+              key: ValueKey((full ? 'full' : 'selection') +
+                  (from ? '-language-from' : '-language-to')),
               onPressed: () async {
                 await showModalBottomSheet<void>(
                     context: context,
@@ -214,13 +215,18 @@ class _TranslationPreferences extends StatelessWidget {
                         TranslateLangPicker(isFrom: from, isWebView: full));
                 if (context.mounted) onChange?.call();
               },
-              child:
-                  Text(value.getNative(context), textAlign: TextAlign.center)));
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(choice.value.getNative(context), textAlign: TextAlign.center),
+                if (choice.selected == null)
+                  Text(l.settingsTranslateFollowDefault,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall),
+              ])));
     }
 
     return Column(children: [
       if (CloudTranslateProvider.scope != null)
-        ListTile(title: Text(current.effectiveProvider.getLabel(context)))
+        ListTile(title: Text(CloudTranslateProvider(current, fullText: full).getLabel(context)))
       else
         ListTile(
             title: Text(current.getLabel(context)),
@@ -420,29 +426,33 @@ class TranslateLangPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final prefs = Prefs();
+    final choice = prefs.translationLanguage(source: isFrom, fullText: isWebView);
+    final languages = LangListEnum.values
+        .where((language) => isFrom || language != LangListEnum.auto)
+        .toList();
+    void choose(LangListEnum? language) {
+      prefs.setTranslationLanguage(language, source: isFrom, fullText: isWebView);
+      Navigator.pop(context);
+    }
+
     return ListView.builder(
-      itemCount: LangListEnum.values.length,
-      itemBuilder: (context, index) => ListTile(
-        title: Text(LangListEnum.values[index].getNative(context)),
-        subtitle: Text(LangListEnum.values[index].name[0].toUpperCase() +
-            LangListEnum.values[index].name.substring(1)),
-        onTap: () {
-          if (isWebView) {
-            if (isFrom) {
-              Prefs().fullTextTranslateFrom = LangListEnum.values[index];
-            } else {
-              Prefs().fullTextTranslateTo = LangListEnum.values[index];
-            }
-          } else {
-            if (isFrom) {
-              Prefs().translateFrom = LangListEnum.values[index];
-            } else {
-              Prefs().translateTo = LangListEnum.values[index];
-            }
-          }
-          Navigator.pop(context);
-        },
-      ),
+      itemCount: languages.length + 1,
+      itemBuilder: (context, index) {
+        final language = index == 0 ? null : languages[index - 1];
+        final selected = language == choice.selected;
+        return ListTile(
+          key: ValueKey('translation-language-${language?.code ?? 'default'}'),
+          title: Text(language?.getNative(context) ??
+              L10n.of(context).settingsTranslateFollowDefault),
+          subtitle: Text(language == null
+              ? choice.fallback.getNative(context)
+              : language.code),
+          selected: selected,
+          trailing: selected ? const Icon(Icons.check) : null,
+          onTap: () => choose(language),
+        );
+      },
     );
   }
 }

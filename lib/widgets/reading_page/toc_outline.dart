@@ -124,6 +124,9 @@ class TocOutline {
     if (_locateOnClear && query.isEmpty && _path.isNotEmpty) {
       _normal = _Anchor(_visible.indexOf(_path.last));
       _locateOnClear = false;
+      // The first valid position owns the opening frame. Later progress
+      // (also while viewing bookmarks) only moves the current-page marker.
+      _browsing = true;
     }
   }
 
@@ -132,6 +135,7 @@ class TocOutline {
     required String currentHref,
     required TocRowBuilder itemBuilder,
     String filter = '',
+    Object? Function(TocItem)? marker,
   }) {
     _update(items, currentHref, filter.trim().toLowerCase());
     return StatefulBuilder(builder: (context, setState) {
@@ -147,9 +151,17 @@ class TocOutline {
             final item = _visible[index];
             final ancestors = _parents[item] ?? const <TocItem>[];
             final selected = _path.contains(item);
+            Widget row(bool expanded, VoidCallback? toggle) {
+              Widget buildRow(BuildContext context) => itemBuilder(
+                  context, item, ancestors, selected, expanded, toggle);
+              if (marker == null) return buildRow(context);
+              return _ChapterRow(
+                  data: (item, ancestors, selected, expanded, marker(item)),
+                  builder: buildRow);
+            }
+
             if (item.subitems.isEmpty || expandAll) {
-              return itemBuilder(
-                  context, item, ancestors, selected, expandAll, null);
+              return row(expandAll, null);
             }
             final expanded = _expanded.contains(_key(item));
             return Builder(builder: (context) {
@@ -171,14 +183,44 @@ class TocOutline {
                 });
               }
 
-              return itemBuilder(
-                  context, item, ancestors, selected, expanded, toggle);
+              return row(expanded, toggle);
             });
           },
         ),
       );
     });
   }
+}
+
+// Retain the rendered subtree only while this row is mounted. A progress
+// update changes the former/current markers, not every nearby title.
+// The builder may read inherited styles, so refresh on dependency changes.
+class _ChapterRow extends StatefulWidget {
+  const _ChapterRow({required this.data, required this.builder});
+  final Object data;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ChapterRow> createState() => _ChapterRowState();
+}
+
+class _ChapterRowState extends State<_ChapterRow> {
+  Widget? _content;
+
+  @override
+  void didUpdateWidget(_ChapterRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.data != oldWidget.data) _content = null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _content = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => _content ??= widget.builder(context);
 }
 
 class _Anchor {

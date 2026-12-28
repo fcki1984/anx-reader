@@ -1,10 +1,13 @@
+import { forgetChatParts } from './chatDraftParts';
 import { enabledSkills } from './skillSelection';
+import { requireScene, stopOnSceneDisabled } from './scenePermissions';
 import { localMemory, memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
 import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
 import { branchOf } from './threads';
 import { readingOutbox } from './readingOutbox';
 import type {
   AiCitation,
+  AiTestDraft,
   ToolReceipt,
   AiSession,
   AuthMe,
@@ -22,10 +25,18 @@ import type {
   PdfTextGaps,
   SearchHit,
   SearchIndexStatus,
+  SemanticStatus,
+  SemanticAction,
 } from './types';
 
 export const libraryChangeEvent = 'anx:library-changed';
 export const authChangeKey = 'anx:session-change';
+if (typeof window !== 'undefined') {
+  window.addEventListener(libraryChangeEvent, () => forgetChatParts());
+  window.addEventListener('storage', (event) => {
+    if (!event.key || event.key === authChangeKey) forgetChatParts();
+  });
+}
 // Cookies are shared across tabs. Signal a recheck, never publish session data.
 function notifyOtherTabs() {
   try {
@@ -46,7 +57,10 @@ export class ApiError extends Error {
     message: string,
   ) {
     super(message);
-    if (status === 401) cancelCompression();
+    if (status === 401) {
+      cancelCompression();
+      forgetChatParts();
+    }
     if (status === 409 && code === 'library_changed') {
       window.dispatchEvent(new Event(libraryChangeEvent));
     }
@@ -61,6 +75,7 @@ export function checkUploadSize(file: File, book = true) {
 
 let serverOffsetMs = 0;
 let currentLibrary: { libraryId: string; generation: string } | undefined;
+let chatDevice: string | undefined;
 export function libraryStorageKey(key: string) {
   return JSON.stringify([key, currentLibrary?.libraryId, currentLibrary?.generation]);
 }
@@ -155,6 +170,8 @@ export const api = {
     }
     // Offline progress must keep the time it was read, even across a reload.
     serverOffsetMs = me.serverTimeMs == null ? 0 : me.serverTimeMs - Math.round((started + Date.now()) / 2);
+    if (chatDevice && chatDevice !== me.deviceId) forgetChatParts();
+    chatDevice = me.deviceId;
     currentLibrary = { libraryId: me.libraryId, generation: me.generation };
     return me;
   },
@@ -167,6 +184,7 @@ export const api = {
         body: JSON.stringify({ password, mode: 'web' }),
       },
     );
+    forgetChatParts();
     notifyOtherTabs();
     return result;
   },
@@ -175,6 +193,8 @@ export const api = {
     cancelCompression();
     const result = await requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
     currentLibrary = undefined;
+    chatDevice = undefined;
+    forgetChatParts();
     openedFiles.clear();
     notifyOtherTabs();
     return result;
@@ -496,13 +516,14 @@ export const api = {
 
   // ---- M4: Full-Library FTS5 Search ----
   searchLibrary: (
-    params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number },
+    params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number; semanticModel?: string },
     signal?: AbortSignal,
   ) => {
     const sp = new URLSearchParams();
     sp.set('q', params.q);
     if (params.offset) sp.set('offset', String(params.offset));
     if (params.scope) sp.set('scope', params.scope);
+    if (params.semanticModel) sp.set('semanticModel', params.semanticModel);
     if (params.bookKey) sp.set('bookKey', params.bookKey);
     if (params.limit) sp.set('limit', String(params.limit));
     return requestJson<{
@@ -533,6 +554,19 @@ export const api = {
       }),
     }),
 
+  importSemanticModel: (model: string, weights: File, tokenizer: File) =>
+    requestJson<{ ok: boolean }>('/api/search/semantic/import/' + encodeURIComponent(model), {
+      method: 'POST',
+      body: new Blob([weights, tokenizer], { type: 'application/octet-stream' }),
+    }),
+  semanticStatus: (bookKey?: string) =>
+    requestJson<SemanticStatus>('/api/search/semantic' + (bookKey ? '?bookKey=' + encodeURIComponent(bookKey) : '')),
+  changeSemantic: (action: SemanticAction, model: string, bookKey?: string, options?: { batchSize?: number; selection?: Record<string, string> }) =>
+    requestJson<SemanticStatus>('/api/search/semantic', {
+      method: 'POST',
+      body: JSON.stringify({ action, model, bookKey, ...options }),
+    }),
+
   getSearchStatus: () => requestJson<SearchIndexStatus>('/api/search/status'),
 
   getPdfTextGaps: (offset: number, signal?: AbortSignal) =>
@@ -558,10 +592,10 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  testAiProvider: (providerId?: string, revision?: number) =>
+  testAiProvider: (providerId?: string, revision?: number, draft?: AiTestDraft) =>
     requestJson<{ ok: boolean; latencyMs: number; model: string; preview: string }>('/api/services/test-ai', {
       method: 'POST',
-      body: JSON.stringify({ providerId, revision }),
+      body: JSON.stringify({ providerId, revision, draft }),
     }),
 
   getWebAppearance: () =>
@@ -613,6 +647,13 @@ export const api = {
 
   compressAiContext: requestCompression,
 
+  trySkill: async (method: string, sample: string, target: string, signal?: AbortSignal) => {
+    requireScene('chat');
+    return requestJson<{ answer: string }>('/api/ai/skill-trial', {
+      method: 'POST', signal, body: JSON.stringify({ method, sample, target }),
+    });
+  },
+
   stopReply: (requestId: string) =>
     requestJson<{ ok: boolean }>('/api/ai/chat/stop', {
       method: 'POST',
@@ -620,6 +661,7 @@ export const api = {
     }),
   streamAiChat: async (
     payload: {
+      verifyTools?: (sessionId?: string) => boolean;
       sessionId?: string;
       sessionTitle?: string;
       bookKey?: string;
@@ -631,6 +673,11 @@ export const api = {
       thought?: { operationId: string; cfi: string };
       roleId?: string;
       useSkills?: boolean;
+      skillIds?: string[];
+      sameTurnSuggestions?: boolean;
+      otherBooks?: { bookKey: string; fileSha256: string; passages: boolean; annotations: boolean; semanticModel?: string }[];
+      otherBookAgent?: string;
+      otherBookTarget?: string;
       searchBook?: boolean;
       searchNotes?: boolean;
       discussionGrant?: string;
@@ -645,9 +692,14 @@ export const api = {
       currentCfi?: string;
       fileSha256?: string | null;
       bookAgent?: string;
+      bookTarget?: string;
+      bookTrail?: string;
+      webTrail?: string;
       memoryAgent?: string;
+      memoryEffort?: string;
       memory?: { id: string; text: string };
       revision?: number;
+      chatTarget?: string;
       providerId?: string;
       model?: string;
       messages: Array<{ role: string; content: string }>;
@@ -666,6 +718,7 @@ export const api = {
       onDone?: (data: {
         revision?: number;
         messageId?: string;
+        suggestions?: string[];
         interruption?: 'stopped' | 'interrupted';
         text: string;
         citations: AiCitation[];
@@ -675,6 +728,8 @@ export const api = {
     },
     signal?: AbortSignal,
   ): Promise<void> => {
+    const scene = payload.thought ? 'inline' : 'chat';
+    requireScene(scene);
     const compression = payload.sessionId && payload.revision && !payload.thought
       ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model},
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
@@ -683,10 +738,19 @@ export const api = {
     const attached = payload.memory ? [payload.memory, ...(payload.additionalMemories ?? [])] : [];
     if (attached.some(m => localMemory(m.id).paused))
       throw new Error('所选记忆已暂停，请重新选择。');
+    const { memoryAgent, memoryEffort, verifyTools, ...request } = payload;
     const capture = payload.sessionId && payload.revision && !payload.thought &&
       !payload.sendImage && !payload.memory && !payload.retryMessageId && !payload.selectedText
-      ? memoryRequest(payload.memoryAgent) : {memoryAgent: undefined};
-    const customSkills=payload.useSkills?enabledSkills():undefined;
+      ? memoryRequest(memoryAgent, memoryEffort) : {};
+    const customSkills = payload.useSkills ? Object.fromEntries(
+      Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
+    ) : undefined;
+    // Saving a question, reading a chapter or flushing a thought can all wait
+    // on I/O. Recheck the live library's grants even before a storage event.
+    const toolsRequested = payload.grants?.length || payload.useSkills || payload.searchBook ||
+      payload.searchNotes || payload.webSearch || payload.otherBooks?.length;
+    if (toolsRequested && !verifyTools?.(payload.sessionId))
+      throw new Error('工具或技能权限已变化，本次未请求模型。请核对权限后重新发送。');
     const res = await fetch('/api/ai/chat/stream', {
       method: 'POST',
       credentials: 'include',
@@ -699,8 +763,8 @@ export const api = {
       // Avoid uploading a whole transcript and a second copy of this image.
       body: JSON.stringify(
         payload.revision
-          ? { ...payload, ...capture, recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
-          : { ...payload, customSkills, memoryAgent: undefined },
+          ? { ...request, ...capture, recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
+          : { ...request, customSkills },
       ),
       signal,
     });
@@ -745,7 +809,16 @@ export const api = {
           try {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
             if (currentEvent === 'started' && typeof parsed.requestId === 'string') {
-              handlers.onStarted?.(parsed.requestId);
+              const id = parsed.requestId;
+              const remove = stopOnSceneDisabled(scene, () => {
+                if (memoryLibrary !== settingsKey()) return;
+                void api.stopReply(id).catch((error) => {
+                  if (memoryLibrary === settingsKey() && error?.code !== 'reply_finished')
+                    handlers.onError?.('未能确认停止，请检查连接和会话记录。');
+                });
+              });
+              void reader.closed.then(remove, remove);
+              handlers.onStarted?.(id);
             } else if (currentEvent === 'memory') {
               if (memoryLibrary === settingsKey() && payload.sessionId) reportMemory(payload.sessionId, parsed);
               if (!parsed.skipped) handlers.onMemory?.(typeof parsed.added === 'number' ? parsed.added : null);
@@ -759,8 +832,10 @@ export const api = {
               handlers.onDelta?.(String(parsed.text ?? ''));
             } else if (currentEvent === 'done' || currentEvent === 'stopped') {
               if (currentEvent === 'done' && !signal?.aborted) compression?.done(parsed);
-              if (memoryLibrary === settingsKey() && payload.sessionId)
-                recordLastUse(payload.sessionId, attached.map(m => m.id));
+              if (!signal?.aborted && !payload.thought && memoryLibrary === settingsKey() && payload.sessionId)
+                recordLastUse(payload.sessionId, attached.map(m => m.id),
+                  typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
+                  typeof parsed.revision === 'number' ? parsed.revision : undefined);
               handlers.onDone?.({
                 interruption:
                   parsed.interruption === 'interrupted' || parsed.interruption === 'stopped'
@@ -768,6 +843,8 @@ export const api = {
                     : undefined,
                 revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
                 messageId: typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
+                suggestions: Array.isArray(parsed.suggestions)
+                  ? parsed.suggestions.filter((v): v is string => typeof v === 'string').slice(0, 3) : undefined,
                 text: String(parsed.text ?? ''),
                 citations: (parsed.citations as AiCitation[]) ?? [],
                 model: parsed.model ? String(parsed.model) : undefined,
@@ -799,9 +876,14 @@ export const api = {
       `/api/reading-data/${encodeURIComponent(kind)}`,
     ),
 
-  resolveGlossary: (itemKey: string, revision: string, stamp: string) =>
+  resolveReadingItem: (
+    kind: 'roles' | 'skills' | 'memories' | 'chapters' | 'replacements' | 'glossaries',
+    itemKey: string,
+    revision: string,
+    stamp: string,
+  ) =>
     requestJson<{ ok: boolean; seq: number }>(
-      `/api/reading-data/glossaries/${encodeURIComponent(itemKey)}/resolve`,
+      `/api/reading-data/${kind}/${encodeURIComponent(itemKey)}/resolve`,
       {
         method: 'POST',
         headers: { 'X-Anx-Item-Revision': revision },
@@ -815,7 +897,7 @@ export const api = {
     data: T,
     revision?: string,
   ) =>
-    requestJson<{ ok: boolean; seq: number; kind: string; id: string; data: T }>(
+    requestJson<{ ok: boolean; seq: number; kind: string; id: string; data: T; revision?: string }>(
       `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
       {
         method: 'PUT',
@@ -831,8 +913,9 @@ export const api = {
     ),
 
   // ---- M4: Translation & Online TTS Proxies ----
-  translateTexts: (payload: {
+  translateTexts: async (payload: {
     texts: string[];
+    usage?: 'selection';
     cachedOnly?: boolean;
     scope?: string;
     bookKey?: string;
@@ -840,8 +923,12 @@ export const api = {
     targetLang?: string;
     provider?: string;
     glossary?: Record<string, string>;
-  }) =>
-    requestJson<{
+  }) => {
+    // The hub checks provider and scope against its live profile before
+    // serving a miss. An unpinned request could otherwise fall back to AI.
+    const provider = payload.provider?.trim().toLowerCase();
+    if (payload.cachedOnly !== true && (!provider || provider === 'ai')) requireScene('translate');
+    return requestJson<{
       provider: string;
       sourceLang: string;
       targetLang: string;
@@ -852,7 +939,8 @@ export const api = {
     }>('/api/translate', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
   clearTranslateCache: (bookKey?: string) =>
     requestJson<{ ok: boolean }>(
@@ -860,11 +948,13 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  explainSelection: (text: string, bookKey: string, context?: string) =>
-    requestJson<{ explanation: string }>('/api/translate/explain', {
+  explainSelection: async (text: string, bookKey: string, context?: string) => {
+    requireScene('translate');
+    return requestJson<{ explanation: string }>('/api/translate/explain', {
       method: 'POST',
       body: JSON.stringify({ text, bookKey, context, language: document.documentElement.lang || 'zh-CN' }),
-    }),
+    });
+  },
 
   synthesizeTts: async (
     payload: {

@@ -22,6 +22,65 @@ void main() {
         ],
       },
       0);
+  test('7018 projects the exact native pair only, without inferring the selection mode', () {
+    final native = {
+      'id': 'native',
+      'createdAt': 1,
+      'updatedAt': 2,
+      'messages': [
+        {'type': 'ai', 'content': 'Old answer'},
+      ],
+      'serviceId': 'local-device',
+      'model': 'same-alias',
+      'grants': ['web_search'],
+      'sendImage': true,
+      'providerId': 'forged',
+      'baseUrl': 'https://unused.invalid',
+      'modelSelection': 'scene',
+    };
+    final old = ConversationCodec.web(native, 1);
+    expect(old['serviceId'], 'local-device');
+    expect(old['model'], 'same-alias');
+    for (final field in ['providerId', 'modelSelection', 'grants', 'sendImage', 'baseUrl']) {
+      expect(old, isNot(contains(field)));
+    }
+    final blank = ConversationCodec.web({...native, 'messages': []}, 2);
+    expect(blank, isNot(contains('serviceId')));
+    expect(blank, isNot(contains('model')));
+  });
+  test('the web selection mode stays on its answer through native metadata edits but not a new native turn', () {
+    final row = ConversationCodec.append(null, {
+      'id': 's',
+      'updatedAtMs': 100,
+      '_service': 'site',
+      '_model': 'alias',
+      '_modelSelection': 'scene',
+      'messages': [
+        {'role': 'user', 'content': 'One', 'id': 'q'},
+        {'role': 'assistant', 'content': 'Answer', 'model': 'alias', 'id': 'a'},
+      ],
+    }, 0);
+    final native = {...row, 'customTitle': 'edited', 'updatedAt': 200}..remove('_webMeta');
+    final renamed = ConversationCodec.mergeNative(row, native);
+    final view = ConversationCodec.web(renamed, 5);
+    expect(view['modelSelection'], 'scene');
+    expect(view['messages'].last, isNot(contains('_route')));
+    final continued = ConversationCodec.mergeNative(renamed, {
+      ...native,
+      'updatedAt': 300,
+      'serviceId': 'other',
+      'messages': [
+        ...native['messages'],
+        {'type': 'human', 'content': {'type': 'text', 'content': 'Two'}},
+        {'type': 'ai', 'content': 'Second answer'},
+      ],
+    });
+    final updated = ConversationCodec.web(continued, 6);
+    expect(updated['serviceId'], 'other');
+    expect(updated['model'], 'alias');
+    expect(updated, isNot(contains('modelSelection')));
+  });
+
   test(
       'legacy web message field order cannot change deletion or cleanup identity',
       () {

@@ -12,6 +12,7 @@ subprojects {
     def newSubprojectBuildDir = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+apply from: "gradle/webview-disposal.gradle"
 subprojects { subproject ->
     // AGP 9 strictly enforces CheckAarMetadata on library subprojects too.
     // Several legacy Flutter plugins (e.g. audio_service, desktop_drop,

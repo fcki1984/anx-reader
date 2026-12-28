@@ -52,12 +52,14 @@ class _BookmarkWidgetState extends ConsumerState<BookmarkWidget>
           );
         }
         return ListView.builder(
+          primary: false,
           itemCount: bookmarks.length,
           itemBuilder: (context, index) {
             final bookmark = bookmarks[index];
             return Padding(
               padding: const EdgeInsets.only(bottom: 8.0),
               child: BookmarkItem(
+                key: ValueKey((bookmark.id, bookmark.cfi)),
                 bookmark: bookmark,
                 onTap: (cfi) {
                   widget.epubPlayerKey.currentState?.goToCfi(cfi);

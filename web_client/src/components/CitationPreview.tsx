@@ -1,20 +1,31 @@
 import { api } from '../api/client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AiCitation } from '../api/types';
+import { onDemand } from './onDemand';
+
+const CitationBook = onDemand(() => import('../reader/CitationBook').then((m) => m.default), '原书');
 
 export function canOpenCitation(c: AiCitation) {
-  return !!c.bookKey && !!c.locator && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(c.locator);
+  return (
+    !!c.bookKey &&
+    !!c.locator &&
+    c.locator === c.locator.trim() &&
+    !/[\r\n\t\\]/.test(c.locator) &&
+    !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(c.locator)
+  );
 }
 
 export function CitationPreview({
   citation: provided,
   currentBook,
+  sourceSha,
   onClose,
   onContinue,
 }: {
   citation: AiCitation;
   onClose: () => void;
   currentBook?: string;
+  sourceSha?: string;
   onContinue?: (item: AiCitation) => void;
 }) {
   const [lookup, setLookup] = useState<{ source: AiCitation; resolved?: AiCitation; error?: string }>();
@@ -36,8 +47,15 @@ export function CitationPreview({
     };
   }, [provided]);
   const citation = resolved ?? provided;
+  const [original, setOriginal] = useState<AiCitation>();
+  const crossBook =
+    currentBook &&
+    citation.bookKey !== currentBook &&
+    (!provided.nativeRef || resolved) &&
+    canOpenCitation(citation);
+  const open = crossBook && original === citation;
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
@@ -50,7 +68,7 @@ export function CitationPreview({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="m-auto w-[min(90vw,32rem)] rounded-2xl shadow-xl backdrop:bg-black/35"
+      className={`m-auto rounded-2xl shadow-xl backdrop:bg-black/35 ${open ? 'w-[min(94vw,48rem)]' : 'w-[min(90vw,32rem)]'}`}
       style={{ backgroundColor: 'var(--anx-surface)', color: 'var(--anx-on-surface)' }}
     >
       <article className="p-5">
@@ -58,12 +76,24 @@ export function CitationPreview({
           {citation.bookTitle} · {citation.chapter || '出处'}
         </h3>
         <blockquote
-          className="my-4 max-h-[50dvh] select-text overflow-auto whitespace-pre-wrap break-words rounded-xl p-4 leading-relaxed"
+          className={`my-4 select-text overflow-auto whitespace-pre-wrap break-words rounded-xl p-4 leading-relaxed ${open ? 'max-h-[15dvh]' : 'max-h-[50dvh]'}`}
           style={{ background: 'var(--anx-surface-container)' }}
         >
           {error || citation.excerpt || (provided.nativeRef ? '正在核对原文…' : '这条引文没有保存原文片段。')}
         </blockquote>
+        {open && (
+          <CitationBook citation={citation} sha={sourceSha} />
+        )}
         <footer className="flex flex-wrap justify-end gap-4">
+          {crossBook && !open && (
+            <button
+              type="button"
+              className="p-2 font-semibold text-[var(--anx-primary)]"
+              onClick={() => setOriginal(citation)}
+            >
+              打开原书核对
+            </button>
+          )}
           <button type="button" className="p-2" onClick={onClose}>
             关闭
           </button>

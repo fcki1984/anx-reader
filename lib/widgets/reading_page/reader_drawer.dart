@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -6,6 +7,18 @@ import 'package:flutter/widgets.dart';
 /// reader inert until the actual drawer and scrim leave the render tree.
 class ReaderDrawerGuard {
   ReaderDrawerGuard({this.onBlockedChanged});
+
+  /// Keep the usual 20 logical pixels *outside* Android's system gesture
+  /// area. Neither the system nor an edge tap should open the drawer.
+  static double? edgeWidth(BuildContext context) {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    final start = Directionality.of(context) == TextDirection.ltr;
+    final insets = MediaQuery.systemGestureInsetsOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final edge = start ? insets.left : insets.right;
+    final cutout = start ? padding.left : padding.right;
+    return edge <= cutout ? null : 20 + edge;
+  }
 
   final ValueChanged<bool>? onBlockedChanged;
   bool _blocked = false;
@@ -109,5 +122,49 @@ class _RenderReaderInput extends RenderProxyBox {
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
       guard._down.remove(event.pointer);
     }
+  }
+}
+
+/// Win only horizontal touch drags that start in Android's Back strips.
+/// A translucent target ahead of the Scaffold joins the arena first, leaving
+/// taps, selection long presses and vertical scrolling to the actual reader.
+class ReaderBackEdges extends StatelessWidget {
+  const ReaderBackEdges({super.key, required this.child});
+
+  // Raw pointer listeners (the comic pager) do not join the gesture arena.
+  static bool contains(BuildContext context, PointerDownEvent event) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        event.kind != PointerDeviceKind.touch) {
+      return false;
+    }
+    final edges = MediaQuery.systemGestureInsetsOf(context);
+    final x = event.position.dx;
+    return x < edges.left ||
+        x >= MediaQuery.sizeOf(context).width - edges.right;
+  }
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final edges = MediaQuery.systemGestureInsetsOf(context);
+    Widget strip(double width, {required bool left}) => Positioned(
+          top: 0,
+          bottom: 0,
+          left: left ? 0 : null,
+          right: left ? null : 0,
+          width: width,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            excludeFromSemantics: true,
+            supportedDevices: const {PointerDeviceKind.touch},
+            onHorizontalDragStart: (_) {},
+          ),
+        );
+    return Stack(fit: StackFit.expand, children: [
+      child,
+      if (edges.left > 0) strip(edges.left, left: true),
+      if (edges.right > 0) strip(edges.right, left: false),
+    ]);
   }
 }

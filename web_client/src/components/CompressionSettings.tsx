@@ -3,6 +3,7 @@ import type { AiChatMessage } from '../api/types';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { compressionDefaults, compressionOptions, recalledTurns, saveCompression } from '../api/compaction';
+import { optionalChoices } from '../api/optionalModels';
 
 const fields = [
   ['trigger', '触发占用（%）', 10, 100],
@@ -15,27 +16,19 @@ const fields = [
   ['output', '摘要输出上限（tokens）', 256, 65536],
   ['timeout', '单次等待（秒）', 10, 1800],
 ] as const;
-export function CompressionSettings() {
+export function CompressionSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const [values, set] = useState(compressionOptions);
   const [notice, report] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
-  const targets = (services.data?.ai.providers ?? [])
-    .filter((p) => p.enabled !== false && p.available !== false)
-    .flatMap((p) =>
-      Array.from(new Set([p.model, ...(p.models ?? [])]))
-        .filter(Boolean)
-        .map((model) => ({
-          id: JSON.stringify([p.id, model]),
-          label: p.name + ' · ' + model,
-          target: JSON.stringify([p.baseUrl, p.modelProtocols?.[model] ?? p.protocol]),
-        })),
-    );
+  const targets = optionalChoices(services.data, 'compression');
   const current = targets.find((t) => t.id === values.route);
   const unavailable = !!values.route && (!current || (!!values.target && current.target !== values.target));
   return (
     <section className="anx-panel p-4">
       <details>
-        <summary className="cursor-pointer font-semibold">会话压缩</summary>
+        <summary className="cursor-pointer font-semibold">
+          {embedded ? '本书库的压缩设置' : '会话压缩'}
+        </summary>
         <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--anx-on-surface-variant)' }}>
           原文始终保留。自动压缩只在此浏览器的当前书库生效。回答完成并达到阈值后会额外调用模型，可能产生费用。下一问无需等待，后台繁忙时会在后续轮次再试。摘要随下一问保存，此前刷新会丢弃临时摘要。不会发送过往图片和工具过程。
         </p>
@@ -44,6 +37,7 @@ export function CompressionSettings() {
           onChange={() => report('')}
           onSubmit={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             if (values.release >= values.trigger) {
               report('压缩后目标应低于触发占用。');
               return;
@@ -82,13 +76,15 @@ export function CompressionSettings() {
             <select
               className="min-w-0 rounded-lg border p-2"
               value={unavailable ? 'unavailable' : values.route}
-              onChange={(e) =>
+              onChange={(e) => {
+                const choice = targets.find((t) => t.id === e.target.value);
                 set({
                   ...values,
                   route: e.target.value,
-                  target: targets.find((t) => t.id === e.target.value)?.target ?? '',
-                })
-              }
+                  target: choice?.target ?? '',
+                  effort: choice?.effort ?? values.effort,
+                });
+              }}
             >
               <option value="">跟随会话模型</option>
               {unavailable && (

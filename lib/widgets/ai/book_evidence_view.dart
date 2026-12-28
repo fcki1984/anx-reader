@@ -8,6 +8,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart'
     show showReaderSheet;
 import 'package:flutter/material.dart';
@@ -35,26 +36,7 @@ class BookEvidenceView extends StatelessWidget {
     ValueChanged<BookPassage>? onQuote,
   }) async {
     final l = L10n.of(context);
-    if (citation.snapshot case final String text) {
-      await showReaderSheet<void>(
-          context: context,
-          useSafeArea: true,
-          showDragHandle: true,
-          builder: (ctx) => SafeArea(
-              child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                            '[${citation.number}] ${citation.source?.title ?? ''} · ${citation.chapter}',
-                            style: Theme.of(ctx).textTheme.titleMedium),
-                        const SizedBox(height: 12),
-                        SelectableText(text,
-                            style: Theme.of(ctx).textTheme.bodyLarge)
-                      ]))));
-      return;
-    }
+    final excerpt = citation.snapshot;
     if (citation.isNote) {
       final match = citation.source == null
           ? await book()
@@ -103,8 +85,13 @@ class BookEvidenceView extends StatelessWidget {
       return;
     }
     Future<BookPassage?> lookup() async {
+      if (excerpt != null && onOpen == null) return null;
       final match = await book();
       if (match == null) return null;
+      if (excerpt != null) {
+        return BookIndex.instance
+            .resolveExcerpt(match, citation.source!.fingerprint, excerpt);
+      }
       return BookIndex.instance
           .resolve(match, citation.locator, citation.digest);
     }
@@ -121,70 +108,93 @@ class BookEvidenceView extends StatelessWidget {
               child: FutureBuilder<BookPassage?>(
                   future: result,
                   builder: (ctx, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const LinearProgressIndicator();
-                    }
+                    final loading =
+                        snapshot.connectionState != ConnectionState.done;
                     final p = snapshot.data;
-                    if (p == null || citation.quote(p) == null) {
-                      return Text(l.bookEvidenceMissing);
+                    if (excerpt == null &&
+                        (p == null || citation.quote(p) == null)) {
+                      return loading
+                          ? const LinearProgressIndicator()
+                          : Text(l.bookEvidenceMissing);
                     }
                     final theme = Theme.of(ctx);
                     return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                              citation.source == null
-                                  ? p.chapter
-                                  : '${citation.source!.title} · ${p.chapter}',
-                              style: theme.textTheme.titleMedium),
-                          const SizedBox(height: 12),
-                          SelectableText.rich(TextSpan(
-                              style: theme.textTheme.bodyLarge
-                                  ?.copyWith(height: 1.6),
-                              children: [
-                                TextSpan(
-                                    text: p.text.substring(0, citation.start)),
-                                TextSpan(
-                                    text: citation.quote(p),
-                                    style: TextStyle(
-                                        backgroundColor:
-                                            theme.colorScheme.primaryContainer,
-                                        color: theme
-                                            .colorScheme.onPrimaryContainer)),
-                                TextSpan(text: p.text.substring(citation.end)),
-                              ])),
-                          Wrap(alignment: WrapAlignment.end, children: [
-                            if (onQuote != null)
-                              TextButton.icon(
-                                  icon: const Icon(Icons.add_comment_outlined),
-                                  label: Text(l.readerSearchQuestion),
-                                  onPressed: () {
-                                    quoteOnly = true;
-                                    Navigator.pop(ctx, p);
-                                  }),
-                            if (onOpen != null)
-                              TextButton.icon(
-                                  icon: const Icon(Icons.menu_book_outlined),
-                                  label: Text(l.readerSourcePreview),
-                                  onPressed: () async {
-                                    final match = await book();
-                                    if (match == null || !ctx.mounted) return;
-                                    final selected =
-                                        await Navigator.push<BookPassage>(
-                                            ctx,
-                                            MaterialPageRoute(
-                                                builder: (_) => SourceChapter(
-                                                    book: match, anchor: p)));
-                                    if (ctx.mounted && selected != null) {
-                                      Navigator.pop(ctx, selected);
-                                    }
-                                  }),
-                            if (onOpen != null)
-                              TextButton.icon(
-                                  icon: const Icon(Icons.arrow_forward),
-                                  label: Text(l.readerResumeHere),
-                                  onPressed: () => Navigator.pop(ctx, p)),
-                          ]),
+                          if (excerpt != null) ...[
+                            Text(
+                                '[${citation.number}] ${citation.source?.title ?? ''} · ${citation.chapter}',
+                                style: theme.textTheme.titleMedium),
+                            const SizedBox(height: 12),
+                            SelectableText(excerpt,
+                                style: theme.textTheme.bodyLarge),
+                            if (onOpen != null && p == null)
+                              loading
+                                  ? const LinearProgressIndicator()
+                                  : Text(l.bookEvidenceMissing),
+                          ] else if (p != null) ...[
+                            Text(
+                                citation.source == null
+                                    ? p.chapter
+                                    : '${citation.source!.title} · ${p.chapter}',
+                                style: theme.textTheme.titleMedium),
+                            const SizedBox(height: 12),
+                            SelectableText.rich(TextSpan(
+                                style: theme.textTheme.bodyLarge
+                                    ?.copyWith(height: 1.6),
+                                children: [
+                                  TextSpan(
+                                      text:
+                                          p.text.substring(0, citation.start)),
+                                  TextSpan(
+                                      text: citation.quote(p),
+                                      style: TextStyle(
+                                          backgroundColor: theme
+                                              .colorScheme.primaryContainer,
+                                          color: theme
+                                              .colorScheme.onPrimaryContainer)),
+                                  TextSpan(
+                                      text: p.text.substring(citation.end)),
+                                ])),
+                          ],
+                          if (p != null)
+                            Wrap(alignment: WrapAlignment.end, children: [
+                              if (onQuote != null)
+                                TextButton.icon(
+                                    icon:
+                                        const Icon(Icons.add_comment_outlined),
+                                    label: Text(l.readerSearchQuestion),
+                                    onPressed: () {
+                                      quoteOnly = true;
+                                      Navigator.pop(ctx, p);
+                                    }),
+                              if (onOpen != null)
+                                TextButton.icon(
+                                    icon: const Icon(Icons.menu_book_outlined),
+                                    label: Text(l.readerSourcePreview),
+                                    onPressed: () async {
+                                      final match = await book();
+                                      if (match == null || !ctx.mounted) return;
+                                      final selected =
+                                          await Navigator.push<BookPassage>(
+                                              ctx,
+                                              MaterialPageRoute(
+                                                  builder: (_) => SourceChapter(
+                                                      book: match,
+                                                      anchor: p,
+                                                      fingerprint: citation
+                                                          .source
+                                                          ?.fingerprint)));
+                                      if (ctx.mounted && selected != null) {
+                                        Navigator.pop(ctx, selected);
+                                      }
+                                    }),
+                              if (onOpen != null)
+                                TextButton.icon(
+                                    icon: const Icon(Icons.arrow_forward),
+                                    label: Text(l.readerResumeHere),
+                                    onPressed: () => Navigator.pop(ctx, p)),
+                            ]),
                         ]);
                   }))),
     );
@@ -266,7 +276,17 @@ class TopicCitationButton extends ConsumerWidget {
     await BookEvidenceView.preview(context, citation,
         book: () => found,
         onOpen: (p) async {
-          final book = await found;
+          var book = await found;
+          if (citation.snapshot != null && book != null) {
+            // A download can be replaced while the preview is open.
+            book = await LibraryExcerpt(
+                    book, '${book.id}:${citation.source!.fingerprint}', '', p)
+                .currentBook();
+            if (context.mounted && book == null) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+                  content: Text(L10n.of(context).bookEvidenceMissing)));
+            }
+          }
           if (context.mounted && book != null) {
             final resume =
                 ref.read(currentReadingProvider.notifier).resumeCitation;
@@ -296,9 +316,11 @@ class TopicCitationButton extends ConsumerWidget {
 /// A text-only chapter view never mounts a second player or publishes progress.
 /// The active reader only receives a passage after an explicit selection.
 class SourceChapter extends StatefulWidget {
-  const SourceChapter({super.key, required this.book, required this.anchor});
+  const SourceChapter(
+      {super.key, required this.book, required this.anchor, this.fingerprint});
   final Book book;
   final BookPassage anchor;
+  final String? fingerprint;
 
   @override
   State<SourceChapter> createState() => _SourceChapterState();
@@ -311,6 +333,10 @@ class _SourceChapterState extends State<SourceChapter> {
   Future<List<BookPassage>> _load() async {
     final index = BookIndex.instance;
     final key = await index.ensure(widget.book);
+    if (widget.fingerprint != null &&
+        key != '${widget.book.id}:${widget.fingerprint}') {
+      return const [];
+    }
     return index.chapter(key, widget.anchor.locator);
   }
 

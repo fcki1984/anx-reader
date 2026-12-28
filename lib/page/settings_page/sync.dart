@@ -21,6 +21,7 @@ import 'package:anx_reader/service/backup/backup_file_summary.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/backup/library_backup.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
@@ -325,7 +326,10 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             tiles: [
               SettingsTile.navigation(
                 title: Text(t.cloudServicesTitle),
-                description: Text(cloudServicesSummary(t)),
+                description: ListenableBuilder(
+                  listenable: CloudServiceProfile.changes,
+                  builder: (context, _) => Text(cloudServicesSummary(t)),
+                ),
                 leading: const Icon(Icons.cloud_queue),
                 onPressed: (context) async {
                   await Navigator.of(context).push(MaterialPageRoute<void>(

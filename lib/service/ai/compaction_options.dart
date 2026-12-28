@@ -92,7 +92,7 @@ class CompactionOptions {
   /// Use the same estimate in the settings preview and in every batch.
   /// Reserve both message frames, the instructions and the JSON envelope.
   ({int limit, int material, int output}) budgetFor(AiProvider model) {
-    final window = AiContextWindow.forProvider(model);
+    final window = AiContextWindow.forProvider(model, useProviderOutput: false);
     final framing = 16 +
         AiContextWindow.estimate(instructions) +
         AiContextWindow.estimate('{"previousNotes":[],"turns":[]}');

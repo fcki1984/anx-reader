@@ -228,6 +228,8 @@
 
         if (msg.type === 'call') {
           try {
+            if (msg.method === 'clearSelection' || msg.method === 'adjustReaderSelection')
+              selectionPress = releasedSelection = null;
             const fn = window[msg.method];
             let result;
             if (msg.method === 'removeAnnotation' && msg.args?.[2] === 'bookmark') {
@@ -277,7 +279,56 @@
       // or a programmatic selection (search, citation or range expansion).
       let mouseSelection;
       const mouseDocuments = new WeakSet();
+      // Foliate reports both real selections and programmatic ranges. Only
+      // a released, trusted gesture can authorize automatic selection actions.
+      let gestureSequence = 0, selectionPress, releasedSelection;
+      function beginSelection(doc) {
+        releasedSelection = null;
+        selectionPress = doc.getSelection()?.isCollapsed ? { doc, id: ++gestureSequence } : null;
+      }
+      function releaseSelection(doc) {
+        const press = selectionPress;
+        if (press?.doc !== doc) return;
+        press.released = true;
+        setTimeout(() => { if (selectionPress === press) selectionPress = null; }, 900);
+      }
+      window.__anxSelectionCurrent = id => {
+        const saved = releasedSelection;
+        if (!id || id !== saved?.id || !saved.doc.defaultView?.frameElement?.isConnected) return false;
+        const selected = saved.doc.getSelection();
+        if (!selected?.rangeCount || selected.isCollapsed) return false;
+        const range = selected.getRangeAt(0);
+        return range.startContainer === saved.startContainer && range.startOffset === saved.startOffset &&
+          range.endContainer === saved.endContainer && range.endOffset === saved.endOffset &&
+          range.toString() === saved.text;
+      };
+      function selectionGesture(range) {
+        if (!range) return;
+        const doc = range.startContainer.ownerDocument;
+        const press = selectionPress;
+        if (press?.doc === doc && press.released) {
+          selectionPress = null;
+          const { startContainer, startOffset, endContainer, endOffset } = range;
+          releasedSelection = {
+            doc, id: press.id, startContainer, startOffset, endContainer, endOffset, text: range.toString(),
+          };
+        }
+        if (releasedSelection?.doc === doc && window.__anxSelectionCurrent(releasedSelection.id))
+          return releasedSelection.id;
+      }
       function watchMouseSelection(doc) {
+        doc.addEventListener('pointerdown', e => {
+          if (!e.isTrusted) return;
+          if (e.isPrimary && e.button === 0) beginSelection(doc);
+          else selectionPress = releasedSelection = null;
+        }, true);
+        doc.addEventListener('pointerup', e => {
+          if (e.isTrusted && e.isPrimary && e.button === 0) releaseSelection(doc);
+        }, true);
+        doc.addEventListener('touchend', e => {
+          if (e.isTrusted && !e.touches.length) releaseSelection(doc);
+        }, true);
+        doc.addEventListener('touchcancel', () => { selectionPress = null; }, true);
         doc.addEventListener('mousedown', e => {
           if (e.isTrusted) mouseDocuments.add(doc);
           mouseSelection = e.isTrusted && e.button === 0 && doc.getSelection()?.isCollapsed ? { doc } : null;
@@ -303,12 +354,14 @@
         // A sandboxed page may still focus and select natively without any
         // chapter callbacks. Follow only this press, until the actual release.
         const pending = mouseSelection = { doc };
+        if (event.isTrusted) beginSelection(doc);
         function release() {
           if (mouseSelection !== pending) return;
           const frame = doc.defaultView?.frameElement;
           if (frame?.matches(':active')) return requestAnimationFrame(release);
           mouseSelection = null;
           if (!frame?.isConnected || !doc.hasFocus() || window.isFootNoteOpen()) return;
+          releaseSelection(doc);
           if (doc.getSelection()?.isCollapsed === false) window.showContextMenu();
           else origCallHandler('onSelectionCleared');
         }
@@ -332,6 +385,15 @@
         listen(document);
         for (const { doc } of renderer.getContents()) listen(doc);
         renderer.addEventListener('load', ({ detail }) => listen(detail.doc));
+        // Foliate tracks in-book targets (including internal links); keep
+        // these separate from browser navigation and the reference pane.
+        const publishHistory = () => origCallHandler('onBookHistory', {
+          back: history.canGoBack, forward: history.canGoForward,
+        });
+        history.addEventListener('index-change', publishHistory);
+        publishHistory();
+        let traversal;
+        history.addEventListener('popstate', ({detail}) => { traversal = detail.state; }, true);
         let previous = visibleLocation?.cfi;
         renderer.addEventListener('relocate', ({ detail: { reason, index } }) => {
           // A turn across a spine boundary is reported as an anchor. Scroll
@@ -344,7 +406,10 @@
           // distinct from the range covering the underlying page.
           const cfi = visibleLocation?.cfi;
           const focus = renderer.inert && cfi && !cfi.includes(',');
-          if (previous !== cfi && (crossed || reason === 'page' || reason === 'snap' || userScroll || focus))
+          if (traversal != null) {
+            reportProgress(traversal);
+            traversal = undefined;
+          } else if (previous !== cfi && (crossed || reason === 'page' || reason === 'snap' || userScroll || focus))
             reportProgress();
           previous = cfi;
         });
@@ -368,11 +433,12 @@
         if (name === 'onRelocated') visibleLocation = args[0];
         if (name === 'onThoughtClick') args[0] = aliases.get(args[0]) ?? args[0];
         if (name === 'onSelectionEnd' || name === 'onSelectionCleared') mouseSelection = null;
+        if (name === 'onSelectionCleared') releasedSelection = null;
         if (name === 'onSelectionEnd' && args[0]?.cfi) {
           // A live DOM Range belongs to the chapter, not the message payload.
           const { range, ...selection } = args[0];
           const target = textAnchor(selection.cfi, selection.text);
-          args[0] = {...selection, cfi: aliases.get(target) ?? target};
+          args[0] = {...selection, cfi: aliases.get(target) ?? target, gesture: selectionGesture(range)};
         }
         return origCallHandler.call(this, name, ...args);
       };

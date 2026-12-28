@@ -77,3 +77,86 @@ it('keeps the native fractional bookmark position in JSON and CSV', () => {
   expect(matchNoteFile(exportNotesAsJson([bookmark], books), book).notes[0].color).toBe('0.25');
   expect(exportNotesAsCsv([bookmark], books)).toContain(',0.25,');
 });
+
+it('exports exact passage positions, full reply ancestry and readable references without fetching an omitted parent', () => {
+  const root = {
+    ...note,
+    thoughtId: 'root',
+    replyTo: undefined,
+    isAiThought: false,
+    readerNote: '根帖',
+    referenceJson: undefined,
+  };
+  const child = {
+    ...note,
+    thoughtId: 'child',
+    replyTo: 'root',
+    readerNote: '子帖',
+    referenceJson: undefined,
+  };
+  const grandchild = { ...note, thoughtId: 'grandchild', replyTo: 'child', readerNote: '孙帖' };
+  const markdown = exportNotesAsMarkdown([grandchild, root, child], books, true);
+  expect(markdown).toContain('> `epubcfi(/6/4)`');
+  expect(markdown.match(/> 正文/g)).toHaveLength(1);
+  expect(markdown).toContain('\n- **我** · #root');
+  expect(markdown).toContain('\n  - **AI** · #child · 回复 #root');
+  expect(markdown).toContain('\n    - **AI** · #grandchild · 回复 #child');
+  expect(markdown).toContain('出处 · 笔记 · 第一');
+  expect(markdown).toContain('> 参考\n      > `epubcfi(/6/2)`');
+  expect(markdown).not.toContain('bookKey');
+  const detached = exportNotesAsMarkdown([grandchild], books);
+  expect(detached).toContain('回复 #child · 上级未关联');
+  expect(detached).not.toContain('根帖');
+  expect(detached).not.toContain('子帖');
+});
+
+it('does not lose cycles, duplicated IDs, changed quotes, orphan conflicts or matches in another book', () => {
+  const records = [
+    { ...note, thoughtId: 'a', replyTo: 'b', readerNote: '甲回帖' },
+    { ...note, thoughtId: 'b', replyTo: 'a', readerNote: '乙回帖', content: '另一段引文' },
+    { ...note, thoughtId: 'd', replyTo: undefined, readerNote: '丙回帖' },
+    { ...note, thoughtId: 'd', replyTo: undefined, readerNote: '丁回帖' },
+    {
+      ...note,
+      bookKey: 'other',
+      thoughtId: 'c',
+      replyTo: 'a',
+      readerNote: '戊回帖',
+      hasConflict: true,
+      conflictHeads: [{ nodeId: 'test', hlc: 'synthetic', wallTimeMs: 1, text: '冲突版本' }],
+    },
+  ];
+  const md = exportNotesAsMarkdown(records, books);
+  for (const n of records) expect(md.split(n.readerNote)).toHaveLength(2);
+  expect(md).toContain('另一段引文');
+  expect(md).toContain('回复 #a · 上级未关联');
+  expect(md).toContain('冲突版本');
+  expect(md).not.toContain('pendingId');
+});
+
+it('appends creation, chapter and reference fields after the original CSV columns, neutralizing formula cells', () => {
+  const row = {
+    ...note,
+    color: '33ff66',
+    readerNote: '\t=calc',
+    referenceJson: JSON.stringify({
+      ...reference,
+      bookTitle: ' =payload',
+      author: '@A',
+      chapter: '-2',
+      content: '＋SUM(1,2)',
+    }),
+  };
+  const csv = exportNotesAsCsv([row], books);
+  const [header, data] = csv.split('\r\n');
+  expect(header).toBe(
+    '\uFEFFBook Title,Author,Type,Location,Color,Highlight,Thought,CFI,Updated At,Book Key,Note Key,Identity,Thought ID,Reply To,Reference,Conflict Versions,Created At,Chapter,Related Book,Related Author,Related Chapter,Related Content,Related Position',
+  );
+  expect(data).toContain(",'\t=calc,");
+  expect(data).toContain("2025-01-01,序,' =payload,'@A,'-2,\"'＋SUM(1,2)\",epubcfi(/6/2)");
+  expect(data).not.toContain('draft');
+  expect(data).toContain('2025-01-02');
+  const old = { ...note, referenceJson: 'unreadable', createTimeIso: null, readerNote: '原文' };
+  expect(exportNotesAsCsv([old], books)).toContain(',unreadable,,,序,,,,,');
+  expect(exportNotesAsMarkdown([old], books)).toContain('出处 unreadable');
+});

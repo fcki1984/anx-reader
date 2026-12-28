@@ -3,6 +3,56 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Only horizontal drags inside Android Back strips are reserved',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(800, 600);
+    t.view.systemGestureInsets = const FakeViewPadding(left: 28, right: 24);
+    addTearDown(t.view.reset);
+    final scaffold = GlobalKey<ScaffoldState>();
+    var taps = 0, selections = 0, scrolls = 0, pages = 0;
+    await t.pumpWidget(MaterialApp(
+        home: Builder(
+      builder: (context) => ReaderBackEdges(
+        child: Scaffold(
+            key: scaffold,
+            drawerEdgeDragWidth: ReaderDrawerGuard.edgeWidth(context),
+            drawer: const Drawer(child: Text('Directory')),
+            body: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => taps++,
+                onLongPress: () => selections++,
+                onVerticalDragStart: (_) => scrolls++,
+                onHorizontalDragStart: (_) => pages++,
+                child: const SizedBox.expand())),
+      ),
+    )));
+    expect(scaffold.currentState!.widget.drawerEdgeDragWidth, 48);
+    Future<void> swipe(Offset start) => t.timedDragFrom(
+        start,
+        Offset(start.dx < 400 ? 460 : -460, 0),
+        const Duration(milliseconds: 320));
+    for (final start in [const Offset(5, 200), const Offset(795, 200)]) {
+      await t.tapAt(start);
+      await t.longPressAt(start);
+      await t.dragFrom(start, const Offset(0, 200));
+      await swipe(start);
+      await t.pumpAndSettle();
+      expect(find.text('Directory'), findsNothing);
+    }
+    expect([taps, selections, scrolls, pages], [2, 2, 2, 0]);
+    await swipe(const Offset(36, 200));
+    await t.pumpAndSettle();
+    expect(scaffold.currentState!.isDrawerOpen, isTrue);
+    expect(pages, 0);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await swipe(const Offset(60, 200));
+    await t.pumpAndSettle();
+    expect(pages, 1);
+    expect(find.text('Directory'), findsNothing);
+  });
+
   testWidgets('Drawer lifetime owns the return gesture until a new contact',
       (t) async {
     final scaffold = GlobalKey<ScaffoldState>();

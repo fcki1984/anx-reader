@@ -34,6 +34,7 @@ interface Props {
   onClose: () => void;
   initialCfi?: string;
   section?: '页' | '章';
+  narrating?: { current: boolean };
   preview?: TtsServiceConfig;
   settingsVoice?: string;
 }
@@ -62,20 +63,42 @@ function play(
   signal: AbortSignal,
   start: () => void | Promise<void>,
   media: HTMLAudioElement | SpeechSynthesisUtterance,
+  narrating?: { current: boolean },
 ) {
   return new Promise<void>((resolve, reject) => {
+    let finished = false;
+    const active = () => {
+      if (narrating && !finished) narrating.current = true;
+    };
+    const inactive = () => {
+      if (narrating && !finished) narrating.current = false;
+    };
     const finish = (error?: Error) => {
+      if (finished) return;
+      inactive();
+      finished = true;
       signal.removeEventListener('abort', abort);
       media.onerror = null;
-      if (media instanceof HTMLAudioElement) media.onended = null;
-      else media.onend = null;
+      media.onpause = null;
+      if (media instanceof HTMLAudioElement) {
+        media.onended = media.onplaying = media.onwaiting = null;
+      } else {
+        media.onend = media.onstart = media.onresume = null;
+      }
       if (error) reject(error);
       else resolve();
     };
     const abort = () => finish(new Error('已停止'));
     signal.addEventListener('abort', abort);
-    if (media instanceof HTMLAudioElement) media.onended = () => finish();
-    else media.onend = () => finish();
+    media.onpause = inactive;
+    if (media instanceof HTMLAudioElement) {
+      media.onended = () => finish();
+      media.onplaying = active;
+      media.onwaiting = inactive;
+    } else {
+      media.onend = () => finish();
+      media.onstart = media.onresume = active;
+    }
     media.onerror = () => finish(new Error('播放失败，请检查音频或更换音色后重试'));
     Promise.resolve(start()).catch(() => finish(new Error('无法播放音频，请检查权限后重试')));
   });
@@ -115,6 +138,7 @@ export function TtsControlBar({
   onClose,
   initialCfi,
   section = '章',
+  narrating,
   preview,
   settingsVoice,
 }: Props) {
@@ -278,6 +302,7 @@ export function TtsControlBar({
           synth.speak(utterance);
         },
         utterance,
+        narrating,
       );
       speaking.current = false;
       return;
@@ -310,7 +335,7 @@ export function TtsControlBar({
     player.volume = options.current.volume;
     if (clientRate) player.playbackRate = rate;
     try {
-      await play(signal, () => player.play(), player);
+      await play(signal, () => player.play(), player, narrating);
     } catch (e) {
       if (!signal.aborted) {
         cache.delete(id);
@@ -372,6 +397,7 @@ export function TtsControlBar({
 
   function toggle() {
     if (playing) {
+      if (narrating) narrating.current = false;
       if (audio.current) audio.current.pause();
       else if (speaking.current) window.speechSynthesis.pause();
       else cancel();

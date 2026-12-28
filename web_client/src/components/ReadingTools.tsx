@@ -1,9 +1,15 @@
-import { useEffect, useState } from 'react';
+import { SemanticTool } from './SemanticIndex';
+import { AgentModelSelect } from './AgentModelSelect';
+import { optionalChoices } from '../api/optionalModels';
+import { useEffect, useMemo, useState } from 'react';
 import { localMemory, memoryModels, memorySettings } from '../api/personalMemory';
 import { useMemoryChanges } from './PersonalMemory';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { CloudServicesConfig } from '../api/types';
+import { lookupTools, proposalTools, missingContext, type Grant, type ToolPermissions } from './ToolPermissions';
+import { TurnSkills } from './SkillChoices';
+import { OtherBookTools, type OtherBook } from './OtherBookTools';
 
 export const builtinRoles = {
   companion: '默认伴读',
@@ -12,33 +18,6 @@ export const builtinRoles = {
   critical: '多问我一步',
   language_tutor: '外语私教',
 };
-
-type Grant = [string, string, ('book' | 'location' | 'epub')?];
-const lookupTools: Grant[] = [
-  ['calculator', '计算器'],
-  ['current_time', '当前时间'],
-  ['bookshelf_lookup', '书架和分组'],
-  ['reading_history', '阅读时长'],
-  ['tags_list', '标签列表'],
-  ['books_tags_list', '书籍的标签'],
-  ['search_chat_metadata', '对话标题和标签'],
-  ['current_reading_metadata', '本书信息和进度', 'book'],
-  ['current_book_toc', '本书可读章节', 'book'],
-  ['current_chapter_content', '当前位置的章节或页', 'location'],
-  ['chapter_content_by_href', '按目录读取指定章节', 'book'],
-  ['list_chapter_rules', '分章规则名称', 'epub'],
-  ['list_cleanup_rules', '本书替换规则', 'epub'],
-];
-const proposalTools: Grant[] = [
-  ['manage_chats', '整理对话'],
-  ['bookshelf_organize', '调整分组'],
-  ['apply_book_tags', '调整标签'],
-  ['create_book_note', '写笔记'],
-  ['companion_catalog', '编辑自定义角色或技能'],
-  ['personal_memory', '管理个人记忆'],
-  ['chapter_rule', '编辑分章规则', 'epub'],
-  ['cleanup_rule', '编辑本书替换规则', 'epub'],
-];
 
 const toolNames = new Map([...lookupTools, ...proposalTools].map(([key, label]) => [key, label]));
 export function toolName(key: string) {
@@ -53,9 +32,12 @@ export function toolName(key: string) {
 }
 
 export interface TurnOptions {
+  /** Local authorization checked at dispatch, after asynchronous preparation. */
+  verifyTools?: (sessionId?: string) => boolean;
+  otherBooks?: OtherBook[];
+  otherBookAgent?: string;
+  skillIds?: string[];
   grants?: string[];
-  providerId?: string;
-  model?: string;
   additionalMemories?: { id: string; text: string }[];
   useSkills?: boolean;
   searchBook?: boolean;
@@ -66,30 +48,45 @@ export interface TurnOptions {
   webAgent?: string;
   semanticModel?: string;
   bookAgent?: string;
+  bookTrail?: string;
+  webTrail?: string;
   memoryAgent?: string;
+  memoryEffort?: string;
   memory?: { id: string; text: string };
 }
+
+// A new local choice starts a separate search trail, even after reselecting
+// the same agent. getRandomValues is available on plain LAN HTTP as well.
+const freshTrail = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 
 // A saved conversation is not a lasting grant. Bind each web turn to the
 // service and agent the reader chose here, before committing their question.
 export function conversationTools(options: TurnOptions, config?: CloudServicesConfig) {
-  const { webSearch, webAgent, ...other } = options;
+  const { webSearch, webAgent, bookAgent, otherBookAgent, bookTrail, webTrail, ...local } = options;
+  const agents = memoryModels(config?.ai?.providers ?? []);
+  const book = options.searchBook && bookAgent ? agents.find((m) => m.route === bookAgent) : undefined;
+  if (options.searchBook && bookAgent && !book)
+    return '书内检索子代理模型或地址已变化，请重新选择或改为直接查原文。';
+  const route = options.otherBooks?.some((b) => b.passages) && otherBookAgent;
+  const extra = route ? agents.find((m) => m.route === route) : undefined;
+  if (route && !extra)
+    return '另选书籍的检索子代理模型或地址已变化，请重新选择或改为直接查原文。';
+  const other = {
+    ...local, bookAgent: book?.id, bookTarget: book?.target, bookTrail: book && bookTrail,
+    ...(extra && { otherBookAgent: extra.id, otherBookTarget: extra.target }),
+  };
   if (!webSearch) return other;
   if (webSearch !== config?.search?.baseUrl)
     return '联网搜索服务已变化，请关闭联网搜索后重新授权。';
   if (!webAgent) return '请先选择联网搜索子代理模型，或关闭联网搜索后继续对话。';
-  const agent = memoryModels(config.ai?.providers ?? []).find((model) => model.route === webAgent);
+  const agent = agents.find((model) => model.route === webAgent);
   if (!agent) return '联网搜索子代理模型或地址已变化，请重新选择或关闭联网搜索。';
-  const [id, model, url, protocol] = JSON.parse(agent.route);
-  return {
-    ...other,
-    webSearch,
-    webAgent: JSON.stringify([id, model]),
-    webTarget: JSON.stringify([url, protocol]),
-  };
+  return { ...other, webSearch, webAgent: agent.id, webTarget: agent.target, webTrail };
 }
 
 export function ReadingTools({
+  permissions,
   options,
   change,
   hasBook,
@@ -100,6 +97,7 @@ export function ReadingTools({
   format,
   hasLocation = false,
 }: {
+  permissions: ToolPermissions;
   conversation?: boolean;
   format?: string;
   hasLocation?: boolean;
@@ -131,33 +129,23 @@ export function ReadingTools({
   const providers = useQuery({
     queryKey: ['servicesConfig'],
     queryFn: () => api.getServicesConfig(),
-    enabled: conversation && (open || !!options.webSearch),
+    enabled: conversation && (open || !!options.webSearch || !!options.bookAgent || !!options.otherBookAgent),
   });
-  const models = (providers.data?.ai?.providers ?? []).filter((p) => p.available !== false);
-  const agentOptions = memoryModels(models);
+  const memoryOptions = useMemo(() => optionalChoices(providers.data, 'memory'), [providers.data]);
   const prepared = conversation && options.webSearch ? conversationTools(options, providers.data) : null;
   const webIssue = typeof prepared === 'string' ? prepared : null;
-  const modelOptions = models.flatMap((p) =>
-    [...new Set([p.model, ...(p.models ?? [])])].filter(Boolean).map((model) => (
-      <option key={JSON.stringify([p.id, model])} value={JSON.stringify([p.id, model])}>
-        {p.name} · {model}
-      </option>
-    )),
-  );
   const grants = options.grants ?? [];
   const controls = (tools: Grant[]) =>
-    tools.map(([id, label, scope]) => {
-      if (
-        (scope && !hasBook) ||
-        (scope === 'location' && !hasLocation) ||
-        (scope === 'epub' && format?.toLowerCase() !== 'epub')
-      )
-        return null;
+    tools.map(([id, label, scope, hint]) => {
+      const reason = permissions.blocked(id) ? '已在浏览器设置中禁用'
+        : missingContext(scope, { book: hasBook, location: hasLocation, format });
       return (
         <label key={id} className="flex items-start gap-2 py-1">
           <input
             className="mt-1"
             type="checkbox"
+            aria-label={label}
+            disabled={!!reason || permissions.allOff}
             checked={grants.includes(id)}
             onChange={(e) => {
               const next = e.target.checked ? [...grants, id] : grants.filter((g) => g !== id);
@@ -168,12 +156,12 @@ export function ReadingTools({
               });
             }}
           />
-          {label}
+          <span>{label}{(reason || hint) && <small className="block opacity-75">{reason || hint}</small>}</span>
         </label>
       );
     });
   const selected = [
-    options.model,
+    permissions.allOff && '工具与技能已停用',
     grants.length ? grants.length + ' 项授权' : '',
     options.webSearch && (webIssue ? '需配置联网子代理' : '联网子代理'),
     remembered && '自动记忆',
@@ -181,6 +169,9 @@ export function ReadingTools({
     options.useSkills && '技能',
     hasBook && options.searchBook && (options.semanticModel ? '混合检索' : '查本书'),
     hasBook && options.searchNotes && '查标注',
+    options.otherBooks?.length && '本轮另选 ' + options.otherBooks.length + ' 本' +
+      (options.otherBooks.some((b) => b.semanticModel) ? ' · 含混合检索' : '') +
+      (options.otherBookAgent ? ' · 检索子代理' : ''),
     bookKey &&
       options.discussionGrant === bookKey &&
       (options.replyGrant === bookKey ? '本轮含想法和 AI 回复' : '本轮含我的想法'),
@@ -190,7 +181,7 @@ export function ReadingTools({
     .join(' · ');
   return (
     <details
-      className="min-w-0 max-w-full text-sm"
+      className={'min-w-0 max-w-full text-sm' + (open && conversation ? ' basis-full' : '')}
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
@@ -199,27 +190,13 @@ export function ReadingTools({
       </summary>
       <fieldset
         disabled={disabled}
-        className="grid max-h-[50dvh] min-w-0 max-w-[min(80vw,22rem)] grid-cols-1 gap-2 overflow-auto overscroll-contain rounded-xl p-3"
+        className={'grid min-w-0 max-w-[min(100%,32rem)] grid-cols-1 gap-2 rounded-xl p-3' +
+          (conversation ? '' : ' max-h-[50dvh] overflow-auto overscroll-contain')}
         style={{ background: 'var(--anx-surface)' }}
       >
         {conversation && (
           <>
-            {modelOptions.length > 1 && (
-              <label>
-                本次对话模型
-                <select
-                  className="mt-1 w-full rounded-lg border p-2"
-                  value={options.providerId ? JSON.stringify([options.providerId, options.model]) : ''}
-                  onChange={(e) => {
-                    const [providerId, model] = e.target.value ? JSON.parse(e.target.value) : [];
-                    change({ ...options, providerId, model });
-                  }}
-                >
-                  <option value="">跟随会话场景设置</option>
-                  {modelOptions}
-                </select>
-              </label>
-            )}
+            {permissions.controls}
             <details>
               <summary className="cursor-pointer">允许读取</summary>
               {controls(lookupTools)}
@@ -235,15 +212,20 @@ export function ReadingTools({
         <label>
           <input
             type="checkbox"
+            disabled={permissions.allOff || permissions.blocked('load_reading_skill')}
             checked={!!options.useSkills}
             onChange={(e) => change({ ...options, useSkills: e.target.checked })}
           />{' '}
           允许按需调用阅读技能
+          {permissions.blocked('load_reading_skill') && '（浏览器已禁用）'}
         </label>
+        {open && options.useSkills && <TurnSkills ids={options.skillIds}
+          change={skillIds => change({ ...options, skillIds })} />}
         {hasBook && (
           <label>
             <input
               type="checkbox"
+              disabled={permissions.allOff || permissions.blocked('search_book')}
               checked={!!options.searchBook}
               onChange={(e) =>
                 change({
@@ -255,12 +237,14 @@ export function ReadingTools({
               }
             />{' '}
             允许模型自行在这本书里查原文
+            {permissions.blocked('search_book') && '（浏览器已禁用）'}
           </label>
         )}
         {hasBook && (
           <label>
             <input
               type="checkbox"
+              disabled={permissions.allOff || permissions.blocked('search_notes')}
               checked={!!options.searchNotes}
               onChange={(e) =>
                 change({
@@ -272,8 +256,21 @@ export function ReadingTools({
               }
             />{' '}
             允许模型自行查本书标注和书签
+            {permissions.blocked('search_notes') && '（浏览器已禁用）'}
           </label>
         )}
+        {open && conversation && !permissions.allOff &&
+          <OtherBookTools current={bookKey} selected={options.otherBooks ?? []} blocked={permissions.blocked}
+            config={providers.data}
+            agent={options.otherBookAgent}
+            changeAgent={(otherBookAgent) => change({ ...options, otherBookAgent })}
+            change={(otherBooks) => {
+              const originals = otherBooks.filter((b) => b.passages);
+              // Never extend a previous agent grant to a newly added edition.
+              const keep = originals.length > 0 && originals.every((b) =>
+                options.otherBooks?.some((prev) => prev.passages && prev.bookKey === b.bookKey && prev.fileSha256 === b.fileSha256));
+              change({ ...options, otherBooks, otherBookAgent: keep ? options.otherBookAgent : undefined });
+            }} />}
         {hasBook && bookKey && (notesScope || options.searchNotes) && (
           <fieldset className="space-y-2 pl-4">
             <label className="block">
@@ -308,42 +305,32 @@ export function ReadingTools({
             <label>
               <input
                 type="checkbox"
+                disabled={permissions.allOff || permissions.blocked('search_web')}
                 checked={!!options.webSearch}
                 onChange={(e) =>
                   change({
                     ...options,
                     webSearch: e.target.checked ? providers.data?.search?.baseUrl : undefined,
+                    webTrail: e.target.checked ? freshTrail() : undefined,
                   })
                 }
               />{' '}
               允许联网搜索
+              {permissions.blocked('search_web') && '（浏览器已禁用）'}
             </label>
-            <label>
-              联网搜索子代理
-              <select
-                aria-label="联网搜索子代理"
-                className="mt-1 w-full rounded-lg border p-2"
-                value={options.webAgent ?? ''}
-                onChange={(e) => change({ ...options, webAgent: e.target.value || undefined })}
-              >
-                <option value="">请选择子代理模型</option>
-                {options.webAgent && !agentOptions.some((m) => m.route === options.webAgent) && (
-                  <option value={options.webAgent} disabled>原模型或地址已变化，请重新选择</option>
-                )}
-                {agentOptions.map((m) => (
-                  <option key={m.route} value={m.route}>{m.label}</option>
-                ))}
-              </select>
-            </label>
+            <AgentModelSelect
+              task="webAgent"
+              config={providers.data}
+              value={options.webAgent}
+              change={(webAgent) => change({ ...options, webAgent,
+                webTrail: webAgent && options.webSearch ? freshTrail() : undefined })}
+            />
             {webIssue && (
               <small role="alert">
                 {!options.webAgent && options.webSearch === providers.data?.search?.baseUrl
                   ? '选择子代理后才能联网，主模型不会代查网页。'
                   : webIssue}
               </small>
-            )}
-            {!agentOptions.length && providers.data && (
-              <small>还没有可用模型，请先在设置中配置 AI 供应商。</small>
             )}
             <small className="block break-all">
               {options.webSearch
@@ -352,40 +339,17 @@ export function ReadingTools({
             </small>
           </>
         )}
-        {conversation &&
-          hasBook &&
-          options.searchBook &&
-          (providers.data?.semanticModel || options.semanticModel) && (
-            <label>
-              <input
-                type="checkbox"
-                checked={!!options.semanticModel}
-                onChange={(e) =>
-                  change({
-                    ...options,
-                    semanticModel: e.target.checked ? providers.data?.semanticModel : undefined,
-                  })
-                }
-              />{' '}
-              同时用云库本机模型检索 · {options.semanticModel || providers.data?.semanticModel}
-              <small className="block">
-                首次查找时在服务器本地计算本书向量，大书需等待。未勾选时只查关键词。
-              </small>
-            </label>
-          )}
+        {conversation && hasBook && bookKey && options.searchBook && (
+          <SemanticTool bookKey={bookKey} value={options.semanticModel}
+            change={(semanticModel) => change({ ...options, semanticModel })} />
+        )}
         {conversation && hasBook && options.searchBook && (
-          <label>
-            书内检索
-            <select
-              className="mt-1 w-full rounded-lg border p-2"
-              value={options.bookAgent ?? ''}
-              onChange={(e) => change({ ...options, bookAgent: e.target.value || undefined })}
-            >
-              <option value="">直接查原文</option>
-              {modelOptions}
-            </select>
-            {options.bookAgent && <small>主模型调用时，子代理仅接收检索词和本书候选段落。</small>}
-          </label>
+          <AgentModelSelect
+            task="bookAgent"
+            config={providers.data}
+            value={options.bookAgent}
+            change={(bookAgent) => change({ ...options, bookAgent, bookTrail: bookAgent ? freshTrail() : undefined })}
+          />
         )}
         {conversation && (
           <label>
@@ -393,16 +357,20 @@ export function ReadingTools({
             <select
               className="mt-1 w-full rounded-lg border p-2"
               value={options.memoryAgent ?? ''}
-              onChange={(e) => change({ ...options, memoryAgent: e.target.value || undefined })}
+              onChange={(e) => change({
+                ...options,
+                memoryAgent: e.target.value || undefined,
+                memoryEffort: memoryOptions.find((m) => m.route === e.target.value)?.effort,
+              })}
             >
               <option value="">跟随本机设置 · {automatic.enabled ? '开启' : '关闭'}</option>
               <option value="off">本对话关闭</option>
               {options.memoryAgent &&
                 options.memoryAgent !== 'off' &&
-                !agentOptions.some((m) => m.route === options.memoryAgent) && (
-                  <option value={options.memoryAgent}>原模型或地址已变化，请重新选择</option>
+                !memoryOptions.some((m) => m.route === options.memoryAgent) && (
+                  <option value={options.memoryAgent} disabled>原模型或地址已变化，请重新选择</option>
                 )}
-              {agentOptions.map((m) => (
+              {memoryOptions.map((m) => (
                 <option key={m.route} value={m.route}>
                   {m.label}
                 </option>
@@ -474,7 +442,11 @@ export function ReadingTools({
               })}
           </details>
         )}
-        <small>工具仅在当前窗口使用。选中的记忆随本次请求发送给模型。</small>
+        <small>选中的记忆随本次请求发送给模型。技能不会额外授予读取、写入或联网权限。</small>
+        {conversation && open && (
+          <button type="button" className="justify-self-start rounded-lg border px-3 py-1"
+            onClick={() => setOpen(false)}>收起工具</button>
+        )}
       </fieldset>
     </details>
   );

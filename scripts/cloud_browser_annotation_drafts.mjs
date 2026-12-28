@@ -8,7 +8,8 @@ import { join, resolve } from 'node:path';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import { epub } from './cloud_browser_epub_fixture.mjs';
 
-const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const { chromium, webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const wk = process.env.ENGINE === 'webkit';
 const root = await mkdtemp(join(tmpdir(), 'anx-drafts-'));
 const errors = [],
   sent = [],
@@ -37,11 +38,11 @@ try {
   });
   await server.listen();
   const url = 'http://127.0.0.1:' + server.httpServer.address().port;
-  browser = await chromium.launch({
+  browser = await (wk ? webkit : chromium).launch({
     executablePath: process.env.CHROME,
-    args: ['--disable-gpu', '--no-sandbox'],
+    args: wk ? [] : ['--disable-gpu', '--no-sandbox'],
   });
-  console.log('Chromium', browser.version());
+  console.log(wk ? 'WebKit' : 'Chromium', browser.version());
   page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(12000);
   page.on('pageerror', (e) => errors.push(e.message));

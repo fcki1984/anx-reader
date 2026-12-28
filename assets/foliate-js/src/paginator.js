@@ -609,6 +609,7 @@ export class Paginator extends HTMLElement {
             grid-row: 1 / -1;
         }
         #container {
+            margin-bottom: var(--navigation-inset, 0px);
             grid-column: 1 / -1;
             grid-row: 1 / -1;
             overflow-x: auto;

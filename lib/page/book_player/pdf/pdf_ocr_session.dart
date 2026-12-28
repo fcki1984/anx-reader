@@ -8,7 +8,9 @@ import 'package:anx_reader/service/pdf_ocr/line_geometry.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:anx_reader/service/pdf_ocr/rapid_ocr.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -76,10 +78,26 @@ class PdfOcrSession {
       {required bool remote,
       required String url,
       required String token,
+      CloudServiceClient? cloud,
       AiProvider? vision,
       ui.Rect? area}) async {
     if (batch.running || batch.closed) return;
     storageFailed = installFailed = false;
+    Future<void> checkDestination() async {
+      try {
+        if (cloud == null) {
+          final config = await readConfig();
+          if (config.url != url || config.token != token) {
+            throw const CloudServiceException('services_changed');
+          }
+        }
+        _remote?.checkDestination();
+      } catch (_) {
+        if (!batch.closed) batch.pause();
+        rethrow;
+      }
+    }
+
     try {
       await batch.run(
         pages: pages,
@@ -90,7 +108,12 @@ class PdfOcrSession {
           if (vision != null) {
             _vision = VisionOcr(vision);
           } else if (remote) {
-            if (!batch.closed) _remote = MineruOcr(url: url, token: token);
+            if (!batch.closed) {
+              _remote = cloud == null
+                  ? MineruOcr(url: url, token: token)
+                  : MineruOcr.cloud(cloud, url);
+              await checkDestination();
+            }
           } else if (!await local.isInstalled() && !batch.closed) {
             download.value = 0;
             try {
@@ -112,15 +135,18 @@ class PdfOcrSession {
           }
           final png = await render(page, area: area);
           if (batch.closed) return;
+          if (remote) await checkDestination();
+          if (batch.closed) return;
           final recognized = vision != null
               ? await _vision!.recognize(png)
               : remote
-                  ? await _remote!.recognize(png)
+                  ? await _recognizeRemote(png)
                   : await local.recognize(png);
           if (batch.closed) return;
           final lines = remote || vision != null
               ? await compute(locateOcrCharacters, (png, recognized))
               : recognized;
+          if (remote) await checkDestination();
           if (batch.closed) return;
           if (area != null) {
             await store.saveArea(page, area, lines);
@@ -137,6 +163,16 @@ class PdfOcrSession {
       _remote?.dispose();
       _remote = null;
       if (batch.closed) await local.dispose();
+    }
+  }
+
+  Future<List<OcrLine>> _recognizeRemote(Uint8List png) async {
+    try {
+      return await _remote!.recognize(png);
+    } on CloudServiceException catch (error) {
+      // Only a page-specific recognition failure permits further uploads.
+      if (error.statusCode != 422 && !batch.closed) batch.pause();
+      rethrow;
     }
   }
 

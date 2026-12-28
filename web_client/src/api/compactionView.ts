@@ -1,0 +1,60 @@
+import type { AiChatMessage, AiSession, CloudServicesConfig } from './types';
+import type { CompressionModel, CompressionOptions } from './compaction';
+import { summaryBoundary } from './context';
+import { modelTargets } from './optionalModels';
+
+export function compressionTargets(config?: CloudServicesConfig) {
+  return modelTargets(config?.ai.providers ?? []);
+}
+
+// Match the hub's chat scene and per-model overrides. The trigger uses the
+// conversation window even when a separate model creates the summary.
+export function compressionRoute(
+  config: CloudServicesConfig | undefined,
+  model: CompressionModel,
+  settings: CompressionOptions,
+) {
+  const ai = config?.ai;
+  const targets = compressionTargets(config);
+  const route = model.providerId
+    ? ai?.providers.find((p) => p.id === model.providerId)
+    : ai?.scenes
+      ? ai.scenes.chat
+      : ai?.providers.find((p) => p.id === ai.activeProviderId);
+  const conversation = targets.find(
+    (t) => t.id === JSON.stringify([route?.id, (model.providerId && model.model) || route?.model]),
+  );
+  const chosen = settings.route
+    ? targets.find((t) => t.id === settings.route && (!settings.target || settings.target === t.target))
+    : conversation;
+  return {
+    model: model.providerId && !conversation ? undefined : chosen?.label,
+    budget: conversation?.limit,
+  };
+}
+
+// Mirrors estimateChatTokens and compactBranch. This estimates conversation
+// text only. The reported input of the latest turn includes other material.
+function tokens(text: string) {
+  let units = 0;
+  for (const c of text) units += c.length > 1 ? 6 : c.charCodeAt(0) < 128 ? 1 : 3;
+  return Math.ceil(units / 3);
+}
+export function compressionSize(messages: AiChatMessage[], summary?: AiSession['contextSummary']) {
+  const boundary = summaryBoundary(messages, summary);
+  return messages
+    .slice(boundary + 1)
+    .reduce((n, m) => n + tokens(m.content) + 8, boundary < 0 ? 0 : tokens(summary!.text));
+}
+
+export function canCompress(messages: AiChatMessage[]) {
+  let hasQuestion = false,
+    hasPair = false;
+  for (const m of messages) {
+    if (m.role === 'user') {
+      if (hasPair) return true;
+      hasQuestion = true;
+    } else if (hasQuestion && m.role === 'assistant') hasPair = true;
+  }
+  return false;
+}

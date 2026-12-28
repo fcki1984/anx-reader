@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -241,6 +242,76 @@ class PassageStore {
         locator: row['locator'],
         text: row['body'],
       );
+
+  /// Web search can clip both ends and span native chunk boundaries. Scan
+  /// only this edition, retaining at most one excerpt's worth of context.
+  /// The returned locator always comes from a real native passage.
+  BookPassage? uniqueExcerpt(String key, String excerpt) {
+    final spaces = RegExp(r'\s+');
+    final needle = excerpt
+        .replaceAll(spaces, ' ')
+        .trim()
+        .replaceAll(RegExp(r'^…|…$'), '')
+        .trim();
+    if (needle.isEmpty || needle.contains('\x00')) return null;
+    final rows =
+        _db.prepare('SELECT * FROM passages WHERE book_key=? ORDER BY id');
+    final window = Queue<({int end, BookPassage passage})>();
+    String? section;
+    var tail = '', offset = 0;
+    BookPassage? found;
+    try {
+      final cursor = rows.selectCursor([key]);
+      while (cursor.moveNext()) {
+        final row = cursor.current;
+        if (section != row['section']) {
+          section = row['section'];
+          tail = '';
+          window.clear();
+        }
+        final p = _passage(row);
+        final previous = window.lastOrNull?.passage;
+        final body = p.text.replaceAll(spaces, ' ').trim();
+        if (body.isEmpty) continue;
+        var gap = '';
+        if (previous != null &&
+            p.locator.startsWith(PdfLocator.selectionPrefix)) {
+          // PDF chunks retain spaces in their raw text. Only a gap in
+          // offsets or actual whitespace separates adjacent runs.
+          final left = PdfLocator.decodeSelectionAnchor(previous.locator);
+          final right = PdfLocator.decodeSelectionAnchor(p.locator);
+          if (left == null ||
+              right == null ||
+              left.endOffset != right.startOffset ||
+              previous.text.trimRight() != previous.text ||
+              p.text.trimLeft() != p.text) {
+            gap = ' ';
+          }
+        } else if (previous != null) {
+          final joined = _bridge(previous, p);
+          if (joined?.text.length != previous.text.length + p.text.length) {
+            gap = ' ';
+          }
+        }
+        final text = '$tail$gap$body';
+        final start = offset - tail.length;
+        offset += gap.length + body.length;
+        window.add((end: offset, passage: p));
+        final i = text.indexOf(needle);
+        if (i >= 0) {
+          if (found != null || text.indexOf(needle, i + 1) >= 0) return null;
+          found = window.firstWhere((r) => r.end > start + i).passage;
+        }
+        tail = text.substring(math.max(0, text.length - needle.length + 1));
+        while (window.isNotEmpty && window.first.end <= offset - tail.length) {
+          window.removeFirst();
+        }
+      }
+      return found;
+    } finally {
+      rows.dispose();
+    }
+  }
 
   List<BookPassage> recent(String key, String locator, {int limit = 8}) {
     if (limit <= 0) return [];

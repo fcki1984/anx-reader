@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReadingMarks, markColors } from './useReadingMarks';
 import { ReadingInfoSettings } from './ReadingInfo';
 import { useState } from 'react';
@@ -220,6 +221,7 @@ export function StyleControls({
         </div>
       )}
       <div className={onClose ? 'min-h-0 flex-1 overflow-y-auto p-4' : 'py-2'}>
+        <PreferenceConflicts group="reading" fields={style.conflicts} />
         {(error || message) && (
           <p className="mb-2 text-sm" role="alert">
             {message || error}{' '}

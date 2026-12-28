@@ -14,7 +14,7 @@ import '../search/search_settings.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
 
-/// The service and credential may sync separately. The permission is local.
+/// Cloud calls use server credentials. Permission stays on this device.
 class TavilySettings {
   const TavilySettings({
     this.enabled = false,
@@ -83,7 +83,12 @@ class TavilySettings {
     final old = load();
     if (old.cloudScope != cloudScope) return false;
     if (cloudScope != null) {
-      if (enabled && (!old.validKey || old.endpoint == null)) return false;
+      if (enabled &&
+          (!old.validKey ||
+              old.endpoint == null ||
+              !CloudServiceProfile.available('search'))) {
+        return false;
+      }
       if (enabled == old.enabled) return true;
       SearchAgent.delegates.clearKind(web: true);
       return enabled

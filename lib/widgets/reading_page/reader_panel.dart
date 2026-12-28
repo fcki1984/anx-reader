@@ -1,5 +1,4 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/widgets/ai/chat_scroll.dart';
 import 'package:anx_reader/widgets/reading_page/reader_keyboard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -7,7 +6,8 @@ import 'package:flutter/services.dart' show PredictiveBackEvent;
 
 part 'reader_sheet.dart';
 
-/// The panel follows the IME in both directions and keeps the editor mounted.
+/// A discussion expands with its first IME opening. Once fully open, the
+/// header stays put until the reader deliberately resizes or closes it.
 /// Chat's Scaffold consumes its own insets. Other panels consume them here.
 class ReaderPanel extends StatefulWidget {
   const ReaderPanel({
@@ -17,7 +17,7 @@ class ReaderPanel extends StatefulWidget {
     this.minimumHeight = 340,
     this.startExpanded = false,
     this.avoidKeyboard = true,
-    this.dismissOnOverscroll = true,
+    this.isTool = false,
   });
 
   final Widget child;
@@ -25,9 +25,12 @@ class ReaderPanel extends StatefulWidget {
   final double minimumHeight;
   final bool startExpanded;
   final bool avoidKeyboard;
-  final bool dismissOnOverscroll;
 
-  /// Whether this panel expands for a hardware keyboard without IME insets.
+  /// Short settings panels can resize at a list boundary and return to their
+  /// original height with the keyboard. Discussion history scrolls on its own.
+  final bool isTool;
+
+  /// Whether this panel protects an active hardware-keyboard editor on Escape.
   static bool handlesDesktopInput(BuildContext context) {
     final panel = context.findAncestorStateOfType<_ReaderPanelState>();
     return panel?._trackDesktopFocus ?? false;
@@ -56,6 +59,12 @@ class _ReaderPanelState extends State<ReaderPanel>
 
   late final _keyboardBack = _KeyboardBack(() {
     if (mounted && _route?.isCurrent == true) {
+      // A late Android show-end can follow an already accepted Back. Remember
+      // the height at the time of cancellation, even before the first inset.
+      if (ReaderKeyboard.moving && !_dragging) {
+        final start = _opening?.extent ?? (_lastInset == 0 ? _displayed : 1.0);
+        if (start < 1) _restoreAfterHide ??= start;
+      }
       // Keep focus inside the modal route so the next Escape can dismiss it.
       FocusManager.instance.primaryFocus?.unfocus();
     }
@@ -65,6 +74,7 @@ class _ReaderPanelState extends State<ReaderPanel>
   bool _insetVisible = false;
   double _lastInset = 0;
   bool _hiding = false;
+  double? _restoreAfterHide;
   ({double extent, double inset, double upper})? _opening;
   KeyboardMotion? _lastMotion;
 
@@ -84,6 +94,11 @@ class _ReaderPanelState extends State<ReaderPanel>
       ReaderKeyboard.motion.removeListener(_syncBack);
       _route = sheet;
       if (sheet != null) {
+        // A previous route's IME may still be closing when a fresh panel
+        // mounts. Only a new rise should expand this discussion.
+        if (!widget.isTool) {
+          _lastInset = MediaQuery.viewInsetsOf(context).bottom;
+        }
         ReaderKeyboard.motion.addListener(_syncBack);
         sheet.registerPopEntry(_keyboardBack);
       }
@@ -125,7 +140,6 @@ class _ReaderPanelState extends State<ReaderPanel>
     if (_desktopEditing == editing) return;
     _desktopEditing = editing;
     _syncBack();
-    if (_lastInset == 0) _moveTo(editing ? 1 : widget.initial);
   }
 
   // Update the pop entry synchronously on native start. Waiting for the next
@@ -157,7 +171,6 @@ class _ReaderPanelState extends State<ReaderPanel>
   double? _keyboardExtent;
   double get _value => _keyboardExtent ?? _extent.value;
   BuildContext? _listDrag;
-  BuildContext? _pullFromTop;
 
   void _place(double value) {
     _extent.stop();
@@ -165,6 +178,7 @@ class _ReaderPanelState extends State<ReaderPanel>
   }
 
   void _moveTo(double target, {double? velocity}) {
+    _restoreAfterHide = null;
     _opening = null;
     _target = target;
     final start = velocity == null ? _displayed : _extent.value;
@@ -181,10 +195,11 @@ class _ReaderPanelState extends State<ReaderPanel>
   }
 
   _ReaderSheetRoute<dynamic>? get _dragRoute =>
-      _listDrag == null || widget.dismissOnOverscroll ? _sheet : null;
+      _listDrag == null ? _sheet : null;
 
   void _startDrag(double max) {
     _dragging = true;
+    _restoreAfterHide = null;
     _opening = null;
     _keyboardExtent = null;
     _extent.value = _target = _dragOrigin = _displayed;
@@ -202,14 +217,15 @@ class _ReaderPanelState extends State<ReaderPanel>
     }
     _dragDistance = (_dragDistance + delta)
         .clamp((_dragOrigin - 1) * max, _dragOrigin * max);
-    // Translate the whole surface on a downward pull. Shrinking the editor
-    // itself would both scroll the draft and lose the position on cancel.
-    final pull = _dragDistance.clamp(0.0, _dragOrigin * max);
-    if (pull > 0 || sheet.displacement > 0) {
-      sheet.follow(pull / (_dragOrigin * max));
-    }
+    // While typing, translate the intact editor until release so cancelling
+    // never scrolls its draft. Otherwise resize down to the half-height stop
+    // first, then pull the whole sheet below it.
+    final floor = widget.isTool || _lastInset > 0 ? _dragOrigin : collapsed;
+    final pull =
+        (_dragDistance - (_dragOrigin - floor) * max).clamp(0.0, floor * max);
+    if (pull > 0 || sheet.displacement > 0) sheet.follow(pull / (floor * max));
     _extent.value =
-        _target = (_dragOrigin - _dragDistance / max).clamp(_dragOrigin, 1.0);
+        _target = (_dragOrigin - _dragDistance / max).clamp(floor, 1.0);
   }
 
   void _release(double velocity, double max, double collapsed,
@@ -217,16 +233,34 @@ class _ReaderPanelState extends State<ReaderPanel>
     if (!_dragging) return;
     _dragging = false;
     final sheet = _dragRoute;
-    final canDismiss = _listDrag == null || _listDrag == _pullFromTop;
     _listDrag = null;
-    _pullFromTop = null;
-    if (sheet != null &&
-        canDismiss &&
-        !cancel &&
-        _dragDistance > 0 &&
-        (velocity >= 700 || (velocity > -700 && sheet.displacement >= .30))) {
-      _dismissByDrag(sheet);
-      return;
+    if (sheet != null && !cancel && _dragDistance > 0) {
+      final floor = widget.isTool ? _dragOrigin : collapsed;
+      final travel = (_dragOrigin - floor) * max;
+      final fling = velocity >= 700;
+      // A short downward flick docks an expanded discussion. A long fling
+      // or pulling past the half-height stop is an explicit dismissal.
+      if ((fling &&
+              (travel <= 0 || _dragDistance >= .30 * _dragOrigin * max)) ||
+          (velocity > -700 && _dragDistance >= travel + .30 * floor * max)) {
+        _dismissByDrag(sheet);
+        return;
+      }
+      if (travel > 0 &&
+          (fling || (velocity > -700 && _dragDistance >= travel / 2))) {
+        if (_lastInset > 0) {
+          // Convert the translation to height without moving the header.
+          final height =
+              (_dragOrigin * max - _dragDistance).clamp(floor * max, max);
+          final extra = height - (_dragOrigin * max - _dragDistance);
+          sheet.follow(extra / height);
+          _extent.value = height / max;
+          FocusScope.of(context).unfocus();
+        }
+        sheet.restore();
+        _moveTo(floor, velocity: -velocity / max);
+        return;
+      }
     }
     sheet?.restore();
     if (cancel || (sheet != null && _dragDistance >= 0)) {
@@ -244,7 +278,13 @@ class _ReaderPanelState extends State<ReaderPanel>
     // waive this panel's own keyboard guard, preserving child draft guards.
     _keyboardBack.canPopNotifier.value = true;
     try {
+      final origin = _dragOrigin;
       await sheet.dismiss();
+      // A child veto restores the translated route. Restore any height
+      // already consumed by the drag as well, unless a new drag took over.
+      if (mounted && sheet.isActive && !_dragging && _target != origin) {
+        _moveTo(origin);
+      }
     } finally {
       if (mounted) _syncBack();
     }
@@ -254,26 +294,13 @@ class _ReaderPanelState extends State<ReaderPanel>
     if (n.depth != 0 || n.metrics.axis != Axis.vertical) return false;
     final source = n.context;
     if (source == null || (_dragging && _listDrag != source)) return false;
-    if (n is ScrollStartNotification && n.dragDetails != null) {
-      // Finishing a scroll through history can pull the sheet and reverse
-      // smoothly, but only a new gesture from the visual top can close it.
-      final remaining = n.metrics.axisDirection == AxisDirection.up
-          ? n.metrics.extentAfter
-          : n.metrics.extentBefore;
-      _pullFromTop = remaining == 0 ? source : null;
-    } else if (n is ScrollEndNotification) {
-      if (_listDrag == source) {
-        _release(n.dragDetails?.primaryVelocity ?? 0, max, collapsed);
-      }
-      if (_pullFromTop == source) _pullFromTop = null;
+    if (n is ScrollEndNotification && _listDrag == source) {
+      _release(n.dragDetails?.primaryVelocity ?? 0, max, collapsed);
     } else if (n is OverscrollNotification && n.dragDetails != null) {
-      // Only a list can hand off. Editors, composer scroll views, drawers
-      // and inertial scrolling keep their normal native behaviour.
+      // Editors and drawers inside settings keep their own scrolling.
       if (_listDrag == null &&
           (source.findAncestorWidgetOfExactType<EditableText>() != null ||
               source.findAncestorWidgetOfExactType<SingleChildScrollView>() !=
-                  null ||
-              source.findAncestorWidgetOfExactType<ComposerScrollView>() !=
                   null ||
               source.findAncestorWidgetOfExactType<Drawer>() != null)) {
         return false;
@@ -282,15 +309,23 @@ class _ReaderPanelState extends State<ReaderPanel>
           ? n.overscroll
           : -n.overscroll;
       if (_listDrag == null) {
-        final atMinimum = _displayed <= collapsed &&
-            (_sheet == null || !widget.dismissOnOverscroll);
-        if (dy > 0 ? atMinimum : _displayed >= 1) return false;
+        if (dy > 0 ? _displayed <= collapsed : _displayed >= 1) return false;
         _listDrag = source;
         _startDrag(max);
       }
       _drag(dy, max, collapsed);
     }
     return false;
+  }
+
+  void _cancelOpening(double collapsed) {
+    final from = _opening;
+    var restore = _restoreAfterHide;
+    if (from != null) restore ??= from.inset == 0 ? from.extent : collapsed;
+    if (restore == null) return;
+    _restoreAfterHide = null;
+    _opening = null;
+    _place(_target = restore);
   }
 
   // Run with this frame's constraints. The animation channel and Flutter's
@@ -303,23 +338,42 @@ class _ReaderPanelState extends State<ReaderPanel>
     final changed = motion != _lastMotion;
     _lastInset = inset;
     _lastMotion = motion;
+    final collapsed = widget.initial.clamp(minimum, 1.0);
     if (!current) {
-      _opening = null;
-      return;
+      if (_route?.isActive != true) return;
+      // A touch menu can cover the sheet without taking its editor's focus.
+      // Keep following that keyboard, including a hide after focus was lost.
+      // A different editor owns its own IME and cannot finish our first show.
+      final focus = FocusManager.instance.primaryFocus?.context;
+      final editor = focus?.findAncestorWidgetOfExactType<EditableText>();
+      if (editor == null) {
+        if (_opening == null && _restoreAfterHide == null) return;
+      } else if (focus?.findAncestorStateOfType<_ReaderPanelState>() != this) {
+        _cancelOpening(collapsed);
+        return;
+      }
     }
     if (_dragging) return;
     if (reduced && _extent.isAnimating) _place(_target);
 
-    final collapsed = widget.initial.clamp(minimum, 1.0);
     final upper =
         motion != null && motion.visible == null ? motion.upper / dpr : 0.0;
-    // Reuse the actual settled height on the way down, even if the native
-    // upper bound was rounded or the platform sent no bounds at all.
-    if (inset < was &&
+    // A genuine reversal can be followed by a fresh show request. The old
+    // cancellation no longer applies once that opening completes.
+    if (reversed && was > 0) _restoreAfterHide = null;
+    final restore = _restoreAfterHide ?? (widget.isTool ? collapsed : null);
+    if (inset == 0 && (was > 0 || motion == null || motion.visible == false)) {
+      _restoreAfterHide = null;
+    }
+    // Ordinary discussions keep the top fixed after a completed opening.
+    // Only an explicit shrink, a cancelled first show, or a settings panel
+    // may begin a new return path from the fully expanded position.
+    if (restore != null &&
+        inset < was &&
         (_opening == null || _opening!.upper == 0) &&
         _value >= 1) {
-      _opening = (extent: collapsed, inset: 0.0, upper: was);
-      _target = collapsed;
+      _opening = (extent: restore, inset: 0.0, upper: was);
+      _target = restore;
     }
     if (inset > 0 &&
         (was == 0 || reversed) &&
@@ -342,9 +396,7 @@ class _ReaderPanelState extends State<ReaderPanel>
     final from = _opening;
     if (from == null) return;
     if (inset == 0) {
-      _opening = null;
-      _target = from.inset == 0 ? from.extent : collapsed;
-      _place(_target);
+      _cancelOpening(collapsed);
       return;
     }
     if (changed && motion?.visible == true) {
@@ -364,7 +416,12 @@ class _ReaderPanelState extends State<ReaderPanel>
           (extent: _displayed.clamp(minimum, 1.0), inset: was, upper: upper);
     }
     final start = _opening!;
-    if (start.upper <= start.inset) return;
+    if (start.upper <= start.inset) {
+      // Commit the fallback only as it is painted. Native bounds arriving
+      // between the two frames can still take over from the current height.
+      if (_value >= 1) _opening = null;
+      return;
+    }
     final progress =
         ((inset - start.inset) / (start.upper - start.inset)).clamp(0.0, 1.0);
     final origin = start.extent.clamp(minimum, 1.0);
@@ -390,20 +447,19 @@ class _ReaderPanelState extends State<ReaderPanel>
 
   @override
   Widget build(BuildContext context) {
+    final panel = ValueListenableBuilder<KeyboardMotion?>(
+      valueListenable: ReaderKeyboard.motion,
+      builder: (context, motion, _) => _buildPanel(context, motion),
+    );
+    if (!widget.isTool) return panel;
     final behavior = ScrollConfiguration.of(context);
     final platform = behavior.getScrollPhysics(context);
     if (_physics?.parent != platform) {
-      _physics = _PanelScrollPhysics(
-          pull: () =>
-              _listDrag == null || _dragRoute == null ? 0 : _dragDistance,
-          parent: platform);
+      _physics = _PanelScrollPhysics(parent: platform);
     }
     return ScrollConfiguration(
       behavior: behavior.copyWith(physics: _physics),
-      child: ValueListenableBuilder<KeyboardMotion?>(
-        valueListenable: ReaderKeyboard.motion,
-        builder: (context, motion, _) => _buildPanel(context, motion),
-      ),
+      child: panel,
     );
   }
 
@@ -426,9 +482,15 @@ class _ReaderPanelState extends State<ReaderPanel>
       void toggle() {
         final expanded = _target >= .85;
         if (expanded) {
-          FocusManager.instance.primaryFocus?.unfocus();
-          // The IME itself supplies the collapse frames, no competing spring.
-          if (_sheet != null && inset > 0) return;
+          // Android can leave its editing client attached after hiding.
+          // Resizing then must not race the next tap with a second hide.
+          if (inset > 0 || _desktopEditing || ReaderKeyboard.moving) {
+            FocusManager.instance.primaryFocus?.unfocus();
+          }
+          if (_sheet != null && inset > 0) {
+            _restoreAfterHide = _target = widget.initial;
+            return;
+          }
         }
         _moveTo(expanded ? widget.initial : 1);
       }
@@ -532,7 +594,8 @@ class _ReaderPanelState extends State<ReaderPanel>
             );
           },
           child: NotificationListener<ScrollNotification>(
-            onNotification: (n) => max > min && _onScroll(n, max, collapsed),
+            onNotification: (n) =>
+                widget.isTool && max > min && _onScroll(n, max, collapsed),
             child: Padding(
               padding: EdgeInsets.only(bottom: bottomPadding),
               child: content,
@@ -561,28 +624,11 @@ class _KeyboardBack extends PopEntry<Object?> {
 // boundary under the finger so the next drag isn't consumed scrolling back
 // to the same edge. Preserve the platform physics everywhere else.
 class _PanelScrollPhysics extends ScrollPhysics {
-  const _PanelScrollPhysics({required this.pull, super.parent});
-
-  final ValueGetter<double> pull;
+  const _PanelScrollPhysics({super.parent});
 
   @override
   _PanelScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      _PanelScrollPhysics(pull: pull, parent: buildParent(ancestor));
-
-  @override
-  double applyBoundaryConditions(ScrollMetrics position, double value) {
-    // When the finger reverses after an edge handoff, first return the sheet
-    // under it. Only the distance beyond the starting point scrolls the list.
-    final distance = pull();
-    if (distance != 0 && position.atEdge && position.axis == Axis.vertical) {
-      final delta = value - position.pixels;
-      final dy = position.axisDirection == AxisDirection.up ? delta : -delta;
-      if (dy * distance < 0) {
-        return delta.clamp(-distance.abs(), distance.abs());
-      }
-    }
-    return super.applyBoundaryConditions(position, value);
-  }
+      _PanelScrollPhysics(parent: buildParent(ancestor));
 
   @override
   double adjustPositionForNewDimensions({

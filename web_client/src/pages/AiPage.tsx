@@ -1,8 +1,12 @@
+import { ChatModelPicker } from '../components/ChatModelPicker';
+import { useChatModel } from '../api/chatModel';
 import { ChatDisplay, useChatDisplay } from '../components/ChatDisplay';
 import { useChatScroll } from '../components/useChatScroll';
 import { SaveReplyNote } from '../components/SaveReplyNote';
-import { chatMarkdown, chatTags, SessionManagement, taggedChats } from '../components/SessionManagement';
-import { PersonalMemory } from '../components/PersonalMemory';
+import { ChatSessionList, SessionExports } from '../components/ChatSessionList';
+import { PersonalMemory, UsedMemories } from '../components/PersonalMemory';
+import { CompanionVersions } from '../components/CompanionVersions';
+import { useSessionRole } from '../components/SessionRole';
 import { TurnActions, type Resend } from '../components/TurnActions';
 import { ChatReferences, useChatReferences } from '../components/ChatReferences';
 import { MessageInput } from '../components/MessageInput';
@@ -10,28 +14,26 @@ import { ChatImage, useChatImage } from '../components/ChatImage';
 import { useTurnAssistance } from '../components/TurnAssistance';
 import { preparedSummary } from '../api/compaction';
 import { RecalledTurns } from '../components/CompressionSettings';
-import { compressBranch, visibleMessages } from '../api/context';
-import { BranchPicker, MessageExtras, SessionDetails, TurnResults, ToolSteps } from '../components/ConversationDetails';
+import { conversationChange, visibleMessages } from '../api/context';
+import { SessionCompression } from '../components/SessionCompression';
+import { BranchPicker, ConversationReview, MessageExtras, SessionDetails, TurnResults, ToolSteps } from '../components/ConversationDetails';
 import { InteractiveReply } from '../components/InteractiveReply';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
-import { ReadingTools, builtinRoles, conversationTools, type TurnOptions } from '../components/ReadingTools';
+import { ReadingTools, conversationTools } from '../components/ReadingTools';
+import { forgetToolPermissions, useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
-import { useChatDraft } from '../api/useChatDraft';
+import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
+import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Archive,
   BookOpen,
   Brain,
   Check,
   Copy,
-  Download,
   ExternalLink,
   Layers,
-  Minimize2,
-  Pin,
   Plus,
-  Search,
   Send,
   Settings,
   Sparkles,
@@ -40,14 +42,13 @@ import {
   X,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { SkillGuide, EnableSkill } from '../components/SkillChoices';
+import { SkillGuide, EnableSkill, SkillTrial } from '../components/SkillChoices';
+import { enableSkill, previousDraft, savePrevious } from '../api/skillSelection';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, rememberAiTab, rememberChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
 import type { AiChatMessage, AiCitation, AiSession, CloudBook } from '../api/types';
-import { triggerDownload } from '../reader/locators';
 
-type SessionFilter = 'all' | 'pinned' | 'book' | 'archived';
 type KnowledgeTab = 'roles' | 'skills' | 'memories';
 
 interface KnowledgeRecord {
@@ -77,10 +78,6 @@ export function AiPage() {
   const [preview, setPreview] = useState<AiCitation>();
   const queryClient = useQueryClient();
 
-  const [filter, setFilter] = useState<SessionFilter>('all');
-  const [searchText, setSearchText] = useState('');
-  const [filterBookKey, setFilterBookKey] = useState('');
-  const [tagFilter, setTagFilter] = useState('');
   const [chatLibrary] = useState(() => libraryStorageKey('chat-maintenance'));
   // Router transitions can commit after an ordinary state update. A second
   // copy of the session id would mistake our first send for a back gesture.
@@ -90,8 +87,9 @@ export function AiPage() {
   const openingTurn = useRef<string | null>(null);
   const lastSessionId = useRef(activeSessionId);
   const [showSessions, setShowSessions] = useState(false);
-  const [showKnowledge, setShowKnowledge] = useState(false);
-  const [knowledgeTab, setKnowledgeTab] = useState<KnowledgeTab>('roles');
+  const [showKnowledge, setShowKnowledge] = useState(() => searchParams.get('manage') === 'skills');
+  const [knowledgeTab, setKnowledgeTab] = useState<KnowledgeTab>(() =>
+    searchParams.get('manage') === 'skills' ? 'skills' : 'roles');
 
   // Composer & active draft state
   const [selectedBookKey, setSelectedBookKey] = useState(() => searchParams.has('session') ? '' : initialChoice.bookKey);
@@ -100,9 +98,9 @@ export function AiPage() {
   const [reset, resetPending] = React.useReducer((i) => i + 1, 0);
   const [scope, setScope] = useState<string>(() => selectedBookKey ? 'whole_book' : 'general');
   const assistance = useTurnAssistance();
-  const [options, setOptions] = useState<TurnOptions>({});
-  const [roleId, setRoleId] = useState('');
-  const [chosen, setChosen] = useState<{ sessionId: string; tip: number; revision?: number }>();
+  const [chosen, setChosen] = useState<
+    { sessionId: string; tip: number; revision?: number } | { sessionId: string; review: true }
+  >();
   const [notice, setNotice] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState('');
@@ -113,17 +111,17 @@ export function AiPage() {
   const [compressing, setCompressing] = useState(false);
 
   // Knowledge drawer add form
-  const [editingItem, setEditingItem] = useState<{ id: string; revision: string }>();
+  const [editingItem, setEditingItem] = useState<{ id: string; revision: string; data: KnowledgeRecord }>();
+  const [catalogNotice, setCatalogNotice] = useState('');
+  const previous = editingItem && previousDraft(knowledgeTab, editingItem.id, editingItem.revision);
   const [kName, setKName] = useState('');
   const isMemory = knowledgeTab === 'memories';
   const [kBody, setKBody] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
   const [requestId, setRequestId] = useState('');
-  const compression = useRef(0);
   React.useLayoutEffect(() => () => {
     abortRef.current?.abort();
-    compression.current++;
   }, []);
   async function stopReply() {
     const active = abortRef.current;
@@ -152,10 +150,6 @@ export function AiPage() {
     queryKey: ['servicesConfig'],
     queryFn: () => api.getServicesConfig(),
   });
-  const rolesQuery = useQuery({
-    queryKey: ['readingData', 'roles'],
-    queryFn: () => api.listReadingData<KnowledgeRecord>('roles'),
-  });
   const activeKnowledgeQuery = useQuery({
     queryKey: ['readingData', knowledgeTab],
     queryFn: () => api.listReadingData<KnowledgeRecord>(knowledgeTab),
@@ -164,46 +158,18 @@ export function AiPage() {
 
   const books = booksQuery.data?.books ?? [];
   const bookMap = useMemo(() => new Map<string, CloudBook>(books.map((b) => [b.bookKey, b])), [books]);
+  const permissions = useToolPermissions(activeSessionId, {
+    book: !!selectedBookKey, format: bookMap.get(selectedBookKey)?.format,
+  });
+  const { options, setOptions } = permissions;
   const sessions = sessionsQuery.data?.sessions ?? [];
-  const roles = rolesQuery.data?.items ?? [];
-
-  const activeProvider = useMemo(() => {
-    const ai = configQuery.data?.ai;
-    if (!ai) return null;
-    return ai.scenes ? ai.scenes.chat : (ai.providers.find((p) => p.id === ai.activeProviderId) ?? null);
-  }, [configQuery.data]);
-
-  const matchingSessions = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    return sessions.filter((s) => {
-      if (filter === 'archived') {
-        if (!s.archived) return false;
-      } else {
-        if (s.archived) return false;
-        if (filter === 'pinned' && !s.pinned) return false;
-        if (filter === 'book') {
-          if (!s.bookKey) return false;
-          if (filterBookKey && s.bookKey !== filterBookKey) return false;
-        }
-      }
-      if (!q) return true;
-      const title = (s.customTitle || s.title || '').toLowerCase();
-      if (
-        title.includes(q) ||
-        (s.bookKey && bookMap.get(s.bookKey)?.title.toLowerCase().includes(q)) ||
-        chatTags(s).some((tag) => tag.toLowerCase().includes(q))
-      )
-        return true;
-      return (s.messages ?? []).some((m) => !m.internal && m.role !== 'system' &&
-        ((m.content ?? '').toLowerCase().includes(q) || m.citations?.some(c => c.chapter?.toLowerCase().includes(q))));
-    });
-  }, [sessions, filter, filterBookKey, searchText, bookMap]);
-  const filteredSessions = taggedChats(matchingSessions, tagFilter);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
+
+  const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null));
 
   // The chosen thread and the unsubmitted new-chat draft coexist. Do not
   // open the latter while awaiting history, even if it already contains text.
@@ -229,9 +195,17 @@ export function AiPage() {
     }
   }, [activeSessionId, selectedBookKey, streaming, booksQuery.data, booksQuery.isFetching, booksQuery.isError]);
   const unavailable = restoring || (!!activeSessionId && (!activeSession || (activeSession.bookKey ?? '') !== selectedBookKey));
-  const selected = chosen?.sessionId === activeSessionId ? chosen : undefined;
-  const staleBranch = !!selected && selected.revision !== activeSession?.revision;
-  const tip = staleBranch ? undefined : selected?.tip;
+  // Keep the branch (and any pending image read) stable until we know what
+  // changed. A review of a new message is not a branch selection.
+  const choice = chosen?.sessionId === activeSessionId ? chosen : undefined;
+  const selected = choice && 'tip' in choice ? choice : undefined;
+  const staleBranch = !!choice && ('review' in choice || choice.revision !== activeSession?.revision);
+  const tip = selected?.tip;
+  const role = useSessionRole(activeSession, (before, revision) => {
+    if (tip !== undefined && lastSessionId.current === before.id && before.revision === activeSession?.revision)
+      setChosen({sessionId: before.id, tip, revision});
+  });
+  const roleId = role.id;
   useEffect(() => {
     setChosen(undefined);
     setNotice('');
@@ -242,7 +216,6 @@ export function AiPage() {
     const continuing = openingTurn.current === activeSessionId;
     openingTurn.current = null;
     if (continuing) return;
-    compression.current++;
     setCompressing(false);
     setPreview(undefined);
     assistance.reset();
@@ -254,7 +227,8 @@ export function AiPage() {
     setStreamSteps(undefined);
     setErrorMsg(null);
     setOptions({});
-    setRoleId('');
+    chatModel.reset();
+    role.reset();
   }, [activeSessionId]);
 
   React.useLayoutEffect(() => {
@@ -267,7 +241,6 @@ export function AiPage() {
       if (activeSession.scope && SCOPE_OPTIONS.some((o) => o.id === activeSession.scope))
         setScope(activeSession.scope);
       else setScope(activeSession.bookKey ? 'whole_book' : 'general');
-      setRoleId(activeSession.roleId ?? '');
     }
   }, [activeSession?.id, activeSession?.bookKey, restoring]);
 
@@ -277,7 +250,10 @@ export function AiPage() {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) throw new Error('书库已切换，请刷新。');
   };
   const removedSessions = (ids: string[]) => {
-    if (chatLibrary !== libraryStorageKey('chat-maintenance') || !ids.includes(lastSessionId.current)) return;
+    if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
+    deleteChatDrafts(ids);
+    forgetToolPermissions(ids);
+    if (!ids.includes(lastSessionId.current)) return;
     rememberAiTab('', selectedBookKey);
     setSearchParams({}, { replace: true });
   };
@@ -290,21 +266,17 @@ export function AiPage() {
     onSettled: () => void queryClient.invalidateQueries({ queryKey: ['aiSessions'] }),
   });
 
-  const deleteSessionMut = useMutation({
-    networkMode: 'always',
-    mutationFn: (s: AiSession) => {
-      checkChatLibrary();
-      return api.deleteAiSession(s.id, s.revision ?? 0);
-    },
-    onSuccess: (_, s) => removedSessions([s.id]),
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['aiSessions'] }),
-  });
-
   const saveKnowledgeMut = useMutation({
     mutationFn: ({ kind, id, data }: { kind: KnowledgeTab; id: string; data: KnowledgeRecord }) =>
       api.upsertReadingData(kind, id, data, editingItem?.revision),
     onError: (_, vars) => void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] }),
-    onSuccess: (_, vars) => {
+    onSuccess: (saved, vars) => {
+      try {
+        if (editingItem) savePrevious(vars.kind, vars.id, saved.revision, editingItem.data);
+        setCatalogNotice(vars.kind === 'skills' ? '已保存。核对新指令后可在此浏览器启用。' : '已保存。');
+      } catch {
+        setCatalogNotice('已保存，但未能在此浏览器保留上一版。');
+      }
       setEditingItem(undefined);
       setKName('');
       setKBody('');
@@ -317,6 +289,13 @@ export function AiPage() {
       api.deleteReadingData(kind, id, revision),
     onError: (_, vars) => void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] }),
     onSuccess: (_, vars) => {
+      try {
+        savePrevious(vars.kind, vars.id);
+        if (vars.kind === 'skills') enableSkill(vars.id);
+        setCatalogNotice('已删除。');
+      } catch {
+        setCatalogNotice('已删除，但未能清理此浏览器的上一版。');
+      }
       void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] });
     },
   });
@@ -324,7 +303,8 @@ export function AiPage() {
   const startNewSession = () => {
     setShowSessions(false);
     setOptions({});
-    setRoleId('');
+    chatModel.reset();
+    role.reset();
     abortRef.current?.abort();
     setStreaming(false);
     setStreamText('');
@@ -353,28 +333,52 @@ export function AiPage() {
   };
 
   const displayedMessages = visibleMessages(activeSession?.messages ?? [], tip);
-  const refs = useChatReferences(activeSessionId, selectedBookKey, displayedMessages, tip, reset);
-  const attachment = useChatImage(refs.scope);
-  // A remote regeneration can move the default branch without the reader
-  // touching the picker. Require the same review as for an explicit branch.
+  const lastAnswer = displayedMessages.filter(m => m.role === 'assistant').at(-1);
+  const parts = useChatParts(composer.slot, draftBranch(activeSession?.messages ?? [], tip), bookMap.get(selectedBookKey)?.fileSha256);
+  const quote = parts.value.quote;
+  const refs = useChatReferences(activeSessionId, selectedBookKey, displayedMessages, parts, tip, reset);
+  const attachment = useChatImage(refs.scope, parts);
+  // Compare only settled turns. A refresh during our own PUT can contain
+  // just the user message, or a concurrent reply that will make the PUT fail.
   const priorPath = useRef<AiSession | null>(null);
-  const ownAnswer = useRef<string | undefined>(undefined);
+  const ownTurn = useRef<{ session: string; question?: string; answer?: string } | null>(null);
   React.useLayoutEffect(() => {
     const before = priorPath.current;
+    if (streaming || (!activeSession && before?.id === activeSessionId)) return;
     priorPath.current = activeSession;
     if (!activeSession || before?.id !== activeSession.id || before.revision === activeSession.revision ||
-      streaming || selected || (!draft && !refs.hasItems && !attachment.image && !attachment.reading)) return;
-    const previous = before.messages.at(-1)?.id;
-    if (!previous || displayedMessages.at(-1)?.id === ownAnswer.current ||
-      displayedMessages.some((message) => message.id === previous)) return;
-    resetPending();
-    setOptions({});
-    setChosen({sessionId: before.id, tip: before.messages.length - 1, revision: before.revision});
-  }, [activeSession]);
+      selected?.revision === activeSession.revision) return;
+    const change = conversationChange(before.messages, activeSession.messages);
+    if (change === 'metadata') {
+      // Keep an explicit branch on a rename, but never acknowledge an
+      // earlier, still unreviewed transcript by a later metadata change.
+      if (selected && selected.revision === before.revision)
+        setChosen({ ...selected, revision: activeSession.revision });
+      return;
+    }
+    const sent = ownTurn.current;
+    const lastId = visibleMessages(activeSession.messages).at(-1)?.id;
+    if (sent?.session === activeSession.id && lastId &&
+        (lastId === sent.question || lastId === sent.answer)) return;
+    if (change === 'continued' && !selected && !draft && !quote && !refs.hasItems &&
+        !attachment.image && !attachment.reading && !composer.stale) return;
+    if (change === 'branch' || selected) {
+      resetPending();
+      setOptions({});
+    }
+    setChosen({ sessionId: before.id, review: true });
+  }, [activeSession, activeSessionId, streaming]);
   const handleSend = async (resend?: Resend) => {
     const retry = resend?.retryMessageId;
     const content = resend?.content ?? refs.question(draft);
-    if (unavailable || (!resend && composer.stale) || !content.trim() || staleBranch || streaming || compressing || activeSession?.readOnly) return;
+    if (role.blocked || !!chatModel.issue || unavailable || (!resend && composer.stale) || !content.trim() || staleBranch || streaming || compressing || activeSession?.readOnly) return;
+    if (resend ? resend.image : attachment.image) {
+      const issue = imageModelIssue(chatModel.request, queryClient.getQueryData(['servicesConfig']));
+      if (issue) {
+        setErrorMsg(issue);
+        return;
+      }
+    }
     const tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
     if (typeof tools === 'string') {
       setErrorMsg(tools);
@@ -395,7 +399,7 @@ export function AiPage() {
           : {}),
       id: `m_${nowMs}_u`,
       role: 'user',
-      content: resend ? content : refs.attach(content),
+      content: resend ? content : refs.attach(quote ? '「' + quote.text + '」\n' + content : content),
       timestampMs: nowMs,
     };
     const priorMessages = activeSession?.messages ?? [];
@@ -409,12 +413,22 @@ export function AiPage() {
 
     assistance.reset();
     setRequestId('');
+    if (!resend) attachment.sending(sid, userMsg.id);
     setStreaming(true);
     setStreamSteps(undefined);
     const library = libraryStorageKey('chat');
     const ac = new AbortController();
     abortRef.current = ac;
+    let committed = false;
+    let reported = false;
+    function failed(message: string) {
+      if (reported || ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
+      reported = true;
+      const restored = committed && !resend && attachment.image && composer.restoreRejected(sid, parts.restore);
+      setErrorMsg(restored ? message + ' 已保留输入和附图，请核对模型是否支持图片。' : message);
+    }
     try {
+      if (!await role.verify() || !await chatModel.verify()) return;
       const checkpoint = retry ? undefined : preparedSummary(activeSession, tip);
       if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
       const turn =
@@ -434,19 +448,22 @@ export function AiPage() {
                 continueFrom: tip ?? (activeSession?.messages ?? []).length - 1,
               },
             });
-      if (!resend) {
+      if (!resend && parts.current()) {
+        committed = true;
         refs.committed(sid);
+        parts.consumed();
         clearSubmitted(sid, !ac.signal.aborted);
       }
       resend?.onSaved?.();
-      if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
+      if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
+      ownTurn.current = { session: sid, question: retry ? undefined : userMsg.id };
       if (!retry) setChosen(undefined);
-      if (!resend) attachment.remove();
       if (checkpoint) setNotice('已使用此分支的后台摘要，历史原文已保留。');
-      setOptions((prev) => ({ ...prev, memory: undefined, additionalMemories: undefined, discussionGrant: undefined, replyGrant: undefined }));
+      setOptions((prev) => ({ ...prev, otherBooks: undefined, otherBookAgent: undefined, memory: undefined, additionalMemories: undefined, discussionGrant: undefined, replyGrant: undefined }));
       rememberAiTab(sid,selectedBookKey);
       rememberChat(selectedBookKey, sid);
       if (activeSessionId !== sid) {
+        permissions.remember(sid);
         openingTurn.current = sid;
         setSearchParams({ session: sid });
       }
@@ -461,6 +478,8 @@ export function AiPage() {
           scope,
           roleId,
           ...tools,
+          ...chatModel.request,
+          ...assistance.startTurn(),
           discussionGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey
               ? selectedBookKey : undefined,
           replyGrant: (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey && options.replyGrant === selectedBookKey
@@ -468,7 +487,7 @@ export function AiPage() {
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
           fileSha256: bookMap.get(selectedBookKey)?.fileSha256,
           searchBook: !!selectedBookKey && options.searchBook,
-          bookAgent: selectedBookKey ? options.bookAgent : undefined,
+          bookAgent: selectedBookKey ? tools.bookAgent : undefined,
           semanticModel: selectedBookKey ? options.semanticModel : undefined,
           searchNotes: !!selectedBookKey && options.searchNotes,
           revision: turn.seq,
@@ -476,6 +495,8 @@ export function AiPage() {
             [...displayedMessages, userMsg],
             checkpoint ?? activeSession?.contextSummary,
           ),
+          selectedText: resend ? undefined : quote?.text,
+          selectedCfi: resend ? undefined : quote?.cfi,
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
           retryMessageId: retry,
@@ -507,13 +528,11 @@ export function AiPage() {
           onDelta: (chunk) => {
             if (!ac.signal.aborted) setStreamText((prev) => prev + chunk);
           },
-          onError: (msg) => {
-            if (!ac.signal.aborted) setErrorMsg(msg);
-          },
+          onError: failed,
           onDone: (answer) => {
             if (!ac.signal.aborted) {
               setStreamSteps(undefined);
-              ownAnswer.current = answer.messageId;
+              if (ownTurn.current?.session === sid) ownTurn.current.answer = answer.messageId;
               setChosen(undefined);
               void assistance.run(sid, answer, priorMessages.length === 0);
             }
@@ -524,54 +543,22 @@ export function AiPage() {
       );
     } catch (err) {
       if ((err as Error).name !== 'AbortError' && !ac.signal.aborted) {
-        if (err instanceof ApiError && ['search_changed', 'web_agent_changed', 'bad_agent'].includes(err.code))
+        if (err instanceof ApiError && err.code === 'role_changed') role.refresh();
+        if (err instanceof ApiError && ['search_changed', 'web_agent_changed', 'book_agent_changed', 'bad_agent', 'chat_model_changed', 'ai_not_configured', 'unknown_model'].includes(err.code))
           void queryClient.invalidateQueries({ queryKey: ['servicesConfig'] });
-        setErrorMsg(String((err as Error).message || err));
+        failed(String((err as Error).message || err));
       }
     } finally {
-      if (abortRef.current !== ac) return;
+      if (abortRef.current !== ac) {
+        attachment.settled(userMsg.id);
+        return;
+      }
       setStreaming(false);
       setStreamText('');
       setStreamCitations([]);
       abortRef.current = null;
-      void queryClient.invalidateQueries({ queryKey: ['aiSessions'] });
+      void queryClient.invalidateQueries({ queryKey: ['aiSessions'] }).finally(() => attachment.settled(userMsg.id));
     }
-  };
-
-  const handleCompressContext = async () => {
-    if (
-      !activeSession ||
-      displayedMessages.length < 3 ||
-      staleBranch ||
-      activeSession.readOnly ||
-      compressing ||
-      streaming
-    )
-      return;
-    const attempt = ++compression.current;
-    setCompressing(true);
-    setErrorMsg(null);
-    try {
-      const saved = await compressBranch(activeSession, tip, options);
-      void queryClient.invalidateQueries({ queryKey: ['aiSessions'] });
-      if (attempt !== compression.current) return;
-      if (tip !== undefined) setChosen({ sessionId: activeSession.id, tip, revision: saved.seq });
-      setNotice('已压缩当前分支的早期对话，历史原文已保留。');
-    } catch (err) {
-      if (attempt === compression.current) setErrorMsg(String((err as Error).message || err));
-    } finally {
-      if (attempt === compression.current) setCompressing(false);
-    }
-  };
-
-  const handleExportSession = (s: AiSession) => {
-    const title = s.customTitle || s.title || 'AI伴读对话';
-    const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
-    triggerDownload(
-      `${title.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.md`,
-      chatMarkdown(s, displayedMessages, book),
-      'text/markdown;charset=utf-8',
-    );
   };
 
   const jumpToCitation = (c: AiCitation) => {
@@ -618,167 +605,18 @@ export function AiPage() {
           </button>
         </div>
 
-        {/* Search & Filter Tabs */}
-        <div className="space-y-2 px-3 pb-3">
-          <div
-            className="flex items-center gap-2 rounded-full border px-3 py-1.5"
-            style={{
-              backgroundColor: 'var(--anx-surface)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-          >
-            <Search size={14} className="opacity-55" />
-            <input
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="搜索对话记录…"
-              className="w-full bg-transparent text-[12.5px] outline-none"
-            />
-          </div>
-
-          <div
-            className="grid grid-cols-4 gap-1 rounded-xl p-0.5 text-[11.5px]"
-            style={{ backgroundColor: 'var(--anx-surface)' }}
-          >
-            {(
-              [
-                ['all', '最近'],
-                ['pinned', '置顶'],
-                ['book', '按书'],
-                ['archived', '归档'],
-              ] as Array<[SessionFilter, string]>
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => { setFilter(val); setTagFilter(''); }}
-                className="rounded-lg py-1 font-medium"
-                style={{
-                  backgroundColor: filter === val ? 'var(--anx-primary-container)' : 'transparent',
-                  color: filter === val ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface-variant)',
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {filter === 'book' && (
-            <select
-              aria-label="按对话关联书籍筛选"
-              value={filterBookKey}
-              onChange={(e) => setFilterBookKey(e.target.value)}
-              className="w-full rounded-xl border px-2.5 py-1.5 text-[12px] outline-none"
-              style={{
-                backgroundColor: 'var(--anx-surface)',
-                borderColor: 'var(--anx-outline-variant)',
-              }}
-            >
-              <option value="">全部关联书籍</option>
-              {books.map((b) => (
-                <option key={b.bookKey} value={b.bookKey}>
-                  {b.title}
-                </option>
-              ))}
-            </select>
-          )}
-          <SessionManagement
-            sessions={matchingSessions}
-            filter={tagFilter}
-            onFilter={setTagFilter}
-            allowClear={filter === 'all' && !tagFilter && !searchText.trim()}
-            busy={streaming || compressing || sessionsQuery.isFetching || sessionsQuery.isError ||
-              upsertSessionMut.isPending || deleteSessionMut.isPending}
-            onRemoved={removedSessions}
-          />
-          {(upsertSessionMut.isError || deleteSessionMut.isError) && (
-            <p role="alert" className="text-xs">未确认修改，请刷新列表后核对。</p>
-          )}
-        </div>
-
-        {/* Sessions List */}
-        <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4">
-          {sessionsQuery.isError ? (
-            <button type="button" onClick={() => void sessionsQuery.refetch()}>对话加载失败，点击重试</button>
-          ) : sessionsQuery.isPending ? '正在读取对话…' : filteredSessions.length === 0 ? (
-            <div className="px-2 py-8 text-center text-[12.5px] opacity-60">
-              暂无匹配对话，点击「新对话」开启伴读
-            </div>
-          ) : (
-            filteredSessions.map((s) => {
-              const active = s.id === activeSessionId;
-              const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
-              return (
-                <div
-                  key={s.id}
-                  data-chat-session={s.id}
-                  onClick={() => selectSession(s)}
-                  className="group cursor-pointer rounded-xl border px-3 py-2.5 transition-colors"
-                  style={{
-                    backgroundColor: active ? 'var(--anx-primary-container)' : 'var(--anx-surface)',
-                    borderColor: active ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
-                  }}
-                >
-                  <div className="flex items-start justify-between gap-1.5">
-                    <button type="button" className="line-clamp-1 text-left font-medium text-[13px]">
-                      {s.pinned && <Pin size={11} className="mr-1 inline" />}
-                      {s.customTitle || s.title || '新对话'}
-                    </button>
-                    <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                      <button
-                        type="button"
-                        disabled={s.readOnly || (s.id === activeSessionId && streaming) || deleteSessionMut.isPending || upsertSessionMut.isPending}
-                        title={s.pinned ? '取消置顶' : '置顶'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          upsertSessionMut.mutate({ id: s.id, data: { ...s, pinned: !s.pinned } });
-                        }}
-                        className="rounded p-1 hover:bg-black/10"
-                      >
-                        <Pin size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={s.readOnly || (s.id === activeSessionId && streaming) || deleteSessionMut.isPending || upsertSessionMut.isPending}
-                        title={s.archived ? '取消归档' : '归档'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          upsertSessionMut.mutate({
-                            id: s.id,
-                            data: { ...s, archived: !s.archived },
-                          });
-                        }}
-                        className="rounded p-1 hover:bg-black/10"
-                      >
-                        <Archive size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={s.readOnly || (s.id === activeSessionId && streaming) || deleteSessionMut.isPending || upsertSessionMut.isPending}
-                        title="删除"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (window.confirm('删除这条对话及其所有分支？其他已连接的设备也会移除它。'))
-                            deleteSessionMut.mutate(s);
-                        }}
-                        className="rounded p-1 text-red-500 hover:bg-red-500/10"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] opacity-70">
-                    <span className="truncate">{book ? `《${book.title}》` : '自由伴读'}</span>
-                    <span className="truncate">
-                      {chatTags(s).join(' · ') ||
-                        (s.messages ?? []).filter((m) => !m.internal).length + ' 条'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+        <ChatSessionList
+          history={sessionsQuery}
+          books={books}
+          activeSessionId={activeSessionId}
+          busy={streaming || compressing || role.pending || upsertSessionMut.isPending}
+          onSelect={selectSession}
+          onRemoved={removedSessions}
+          onUpdated={(s, revision) => {
+            if (tip !== undefined && lastSessionId.current === s.id && s.revision === activeSession?.revision)
+              setChosen({ sessionId: s.id, tip, revision });
+          }}
+        />
       </aside>
 
       {/* Main Streaming Chat Area */}
@@ -801,6 +639,8 @@ export function AiPage() {
               会话列表
             </button>
             <ChatDisplay display={display} latest={scroll.latest} />
+            <ChatModelPicker model={chatModel}
+              disabled={unavailable || streaming || compressing || staleBranch || !!activeSession?.readOnly} />
             <select
               aria-label="关联书籍"
               data-testid="ai-book-select"
@@ -813,6 +653,7 @@ export function AiPage() {
                 rememberAiTab('', nextKey);
                 setSelectedBookKey(nextKey);
                 setOptions({});
+                chatModel.reset();
                 if (nextKey && scope === 'general') setScope('whole_book');
                 if (!nextKey && (scope === 'whole_book' || scope === 'notes')) {
                   setScope('general');
@@ -857,28 +698,7 @@ export function AiPage() {
               ))}
             </select>
 
-            <select
-              aria-label="伴读角色"
-              value={roleId}
-              onChange={(e) => setRoleId(e.target.value)}
-              className="h-8 max-w-[140px] rounded-xl border px-2 text-[12px] outline-none"
-              style={{
-                backgroundColor: 'var(--anx-surface)',
-                borderColor: 'var(--anx-outline-variant)',
-              }}
-            >
-              <option value="">跟随默认</option>
-              {Object.entries(builtinRoles).map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-              {roles.map((r) => (
-                <option key={r.id} disabled={r.hasConflict} value={r.id}>
-                  角色：{r.data.name || r.id}
-                </option>
-              ))}
-            </select>
+            {role.picker(unavailable || streaming || compressing || staleBranch || upsertSessionMut.isPending)}
             {activeSession && (
               <SessionDetails
                 key={activeSession.id}
@@ -886,7 +706,7 @@ export function AiPage() {
                 config={configQuery.data}
                 pinnedLabels={refs.saved.map(r => r.label)}
                 tip={tip}
-                disabled={streaming || compressing || staleBranch || upsertSessionMut.isPending}
+                disabled={streaming || compressing || role.pending || staleBranch || upsertSessionMut.isPending}
                 onSave={(s) => upsertSessionMut.mutateAsync({ id: s.id, data: s })}
                 onRevision={(seq) => {
                   if (tip !== undefined && lastSessionId.current === activeSession.id)
@@ -897,36 +717,24 @@ export function AiPage() {
             <BranchPicker
               session={activeSession}
               tip={tip}
-              disabled={streaming || compressing}
+              disabled={streaming || compressing || role.pending}
               onSelect={(i) => {
                 setChosen({ sessionId: activeSessionId, revision: activeSession?.revision, tip: i });
                 setOptions({});
                 setNotice('');
               }}
             />
-            {staleBranch && (
-              <div role="alert" className="text-sm">
-                其他设备更新了会话，请重新选分支，或
-                <button
-                  type="button"
-                  className="underline"
-                  onClick={() => {
-                    setChosen(undefined);
-                    setOptions({});
-                  }}
-                >
-                  沿当前显示的分支继续
-                </button>
-              </div>
-            )}
             <ReadingTools
-            bookKey={selectedBookKey}
-            notesScope={scope === 'notes'}
+              permissions={permissions}
+              bookKey={selectedBookKey}
+              notesScope={scope === 'notes'}
               conversation
               options={options}
               change={(next) => {
-                if (next.webSearch !== options.webSearch || next.webAgent !== options.webAgent) setErrorMsg(null);
-                setOptions(next);
+                if (next.webSearch !== options.webSearch || next.webAgent !== options.webAgent ||
+                    next.bookAgent !== options.bookAgent ||
+                    next.otherBookAgent !== options.otherBookAgent) setErrorMsg(null);
+                permissions.change(next);
               }}
               hasBook={!!selectedBookKey}
               format={bookMap.get(selectedBookKey)?.format}
@@ -935,46 +743,27 @@ export function AiPage() {
           </div>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 [&>button]:whitespace-nowrap">
-            {activeSession && displayedMessages.length >= 3 && (
-              <button
-                type="button"
-                disabled={staleBranch || compressing || streaming || activeSession.readOnly}
-                onClick={() => void handleCompressContext()}
-                className="flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[12px]"
-                style={{ borderColor: 'var(--anx-outline-variant)' }}
-                title="将较早对话轮次压缩为摘要，节省上下文窗口"
-              >
-                <Minimize2 size={13} />
-                {compressing ? '压缩中…' : '压缩上下文'}
-              </button>
+            {activeSession && (
+              <SessionCompression key={activeSession.id}
+                session={activeSession} tip={tip} model={chatModel.request}
+                busy={compressing} setBusy={setCompressing}
+                disabled={!!chatModel.modelIssue || staleBranch || unavailable || streaming || role.pending || upsertSessionMut.isPending}
+                saved={(s, notice) => {
+                  if (tip !== undefined) setChosen({ sessionId: s.id, tip, revision: s.revision });
+                  setErrorMsg(null);
+                  setNotice(notice);
+                }}
+                conflict={() => setErrorMsg('会话或模型已在别处更新，请核对后继续。')}
+              />
             )}
             {activeSession && (
-              <button
-                type="button"
-                onClick={() => handleExportSession(activeSession)}
-                className="flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[12px]"
-                style={{ borderColor: 'var(--anx-outline-variant)' }}
-                title="导出 Markdown"
+              <SessionExports
+                session={activeSession}
+                path={displayedMessages}
+                book={activeSession.bookKey ? bookMap.get(activeSession.bookKey) : undefined}
                 disabled={staleBranch || unavailable || streaming}
-              >
-                <Download size={13} />
-                导出当前分支
-              </button>
-            )}
-            {activeSession && (
-              <button type="button" className="flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs"
-                disabled={staleBranch || unavailable || streaming}
-                onClick={async () => {
-                  try {
-                    const book = activeSession.bookKey ? bookMap.get(activeSession.bookKey) : undefined;
-                    await navigator.clipboard.writeText(chatMarkdown(activeSession, displayedMessages, book));
-                    setNotice('已复制当前分支的 Markdown。');
-                  } catch {
-                    setNotice('无法写入剪贴板，请用“导出当前分支”保存。');
-                  }
-                }}>
-                <Copy size={13} />复制当前分支
-              </button>
+                onStatus={setNotice}
+              />
             )}
             <button
               type="button"
@@ -998,7 +787,7 @@ export function AiPage() {
               title="配置 AI 供应商与密钥（仅存于服务端）"
             >
               <Settings size={13} />
-              <span className="max-w-[min(60vw,16rem)] truncate">{activeProvider?.model || '配置模型'}</span>
+              配置模型
             </button>
           </div>
         </header>
@@ -1037,6 +826,7 @@ export function AiPage() {
                 <ChatBubble
                   key={JSON.stringify([activeSessionId, m.id])}
                   message={m}
+                  imagePreview={attachment.preview(activeSessionId, m.id)}
                   actions={
                     <TurnActions
                       message={m}
@@ -1046,6 +836,8 @@ export function AiPage() {
                         streaming ||
                         compressing ||
                         staleBranch ||
+                        role.blocked ||
+                        !!chatModel.issue ||
                         !activeSession?.revision ||
                         !!activeSession.readOnly
                       }
@@ -1053,6 +845,8 @@ export function AiPage() {
                     />
                   }
                   extra={<>
+                    {!streaming && !unavailable && m === lastAnswer &&
+                      <UsedMemories sessionId={activeSessionId} messageId={m.id} />}
                     <SaveReplyNote message={m}
                       book={activeSession?.bookKey ? bookMap.get(activeSession.bookKey) : undefined}
                       disabled={streaming || compressing || staleBranch || unavailable || !!activeSession?.readOnly} />
@@ -1085,7 +879,7 @@ export function AiPage() {
                     role: 'assistant',
                     content: streamText || '正在检索书库并思考…',
                     citations: streamCitations,
-                    model: activeProvider?.model,
+                    model: chatModel.model,
                   }}
                   streaming
                   copied={false}
@@ -1117,6 +911,10 @@ export function AiPage() {
             borderColor: 'var(--anx-outline-variant)',
           }}
         >
+          {quote && <div className="mx-3 flex items-center gap-2 rounded-xl bg-[var(--anx-surface-container)] p-3 text-sm">
+            <span className="line-clamp-3 flex-1">「{quote.text}」</span>
+            <button type="button" aria-label="移除选文" onClick={() => parts.update({ quote: undefined })}>×</button>
+          </div>}
           {composer.alternatives(streaming, resetPending)}
           <ChatReferences
             key={refs.scope}
@@ -1127,6 +925,9 @@ export function AiPage() {
             <div role="alert" className="mx-3 my-1 text-sm">
               {attachment.warning}
             </div>
+          )}
+          {staleBranch && (
+            <ConversationReview onContinue={() => setChosen(undefined)} />
           )}
           <form
             onSubmit={(e) => {
@@ -1163,7 +964,7 @@ export function AiPage() {
                 type="submit"
                 data-testid="ai-chat-send-btn"
                 disabled={
-                  unavailable || composer.stale || (!draft.trim() && !refs.hasItems) || staleBranch || compressing || activeSession?.readOnly
+                  role.blocked || !!chatModel.issue || unavailable || composer.stale || (attachment.reading || (!draft.trim() && !refs.hasItems && !attachment.image)) || staleBranch || compressing || activeSession?.readOnly
                 }
                 className="flex h-10 items-center gap-1.5 rounded-2xl px-4 text-[13px] font-medium disabled:opacity-45"
                 style={{
@@ -1213,6 +1014,7 @@ export function AiPage() {
                 disabled={saveKnowledgeMut.isPending}
                 onClick={() => {
                   if (t.id !== knowledgeTab) {
+                    setCatalogNotice('');
                     setEditingItem(undefined);
                     saveKnowledgeMut.reset();
                     deleteKnowledgeMut.reset();
@@ -1246,6 +1048,11 @@ export function AiPage() {
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!kName.trim() || !kBody.trim() || saveKnowledgeMut.isPending) return;
+                if (activeKnowledgeQuery.data?.items.some(item => item.id !== editingItem?.id &&
+                  item.data.name?.toLowerCase() === kName.trim().toLowerCase())) {
+                  setCatalogNotice('名称已存在，请换一个名称。');
+                  return;
+                }
                 const id = editingItem?.id ??
                   `${knowledgeTab}_${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
                 saveKnowledgeMut.mutate({
@@ -1260,6 +1067,7 @@ export function AiPage() {
                 borderColor: 'var(--anx-outline-variant)',
               }}
             >
+              {knowledgeTab === 'skills' && <p className="text-xs">写明什么时候使用、何时跳过、依据什么材料、具体步骤和最后如何核对。</p>}
               <input
                 value={kName}
                 disabled={saveKnowledgeMut.isPending}
@@ -1285,6 +1093,15 @@ export function AiPage() {
                   borderColor: 'var(--anx-outline-variant)',
                 }}
               />
+              {knowledgeTab === 'skills' &&
+                <SkillTrial key={editingItem?.id ?? 'new'} method={kBody} config={configQuery.data} />}
+              {previous && <button type="button" className="text-xs underline"
+                disabled={saveKnowledgeMut.isPending}
+                onClick={() => {
+                  setKName(previous.name);
+                  setKBody(previous.body);
+                  setCatalogNotice('已将此浏览器保存的上一版填入草稿。核对后再保存。');
+                }}>恢复上一版到草稿</button>}
               <button
                 type="submit"
                 disabled={saveKnowledgeMut.isPending || !kName.trim() || !kBody.trim()}
@@ -1311,6 +1128,7 @@ export function AiPage() {
                 </button>
               )}
               {saveKnowledgeMut.isError && <p role="alert">未保存。{saveKnowledgeMut.error.message}</p>}
+              {catalogNotice && <p role="status">{catalogNotice}</p>}
               {deleteKnowledgeMut.isError && <p role="alert">未删除。{deleteKnowledgeMut.error.message}</p>}
             </form>
 
@@ -1331,7 +1149,7 @@ export function AiPage() {
                     {knowledgeTab==='skills' && item.revision && !item.hasConflict &&
                       <EnableSkill id={item.id} name={item.data.name ?? item.id} revision={item.revision}/>}
                     {item.hasConflict ? (
-                      <span>请在客户端核对冲突</span>
+                      <span>待核对</span>
                     ) : (
                       <button
                         type="button"
@@ -1339,7 +1157,8 @@ export function AiPage() {
                         disabled={!item.revision || saveKnowledgeMut.isPending}
                         onClick={(e) => {
                           if (!item.revision) return;
-                          setEditingItem({ id: item.id, revision: item.revision });
+                          setCatalogNotice('');
+                          setEditingItem({ id: item.id, revision: item.revision, data: item.data });
                           setKName(item.data.name ?? '');
                           setKBody(item.data.body ?? '');
                           saveKnowledgeMut.reset();
@@ -1352,25 +1171,29 @@ export function AiPage() {
                         编辑
                       </button>
                     )}
-                    <button
+                    {!item.hasConflict && <button
                       type="button"
-                      disabled={item.hasConflict || editingItem?.id === item.id || !item.revision}
-                      title={item.hasConflict ? '请先在原生端核对冲突' : '删除'}
-                      onClick={() =>
+                      disabled={editingItem?.id === item.id || !item.revision}
+                      title="删除"
+                      onClick={() => {
+                        if (!window.confirm('确认删除「' + (item.data.name ?? item.id) + '」？此修改将同步到当前书库。')) return;
                         deleteKnowledgeMut.mutate({
                           kind: knowledgeTab,
                           id: item.id,
                           revision: item.revision,
-                        })
-                      }
+                        });
+                      }}
                       className="text-red-500 opacity-70 hover:opacity-100"
                     >
                       <Trash2 size={13} />
-                    </button>
+                    </button>}
                   </div>
-                  <div className="mt-1 whitespace-pre-wrap opacity-80">
+                  {item.hasConflict ? (
+                    <CompanionVersions kind={knowledgeTab} item={item}
+                      disabled={!!editingItem || saveKnowledgeMut.isPending || deleteKnowledgeMut.isPending} />
+                  ) : <div className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] opacity-80">
                     {item.data.text ?? item.data.body}
-                  </div>
+                  </div>}
                 </div>
               ))}
             </div>
@@ -1384,6 +1207,7 @@ export function AiPage() {
 
 function ChatBubble({
   message,
+  imagePreview,
   extra,
   actions,
   streaming,
@@ -1394,6 +1218,7 @@ function ChatBubble({
 }: {
   onPick?: (text: string) => void;
   message: AiChatMessage;
+  imagePreview?: string;
   extra?: React.ReactNode;
   actions?: React.ReactNode;
   streaming?: boolean;
@@ -1417,7 +1242,7 @@ function ChatBubble({
             {streaming ? <ReadingMarkdown text={message.content} /> :
               <InteractiveReply message={message} onPick={onPick} onCite={onJumpCitation} />}
           </div>
-          <MessageExtras message={message} live={streaming} />
+          <MessageExtras message={message} live={streaming} imagePreview={imagePreview} />
           {extra}
           {message.interruption && (
             <small className="block">

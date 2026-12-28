@@ -68,6 +68,7 @@ async function tab(cdp, url) {
   let id = 0;
   const awaiting = new Map();
   const events = [];
+  const loadErrors = [];
   const dialogs = [];
   let acceptNext = false;
   let picker;
@@ -78,6 +79,16 @@ async function tab(cdp, url) {
       awaiting.delete(message.id);
     }
     if (message.method === 'Network.eventSourceMessageReceived') events.push(message.params.eventName);
+    if (message.method === 'Runtime.exceptionThrown') {
+      const { exception, lineNumber, columnNumber } = message.params.exceptionDetails;
+      loadErrors.push([exception?.className ?? 'exception', lineNumber, columnNumber]);
+    }
+    if (message.method === 'Network.responseReceived') {
+      const { type, response } = message.params;
+      if (['Script', 'Document', 'Stylesheet'].includes(type) && response.status >= 400) {
+        loadErrors.push([type, response.status, new URL(response.url).pathname]);
+      }
+    }
     if (message.method === 'Network.requestWillBeSent') {
       const uri = new URL(message.params.request.url);
       if (['http:', 'https:'].includes(uri.protocol) && uri.origin !== new URL(url).origin)
@@ -97,13 +108,16 @@ async function tab(cdp, url) {
     });
   await send('Network.enable');
   await send('Page.enable');
+  await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,
     deviceScaleFactor: 1,
     mobile: true,
   });
-  await send('Page.navigate', { url });
+  const started = Date.now();
+  const navigation = await send('Page.navigate', { url });
+  if (navigation.errorText) throw Error(navigation.errorText);
   const run = async (expression, userGesture = false) => {
     const r = await send('Runtime.evaluate', {
       expression,
@@ -114,6 +128,20 @@ async function tab(cdp, url) {
     if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   };
+  // This fixture starts with an empty Vite cache. Keep dependency transforms
+  // separate from the response time allowed for each interaction and login.
+  try {
+    await waitFor(async () => loadErrors.length ||
+      run("!!document.querySelector('#root')?.firstElementChild"), 120_000);
+    assert.deepEqual(loadErrors, [], 'initial page failed to load');
+    console.log('Cold development page mounted in', Date.now() - started, 'ms');
+  } catch (error) {
+    const state = await run(`[document.readyState, performance.getEntriesByType('resource').length]`)
+      .catch(() => null);
+    console.error('Initial page state', state, loadErrors.slice(-3));
+    ws.close();
+    throw error;
+  }
   const fill = async (selector, text) => {
     const field = 'document.querySelector(' + JSON.stringify(selector) + ')';
     await waitFor(() => run(`!!${field}?.matches(':enabled') && !!${field}.getClientRects().length`));
@@ -482,7 +510,10 @@ try {
             `document.querySelector('${body}').value==='' && !!document.querySelector('${panel} [title=删除]:enabled')`,
           ),
         );
-        await a.run(`document.querySelector('${panel} [title=删除]:enabled').click()`);
+        const remove = () => a.run(`document.querySelector('${panel} [title=删除]:enabled').click()`);
+        await a.confirm(false, /确认删除「旅行」/, remove);
+        assert.equal((await get())[0].revision, edited.revision);
+        await a.confirm(true, /确认删除「旅行」/, remove);
       }
       await waitFor(async () => (await get()).length === 0);
       await waitFor(() => a.run(`!document.querySelector('${panel}').innerText.includes('先看目录')`));

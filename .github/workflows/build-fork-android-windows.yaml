@@ -14,22 +14,17 @@ on:
         type: boolean
         default: true
       run_android_smoke_test:
-        description: "Test new installs, offline upgrades from 2.0.17 and reading on Android emulators"
-        required: false
-        type: boolean
-        default: true
-      run_chat_benchmark:
-        description: "Measure 10/200-turn chats after the Android emulator tests and Windows packaging"
-        required: false
-        type: boolean
-        default: true
-      test_reading16_upgrade:
-        description: "Test direct stable and staged preview upgrades on the emulator"
+        description: "Optional Android 16/17 emulator diagnostics and device handoff (not required for package verification)"
         required: false
         type: boolean
         default: false
+      run_chat_benchmark:
+        description: "Measure 10/200-turn chats on Windows and, if requested, the Android 16 emulator"
+        required: false
+        type: boolean
+        default: true
       test_model_download:
-        description: "Test a live BGE download and checksum verification on the Android emulator"
+        description: "Test a live BGE download when optional emulator diagnostics are enabled"
         required: false
         type: boolean
         default: false
@@ -133,7 +128,7 @@ jobs:
           flutter gen-l10n
           dart run build_runner build --delete-conflicting-outputs
 
-      - name: Require repository release signing for upgrades
+      - name: Require repository release signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -152,7 +147,7 @@ jobs:
               printf 'storeFile=keystore.jks\n'
             } > android/key.properties
           else
-            echo "::error::Release keystore configuration is required for 2.0.17 upgrades."
+            echo "::error::Release keystore configuration is required for all APKs."
             exit 1
           fi
 
@@ -179,7 +174,7 @@ jobs:
         if: always()
         run: rm -f android/key.properties android/app/keystore.jks
 
-      - name: Verify all release APKs against the 2.0.17 package and signer
+      - name: Verify the app ID, build number, package contents and release signer
         run: python3 scripts/verify_fork_artifacts.py dist-android "${{ needs.meta.outputs.version }}" "${{ needs.meta.outputs.build_number }}"
 
       - name: Stage Android candidates for testing
@@ -191,7 +186,7 @@ jobs:
           if-no-files-found: error
 
   android-smoke-test:
-    name: Android Emulator (API ${{ matrix.api }})
+    name: Optional Android diagnostics (API ${{ matrix.api }})
     strategy:
       fail-fast: false
       matrix:
@@ -238,112 +233,6 @@ jobs:
         working-directory: server
         run: dart pub get --enforce-lockfile
 
-      - name: Fetch the signed 2.0.17 release for the offline upgrade
-        if: ${{ matrix.api == 36 }}
-        run: |
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.17-0fd9f98/Anx-Reader-android-2.0.17-x86_64.apk \
-            --output stable2017.apk
-          echo '90827a69043efa3ce5d631b35120764733f419ee72413ced9c9794f54e812063  stable2017.apk' | sha256sum --check
-
-      - name: Fetch and verify the optional historical upgrade baselines
-        if: ${{ matrix.api == 36 && inputs.test_reading16_upgrade }}
-        run: |
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.2-f56ab10/Anx-Reader-android-2.0.0-rc.2-x86_64.apk \
-            --output rc2.apk
-          echo 'e053421c28bf2cae568eea19e0da803ecbfa65f452a1c6d6c7845416bf0e864a  rc2.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-529d4a5/Anx-Reader-android-1.19.5-x86_64.apk \
-            --output stable1195.apk
-          echo '373d9f8920c5b16b0c5ed53045d451a533fc9713e443cbdcb413bc806babf651  stable1195.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-reading.16-d2b852b/Anx-Reader-android-1.19.5-reading.16-x86_64.apk \
-            --output reading16.apk
-          echo '33e5b358197e60d102647dfa3c23ddd48505a97cabf1f6c242716013069885de  reading16.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.1-4524b4a/Anx-Reader-android-2.0.0-rc.1-x86_64.apk \
-            --output rc1.apk
-          echo '47751772450271e5c5aa557ff33dafa9e84312c1827c63a93521689f11ca560c  rc1.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-3ae0af1/Anx-Reader-android-2.0.0-x86_64.apk \
-            --output stable200.apk
-          echo 'fd62d2321efb8b5b9cce8fbf364a4f769c9005a8edcf1cb800658e16c8d9778f  stable200.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.1-356244d/Anx-Reader-android-2.0.1-x86_64.apk \
-            --output stable201.apk
-          echo '1bfd7bdccbb47c66f89a6675a38def31dba247da839b3a4ed5a89b1520bf14d5  stable201.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.2-b9cf45a/Anx-Reader-android-2.0.2-x86_64.apk \
-            --output stable202.apk
-          echo '280dc25c2ee4d5072de7840223cd278f649f45aa9d21ab6fd1840e23a86677e8  stable202.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.3-4026918/Anx-Reader-android-2.0.3-x86_64.apk \
-            --output stable203.apk
-          echo '5101ccb1899b45a316dc5e52dcd0f308733195921491a911448474025acb0284  stable203.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.4-32d8d8d/Anx-Reader-android-2.0.4-x86_64.apk \
-            --output stable204.apk
-          echo '90e7e5144e75288def4659f359ffd0db2d28cf6519b0d943c9afd4ea4966de8a  stable204.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.5-0fac2ee/Anx-Reader-android-2.0.5-x86_64.apk \
-            --output stable205.apk
-          echo '07e80997b8f7021c3cb5694962b285ff38522032e81e7bac600bbd21bbe42486  stable205.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-x86_64.apk \
-            --output stable206.apk
-          echo '3bf0afe463821657c3bc4b42a58b0a58457f8be062905615038f2d50b665bafc  stable206.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-x86_64.apk \
-            --output stable207.apk
-          echo '608d75ef2b50f9a3ac06eb32470f3bdd74c592a6991c190d39620268ff8fa207  stable207.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.8-8701869/Anx-Reader-android-2.0.8-x86_64.apk \
-            --output stable208.apk
-          echo '588b955d8919679c960c5c435588e89ebf4f06ed29f3a87dff6de8bd6548f9bb  stable208.apk' | sha256sum --check
-
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.9-f390336/Anx-Reader-android-2.0.9-x86_64.apk \
-            --output stable209.apk
-          echo '08650bad8add58ab3fb514ab1146ccdd65f655861b94c5ae3e79a5dcaa10cdfb  stable209.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.10-384eaaa/Anx-Reader-android-2.0.10-x86_64.apk \
-            --output stable2010.apk
-          echo '6ff7f9d871cdc2d897194745e6fe93985b7bfdf501ce95346892f111919246bd  stable2010.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.11-2cf497b/Anx-Reader-android-2.0.11-x86_64.apk \
-            --output stable2011.apk
-          echo '8e4e93335c5effae759c9d0e0c1bc1e39c6f8f2a929a9317c88975c1153fc315  stable2011.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.12-4211d8b/Anx-Reader-android-2.0.12-x86_64.apk \
-            --output stable2012.apk
-          echo 'b8a3118386ab22e36d990eb328c55d5f29b8deb1d878112ee9fafa2afeaa0df3  stable2012.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.13-96d9891/Anx-Reader-android-2.0.13-x86_64.apk \
-            --output stable2013.apk
-          echo 'c0f7347e0aa7a19d1d2d7b47036241cc06f4b65a49caab42f3e28868e1886178  stable2013.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.14-4feb9bc/Anx-Reader-android-2.0.14-x86_64.apk \
-            --output stable2014.apk
-          echo 'cbcbc7474fbe3d5cb516c71830ffbf00158dc23cc45d7e17ddbcba327c97c1f3  stable2014.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.15-5c02fb2/Anx-Reader-android-2.0.15-x86_64.apk \
-            --output stable2015.apk
-          echo '699c69f130578714f6dc002dc2f8e0ba01925f202fdeba7db9a6d2d6864c5057  stable2015.apk' | sha256sum --check
-          curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.16-11b2614/Anx-Reader-android-2.0.16-x86_64.apk \
-            --output stable2016.apk
-          echo 'f8a68bf5b605c8e29188d31e2352e60030f64bdf19d1f94d846d607a2380cbf3  stable2016.apk' | sha256sum --check
-
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -356,9 +245,7 @@ jobs:
           EXPECTED_SDK: ${{ matrix.api }}
           RUN_CHAT_BENCHMARK: ${{ matrix.api == 36 && inputs.run_chat_benchmark }}
           TEST_MODEL_DOWNLOAD: ${{ matrix.api == 36 && inputs.test_model_download }}
-          TEST_2017_UPGRADE: ${{ matrix.api == 36 }}
-          TEST_READING16_UPGRADE: ${{ matrix.api == 36 && inputs.test_reading16_upgrade }}
-          EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
+          CHECK_CLOUD: ${{ matrix.api == 36 }}
           EXPECTED_BUILD: ${{ needs.meta.outputs.build_number }}
         with:
           # Google publishes both the platform and the API 37 emulator as 37.0.
@@ -369,7 +256,7 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
           script: |
-            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" ${{ matrix.api == 36 && '--run-pdf-e2e' || '--tts-only' }}
+            timeout --kill-after=30s 35m bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" ${{ matrix.api == 36 && '--run-pdf-e2e' || '--tts-only' }}
             if [ "$RUN_CHAT_BENCHMARK" = true ]; then bash scripts/android_chat_benchmark.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"; fi
 
       - name: Summarize Android chat operations (Debug)
@@ -397,7 +284,7 @@ jobs:
           path: |
             android-launch-screenshot.png
             android-home-screenshot.png
-            android-upgrade-*.png
+            android-install-*.png
             android-cloud-checks.txt
             android-focus-screenshot.png
             android-reader-*-back.png
@@ -468,7 +355,7 @@ jobs:
           }
           $bin >> $env:GITHUB_PATH
 
-      - name: Check cloud server, migration fixtures, workspace isolation and conversation handoff
+      - name: Check the cloud server, import, workspace isolation and conversation handoff
         shell: pwsh
         run: |
           # Use the SQLite runtime shipped with the reader even on clean runners.
@@ -479,10 +366,10 @@ jobs:
           dart test -r expanded
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
-          flutter test --no-pub -r expanded test/service/cloud_sync_test.dart test/service/sync_handoff_test.dart
+          flutter test --no-pub -r expanded test/service/cloud_sync_test.dart test/service/sync_handoff_test.dart test/service/cloud_follow_services_test.dart test/service/reading_capabilities_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Check reading panels and library upgrades on Windows
+      - name: Check reading panels and local libraries on Windows
         shell: pwsh
         run: |
           flutter test --no-pub -r expanded test/widgets/fork_about_test.dart test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_reader_test.dart test/service/search_delegate_test.dart
@@ -531,6 +418,8 @@ jobs:
           # Load the same PDFium and SQLite DLLs as the release application.
           $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
           flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_drawer_test.dart test/widgets/reader_toc_motion_test.dart test/widgets/reader_sheet_test.dart test/widgets/reader_ai_sheet_test.dart test/widgets/reader_toast_test.dart test/widgets/reader_panel_geometry_test.dart test/widgets/pdf_reflow_motion_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_desktop_test.dart test/widgets/settings_desktop_test.dart test/widgets/pdf_selection_layers_test.dart test/widgets/cloud_sync_controls_test.dart test/widgets/cloud_search_settings_test.dart test/service/cloud_ai_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh
@@ -597,6 +486,7 @@ jobs:
           if-no-files-found: error
 
   android-handoff-send:
+    name: Optional device handoff (Android send)
     needs: [meta]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
     runs-on: ubuntu-latest
@@ -648,6 +538,7 @@ jobs:
 
 
   handoff-windows:
+    name: Optional device handoff (Windows)
     needs: [meta, android-handoff-send]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
     runs-on: windows-latest
@@ -684,6 +575,7 @@ jobs:
 
 
   android-handoff-return:
+    name: Optional device handoff (Android receive)
     needs: [meta, handoff-windows]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
     runs-on: ubuntu-latest
@@ -727,7 +619,7 @@ jobs:
           disable-animations: true
           script: bash scripts/android_sync_handoff.sh receive
 
-  windows-upgrade:
+  windows-install:
     needs: [meta, build-windows]
     runs-on: windows-latest
     timeout-minutes: 30
@@ -754,16 +646,16 @@ jobs:
           dart pub get --enforce-lockfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
-      - name: Upgrade 2.0.17, reopen the ZIP, sign in, verify WebView2 isolation and return offline
+      - name: Install 2.1 on a clean Windows desktop, sign in, read offline and check the portable app
         shell: pwsh
         run: |
-          ./scripts/windows_upgrade_test.ps1 -Version '${{ needs.meta.outputs.version }}' -Build ${{ needs.meta.outputs.build_number }}
+          ./scripts/windows_install_test.ps1 -Version '${{ needs.meta.outputs.version }}' -Build ${{ needs.meta.outputs.build_number }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "PASS $env:GITHUB_SHA · 2.0.17 to ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }} · installed and portable Windows, offline records, cloud progress and WebView2 profiles" >> $env:GITHUB_STEP_SUMMARY
+          "PASS $env:GITHUB_SHA · clean install ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }} · installed and portable Windows, clean exits, offline records, cloud progress and WebView2 profiles" >> $env:GITHUB_STEP_SUMMARY
 
-  browser-migration:
+  browser-handoff:
     needs: meta
-    if: ${{ inputs.build_android && inputs.build_windows && inputs.run_android_smoke_test }}
+    if: ${{ inputs.build_android && inputs.build_windows }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -808,21 +700,43 @@ jobs:
           pnpm --dir web_client run build
           node scripts/check_web_reader_assets.mjs | tee "$RUNNER_TEMP/assets.log"
           grep -F 'PASS ' "$RUNNER_TEMP/assets.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check full-screen Back, keyboard, tablet and EPUB recovery without an emulator
+        shell: bash
+        run: |
+          flutter test --no-pub -j 2 -r expanded \
+            test/widgets/reader_route_test.dart \
+            test/widgets/reader_ime_integration_test.dart \
+            test/widgets/reader_search_preview_cancel_test.dart \
+            test/widgets/epub_reader_motion_test.dart
       - name: Check device, permission, service profile and library selection changes
         run: |
-          flutter test --no-pub -r expanded test/service/cloud_devices_test.dart test/service/cloud_permissions_test.dart test/service/cloud_service_profile_test.dart test/widgets/saved_libraries_test.dart test/widgets/library_copy_picker_test.dart
-      - name: Migrate a synthetic legacy library through phone, Chrome and desktop and restore a second backup
+          flutter test --no-pub -r expanded test/service/cloud_devices_test.dart test/service/cloud_permissions_test.dart test/service/cloud_service_profile_test.dart test/service/cloud_follow_services_test.dart test/widgets/cloud_sync_controls_test.dart test/widgets/saved_libraries_test.dart test/widgets/library_copy_picker_test.dart
+      - name: Verify the home view, conflict decisions and access to services added later on the web
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser-driver" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+          export PLAYWRIGHT="$RUNNER_TEMP/browser-driver/node_modules/playwright-core/index.mjs"
+          CHROME="$(command -v google-chrome)"
+          export CHROME
+          (cd server && ANX_PREFERENCE_BROWSER=1 dart test -r expanded test/shared_display_test.dart) | tee "$RUNNER_TEMP/home.log"
+          grep -F 'PASS explicit click during late preference fetch wins' "$RUNNER_TEMP/home.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'PASS conflict cancellation, reviewed skills remain disabled' "$RUNNER_TEMP/home.log" >> "$GITHUB_STEP_SUMMARY"
+          ANX_TEST_SERVICE_HANDOFF=1 flutter test --no-pub -r expanded test/service/cloud_service_handoff_test.dart | tee "$RUNNER_TEMP/services.log"
+          grep -F 'PASS first sign-in -> browser edit -> native SSE' "$RUNNER_TEMP/services.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Import a synthetic book, share it across phone, Chrome and desktop and restore a backup
         shell: bash
         run: |
           CHROME="$(command -v google-chrome)"
           export CHROME
           flutter test --no-pub -r expanded test/service/cloud_sync_test.dart \
-            --plain-name 'legacy TXT through phone, real web and new desktop survives a second backup' | tee "$RUNNER_TEMP/triad.log"
+            --plain-name 'CLI TXT through phone, real web and new desktop survives backup and restore' | tee "$RUNNER_TEMP/triad.log"
           grep -Fo 'PASS new desktop, original phone and empty restored library share chapter, four posts, time, assets and chat attachment' "$RUNNER_TEMP/triad.log" >> "$GITHUB_STEP_SUMMARY"
 
   verify-delivery:
-    name: Verify the six tested packages without publishing
-    needs: [meta, android-smoke-test, android-handoff-return, windows-upgrade, browser-migration]
+    name: Verify all six packages without publishing
+    # The optional emulators never decide whether the four signed Android
+    # packages, installed Windows build and web handoff can be verified.
+    needs: [meta, build-android, windows-install, browser-handoff]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -843,7 +757,8 @@ jobs:
           python3 scripts/verify_fork_artifacts.py packages "${{ needs.meta.outputs.version }}" "${{ needs.meta.outputs.build_number }}" --all > "$RUNNER_TEMP/package-report"
           {
             echo "### $GITHUB_SHA · ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }}"
-            echo 'Android signer pinned to 2.0.17. Windows installer and reader checked as unsigned.'
+            echo 'Android release signer verified. Windows installer and reader checked as unsigned.'
+            echo 'Android hardware feedback is separate. Emulator diagnostics are optional.'
             echo '```'
             cat "$RUNNER_TEMP/package-report"
             echo '```'

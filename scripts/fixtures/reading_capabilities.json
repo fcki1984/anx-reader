@@ -1,0 +1,37 @@
+{
+  "tools": {
+    "calculator": ["calculator"],
+    "current_time": ["current_time"],
+    "book_content_search": ["search_book"],
+    "notes_search": ["search_notes"],
+    "web_search": ["search_web"],
+    "bookshelf_lookup": ["bookshelf_lookup"],
+    "bookshelf_organize": ["bookshelf_organize"],
+    "reading_history": ["reading_history"],
+    "current_reading_metadata": ["current_reading_metadata"],
+    "current_book_toc": ["current_book_toc"],
+    "current_chapter_content": ["current_chapter_content"],
+    "chapter_content_by_href": ["chapter_content_by_href"],
+    "tags_list": ["tags_list"],
+    "books_tags_list": ["books_tags_list"],
+    "apply_book_tags": ["apply_book_tags"],
+    "create_book_note": ["create_book_note"],
+    "manage_chats": ["search_chat_metadata", "manage_chats"],
+    "companion_catalog": ["companion_catalog"],
+    "personal_memory": ["personal_memory"],
+    "chapter_rule": ["list_chapter_rules", "chapter_rule"],
+    "cleanup_rule": ["list_cleanup_rules", "cleanup_rule"],
+    "load_reading_skill": ["load_reading_skill"],
+    "render_visualization": ["render_visualization"]
+  },
+  "skills": [
+    "inspection", "structure", "terms", "argument",
+    "comprehension", "critique", "literary", "syntopical"
+  ],
+  "ocr": { "local": "rapid", "mineru": "mineru", "vision": "vision" },
+  "additionalWebOcr": ["local"],
+  "models": {
+    "bge-small-zh-v1.5-75c43b06": {"dimensions": 512, "bytes": 24449967},
+    "multilingual-e5-small-761b726d": {"dimensions": 384, "bytes": 135390915}
+  }
+}

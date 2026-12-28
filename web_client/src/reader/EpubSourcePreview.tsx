@@ -16,12 +16,15 @@ export function EpubSourcePreview({
   book,
   passage,
   backRef,
+  onActivity,
   onBack,
   onClose,
 }: {
   book: CloudBook;
   passage: NoteReference;
   backRef: Ref<() => void>;
+  // The standalone notes page has no active reading session.
+  onActivity?: () => void;
   onBack: () => void;
   onClose: () => void;
 }) {
@@ -40,6 +43,7 @@ export function EpubSourcePreview({
         fontUrl=""
         rules={replacements}
         backRef={backRef}
+        onActivity={onActivity}
         onBack={onBack}
         onChange={() => setChoosing(true)}
         onClose={onClose}

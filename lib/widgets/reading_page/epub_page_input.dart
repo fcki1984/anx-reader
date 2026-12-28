@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/widgets/reading_page/reader_desktop.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart'
     show PageTurn;
 import 'package:flutter/gestures.dart';
@@ -25,8 +26,14 @@ class EpubPageInput {
   double _delta = 0;
 
   bool get _blocked => blocked() || readerIsEditingText;
-  bool get _wheelBlocked =>
-      _blocked || Prefs().pageTurnStyle == PageTurn.scroll;
+  bool get _wheelBlocked {
+    if (blocked() || Prefs().pageTurnStyle == PageTurn.scroll) return true;
+    if (!readerIsEditingText) return false;
+    // The pointer signal was hit-tested on this book. Keep keyboard shortcuts
+    // with the editor, but let the reader turn pages behind a docked draft.
+    final editor = FocusManager.instance.primaryFocus?.context;
+    return editor == null || !ReaderDesktop.inSidebar(editor);
+  }
 
   void onSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;

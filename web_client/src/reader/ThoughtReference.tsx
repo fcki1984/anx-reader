@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { api } from '../api/client';
@@ -14,8 +14,9 @@ import {
 import { availableEpub } from './referencePosition';
 import { ReferenceDialog } from './ReferenceDialog';
 import { usePendingThoughts } from './usePendingThoughts';
+import { onDemand } from '../components/onDemand';
 
-const PdfReferencePreview = lazy(() => import('./PdfReferencePreview'));
+const PdfReferencePreview = onDemand(() => import('./PdfReferencePreview').then((m) => m.default), 'PDF 原页');
 
 export type OpenReference = (book: CloudBook, passage: NoteReference) => void;
 
@@ -77,9 +78,7 @@ export function ThoughtReference({ passage, onOpen }: { passage: NoteReference; 
           </blockquote>
           {error && <p role="alert">{error}</p>}
           {pdf ? (
-            <Suspense fallback="正在读取原页…">
-              <PdfReferencePreview book={pdf} passage={passage} />
-            </Suspense>
+            <PdfReferencePreview book={pdf} passage={passage} />
           ) : (
             onOpen && (
               <button

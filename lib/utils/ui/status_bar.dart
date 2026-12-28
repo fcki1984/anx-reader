@@ -1,14 +1,23 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+// Target SDK 36 enforces edge-to-edge. Control visibility separately from
+// layout, without entering immersive navigation or intercepting Android Back.
+const _readerBars = OptionalMethodChannel('com.anxcye.anx_reader/reader_bars');
+
 void hideStatusBar() {
-  SystemChrome.setEnabledSystemUIMode(
-    SystemUiMode.manual,
-    overlays: [],
-  );
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    _readerBars.invokeMethod<void>('setStatusHidden', true);
+    return;
+  }
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
 }
 
 void showStatusBar() {
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    _readerBars.invokeMethod<void>('setStatusHidden', false);
+    return;
+  }
   SystemChrome.setEnabledSystemUIMode(
     SystemUiMode.manual,
     overlays: SystemUiOverlay.values,
@@ -16,17 +25,17 @@ void showStatusBar() {
 }
 
 void showStatusBarWithoutResize() {
-  SystemChrome.setEnabledSystemUIMode(
-    SystemUiMode.edgeToEdge,
-  );
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    showStatusBar();
+    return;
+  }
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 }
 
 void onlyStatusBar() {
   SystemChrome.setEnabledSystemUIMode(
     SystemUiMode.manual,
-    overlays: [
-      SystemUiOverlay.top,
-    ],
+    overlays: [SystemUiOverlay.top],
   );
 }
 
@@ -37,31 +46,13 @@ abstract final class ReaderSystemBars {
 
   static void enter(Object owner, {required bool immersive}) {
     _owner = owner;
-    if (immersive) {
-      hideStatusBar();
-    } else {
-      showStatusBarWithoutResize();
-    }
+    chrome(owner, visible: !immersive);
   }
 
-  static void hideChrome(Object owner, {required bool openingDirectory}) {
+  // The directory, including its closing animation, never changes the bars.
+  static void chrome(Object owner, {required bool visible}) {
     if (!identical(_owner, owner)) return;
-    if (openingDirectory && defaultTargetPlatform == TargetPlatform.android) {
-      return;
-    }
-    hideStatusBar();
-  }
-
-  /// Android may use the first edge gesture just to reveal an immersive
-  /// navigation bar. Keep the system's Back gesture available for the
-  /// lifetime of the directory, without resizing the page behind it.
-  static void directory(Object owner,
-      {required bool open, required bool immersive}) {
-    if (!identical(_owner, owner) ||
-        defaultTargetPlatform != TargetPlatform.android) {
-      return;
-    }
-    if (open || !immersive) {
+    if (visible) {
       showStatusBarWithoutResize();
     } else {
       hideStatusBar();

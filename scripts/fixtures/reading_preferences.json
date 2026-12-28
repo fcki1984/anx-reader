@@ -1,0 +1,11 @@
+{
+  "readStyle": "{\"fontSize\": 1.65, \"fontFamily\": \"Arial\", \"fontWeight\": 500, \"lineHeight\": 1.7, \"letterSpacing\": 1.1, \"wordSpacing\": 0, \"paragraphSpacing\": 0.8, \"sideMargin\": 7, \"topMargin\": 60, \"bottomMargin\": 30, \"indent\": 1.1, \"maxColumnCount\": 1, \"headingFontSize\": 1.2, \"columnThreshold\": 680}",
+  "readTheme": "{\"id\": 13, \"backgroundColor\": \"FFF1E2D3\", \"textColor\": \"FF16425A\", \"backgroundImagePath\": \"\"}",
+  "autoAdjustReadingTheme": false,
+  "font": "{\"name\": \"anxFont_431a23c09480\"}",
+  "bgimg": "{\"type\": \"localFile\", \"path\": \"0f86699fa9241c5e886180b64bfae05eda891996004bcf506fab22d8ac731796\", \"nightPath\": \"11bc41892b8836600effe91e5b486b218ca63b493132d225acd3f8e869be3f87\", \"alignment\": \"center\", \"selectedMode\": \"night\", \"blur\": 1.0, \"opacity\": 0.7}",
+  "bgimgFit": "stretch",
+  "customCSS": "p { color: rgb(48, 101, 9) !important; }",
+  "readingRules": "{\"convertChineseMode\": \"s2t\", \"bionicReading\": false}",
+  "codeHighlightTheme": "github"
+}

@@ -9,6 +9,7 @@ interface Props {
   goToPage: (p: number) => void;
   readPage: (p: number) => Promise<string | { text: string; native: boolean }>;
   onHighlight?: (range: Highlight | null) => void;
+  narrating?: { current: boolean };
   initialOffset?: number;
   onClose: () => void;
   backRef?: Ref<() => void>;
@@ -113,6 +114,7 @@ export function PdfTtsControl(props: Props) {
       backRef={props.backRef}
       closing={props.closing}
       section="页"
+      narrating={props.narrating}
       onClose={props.onClose}
       initialCfi={revision.current === 0 ? props.initialOffset?.toString() : undefined}
     />

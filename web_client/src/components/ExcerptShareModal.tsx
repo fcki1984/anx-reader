@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -169,7 +170,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
     setError('');
     void prefs
       .save({ [fields[i]]: value })
-      .catch(() => setError('未能保存分享偏好，请核对网络或在原生端处理冲突。'));
+      .catch(() => setError('未能保存分享偏好，请核对网络或处理冲突。'));
   }
   const loadingPrefs = !prefs.ready && !prefs.failed && navigator.onLine;
   const fontUrl = loadingPrefs ? '' : fonts[font].url;
@@ -294,7 +295,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
       </div>
       {waiting && <p role="status">正在生成图片…</p>}
       {fields.some((f) => conflicts.includes(f)) && (
-        <p role="alert">分享偏好有不同版本。请在原生端核对，冲突项暂按默认效果预览。</p>
+        <PreferenceConflicts group="notes" fields={conflicts.filter((f) => f.startsWith('excerptShare'))} />
       )}
       {!waiting && (missing || family === '') && (
         <p role="status">所选字体不可用，暂用系统字体。已保留原选择。</p>

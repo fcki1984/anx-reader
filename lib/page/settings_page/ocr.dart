@@ -9,6 +9,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/pdf_ocr/rapid_ocr.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
@@ -39,11 +40,17 @@ class _OcrSettingsState extends State<OcrSettings> {
   @override
   void initState() {
     super.initState();
+    CloudServiceProfile.changes.addListener(_profileChanged);
     _load();
+  }
+
+  void _profileChanged() {
+    if (mounted) setState(() => _message = null);
   }
 
   @override
   void dispose() {
+    CloudServiceProfile.changes.removeListener(_profileChanged);
     _test?.dispose();
     unawaited(_local.dispose());
     _url.dispose();
@@ -92,6 +99,7 @@ class _OcrSettingsState extends State<OcrSettings> {
   }
 
   Future<void> _save({OcrEngine? engine}) async {
+    if (engine == null && MineruOcr.cloudUrl != null) return;
     final l = L10n.of(context);
     final config = _saved!;
     // Switching the default does not silently commit unfinished credentials.
@@ -159,14 +167,32 @@ class _OcrSettingsState extends State<OcrSettings> {
 
   Future<void> _connect() async {
     final l = L10n.of(context);
-    final url = _url.text.trim();
-    final token = _token.text.trim();
-    if (!MineruOcr.validConfig(url: url, token: token)) {
-      setState(() => _message = l.pdfOcrConfigError);
+    final cloudUrl = MineruOcr.cloudUrl;
+    final url = cloudUrl ?? _url.text.trim();
+    final token = cloudUrl == null ? _token.text.trim() : '';
+    if (cloudUrl != null
+        ? !MineruOcr.cloudReady
+        : !MineruOcr.validConfig(url: url, token: token)) {
+      setState(() => _message =
+          cloudUrl == null ? l.pdfOcrConfigError : l.cloudServicesFailed);
+      return;
+    }
+    final cloud =
+        cloudUrl == null ? null : CloudServiceProfile.client('mineru');
+    final target = cloud == null ? url : '${l.cloudServicesTitle} · $url';
+    if (!await _confirm(
+            context, l.ocrSettingsTest, '$target\n\n${l.ocrSettingsTestHint}',
+            accept: l.pdfOcrAgree) ||
+        !mounted) {
       return;
     }
     await _run(l.ocrSettingsFailed, () async {
-      final test = _test = MineruOcr(url: url, token: token);
+      if (cloud?.scope != CloudServiceProfile.scope('mineru')) {
+        return l.cloudServicesChanged;
+      }
+      final test = _test = cloud == null
+          ? MineruOcr(url: url, token: token)
+          : MineruOcr.cloud(cloud, url);
       try {
         return await test.testConnection()
             ? l.ocrSettingsSuccess
@@ -182,6 +208,7 @@ class _OcrSettingsState extends State<OcrSettings> {
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final config = _saved;
+    final cloudUrl = MineruOcr.cloudUrl;
     if (_loadError) {
       return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -225,37 +252,51 @@ class _OcrSettingsState extends State<OcrSettings> {
                     if (config.engine == OcrEngine.mineru ||
                         widget.remoteOnly) ...[
                       Text(l.ocrSettingsRemoteInfo),
-                      TextField(
-                        controller: _url,
-                        enabled: !_busy,
-                        keyboardType: TextInputType.url,
-                        autocorrect: false,
-                        onChanged: (_) {
-                          _token.clear();
-                          setState(() => _message = null);
-                        },
-                        decoration: InputDecoration(labelText: l.pdfOcrUrl),
-                      ),
-                      TextField(
-                        controller: _token,
-                        enabled: !_busy,
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
-                        onChanged: (_) => setState(() => _message = null),
-                        decoration:
-                            InputDecoration(labelText: l.ocrSettingsApiKey),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(l.pdfOcrConfigInfo, style: muted),
+                      if (cloudUrl != null) ...[
+                        const SizedBox(height: 8),
+                        Text(l.cloudServicesManaged),
+                        Text(cloudUrl),
+                        if (!MineruOcr.cloudReady)
+                          Text(MineruOcr.cloudChanged
+                              ? l.cloudServicesChanged
+                              : l.cloudServicesFailed),
+                      ] else ...[
+                        TextField(
+                          controller: _url,
+                          enabled: !_busy,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          onChanged: (_) {
+                            _token.clear();
+                            setState(() => _message = null);
+                          },
+                          decoration: InputDecoration(labelText: l.pdfOcrUrl),
+                        ),
+                        TextField(
+                          controller: _token,
+                          enabled: !_busy,
+                          obscureText: true,
+                          enableSuggestions: false,
+                          autocorrect: false,
+                          onChanged: (_) => setState(() => _message = null),
+                          decoration:
+                              InputDecoration(labelText: l.ocrSettingsApiKey),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(l.pdfOcrConfigInfo, style: muted),
+                      ],
                       const SizedBox(height: 8),
                       Text(l.ocrSettingsTestHint, style: muted),
                       Wrap(spacing: 8, children: [
-                        FilledButton(
-                            onPressed: _busy ? null : () => _save(),
-                            child: Text(l.commonSave)),
+                        if (cloudUrl == null)
+                          FilledButton(
+                              onPressed: _busy ? null : () => _save(),
+                              child: Text(l.commonSave)),
                         OutlinedButton(
-                            onPressed: _busy ? null : _connect,
+                            onPressed: _busy ||
+                                    cloudUrl != null && !MineruOcr.cloudReady
+                                ? null
+                                : _connect,
                             child: Text(l.ocrSettingsTest)),
                       ]),
                     ] else if (config.engine == OcrEngine.vision) ...[
@@ -315,7 +356,8 @@ class _OcrSettingsState extends State<OcrSettings> {
   }
 }
 
-Future<bool> _confirm(BuildContext context, String title, String info) async {
+Future<bool> _confirm(BuildContext context, String title, String info,
+    {String? accept}) async {
   final l = L10n.of(context);
   return await showDialog<bool>(
         context: context,
@@ -329,7 +371,7 @@ Future<bool> _confirm(BuildContext context, String title, String info) async {
                 child: Text(l.commonCancel)),
             FilledButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: Text(l.commonDelete)),
+                child: Text(accept ?? l.commonDelete)),
           ],
         ),
       ) ??

@@ -108,9 +108,14 @@ class _SearchMenuState extends State<SearchMenu> {
               Expanded(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: LibraryWebView(
-                      builder: (environment) => InAppWebView(
+                  child: RetryableLibraryWebView(
+                      onLost: () => _webViewController = null,
+                      builder: (environment, lost) => InAppWebView(
                             webViewEnvironment: environment,
+                            onRenderProcessGone: (_, __) => lost(),
+                            onProcessFailed: (_, failure) {
+                              if (webPageExited(failure)) lost();
+                            },
                             initialUrlRequest: URLRequest(url: WebUri(_url)),
                             initialSettings: InAppWebViewSettings(
                               isInspectable: kDebugMode,

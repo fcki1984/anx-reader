@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/cloud_tts_backend.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
@@ -37,6 +38,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
   final TextEditingController _testTextController = TextEditingController();
   bool _showVoiceList = false;
   bool _invalidAddress = false;
+  String? _cloudScope;
 
   final Map<String, bool> _modelLoadingStates = {};
   bool _mainTestLoading = false;
@@ -103,15 +105,38 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
   @override
   void initState() {
     super.initState();
+    _cloudScope = CloudTtsProvider.scope;
+    CloudServiceProfile.changes.addListener(_cloudChanged);
 
-    final serviceId = Prefs().ttsService;
+    final serviceId = CloudTtsProvider.currentId;
     selectedVoiceModel =
         tts_svc.getTtsService(serviceId).provider.getSelectedVoice();
     _testTextController.text = "Hello, this is a test.";
   }
 
+  void _cloudChanged() {
+    final scope = CloudTtsProvider.scope;
+    if (_cloudScope == scope) return;
+    _cloudScope = scope;
+    _profileChanged();
+  }
+
+  void _profileChanged() {
+    if (!mounted) return;
+    setState(() {
+      _showVoiceList = false;
+      _invalidAddress = false;
+      final service = CloudTtsProvider.currentId;
+      selectedVoiceModel =
+          tts_svc.getTtsService(service).provider.getSelectedVoice();
+      _currentModelDetails = null;
+      _currentModelLanguageGroup = null;
+    });
+  }
+
   @override
   void dispose() {
+    CloudServiceProfile.changes.removeListener(_cloudChanged);
     _scrollController.dispose();
     _testTextController.dispose();
     super.dispose();
@@ -228,7 +253,8 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
   }
 
   void _selectVoiceModel(String shortName) {
-    final serviceId = ref.read(ttsServiceProvider);
+    final serviceId = CloudTtsProvider.currentId;
+    if (serviceId == 'cloud') return;
     final provider = tts_svc.getTtsService(serviceId).provider;
     final hasVoiceField = provider.getConfig().containsKey('voice');
     if (hasVoiceField) {
@@ -276,14 +302,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
     final ttsServiceId = CloudTtsProvider.currentId;
     final cloud = CloudTtsProvider.scope != null;
     final currentProvider = tts_svc.getTtsService(ttsServiceId).provider;
-    ref.listen(ttsServiceProvider, (_, service) {
-      _invalidAddress = false;
-      _showVoiceList = false;
-      selectedVoiceModel =
-          tts_svc.getTtsService(service).provider.getSelectedVoice();
-      _currentModelDetails = null;
-      _currentModelLanguageGroup = null;
-    });
+    ref.listen(ttsServiceProvider, (_, __) => _profileChanged());
 
     // Listen to config changes to hide voice list
     ref.listen(onlineTtsConfigProvider(ttsServiceId), (prev, next) {
@@ -317,6 +336,14 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
         SettingsSection(
           title: Text(L10n.of(context).ttsType),
           tiles: [
+            if (cloud)
+              CustomSettingsTile(
+                  child: ListTile(
+                title: Text(CloudTtsProvider.needsReview
+                    ? L10n.of(context).ttsReviewDestination
+                    : L10n.of(context).cloudServicesTitle),
+                subtitle: Text(CloudTtsProvider.destination),
+              )),
             CustomSettingsTile(child: _buildServiceSelection(ttsServiceId)),
             if (ttsServiceId != 'system') ...[
               CustomSettingsTile(
@@ -327,8 +354,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
               if (cloud) ...[
                 CustomSettingsTile(
                     child: ListTile(
-                  title: Text(CloudTtsProvider().getLabel(context)),
-                  subtitle: Text(L10n.of(context).cloudServicesManaged),
+                  title: Text(L10n.of(context).cloudServicesManaged),
                 )),
                 CustomSettingsTile(child: _buildVoiceTest()),
               ] else
@@ -360,8 +386,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
                               final voices =
                                   await ref.refresh(ttsVoicesProvider.future);
                               if (!context.mounted ||
-                                  ttsServiceId !=
-                                      ref.read(ttsServiceProvider)) {
+                                  ttsServiceId != CloudTtsProvider.currentId) {
                                 return;
                               }
                               if (selectedVoiceModel == null &&
@@ -400,10 +425,11 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
   }
 
   Widget _buildServiceSelection(String currentServiceId) {
+    final scope = CloudTtsProvider.scope;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
       child: DropdownButtonFormField<String>(
-        key: ValueKey(currentServiceId),
+        key: ValueKey((currentServiceId, scope)),
         isExpanded: true,
         initialValue: currentServiceId,
         decoration: InputDecoration(
@@ -431,11 +457,12 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
           ],
         ],
         onChanged: (value) async {
-          if (value != null && value != currentServiceId) {
+          if (scope != CloudTtsProvider.scope) return;
+          if (value != null && (value != currentServiceId || scope != null)) {
             await TtsHandler().switchTtsType(value);
             if (mounted && CloudTtsProvider.scope != null) {
               ref.invalidate(ttsVoicesProvider);
-              setState(() => _showVoiceList = false);
+              _profileChanged();
             }
           }
         },
@@ -518,7 +545,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
         _updateCurrentModelDetails(voices);
 
         return [
-          if (ref.watch(ttsServiceProvider) != 'openai') _buildVoiceTest(),
+          if (CloudTtsProvider.currentId != 'openai') _buildVoiceTest(),
           _buildCurrentModelSection(),
           Divider(thickness: 4, color: Theme.of(context).colorScheme.surface),
           ..._buildVoiceModelList(),

@@ -2,7 +2,7 @@
 // binaries/modules. Imports a synthetic CID PDF into an ephemeral loopback hub.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -42,6 +42,12 @@ try {
   const sample = path.join(root, 'sample.pdf');
   await run('test/pdf_fixture.dart', sample);
   await run(...args, 'init-auth', '--password', password);
+  if (process.env.ANX_TEST_RAPIDOCR) {
+    // The test only uses an existing, pinned package. Never request PyPI.
+    const models = path.join(root, 'data', 'models');
+    await mkdir(models, { recursive: true });
+    await copyFile(process.env.ANX_TEST_RAPIDOCR, path.join(models, 'rapidocr-1.4.4.whl'));
+  }
   dart(...args, 'serve', '--host', host, '--port', String(port));
   await eventually(async () =>
     fetch(target + '/api/health')
@@ -87,6 +93,15 @@ try {
     if (dir) await page.screenshot({ path: path.join(dir, label + '.png') });
   };
   const button = (name) => page.getByRole('button', { name, exact: true });
+  const consent = async (label, accept = true, viewer = page) => {
+    const dialog = viewer.waitForEvent('dialog').then(async (d) => {
+      if (accept) await d.accept();
+      else await d.dismiss();
+      return d.message();
+    });
+    const [message] = await Promise.all([dialog, viewer.getByRole('button', { name:label,exact:true }).click()]);
+    return message;
+  };
   const title = (name) => page.getByTitle(name, { exact: true });
   const jump = async (n) => {
     const input = page.getByLabel('跳转页码');
@@ -143,6 +158,7 @@ try {
   await page.getByPlaceholder('输入页内关键词…').fill('中文检索');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '中文检索' }).click();
+  await page.getByRole('dialog', { name: '原文预览' }).getByText('从此处阅读').click();
   await page.locator('[data-pdf-page="2"] canvas').waitFor();
   await page.locator('[data-pdf-offset]').filter({ hasText: '海上明月海上明月' }).waitFor();
   const selectRepeated = () => page.evaluate(() => {
@@ -202,7 +218,7 @@ try {
   await page.getByLabel('PDF 校正文字').waitFor();
   assert.equal(await page.getByLabel('PDF 校正文字').inputValue(), '');
   await page.getByPlaceholder('1,3–5').fill('3');
-  await button('识别本页').click();
+  assert.match(await consent('识别本页'), /Tesseract.*第 3 页/);
   const text = page.getByLabel('PDF 校正文字');
   await page.getByText(/已识别 1 页/).waitFor();
   assert((await text.inputValue()).includes('READ'));
@@ -242,6 +258,73 @@ try {
     document.querySelector('[aria-label="PDF 校正文字"]')?.value.includes('READ'),
   );
   console.log('PASS image-only page, tap on recognition line and cached OCR after reload');
+  await page.evaluate(async () => {
+    const { libraryStorageKey } = await import('/src/api/client.ts');
+    const { adoptCache, cacheScope, cacheInventory, clearCache, readCache, writeCache } =
+      await import('/src/reader/pdfOcrCache.ts');
+    const legacy = { title:'Synthetic',bookKey:'md5:synthetic',fileMd5:'synthetic',fileSha256:'first' };
+    const old = libraryStorageKey('pdf-ocr:' + legacy.bookKey);
+    const otherLibrary = JSON.stringify(['pdf-ocr:other','another-library','another-generation']);
+    const value = {lines:[{text:'fixture',box:[0,0,1,1]}]};
+    await writeCache(old,1,value);
+    await writeCache(otherLibrary,1,value);
+    await adoptCache({...legacy,fileMd5:'changed'});
+    if(await readCache(cacheScope(legacy),1)) throw Error('Rejected edition adopted a cache');
+    await adoptCache(legacy);
+    if(!(await readCache(cacheScope(legacy),1)) || await readCache(old,1)) throw Error('Cache migration failed');
+    const next=cacheScope({...legacy,fileSha256:'next'});
+    if(await readCache(next,1)) throw Error('Cache leaked into next edition');
+    if((await cacheInventory()).some(e=>e.scope===otherLibrary)) throw Error('Cache inventory mixed libraries');
+    await clearCache(cacheScope(legacy));
+    if(!(await readCache(otherLibrary,1))) throw Error('Cross-library deletion');
+    await clearCache(otherLibrary);
+  });
+  console.log('PASS prior cache migration guarded by file identity, edition and library isolation');
+  await page.getByPlaceholder('1,3–5').fill('4-5');
+  await page.getByText(/请输入 1 至 3 之间的页码/).waitFor();
+  assert(await button('开始识别').isDisabled());
+  await button('本页').click();
+  const settings = async (count = 1) => {
+    const [tab] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.getByRole('link', {name:'文字识别设置'}).click(),
+    ]);
+    await tab.getByRole('heading', {name:'PDF 文字识别'}).waitFor();
+    await tab.getByText('sample · ' + count + ' 页', { exact: false }).waitFor();
+    return tab;
+  };
+  const setup = await settings();
+  if (process.env.ANX_TEST_RAPIDOCR) {
+    await setup.getByText(/RapidOCR 1.4.4.*已校验/).waitFor();
+    await setup.getByLabel('默认识别方式').selectOption('rapid');
+    await page.waitForFunction(()=> document.querySelector('[aria-label="识别服务"]')?.value === 'rapid');
+    assert.match(await consent('重新识别本页'), /RapidOCR/);
+    await page.getByText(/已识别 1 页/).waitFor();
+    assert((await text.inputValue()).includes('READ'));
+    await button('框选区域').click();
+    await page.getByLabel('下边界百分比').fill('28');
+    assert.match(await consent('识别框选区域'), /第 3 页框选区域/);
+    await button('框选区域').waitFor();
+    assert((await text.inputValue()).includes('LOCAL'));
+    await setup.getByLabel('默认识别方式').selectOption('local');
+    await consent('删除模型',true,setup);
+    await setup.getByText('已删除模型。').waitFor();
+    let download = false;
+    await setup.route('**/api/pdf/rapid', (route) => {
+      if (route.request().method() === 'GET') return route.continue();
+      download = true;
+      return route.abort();
+    });
+    await consent('下载并校验模型', false, setup);
+    assert.equal(download,false);
+    assert((await text.inputValue()).includes('READ'));
+    console.log('PASS real RapidOCR on synthetic scan, local preference, area merge, model deletion preserves page');
+  }
+  await setup.getByRole('button', {name:'配置并测试 MinerU'}).click();
+  await setup.getByRole('button',{name:'保存 MinerU 设置'}).waitFor();
+  await setup.close();
+  await page.bringToFront();
+  console.log('PASS OCR settings from reader, browser cache inventory, MinerU configuration and invalid range');
   // The fake endpoint never sees a book. Exercise explicit consent, durable
   // pause and the second confirmation on resume independently from the backend.
   const calls = [];
@@ -265,8 +348,7 @@ try {
   await title('识别与校正').click();
   await page.getByLabel('识别服务').selectOption('vision');
   await page.getByPlaceholder('1,3–5').fill('1-2');
-  page.once('dialog', (d) => d.accept());
-  await button('开始识别').click();
+  assert.match(await consent('开始识别'), /Local OCR fixture/);
   await eventually(async () => calls.length === 1);
   await page.getByRole('button', { name: /暂停 ·/ }).click();
   release();
@@ -275,14 +357,72 @@ try {
   await page.locator('[data-pdf-page="3"] canvas').waitFor();
   await title('识别与校正').click();
   await page.getByText(/待继续 · Local OCR fixture/).waitFor();
-  page.once('dialog', (d) => d.dismiss());
-  await button('继续识别').click();
+  assert.match(await consent('继续识别',false), /共 2 页，本次处理 1 页/);
   assert.deepEqual(calls, [1]);
-  page.once('dialog', (d) => d.accept());
-  await button('继续识别').click();
+  await consent('继续识别');
   await page.getByText(/未识别出文字 1 页/).waitFor();
   assert.deepEqual(calls, [1, 2]);
+  await button('全书').click();
+  await button('开始识别').click();
+  await page.getByText('已跳过 3 页，均已校正或识别完成。').waitFor();
+  assert.deepEqual(calls, [1, 2]);
+  console.log('PASS previously recognized blank pages skip batch upload');
+  // Reset only the two blank fixtures for the following page-error scenario.
+  await page.evaluate(async () => {
+    const { cacheInventory, clearCache } = await import('/src/reader/pdfOcrCache.ts');
+    const [{ scope }] = await cacheInventory();
+    await clearCache(scope, 1);
+    await clearCache(scope, 2);
+  });
+  await page.reload();
+  await page.locator('[data-pdf-page="3"] canvas').waitFor();
+  await title('识别与校正').click();
   await page.unroute('**/api/pdf/*/ocr/*');
+  const retries = [];
+  await page.route('**/api/pdf/*/ocr/*',async (route)=>{
+    const n = Number(new URL(route.request().url()).pathname.split('/').pop());
+    retries.push(n);
+    if(retries.length===1) return route.fulfill({status:422,json:{error:'ocr_failed',message:'合成识别错误'}});
+    return route.fulfill({json:{lines:[]}});
+  });
+  await page.getByLabel('识别服务').selectOption('vision');
+  await button('全书').click();
+  assert.match(await consent('开始识别'),/共 3 页，本次处理 2 页，跳过已校正或完整识别 1 页/);
+  await button('重试失败页').waitFor();
+  assert.deepEqual(retries,[1,2]);
+  assert.match(await consent('重试失败页'),/共 3 页，本次处理 1 页/);
+  await button('框选区域').waitFor();
+  assert.deepEqual(retries,[1,2,1]);
+  await page.unroute('**/api/pdf/*/ocr/*');
+  console.log('PASS batch skips complete cache, continues after page error, retries only failed page with original total');
+  const extracts=[];
+  await page.route('**/api/pdf/*/ocr/3', async route=>{
+    const body = route.request().postDataJSON();
+    extracts.push(body);
+    return route.fulfill({json:{text:body.extract==='formula'?'x^2 + y^2':'临时文字'}});
+  });
+  await button('框选区域').click();
+  const preview=page.getByAltText('第 3 页框选原图');
+  await preview.scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>document.querySelector('img[alt="第 3 页框选原图"]')?.naturalWidth>0);
+  const frame=await preview.boundingBox();
+  await page.mouse.move(frame.x+frame.width*.12,frame.y+frame.height*.15);
+  await page.mouse.down();
+  await page.mouse.move(frame.x+frame.width*.80,frame.y+frame.height*.28,{steps:5});
+  await page.mouse.up();
+  await consent('提取公式',false);
+  assert.equal(extracts.length,0);
+  await consent('提取公式');
+  await page.getByText('x^2 + y^2').waitFor();
+  await consent('提取文字');
+  await page.getByText('临时文字').waitFor();
+  assert.deepEqual(extracts.map(e=>e.extract),['formula','text']);
+  assert(extracts.every(e=>e.sha && e.area[3]<.30 && e.area[0]>.10 && !e.proofread));
+  assert((await text.inputValue()).startsWith('READ'));
+  await snap('ocr-region');
+  await button('取消框选').click();
+  await page.unroute('**/api/pdf/*/ocr/3');
+  console.log('PASS pointer crop, decline then extract text and formula, page result untouched');
   await page.route('**/api/pdf/*/ocr/3', (route) => {
     const body = route.request().postDataJSON();
     assert.equal(body.engine, 'vision');
@@ -292,9 +432,14 @@ try {
     assert(!body.proofread.includes('LOCAL'));
     return route.fulfill({ json: { lines: [{ text: 'A suggestion', box: body.area }] } });
   });
-  page.once('dialog', (d) => d.accept());
-  await button('AI 校对本行').click();
+  await page.getByAltText('第 1 行原图').waitFor();
+  await button('下一行').click();
+  assert((await page.getByLabel('本行文字').inputValue()).includes('LOCAL'));
+  await button('上一行').click();
+  await consent('AI 校对本行');
   await button('采用到草稿').waitFor();
+  assert.equal(await page.locator('aside mark').count(),2);
+  await snap('ocr-proof');
   assert((await text.inputValue()).startsWith('READ'));
   await button('采用到草稿').click();
   assert((await text.inputValue()).startsWith('A suggestion'));
@@ -306,6 +451,13 @@ try {
   await text.fill('校正稿海棠');
   await button('保存校正').click();
   await page.getByText('校正已保存').waitFor();
+  const cleanup = await settings(3);
+  await consent('清除本书缓存',true,cleanup);
+  await cleanup.getByText('还没有机器识别缓存。').waitFor();
+  await cleanup.close();
+  await page.bringToFront();
+  assert.equal(await text.inputValue(),'校正稿海棠');
+  console.log('PASS clearing browser machine cache keeps the saved correction');
   await snap('ocr');
   await button('关闭 PDF 面板').click();
   await delay(800);
@@ -315,6 +467,7 @@ try {
   await page.getByPlaceholder('输入页内关键词…').fill('校正稿');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '校正稿海棠' }).click();
+  await page.getByRole('dialog', { name: '原文预览' }).getByText('从此处阅读').click();
   console.log('PASS local OCR, edit, reload, progress and corrected text search');
   await title('朗读').click();
   await page.getByTestId('tts-play-btn').click();
@@ -444,6 +597,14 @@ try {
     await page.getByLabel('PDF 密码').fill('fixture-reader');
     await button('打开 PDF').click();
     await page.locator('[data-pdf-offset]').filter({ hasText: 'Protected fixture' }).waitFor();
+    await title('识别与校正').click();
+    await page.getByLabel('PDF 校正文字').waitFor();
+    await page.getByText('此 PDF 不允许复制文字。').waitFor();
+    assert.equal(await button('复制本页文字').count(),0);
+    assert(await page.getByLabel('PDF 校正文字').evaluate(el =>
+      !el.dispatchEvent(new Event('copy',{bubbles:true,cancelable:true}))));
+    await button('关闭 PDF 面板').click();
+    console.log('PASS PDF COPY restriction also covers correction text and OCR copy controls');
     await page.locator('[data-pdf-offset]').filter({ hasText: 'Protected fixture' }).evaluate(el => {
       const range = document.createRange();
       range.selectNodeContents(el);

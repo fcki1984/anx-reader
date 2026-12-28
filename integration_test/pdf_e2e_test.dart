@@ -55,7 +55,10 @@ import 'statistics_settings.dart';
 import 'tts_playback.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // A paused Android activity may never deliver the next frame. Bound
+  // individual cases as well as the host runner, including on device.
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized().defaultTestTimeout =
+      const Timeout(Duration(minutes: 4));
 
   late String pdfFilePath;
   late Book testBook;

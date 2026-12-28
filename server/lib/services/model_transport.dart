@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'cloud_services_config.dart';
 import 'tool_receipts.dart';
 import 'package:anx_sync_core/chat_transcript.dart';
+import 'package:anx_sync_core/model_generation.dart';
 import 'package:http/http.dart' as http;
 
 typedef Json = Map<String, dynamic>;
@@ -156,6 +157,68 @@ http.AbortableRequest modelRequest(Json provider, String key, bool live,
   return request;
 }
 
+String _outputKey(String protocol, String model, bool reasoning) =>
+    switch (protocol) {
+      'gemini' => 'maxOutputTokens',
+      'responses' => 'max_output_tokens',
+      'openai' when usesCompletionTokens(model, reasoning) =>
+        'max_completion_tokens',
+      _ => 'max_tokens',
+    };
+
+/// Keep the SDK's conversation, tools and image payloads intact. Only the
+/// confirmed provider's generation settings and task-specific budget differ.
+void nativeGeneration(Json body, Json provider, String? mode) {
+  if (mode != null && !{'provider', 'task'}.contains(mode)) {
+    throw const FormatException('Unknown output mode');
+  }
+  final protocol = provider['protocol'] as String;
+  final model = provider['model'] as String;
+  final gemini = protocol == 'gemini';
+  if (gemini &&
+      body['generationConfig'] != null &&
+      body['generationConfig'] is! Json) {
+    throw const FormatException('Invalid generation config');
+  }
+  final options = gemini
+      ? (body['generationConfig'] ??= <String, dynamic>{}) as Json
+      : body;
+  final canReason = supportsModelEffort(protocol, model);
+  if (!canReason && protocol == 'openai') body.remove('reasoning_effort');
+  if (!canReason && protocol == 'responses') body.remove('reasoning');
+  final reasoning = canReason &&
+      (body['reasoning_effort'] != null || body['reasoning'] is Map);
+  final outputKey = _outputKey(protocol, model, reasoning);
+  final budgets = [
+    for (final name in [
+      'max_tokens',
+      'max_completion_tokens',
+      'max_output_tokens',
+      'maxOutputTokens'
+    ])
+      if (options[name] != null) options.remove(name)
+  ];
+  if (budgets.length > 1 ||
+      budgets.any((v) => v is! int || v <= 0) ||
+      mode == 'task' && budgets.isEmpty) {
+    throw const FormatException('Invalid output budget');
+  }
+  final requested = budgets.firstOrNull as int?;
+  final configured = provider['maxTokens'] as int?;
+  // An older device cannot distinguish a task from its default. Respect an
+  // explicit SDK budget in that case, even if it is larger than a chat's.
+  final selected =
+      mode == 'provider' ? configured ?? requested : requested ?? configured;
+  options[outputKey] = modelReplyTokens(
+      provider['contextLimit'] as int? ?? 256000, selected,
+      automatic: 8192);
+  options.remove('temperature');
+  final temperature = modelTemperature(
+      protocol, model, provider['temperature'] ?? 0.4,
+      reasoning: reasoning);
+  if (temperature != null) options['temperature'] = temperature;
+}
+
 /// One protocol implementation for reading chats, isolated utility prompts
 /// and translation. Only public answer text can reach the UI or cache.
 Future<void> streamModel(
@@ -183,16 +246,15 @@ Future<void> streamModel(
       claude = protocol == 'anthropic';
   final model = provider['model'] as String;
   final effort = provider['effort'];
-  final useEffort = !gemini &&
-      !claude &&
-      const ['low', 'medium', 'high'].contains(effort) &&
-      !RegExp(r'^(?:openai/)?(?:gpt-3\.5|gpt-4(?:o|\.1|\.5)?|text-embedding|o1-(?:mini|preview))(?:-|$)',
-              caseSensitive: false)
-          .hasMatch(model);
+  final useEffort = supportsModelEffort(protocol, model) &&
+      const ['low', 'medium', 'high'].contains(effort);
   String? key;
   final limit = provider['contextLimit'] as int? ?? 256000;
-  final max = ((provider['maxTokens'] as int?) ?? 2048).clamp(1, limit ~/ 4);
-  final temperature = provider['temperature'] ?? 0.4;
+  final max =
+      modelReplyTokens(limit, provider['maxTokens'] as int?, automatic: 2048);
+  final temperature = modelTemperature(
+      protocol, model, provider['temperature'] ?? 0.4,
+      reasoning: useEffort);
 
   final history = <dynamic>[
     if (!responses && !gemini && !claude && systemPrompt.isNotEmpty)
@@ -353,7 +415,7 @@ Future<void> streamModel(
             },
             'contents': history,
             'generationConfig': {
-              'temperature': temperature,
+              if (temperature != null) 'temperature': temperature,
               'maxOutputTokens': max
             },
           } else ...{
@@ -363,12 +425,8 @@ Future<void> streamModel(
               'stream_options': {'include_usage': true},
             if (useEffort && responses) 'reasoning': {'effort': effort},
             if (useEffort && !responses) 'reasoning_effort': effort,
-            if (!responses && !useEffort) 'temperature': temperature,
-            (responses
-                ? 'max_output_tokens'
-                : useEffort
-                    ? 'max_completion_tokens'
-                    : 'max_tokens'): max,
+            if (temperature != null) 'temperature': temperature,
+            _outputKey(protocol, model, useEffort): max,
             if (responses) 'instructions': systemPrompt,
             if (responses) 'store': false,
             if (claude) 'system': systemPrompt,
@@ -441,7 +499,8 @@ Future<void> streamModel(
       }
     }
     key ??= access != null
-        ? await access.acquire(provider, affinity: affinity, abort: abort, allowed: allowed)
+        ? await access.acquire(provider,
+            affinity: affinity, abort: abort, allowed: allowed)
         : provider['apiKey']?.toString().trim() ?? '';
     if (allowed != null && !allowed()) throw const ServicesChanged();
     access?.checkProvider(provider);
@@ -543,7 +602,8 @@ Future<void> streamModel(
       onToolSteps?.call(List.unmodifiable(receipts));
       final Json result;
       try {
-        result = await handler.invoke(fn['arguments'] ?? fn['args'] ?? fn['input']);
+        result =
+            await handler.invoke(fn['arguments'] ?? fn['args'] ?? fn['input']);
       } catch (_) {
         receipts.last = toolReceipt(name, 'failed');
         onToolSteps?.call(List.unmodifiable(receipts));

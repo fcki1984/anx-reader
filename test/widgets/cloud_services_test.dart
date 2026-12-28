@@ -37,7 +37,7 @@ void main() {
             ]
           },
           'tts': {'engine': 'browser', 'baseUrl': 'https://ignored.invalid'},
-          'mineru': {'baseUrl': 'https://ignored.invalid'},
+          'mineru': {'baseUrl': 'https://mineru.net', 'hasApiKey': false},
           'search': {'baseUrl': ''},
         }));
         await req.response.close();
@@ -108,7 +108,10 @@ void main() {
       await tap(use);
       await tap(find.text(t.commonConfirm));
       expect(CloudServiceProfile.available('ai'), isTrue);
-      expect(cloudServicesSummary(t), contains('example.invalid'));
+      expect(cloudServicesSummary(t), contains(t.syncPreferenceAi));
+      await tester.ensureVisible(find.byKey(const ValueKey('stop-ai')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('https://example.invalid/v1'), findsWidgets);
       Prefs().saveCloudSyncEnabled(false);
       await tester.pumpAndSettle();
       expect(CloudServiceProfile.available('ai'), isFalse);

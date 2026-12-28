@@ -59,6 +59,17 @@ void main() {
     expect(() => TurnAssistance.applyTitle({}, '{"title":""}'),
         throwsFormatException);
   });
+  test('inline follow-ups exclude private thoughts and split tags from the visible answer', () {
+    const raw = '<think><followups>hidden?</followups></think>Answer<followups>\n1. Why?\n2. Why?\n3. When?\n<script>\n</followups>';
+    expect(TurnAssistance.inlineSuggestions(raw), ['Why?', 'When?']);
+    expect(TurnAssistance.inlineSuggestions('<think><followups>hidden?</followups>'), isEmpty);
+    expect(TurnAssistance.inlineSuggestions('Answer<followups>broken'), isEmpty);
+    expect(ConversationCodec.publicText({'type':'ai','content':raw}),'Answer');
+    final safe = PublicChatDeltas();
+    expect(safe.add('Answer<foll'),'Answer');
+    expect(safe.add('owups>Why?'),'');
+    expect(safe.add('</followups>'),'');
+  });
   for (final protocol in ['openai', 'responses', 'anthropic', 'gemini']) {
     test(
         '$protocol sends one current image only and never forwards it on a later turn',
@@ -188,6 +199,188 @@ void main() {
           'messages': pair,
           if (extra != null) ...extra as Map
         });
+    test('chat route projects the actual choice, keeps scene effort, and ignores forged metadata', () async {
+      final config = await getJson('GET', 'services/config');
+      config['ai']['efforts']['chat'] = 'high';
+      config['ai']['providers'].add({
+        'id': 'second',
+        'name': 'Second',
+        'baseUrl': 'http://127.0.0.1:${upstream.port}/v1',
+        'protocol': 'openai',
+        'model': 'different-default',
+        'models': ['picked', 'gpt-4'],
+      });
+      await getJson('PUT', 'services/config', config);
+      final saved = await putChat({
+        'serviceId': 'forged',
+        'model': 'made-up',
+        'modelSelection': 'explicit',
+        '_service': 'forged',
+        '_model': 'made-up',
+        'messages': [first],
+      });
+      expect(saved['session']['serviceId'], isNull);
+      expect(saved['session']['model'], isNull);
+      final selected = {
+        'sessionId': sid,
+        'revision': saved['seq'],
+        'providerId': 'second',
+        'model': 'picked',
+        'messages': [first],
+      };
+      final reply = await call('POST', 'ai/chat/stream', selected);
+      expect(reply.body, contains('event: done'));
+      expect(requests.single['model'], 'picked');
+      expect(requests.single['reasoning_effort'], 'high');
+      final session = (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(session['serviceId'], 'second');
+      expect(session['model'], 'picked');
+      expect(session['modelSelection'], 'explicit');
+      final currentConfig = await getJson('GET', 'services/config');
+      final endpoint = currentConfig['ai']['providers'].last['endpointTag'];
+      expect(endpoint, matches(RegExp(r'^[a-f0-9]{64}$')));
+      expect(session['modelEndpoint'], '$endpoint:openai');
+      expect(session['messages'].last['model'], 'picked');
+      expect(jsonEncode(session), isNot(contains('127.0.0.1')));
+      final native = app.db.getAiHistoryBundle()['conversations'].single;
+      expect(native['serviceId'], 'second');
+      expect(native['model'], 'picked');
+      expect(native, isNot(contains('modelEndpoint')));
+      final renamed = await putChat({
+        ...session,
+        'serviceId': 'site',
+        'model': 'cheap',
+        'modelSelection': 'scene',
+        'customTitle': 'kept',
+      });
+      expect(renamed['session']['serviceId'], 'second');
+      expect(renamed['session']['model'], 'picked');
+      expect(renamed['session']['modelSelection'], 'explicit');
+      expect(renamed['session']['modelEndpoint'], '$endpoint:openai');
+      final next = await putChat({
+        ...renamed['session'],
+        'messages': [
+          ...renamed['session']['messages'],
+          {'id': 'second', 'role': 'user', 'content': 'One more'}
+        ]
+      });
+      expect(next['session']['modelSelection'], 'explicit');
+      final followed = await call('POST', 'ai/chat/stream', {
+        'sessionId': sid,
+        'revision': next['seq'],
+        'messages': [first],
+      });
+      expect(followed.body, contains('event: done'));
+      expect(requests.last['model'], 'expensive');
+      expect(requests.last['reasoning_effort'], 'high');
+      final current = (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(current['serviceId'], 'site');
+      expect(current['model'], 'expensive');
+      expect(current['modelSelection'], 'scene');
+      expect(current, isNot(contains('modelEndpoint')));
+      final retry = await call('POST', 'ai/chat/stream', {
+        ...selected,
+        'revision': current['revision'],
+        'retryMessageId': current['messages'].last['id'],
+        'model': 'gpt-4'
+      });
+      expect(retry.body, contains('event: done'));
+      expect(requests.last['model'], 'gpt-4');
+      expect(requests.last['reasoning_effort'], isNull);
+    });
+
+    test('chat route rejects a changed destination before any upstream call', () async {
+      final saved = await putChat({'messages': [first]});
+      final url = 'http://127.0.0.1:${upstream.port}/v1';
+      for (final wrong in [
+        ['site', 'suggest', url, 'openai'],
+        ['site', 'cheap', url, 'responses'],
+        ['site', 'cheap', 'http://127.0.0.1:1/v1', 'openai'],
+        ['other', 'cheap', url, 'openai'],
+      ]) {
+        final response = await call('POST', 'ai/chat/stream', {
+          'sessionId': sid,
+          'revision': saved['seq'],
+          'providerId': 'site',
+          'model': 'cheap',
+          'chatTarget': jsonEncode(wrong),
+          'messages': [first],
+        });
+        expect(response.statusCode, 409);
+        expect(response.body, contains('chat_model_changed'));
+      }
+      expect(requests, isEmpty);
+    });
+
+    test('an image alone requires explicit send and a stored, valid image',
+        () async {
+      for (final upload in [null, 'not-an-image']) {
+        final response = await call('PUT', 'ai/sessions/$sid', {
+          'messages': [
+            {...first, 'content': ' ', 'upload': upload}
+          ]
+        });
+        expect(response.statusCode, 400);
+      }
+      final saved = await putChat({
+        'messages': [
+          {...first, 'content': '', 'upload': image}
+        ]
+      });
+      expect(saved['session']['messages'].single['content'], '已附图片');
+      expect(jsonEncode(saved), isNot(contains(image)));
+      final turn = {
+        'sessionId': sid,
+        'revision': saved['seq'],
+        'messages': [
+          {'role': 'user', 'content': ''}
+        ],
+        'sendImage': true,
+      };
+      for (final bad in [
+        {...turn, 'sendImage': false},
+        {...turn, 'revision': 0},
+        {...turn, 'sessionId': ''}
+      ]) {
+        expect((await call('POST', 'ai/chat/stream', bad)).statusCode, 400);
+      }
+      final plain = await getJson('PUT', 'ai/sessions/plain', {
+        'messages': [first],
+      });
+      final missing = await call('POST', 'ai/chat/stream', {
+        ...turn,
+        'sessionId': 'plain',
+        'revision': plain['seq'],
+      });
+      expect(missing.statusCode, 409);
+      expect(requests, isEmpty);
+      final reply = await call('POST', 'ai/chat/stream', turn);
+      expect(reply.statusCode, 200);
+      expect(reply.body, contains('event: done'));
+      expect(image.allMatches(jsonEncode(requests.single)), hasLength(1));
+      expect(requests.single['model'], 'expensive');
+    });
+    test('a text-only model override rejects images without rerouting',
+        () async {
+      final config = await getJson('GET', 'services/config');
+      config['ai']['providers'].single['models'].add('gpt-3.5-turbo');
+      await getJson('PUT', 'services/config', config);
+      final saved = await putChat({
+        'messages': [
+          {...first, 'upload': image}
+        ]
+      });
+      final reply = await call('POST', 'ai/chat/stream', {
+        'sessionId': sid,
+        'revision': saved['seq'],
+        'messages': [first],
+        'model': 'gpt-3.5-turbo',
+        'sendImage': true,
+      });
+      expect(reply.statusCode, 400, reason: reply.body);
+      expect(reply.body, contains('image_unsupported'));
+      expect(requests, isEmpty);
+    });
     test(
         'retry is a sibling, reuses only the selected question and explicitly included image',
         () async {

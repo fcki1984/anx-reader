@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:anx_cloud_server/import/anx_dir_importer.dart';
+import 'dart:typed_data';
+import 'package:anx_cloud_server/import/text_source.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/service_vault.dart';
@@ -22,29 +24,69 @@ void main() {
     recovery = p.join(root.path, 'snapshot');
     target = p.join(root.path, 'restored');
     app = AnxCloudApp(dataDir: live);
-    final raw =
-        jsonDecode(File('test/fixtures/frozen/export.json').readAsStringSync());
-    final source = p.join(root.path, 'input');
-    for (final e in raw.entries) {
-      if (!e.key.startsWith('anx/')) continue;
-      final f = File(p.join(source, e.key))..parent.createSync(recursive: true);
-      f.writeAsBytesSync(e.value is String
-          ? base64Decode(e.value)
-          : utf8.encode(jsonEncode(e.value)));
-    }
-    final archive =
-        ZipDecoder().decodeBytes(base64Decode(raw['AnxReader-Backup.zip']));
-    File(p.join(source, 'anx', 'database7.db')).writeAsBytesSync(archive.files
-        .singleWhere((f) => f.name.endsWith('app_database.db'))
-        .content);
-    for (final name in ['font/test.ttf', 'bgimg/test.jpg']) {
-      final f = File(p.join(source, 'anx', 'data', name))
-        ..parent.createSync(recursive: true);
-      f.writeAsStringSync(name);
-    }
-    final result = await AnxDirImporter(db: app.db, blobStore: app.blobStore)
-        .importDirectory(source);
-    expect(result.applied, isTrue, reason: result.errors.toString());
+    final book = await BookImporter(app.db, app.blobStore, app.comics).add(
+        fileName: 'book.epub',
+        bytes: Uint8List.fromList(ZipEncoder().encode(Archive()
+          ..addFile(ArchiveFile.string('mimetype', 'application/epub+zip'))
+          ..addFile(ArchiveFile.string('chapter.xhtml', '<p>阅读样本</p>')))),
+        device: 'browser');
+    final key = book.book.record.bookKey;
+    final stamp = app.db.nextServerHlc(nodeId: 'phone');
+    const time = '2026-02-01T00:00:00Z';
+    final assets = [
+      for (final (kind, name) in [('font', 'test.ttf'), ('bgimg', 'test.jpg')])
+        (
+          name,
+          await app.blobStore
+              .putBytes(utf8.encode(name), kind: kind, originalFileName: name)
+        )
+    ];
+    await app.db.writeTxn(() {
+      for (final (name, blob) in assets) {
+        app.db.registerBlob(blob);
+        app.db.db.execute(
+            'INSERT INTO assets_registry(kind, name, blob_sha256, created_at_ms) VALUES (?, ?, ?, ?)',
+            [blob.kind, name, blob.sha256, stamp.wallTimeMs]);
+      }
+      app.db.upsertMergedNoteInTxn(
+          SyncNoteRecord(
+            noteKey: 'n',
+            bookKey: key,
+            cfi: 'epubcfi(/6/2!/4/2:0)',
+            type: 'highlight',
+            content: '阅读样本',
+            chapter: '示例',
+            color: '66CCFF',
+            styleHlc: stamp,
+            readerNote: '样本笔记',
+            readerNoteHlc: stamp,
+            createTimeIso: time,
+            updateTimeIso: time,
+            isDeleted: false,
+            deleteHlc: HlcTimestamp.zero,
+          ),
+          sourceDevice: 'phone');
+      app.db.putAiHistoryBundleInTxn(
+        sourceDevice: 'phone',
+        bundle: {
+          'baseRevision': app.db.historyRevision,
+          'conversations': [
+            {
+              'id': 'chat',
+              'bookKey': key,
+              'updatedAt': 100,
+              'messages': [
+                {
+                  'type': 'human',
+                  'content': {'type': 'text', 'content': '合成问题'}
+                },
+                {'type': 'ai', 'content': '合成回答'},
+              ]
+            }
+          ]
+        },
+      );
+    });
     await app.auth.setMasterPassword('synthetic only');
     await app.servicesConfig.updateConfig(incoming: {
       'tts': {'apiKey': 'synthetic-tts'}
@@ -102,7 +144,12 @@ void main() {
             File(next.blobStore.absolutePath(source['rel_path'] as String))
                 .readAsBytesSync(),
             text);
-        expect(next.db.getBook(added.book.record.bookKey)!.format, 'epub');
+        final readable = next.db.getBook(added.book.record.bookKey)!;
+        expect(readable.format, 'epub');
+        final copy = File(next.blobStore.absolutePath(next.db
+            .getBlobBySha256(readable.fileSha256!)!['rel_path'] as String));
+        expect(matchesTextSource(copy, md5.convert(text).toString()), isTrue);
+        expect(matchesTextSource(copy, 'wrong edition'), isFalse);
         expect(next.db.listNotes(), hasLength(1));
         expect(
             next.db.db.select('SELECT * FROM assets_registry'), hasLength(2));

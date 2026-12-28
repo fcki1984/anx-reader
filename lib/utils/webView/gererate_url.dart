@@ -22,6 +22,7 @@ String generateUrl(
   bool replaceText = false,
   bool allowBookScripts = false,
   bool reduceMotion = false,
+  double navigationInset = 0,
 }) {
   String indexHtmlPath =
       "http://127.0.0.1:${Server().port}/foliate-js/index.html";
@@ -75,6 +76,7 @@ String generateUrl(
 
   Map<String, dynamic> style = {
     'reduceMotion': reduceMotion,
+    if (navigationInset > 0) 'navigationInset': navigationInset,
     'fontSize': bookStyle.fontSize,
     'fontName': fontName,
     'fontPath': fontPath,

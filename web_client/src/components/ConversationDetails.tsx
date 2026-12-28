@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { toolName } from './ReadingTools';
+import { skillLabel } from './SkillChoices';
 import { ReadingProposals } from './ReadingProposals';
 import { ReadingVisualization } from './ReadingVisualization';
 import { libraryStorageKey, libraryUrl, requestJson } from '../api/client';
+import { requireScene, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { chatTags } from './SessionManagement';
@@ -38,6 +40,17 @@ export function BranchPicker({
         ))}
       </select>
     </label>
+  );
+}
+
+export function ConversationReview({ onContinue }: { onContinue: () => void }) {
+  return (
+    <div role="alert" className="mx-3 shrink-0 text-[13px]">
+      其他设备更新了会话，请核对后
+      <button type="button" className="py-1.5 underline" onClick={onContinue}>
+        沿当前显示的分支继续
+      </button>
+    </div>
   );
 }
 
@@ -111,6 +124,8 @@ function toolSummary(s: ToolReceipt) {
   const total = s.total ?? s.totalEntries;
   const shortened = s.skippedOrShortened ?? s.shortened;
   return [
+    s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),
+    s.name === 'discover_tools' && !!s.added?.length && '已找到 ' + s.added.map(toolName).join('、'),
     s.expression && s.result != null && s.expression + ' = ' + s.result,
     s.returned != null && (s.offset != null && s.returned > 0
       ? '第 ' + (s.offset + 1) + '–' + (s.offset + s.returned) + ' 条'
@@ -147,12 +162,16 @@ export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boole
   );
 }
 
-export function MessageExtras({ message: m, live }: { message: AiChatMessage; live?: boolean }) {
+export function MessageExtras({ message: m, live, imagePreview }: {
+  message: AiChatMessage; live?: boolean; imagePreview?: string;
+}) {
   const u = m.usage;
   return (
     <>
       {m.role === 'assistant' && <ToolSteps steps={m.toolSteps} live={live} />}
-      {m.images?.map((ref) => {
+      {imagePreview ? (
+        <img src={imagePreview} alt="对话附图" className="my-2 max-h-56 max-w-full rounded-lg object-contain" />
+      ) : m.images?.map((ref) => {
         const params = new URLSearchParams(Object.entries(ref).map(([key, v]) => [key, String(v)]));
         const src = libraryUrl('/api/ai/attachment?' + params.toString());
         return <Attachment key={src} src={src} />;
@@ -192,6 +211,7 @@ export function SessionDetails({
 }) {
   const client = useQueryClient();
   const [library] = useState(() => libraryStorageKey('chat-maintenance'));
+  const titleEnabled = useSceneEnabled('title');
   const [editing, setEditing] = useState<AiSession>();
   const [title, setTitle] = useState('');
   const [tags, setTags] = useState('');
@@ -234,6 +254,7 @@ export function SessionDetails({
     setBusy(true);
     setError('');
     try {
+      if (action === 'generate') requireScene('title');
       const result = action === 'save' ? await onSave({
         ...editing,
         ...(titleChanged ? {customTitle: title.trim()} : {}),
@@ -293,7 +314,7 @@ export function SessionDetails({
         </label>
         {editing.customTitle && editing.customTags ? (
           <small>标题和标签都已手动设置。恢复默认标题后可重新生成标题。</small>
-        ) : destination ? (
+        ) : !titleEnabled ? <small>{sceneOff('title')}</small> : destination ? (
           <button type="button" className="justify-self-start rounded-xl border px-3 py-2 disabled:opacity-50"
             disabled={disabled || stale || busy || dirty} onClick={() => void save('generate')}>
             重新生成{fields} · {destination.model}

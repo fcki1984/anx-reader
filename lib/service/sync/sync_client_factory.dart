@@ -50,7 +50,7 @@ class SyncClientFactory {
       if (prefs.syncAppearanceSettings) _Grant.appearance,
       if (!prefs.onlySyncWhenWifi) _Grant.anyNetwork,
       ...ReadingData.enabled,
-      ...PreferenceAccess.current().transferGrants,
+      ...PreferenceAccess.current().grants,
       if (VectorSettings.enabled) ...{
         _Grant.vectors,
         if (VectorSettings.upload) _Grant.vectorUpload,

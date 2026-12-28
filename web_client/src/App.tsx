@@ -21,8 +21,10 @@ import { LoginPage } from './pages/LoginPage';
 import { NotesPage } from './pages/NotesPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { StatisticsPage } from './pages/StatisticsPage';
+import { onDemand } from './components/onDemand';
 import { ThemeProvider } from './theme/ThemeContext';
+
+const StatisticsPage = onDemand(() => import('./pages/StatisticsPage').then((m) => m.StatisticsPage), '阅读统计');
 
 const queryClient = new QueryClient({
   defaultOptions: {

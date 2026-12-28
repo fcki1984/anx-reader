@@ -14,20 +14,19 @@ void main() {
       await path.delete(recursive: true);
     });
     await script.writeAsString("""
-import sys, json, time, os
+import sys, json, time, os, struct, base64
 for line in sys.stdin:
-    term = json.loads(line)["query"]
+    term = json.loads(line)["encode"][0]
     if term == "die":
         sys.exit(1)
     if term == "wait":
         open(os.path.join(sys.argv[-1], "ready"), 'w').close()
         time.sleep(20)
-    print("[0]")
+    print(json.dumps([base64.b64encode(struct.pack("<f", 1) + bytes(2044)).decode("ascii")]))
 """);
     final stop = Completer<void>();
-    final waiting =
-        encoder.query('lib', 'book1', ['A'], 'wait', abort: stop.future);
-    final queued = encoder.query('lib', 'book2', ['B'], 'find');
+    final waiting = encoder.encode(['wait'], abort: stop.future);
+    final queued = encoder.encode(['find']);
     final ready = File('${path.path}/ready');
     for (var i = 0; i < 200 && !ready.existsSync(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 15));
@@ -35,12 +34,9 @@ for line in sys.stdin:
     expect(ready.existsSync(), isTrue);
     stop.complete();
     await expectLater(waiting, throwsStateError);
-    expect(await queued.timeout(const Duration(seconds: 4)), [0]);
-    await expectLater(
-        encoder.query('lib', 'book2', ['B'], 'die'), throwsStateError);
-    expect(await encoder.query('lib', 'book3', ['C'], 'find'), [0]);
-  },
-      skip: LocalSemantic.configured() == null
-          ? 'Requires optional Python worker'
-          : false);
+    expect(
+        (await queued.timeout(const Duration(seconds: 4))).single.length, 2048);
+    await expectLater(encoder.encode(['die']), throwsStateError);
+    expect((await encoder.encode(['find'])).single.length, 2048);
+  }, skip: Platform.isWindows ? 'Requires python3' : false);
 }

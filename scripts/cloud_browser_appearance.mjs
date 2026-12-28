@@ -31,7 +31,7 @@ export async function checkAppearance({
     await width(screen);
     await button('帮助与关于').first().click();
     const dialog = page.getByRole('dialog', { name: '帮助与关于' });
-    await dialog.getByText('网页版 · 云库 2.1.0', { exact: true }).waitFor();
+    await dialog.getByText('网页版 · 云库 2.1.1', { exact: true }).waitFor();
     await dialog.getByText('断网时怎样保住修改').click();
     await dialog.getByText('授权与隐私', { exact: true }).click();
     await dialog.getByText(/共享电脑请退出/).waitFor();

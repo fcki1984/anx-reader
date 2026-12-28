@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReaderExit } from './readerReturn';
 import { comicZoom, useComicGestures } from './useComicGestures';
 import { useReaderBack } from './useReaderBack';
@@ -129,8 +130,9 @@ function Comic({
   const [size, setSize] = useState({ w: 1, h: 1 });
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
+  // For a one-page volume the cover is also the only chance to finish.
   const lastSaved = useRef(
-    initialCfiParam ? book.lastReadPosition : encodeComicProgress(page, count, fraction),
+    initialCfiParam || count === 1 ? book.lastReadPosition : encodeComicProgress(page, count, fraction),
   );
   const lastEvent = useRef(latestRemoteEvent?.seq ?? 0);
   const conflict = useResolvedProgress(bookKey, (cfi) => {
@@ -176,6 +178,23 @@ function Comic({
   }
   const visible = spread(page, second, whole);
   const { start, partner, maybePair, paired, side, pages } = visible;
+  // A pair keeps the same layout when anchored at either page. At the end,
+  // use the last page as the bookmark, but only after both *visible* images
+  // have loaded. Dimensions in scans can come from a preload or a drag preview.
+  const finalPair = paired && partner === count;
+  useLayoutEffect(() => {
+    if (!finalPair) return;
+    const images = Array.from(stage.current!.querySelectorAll<HTMLImageElement>('[data-comic-page] img'));
+    const finish = () => {
+      if (images.length === 2 && images.every((img) => img.complete && img.naturalWidth > 0)) {
+        setLoc({ page: count, fraction: 0, second: false });
+      }
+    };
+    images.forEach((img) => img.addEventListener('load', finish));
+    finish();
+    return () => images.forEach((img) => img.removeEventListener('load', finish));
+  }, [finalPair, count, trim]);
+
   function pageUrl(n: number, variant = 'display') {
     return (
       comicPageUrl(bookKey, n - 1) +
@@ -334,7 +353,7 @@ function Comic({
     }
   }
   function flush() {
-    if (!scan || remote || conflict) return;
+    if (!scan || finalPair || remote || conflict) return;
     const cfi = encodeComicProgress(page, count, fraction);
     if (lastSaved.current === cfi) return;
     lastSaved.current = cfi;
@@ -364,7 +383,7 @@ function Comic({
     }
     const timer = window.setTimeout(flush, 250);
     return () => window.clearTimeout(timer);
-  }, [loc, scan, split, strip, remote, conflict]);
+  }, [loc, scan, split, strip, finalPair, remote, conflict]);
   useEffect(() => {
     if (!latestRemoteEvent || latestRemoteEvent.seq <= lastEvent.current) return;
     lastEvent.current = latestRemoteEvent.seq;
@@ -725,6 +744,7 @@ function Comic({
           {drawer === 'settings' ? (
             <>
               <ComicSettings prefs={prefs} edit={edit} />
+              <PreferenceConflicts group="books" fields={override.conflicts} book={book} />
               <p className="text-xs opacity-75" role="status">{override.message} 适配方式、缩放和背景仅在此浏览器生效。</p>
               {!strip && (
                 <label className="flex items-center justify-between text-sm">

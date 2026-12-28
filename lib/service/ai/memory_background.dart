@@ -35,9 +35,9 @@ typedef MemoryCheck = ({
 /// Explicitly local settings. Syncing a model choice or enabling ordinary
 /// chat must never authorize background requests on another installation.
 abstract final class MemoryBackground {
-  static String get _prefix =>
-      CloudAi.scopedKey('localReadingMemory.personal.background.');
-  static String get _config => '${_prefix}config';
+  static const _base = 'localReadingMemory.personal.background.';
+  static String get _prefix => CloudAi.receiptKey(_base);
+  static String get _config => CloudAi.scopedKey('${_base}config');
   static String get _usage => '${_prefix}usage';
   static String get _lastCheck => '${_prefix}lastCheck';
   static final _running = <CancelableLangchainRunner, String>{};

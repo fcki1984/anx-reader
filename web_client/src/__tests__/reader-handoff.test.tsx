@@ -143,7 +143,10 @@ it('does not navigate non-book or external evidence', () => {
     locator: 'volume/1.xhtml#s',
   };
   expect(canOpenCitation(c)).toBe(true);
-  for (const locator of ['', 'https://example.test', '//example.test', 'anx-note:item', 'txt:section:3']) {
+  for (const locator of [
+    '', 'https://example.test', '//example.test', 'anx-note:item', 'txt:section:3',
+    ' https://example.test', 'http\ns://example.test', '\\\\example.test',
+  ]) {
     expect(canOpenCitation({ ...c, locator })).toBe(false);
   }
 });

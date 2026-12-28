@@ -33,3 +33,26 @@ abstract class EpubWebViewController {
   /// Release or claim native browser keyboard focus (CEF). No-op on InApp.
   Future<void> setBrowserFocus(bool focus);
 }
+
+/// Safe target for input and completion callbacks while no page is attached.
+/// A lost Android renderer can't accept even a final clear-selection call.
+class DetachedEpubController implements EpubWebViewController {
+  const DetachedEpubController();
+
+  @override
+  Future<dynamic> evaluate(String source) async => null;
+  @override
+  Future<void> execute(String source) async {}
+  @override
+  Future<EpubJavaScriptResult> callAsyncJavaScript({
+    required String functionBody,
+  }) async =>
+      const EpubJavaScriptResult();
+  @override
+  void addJavaScriptHandler({
+    required String handlerName,
+    required EpubJavaScriptHandler callback,
+  }) {}
+  @override
+  Future<void> setBrowserFocus(bool focus) async {}
+}

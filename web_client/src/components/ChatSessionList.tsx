@@ -1,0 +1,403 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { Archive, Copy, Download, Pin, Search, Trash2 } from 'lucide-react';
+import { api, libraryStorageKey } from '../api/client';
+import { visibleMessages } from '../api/context';
+import type { AiChatMessage, AiSession, CloudBook, CloudServicesConfig } from '../api/types';
+import { triggerDownload } from '../reader/locators';
+import { SessionDetails } from './ConversationDetails';
+import { chatMarkdown, chatTags, SessionManagement, taggedChats } from './SessionManagement';
+
+type SessionFilter = 'all' | 'pinned' | 'book' | 'archived';
+type BookLabel = Pick<CloudBook, 'bookKey' | 'title'> & Partial<Pick<CloudBook, 'author'>>;
+
+export function SessionExports({
+  session,
+  path,
+  book,
+  disabled,
+  onStatus,
+}: {
+  session: AiSession;
+  path: AiChatMessage[];
+  book?: BookLabel;
+  disabled: boolean;
+  onStatus: (message: string) => void;
+}) {
+  const title = session.customTitle || session.title || 'AI伴读对话';
+  const content = () => chatMarkdown(session, path, book);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          triggerDownload(
+            `${title.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.md`,
+            content(),
+            'text/markdown;charset=utf-8',
+          )
+        }
+        className="flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[12px]"
+        style={{ borderColor: 'var(--anx-outline-variant)' }}
+        title="导出 Markdown"
+        disabled={disabled}
+      >
+        <Download size={13} />
+        导出当前分支
+      </button>
+      <button
+        type="button"
+        className="flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs"
+        disabled={disabled}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(content());
+            onStatus('已复制当前分支的 Markdown。');
+          } catch {
+            onStatus('无法写入剪贴板，请用“导出当前分支”保存。');
+          }
+        }}
+      >
+        <Copy size={13} />
+        复制当前分支
+      </button>
+    </>
+  );
+}
+
+function chapters(session: AiSession) {
+  return [
+    ...new Set(
+      session.messages.flatMap((m) =>
+        m.internal || m.role === 'system'
+          ? []
+          : (m.citations?.map((c) => c.chapter?.trim()).filter(Boolean) ?? []),
+      ),
+    ),
+  ];
+}
+
+export function ChatSessionList({
+  history,
+  books,
+  scopedBookKey,
+  activeSessionId,
+  activeRevision,
+  tip,
+  pinnedLabels,
+  config,
+  busy,
+  onSelect,
+  onRemoved,
+  onUpdated,
+}: {
+  history: UseQueryResult<{ sessions: AiSession[] }>;
+  books: BookLabel[];
+  scopedBookKey?: string;
+  activeSessionId: string;
+  activeRevision?: number;
+  tip?: number;
+  pinnedLabels?: string[];
+  config?: CloudServicesConfig;
+  busy: boolean;
+  onSelect: (session: AiSession) => void;
+  onRemoved: (ids: string[]) => void;
+  onUpdated?: (before: AiSession, revision: number, saved?: AiSession) => void;
+}) {
+  const client = useQueryClient();
+  const [library] = useState(() => libraryStorageKey('chat-maintenance'));
+  const [filter, setFilter] = useState<SessionFilter>('all');
+  const [searchText, setSearchText] = useState('');
+  const [filterBookKey, setFilterBookKey] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [status, setStatus] = useState('');
+  const [expanded, setExpanded] = useState('');
+  const bookMap = useMemo(() => new Map(books.map((b) => [b.bookKey, b])), [books]);
+  const scopedBook = scopedBookKey !== undefined;
+  const inScope = (s: AiSession) => !scopedBook || (s.bookKey === scopedBookKey && !s.archived);
+  const matchingSessions = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return (history.data?.sessions ?? []).filter((s) => {
+      if (!inScope(s)) return false;
+      if (filter === 'archived') {
+        if (!s.archived) return false;
+      } else {
+        if (s.archived || (filter === 'pinned' && !s.pinned)) return false;
+        if (filter === 'book' && (!s.bookKey || (filterBookKey && s.bookKey !== filterBookKey))) return false;
+      }
+      if (!q) return true;
+      if (
+        (s.customTitle || s.title || '').toLowerCase().includes(q) ||
+        (s.bookKey && bookMap.get(s.bookKey)?.title.toLowerCase().includes(q)) ||
+        chatTags(s).some((tag) => tag.toLowerCase().includes(q))
+      )
+        return true;
+      return s.messages.some(
+        (m) =>
+          !m.internal &&
+          m.role !== 'system' &&
+          ((m.content ?? '').toLowerCase().includes(q) ||
+            m.citations?.some((c) => c.chapter?.toLowerCase().includes(q))),
+      );
+    });
+  }, [history.data, scopedBookKey, filter, filterBookKey, searchText, bookMap]);
+  const filteredSessions = taggedChats(matchingSessions, tagFilter);
+  const refresh = () => void client.invalidateQueries({ queryKey: ['aiSessions'] });
+  const check = (s: AiSession) => {
+    if (library !== libraryStorageKey('chat-maintenance') || !inScope(s))
+      throw new Error('书库或会话已切换，请重新打开。');
+  };
+  const save = useMutation({
+    networkMode: 'always',
+    mutationFn: (s: AiSession) => {
+      check(s);
+      return api.upsertAiSession(s.id, s);
+    },
+    onSuccess: (result, s) => {
+      if (library === libraryStorageKey('chat-maintenance')) onUpdated?.(s, result.seq, result.session);
+    },
+    onSettled: refresh,
+  });
+  const remove = useMutation({
+    networkMode: 'always',
+    mutationFn: (s: AiSession) => {
+      check(s);
+      return api.deleteAiSession(s.id, s.revision ?? 0);
+    },
+    onSuccess: (_, s) => {
+      if (library === libraryStorageKey('chat-maintenance')) onRemoved([s.id]);
+    },
+    onSettled: refresh,
+  });
+  const mutating = save.isPending || remove.isPending;
+  const tabs: [SessionFilter, string][] = [
+    ['all', '最近'],
+    ['pinned', '置顶'],
+  ];
+  if (!scopedBook) tabs.push(['book', '按书'], ['archived', '归档']);
+
+  return (
+    <>
+      <div className="space-y-2 px-3 pb-3">
+        <div
+          className="flex items-center gap-2 rounded-full border px-3 py-1.5"
+          style={{ backgroundColor: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
+        >
+          <Search size={14} className="opacity-55" />
+          <input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            aria-label={scopedBook ? '搜索本书对话' : '搜索对话记录'}
+            placeholder={scopedBook ? '搜索标题、章节、正文或标签…' : '搜索对话记录…'}
+            className="min-w-0 w-full bg-transparent text-[12.5px] outline-none"
+          />
+        </div>
+        <div
+          className={`grid ${scopedBook ? 'grid-cols-2' : 'grid-cols-4'} gap-1 rounded-xl p-0.5 text-[11.5px]`}
+          style={{ backgroundColor: 'var(--anx-surface)' }}
+        >
+          {tabs.map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              aria-pressed={filter === val}
+              onClick={() => {
+                setFilter(val);
+                setTagFilter('');
+              }}
+              className="rounded-lg py-1 font-medium"
+              style={{
+                backgroundColor: filter === val ? 'var(--anx-primary-container)' : 'transparent',
+                color: filter === val ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface-variant)',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {filter === 'book' && !scopedBook && (
+          <select
+            aria-label="按对话关联书籍筛选"
+            value={filterBookKey}
+            onChange={(e) => setFilterBookKey(e.target.value)}
+            className="w-full rounded-xl border px-2.5 py-1.5 text-[12px] outline-none"
+            style={{ backgroundColor: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
+          >
+            <option value="">全部关联书籍</option>
+            {books.map((b) => (
+              <option key={b.bookKey} value={b.bookKey}>
+                {b.title}
+              </option>
+            ))}
+          </select>
+        )}
+        <SessionManagement
+          sessions={matchingSessions}
+          filter={tagFilter}
+          onFilter={setTagFilter}
+          allowClear={!scopedBook && filter === 'all' && !tagFilter && !searchText.trim()}
+          busy={busy || history.isFetching || history.isError || mutating}
+          onRemoved={onRemoved}
+        />
+        {(save.isError || remove.isError) && (
+          <p role="alert" className="text-xs">
+            未确认修改，请刷新列表后核对。
+          </p>
+        )}
+        {status && (
+          <p role="status" className="text-xs">
+            {status}
+          </p>
+        )}
+      </div>
+      <div className={`${scopedBook ? 'min-h-28' : 'min-h-0'} flex-1 space-y-1.5 overflow-y-auto px-3 pb-4`}>
+        {history.isError ? (
+          <button type="button" onClick={() => void history.refetch()}>
+            对话加载失败，点击重试
+          </button>
+        ) : history.isPending ? (
+          '正在读取对话…'
+        ) : filteredSessions.length === 0 ? (
+          <div className="px-2 py-8 text-center text-[12.5px] opacity-60">
+            暂无匹配对话，点击「新对话」开启伴读
+          </div>
+        ) : (
+          filteredSessions.map((s) => {
+            const active = s.id === activeSessionId;
+            const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
+            const title = s.customTitle || s.title || '新对话';
+            const stale = active && !!scopedBook && activeRevision !== s.revision;
+            const disabled = !!s.readOnly || (active && busy) || mutating || stale;
+            const pin = s.pinned ? '取消置顶' : '置顶';
+            const removeSession = () => {
+              if (window.confirm('删除这条对话及其所有分支？其他已连接的设备也会移除它。')) remove.mutate(s);
+            };
+            return (
+              <div
+                key={s.id}
+                data-chat-session={s.id}
+                onClick={() => onSelect(s)}
+                className="group cursor-pointer rounded-xl border px-3 py-2.5 transition-colors"
+                style={{
+                  backgroundColor: active ? 'var(--anx-primary-container)' : 'var(--anx-surface)',
+                  borderColor: active ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
+                }}
+              >
+                <div className="flex items-start justify-between gap-1.5">
+                  <button
+                    type="button"
+                    aria-current={active}
+                    className="line-clamp-1 min-w-0 text-left font-medium text-[13px] [overflow-wrap:anywhere]"
+                  >
+                    {s.pinned && <Pin size={11} className="mr-1 inline" />}
+                    {title}
+                  </button>
+                  {scopedBook ? (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded px-2 text-xs underline"
+                      aria-label={'管理会话 ' + title}
+                      aria-expanded={expanded === s.id}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setStatus('');
+                        setExpanded(expanded === s.id ? '' : s.id);
+                      }}
+                    >
+                      {expanded === s.id ? '收起' : '更多'}
+                    </button>
+                  ) : (
+                    <div
+                      onClick={(event) => event.stopPropagation()}
+                      className="flex shrink-0 items-center gap-0.5 md:opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                    >
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        title={pin}
+                        onClick={() => save.mutate({ ...s, pinned: !s.pinned })}
+                        className="rounded p-1 hover:bg-black/10"
+                      >
+                        <Pin size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        title={s.archived ? '取消归档' : '归档'}
+                        onClick={() => save.mutate({ ...s, archived: !s.archived })}
+                        className="rounded p-1 hover:bg-black/10"
+                      >
+                        <Archive size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        title="删除"
+                        onClick={removeSession}
+                        className="rounded p-1 text-red-500 hover:bg-red-500/10"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] opacity-70">
+                  <span className="truncate">
+                    {scopedBook
+                      ? chapters(s).join(' · ') ||
+                        s.messages.find((m) => m.role === 'user' && !m.internal)?.content
+                      : book
+                        ? `《${book.title}》`
+                        : '自由伴读'}
+                  </span>
+                  <span className="truncate">
+                    {chatTags(s).join(' · ') || s.messages.filter((m) => !m.internal).length + ' 条'}
+                  </span>
+                </div>
+                {scopedBook && expanded === s.id && (
+                  <div
+                    className="mt-2 flex cursor-default flex-wrap items-center gap-x-3 gap-y-2 text-sm"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {stale && <small role="alert">会话已更新，请点击标题重新打开。</small>}
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => save.mutate({ ...s, pinned: !s.pinned })}
+                    >
+                      {pin}
+                    </button>
+                    <SessionDetails
+                      session={s}
+                      config={config}
+                      tip={active ? tip : undefined}
+                      pinnedLabels={active ? (pinnedLabels ?? []) : []}
+                      disabled={busy || stale || mutating}
+                      onSave={(next) => save.mutateAsync(next)}
+                      onRevision={(seq) => onUpdated?.(s, seq)}
+                    />
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      className="text-red-600"
+                      onClick={removeSession}
+                    >
+                      删除
+                    </button>
+                    <SessionExports
+                      session={s}
+                      book={book}
+                      path={visibleMessages(s.messages, active ? tip : undefined)}
+                      disabled={stale || busy}
+                      onStatus={setStatus}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+}

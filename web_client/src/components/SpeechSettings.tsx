@@ -1,3 +1,4 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useState } from 'react';
 import { SpeechVoicePicker } from '../reader/SpeechVoicePicker';
 import { browserVoice, saveBrowserVoice, SpeechPreview } from '../reader/TtsControlBar';
@@ -75,6 +76,7 @@ export function SpeechSettings({
           保存
         </button>
       </div>
+      <PreferenceConflicts group="narration" fields={narration.conflicts} />
       <label className="block">
         朗读模式
         <select

@@ -1,15 +1,20 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { api, authChangeKey, libraryChangeEvent } from '../api/client';
+import { api, authChangeKey, libraryChangeEvent, libraryStorageKey } from '../api/client';
 import {
   cancelCompression,
   compressionDefaults,
+  compressionPaused,
+  compressionStatus,
   compressionTurn,
   preparedSummary,
   recalledTurns,
   requestCompression,
+  resetSessionCompression,
   saveCompression,
 } from '../api/compaction';
-import type { AiSession } from '../api/types';
+import type { AiSession, CloudServicesConfig } from '../api/types';
+import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
+import { clearBranchSummary, compressBranch, modelContext, visibleMessages } from '../api/context';
 
 const session: AiSession = {
   id: 'chat',
@@ -171,4 +176,168 @@ it('cancels the previous revision when a new question is committed and ignores d
   expect(stopped).toHaveLength(2);
   expect(stopped[0].aborted).toBe(true);
   expect(stopped[1].aborted).toBe(false);
+});
+
+it('pauses only this session, persists pause, and never starts a job for an obsolete answer', async () => {
+  saveCompression(settings);
+  const send = vi.spyOn(api, 'compressAiContext').mockResolvedValue(result);
+  const first = compressionTurn('chat', {}, 3);
+  resetSessionCompression('chat', true);
+  expect(compressionPaused('chat')).toBe(true);
+  expect(compressionPaused('other')).toBe(false);
+  first.done(receipt);
+  const paused = compressionTurn('chat', {}, 3);
+  expect(paused.recall).toBeDefined();
+  paused.done(receipt);
+  expect(send).not.toHaveBeenCalled();
+  expect((await requestCompression('chat', 42, -1, { messageId: 'last' })).skipped).toBe(true);
+  compressionTurn('other', {}, 3).done(receipt);
+  expect(send).toHaveBeenCalledOnce();
+  resetSessionCompression('chat', false);
+  expect(send).toHaveBeenCalledOnce();
+  compressionTurn('chat', {}, 3).done(receipt);
+  await vi.waitFor(() => expect(preparedSummary(session, 3)).toBeDefined());
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('clear rejects pending, finished, and delayed results across tabs without copying a transcript', async () => {
+  saveCompression(settings);
+  const send = vi.spyOn(api, 'compressAiContext').mockResolvedValue(result);
+  compressionTurn('chat', {}, 3).done(receipt);
+  await vi.waitFor(() => expect(preparedSummary(session, 3)).toBeDefined());
+  const key = libraryStorageKey('autoCompact-session-v1.chat');
+  localStorage.setItem(key, 'active.otherTab');
+  expect(preparedSummary(session, 3)).toBeUndefined(); // storage event hasn't run yet
+  window.dispatchEvent(new StorageEvent('storage', { key }));
+  let finish!: (data: typeof result) => void;
+  send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  compressionTurn('chat', {}, 3).done(receipt);
+  const write = vi.spyOn(api, 'upsertAiSession');
+  await clearBranchSummary(session, 3);
+  finish(result);
+  await Promise.resolve();
+  expect(preparedSummary(session, 3)).toBeUndefined();
+  expect(write).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toContain('background summary');
+  expect(JSON.stringify(localStorage)).not.toContain('previous text');
+});
+
+it('peer invalidation cancels the exact active job and a delayed manual result cannot commit', async () => {
+  saveCompression(settings);
+  const calls: string[] = [];
+  let pending!: (r: Response) => void;
+  let signal!: AbortSignal;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    if (url.endsWith('stop')) return Response.json({ ok: true });
+    signal = init.signal!;
+    return new Promise<Response>((resolve) => {
+      pending = resolve;
+    });
+  });
+  const write = vi.spyOn(api, 'upsertAiSession');
+  const attempt = compressBranch(session, 3, { rebuild: true, configRevision: 9 });
+  const key = libraryStorageKey('autoCompact-session-v1.chat');
+  localStorage.setItem(key, 'active.any-new-token');
+  window.dispatchEvent(new StorageEvent('storage', { key }));
+  expect(signal.aborted).toBe(true);
+  expect(calls).toEqual(['/api/ai/compress', '/api/ai/compress/stop']);
+  pending(Response.json(result));
+  await expect(attempt).rejects.toThrow('已取消');
+  expect(write).not.toHaveBeenCalled();
+  expect(compressionStatus(session, 3).failed).toBe(false);
+});
+
+it('clear is conditional on a matching assistant boundary and leaves other branches untouched', async () => {
+  const source = { ...session, contextSummary: { throughId: 'last', text: 'private' } };
+  const write = vi.spyOn(api, 'upsertAiSession').mockRejectedValue(new Error('stale'));
+  await clearBranchSummary(source, 4);
+  expect(write).not.toHaveBeenCalled();
+  const sibling = visibleMessages(source.messages, 4);
+  expect(modelContext(sibling, source.contextSummary)).toEqual(modelContext(sibling));
+  expect(modelContext(sibling, { throughId: 'second', text: 'invalid' })).toEqual(modelContext(sibling));
+  await expect(clearBranchSummary(source, 3)).rejects.toThrow('stale');
+  expect(write).toHaveBeenCalledWith('chat', { ...source, contextSummary: null });
+  expect(source.contextSummary.text).toBe('private');
+  expect(source.messages).toHaveLength(5);
+  expect(canCompress(sibling)).toBe(true);
+  expect(canCompress(sibling.slice(2))).toBe(false);
+  expect(compressionSize(sibling, { throughId: 'first', text: 'abc中🚂' })).toBe(27);
+});
+
+it('manual generation is explicit, pins the shown configuration and rejects an answer from a sibling', async () => {
+  const calls: unknown[] = [];
+  vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)));
+    return Response.json({ ...result, throughId: 'sibling' });
+  });
+  const write = vi.spyOn(api, 'upsertAiSession');
+  resetSessionCompression(session.id, true);
+  expect(calls).toEqual([]);
+  await expect(compressBranch(session, 3, { configRevision: 7, rebuild: true })).rejects.toThrow('此分支');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({
+    automatic: false,
+    rebuild: true,
+    configRevision: 7,
+    revision: 42,
+    tip: 3,
+  });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('can clear with storage full, using the new revision to reject a stale peer write', async () => {
+  const source = { ...session, contextSummary: { throughId: 'first', text: 'summary' } };
+  const write = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('storage full', 'QuotaExceededError');
+  });
+  await clearBranchSummary(source, 3);
+  expect(write).toHaveBeenCalledWith('chat', { ...source, contextSummary: null });
+  await clearBranchSummary(session, 3);
+  expect(write).toHaveBeenLastCalledWith('chat', session);
+});
+
+it('shows the scene or explicit compression model and the separate conversation budget without fallback', () => {
+  const config: CloudServicesConfig = {
+    translate: {
+      provider: 'ai',
+      sourceLang: 'auto',
+      targetLang: 'zh',
+      baseUrl: '',
+      region: '',
+      defaultMode: 'off',
+      stackedMobile: false,
+    },
+    tts: { engine: 'browser', baseUrl: '', model: '', voice: '', speed: 1 },
+    ai: {
+      activeProviderId: 'p',
+      scenes: { chat: { id: 'p', model: 'scene' } },
+      providers: [
+        {
+          id: 'p',
+          name: 'P',
+          model: 'default',
+          models: ['default', 'scene', 'manual'],
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8137',
+          protocol: 'openai',
+          contextLimit: 8000,
+          modelContextLimits: { scene: 4096 },
+          modelProtocols: { manual: 'responses' },
+        },
+      ],
+    },
+  };
+  expect(compressionRoute(config, {}, settings)).toEqual({ model: 'P · scene', budget: 4096 });
+  const select = { ...settings, route: '["p","manual"]', target: '["http://127.0.0.1:8137","responses"]' };
+  expect(compressionRoute(config, {}, select)).toEqual({ model: 'P · manual', budget: 4096 });
+  expect(compressionRoute(config, { providerId: 'p', model: 'default' }, select).budget).toBe(8000);
+  expect(compressionRoute(config, { providerId: 'missing' }, select).model).toBeUndefined();
+  expect(compressionRoute(config, {}, { ...select, target: '["other","openai"]' }).model).toBeUndefined();
 });

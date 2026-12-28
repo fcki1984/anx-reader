@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { api, libraryStorageKey } from '../api/client';
+import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
 import {
@@ -13,6 +14,7 @@ import type { FoliateBridge, FoliateTranslationMode as Mode } from './foliateBri
 
 type Resume = 'manual' | 'cached' | 'automatic';
 type Session = {
+  provider?: string;
   sourceLang?: string;
   targetLang?: string;
   mode: Mode;
@@ -38,6 +40,7 @@ export function restoredTranslation(raw: string | null, profile?: Profile): Sess
       ...result,
       mode,
       scope: profile.scope,
+      provider: profile.provider,
       resume: saved.resume,
       cachedOnly: mode !== 'off' && saved.resume === 'cached',
     };
@@ -57,6 +60,8 @@ export function useBookTranslation(
   const [session, setSession] = useState(off);
   const current = useRef(off);
   const [profile, setProfile] = useState<Profile>();
+  const aiEnabled = useSceneEnabled('translate');
+  const disabled = !aiEnabled && profile?.provider === 'ai';
   const bookPrefs = useBookPreferences(book);
   const shared = useSharedPreferences('translation');
   const { sourceLang, targetLang } = languageOverrides(shared.values);
@@ -192,6 +197,7 @@ export function useBookTranslation(
       ...session,
       mode,
       scope: profile?.scope ?? '',
+      provider: profile?.provider,
       sourceLang,
       targetLang,
       stacked,
@@ -230,6 +236,7 @@ export function useBookTranslation(
       ...session,
       resume,
       scope: profile.scope,
+      provider: profile.provider,
       sourceLang,
       targetLang,
       ...(stop ? { mode: 'off' as const, cachedOnly: false } : {}),
@@ -251,9 +258,12 @@ export function useBookTranslation(
     }
   };
   return {
+    bookConflicts: bookPrefs.conflicts,
+    conflicts: shared.conflicts,
     session: { ...session, stacked },
     current,
     profile,
+    disabled,
     choose,
     setStacked,
     setResume,
@@ -261,8 +271,8 @@ export function useBookTranslation(
     clear,
     preferred,
     fullService,
-    message: blocked
-      ? '翻译偏好有冲突，请先在手机或电脑上处理。'
+    message: disabled ? sceneOff('translate') : blocked
+      ? '翻译偏好有不同版本，核对后可继续使用。'
       : shared.failed
         ? '无法核对翻译设置，请联网后重试。'
         : bookPrefs.message,

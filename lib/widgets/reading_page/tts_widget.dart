@@ -1,5 +1,7 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -29,9 +31,12 @@ class _TtsWidgetState extends State<TtsWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<TtsStateEnum>(
-      valueListenable: TtsHandler().ttsStateNotifier,
-      builder: (context, ttsState, child) {
+    final playback = TtsHandler().ttsStateNotifier;
+    return ListenableBuilder(
+      listenable: Listenable.merge([playback, Prefs(), CloudServiceProfile.changes]),
+      builder: (context, child) {
+        final ttsState = playback.value;
+
         Widget volume() {
           return Row(
             children: [

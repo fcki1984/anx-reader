@@ -1,6 +1,6 @@
 # Anx Reader 2.1 自托管与恢复
 
-容器运行 Dart 服务、网页和阅读引擎。手机和电脑仍可独立使用本机库。云端不依赖 WebDAV 或 Manager。旧目录仅用作一次性迁入来源。以下命令使用同一个 Compose 项目，路径为示例。从旧库切换前，请先使用独立副本演练。
+容器运行 Dart 服务、网页和阅读引擎。手机和电脑也可以独立使用本机库。以下命令使用同一个 Compose 项目，路径为示例。
 
 ## 1. 初始化一个新库
 
@@ -12,46 +12,36 @@ docker compose -p anx-cloud build
 docker compose -p anx-cloud run --rm anx-cloud init-auth
 ```
 
-妥善保存只显示一次的主密码。已有书库请勿重新初始化。恢复灾备时直接转到第 4 节。容器使用 UID 和 GID 65532，需能读取迁入源、写入目标卷和备份目录。默认数据根目录为 `/data`。
+妥善保存只显示一次的主密码。已有书库请勿重新初始化。恢复灾备时直接转到第 3 节。容器使用 UID 和 GID 65532，需能写入目标卷和备份目录。默认数据根目录为 `/data`。
 
-容器自带文字提取、中文和英文 OCR，识别在本机运行。服务默认不会下载模型。若要在会话中使用本地语义检索，可以把客户端已校验的 `model.onnx`、`tokenizer.json` 放入只读模型卷的 `bge` 或 `e5` 子目录，并为 Compose 设置 `ANX_LOCAL_ENCODER=bge` 或 `e5`。启动检查两份文件是否存在，实际运行时再核对[摘要](../../server/tool/semantic_search.py)。云端没有模型时使用关键词检索。请单独备份所用模型、部署配置和反代文件。
+容器自带文字提取、中文和英文 OCR，识别在本机运行。服务不会自动下载嵌入模型。可将客户端对应版本的 `model.onnx` 和 `tokenizer.json` 放入只读模型卷的 `bge` 或 `e5` 子目录，两款可同时安装。Compose 会从 `/models` 查找。在「设置 → 服务 → 本地嵌入模型」中也可主动导入已下载的两个文件，服务器按[文件大小及摘要](../../server/lib/search/semantic_model.dart)校验后保存到数据目录下的 `search-models`。反向代理须允许这一请求通过，较大的 E5 文件合计约 129.1 MiB。只读卷优先，网页只能移除当前库自己安装的副本。也可在网页点击「从 Hugging Face 下载」并确认。此操作由服务器访问 Xenova 的固定版本和官方分发地址，下载支持暂停、续传及清理未完成的文件。网络受限时使用前述离线方式。
+
+明确选择一款后，按本书、多选或全库建立语义索引。每批可选 2、4、8、16 段，默认 4 段。默认只用关键词。已有的 `ANX_LOCAL_ENCODER=bge` 或 `e5` 可提供初始选择，网页保存的选择优先。索引按本库、恢复代次、原件和模型隔离，保存在主数据库旁的 `.semantic` 文件中，包含原文片段和向量，须与书库同等保护。模型文件与可重建的语义索引不在书库备份内。请单独保留模型、部署配置和反代文件，恢复后重新建索引。
+
+RapidOCR 可在网页「文字识别」中按需安装。确认后由服务器从 `files.pythonhosted.org` 获取固定版本 1.4.4，保存在 `/data/models/rapidocr-1.4.4.whl`。离线部署也可按[固定下载地址及校验值](../../server/lib/storage/rapid_ocr.dart)事先放入数据卷，文件大小应为 14,915,192 字节。工作进程校验后只读取两个 ONNX 模型，不安装 Python 包。扫描页在云库所在机器处理。远程 AI 或 MinerU 需另行选择，互不替代。
+
+自 2.1.1 起，网页「设置 → AI」中的模型与「设置 → 服务」中的翻译、朗读、搜索、MinerU 对同一云库生效。已连接的手机、电脑在下一次同步后按已开启的偏好组使用云库服务。原先在客户端配置的本机服务仍保留，可到「设置 → 同步 → 云库服务」改成「仅用本机配置」。AI、朗读、搜索、翻译与 MinerU 的密钥由服务器保管，不会明文同步到客户端。登录和同步不会自动开放联网、工具或自动调用权限。新旧客户端同时使用时，2.1.0 仍需手动选择云库服务。
 
 生产环境仅通过 HTTPS 登录。若需要按来源限制登录失败次数，令代理覆盖 `X-Real-IP`，并把容器直接看到的宿主机网关地址单独赋给 `ANX_TRUSTED_PROXY`，不能填客户端地址或一段网段。服务只接受来自这一地址的覆盖值。未配置时按直接连接的 IP 计数。
 
-## 2. 可选的一次性迁入
-
-先停掉旧库写入或取一致的独立快照。仅挂载副本，保留原库。目标须为尚无用户数据的库。不要把本机 ZIP 和旧目录依次覆盖进同一目标。
-
-```bash
-docker compose -p anx-cloud run --rm \
-  -v /srv/anx-source/anx:/import_src:ro \
-  anx-cloud import --from-anx-dir /import_src --dry-run
-```
-
-如需迁入 2.0.17 的本机 ZIP，将上面及下面的挂载改为 `-v /srv/anx-source:/import_src:ro`，并将路径选项改为 `--from-local-backup /import_src/AnxReader-Backup.zip`。也可以指定解压目录。ZIP 需要临时解压空间。它只含当时导出的内容，通常没有 AI 会话、聊天附图及仅在远端保存的书籍。旧设备的权限和服务密钥不随普通设置带入。
-
-预览不打开目标库。核对书名、总秒数、笔记、会话、分类数量、退役设备、`warnings`、`missingBookFiles` 和 `missingCoverFiles`。有错误先处理再预览。仅有进度和书目的旧漫画会标记「缺原件」，备份清单会单列这些记录。后来导入相同内容的 CBZ 即可补齐，保留原进度。其他缺少原件的书请先补齐再生成整库灾备。忽略 `--confirm` 永远只预览。
-
-确认时使用这一次报告里的 64 位 `fingerprint`。重新读取源后指纹不同会停止。建议使用默认复制，便于两边独立保留。仅永久只读且同一文件系统的源才适合 `--link-mode hardlink`，修改硬链接任一端会影响另一端。无法链接时回退到复制，ZIP 始终复制。
-
-```bash
-docker compose -p anx-cloud run --rm \
-  -v /srv/anx-source/anx:/import_src:ro \
-  anx-cloud import --from-anx-dir /import_src --confirm "$FINGERPRINT"
-```
-
-核对 `applied` 为真。重复提交相同输入返回 `alreadyApplied`，不会重新覆盖书架。写入中断后，先重新预览再用同一目标重试。大文件可能已经保存，未完成的数据库事务不会发布部分书目。
-
-## 3. 启动与检查
+## 2. 启动与检查
 
 ```bash
 docker compose -p anx-cloud up -d
 curl --fail --silent --show-error http://127.0.0.1:8080/api/health
 ```
 
-示例只绑定本机端口。配置 [Nginx HTTPS 反代](nginx.conf.example) 后，从浏览器登录，抽查几本书的正文、封面、阅读进度、时长、想法、对话和可用附件。核对跨设备续读及空机恢复前保留旧库的独立副本。
+示例只绑定本机端口。配置 [Nginx HTTPS 反代](nginx.conf.example) 后，从浏览器用主密码登录，导入一本书。要在手机和电脑上续读，在客户端「设置 → 同步 → 连接云书库」填写站点地址、密码和设备名，查看云书库后选择下次启动时打开它。
 
-## 4. 备份与换机恢复
+也可以从服务器上的单个文件导入书籍。以下示例把宿主机目录只读挂载到容器内。
+
+```bash
+docker compose -p anx-cloud run --rm \
+  -v /srv/books:/books:ro \
+  anx-cloud import-file --file /books/sample.epub
+```
+
+## 3. 备份与换机恢复
 
 网页「立即 SQLite 热备份」和命令行 `backup` 只保存数据库。**整库恢复请在服务器执行 `backup --to`。** 使用可信的私有目录，不要把备份置于网站根目录。备份包含登录配置和用于解密服务配置的密钥，清单校验文件完整性，不加密备份。建议在受保护的独立磁盘另存一份。
 
@@ -74,6 +64,6 @@ docker compose -p anx-cloud run --rm \
   anx-cloud --data-dir /data/restored-01 restore --from /recovery/snapshot-01
 ```
 
-校验通过才会出现 `/data/restored-01`。缺件、清单不全、文件内容变化、服务密钥不匹配或目标已存在时停止。恢复成功后，给本目录的 `.env` 新增或更新一行 `ANX_DATA_DIR=/data/restored-01`，保留其他配置。再次按第 3 节启动。确认服务所用目录，可运行 `docker compose -p anx-cloud config`。保留书库身份，首次打开生成新的恢复代次，各端须重新登录。确认本机待传修改前不要清除旧副本。
+校验通过才会出现 `/data/restored-01`。缺件、清单不全、文件内容变化、服务密钥不匹配或目标已存在时停止。恢复成功后，给本目录的 `.env` 新增或更新一行 `ANX_DATA_DIR=/data/restored-01`，保留其他配置。再次按第 2 节启动。确认服务所用目录，可运行 `docker compose -p anx-cloud config`。保留书库身份，首次打开生成新的恢复代次，各端须重新登录。确认本机待传修改前不要清除旧副本。
 
 如需回到原卷，先停止容器，把 `ANX_DATA_DIR` 改回原值后重启。恢复期间产生的修改留在所选库中，两边不会自动互相覆盖。

@@ -1,0 +1,128 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { libraryStorageKey } from '../api/client';
+import type { AiProviderConfig, CloudServicesConfig } from '../api/types';
+import { conversationTools } from '../components/ReadingTools';
+import { forgetToolPermissions, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
+import { testDraft } from '../components/ProviderDetails';
+
+const provider: AiProviderConfig = {
+  id: 'p',
+  name: 'mock',
+  model: 'reader',
+  models: ['fast'],
+  baseUrl: 'https://mock.invalid/v1',
+  protocol: 'openai',
+  modelProtocols: { fast: 'responses' },
+  hasApiKey: true,
+  apiKeys: [
+    { id: 'a', enabled: true, hasApiKey: true },
+    { id: 'off', enabled: false, hasApiKey: true },
+  ],
+};
+
+afterEach(() => {
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('probes one explicitly enabled key at a pinned destination and omits unrelated credentials', () => {
+  const check = (patch: Partial<AiProviderConfig>) => testDraft({ ...provider, ...patch }, provider, 'fast');
+  expect(check({})).toEqual({
+    model: 'fast',
+    baseUrl: provider.baseUrl,
+    protocol: 'openai',
+    modelProtocol: 'responses',
+    savedSlot: 'primary',
+  });
+  expect(check({ primaryEnabled: false })?.savedSlot).toBe('a');
+  expect(
+    check({ primaryEnabled: false, apiKeys: [{ id: 'off', enabled: true, hasApiKey: true }] }),
+  ).toBeUndefined();
+  expect(check({ apiKey: 'draft', apiKeys: [{ id: 'k', enabled: true, key: 'unused' }] })?.key).toBe('draft');
+  expect(
+    check({ primaryEnabled: false, apiKey: 'stopped', apiKeys: [{ id: 'k', enabled: true, key: 'new' }] })
+      ?.key,
+  ).toBe('new');
+  expect(check({ enabled: false, apiKey: 'unused' })).toBeUndefined();
+  expect(check({ baseUrl: 'https://other.invalid' })).toBeUndefined();
+  expect(check({ modelProtocols: { fast: 'anthropic' } })).toBeUndefined();
+  expect(check({ protocol: 'anthropic' })).toBeUndefined();
+  expect(check({ baseUrl: provider.baseUrl + '?auth=bad', apiKey: 'unused' })).toBeUndefined();
+  expect(check({ models: [] })).toBeUndefined();
+});
+
+it('book retrieval pins the selected model, address and effective protocol, without enabling web', () => {
+  const config = (patch: Partial<AiProviderConfig>) =>
+    ({ ai: { providers: [{ ...provider, ...patch }] } }) as CloudServicesConfig;
+  const bookAgent = JSON.stringify(['p', 'fast', provider.baseUrl, 'responses']);
+  const selected = { searchBook: true, bookAgent };
+  expect(conversationTools(selected, config({}))).toEqual({
+    searchBook: true,
+    bookAgent: JSON.stringify(['p', 'fast']),
+    bookTarget: JSON.stringify([provider.baseUrl, 'responses']),
+  });
+  for (const stale of [
+    config({ models: [] }),
+    config({ available: false }),
+    config({ baseUrl: 'https://other.invalid' }),
+    config({ modelProtocols: { fast: 'openai' } }),
+    undefined,
+  ])
+    expect(conversationTools(selected, stale)).toEqual(expect.stringContaining('子代理'));
+});
+
+it('a browser denial overrides saved or transient choices and thoughts never inherit positive defaults', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('main'));
+  const defaults = libraryStorageKey('tool-defaults-v1');
+  const session = libraryStorageKey('chat-tools-v1.test');
+  localStorage.setItem(
+    defaults,
+    JSON.stringify({ calculator: true, search_book: true, search_web: true, current_time: false }),
+  );
+  localStorage.setItem(session, JSON.stringify({ calculator: false, current_time: true, search_web: true }));
+  let state!: ToolPermissions;
+  function Reader({ thought = false }: { thought?: boolean }) {
+    state = useToolPermissions(thought ? '' : 'test', { book: true, thought });
+    return state.controls;
+  }
+  try {
+    act(() => root.render(<Reader />));
+    expect(state.options.grants).toEqual([]);
+    expect(state.options.searchBook).toBe(true);
+    expect(state.options.webSearch).toBeUndefined();
+    act(() =>
+      state.change({ ...state.options, grants: ['calculator'], webSearch: 'https://search.invalid' }),
+    );
+    expect(state.options.grants).toEqual(['calculator']);
+    expect(localStorage.getItem(session)).not.toContain('search.invalid');
+    act(() => {
+      localStorage.setItem(
+        defaults,
+        JSON.stringify({ calculator: false, search_web: false, search_book: true }),
+      );
+      window.dispatchEvent(new Event('storage'));
+    });
+    expect(state.options.grants).toEqual(['current_time']);
+    expect(state.options.webSearch).toBeUndefined();
+    act(() => forgetToolPermissions(['test']));
+    expect(localStorage.getItem(session)).toBeNull();
+    expect(state.options.grants).toEqual([]);
+    act(() => root.render(<Reader key="thought" thought />));
+    expect(state.options.searchBook).toBe(false);
+    expect(state.options.grants).toEqual([]);
+    act(() => state.change({ ...state.options, searchBook: true }));
+    expect(state.options.searchBook).toBe(true);
+    act(() => {
+      localStorage.setItem(defaults, 'broken');
+      window.dispatchEvent(new Event('storage'));
+    });
+    expect(state.allOff).toBe(true);
+    expect(state.options.searchBook).toBe(false);
+  } finally {
+    act(() => root.unmount());
+  }
+});

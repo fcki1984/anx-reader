@@ -4,6 +4,7 @@ import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/widgets/ai/cloud_model_choices.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -323,12 +324,17 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
 
   Future<void> _choose(BuildContext context) async {
     final l = L10n.of(context);
-    final choices = {
-      for (final p in loadAiProviders())
-        if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
-          for (final model in p.availableModels)
-            AiRoute(providerId: p.id, model: model): '${p.title} · $model',
-    };
+    final scope = CloudAi.scope;
+    final recommendation = cloudOptionalRoute('memory');
+    final choices = cloudModelChoices(
+        l,
+        {
+          for (final p in loadAiProviders())
+            if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
+              for (final model in p.availableModels)
+                AiRoute(providerId: p.id, model: model): '${p.title} · $model',
+        },
+        recommendation);
     final route = await showDialog<AiRoute>(
       context: context,
       builder: (ctx) => SimpleDialog(
@@ -346,9 +352,19 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
         ],
       ),
     );
-    if (route != null && route != MemoryBackground.route) {
-      await MemoryBackground.configure(route, enabled: false);
+    if (route == null ||
+        scope != CloudAi.scope ||
+        route == MemoryBackground.route) {
+      return;
     }
+    if (route == recommendation && cloudOptionalRoute('memory') != route) {
+      return;
+    }
+    await MemoryBackground.configure(route,
+        enabled: false,
+        effort: route == recommendation
+            ? cloudOptionalEffort('memory')
+            : AiReasoningEffort.auto);
   }
 
   Future<void> _editRules(BuildContext context) async {

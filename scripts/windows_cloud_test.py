@@ -13,8 +13,8 @@ import tempfile
 import time
 import zipfile
 
-from upgrade_fixture import check, DATE, png, TOPIC
-from upgrade_cloud_fixture import (
+from install_fixture import check, DATE, png, report_reader_fault
+from install_cloud_fixture import (
     check_empty_hub, progress_received, read_json, require, rows, scope_for, temporary_hub, trace, wait,
 )
 
@@ -47,7 +47,6 @@ def check_empty(root, info, hub):
     for table in ("tb_books", "tb_notes", "tb_reading_time"):
         require(not rows(db, f"SELECT 1 FROM {table} LIMIT 1"), f"Unexpected data in {table}")
     check_empty_hub(hub)
-    require(not list((cloud / "databases/topic_readings").glob("*.json")), "Copied local saved readings")
     require(not any((cloud / "file").iterdir()), "Original was copied without selection")
     check(root, 3)
     print("PASS empty cloud on device and server, original untouched", flush=True)
@@ -85,7 +84,10 @@ class Reader:
         time.sleep(0.8)
 
     def alive(self):
-        require(self.process.poll() is None, "Installed reader exited unexpectedly")
+        # PowerShell owns the first process. Later launches use subprocess.Popen.
+        running = (self.process.poll() is None if hasattr(self.process, "poll")
+                   else self.process.is_running())
+        require(running, "Installed reader exited unexpectedly")
 
     def find_window(self):
         self.alive()
@@ -121,9 +123,13 @@ class Reader:
     def named(nodes, label):
         for node in nodes:
             raw = node.element_info.name or ""
+            # Icon-only buttons can expose their tooltip as UIA HelpText.
+            if not raw:
+                element = getattr(node.element_info, "element", None)
+                raw = getattr(element, "CurrentHelpText", "") or ""
             labels = [" ".join(raw.split()), *(line.strip() for line in raw.splitlines())]
             if any(name == label or name.startswith((label + " ", label + ",")) or
-                   (label in ("Cloud connection enabled", "Services • Skills") and label in name)
+                   (label == "Cloud connection enabled" and label in name)
                    for name in labels):
                 return node
 
@@ -175,25 +181,6 @@ class Reader:
                 win32clipboard.EmptyClipboard()
             finally:
                 win32clipboard.CloseClipboard()
-
-    def saved_reading(self):
-        self.click("Settings")
-        # The rail also contains "AI". Use the settings tile's own subtitle.
-        sync = self.element("Sync")
-        if not self.find("Services • Skills"):
-            self.foreground()
-            point = sync.rectangle().mid_point()
-            mouse.scroll(coords=(point.x, point.y), wheel_dist=-4)
-        self.click("Services • Skills")
-        self.click("Manage AI conversations")
-        self.element("Conversation history")
-        self.click("Show menu")
-        self.click("Saved readings")
-        self.click(TOPIC["question"])
-        self.element(TOPIC["a"]["term"])
-        self.element(TOPIC["b"]["term"])
-        self.element(TOPIC["thoughts"])
-        print("PASS read both terms and notes in a saved 2.0.17 reading", flush=True)
 
     def sync_settings(self):
         self.click("Settings")
@@ -250,12 +237,17 @@ def reader(install, tmp):
         try:
             ui = Reader(process)
             yield ui
+            ui.alive()
             win32gui.PostMessage(ui.window.handle, win32con.WM_CLOSE, 0, 0)
-            require(process.wait(timeout=40) == 0, "Installed reader did not exit cleanly")
+            code = process.wait(timeout=40)
+            require(code == 0, f"Installed reader exited with code {code} (0x{code & 0xFFFFFFFF:08X})")
+            print("PASS installed reader closed with exit code 0", flush=True)
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
+            elif process.returncode:
+                report_reader_fault(process.pid)
 
 
 def open_epub(install, tmp, library, title, expected, authenticated=None):
@@ -296,8 +288,6 @@ def run_cloud(root, install, tmp, work):
                  lambda: any(line in expected for line in trace(work)[offset:]))
         return verify
 
-    with reader(install, tmp) as ui:
-        ui.saved_reading()
     with temporary_hub(work, install) as (info, password, command):
         scope = scope_for(info)
         cloud = root / "anx-cloud" / scope
@@ -376,10 +366,32 @@ def local_probe(root, install, tmp):
     print("PASS separate local WebView2 profile after offline return", flush=True)
 
 
+def first_launch(root, installed, pid, expected):
+    process = psutil.Process(pid)
+    require(Path(process.exe()).samefile(installed / "anx_reader.exe"),
+            "First launch did not use this installation")
+    ui = Reader(process)
+    ui.element("Welcome to Anx Reader")
+    ui.click("Skip")
+    ui.element("There are no books.")
+    ui.click("Switch to list view")
+    ui.element("Switch to cover view")
+
+    def saved():
+        try:
+            prefs = read_json(root / "shared_preferences.json")
+        except (FileNotFoundError, json.JSONDecodeError):
+            return False
+        return (prefs.get("flutter.lastAppVersion") == expected and
+                prefs.get("flutter.bookshelfListView") is True and NEXT not in prefs)
+
+    wait("first launch saved the installed version and list preference", saved)
+
+
 if __name__ == "__main__":
     require(sys.platform == "win32" and os.getenv("GITHUB_ACTIONS") == "true" and
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted", "Disposable Windows CI only")
-    from pywinauto import Desktop, keyboard, mouse
+    from pywinauto import Desktop, keyboard
     from pywinauto.findwindows import ElementNotFoundError
     from comtypes import COMError
     import psutil
@@ -387,11 +399,14 @@ if __name__ == "__main__":
     import win32con
     import win32gui
 
-    base = Path(os.environ["RUNNER_TEMP"]) / "anx-upgrade"
+    base = Path(os.environ["RUNNER_TEMP"]) / "anx-install"
     installed = base / "installed"
     profile = Path(os.environ["APPDATA"]) / "com.anxcye/anx_reader"
     temp = base / "browser"
-    require((installed / "anx_reader.exe").is_file() and temp.is_dir(), "Missing upgrade fixture")
+    require((installed / "anx_reader.exe").is_file() and temp.is_dir(), "Missing clean installation")
+    if len(sys.argv) == 4 and sys.argv[1] == "first":
+        first_launch(profile, installed, int(sys.argv[2]), sys.argv[3])
+        sys.exit(0)
     require(not any(p.info["name"] == "anx_reader.exe" for p in psutil.process_iter(["name"])),
             "A reader instance is already running")
     if sys.argv[1:] == ["cloud"]:
@@ -400,4 +415,4 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["local"]:
         local_probe(profile, installed, temp)
     else:
-        raise ValueError("Expected cloud or local")
+        raise ValueError("Expected first, cloud or local")

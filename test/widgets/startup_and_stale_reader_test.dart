@@ -53,6 +53,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../integration_test/pdf_fixture.dart';
 import '../fixtures/embedding_bench/sample_book.dart' show writeEpub;
 
+class _PageController extends Fake implements InAppWebViewController {}
+
 class _WindowsPlatform extends InAppWebViewPlatform {
   final environment = _WebViewEnvironment();
 
@@ -71,6 +73,7 @@ class _WindowsPlatform extends InAppWebViewPlatform {
   PlatformHeadlessInAppWebView createPlatformHeadlessInAppWebView(
       PlatformHeadlessInAppWebViewCreationParams params) {
     environment.headless.add(params.webViewEnvironment);
+    environment.headlessCallbacks = params;
     return _Headless(params);
   }
 }
@@ -99,6 +102,7 @@ class _WebViewEnvironment extends PlatformWebViewEnvironment {
       : super.implementation(const PlatformWebViewEnvironmentCreationParams());
   final views = <PlatformWebViewEnvironment?>[];
   final headless = <PlatformWebViewEnvironment?>[];
+  late PlatformHeadlessInAppWebViewCreationParams headlessCallbacks;
   int checks = 0;
   bool installed = true;
   Completer<void>? creating;
@@ -548,7 +552,11 @@ void main() {
     startHomeServices(shelf, platform: AnxPlatformEnum.windows);
     await _wait(t, () => webview.userDataFolder != null);
     final reading = pushToReadingPage(shelf, shelf.context, book);
-    final view = AnxHeadlessWebView(initialUrl: 'about:blank');
+    final failures = <int>[];
+    final view = AnxHeadlessWebView(
+      initialUrl: 'about:blank',
+      onLoadError: (_, __, code, ___) => failures.add(code),
+    );
     final importing = view.run();
     await t.pump();
     expect(webview.headless, isEmpty);
@@ -559,8 +567,22 @@ void main() {
     await Future.wait([reading, importing]);
     expect(webview.checks, 1);
     expect(webview.headless, [webview]);
+    expect(webview.headlessCallbacks.onRenderProcessGone, isNotNull);
+    expect(webview.headlessCallbacks.onProcessFailed, isNotNull);
     expect(webview.views, isNotEmpty);
     expect(webview.views, everyElement(same(webview)));
+    final params = t
+        .widget<InAppWebView>(find.byType(InAppWebView, skipOffstage: false))
+        .platform
+        .params;
+    final raw = _PageController();
+    params.onProcessFailed!(
+        raw, ProcessFailedDetail(kind: ProcessFailedKind.GPU_PROCESS_EXITED));
+    expect(failures, isEmpty);
+    params.onRenderProcessGone!(raw, RenderProcessGoneDetail(didCrash: true));
+    params.onRenderProcessGone!(raw, RenderProcessGoneDetail(didCrash: false));
+    await t.pump();
+    expect(failures, [-1]);
     await view.dispose();
     await t.pump();
     expect(find.byType(InAppWebView, skipOffstage: false), findsNothing);
@@ -605,7 +627,11 @@ void main() {
     Navigator.of(shelf.context).push(MaterialPageRoute<void>(
       builder: (_) => Scaffold(
         body: Stack(children: [
-          EpubWebView(url: 'about:blank', onWebViewCreated: (_) {}),
+          EpubWebView(
+            url: 'about:blank',
+            onWebViewCreated: (_) {},
+            onRendererLost: () {},
+          ),
           const VisualizationPage(
               title: 'Example', html: '<p>text</p>', sessionId: null),
           BingWebTranslateProvider().translate(
@@ -626,10 +652,33 @@ void main() {
     }
     expect(webview.checks, 2);
     expect(find.byType(InAppWebView), findsNWidgets(3));
+    for (final view in t.widgetList<InAppWebView>(find.byType(InAppWebView))) {
+      expect(view.platform.params.onRenderProcessGone, isNotNull);
+      expect(view.platform.params.onProcessFailed, isNotNull);
+    }
     openFullScreenSearch(shelf.context, 'book search');
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
     expect(find.byType(SearchMenu), findsOneWidget);
+    expect(find.byType(InAppWebView), findsOneWidget);
+    final callbacks =
+        t.widget<InAppWebView>(find.byType(InAppWebView)).platform.params;
+    final raw = _PageController();
+    for (final kind in [
+      ProcessFailedKind.RENDER_PROCESS_UNRESPONSIVE,
+      ProcessFailedKind.FRAME_RENDER_PROCESS_EXITED,
+    ]) {
+      callbacks.onProcessFailed!(raw, ProcessFailedDetail(kind: kind));
+    }
+    await t.pump();
+    expect(find.byType(InAppWebView), findsOneWidget);
+    callbacks.onProcessFailed!(raw,
+        ProcessFailedDetail(kind: ProcessFailedKind.RENDER_PROCESS_EXITED));
+    await t.pumpAndSettle();
+    expect(find.byType(InAppWebView), findsNothing);
+    expect(find.byType(WebViewInterrupted), findsOneWidget);
+    await t.tap(find.text(L10n.of(shelf.context).commonRetry));
+    await t.pumpAndSettle();
     expect(find.byType(InAppWebView), findsOneWidget);
     expect(webview.views, everyElement(same(webview)));
     expect(webview.checks, 2);

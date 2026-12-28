@@ -46,13 +46,13 @@ PLAYWRIGHT="$PLAYWRIGHT_CORE" node scripts/cloud_browser_epub.mjs
 
 | 检查 | 结果与边界 |
 | --- | --- |
-| ZIP 到真实网页书页 | [浏览器脚本](../scripts/cloud_browser_legacy_reading.mjs)使用[合成设置](../scripts/fixtures/legacy_reading_2_0_17.json)、临时数据库、EPUB、自带字体和两张背景图，实际跑 CLI 导入预览与确认，再启动临时 Dart 云库。浏览器实测正文应用 SourceHanSerifSC-Regular.otf，字重 500、字间距 1.1 px、单栏、纸色 `#F1E2D3` 和墨色 `#16425A`，夜间图 bg2.jpg 请求成功，“汉字”转为“漢字”。代码高亮仅检查了主题值，合成书没有代码块。 |
+| ZIP 到真实网页书页 | 浏览器脚本（旧版 `git show 82eec24f:scripts/cloud_browser_legacy_reading.mjs`）使用合成设置（旧版 `git show 82eec24f:scripts/fixtures/legacy_reading_2_0_17.json`）、临时数据库、EPUB、自带字体和两张背景图，实际跑 CLI 导入预览与确认，再启动临时 Dart 云库。浏览器实测正文应用 SourceHanSerifSC-Regular.otf，字重 500、字间距 1.1 px、单栏、纸色 `#F1E2D3` 和墨色 `#16425A`，夜间图 bg2.jpg 请求成功，“汉字”转为“漢字”。代码高亮仅检查了主题值，合成书没有代码块。 |
 | 两个独立浏览器配置 | 旧备份带有已开启的 CSS 和替换。新端先保留原始文字与墨色。勾选“在此浏览器启用”后正文变绿，预览分章并应用，手动启用替换后正文出现译名，刷新仍保留。另一窗口保持原字和原色。分章规则可共享，应用后的目录按本机、书库、代次、书籍和文件版本区分。选择时无偏好回写。 |
 | 离线窗口重连 | 一端断网，另一端修改阅读配色、CSS、日夜模式和字体。断网端保留当前样式，重连后收到新墨色 `#133856`、新纸色 `#E9F2FA`、日间图 bg1.jpg 和系统字体。新 CSS 需重新同意，先前本机已选的替换仍有效。全程只出现一次主动偏好修改，无外站、模型或翻译请求。 |
 | 原生收发及缺文件 | 复用[原生回环](../test/service/cloud_sync_test.dart)中的 `portable preferences survive CLI import` 和 `sync/preflight/native-prefs-1.log`。原生工作区读回字号 1.65、行距 1.7、有效文字颜色、字体标识和背景，CSS 保持关闭。关闭分组、重新启用、模拟另一台设备和原生端反向更新均有断言。缺少新字体时保留本机选择。实际启动书页的样式传参见[原生加载](../lib/utils/webView/gererate_url.dart)和[阅读中更新](../lib/page/book_player/epub_player.dart)。这是两组独立回环，原生只验证到偏好、资源解析与传参源码，没有拍摄 Android WebView 或 Windows 桌面窗口。 |
 | 换库及同库恢复 | [作用域测试](../web_client/src/__tests__/reader-style-scope.test.ts)核对离线窗口遇到代次变化会拒绝切换。重新登录另一库或新代次不会带入原有字号、纸色、CSS 开关与替换启用状态，回到原库原代次可恢复。底图请求携带匹配的库和代次。 |
 
-浏览器复跑时在项目根目录执行 `node scripts/cloud_browser_legacy_reading.mjs`。依赖本机 Dart、Python 3、网页依赖和 Playwright。`PLAYWRIGHT` 指向 playwright-core 入口，`CHROME` 指向待测程序，WebKit 另设 `ENGINE=webkit`，`EVIDENCE` 指向截图保存目录。合成回归证据以 `../anx-reader-2.1-review/evidence/phase34/` 为根，网页见 `preferences/legacy-reading/{138,158,webkit}/browser.log` 及各自的 `migrated.png`、`rules.png`、`reconnected.png`。未使用私库、外网服务或已安装的真实设备。Linux WebKit 测试不等同于真实 Safari。
+2.1.1 起不再提供旧库转换。使用当前版合成资料复跑读书偏好时，在项目根目录执行 `node scripts/cloud_browser_reading_preferences.mjs`。依赖本机 Dart、Python 3、网页依赖和 Playwright。`PLAYWRIGHT` 指向 playwright-core 入口，`CHROME` 指向待测程序，WebKit 另设 `ENGINE=webkit`，`EVIDENCE` 指向截图保存目录。合成回归证据以 `../anx-reader-2.1-review/evidence/phase34/` 为根，网页见 `preferences/legacy-reading/{138,158,webkit}/browser.log` 及各自的 `migrated.png`、`rules.png`、`reconnected.png`。未使用私库、外网服务或已安装的真实设备。Linux WebKit 测试不等同于真实 Safari。
 
 Chromium 138、158 和 Linux WebKit 27.2 均通过上述网页检查，截图按此顺序见同一目录的 `contact.png`。网页作用域、样式、参考窗和阅读偏好 4 个测试文件 21 项通过，见 `vitest.log` 和 `tsc.log`。简繁转换验证的是读入和应用现有选项，原有转换表覆盖有限，例如合成书里的“标记”变成“标記”，并未覆盖所有简繁字。
 

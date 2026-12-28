@@ -1,3 +1,17 @@
+## 2.1.1
+- Keep the expanded thoughts and chat panels in place when the keyboard closes. Use the reading side panel and keyboard navigation in wide windows on Windows.
+- Retry an interrupted reading page in place without replacing saved progress.
+- Pick Books, Comics, or All as your web home. Preview search results without losing your place, keep drafts when switching chats, and manage tools, skills, PDF text recognition, and local search models on the web.
+- Connected clients pick up the services you configure in your cloud library on the next sync. Service keys stay on the server. You can keep a device on its own configuration.
+- 阅读时收起键盘，想法和 AI 对话仍保持展开。Windows 宽屏可在正文旁查看内容，支持键盘操作和逐层返回。
+- 书页显示中断后可原地重试，保留已记录的阅读位置。
+- 网页默认打开书架，可改为漫画或全部。查找结果可原地预览，切换会话保留草稿，网页可管理工具、技能、PDF 文字识别和索引模型。
+- 网页配置的云库服务会在下次同步后供客户端使用，密钥保留在服务器。需要独立配置时，可以选择仅用本机。
+
+## 2.1.0
+- Read offline on Android and Windows or connect to a self-hosted Anx Cloud library shared with the web reader. Each library keeps its own files and settings.
+- Android 和 Windows 可独立使用，也可连接自托管的 Anx Cloud，与网页共享书库、进度、笔记和会话。各书库的本机文件和配置互相隔离。
+
 ## 2.0.17
 - Make EPUB, PDF, and comic interactions interruptible and reversible: rapid turns, mid-gesture takeovers, RTL/vertical paging, comic zoom cancellation, and statistics/settings panel reversals stay aligned with your final intent.
 - Keep reading positions, outlines, bookmarks, progress previews, and AI conversations steady during fast scrolling, streaming replies, keyboard motion, and layout resizing.

@@ -10,16 +10,33 @@ import 'package:flutter/widgets.dart';
 /// Bind the whole request (including every batch) to the service selected
 /// before the reader's debounce or cache lookup.
 class CloudTranslateProvider extends ApiTranslateProvider {
-  CloudTranslateProvider(this.service, {this.bookKey, this.current})
+  CloudTranslateProvider(this.service, {this.bookKey, this.current, this.fullText = false})
       : _scope = scope;
   @override
   final TranslateService service;
   final String? bookKey;
+  final bool fullText;
   final bool Function()? current;
   final String? _scope;
   static String? get scope => CloudServiceProfile.scope('translate');
-  static String? get providerName =>
-      CloudServiceProfile.selected('translate')?['provider'] as String?;
+  static CloudServiceConfig? config({bool fullText = false}) {
+    final service = CloudServiceProfile.selected('translate');
+    return fullText ? service : service?['selection'] as CloudServiceConfig? ?? service;
+  }
+  static String? get providerName => config()?['provider'] as String?;
+  static String? language(String key, {required bool fullText}) =>
+      config(fullText: fullText)?[key] as String?;
+  static String languageCode(LangListEnum value,
+      {required bool source, required bool fullText}) {
+    if (source && value == LangListEnum.auto) return 'auto';
+    if (value != LangListEnum.english && value != LangListEnum.auto) {
+      return value.code;
+    }
+    final choice = Prefs().translationLanguage(source: source, fullText: fullText);
+    return value == choice.value || value == LangListEnum.auto
+        ? choice.code
+        : value.code;
+  }
   static bool get aiDisabled =>
       providerName == 'ai' && !isAiScenarioEnabled(AiScenario.translate);
   static String? get _autoScope =>
@@ -47,8 +64,13 @@ class CloudTranslateProvider extends ApiTranslateProvider {
   }
 
   @override
-  String getLabel(BuildContext context) =>
-      '${L10n.of(context).cloudServicesTitle} · $providerName';
+  String getLabel(BuildContext context) {
+    final l = L10n.of(context);
+    final active = config(fullText: fullText);
+    if (active == null || active['available'] == false) return l.cloudServicesUnavailable;
+    return [l.cloudServicesTitle, active['provider'],
+      if ((active['effectiveModel'] as String? ?? '').isNotEmpty) active['effectiveModel']].join(' · ');
+  }
 
   @override
   Future<String> translateTextOnly(
@@ -62,7 +84,11 @@ class CloudTranslateProvider extends ApiTranslateProvider {
       {String? contextText}) async {
     final result = <String>[];
     void check() {
-      if (aiDisabled) throw const CloudServiceException('disabled');
+      final destination = config(fullText: fullText);
+      if (destination?['available'] == false ||
+          destination?['provider'] == 'ai' && !isAiScenarioEnabled(AiScenario.translate)) {
+        throw const CloudServiceException('disabled');
+      }
       if (_scope == null || scope != _scope || current?.call() == false) {
         throw StateError('Translation settings changed');
       }
@@ -70,15 +96,18 @@ class CloudTranslateProvider extends ApiTranslateProvider {
 
     check();
     final client = CloudServiceProfile.client('translate');
-    final provider = providerName;
+    final provider = config(fullText: fullText)?['provider'];
+    final source = languageCode(from, source: true, fullText: fullText);
+    final target = languageCode(to, source: false, fullText: fullText);
     for (var start = 0; start < sentences.length; start += 32) {
       check();
       final batch = sentences.skip(start).take(32).toList();
       final body = await client.post('/api/translate', {
         'texts': batch,
         'provider': provider,
-        'sourceLang': from == LangListEnum.auto ? 'auto' : from.code,
-        'targetLang': to.code,
+        if (!fullText) 'usage': 'selection',
+        'sourceLang': source,
+        'targetLang': target,
         // Books without a file hash use a local ID and file path internally.
         // Never send that path to the cloud.
         if (bookKey case final String key)

@@ -1,5 +1,6 @@
 import { ApiError, libraryStorageKey, requestJson } from './client';
-import type { AiProviderConfig, ReadingDataItem } from './types';
+import type { ReadingDataItem } from './types';
+export { modelTargets as memoryModels } from './optionalModels';
 
 export type MemoryData = { text: string; tags: string[] };
 export type MemoryItem = ReadingDataItem<MemoryData>;
@@ -35,13 +36,28 @@ export function saveLocalMemory(id: string, value?: LocalMemory) {
   write(infoKey(id), value);
 }
 const lastKey = (session: string) => libraryStorageKey('personal-memory-last.' + session);
-export function lastUsed(session: string) {
-  const { ids } = stored<{ ids?: string[] }>(lastKey(session), {});
-  return Array.isArray(ids) ? ids : [];
+type Receipt = { ids?: string[]; messageId?: string; revision?: number };
+export function lastUsed(session: string, messageId?: string) {
+  const receipt = stored<Receipt>(lastKey(session), {});
+  // Older receipts can still be inspected from the session's manual filter.
+  // They cannot identify an answer or a branch in the conversation.
+  if (!session || (messageId !== undefined && (!messageId || receipt.messageId !== messageId))) return [];
+  return Array.isArray(receipt.ids)
+    ? [...new Set(receipt.ids.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 10)
+    : [];
 }
-export function recordLastUse(session: string, ids: string[]) {
+export function recordLastUse(session: string, ids: string[], messageId?: string, revision?: number) {
   try {
-    if (ids.length || lastUsed(session).length) write(lastKey(session), ids.length ? { ids } : undefined);
+    if (!session) return;
+    const key = lastKey(session);
+    const previous = stored<Receipt>(key, {});
+    if (revision && previous.revision && revision < previous.revision) return;
+    if (ids.length) write(key, { ids, messageId, revision });
+    else if (previous.ids?.length || previous.revision) {
+      // Do not let an older stream restore the badge after a newer answer
+      // used no memories. No message content is kept in this receipt.
+      write(key, revision ? { revision } : undefined);
+    }
   } catch {
     // The answer is already saved even if the local record cannot be stored.
   }
@@ -57,20 +73,9 @@ export function stopPendingMemory() {
   return requestJson<{ ok: boolean }>('/api/ai/memory/stop', { method: 'POST' });
 }
 
-export function memoryModels(providers: AiProviderConfig[]) {
-  return providers
-    .filter((p) => p.enabled !== false && p.available !== false)
-    .flatMap((p) =>
-      [...new Set([p.model, ...(p.models ?? [])])].filter(Boolean).map((model) => ({
-        label: p.name + ' · ' + model,
-        route: JSON.stringify([p.id, model, p.baseUrl, p.modelProtocols?.[model] ?? p.protocol]),
-      })),
-    );
-}
-
 // An explicit session choice takes priority, including an explicit opt-out.
 // Never serialize the browser's inventory, local sources, or saved originals.
-export function memoryRequest(override?: string) {
+export function memoryRequest(override?: string, overrideEffort?: string) {
   const local = memorySettings();
   const route = override ?? (local.enabled === true ? local.route : '');
   if (!route || route === 'off') return { memoryAgent: undefined };
@@ -81,7 +86,7 @@ export function memoryRequest(override?: string) {
     memoryAgent: JSON.stringify(choice.slice(0, 2)),
     memoryTarget: JSON.stringify(choice.slice(2)),
     memoryRules: local.rules,
-    memoryEffort: local.effort,
+    memoryEffort: override && overrideEffort ? overrideEffort : local.effort,
   };
 }
 

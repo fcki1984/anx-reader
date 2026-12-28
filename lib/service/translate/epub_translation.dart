@@ -15,15 +15,20 @@ export 'package:anx_reader/service/reading_cache.dart' show glossaryBookKey;
 
 String translationProfile(
     TranslateService service, LangListEnum from, LangListEnum to,
-    {String? bookKey}) {
+    {String? bookKey, bool fullText = true}) {
   final prefs = Prefs();
   final scope = CloudTranslateProvider.scope;
   if (scope != null) {
+    // Preferences and glossaries sync independently of destination consent.
+    // Resolve them locally so a valid cached translation also works offline.
+    final ai = CloudTranslateProvider.config(fullText: fullText)?['provider'] == 'ai';
     return readingDigest([
       'cloud',
       scope,
-      from.code,
-      to.code,
+      if (!fullText) 'selection',
+      CloudTranslateProvider.languageCode(from, source: true, fullText: fullText),
+      CloudTranslateProvider.languageCode(to, source: false, fullText: fullText),
+      if (ai) prefs.translationRequirements,
       bookKey,
       if (bookKey != null) prefs.bookGlossary(bookKey, to)
     ]);
@@ -319,7 +324,7 @@ class EpubTranslationSession {
     final from = prefs.fullTextTranslateFrom;
     final provider = isCloud
         ? CloudTranslateProvider(prefs.fullTextTranslateService,
-            bookKey: bookKey, current: valid)
+            bookKey: bookKey, current: valid, fullText: true)
         : isAi
             ? AiTranslateProvider(
                 isCurrent: valid,

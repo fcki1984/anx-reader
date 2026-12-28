@@ -6,6 +6,31 @@ import { makeEpub } from './cloud_browser_epub_fixture.mjs';
 export const crossing = () =>
   makeEpub('渡口潮声。夕阳映着木船，船头站着一只白鹭。海风吹过，远处的灯塔亮了。');
 
+// In sandboxed chapters the Playwright Chromium drag-and-drop detector
+// waits for a script callback that cannot run. Drive an actual mouse
+// selection without changing the document or relaxing its sandbox.
+export async function dragChapter(page, left, right, y) {
+  if (page.context().browser().browserType().name() !== 'chromium') {
+    await page.mouse.move(left, y);
+    await page.mouse.down();
+    await page.mouse.move(right, y, { steps: 10 });
+    await page.mouse.up();
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  const mouse = (type, x, buttons) => session.send('Input.dispatchMouseEvent', {
+    type, x, y, button: 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1,
+  });
+  try {
+    await mouse('mouseMoved', left, 0);
+    await mouse('mousePressed', left, 1);
+    for (let i = 1; i <= 10; i++) await mouse('mouseMoved', left + (right - left) * i / 10, 1);
+    await mouse('mouseReleased', right, 0);
+  } finally {
+    await session.detach();
+  }
+}
+
 export async function until(label, check, ms = 25000) {
   const end = Date.now() + ms;
   do {

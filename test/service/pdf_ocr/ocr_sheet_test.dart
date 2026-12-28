@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:anx_reader/page/book_player/pdf/pdf_region_recognition.dart';
@@ -52,6 +53,7 @@ class _Session extends Fake implements PdfOcrSession {
       {required bool remote,
       required String url,
       required String token,
+      CloudServiceClient? cloud,
       AiProvider? vision,
       Rect? area}) async {
     expect(remote, isTrue);

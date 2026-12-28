@@ -12,10 +12,17 @@ import {
   libraryStorageKey,
   libraryUrl,
 } from '../api/client';
-import type { AiSession, CloudBook } from '../api/types';
+import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { rememberChat, resumeChat } from '../api/sessionChoice';
 import { compressBranch } from '../api/context';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
+
+const cloud = {
+  ai: {
+    activeProviderId: 'site',
+    providers: [{ id: 'site', name: 'test', model: 'chat', protocol: 'openai', baseUrl: 'https://unused.invalid' }],
+  },
+} as CloudServicesConfig;
 
 const first: AiSession = {
   id: 'saved',
@@ -54,6 +61,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
   Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
   rememberChat('a', 'saved');
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [newer, first] });
+  vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session: first });
   const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
@@ -191,6 +199,7 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
   };
   rememberChat('a', 'saved');
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [newer, first] });
+  vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session: first });
   const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);

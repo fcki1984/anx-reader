@@ -447,6 +447,8 @@ class PdfSelectionMenuHost extends StatefulWidget {
   const PdfSelectionMenuHost({
     super.key,
     required this.params,
+    required this.clearSelection,
+    required this.results,
     required this.quarterTurns,
     required this.controller,
     required this.book,
@@ -458,6 +460,8 @@ class PdfSelectionMenuHost extends StatefulWidget {
   });
 
   final PdfViewerContextMenuBuilderParams params;
+  final VoidCallback clearSelection;
+  final PdfSelectionResults results;
   final int quarterTurns;
   final PdfViewerController controller;
   final Book book;
@@ -584,6 +588,7 @@ class _PdfSelectionMenuHostState extends State<PdfSelectionMenuHost> {
       child: LayoutBuilder(
           builder: (ctx, constraints) => PdfContextMenuOverlay(
                 key: ValueKey((_anchorCfi, _selectedText)),
+                results: widget.results,
                 book: widget.book,
                 chapterTitle: widget.chapterTitle,
                 selectedText: _selectedText,
@@ -602,7 +607,7 @@ class _PdfSelectionMenuHostState extends State<PdfSelectionMenuHost> {
                 onNarrateFromHere: widget.onNarrateFromHere,
                 onDismiss: () {
                   widget.params.dismissContextMenu();
-                  widget.params.textSelectionDelegate.clearTextSelection();
+                  widget.clearSelection();
                 },
               )),
     );

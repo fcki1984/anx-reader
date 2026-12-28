@@ -1,4 +1,5 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/ai/cloud_ai.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/widgets/ai/compaction_settings.dart';
@@ -72,7 +73,7 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
     final snapshot = chat.saved;
     final config = chat.options;
     final model = config.model(chat.provider);
-    final available = model != null && model.hasValidKey;
+    final available = model != null && CloudAi.available(model);
     final busy = _busy || chat.running;
     final failure = chat.lastFailure;
     final recalled = chat.recalled;

@@ -313,6 +313,7 @@ try {
   await page.locator('[data-chat-answer]').getByText('合成答复第3次', { exact: true }).waitFor();
   assert.equal(hits[2].messages.at(-1).content, '下一轮');
   await button('压缩上下文').click();
+  await button('立即压缩').click();
   await page.getByText('已压缩当前分支的早期对话，历史原文已保留。').waitFor();
   await wait(async () => !!(await bookSession()).contextSummary);
   await page.reload();

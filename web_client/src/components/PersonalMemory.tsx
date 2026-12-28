@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { CompanionVersions } from './CompanionVersions';
+import { optionalChoices } from '../api/optionalModels';
+import { ReferenceDialog } from '../reader/ReferenceDialog';
 import {
   clearPending,
   pendingMerges,
@@ -9,7 +12,6 @@ import {
   lastUsed,
   localMemory,
   memoryEvent,
-  memoryModels,
   memoryReport,
   memorySettings,
   mergeReceipt,
@@ -56,7 +58,7 @@ export function AutomaticMemory() {
   }, []);
   const [status, show] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
-  const models = memoryModels(services.data?.ai?.providers ?? []);
+  const models = optionalChoices(services.data, 'memory');
   const valid = models.some((m) => m.route === values.route);
   const report = memoryReport();
   return (
@@ -90,10 +92,13 @@ export function AutomaticMemory() {
             <select
               className={field}
               value={values.route}
-              onChange={(e) => set({ ...values, route: e.target.value, enabled: false })}
+              onChange={(e) => {
+                const choice = models.find((m) => m.route === e.target.value);
+                set({ ...values, route: e.target.value, effort: choice?.effort ?? values.effort, enabled: false });
+              }}
             >
               <option value="">请选择模型</option>
-              {values.route && !valid && <option value={values.route}>原模型或地址已变化，请重新选择</option>}
+              {values.route && !valid && <option value={values.route} disabled>原模型或地址已变化，请重新选择</option>}
               {models.map((m) => (
                 <option key={m.route} value={m.route}>
                   {m.label}
@@ -172,7 +177,41 @@ export function AutomaticMemory() {
 type Editing = { items: MemoryItem[]; text: string; tags: string; source: string; paused: boolean };
 const createId = () => String(Date.now() * 1000 + (crypto.getRandomValues(new Uint16Array(1))[0] % 1000));
 
-export function PersonalMemory({ sessionId }: { sessionId?: string }) {
+export function UsedMemories({
+  sessionId,
+  messageId,
+  book = false,
+}: {
+  sessionId: string;
+  messageId: string;
+  book?: boolean;
+}) {
+  useMemoryChanges();
+  const [open, setOpen] = useState('');
+  const ids = lastUsed(sessionId, messageId);
+  if (!ids.length) return null;
+  const key = JSON.stringify([settingsKey(), sessionId, messageId, ids]);
+  return (
+    <>
+      <button
+        type="button"
+        className="my-1 min-h-9 rounded-xl border px-3 text-xs"
+        onClick={() => setOpen(key)}
+      >
+        本轮用过 {ids.length} 条个人记忆
+      </button>
+      {open === key && (
+        <ReferenceDialog title="本轮用过的个人记忆" guardReaderTouch={book} onClose={() => setOpen('')}>
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-1 py-2">
+            <PersonalMemory key={key} sessionId={sessionId} messageId={messageId} />
+          </div>
+        </ReferenceDialog>
+      )}
+    </>
+  );
+}
+
+export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; messageId?: string }) {
   useMemoryChanges();
   const client = useQueryClient();
   const query = useQuery({
@@ -183,7 +222,8 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
   const [term, search] = useState('');
   const [filter, choose] = useState('all');
   const [usedOnly, limit] = useState(false);
-  const used = sessionId ? lastUsed(sessionId) : [];
+  const focused = messageId !== undefined;
+  const used = sessionId ? lastUsed(sessionId, messageId) : [];
   const [selected, select] = useState<MemoryItem[]>([]);
   const [busy, working] = useState(false);
   const [error, warn] = useState('');
@@ -191,9 +231,11 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
     .filter((m) => {
       const local = localMemory(m.id);
       return (
-        (!usedOnly || used.includes(m.id)) &&
+        ((!focused && !usedOnly) || used.includes(m.id)) &&
         (filter === 'all' || (filter === 'paused') === !!local.paused) &&
-        [m.data.text, ...m.data.tags, local.source ?? '', local.automatic ? '自动记忆' : ''].some((s) =>
+        [m.data.text, ...m.data.tags, local.source ?? '', local.automatic ? '自动记忆' : '',
+          ...(m.conflictVersions ?? []).flatMap(({ data }) => data ? [data.text, ...data.tags] : []),
+        ].some((s) =>
           s.toLowerCase().includes(term.trim().toLowerCase()),
         )
       );
@@ -278,9 +320,12 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
       <p>
-        正文和标签保存在当前云库。来源、暂停和合并前的原文仅留此浏览器。清除站点数据会失去撤回记录。只有在对话中明确选择，才会把该记忆交给模型。
+        {focused
+          ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问仍需手动选择。'
+          : '正文和标签保存在当前云库。来源、暂停和合并前的原文仅留此浏览器。清除站点数据会失去撤回记录。只有在对话中明确选择，才会把该记忆交给模型。'}
       </p>
-      {!busy &&
+      {!focused &&
+        !busy &&
         pendingMerges().map(({ key, originals }) => (
           <details key={key}>
             <summary className="cursor-pointer">
@@ -316,7 +361,7 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
         }}
       />
       <div className={row}>
-        {sessionId && (used.length > 0 || usedOnly) && (
+        {!focused && sessionId && (used.length > 0 || usedOnly) && (
           <label>
             <input
               type="checkbox"
@@ -350,9 +395,11 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
       {!edit && (
         <div className={row}>
           {!selected.length ? (
-            <button type="button" className={button} onClick={() => start([])}>
-              新增记忆
-            </button>
+            !focused && (
+              <button type="button" className={button} onClick={() => start([])}>
+                新增记忆
+              </button>
+            )
           ) : (
             <>
               <span>已选 {selected.length} 条</span>
@@ -447,7 +494,12 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
           加载失败，重新读取记忆
         </button>
       )}
-      {query.isSuccess && !list.length && <p>没有匹配的记忆</p>}
+      {query.isPending && <p role="status">正在读取记忆…</p>}
+      {query.isSuccess && !list.length && (
+        <p>
+          {focused && !term && filter === 'all' ? '本轮使用的记忆已删除或暂时不可用。' : '没有匹配的记忆'}
+        </p>
+      )}
       {list.map((m) => {
         const local = localMemory(m.id);
         const originals = local.originals;
@@ -468,7 +520,7 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
             </label>
             <small>
               {[
-                local.paused ? '已暂停' : '已启用',
+                m.hasConflict ? '待核对' : local.paused ? '已暂停' : '已启用',
                 local.automatic ? '自动记忆' : '',
                 local.source === '自动记忆' ? '' : local.source,
                 date.toLocaleDateString(),
@@ -483,7 +535,7 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
               </a>
             )}
             {m.hasConflict ? (
-              <p>请在原生端核对冲突</p>
+              <CompanionVersions kind="memories" item={m} disabled={busy || !!edit || selected.length > 0} />
             ) : (
               !edit &&
               selected.length === 0 && (
@@ -494,7 +546,7 @@ export function PersonalMemory({ sessionId }: { sessionId?: string }) {
                   <button type="button" className={button} onClick={() => pause([m], !local.paused)}>
                     {local.paused ? '启用' : '暂停'}
                   </button>
-                  {originals?.length && (
+                  {!focused && originals?.length && (
                     <button
                       type="button"
                       className={button}

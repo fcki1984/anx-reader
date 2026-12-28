@@ -1,6 +1,7 @@
 import { libraryStorageKey } from './client';
 
 const storageKey = () => libraryStorageKey('enabled-skills-v1');
+export const skillEvent = 'anx:skills-changed';
 
 // A definition arriving from another client is never an instruction to run it.
 // A revision change also requires local review of the new text.
@@ -22,4 +23,27 @@ export function enableSkill(id: string, revision?: string) {
   if (revision) values[id] = revision;
   else delete values[id];
   localStorage.setItem(storageKey(), JSON.stringify(values));
+  window.dispatchEvent(new Event(skillEvent));
+}
+
+const previousKey = (kind: string, id: string) => libraryStorageKey('catalog-previous.' + kind + '.' + id);
+export function savePrevious(
+  kind: string,
+  id: string,
+  revision?: string,
+  data?: { name?: string; body?: string },
+) {
+  const key = previousKey(kind, id);
+  if (revision && data?.name && data.body)
+    localStorage.setItem(key, JSON.stringify({ revision, name: data.name, body: data.body }));
+  else localStorage.removeItem(key);
+}
+export function previousDraft(kind: string, id: string, revision: string) {
+  try {
+    const value = JSON.parse(localStorage.getItem(previousKey(kind, id)) ?? 'null');
+    if (value?.revision === revision && typeof value.name === 'string' && typeof value.body === 'string')
+      return { name: value.name as string, body: value.body as string };
+  } catch {
+    /* Optional local history is unavailable. */
+  }
 }

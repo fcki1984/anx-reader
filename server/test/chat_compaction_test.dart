@@ -198,6 +198,7 @@ void main() {
               'protocol': 'openai',
               'baseUrl': 'http://127.0.0.1:${model.port}/v1',
               'contextLimit': 4096,
+              'maxTokens': 300,
               'apiKey': 'synthetic'
             }
           ]
@@ -287,9 +288,72 @@ void main() {
       final result = await ok('ai/compress', data: args);
       expect(result['throughId'], 'a4');
       expect(requests.last['model'], 'compact');
+      expect(requests.first['max_tokens'], 300);
+      expect(requests.last['max_tokens'], 1024);
       expect(jsonEncode(requests.last), isNot(contains('follow-up')));
       expect(jsonEncode(requests.last), isNot(contains('archive3')));
       expect(await snapshot('review'), saved);
+    });
+    test(
+        'rebuild uses originals, clear is conditional and restores raw context',
+        () async {
+      await chat('correction');
+      final saved = await snapshot('correction');
+      final args = {
+        'sessionId': 'correction',
+        'job': 'rebuild',
+        'tip': (saved['messages'] as List).length - 1,
+        'revision': saved['revision'],
+        'settings': {'route': '["fixture","compact"]', 'retries': 0},
+        'rebuild': true,
+      };
+      final before = requests.length;
+      final mismatch = await call('ai/compress', data: {
+        ...args,
+        'configRevision': -1,
+      });
+      expect(mismatch.statusCode, 409);
+      expect(requests, hasLength(before));
+      fail = true;
+      final failed = await call('ai/compress', data: args);
+      expect(failed.statusCode, isNot(200), reason: failed.body);
+      expect(requests, hasLength(before + 1), reason: failed.body);
+      expect(await snapshot('correction'), saved);
+      fail = false;
+      expect((await ok('ai/compress', data: args))['throughId'], 'a4');
+      expect(requests.last['model'], 'compact');
+      expect(jsonEncode(requests.last), contains('archive0'));
+      expect(jsonEncode(requests.last), isNot(contains('checkpoint')));
+      expect(jsonEncode(requests.last), isNot(contains('follow-up')));
+      expect(await snapshot('correction'), saved);
+      final cleared = (await ok('ai/sessions/correction',
+          method: 'PUT', data: {...saved, 'contextSummary': null}))['session'];
+      expect(cleared['contextSummary'], isNull);
+      expect(cleared['messages'], saved['messages']);
+      expect(
+          (await call('ai/sessions/correction', method: 'PUT', data: saved))
+              .statusCode,
+          409);
+      expect((await snapshot('correction'))['contextSummary'], isNull);
+      final question = await ok('ai/sessions/correction', method: 'PUT', data: {
+        ...cleared as Map,
+        'messages': [
+          ...cleared['messages'] as List,
+          {'id': 'after-clear', 'role': 'user', 'content': 'Question'}
+        ]
+      });
+      final chatResult = await call('ai/chat/stream', data: {
+        'sessionId': 'correction',
+        'revision': question['seq'],
+        'messages': [
+          {'role': 'user', 'content': 'Question'}
+        ],
+        'recall': {'release': 80, 'material': 60000}
+      });
+      expect(chatResult.statusCode, 200, reason: chatResult.body);
+      expect(jsonEncode(requests.last), contains('archive0'));
+      expect(jsonEncode(requests.last), isNot(contains('checkpoint')));
+      expect(jsonEncode(requests.last), isNot(contains('早期对话片段')));
     });
     test(
         'pending duplicates and excess sessions skipped, explicit stop aborts and does not commit',
@@ -351,6 +415,23 @@ void main() {
     });
     if (Platform.environment['ANX_COMPACTION_CHECK'] case final String script) {
       test('browser compaction and recall with a disposable hub', () async {
+        final latest = await seed('split');
+        final retry = await call('ai/chat/stream', data: {
+          'sessionId': 'split',
+          'revision': latest['revision'],
+          'retryMessageId': 'a4',
+          'messages': [
+            {'role': 'user', 'content': 'Retry the final question'}
+          ],
+        });
+        expect(retry.statusCode, 200, reason: retry.body);
+        final split = await snapshot('split');
+        expect(split['leaves'], [9, 10]);
+        await ok('ai/sessions/split', method: 'PUT', data: {
+          ...split,
+          'contextSummary': {'throughId': 'a4', 'text': 'split answer only'}
+        });
+        requests.clear();
         await seed('global');
         await seedShelf(app, count: 1);
         await ok('ai/sessions/book', method: 'PUT', data: {
@@ -366,18 +447,26 @@ void main() {
         });
         print(result.stdout);
         expect(result.exitCode, 0, reason: result.stderr.toString());
+        final splitAfter = await snapshot('split');
+        expect(splitAfter['leaves'], split['leaves']);
+        expect(splitAfter['messages'], split['messages']);
+        expect(splitAfter['contextSummary'], isNull);
         final chats = requests.where((b) => b['model'] == 'main').toList();
-        expect(chats, hasLength(6));
-        for (final index in [2, 5]) {
+        expect(chats, hasLength(8));
+        for (final index in [2, 6]) {
           final sent = jsonEncode(chats[index]);
           expect(sent, contains('archive4'));
           expect(sent, isNot(contains('archive0')));
           expect(sent, contains('saved summary'));
+          final afterClear = jsonEncode(chats[index + 1]);
+          expect(afterClear, contains('archive0'));
+          expect(afterClear, isNot(contains('saved summary')));
+          expect(afterClear, isNot(contains('早期对话片段')));
         }
         for (final entry in ['global', 'book']) {
           final saved = await snapshot(entry);
-          expect(saved['messages'], hasLength(16));
-          expect(saved['contextSummary']['text'], 'saved summary');
+          expect(saved['messages'], hasLength(18));
+          expect(saved['contextSummary'], isNull);
           expect(jsonEncode(saved), isNot(contains('早期对话片段')));
         }
       }, timeout: const Timeout(Duration(minutes: 2)));

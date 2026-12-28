@@ -10,7 +10,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function setup() {
+async function setup(narrating = { current: false }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 57, 500));
@@ -19,8 +19,9 @@ async function setup() {
   const send = vi.spyOn(api, 'addReadingTime').mockResolvedValue();
   const leave = vi.fn();
   const root = createRoot(document.createElement('div'));
+  let frameInput!: () => void;
   function Clock({ book }: { book: string }) {
-    useReadingClock(book, true, () => leave(book));
+    frameInput = useReadingClock(book, true, () => leave(book), narrating);
     return null;
   }
   const open = async (book: string) => act(async () => root.render(<Clock book={book} />));
@@ -31,6 +32,7 @@ async function setup() {
     send,
     event,
     leave,
+    frameInput,
     focus(value: boolean) {
       focused = value;
       event(value ? 'focus' : 'blur');
@@ -112,4 +114,62 @@ it('excludes a hidden tab even when the document still claims focus', async () =
   await close();
   expect(leave).toHaveBeenCalledTimes(2);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps long foreground narration active, stops on blur, then obeys the normal idle limit after pause', async () => {
+  const narrating = { current: true };
+  const { close, send, focus } = await setup(narrating);
+  const total = () => send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
+  vi.advanceTimersByTime(310000);
+  focus(false);
+  expect(total()).toBe(310);
+  vi.advanceTimersByTime(240000);
+  expect(total()).toBe(310);
+  focus(true);
+  vi.advanceTimersByTime(230000);
+  narrating.current = false;
+  vi.advanceTimersByTime(250000);
+  await close();
+  expect(total()).toBe(310 + 230 + 180);
+});
+
+it('resumes when queued speech actually starts without backfilling the previous idle gap', async () => {
+  const narrating = { current: false };
+  const { close, send } = await setup(narrating);
+  vi.advanceTimersByTime(240000);
+  narrating.current = true;
+  vi.advanceTimersByTime(201000);
+  await close();
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(180 + 200);
+});
+
+it('counts active iframe turns once, resumes immediately after idle and ignores turns while away', async () => {
+  const { close, send, event, frameInput } = await setup();
+  const total = () => send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
+  for (let minute = 0; minute < 4; minute++) {
+    vi.advanceTimersByTime(60000);
+    frameInput();
+  }
+  expect(total()).toBe(240);
+  vi.advanceTimersByTime(240000);
+  expect(total()).toBe(420);
+  frameInput();
+  vi.advanceTimersByTime(5000);
+  event('pagehide');
+  frameInput();
+  vi.advanceTimersByTime(60000);
+  await close();
+  expect(total()).toBe(425);
+  expect(send.mock.calls.every(([book]) => book === 'one')).toBe(true);
+});
+
+it('does not backfill inactivity when a turn beats the first delayed timer', async () => {
+  const { close, send, frameInput } = await setup();
+  const start = performance.now();
+  vi.setSystemTime(Date.now() + 240000);
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(start + 240000);
+  frameInput();
+  clock.mockReturnValue(start + 245000);
+  await close();
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(185);
 });

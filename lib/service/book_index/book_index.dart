@@ -189,6 +189,21 @@ class BookIndex {
     return _withStore((store) => store.selection(key, locator, text));
   }
 
+  Future<BookPassage?> resolveExcerpt(
+      Book book, String fingerprint, String excerpt) async {
+    if (book.isDeleted || !supports(book)) return null;
+    final key = '${book.id}:$fingerprint';
+    try {
+      if (await ensure(book) != key) return null;
+      final passage =
+          await _withStore((store) => store.uniqueExcerpt(key, excerpt));
+      return await fileKey(book) == key ? passage : null;
+    } catch (_) {
+      // Missing book files and incomplete local indexes are preview-only.
+      return null;
+    }
+  }
+
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
 

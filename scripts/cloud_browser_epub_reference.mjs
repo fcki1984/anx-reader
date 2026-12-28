@@ -12,6 +12,7 @@ const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const driver = (playwright.default ?? playwright)[engine];
 const evidence = process.env.EVIDENCE;
 const translation = makeEpub('Wave');
+const ruleCheck = process.env.REFERENCE_RULES ? await import('./cloud_browser_epub_rule_refresh.mjs') : null;
 let pdf;
 if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
   const temp = await mkdtemp(resolve(tmpdir(), 'anx-actions-'));
@@ -26,7 +27,13 @@ if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
 if (evidence) await mkdir(evidence, { recursive: true });
 const dev = await createServer({
   root: resolve('web_client'),
-  server: { host: '127.0.0.1', port: 0, hmr: false },
+  ...(process.env.REFERENCE_CACHE ? { cacheDir: process.env.REFERENCE_CACHE } : {}),
+  // Late reading-time keepalives can outlive page.route on navigation.
+  // Never send this synthetic session to the developer's API proxy.
+  server: {
+    host: '127.0.0.1', port: Number(process.env.REFERENCE_PORT || 0), hmr: false,
+    proxy: { '/api': { bypass: () => false } },
+  },
   logLevel: 'error',
 });
 let browser;
@@ -67,7 +74,7 @@ try {
     page.setDefaultTimeout(12000);
     page.on('pageerror', (e) => {
       errors.push(e.message);
-      console.error(e.message);
+      console.error(e.stack || e.message);
     });
     await page.addInitScript(() => {
       window.EventSource = class extends EventTarget {
@@ -86,7 +93,7 @@ try {
         assert.equal(url.searchParams.get('generation'), '1');
         return route.fulfill({
           contentType: 'application/epub+zip',
-          body: path.endsWith('/other.epub') ? translation : epub,
+          body: path.endsWith('/other.epub') ? translation : ruleCheck?.pairedBook ?? epub,
         });
       }
       if (path === '/api/auth/me')
@@ -206,6 +213,18 @@ try {
     try {
       await page.goto(origin + '/read/main');
       await ready(0);
+      if (ruleCheck) {
+        console.log(width, 'isolated Vite', origin);
+        await ruleCheck.checkRuleRefresh({ page, ready, choose, click, shot, writes, width, cfi, turn, visible });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS');
+        continue;
+      }
+      if (process.env.REFERENCE_CLOCK) {
+        await checkClock({ page, choose, cfi, writes, books, width });
+        assert.deepEqual(errors, []);
+        continue;
+      }
       if (process.env.SELECTION_MENU) {
         const { checkSelection } = await import('./cloud_browser_selection_menu.mjs');
         await checkSelection({ page, ready, choose, click, shot, notes, writes, patches, width });
@@ -349,8 +368,9 @@ try {
       assert.deepEqual(errors, []);
       console.log(width, 'PASS');
     } catch (error) {
-      await shot('failure');
-      console.error(await page.locator('body').innerText());
+      console.error(error);
+      await shot('failure').catch(() => {});
+      console.error(await page.locator('body').innerText().catch(() => 'No page available'));
       throw error;
     } finally {
       await page.close();
@@ -543,4 +563,68 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
     for (const key of Object.keys(localStorage))
       if (key.includes('epub-reference:')) localStorage.removeItem(key);
   });
+}
+
+// REFERENCE_CLOCK=1 exercises the real Foliate frame and reading outbox.
+// Advance only the shell's elapsed time. The iframe and timers stay live.
+async function checkClock({ page, choose, cfi, writes, books, width }) {
+  await choose(true);
+  const original = await cfi(0);
+  const positions = books.map((b) => b.lastReadPosition);
+  const reference = page.locator('iframe').nth(1);
+  await reference.evaluate((f) => f.contentWindow.focus());
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    const wall = Date.now();
+    const start = performance.now();
+    window.elapsed = 0;
+    window.shellInputs = 0;
+    for (const name of ['pointerdown', 'keydown', 'wheel'])
+      window.addEventListener(name, () => window.shellInputs++);
+    Date.now = () => wall + window.elapsed;
+    performance.now = () => start + window.elapsed;
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  const charges = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith('/reading-time') && req.method() === 'POST')
+      charges.push([path.split('/')[3], req.postDataJSON().deltaSeconds]);
+  });
+  const advance = async (ms) => {
+    await page.evaluate(async (ms) => {
+      window.elapsed += ms;
+      // Let the shell process its one-second checkpoint before the next turn.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    }, ms);
+  };
+  const turn = async () => {
+    const before = await cfi(1);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction((before) => {
+      const cursor = Object.keys(localStorage).find((key) => key.includes('epub-reference:'));
+      const cfi = document.querySelectorAll('iframe')[1].contentWindow.reader.view.lastLocation.cfi;
+      return cfi !== before && localStorage.getItem(cursor) === cfi;
+    }, before);
+  };
+  for (let minute = 1; minute <= 4; minute++) {
+    await advance(60000);
+    await turn();
+  }
+  const total = () => charges.reduce((sum, [, seconds]) => sum + seconds, 0);
+  console.log(width, 'reference turns only, four minutes', charges);
+  assert.equal(await page.evaluate(() => window.shellInputs), 0);
+  assert.equal(total(), 240);
+  await advance(240000);
+  assert.equal(total(), 420, 'idle time must stop after three minutes');
+  await turn();
+  await advance(10000);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await delay(300);
+  assert.equal(total(), 430, 'an iframe turn starts a new visit immediately after idle');
+  assert(charges.every(([book]) => book === 'main'));
+  assert.equal(await cfi(0), original);
+  assert.deepEqual(books.map((b) => b.lastReadPosition), positions);
+  assert.deepEqual(writes, []);
+  console.log(width, 'PASS one clock, four minutes, idle cap and resume, no progress writes', charges);
 }

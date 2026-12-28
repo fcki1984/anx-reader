@@ -6,7 +6,7 @@ import {
   saveReaderStyle,
   toFoliateStylePayload,
 } from '../reader/readerStyle';
-import { enableRule, ruleEnabled } from '../reader/ruleSelection';
+import { enableRule, orderedRules, ruleEnabled, saveRuleOrder } from '../reader/ruleSelection';
 
 it('keeps book paper, local CSS consent and replacement switches in their original library and generation', async () => {
   let libraryId = 'one',
@@ -29,10 +29,13 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
     };
     saveReaderStyle(settings);
     enableRule('rule', true);
+    const rules = [{ id: 'a' }, { id: 'b' }];
+    saveRuleOrder(['b', 'a']);
     const old = libraryStorageKey('style');
     const expectOriginal = () => {
       expect(loadReaderStyle()).toMatchObject(settings);
       expect(ruleEnabled('rule')).toBe(true);
+      expect(orderedRules(rules)).toEqual([rules[1], rules[0]]);
       const payload = toFoliateStylePayload(loadReaderStyle(), {
         ink: '#000000',
         paper: '#ffffff',
@@ -58,6 +61,8 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
       await api.me();
       expect(loadReaderStyle()).toEqual(DEFAULT_READER_STYLE);
       expect(ruleEnabled('rule')).toBe(false);
+      expect(orderedRules(rules)).toEqual(rules);
+      saveRuleOrder(['a', 'b']);
       saveReaderStyle({ ...DEFAULT_READER_STYLE, fontSize: 2 });
     }
     await api.logout();

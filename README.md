@@ -9,11 +9,12 @@
 
 A fork of [Anx Reader](https://github.com/Anxcye/anx-reader) for Android, Windows and the web.
 
-[Download Android and Windows](https://github.com/fcki1984/anx-reader/releases) · [Host Anx Cloud](deploy/cloud/README.md) · [2.1 checks](docs/reading-2.1-prebuild.md)
+[Download Android and Windows](https://github.com/fcki1984/anx-reader/releases) · [Host Anx Cloud](deploy/cloud/README.md) · [2.1.0 checks](docs/reading-2.1-prebuild.md) · [2.1.1 development checks](docs/reading-2.1.1-verification.md)
 
 1. **Read offline.** Install a release marked 2.1.x. Most Android devices use `arm64-v8a`. Choose `universal` if unsure. Windows has an installer and a portable ZIP. Neither requires an account.
 2. **Read across devices.** Set up a private, single-user Anx Cloud server with HTTPS. Open its site in a browser or go to **Settings → Sync → Connect to a cloud library** in the app. Enter the site address, password and device name. Preview the library, select it for the next launch, then restart the app. The web interface is in Simplified Chinese.
-3. **Upgrade from 2.0.17.** Keep a copy of the old library. The local collection stays on the device. You can copy individual books or perform a one-time import into an empty server from a snapshot. WebDAV sync has ended.
+
+**2.1.1 development builds** pick up services saved in the web settings (设置 → AI for models, 设置 → 服务 for other providers) on the next sync for each enabled group. The server forwards requests and keeps provider keys. You can keep a local service on any device under Settings → Sync → Cloud services. The web home page opens on books by default. Choose comics or all items under 设置 → 外观 → 书架外观.
 
 ![](./docs/images/cloud-handoff.png)
 

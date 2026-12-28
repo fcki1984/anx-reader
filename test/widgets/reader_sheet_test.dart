@@ -94,13 +94,14 @@ void main() {
       ReaderKeyboard.motion.value = (upper: 300, visible: null);
       for (final value in [283.0, 220.0, 110.0, 40.0, 0.0]) {
         await inset(t, value, ms: 8);
-        expect(t.getTopLeft(grip).dy, closeTo(400 * (1 - value / 300), .1));
+        expect(t.getTopLeft(grip).dy, 0);
         expect(t.getBottomLeft(field).dy, closeTo(800 - value, .1));
         expect(t.state(field), same(state));
         expect(t.getRect(original), book);
       }
       ReaderKeyboard.motion.value = (upper: 300, visible: false);
       await t.pumpAndSettle();
+      expect(t.getTopLeft(grip).dy, 0);
       expect(find.text(draft), findsOneWidget);
       expect(closed, 0);
       await t.binding.handlePopRoute();
@@ -111,6 +112,385 @@ void main() {
       expect(Navigator.of(context).canPop(), isFalse);
     });
   }
+
+  for (final chat in [false, true]) {
+    testWidgets(
+        'Only the first incomplete IME opening retraces its path, chat=$chat',
+        (t) async {
+      final context = await reader(t, reduced: chat);
+      open(context, chat: chat);
+      await t.pumpAndSettle();
+      final initial = t.getRect(sheet);
+      await t.enterText(field, draft);
+      final editor = t.state<EditableTextState>(find.byType(EditableText));
+      const cursor = TextSelection.collapsed(offset: 11);
+      editor.widget.controller.selection = cursor;
+      void check(double top, double height) {
+        expect(t.getTopLeft(grip).dy, closeTo(top, .1));
+        expect(t.getBottomLeft(field).dy, closeTo(800 - height, .1));
+        expect(t.state<EditableTextState>(find.byType(EditableText)),
+            same(editor));
+        expect(editor.widget.controller.selection, cursor);
+        expect(editor.widget.controller.text, draft);
+      }
+
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      for (final h in [32.0, 210.0, 111.0, 237.0, 80.0, 150.0]) {
+        await inset(t, h);
+        check(initial.top * (1 - h / 300), h);
+      }
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(t.testTextInput.isVisible, isFalse);
+      for (final h in [100.0, 14.0, 0.0]) {
+        if (h == 14) ReaderKeyboard.motion.value = (upper: 300, visible: false);
+        await inset(t, h);
+        check(initial.top * (1 - h / 300), h);
+      }
+      expect(t.getRect(sheet), initial);
+
+      // A completed opening changes the stopping point for every later
+      // reversal, including a different IME height after a window resize.
+      editor.widget.focusNode.requestFocus();
+      await t.pump();
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      await inset(t, 300);
+      check(0, 300);
+      ReaderKeyboard.motion.value = (upper: 300, visible: true);
+      await t.pump();
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      for (final h in [289.0, 92.0, 135.0, 117.0, 220.0, 0.0]) {
+        await inset(t, h);
+        check(0, h);
+      }
+      ReaderKeyboard.motion.value = (upper: 300, visible: false);
+      await t.pump();
+      t.view.physicalSize = const Size(540, 640);
+      ReaderKeyboard.motion.value = (upper: 244, visible: null);
+      for (final h in [32.0, 244.0, 193.0, 0.0]) {
+        await inset(t, h);
+        expect(t.getTopLeft(grip).dy, 0);
+        expect(t.getBottomLeft(field).dy, closeTo(640 - h, .1));
+        expect(editor.widget.controller.selection, cursor);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  // Matches the touch menu on a thought. Its popup is the top route, but
+  // the existing editor is still the client of the Android keyboard.
+  Future<EditableTextState> openMenuDuringShow(WidgetTester t,
+      {bool cancelBeforeMenu = false}) async {
+    final context = await reader(t);
+    open(context,
+        child: Stack(children: [
+          Align(
+            alignment: Alignment.topRight,
+            child: TextFieldTapRegion(
+              child: PopupMenuButton<String>(
+                requestFocus: false,
+                icon: const Icon(Icons.more_horiz),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'edit', child: Text('Edit thought')),
+                ],
+              ),
+            ),
+          ),
+          const Align(
+            alignment: Alignment.bottomCenter,
+            child: TextField(maxLines: 3),
+          ),
+        ]));
+    await t.pumpAndSettle();
+    await t.enterText(field, draft);
+    final editor = t.state<EditableTextState>(find.byType(EditableText));
+    editor.widget.controller.selection =
+        const TextSelection.collapsed(offset: 11);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await inset(t, 150);
+    expect(t.getTopLeft(grip).dy, 200);
+    if (cancelBeforeMenu) {
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(t.testTextInput.isVisible, isFalse);
+    }
+    await t.tap(find.byIcon(Icons.more_horiz));
+    await t.pumpAndSettle();
+    expect(find.text('Edit thought'), findsOneWidget);
+    expect(ModalRoute.of(t.element(sheet))!.isCurrent, isFalse);
+    expect(editor.widget.focusNode.hasPrimaryFocus, !cancelBeforeMenu);
+    expect(t.getTopLeft(grip).dy, 200);
+    return editor;
+  }
+
+  for (final outcome in ['completed', 'completed then hidden', 'cancelled']) {
+    testWidgets('Touch menu during first IME opening, $outcome', (t) async {
+      final editor = await openMenuDuringShow(t);
+      final cancelled = outcome == 'cancelled';
+      void check(double top, double height) {
+        expect(t.getTopLeft(grip).dy, closeTo(top, .1));
+        expect(t.getBottomLeft(field).dy, closeTo(800 - height, .1));
+        expect(t.state<EditableTextState>(find.byType(EditableText)),
+            same(editor));
+        expect(editor.widget.controller.selection.baseOffset, 11);
+        expect(editor.widget.controller.text, draft);
+      }
+
+      Future<void> dismissMenu() async {
+        await t.tapAt(const Offset(4, 4));
+        await t.pumpAndSettle();
+        expect(find.text('Edit thought'), findsNothing);
+        expect(ModalRoute.of(t.element(sheet))!.isCurrent, isTrue);
+        expect(editor.widget.focusNode.hasPrimaryFocus, isTrue);
+      }
+
+      if (!cancelled) {
+        // Reverse twice without ever transferring focus to the menu.
+        for (final h in [216.0, 120.0, 252.0, 300.0]) {
+          await inset(t, h);
+          check(400 * (1 - h / 300), h);
+        }
+        ReaderKeyboard.motion.value = (upper: 300, visible: true);
+        await t.pump();
+        check(0, 300);
+        if (outcome == 'completed') {
+          await dismissMenu();
+          check(0, 300);
+          await t.binding.handlePopRoute();
+          await t.pump();
+          expect(sheet, findsOneWidget);
+          expect(t.testTextInput.isVisible, isFalse);
+        }
+        ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      }
+      for (final h in [132.0, 72.0, 0.0]) {
+        await inset(t, h);
+        check(cancelled ? 400 * (1 - h / 300) : 0, h);
+      }
+      ReaderKeyboard.motion.value = (upper: 300, visible: false);
+      await t.pump();
+      if (outcome != 'completed') await dismissMenu();
+      check(cancelled ? 400 : 0, 0);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(sheet, findsNothing);
+    });
+  }
+
+  testWidgets('Touch menu during first IME opening, late show after Back',
+      (t) async {
+    final editor = await openMenuDuringShow(t, cancelBeforeMenu: true);
+    ReaderKeyboard.motion.value = (upper: 300, visible: true);
+    await inset(t, 300);
+    expect(t.getTopLeft(grip).dy, 0);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    for (final h in [225.0, 60.0, 0.0]) {
+      await inset(t, h);
+      expect(t.getTopLeft(grip).dy, closeTo(400 * (1 - h / 300), .1));
+      expect(t.getBottomLeft(field).dy, closeTo(800 - h, .1));
+    }
+    ReaderKeyboard.motion.value = (upper: 300, visible: false);
+    await t.tapAt(const Offset(4, 4));
+    await t.pumpAndSettle();
+    expect(find.text('Edit thought'), findsNothing);
+    expect(t.getTopLeft(grip).dy, 400);
+    expect(editor.widget.controller.text, draft);
+  });
+
+  for (final interrupted in [false, true]) {
+    testWidgets(
+        'A separate dialog editor owns its IME, interrupted=$interrupted',
+        (t) async {
+      final context = await reader(t);
+      open(context);
+      await t.pumpAndSettle();
+      final initial = t.getRect(sheet);
+      await t.enterText(field, draft);
+      if (interrupted) {
+        ReaderKeyboard.motion.value = (upper: 300, visible: null);
+        await inset(t, 150);
+        expect(t.getTopLeft(grip).dy, 200);
+      }
+      const other = ValueKey('new editor');
+      showDialog<void>(
+          context: t.element(sheet),
+          builder: (_) => const AlertDialog(
+              content: TextField(key: other, autofocus: true)));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(other), 'independent');
+      expect(
+          t
+              .widget<EditableText>(find.byType(EditableText).last)
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue);
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      for (final h in [200.0, 300.0]) {
+        await inset(t, h);
+        expect(t.getRect(sheet), initial);
+      }
+      ReaderKeyboard.motion.value = (upper: 300, visible: true);
+      await t.pump();
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      for (final h in [120.0, 0.0]) {
+        await inset(t, h);
+        expect(t.getRect(sheet), initial);
+      }
+      ReaderKeyboard.motion.value = (upper: 300, visible: false);
+      Navigator.of(context).pop();
+      await t.pumpAndSettle();
+      expect(find.byKey(other), findsNothing);
+      expect(find.text(draft), findsOneWidget);
+      expect(t.getRect(sheet), initial);
+    });
+  }
+
+  testWidgets(
+      'Back during first expansion wins even when Android finishes showing first',
+      (t) async {
+    final context = await reader(t);
+    open(context);
+    await t.pumpAndSettle();
+    final initial = t.getRect(sheet);
+    for (final height in [0.0, 153.0]) {
+      await t.enterText(field, draft);
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      if (height > 0) await inset(t, height);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(t.testTextInput.isVisible, isFalse);
+      // A hide request can be accepted before Android reports the final
+      // visible metric from the interrupted show animation.
+      ReaderKeyboard.motion.value = (upper: 300, visible: true);
+      await inset(t, 300);
+      expect(t.getTopLeft(grip).dy, 0);
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      for (final h in [216.0, 60.0, 0.0]) {
+        await inset(t, h);
+        expect(t.getTopLeft(grip).dy, closeTo(400 * (1 - h / 300), .1));
+      }
+      ReaderKeyboard.motion.value = (upper: 300, visible: false);
+      await t.pump();
+      expect(t.getRect(sheet), initial);
+      expect(find.text(draft), findsOneWidget);
+    }
+    await t.enterText(field, draft);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await inset(t, 300);
+    ReaderKeyboard.motion.value = (upper: 300, visible: false);
+    await inset(t, 0);
+    expect(t.getTopLeft(grip).dy, 0);
+  });
+
+  testWidgets('Late IME bounds take over before a fallback frame is painted',
+      (t) async {
+    final context = await reader(t);
+    open(context);
+    await t.pumpAndSettle();
+    await t.enterText(field, draft);
+    await inset(t, 30);
+    expect(t.getTopLeft(grip).dy, 400);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await t.pump();
+    expect(t.getTopLeft(grip).dy, 400);
+    for (final height in [165.0, 246.0, 165.0, 30.0, 0.0]) {
+      await inset(t, height);
+      expect(t.getTopLeft(grip).dy,
+          closeTo(400 * (1 - ((height - 30) / 270).clamp(0, 1)), .1));
+    }
+    expect(find.text(draft), findsOneWidget);
+  });
+
+  for (final typing in [false, true]) {
+    testWidgets(
+        'An expanded discussion can dock by its header and reopen, typing=$typing',
+        (t) async {
+      final context = await reader(t);
+      var closes = 0;
+      open(context).then((_) => closes++);
+      await t.pumpAndSettle();
+      await t.enterText(field, draft);
+      final state = t.state(field);
+      ReaderKeyboard.motion.value = (upper: 300, visible: null);
+      await inset(t, 300);
+      ReaderKeyboard.motion.value = (upper: 300, visible: true);
+      await t.pump();
+      if (!typing) {
+        ReaderKeyboard.motion.value = (upper: 300, visible: false);
+        await inset(t, 0);
+      }
+      expect(t.getTopLeft(grip).dy, 0);
+      for (final cancel in [true, false]) {
+        final drag = await t.startGesture(t.getCenter(grip));
+        await drag.moveBy(const Offset(0, 24));
+        await drag.moveBy(const Offset(0, 234));
+        await t.pump();
+        expect(t.getTopLeft(grip).dy, closeTo(234, .1));
+        if (cancel) {
+          await drag.moveBy(const Offset(0, -83));
+          await t.pump();
+          expect(t.getTopLeft(grip).dy, closeTo(151, .1));
+          await drag.cancel();
+          await t.pumpAndSettle();
+          expect(t.getTopLeft(grip).dy, 0);
+          expect(t.getBottomLeft(field).dy, typing ? 500 : 800);
+          continue;
+        }
+        await drag.up();
+        await t.pump();
+        expect(t.getTopLeft(grip).dy, closeTo(234, .1));
+      }
+      if (typing) {
+        expect(t.testTextInput.isVisible, isFalse);
+        ReaderKeyboard.motion.value = (upper: 300, visible: null);
+        for (final h in [271.0, 182.0, 64.0, 0.0]) {
+          final top = t.getTopLeft(grip).dy;
+          await inset(t, h);
+          expect(t.getTopLeft(grip).dy, inInclusiveRange(top, 400));
+          expect(t.getBottomLeft(field).dy, closeTo(800 - h, .1));
+        }
+        ReaderKeyboard.motion.value = (upper: 300, visible: false);
+      }
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(grip).dy, 400);
+      expect(closes, 0);
+      await t.tap(grip);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(grip).dy, 0);
+      expect(t.state(field), same(state));
+      expect(find.text(draft), findsOneWidget);
+      await t.fling(grip, const Offset(0, 120), 1500);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(grip).dy, 400);
+      expect(closes, 0);
+      await t.fling(grip, const Offset(0, 160), 1500);
+      await t.pumpAndSettle();
+      expect(closes, 1);
+      expect(sheet, findsNothing);
+    });
+  }
+
+  testWidgets('Only an explicit tap on Shrink folds a typing discussion',
+      (t) async {
+    final context = await reader(t);
+    open(context);
+    await t.pumpAndSettle();
+    await t.enterText(field, draft);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await inset(t, 300);
+    ReaderKeyboard.motion.value = (upper: 300, visible: true);
+    await t.pump();
+    await t.tap(grip);
+    await t.pump();
+    expect(t.testTextInput.isVisible, isFalse);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    for (final height in [219.0, 108.0, 39.0, 0.0]) {
+      await inset(t, height);
+      expect(t.getTopLeft(grip).dy, closeTo(400 * (1 - height / 300), .1));
+      expect(t.getBottomLeft(field).dy, closeTo(800 - height, .1));
+    }
+    expect(find.text(draft), findsOneWidget);
+  });
 
   testWidgets(
       'Back during Android IME start keeps the only sheet and the draft',
@@ -348,7 +728,7 @@ void main() {
     await t.binding.handlePopRoute();
     ReaderKeyboard.motion.value = (upper: 295, visible: false);
     await inset(t, 0);
-    expect(t.getTopLeft(grip).dy, 400);
+    expect(t.getTopLeft(grip).dy, 0);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(sheet, findsNothing);
@@ -433,6 +813,18 @@ void main() {
     await t.pumpAndSettle();
     expect(vetoes, 2);
     expect(pops, 0);
+    await t.tap(grip);
+    await t.pumpAndSettle();
+    final expanded = t.getRect(sheet);
+    expect(expanded.top, 0);
+    await t.drag(grip, const Offset(0, 610));
+    await t.pumpAndSettle();
+    expect(vetoes, 3);
+    expect(pops, 0);
+    expect(t.getRect(sheet), expanded);
+    await t.tap(grip);
+    await t.pumpAndSettle();
+    expect(t.getRect(sheet), rect);
     saved.value = true;
     await t.pump();
     await t.fling(grip, const Offset(0, 140), 1200);
@@ -471,6 +863,44 @@ void main() {
       expect(t.takeException(), isNull);
     }
     expect(closes, 12);
+  });
+
+  testWidgets(
+      'Rapid reopen ignores an inherited keyboard until the new editor requests it',
+      (t) async {
+    final context = await reader(t);
+    final nav = Navigator.of(context);
+    open(context);
+    await t.pumpAndSettle();
+    final initial = t.getRect(sheet);
+    await t.enterText(field, draft);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await inset(t, 300);
+    ReaderKeyboard.motion.value = (upper: 300, visible: true);
+    await t.pump();
+    expect(t.getTopLeft(grip).dy, 0);
+    nav.pop();
+    open(context);
+    await t.pumpAndSettle();
+    expect(t.getRect(sheet), initial);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+        isFalse);
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    for (final height in [235.0, 76.0, 0.0]) {
+      await inset(t, height);
+      expect(t.getRect(sheet), initial);
+    }
+    ReaderKeyboard.motion.value = (upper: 300, visible: false);
+    await t.pumpAndSettle();
+    expect(t.getRect(sheet), initial);
+
+    await t.enterText(field, 'New draft');
+    ReaderKeyboard.motion.value = (upper: 300, visible: null);
+    await inset(t, 150);
+    expect(t.getTopLeft(grip).dy, 200);
+    await inset(t, 300);
+    expect(t.getTopLeft(grip).dy, 0);
+    expect(find.text('New draft'), findsOneWidget);
   });
 
   testWidgets('Rapid reopen can reuse the reader chat GlobalKey during exit',
@@ -533,7 +963,7 @@ void main() {
   });
 
   testWidgets(
-      'Windows hardware input can expand, edit and return without synthetic IME height',
+      'Windows hardware input preserves height when entering and leaving the editor',
       (t) async {
     final context = await reader(t,
         size: const Size(1024, 800), platform: TargetPlatform.windows);
@@ -544,7 +974,7 @@ void main() {
     await t.enterText(field, draft);
     await t.pumpAndSettle();
     expect(t.view.viewInsets.bottom, 0);
-    expect(t.getTopLeft(grip).dy, 0);
+    expect(t.getTopLeft(grip).dy, 400);
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(t.getTopLeft(grip).dy, 400);
@@ -553,6 +983,28 @@ void main() {
     await t.pumpAndSettle();
     expect(sheet, findsNothing);
     expect(original, findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows keeps a manually expanded panel when focus moves',
+      (t) async {
+    final context = await reader(t,
+        size: const Size(1024, 800), platform: TargetPlatform.windows);
+    open(context);
+    await t.pumpAndSettle();
+    await t.tap(grip);
+    await t.pumpAndSettle();
+    final expanded = t.getRect(sheet);
+    expect(expanded.top, 0);
+    await t.enterText(field, draft);
+    await t.pumpAndSettle();
+    expect(t.getRect(sheet), expanded);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(t.getRect(sheet), expanded);
+    expect(find.text(draft), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(sheet, findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
@@ -574,7 +1026,7 @@ void main() {
     ReaderKeyboard.motion.value = (upper: 213, visible: false);
     await inset(t, 0);
     await t.pumpAndSettle();
-    expect(t.getTopLeft(grip).dy, 400);
+    expect(t.getTopLeft(grip).dy, 0);
     expect(t.state(field), same(fieldState));
     expect(t.takeException(), isNull);
   });
@@ -634,7 +1086,7 @@ void main() {
       final top = t.getTopLeft(grip).dy;
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
-      expect((top, closes), (0.0, 0));
+      expect((top, closes), (400.0, 0));
       expect(input.hasFocus, isFalse);
       expect(find.text(draft), findsOneWidget);
       expect(t.getTopLeft(grip).dy, 400);
@@ -643,7 +1095,7 @@ void main() {
       // keyboard guard. An ordinary Escape can now dismiss this route.
       input.requestFocus();
       await t.pumpAndSettle();
-      expect(t.getTopLeft(grip).dy, 0);
+      expect(t.getTopLeft(grip).dy, 400);
       button.requestFocus();
       await t.pumpAndSettle();
       expect(button.hasPrimaryFocus, isTrue);
@@ -697,7 +1149,7 @@ void main() {
   for (final reverse in [false, true]) {
     for (final typing in [false, true]) {
       testWidgets(
-          'Scrolling history into the top cannot close a draft, reverse=$reverse, typing=$typing',
+          'History stays inside the panel at and beyond the top, reverse=$reverse, typing=$typing',
           (t) async {
         final context = await reader(t);
         final scroll = reverse ? ChatScrollController() : ScrollController();
@@ -746,11 +1198,12 @@ void main() {
         await gesture.moveBy(Offset(0, 56 + rect.height * .4));
         await t.pump(const Duration(milliseconds: 16));
         expect(scroll.offset, closeTo(edge, .1));
-        expect(t.getTopLeft(grip).dy, closeTo(rect.top + rect.height * .4, .1));
+        expect(t.getRect(sheet), rect);
         await gesture.moveBy(Offset(0, -rect.height * .05));
         await t.pump(const Duration(milliseconds: 16));
-        expect(
-            t.getTopLeft(grip).dy, closeTo(rect.top + rect.height * .35, .1));
+        expect(t.getRect(sheet), rect);
+        final reversed = edge + direction * rect.height * .05;
+        expect(scroll.offset, closeTo(reversed, .1));
         await gesture.up();
         await t.pumpAndSettle();
         expect(closes, 0);
@@ -758,10 +1211,22 @@ void main() {
         expect(t.state(field), same(state));
         expect(find.text(draft), findsOneWidget);
         expect(t.testTextInput.isVisible, typing);
-        expect(scroll.offset, closeTo(edge, .1));
+        expect(scroll.offset, closeTo(reversed, .1));
 
-        // A separate pull beginning at the visual top can dismiss the sheet.
+        // Even a fresh pull at the visual top belongs to the discussion.
+        scroll.jumpTo(edge);
+        await t.pump();
         await t.flingFrom(start, Offset(0, rect.height * .45), 1600);
+        await t.pumpAndSettle();
+        expect(scroll.offset, closeTo(edge, .1));
+        expect(t.getRect(sheet), rect);
+        expect(t.state(field), same(state));
+        expect(find.text(draft), findsOneWidget);
+        expect(t.testTextInput.isVisible, typing);
+        expect(closes, 0);
+
+        // Only a deliberate pull on the header can close it.
+        await t.fling(grip, Offset(0, rect.height * .45), 1600);
         await t.pumpAndSettle();
         expect(closes, 1);
         expect(sheet, findsNothing);
@@ -772,7 +1237,7 @@ void main() {
 
   for (final reverse in [false, true]) {
     testWidgets(
-        'A list hands only excess motion to the modal and can reverse, reverse=$reverse',
+        'Reversing a drag at the list boundary scrolls immediately, reverse=$reverse',
         (t) async {
       final context = await reader(t);
       final scroll = ScrollController();
@@ -798,16 +1263,16 @@ void main() {
       expect(scroll.offset, closeTo(edge + direction * 24, .1));
       await gesture.moveBy(const Offset(0, 96));
       await t.pump();
-      expect(t.getTopLeft(grip).dy, closeTo(origin + 72, .1));
+      expect(t.getTopLeft(grip).dy, closeTo(origin, .1));
       expect(scroll.offset, closeTo(edge, .1));
       await gesture.moveBy(const Offset(0, -37));
       await t.pump();
-      expect(t.getTopLeft(grip).dy, closeTo(origin + 35, .1));
-      expect(scroll.offset, closeTo(edge, .1));
+      expect(t.getTopLeft(grip).dy, closeTo(origin, .1));
+      expect(scroll.offset, closeTo(edge + direction * 37, .1));
       await gesture.moveBy(const Offset(0, -50));
       await t.pump();
       expect(t.getTopLeft(grip).dy, closeTo(origin, .1));
-      expect(scroll.offset, closeTo(edge + direction * 15, .1));
+      expect(scroll.offset, closeTo(edge + direction * 87, .1));
       await gesture.cancel();
       await t.pumpAndSettle();
       expect(t.getTopLeft(grip).dy, closeTo(origin, .1));

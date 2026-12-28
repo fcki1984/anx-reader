@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:anx_cloud_server/import/legacy_modules.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:http/http.dart' as http;
@@ -51,10 +50,270 @@ void main() {
     expect(res.statusCode, status, reason: res.body);
   }
 
-  test('local backup reading defaults never override grouped edits or resets',
+  Future<void> resolveVersion(String path, Map choice, int status,
+      {String? revision}) async {
+    final res = await http.post(base.resolve(path),
+        headers: {
+          ...headers,
+          if (revision != null) 'x-anx-item-revision': revision,
+        },
+        body: jsonEncode(choice));
+    expect(res.statusCode, status, reason: res.body);
+  }
+
+  test('web home category is optional and survives a native shelf edit', () async {
+    Future<Map> current() async =>
+        (await read('preferences/values/shelf'))['values'] as Map;
+    expect(await current(), isNot(contains('webShelfHome')));
+    for (final home in ['book', 'all', 'comic']) {
+      await patch('shelf', {'webShelfHome': home});
+      expect((await current())['webShelfHome'], home);
+    }
+    await patch('shelf', {'webShelfHome': 'notes'}, status: 400);
+    await put('group_shelf', {
+      'version': 1,
+      'entries': {
+        'bookshelfListView': ThoughtVersions.initial(
+            const HlcTimestamp(wallTimeMs: 111, counter: 1, nodeId: 'native'), 'true').toJson(),
+      }
+    });
+    expect(await current(), {'webShelfHome': 'comic', 'bookshelfListView': true});
+  });
+
+  test('review a safe preference, reject a stale choice and a forged value',
       () async {
-    final backup = File('${dir.path}/anx_shared_prefs.json');
-    await backup.writeAsString(jsonEncode({
+    Map snapshot(String source, String? value) => {
+          'entries': {
+            'sortField': ThoughtVersions.initial(
+                    app.db.nextServerHlc(nodeId: source),
+                    value == null ? null : jsonEncode(value))
+                .toJson(),
+          },
+        };
+    final old = snapshot('phone', 'title');
+    await put('group_shelf', old);
+    await put('group_shelf', snapshot('windows', 'author'));
+    const path = 'preferences/shelf/conflicts';
+    final first = (await read(path))['items'].single;
+    expect(first['choices'].map((c) => c['value']),
+        unorderedEquals(['title', 'author']));
+    expect(first.toString(), isNot(contains('phone')));
+    Map<String, dynamic> choose(dynamic item, Object? value) => {
+          'field': item['field'],
+          'revision': item['revision'],
+          'index':
+              (item['choices'] as List).indexWhere((c) => c['value'] == value),
+        };
+    await resolveVersion(
+        path, {...choose(first, 'author'), 'value': 'title'}, 400);
+    await put('group_shelf', snapshot('tablet', 'progress'));
+    await resolveVersion(path, choose(first, 'title'), 409);
+    final second = (await read(path))['items'].single;
+    expect(second['choices'], hasLength(3));
+    await resolveVersion(path, choose(second, 'author'), 200);
+    await resolveVersion(path, choose(second, 'author'), 409);
+    await put('group_shelf', old);
+    expect((await read(path))['items'], isEmpty);
+    expect((await read('preferences/values/shelf'))['values']['sortField'],
+        'author');
+    await put('group_shelf', snapshot('tablet2', null));
+    final reset = (await read(path))['items'].single;
+    await resolveVersion(path, choose(reset, null), 200);
+    expect((await read('preferences/values/shelf'))['values'], isEmpty);
+  });
+
+  test(
+      'conflict review cannot reveal grants, services, unsafe CSS or credentials',
+      () async {
+    for (final (source, toggle) in [('one', true), ('two', false)]) {
+      final stamp = app.db.nextServerHlc(nodeId: source);
+      Map register(Object value) =>
+          ThoughtVersions.initial(stamp, jsonEncode(value)).toJson();
+      await put('group_translation', {
+        'entries': {
+          'translateService': register(toggle ? 'deepl' : 'ai'),
+          'apiKey': register('private-$source'),
+          'translateTo': register(toggle ? 'fr' : 'en'),
+        }
+      });
+      await put('group_reading', {
+        'entries': {
+          'enableJsForEpub': register(toggle),
+          'customCSS': register(
+              toggle ? 'url(https://example.invalid/a)' : 'p{color:red}'),
+        }
+      });
+    }
+    final review = await read('preferences/translation/conflicts');
+    expect(review['items'].single['field'], 'translateTo');
+    expect(jsonEncode(review), isNot(contains('private-')));
+    expect((await read('preferences/reading/conflicts'))['items'], isEmpty);
+    await resolveVersion('preferences/translation/conflicts',
+        {'field': 'translateService', 'index': 0, 'revision': 'fake'}, 409);
+  });
+
+  test('chapter and replacement rules allow reviewed resolution', () async {
+    for (final kind in ['chapters', 'replacements']) {
+      String version(String label) => ReadingRecord.fromWeb(
+          kind,
+          'synthetic',
+          jsonEncode(kind == 'chapters'
+              ? {
+                  'id': 'synthetic',
+                  'name': label,
+                  'pattern': label,
+                  'samples': <String>[],
+                  'caseSensitive': false,
+                  'multiLine': true,
+                  'isBuiltin': false
+                }
+              : {
+                  'find': label,
+                  'replacement': 'correct',
+                  'book': null,
+                  'regex': false,
+                  'translation': false
+                }));
+      final both = ThoughtVersions.initial(
+              app.db.nextServerHlc(nodeId: 'phone'), version('one'))
+          .merge(ThoughtVersions.initial(
+              app.db.nextServerHlc(nodeId: 'pc'), version('two')));
+      await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+          kind: kind,
+          incomingRecords: {'synthetic': both.toJson()},
+          sourceDevice: 'pc'));
+      final item = (await read('reading-data/$kind'))['items'].single;
+      final options = item['conflictVersions'] as List;
+      expect(options, hasLength(2));
+      final selected = options.last;
+      final path = 'reading-data/$kind/synthetic/resolve';
+      await resolveVersion(path, {'stamp': selected['stamp']}, 409,
+          revision: 'stale');
+      await resolveVersion(path, {'stamp': selected['stamp']}, 200,
+          revision: item['revision']);
+      final resolved = (await read('reading-data/$kind'))['items'].single;
+      expect(resolved['data'], selected['data']);
+      expect(resolved['hasConflict'], isFalse);
+    }
+    await resolveVersion(
+        'reading-data/corrections/synthetic/resolve', {'stamp': 'invalid'}, 404);
+  });
+
+  const personal = {
+    'roles': 'role_a',
+    'skills': 'skill_a',
+    'memories': '1735689600000000',
+  };
+  Future<ThoughtVersions> conflict(String kind, String id) async {
+    String version(String version) => ReadingRecord.fromWeb(
+        kind,
+        id,
+        jsonEncode(kind == 'memories'
+            ? {'text': '阅读偏好$version', 'tags': ['专注']}
+            : {'name': '合成$version', 'body': '内容$version'}));
+    final both = ThoughtVersions.initial(
+            app.db.nextServerHlc(nodeId: 'phone'), version('甲'))
+        .merge(ThoughtVersions.initial(app.db.nextServerHlc(nodeId: 'pc'),
+            kind == 'memories' ? null : version('乙')));
+    await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+        kind: kind, incomingRecords: {id: both.toJson()}, sourceDevice: 'pc'));
+    return both;
+  }
+
+  for (final entry in personal.entries) {
+    final kind = entry.key, id = entry.value;
+    test('$kind resolution only accepts a reviewed version, even after replay',
+        () async {
+      final both = await conflict(kind, id);
+      Future<dynamic> item() async => (await read('reading-data/$kind'))['items']
+          .singleWhere((item) => item['id'] == id);
+      final initial = await item();
+      final options = initial['conflictVersions'] as List;
+      expect(options, hasLength(2));
+      final path = 'reading-data/$kind/$id/resolve';
+      final chosen = options.singleWhere((o) => kind == 'memories'
+          ? o['data'] == null
+          : o['data']['name'] == '合成甲');
+      final choose = {'stamp': chosen['stamp']};
+      await resolveVersion(path, choose, 409);
+      await resolveVersion(path, choose, 409, revision: 'stale');
+      await resolveVersion(path, {'stamp': 'forged'}, 409,
+          revision: initial['revision']);
+      if (kind != 'memories') {
+        final duplicate = ThoughtVersions.initial(app.db.nextServerHlc(nodeId: 'pc'),
+            jsonEncode({'name': '合成乙', 'body': '另一项'}));
+        await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+            kind: kind, incomingRecords: {'other': duplicate.toJson()},
+            sourceDevice: 'pc'));
+        final taken = options.singleWhere((o) => o['data']['name'] == '合成乙');
+        await resolveVersion(path, {'stamp': taken['stamp']}, 409,
+            revision: initial['revision']);
+      }
+      expect((await item())['revision'], initial['revision']);
+      await resolveVersion(path, choose, 200, revision: initial['revision']);
+      await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+          kind: kind, incomingRecords: {id: both.toJson()}, sourceDevice: 'pc'));
+      await resolveVersion(path, choose, 409, revision: initial['revision']);
+      if (kind == 'memories') {
+        expect((await read('reading-data/$kind'))['items'], isEmpty);
+      } else {
+        final current = await item();
+        expect(current['data'], chosen['data']);
+        expect(current['hasConflict'], isFalse);
+      }
+    });
+  }
+
+  if (Platform.environment['ANX_PREFERENCE_BROWSER'] == '1') {
+    test('web home, explicit category, other browsers and returning from a book', () async {
+      final result = await Process.run('node', ['../scripts/cloud_browser_shelf_home.mjs'],
+          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_HEADERS': jsonEncode(headers)});
+      print(result.stdout);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      expect((await read('preferences/values/shelf'))['values']['webShelfHome'], 'book');
+      expect((await read('books'))['books'], hasLength(3));
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('browser settings and book preference conflict review', () async {
+      final imported = await http.post(base.resolve('books/import'),
+          headers: {...headers, 'x-filename': 'sample.pdf'}, body: pdfFixture());
+      expect(imported.statusCode, 201);
+      final key = jsonDecode(imported.body)['bookKey'] as String;
+      for (final (source, first) in [('one', true), ('two', false)]) {
+        final stamp = app.db.nextServerHlc(nodeId: source);
+        Map register(Object value) =>
+            ThoughtVersions.initial(stamp, jsonEncode(value)).toJson();
+        await put('group_shelf', {'entries': {'sortField': register(first ? 'title' : 'author')}});
+        await put('group_notes', {'entries': {'showThoughtCounts': register(first)}});
+        await put('group_books', {'entries': {key: register({'pdf': {'rotationQuarterTurns': first ? 1 : 2}})}});
+        await app.db.writeTxn(() => app.db.putReadingDataRecordsInTxn(
+          kind: 'replacements', incomingRecords: {'demo': register({
+            'find': first ? 'alpha' : 'beta', 'replacement': 'correct',
+            'book': null, 'regex': false, 'translation': false,
+          })}, sourceDevice: source));
+      }
+      for (final entry in personal.entries) {
+        await conflict(entry.key, entry.value);
+      }
+      final result = await Process.run('node', ['../scripts/cloud_browser_preference_conflicts.mjs'],
+          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_HEADERS': jsonEncode(headers),
+            'ANX_SYNTHETIC_BOOK': key});
+      print(result.stdout);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      expect((await read('preferences/values/shelf'))['values']['sortField'], 'author');
+      expect((await read('preferences/values/notes'))['values']['showThoughtCounts'], true);
+      expect((await read('reading-data/replacements'))['items'].single['data']['find'], 'beta');
+      expect((await read('reading-data/skills'))['items'].single['data']['name'], '合成甲');
+      expect((await read('reading-data/roles'))['items'].single['data']['name'], '合成乙');
+      expect((await read('reading-data/memories'))['items'], isEmpty);
+      final values = await read('books/${Uri.encodeComponent(key)}/preferences?sha=${app.db.getBook(key)!.fileSha256}');
+      expect(values['values']['rotationQuarterTurns'], 1);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
+
+  test('flat reading defaults never override grouped edits or resets',
+      () async {
+    final defaults = {
       'annotationType': {'value': 'underline'},
       'annotationColor': {'value': 'FFE122'},
       'pageTurnStyle': {'value': 'slide'},
@@ -74,10 +333,14 @@ void main() {
           'alignment': 'center',
         })
       },
-    }));
-    final modules = LegacyModules(dir.path)..readLocal({});
-    expect(modules.errors, isEmpty);
-    await put('legacy_settings', modules.preferences['legacy_settings']!);
+    };
+    final stamp = app.db.nextServerHlc(nodeId: 'native');
+    await put('legacy_settings', {
+      'entries': {
+        for (final entry in defaults.entries)
+          entry.key: {'hlc': stamp.encode(), 'entry': entry.value}
+      },
+    });
     final seq = app.db.latestSeq;
     final current = await read('preferences/values/reading');
     expect(app.db.latestSeq, seq);
@@ -94,10 +357,10 @@ void main() {
     expect(jsonDecode(values['bgimg'])['nightPath'], 'paper_clay_night.jpg');
     expect(current['conflicts'], ['readStyle']);
     await patch('reading', {'annotationType': 'highlight'});
-    final stamp = app.db.nextServerHlc(nodeId: 'native');
+    final reset = app.db.nextServerHlc(nodeId: 'native');
     await put('group_reading', {
       'entries': {
-        'annotationColor': ThoughtVersions.initial(stamp, null).toJson()
+        'annotationColor': ThoughtVersions.initial(reset, null).toJson()
       }
     });
     final updated = (await read('preferences/values/reading'))['values'] as Map;
@@ -361,6 +624,20 @@ void main() {
     });
     expect(await read(verified), {'verified': true, 'conflict': true});
     await change(null, second['revision'], 409);
+    final reviews =
+        'preferences/books/conflicts?book=${Uri.encodeQueryComponent(key)}&sha=';
+    final pathWithSha = '$reviews${app.db.getBook(key)!.fileSha256}';
+    expect((await read('${reviews}wrong'))['items'], isEmpty);
+    final review = (await read(pathWithSha))['items'].single;
+    final choice = {
+      'revision': review['revision'],
+      'field': key,
+      'index': (review['choices'] as List)
+          .indexWhere((c) => c['value']?['rotationQuarterTurns'] == 2),
+    };
+    await resolveVersion('${reviews}wrong', choice, 409);
+    await resolveVersion(pathWithSha, choice, 200);
+    expect((await read(verified))['values'], {'rotationQuarterTurns': 2});
   });
 
   test('shared languages do not grant, remove or switch providers', () async {
@@ -482,9 +759,13 @@ void main() {
     // the actual cleared total must work, including a retry after success.
     await sync('phone', 45092);
     await sync('pc', 45038);
-    final large = await period({'from': date, 'to': date, 'expectedSeconds': 90025});
+    final large =
+        await period({'from': date, 'to': date, 'expectedSeconds': 90025});
     expect(large['removed'], {date: 90025});
-    await period({'seq': large['seq'], 'undo': {date: 1000000}}, status: 400);
+    await period({
+      'seq': large['seq'],
+      'undo': {date: 1000000}
+    }, status: 400);
     for (var attempt = 0; attempt < 2; attempt++) {
       await period({'seq': large['seq'], 'undo': large['removed']});
     }

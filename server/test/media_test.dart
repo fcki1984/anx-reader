@@ -463,4 +463,249 @@ void main() {
       }
     }
   });
+
+  Future<Map> profile([String query = 'usage=selection']) async {
+    final response = await api.router.call(Request('GET',
+        Uri.parse('http://localhost/api/translate/profile?$query')));
+    expect(response.statusCode, 200);
+    return jsonDecode(await response.readAsString()) as Map;
+  }
+
+  Future<Map> saveTranslation(Map<String, dynamic> change) async =>
+      (await app.servicesConfig.updateConfig(
+              incoming: change, sourceDevice: 'synthetic'))
+          .$2;
+
+  test('all five selection engines use their own transport and never the book route',
+      () async {
+    await saveTranslation({
+      'translate': {'provider': 'custom', 'baseUrl': 'https://book.invalid'},
+      'ai': {
+        'activeProviderId': 'one',
+        'providers': [
+          {
+            'id': 'one',
+            'baseUrl': 'https://word.invalid/ai/v1',
+            'model': 'mock'
+          }
+        ]
+      }
+    });
+    for (final provider in ['ai', 'deepl', 'google', 'microsoft', 'custom']) {
+      await saveTranslation({
+        'selectionTranslate': {
+          'provider': provider,
+          if (provider != 'ai') 'baseUrl': 'https://word.invalid/$provider'
+        }
+      });
+      final selected = await profile();
+      expect(selected['provider'], provider);
+      expect(selected['available'], isTrue);
+      final text = {'text': provider};
+      upstream = (r) async => http.Response(
+          jsonEncode(switch (provider) {
+            'ai' => {
+                'choices': [
+                  {
+                    'message': {'content': jsonEncode([provider])}
+                  }
+                ]
+              },
+            'deepl' => {
+                'translations': [text]
+              },
+            'google' => {
+                'data': {
+                  'translations': [
+                    {'translatedText': provider}
+                  ]
+                }
+              },
+            'microsoft' => [
+                {
+                  'translations': [text]
+                }
+              ],
+            _ => {
+                'translations': [provider]
+              }
+          }),
+          200,
+          headers: {'content-type': 'application/json'});
+      final response = await post(path: 'translate', extra: {
+        'text': 'selected-original',
+        'usage': 'selection',
+        'scope': selected['scope'],
+      });
+      expect(response.statusCode, 200);
+      expect(jsonDecode(await response.readAsString())['translation'], provider);
+      expect(calls.last.url.host, 'word.invalid');
+      expect(calls.last.url.path, startsWith('/$provider'));
+      expect(utf8.decode(calls.last.bodyBytes), contains('selected-original'));
+    }
+    expect(calls, hasLength(5));
+  });
+
+  test('independent selection and old clients retain separate keys and defaults',
+      () async {
+    final old = await saveTranslation({
+      'translate': {
+        'provider': 'custom',
+        'baseUrl': 'https://test.invalid/book',
+        'apiKey': 'full-secret',
+        'targetLang': 'de'
+      }
+    });
+    expect(old['selectionTranslate'], isNull);
+    final inherited = await profile();
+    expect(inherited['independent'], false);
+    expect(inherited['targetLang'], 'de');
+    final full = await profile('');
+    final view = await saveTranslation({
+      'selectionTranslate': {
+        'provider': 'custom',
+        'baseUrl': 'https://test.invalid/word',
+        'apiKey': 'word-secret',
+        'targetLang': 'fr'
+      }
+    });
+    expect(view['selectionTranslate']['effectiveBaseUrl'],
+        'https://test.invalid/word');
+    expect(view['selectionTranslate']['hasApiKey'], true);
+    expect(view['selectionTranslate'].keys, unorderedEquals(view['translate'].keys));
+    expect(jsonEncode(view), isNot(contains('-secret')));
+    final word = await profile();
+    expect(word['independent'], true);
+    expect(word['targetLang'], 'fr');
+    expect(word['scope'], isNot(full['scope']));
+    expect(word['destination'], isNot(full['destination']));
+    expect((await profile('usage=selection&bookKey=two&targetLang=ja'))['destination'],
+        word['destination']);
+    expect((await profile(''))['scope'], full['scope']);
+    expect(jsonEncode(word), isNot(contains('/word')));
+    expect(jsonEncode(word), isNot(contains('-secret')));
+    upstream = (r) async => http.Response(jsonEncode({
+          'translations': [r.url.path]
+        }), 200);
+    Future<Response> send(String scope, {bool selection = true}) =>
+        post(path: 'translate', extra: {
+          if (selection) 'usage': 'selection',
+          'scope': scope,
+        });
+    expect((await send(inherited['scope'])).statusCode, 409);
+    expect((await send(word['scope'], selection: false)).statusCode, 409);
+    expect(calls, isEmpty);
+    expect((await send(full['scope'], selection: false)).statusCode, 200);
+    expect(calls.single.url.path, '/book');
+    expect(calls.single.headers['authorization'], 'Bearer full-secret');
+    expect((await send(word['scope'])).statusCode, 200);
+    expect(calls.last.url.path, '/word');
+    expect(calls.last.headers['authorization'], 'Bearer word-secret');
+    expect((await send(word['scope'])).statusCode, 200);
+    expect(calls, hasLength(2));
+
+    await saveTranslation({'translate': {'targetLang': 'it'}});
+    expect((await profile())['scope'], word['scope']);
+    final kept = await saveTranslation({'selectionTranslate': {'targetLang': 'ja'}});
+    expect(kept['selectionTranslate']['hasApiKey'], true);
+    final changed = await saveTranslation({
+      'selectionTranslate': {'baseUrl': 'https://test.invalid/other'}
+    });
+    expect(changed['selectionTranslate']['hasApiKey'], false);
+    expect(changed['translate']['hasApiKey'], true);
+    expect((await profile())['destination'], isNot(word['destination']));
+    expect((await send(word['scope'])).statusCode, 409);
+    expect(calls, hasLength(2));
+    await saveTranslation({'selectionTranslate': null});
+    final follow = await profile();
+    expect(follow['independent'], false);
+    expect(follow['targetLang'], 'it');
+    expect((await send(follow['scope'])).statusCode, 200);
+    expect(calls.last.url.path, '/book');
+    expect(calls.last.headers['authorization'], 'Bearer full-secret');
+  });
+
+  test('invalid or missing selection targets never fall back to another service',
+      () async {
+    await saveTranslation({
+      'translate': {'provider': 'custom', 'baseUrl': 'https://test.invalid/full'}
+    });
+    for (final config in [
+      {'provider': 'missing'},
+      {'baseUrl': 'https://test.invalid/word'},
+      {'provider': 'custom', 'baseUrl': 'https://test.invalid?apiKey=secret'},
+    ]) {
+      await expectLater(saveTranslation({'selectionTranslate': config}),
+          throwsFormatException);
+    }
+    await saveTranslation({
+      'selectionTranslate': {
+        'provider': 'custom',
+        'baseUrl': 'https://test.invalid/gateway',
+        'apiKey': 'old'
+      }
+    });
+    final reset = await saveTranslation({
+      'selectionTranslate': {'provider': 'google'}
+    });
+    expect(reset['selectionTranslate']['baseUrl'], '');
+    expect(reset['selectionTranslate']['hasApiKey'], false);
+    for (final selected in ['custom', 'ai', 'deepl', 'google', 'microsoft']) {
+      await saveTranslation({
+        'selectionTranslate': {'provider': selected, 'baseUrl': ''}
+      });
+      final word = await profile();
+      expect(word['provider'], selected);
+      expect(word['available'], false);
+      expect((await post(path: 'translate', extra: {'usage': 'selection'})).statusCode, 400);
+    }
+    expect((await post(path: 'translate', extra: {'usage': 'mistake'})).statusCode, 400);
+    expect((await api.router.call(Request('GET',
+        Uri.parse('http://localhost/api/translate/profile?usage=wrong')))).statusCode, 400);
+    expect(calls, isEmpty);
+  });
+
+  test('the selection profile binds the AI model, actual endpoint and service version',
+      () async {
+    final first = await saveTranslation({
+      'ai': {
+        'activeProviderId': 'one',
+        'providers': [
+          {'id': 'one', 'baseUrl': 'https://ai.invalid', 'model': 'large', 'models': ['small']}
+        ]
+      },
+      'translate': {'provider': 'custom', 'baseUrl': 'https://test.invalid/full'},
+      'selectionTranslate': {'provider': 'ai'}
+    });
+    final ai = await profile();
+    expect(ai['model'], 'large');
+    expect(first['selectionTranslate']['effectiveModel'], 'large');
+    expect(first['selectionTranslate']['effectiveProviderId'], 'one');
+    expect(first['selectionTranslate']['effectiveBaseUrl'], 'https://ai.invalid');
+    await saveTranslation({
+      'ai': {'routes': {'translate': {'id': 'one', 'model': 'small'}}}
+    });
+    final changed = await profile();
+    expect(changed['model'], 'small');
+    expect(changed['destination'], isNot(ai['destination']));
+    expect((await post(path: 'translate', extra: {
+      'usage': 'selection', 'scope': ai['scope']
+    })).statusCode, 409);
+    final stale = await api.router.call(Request(
+        'POST', Uri.parse('http://localhost/api/translate'),
+        headers: {'x-anx-services-version': first['revision'].toString()},
+        body: jsonEncode({'text': 'synthetic', 'usage': 'selection'})));
+    expect(stale.statusCode, 409);
+    await saveTranslation({
+      'selectionTranslate': {'provider': 'deepl', 'apiKey': 'test:fx'}
+    });
+    final free = await profile();
+    expect(free['host'], 'api-free.deepl.com');
+    await saveTranslation({'selectionTranslate': {'apiKey': 'test'}});
+    final paid = await profile();
+    expect(paid['host'], 'api.deepl.com');
+    expect(paid['destination'], isNot(free['destination']));
+    expect(paid['scope'], isNot(free['scope']));
+    expect(calls, isEmpty);
+  });
 }

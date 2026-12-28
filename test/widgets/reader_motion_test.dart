@@ -174,7 +174,7 @@ void main() {
   });
 
   for (final reverse in [false, true]) {
-    testWidgets('List hands only excess drag to panel, reverse=$reverse',
+    testWidgets('A settings list hands only excess drag to its tool, reverse=$reverse',
         (t) async {
       final controller = ScrollController();
       addTearDown(controller.dispose);
@@ -185,6 +185,7 @@ void main() {
           alignment: Alignment.bottomCenter,
           child: ReaderPanel(
             startExpanded: true,
+            isTool: true,
             child: ListView.builder(
               controller: controller,
               reverse: reverse,
@@ -295,16 +296,15 @@ void main() {
       }
       await send(t, ReaderKeyboard.channel, 'end', true);
       await send(t, ReaderKeyboard.channel, 'start', 600);
-      // Report 01 supersedes the old keep-expanded-after-hide behaviour.
-      // A reversal must trace the very same path back to the original height.
+      // Once the first expansion completes, hiding and reversing the
+      // keyboard move only the bottom edge of the usable content.
       for (final value in [270.0, 300.0, 90.0, 0.0]) {
         await inset(value);
-        expect(t.getTopLeft(body).dy,
-            closeTo(initial.top + (28 - initial.top) * value / 300, .01));
+        expect(t.getTopLeft(body).dy, 28);
       }
       await send(t, ReaderKeyboard.channel, 'end', false);
       await t.pumpAndSettle();
-      expect(t.getRect(body), initial);
+      expect(t.getRect(body), Rect.fromLTRB(initial.left, 28, initial.right, 780));
     });
   }
 
@@ -582,7 +582,7 @@ void main() {
   });
 
   testWidgets(
-      'A late host end settles a mismatched inset and restores the panel on hide',
+      'A late host end settles a mismatched inset and pins the panel on hide',
       (t) async {
     await mount(t, true);
     final initial = t.getRect(body);
@@ -593,13 +593,13 @@ void main() {
     expect(t.getTopLeft(body).dy, 28);
     await send(t, ReaderKeyboard.channel, 'start', 600);
     await keyboard(t, 85);
-    final mid = initial.top + (28 - initial.top) * 85 / 299;
-    expect(t.getTopLeft(body).dy, closeTo(mid, .01));
+    expect(t.getTopLeft(body).dy, 28);
+    expect(t.getBottomLeft(body).dy, 695);
     await send(t, ReaderKeyboard.channel, 'end', false);
     await t.pump();
-    expect(t.getTopLeft(body).dy, closeTo(mid, .01));
+    expect(t.getTopLeft(body).dy, 28);
     await keyboard(t, 0);
-    expect(t.getRect(body), initial);
+    expect(t.getRect(body), Rect.fromLTRB(initial.left, 28, initial.right, 780));
     await send(t, ReaderKeyboard.channel, 'reset');
     expect(ReaderKeyboard.motion.value, isNull);
   });
@@ -831,11 +831,17 @@ void main() {
         for (final progress in [.2, .65, .25, .48]) {
           await gesture(t, 'updateBackGestureProgress', progress);
           expect(route.animation!.value, closeTo(1 - progress, .001));
-          final width = t.getRect(find.byKey(key)).width;
-          expect(width, progress == .25
-              ? greaterThan(previousWidth)
-              : lessThan(previousWidth));
-          previousWidth = width;
+          final bounds = t.getRect(find.byKey(key));
+          if (route is ReaderRoute) {
+            expect(bounds.width, fullWidth);
+            expect(bounds.top, 0);
+            expect(bounds.left, closeTo(progress * fullWidth, .01));
+          } else {
+            expect(bounds.width, progress == .25
+                ? greaterThan(previousWidth)
+                : lessThan(previousWidth));
+          }
+          previousWidth = bounds.width;
           expect(key.currentState, same(state));
           expect(exits, 0);
         }

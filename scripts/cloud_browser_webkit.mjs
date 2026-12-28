@@ -9,8 +9,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { makePdf } from './cloud_browser_pdf_fixture.mjs';
 import {
   crossing,
+  dragChapter,
   comic,
   readingLocation,
   passage,
@@ -23,7 +25,8 @@ assert.equal(
   3,
   'Usage: node scripts/cloud_browser_webkit.mjs <extracted /app directory>',
 );
-const { webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const { webkit, chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const useChrome = process.env.ENGINE === 'chromium';
 const app = resolve(process.argv[2]);
 const binary = join(app, 'anx_cloud_server');
 const evidence = process.env.EVIDENCE;
@@ -75,6 +78,7 @@ try {
   assert(password, 'No temporary library password');
   const key = await add('Progress.epub', crossing());
   const cbz = await add('画册.cbz', comic());
+  const pdf = await add('OnDemand.pdf', makePdf());
   server = spawn(
     binary,
     [
@@ -99,8 +103,10 @@ try {
   ]).finally(() => clearTimeout(timeout));
   const base = line.match(/listening on (http:\/\/127\.0\.0\.1:\d+) /)?.[1];
   assert(base, 'No temporary loopback server');
-  browser = await webkit.launch({ executablePath: process.env.WEBKIT });
-  console.log('Playwright WebKit', browser.version(), process.platform, 'AOT loopback');
+  browser = await (useChrome ? chromium : webkit).launch({
+    executablePath: useChrome ? process.env.CHROME : process.env.WEBKIT,
+  });
+  console.log(useChrome ? 'Chromium' : 'WebKit', browser.version(), process.platform, 'AOT loopback');
   const book = '/api/books/' + key;
   const read = '/read/' + key;
   let headers, prefix;
@@ -159,16 +165,37 @@ try {
     return until('Chinese EPUB', () => page.evaluate(readingLocation));
   };
   await login();
+  await page.locator('[aria-label="打开Progress"]').waitFor();
+  const early = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name));
+  assert(!early.some((url) => /\/assets\/(StatisticsPage|PdfReaderView|pdf\.worker)/.test(url)));
+  const marker = await page.evaluate(() => performance.timeOrigin);
+  const failOnce = (name) =>
+    page.route('**/assets/' + name + '-*.js', (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await failOnce('StatisticsPage');
+  await page.locator('a[href="/statistics"]').click();
+  await page.getByText('阅读统计加载失败', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByRole('heading', { name: '阅读统计', exact: true }).waitFor();
+  await page.locator('nav[aria-label="主导航"] a[href="/"]').click();
+  await failOnce('PdfReaderView');
+  await page.locator('[aria-label="打开OnDemand"]').click();
+  await page.getByText('PDF 阅读器加载失败', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '返回书架', exact: true }).waitFor();
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.locator('.anx-pdf-text-layer').filter({ hasText: 'Internal destination' }).first().waitFor();
+  assert.equal(new URL(page.url()).pathname, '/read/' + pdf);
+  assert.equal(await page.evaluate(() => performance.timeOrigin), marker, 'reloaded instead of retrying');
+  await shot('pdf-after-retry');
+  await page.goBack();
+  await page.locator('[aria-label="打开Progress"]').waitFor();
+  console.log('PASS shelf skips PDF and statistics, both recover from HTTP 503 without a page reload');
   await page.locator('[aria-label="打开Progress"]').click();
   const before = await ready();
   assert(before.startsWith('epubcfi('));
   console.log('PASS login and rendered Chinese EPUB', before);
   const { left, right, y, cfi } = await until('first passage', () => page.evaluate(passage));
   assert(cfi.startsWith('epubcfi('));
-  await page.mouse.move(left, y);
-  await page.mouse.down();
-  await page.mouse.move(right, y, { steps: 10 });
-  await page.mouse.up();
+  await dragChapter(page, left, right, y);
   const selected = await page.evaluate(() =>
     document
       .querySelector('iframe')

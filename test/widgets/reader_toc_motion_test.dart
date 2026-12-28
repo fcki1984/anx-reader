@@ -21,7 +21,10 @@ import 'package:anx_reader/widgets/book_notes/book_notes_list.dart';
 import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/book_toc.dart';
+import 'package:anx_reader/widgets/reading_page/toc_widget.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -68,6 +71,8 @@ class _Book extends EpubPlayerState {
   @override
   void goToHref(String href) => jumps.add(href);
   @override
+  void goToCfi(String cfi) => jumps.add(cfi);
+  @override
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
@@ -78,6 +83,8 @@ class _Key extends GlobalObjectKey<EpubPlayerState> {
 }
 
 class _Notes extends BookNotesController {
+  void publish(BookNotesState data) => state = AsyncData(data);
+
   @override
   Future<BookNotesState> build(Book book) async {
     const sort =
@@ -107,8 +114,19 @@ class _Notes extends BookNotesController {
 }
 
 class _Bookmarks extends Bookmark {
+  _Bookmarks(this.count);
+  final int count;
   @override
-  Future<List<BookmarkModel>> build(int bookId) async => [];
+  Future<List<BookmarkModel>> build(int bookId) async => List.generate(
+      count,
+      (i) => BookmarkModel(
+          id: i + 1,
+          bookId: bookId,
+          content: 'Marker $i',
+          cfi: PdfLocator.encodePageCfi(i + 1),
+          chapter: 'Title $i',
+          percentage: i / count,
+          updateTime: DateTime(2026)));
 }
 
 class _Fixture {
@@ -120,11 +138,12 @@ class _Fixture {
   late final book = player.currentState.book;
   late final container = ProviderContainer(overrides: [
     bookNotesControllerProvider(book).overrideWith(_Notes.new),
-    BookmarkProvider(book.id).overrideWith(_Bookmarks.new),
+    BookmarkProvider(book.id).overrideWith(() => _Bookmarks(bookmarkCount)),
   ]);
   final chapters = List.generate(_length, (i) => _chapter(i));
 
-  _Fixture() {
+  final int bookmarkCount;
+  _Fixture({this.bookmarkCount = 0}) {
     addTearDown(container.dispose);
     container.read(bookTocProvider.notifier).setToc(chapters);
   }
@@ -144,6 +163,11 @@ class _Fixture {
         closeDrawer: () {},
       );
 
+  Widget get tabs => TocWidget(
+      epubPlayerKey: player,
+      hideAppBarAndBottomBar: (_) {},
+      closeDrawer: () {});
+
   Widget get notes => BookNotesList(book: book, reading: true);
 
   final pdfEvents = <String>[];
@@ -160,7 +184,7 @@ class _Fixture {
           isDocumentReady: true,
           searchSession: session,
           searchStatus: PdfSearchUiStatus.idle,
-          onGoToPage: (_) async {},
+          onGoToPage: (page) async => pdfEvents.add('page $page'),
           onGoToHref: (href) async => pdfEvents.add(href),
           onGoToSearchMatch: (_) async => false,
           onStartSearch: (query) => pdfEvents.add(query),
@@ -197,6 +221,192 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.bookNotesOperations, false);
+  });
+
+  for (final pdf in [false, true]) {
+    final format = pdf ? 'PDF' : 'EPUB';
+    testWidgets(
+        '$format bookmarks stop on touch and preserve a partial row on tab taps',
+        (t) async {
+      final f = _Fixture(bookmarkCount: 400);
+      final session = PdfTextSearchSession(PdfViewerController());
+      addTearDown(session.dispose);
+      await t.pumpWidget(f.host(pdf ? f.pdf(session) : f.tabs));
+      await t.pumpAndSettle();
+      final contents = find.text('Contents');
+      final bookmarks = find.text('Bookmark');
+      final viewport = _scroll.hitTestable();
+      final toc = t.state<ScrollableState>(viewport).position;
+      toc.jumpTo(351.75);
+      await t.pumpAndSettle();
+      await t.tap(bookmarks);
+      await t.pumpAndSettle();
+      final position = t.state<ScrollableState>(viewport).position;
+      position.jumpTo(489.5);
+      await t.pumpAndSettle();
+      final touch = t.getCenter(viewport);
+      await t.flingFrom(touch, const Offset(0, -180), 3000);
+      await t.pump(const Duration(milliseconds: 32));
+      final atTouch = position.pixels;
+      await t.tapAt(touch);
+      await t.pumpAndSettle();
+      expect(position.pixels, closeTo(atTouch, .1));
+      expect(f.pdfEvents, isEmpty);
+      expect(f.player.currentState.jumps, isEmpty);
+      await t.flingFrom(touch, const Offset(0, -180), 3000);
+      await t.pump(const Duration(milliseconds: 32));
+      final atTab = position.pixels;
+      await t.tap(contents);
+      await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(viewport).position.pixels,
+          closeTo(351.75, .1));
+      await t.tap(bookmarks);
+      await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(viewport).position.pixels,
+          closeTo(atTab, .1));
+      expect(f.pdfEvents, isEmpty);
+      expect(f.player.currentState.jumps, isEmpty);
+      final row = find.textContaining('Marker ').hitTestable().first;
+      final page = int.parse(t.widget<Text>(row).data!.split(' ').last) + 1;
+      await t.tap(row);
+      await t.pumpAndSettle();
+      if (pdf) {
+        expect(f.pdfEvents, ['page $page', 'closed']);
+      } else {
+        expect(f.player.currentState.jumps, [PdfLocator.encodePageCfi(page)]);
+      }
+    });
+
+    testWidgets('$format only relocates on demand after browsing bookmarks',
+        (t) async {
+      final f = _Fixture(bookmarkCount: 400);
+      final session = PdfTextSearchSession(PdfViewerController());
+      addTearDown(session.dispose);
+      Future<void> publish() =>
+          t.pumpWidget(f.host(pdf ? f.pdf(session) : f.tabs));
+      await publish();
+      await t.pumpAndSettle();
+      // The selected EPUB title loses its second line of page details.
+      // Compare the row anchor, not the re-centred glyphs inside it.
+      final row = pdf
+          ? _current
+          : find.ancestor(of: _current, matching: find.byType(TocItemWidget));
+      final y = t.getTopLeft(row).dy;
+      await t.tap(find.text('Bookmark'));
+      await t.pumpAndSettle();
+      f.player.currentState.chapterHref = f.chapters[40].href;
+      await publish();
+      await t.pumpAndSettle();
+      await t.tap(find.text('Contents'));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(row).dy, closeTo(y, .1));
+      expect(find.text('Chapter 40'), findsNothing);
+      await t.tap(find.byIcon(Icons.my_location));
+      await t.pump();
+      expect(find.text('Chapter 40').hitTestable(), findsOneWidget);
+      expect(f.pdfEvents, isEmpty);
+      expect(f.player.currentState.jumps, isEmpty);
+    });
+
+    testWidgets(
+        '$format diagonal drags stay in the drawer and wheel scroll stays in its tab',
+        (t) async {
+      final f = _Fixture(bookmarkCount: 400);
+      final session = PdfTextSearchSession(PdfViewerController());
+      addTearDown(session.dispose);
+      final host = GlobalKey<ScaffoldState>();
+      await t.pumpWidget(f.host(Scaffold(
+          key: host, drawer: Drawer(child: pdf ? f.pdf(session) : f.tabs))));
+      await t.pumpAndSettle();
+      host.currentState!.openDrawer();
+      await t.pumpAndSettle();
+      final viewport = _scroll.hitTestable();
+      final outline = t.state<ScrollableState>(viewport).position;
+      await t.sendEventToBinding(PointerScrollEvent(
+          position: t.getCenter(viewport),
+          scrollDelta: const Offset(0, 267.5)));
+      await t.pumpAndSettle();
+      expect(outline.pixels, closeTo(267.5, .1));
+      await t.timedDragFrom(t.getCenter(viewport), const Offset(-219, -85),
+          const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+      expect(host.currentState!.isDrawerOpen, isTrue);
+      expect(find.text('Marker 0').hitTestable(), findsOneWidget);
+      await t.sendEventToBinding(PointerScrollEvent(
+          position: t.getCenter(viewport),
+          scrollDelta: const Offset(0, 505.5)));
+      await t.pumpAndSettle();
+      final bookmarks = t.state<ScrollableState>(viewport).position;
+      expect(bookmarks.pixels, closeTo(505.5, .1));
+      await t.timedDragFrom(t.getCenter(viewport), const Offset(211, 72),
+          const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+      expect(host.currentState!.isDrawerOpen, isTrue);
+      expect(t.state<ScrollableState>(viewport).position.pixels,
+          closeTo(267.5, .1));
+      expect(f.pdfEvents, isEmpty);
+      expect(f.player.currentState.jumps, isEmpty);
+    });
+
+    testWidgets('$format single-group search only builds visible hits',
+        (t) async {
+      final f = _Fixture();
+      final session = PdfTextSearchSession(PdfViewerController());
+      addTearDown(session.dispose);
+      final search = f.container.read(tocSearchProvider.notifier);
+      search.start('river');
+      search.addResult(
+          SearchResultModel(label: 'Large group', cfi: 'g', subitems: [
+        for (var i = 0; i < 500; i++)
+          SearchResultSubitemModel(
+              cfi: 'hit$i', pre: 'start$i ', match: 'river', post: ' end$i')
+      ]));
+      search.updateProgress(1);
+      await t.pumpWidget(f.host(pdf ? f.pdf(session) : f.tabs));
+      await t.pumpAndSettle();
+      final hits = find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText().startsWith('start'));
+      final mounted = hits.evaluate().length;
+      debugPrint('$format single-group search mounted $mounted/500');
+      expect(mounted, inInclusiveRange(1, 45));
+      final viewport = _scroll.hitTestable();
+      final position = t.state<ScrollableState>(viewport).position;
+      position.jumpTo(580.75);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Bookmark'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Contents'));
+      await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(viewport).position.pixels,
+          closeTo(580.75, .1));
+      for (var i = 0; i < 3; i++) {
+        position.jumpTo(position.maxScrollExtent);
+        await t.pumpAndSettle();
+      }
+      expect(
+          find.text('start499 river end499', findRichText: true).hitTestable(),
+          findsOneWidget);
+      expect(f.pdfEvents, isEmpty);
+      expect(f.player.currentState.jumps, isEmpty);
+    });
+  }
+
+  testWidgets('a page update rebuilds only the visible progress marker',
+      (t) async {
+    final f = _Fixture();
+    final reads = <int>{};
+    f.container
+        .read(bookTocProvider.notifier)
+        .setToc(List.generate(_length, (i) => _MeasuredChapter(i, reads)));
+    await t.pumpWidget(f.host(f.toc));
+    await t.pumpAndSettle();
+    reads.clear();
+    f.player.currentState.chapterCurrentPage++;
+    await t.pumpWidget(f.host(f.toc));
+    await t.pumpAndSettle();
+    expect(find.text('4 / 18'), findsOneWidget);
+    expect(reads, {_target});
+    debugPrint('Updated chapter labels: $reads/$_length');
   });
 
   testWidgets(
@@ -528,6 +738,39 @@ void main() {
     expect(find.text('82.50%'), findsOneWidget);
     expect(find.text('3 / 18'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a new chapter reply only rebuilds the matching badge',
+      (t) async {
+    final f = _Fixture();
+    final notes = bookNotesControllerProvider(f.book);
+    final sub = f.container.listen(notes, (_, __) {});
+    addTearDown(sub.close);
+    final data = await f.container.read(notes.future);
+    final id = TocThought([f.chapters[_target]]).id;
+    final comments = data.allNotes.take(2).toList();
+    for (final note in comments) {
+      note
+        ..readerNote = 'Reply'
+        ..cfi = 'epubcfi(/6/2!/4/2/1:0[;vnd.anx.toc=$id])';
+    }
+    final controller = f.container.read(notes.notifier) as _Notes;
+    controller.publish(data.copyWith(allNotes: comments.take(1).toList()));
+    await t.pumpWidget(f.host(f.toc));
+    await t.pumpAndSettle();
+    Map<String, TocItemWidget> mounted() => {
+          for (final row
+              in t.widgetList<TocItemWidget>(find.byType(TocItemWidget)))
+            row.tocItem.id: row
+        };
+    final before = mounted();
+    expect(before['$_target']!.thoughtCount, 1);
+    controller.publish(data.copyWith(allNotes: comments));
+    await t.pumpAndSettle();
+    final after = mounted();
+    expect(after['$_target']!.thoughtCount, 2);
+    expect(before.keys.where((id) => !identical(before[id], after[id])),
+        ['$_target']);
   });
 
   testWidgets('a filtered chapter retains its volume-specific thought count',

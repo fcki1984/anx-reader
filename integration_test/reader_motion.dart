@@ -77,28 +77,42 @@ void registerReaderMotionTest() {
         (2 * view.devicePixelRatio);
     expect(top, closeTo(halfway, 2));
 
-    Future<void> tapEditor(String phase) async {
+    Future<void> tapEditor(String phase, {int? offset}) async {
       final before = taps;
       final wasFocused = focus.hasPrimaryFocus;
       expect(field.hitTestable(), findsOneWidget);
-      await t.tap(field);
+      if (offset == null) {
+        await t.tap(field);
+      } else {
+        // Repeated taps at the same point are a word-selection gesture.
+        // Recover by placing a caret inside the first line of the draft.
+        final editor = t.state<EditableTextState>(find.byType(EditableText));
+        final render = editor.renderEditable;
+        final caret = render.getLocalRectForCaret(TextPosition(offset: offset));
+        await t.tapAt(render.localToGlobal(caret.center));
+      }
       expect(taps, before + 1, reason: 'Editor did not receive tap: $phase');
       debugPrint('ANX IME tap=$phase count=$taps focusedBefore=$wasFocused '
           'focusedAfter=${focus.hasPrimaryFocus} inset=${view.viewInsets.bottom}');
     }
 
-    void checkRestored([String expectedDraft = draft]) {
+    void checkRestored(double target, [String expectedDraft = draft]) {
       expect(field, findsOneWidget);
       expect(t.state(field), same(editorState));
       expect(input.text, expectedDraft);
       expect(closes, 0);
-      expect(t.getTopLeft(grip).dy, closeTo(top, 2));
+      expect(t.getTopLeft(grip).dy, closeTo(target, 2));
       expect(t.getRect(find.text('Book')), book);
     }
 
-    Future<void> waitForIme(bool visible, {List<double>? samples}) async {
+    Future<void> waitForIme(bool visible,
+        {List<double>? samples, double? fixedTop}) async {
       for (var i = 0; i < 160; i++) {
         await t.pump(const Duration(milliseconds: 50));
+        if (fixedTop != null) {
+          expect(t.getTopLeft(grip).dy, closeTo(fixedTop, 2),
+              reason: 'An already expanded panel must stay at the same top');
+        }
         if (events.isNotEmpty &&
             events.last.visible == visible &&
             (view.viewInsets.bottom > 0) == visible) {
@@ -123,6 +137,7 @@ void registerReaderMotionTest() {
     await tapEditor('initial');
     await waitForIme(true);
     final expanded = t.getTopLeft(grip).dy;
+    expect(expanded, closeTo(view.padding.top / view.devicePixelRatio, 2));
     expect(expanded, lessThan(top));
     expect(
         t.getBottomLeft(field).dy,
@@ -132,8 +147,8 @@ void registerReaderMotionTest() {
             2));
     events.clear();
     debugPrint('ANX_PANEL_HIDE_IME');
-    await waitForIme(false);
-    checkRestored();
+    await waitForIme(false, fixedTop: expanded);
+    checkRestored(expanded);
 
     // Reverse the real IME while 0 < inset < upper. Exercise both an IME
     // request and the path where Android delivers Back to Flutter itself.
@@ -141,6 +156,13 @@ void registerReaderMotionTest() {
     // same editor in either case. Forcing unfocus here sends a second
     // clearClient/hide just as Android is about to show the keyboard again.
     for (final viaBack in [false, true]) {
+      if (viaBack) {
+        // Test a fresh, incomplete expansion as well as a reversal while
+        // already expanded. Shrinking a hidden IME must not send another hide.
+        await t.tap(grip);
+        await t.pumpAndSettle();
+        checkRestored(top);
+      }
       events.clear();
       Future<bool>? back;
       Future<void>? hide;
@@ -175,7 +197,8 @@ void registerReaderMotionTest() {
       ReaderKeyboard.motion.addListener(observe);
       try {
         await tapEditor(viaBack ? 'reverseBack' : 'reverseHide');
-        await waitForIme(false, samples: samples);
+        await waitForIme(false,
+            samples: samples, fixedTop: viaBack ? null : expanded);
         expect(back ?? hide, isNotNull,
             reason: 'No intermediate Android IME frame: $samples, $events');
         expect(focusedAtReversal, isTrue);
@@ -185,7 +208,7 @@ void registerReaderMotionTest() {
         } else {
           await hide;
         }
-        checkRestored();
+        checkRestored(viaBack ? top : expanded);
         debugPrint('ANX IME reversed viaBack=$viaBack '
             'top=${t.getTopLeft(grip).dy} initial=$top expanded=$expanded '
             'events=$events insets=$samples');
@@ -197,7 +220,8 @@ void registerReaderMotionTest() {
 
     // Recover by opening IME again and hiding cleanly.
     events.clear();
-    await tapEditor('recovery');
+    const insertion = 3;
+    await tapEditor('recovery', offset: insertion);
     await waitForIme(true);
     expect(t.getTopLeft(grip).dy, closeTo(expanded, 2));
     expect(
@@ -207,6 +231,8 @@ void registerReaderMotionTest() {
                 view.devicePixelRatio,
             2));
     expect(input.text, draft);
+    expect(input.selection.isCollapsed, isTrue);
+    expect(input.selection.extentOffset, insertion);
     var restoredDraft = draft;
     if (const bool.fromEnvironment('TEST_READER_MOTION')) {
       // The AVD sends KEYCODE_X to the active editor. Verify the actual
@@ -228,10 +254,12 @@ void registerReaderMotionTest() {
       expect(view.viewInsets.bottom, greaterThan(0));
       debugPrint('ANX IME input restored at offset=${cursor.start}');
     }
+    final selection = input.selection;
     events.clear();
     debugPrint('ANX_PANEL_HIDE_IME');
-    await waitForIme(false);
-    checkRestored(restoredDraft);
+    await waitForIme(false, fixedTop: expanded);
+    checkRestored(expanded, restoredDraft);
+    expect(input.selection, selection);
 
     // The following, distinct system Back must close exactly the panel.
     debugPrint('ANX_PANEL_CLOSE_SHEET');

@@ -144,6 +144,72 @@ class _InstallWebView2 extends StatelessWidget {
       );
 }
 
+// WebView2 can recover a GPU worker or a slow renderer on its own. Tear down
+// the view only when the browser or the renderer for the main frame exited.
+bool webPageExited(ProcessFailedDetail failure) =>
+    failure.kind == ProcessFailedKind.BROWSER_PROCESS_EXITED ||
+    failure.kind == ProcessFailedKind.RENDER_PROCESS_EXITED;
+
+class WebViewInterrupted extends StatelessWidget {
+  const WebViewInterrupted({super.key, required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(l.webPageInterrupted, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh),
+            label: Text(l.commonRetry),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Remove a failed view before offering to open its URL again. Never
+/// repeat an external search or send a selection twice without a reader action.
+class RetryableLibraryWebView extends StatefulWidget {
+  const RetryableLibraryWebView(
+      {super.key, required this.builder, this.onLost});
+
+  final Widget Function(WebViewEnvironment?, VoidCallback) builder;
+  final VoidCallback? onLost;
+
+  @override
+  State<RetryableLibraryWebView> createState() =>
+      _RetryableLibraryWebViewState();
+}
+
+class _RetryableLibraryWebViewState extends State<RetryableLibraryWebView> {
+  int _revision = 0;
+  bool _failed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) {
+      return WebViewInterrupted(onRetry: () => setState(() => _failed = false));
+    }
+    final revision = _revision;
+    return LibraryWebView(
+      builder: (environment) => widget.builder(environment, () {
+        if (!mounted || revision != _revision) return;
+        _revision++;
+        setState(() => _failed = true);
+        widget.onLost?.call();
+      }),
+    );
+  }
+}
+
 /// Defer constructing the platform widget itself until its profile is ready.
 class LibraryWebView extends StatefulWidget {
   const LibraryWebView({super.key, required this.builder});

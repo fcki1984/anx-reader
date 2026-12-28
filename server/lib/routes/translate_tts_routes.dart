@@ -38,19 +38,21 @@ class TranslateAndTtsRoutes {
     final r = Router();
     r.get('/api/translate/profile', (Request req) {
       if (_checkVersion(req) case final Response error) return error;
+      if (_usageError(req.url.queryParameters) case final Response error) {
+        return error;
+      }
       final profile = _profile({
-        for (final k in ['bookKey', 'sourceLang', 'targetLang'])
+        for (final k in ['bookKey', 'sourceLang', 'targetLang', 'usage'])
           if (req.url.queryParameters.containsKey(k))
             k: req.url.queryParameters[k]
       });
       return jsonOk({
         'provider': profile.provider,
         'model': profile.ai?['model'] ?? '',
-        'host': Uri.tryParse(
-                    (profile.ai?['baseUrl'] ?? profile.trConf['baseUrl'] ?? '')
-                        .toString())
-                ?.host ??
-            '',
+        'host': Uri.tryParse(profile.endpoint)?.host ?? '',
+        'destination': profile.destination,
+        'available': profile.available,
+        'independent': profile.independent,
         'targetLang': profile.targetLang,
         'sourceLang': profile.sourceLang,
         'scope': profile.scope,
@@ -65,6 +67,11 @@ class TranslateAndTtsRoutes {
     return r;
   }
 
+  Response? _usageError(Map input) =>
+      input.containsKey('usage') && !const ['selection', 'full'].contains(input['usage'])
+          ? jsonError(400, 'invalid_translation_usage', '请选择划词或全文翻译。')
+          : null;
+
   Future<Response> _translate(Request req) async {
     final Map<String, dynamic> body;
     try {
@@ -74,6 +81,7 @@ class TranslateAndTtsRoutes {
     }
 
     if (_checkVersion(req) case final Response error) return error;
+    if (_usageError(body) case final Response error) return error;
     final rawTexts = body['texts'] is List
         ? (body['texts'] as List).map((e) => e.toString()).toList()
         : (body['text'] != null ? [body['text'].toString()] : <String>[]);
@@ -92,6 +100,10 @@ class TranslateAndTtsRoutes {
       :bookKey,
       :glossary,
       :ai,
+      :available,
+      endpoint: _,
+      destination: _,
+      independent: _,
       :scope
     ) = _profile(body);
     final requested = body['provider']?.toString().trim().toLowerCase() ?? '';
@@ -101,8 +113,9 @@ class TranslateAndTtsRoutes {
           409, 'translation_settings_changed', '翻译设置或译名表已更新，请重新选择翻译方式。');
     }
     final cachedOnly = body['cachedOnly'] == true;
-    if (provider == 'ai' && ai == null && !cachedOnly) {
-      return jsonError(400, 'translate_unconfigured', '请先配置翻译场景对应的 AI 供应商。');
+    if (!available && !cachedOnly) {
+      return jsonError(400, 'translate_unconfigured',
+          provider == 'ai' ? '请先配置翻译场景对应的 AI 供应商。' : '所选翻译服务不可用，请检查服务地址和密钥。');
     }
     final prefix = CloudReadingCache.prefix(bookKey);
     String cacheKey(String source) =>
@@ -382,12 +395,19 @@ class TranslateAndTtsRoutes {
     String bookKey,
     Map<String, String> glossary,
     Map<String, dynamic>? ai,
+    String endpoint,
+    String destination,
+    bool available,
+    bool independent,
     String scope
   }) _profile(Map<String, dynamic> body) {
     final config = configStore.loadRawConfig();
-    final trConf = (config['translate'] as Map).cast<String, dynamic>();
+    final selection = body['usage'] == 'selection';
+    final independent = selection && config['selectionTranslate'] != null;
+    final trConf = (config[independent ? 'selectionTranslate' : 'translate'] as Map)
+        .cast<String, dynamic>();
     final provider =
-        (trConf['provider'] ?? 'ai').toString().trim().toLowerCase();
+        (trConf['provider'] ?? '').toString().trim().toLowerCase();
     final source = (body['sourceLang']?.toString().trim().isNotEmpty == true
         ? body['sourceLang'].toString().trim()
         : (trConf['sourceLang'] ?? 'auto').toString().trim());
@@ -417,6 +437,19 @@ class TranslateAndTtsRoutes {
         .toString();
 
     final ai = provider == 'ai' ? configStore.forScene('translate') : null;
+    final endpoint = provider == 'ai'
+        ? (ai?['baseUrl'] ?? '').toString()
+        : CloudServicesConfigStore.translationUrl(trConf);
+    final available = CloudServicesConfigStore.translationProviders.contains(provider) &&
+        endpoint.isNotEmpty &&
+        (provider == 'ai' ||
+            (trConf['baseUrl'] ?? '').toString().trim().isNotEmpty ||
+            (trConf['apiKey'] ?? '').toString().trim().isNotEmpty);
+    // The consent is library-local and spans books. It names the effective
+    // destination (including a gateway's path) without exposing a URL or key.
+    final destination = sha256.convert(utf8.encode(jsonEncode([
+      provider, endpoint, trConf['region'], ai?['id'], ai?['protocol'], ai?['model']
+    ]))).toString();
 
     if (provider == 'ai') {
       final shared = SharedPreferences(db, 'translation').read();
@@ -436,7 +469,10 @@ class TranslateAndTtsRoutes {
           ai?['id'],
           ai?['protocol'],
           ai?['baseUrl'],
-          ai?['model']
+          ai?['model'],
+          if (selection) 'selection',
+          if (selection || provider == 'deepl' && trConf['baseUrl'] == '')
+            destination,
         ])))
         .toString();
     return (
@@ -447,6 +483,10 @@ class TranslateAndTtsRoutes {
       bookKey: bookKey,
       glossary: glossary,
       ai: ai,
+      endpoint: endpoint,
+      destination: destination,
+      available: available,
+      independent: independent,
       scope: scope
     );
   }

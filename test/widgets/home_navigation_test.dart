@@ -5,6 +5,8 @@ import 'package:anx_reader/enums/version_check_type.dart';
 import 'package:anx_reader/enums/chart_mode.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/home_page/statistics_page.dart';
+import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
+import 'package:anx_reader/page/settings_page/settings_page.dart';
 import 'package:anx_reader/providers/statistic_data.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
@@ -151,8 +153,7 @@ void main() {
     expect(InitializationCheck.status, VersionCheckType.normal);
   });
 
-  testWidgets('one AI composer and note query across 580-680-580 and back',
-      (t) async {
+  Future<void> prepareTemporaryLibrary(WidgetTester t) async {
     final dir = (await t.runAsync(() async {
       final dir = await Directory.systemTemp.createTemp('reader-home-');
       testDocumentsPathOverride = dir.path;
@@ -165,6 +166,11 @@ void main() {
       await DBHelper.close();
       await dir.delete(recursive: true);
     });
+  }
+
+  testWidgets('one AI composer and note query across 580-680-580 and back',
+      (t) async {
+    await prepareTemporaryLibrary(t);
     Prefs().statisticsDashboardTiles = [
       StatisticsDashboardTileType.readingDaysTotal
     ];
@@ -256,6 +262,56 @@ void main() {
         ChartMode.month);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+      'Windows home keeps the selected setting across rail and bottom navigation',
+      (t) async {
+    await prepareTemporaryLibrary(t);
+    final l = await mount(t, const HomeNavigation());
+    Future<void> resize(double width) async {
+      t.view.physicalSize = Size(width, 820);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    await resize(1440);
+    final settings = find.widgetWithText(NavigationRail, l.navBarSettings);
+    await t.tap(
+        find.descendant(of: settings, matching: find.text(l.navBarSettings)));
+    await t.pumpAndSettle();
+    final comic =
+        find.widgetWithText(SettingsPageBuilder, l.comicReadingDefaults);
+    expect(comic.hitTestable(), findsOneWidget);
+    await t.tap(comic);
+    await t.pumpAndSettle();
+    final state = t.state(find.byType(ComicSettings));
+    for (final width in [1000.0, 550.0, 1440.0, 550.0]) {
+      await resize(width);
+      expect(t.state(find.byType(ComicSettings)), same(state));
+      expect(comic, width > 600 ? findsOneWidget : findsNothing);
+      expect(find.byType(NavigationRail),
+          width > 600 ? findsOneWidget : findsNothing);
+      expect(find.byType(NavigationBar),
+          width > 600 ? findsNothing : findsOneWidget);
+    }
+    await t.tap(find.text(l.navBarAI));
+    await t.pumpAndSettle();
+    expect(find.byType(AiChatStream), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(AiChatStream), findsNothing);
+    expect(t.state(find.byType(ComicSettings)), same(state));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(comic.hitTestable(), findsOneWidget);
+    expect(find.byType(SettingsPageBody), findsNothing);
+    expect(find.byType(BookshelfPage), findsNothing);
+    await t.tap(find.text(l.navBarBookshelf).first);
+    await t.pumpAndSettle();
+    expect(find.byType(BookshelfPage), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
       'Android opens purchase and replays the guides on a single material route',

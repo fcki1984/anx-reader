@@ -1,6 +1,7 @@
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import type { ThreadRow } from '../api/threads';
 import { ReplyTarget } from '../reader/ReplyTarget';
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { notePosition, rememberNotes } from '../reader/readerReturn';
@@ -33,9 +34,11 @@ import { ThoughtReference, PassagePicker, type OpenReference } from '../reader/T
 import { parseReference, type NoteReference } from '../reader/noteReference';
 import { useReaderBack } from '../reader/useReaderBack';
 import { NotePreview } from '../components/NotePreview';
+import { onDemand } from '../components/onDemand';
 
-const EpubSourcePreview = lazy(() =>
-  import('../reader/EpubSourcePreview').then((m) => ({ default: m.EpubSourcePreview })),
+const EpubSourcePreview = onDemand(
+  () => import('../reader/EpubSourcePreview').then((m) => m.EpubSourcePreview),
+  '原文参考窗',
 );
 const empty: CloudNote[] = [];
 const normalize = (color: string) => color.replace(/^#/, '').toUpperCase();
@@ -230,13 +233,12 @@ export function NotesPage() {
     setQuery('');
   }
   async function handleExport(fmt: 'md' | 'json' | 'csv' | 'copy' | 'txt') {
-    const sorted = sortNotes(
+    const entries = sortNotes(
       exportingNotes,
       books,
       String(values.notesExportSortField ?? 'cfi'),
       values.notesExportSortDirection === 'desc',
     );
-    const entries = discussionRows(sorted).flatMap(({ note, replies }) => [note, ...replies]);
     const md = () =>
       exportNotesAsMarkdown(entries, books, values.notesExportMergeChapters !== false, fmt === 'txt');
     try {
@@ -484,7 +486,7 @@ export function NotesPage() {
             </button>
           </div>
         )}
-        {conflicts.length > 0 && <p role="alert">笔记偏好有不同版本。请在原生端核对，冲突项暂用默认值。</p>}
+        <PreferenceConflicts group="notes" fields={prefs.conflicts} />
         {status && (
           <button role="status" className={pill} onClick={() => setStatus('')}>
             {status} ×
@@ -790,14 +792,13 @@ export function NotesPage() {
         </div>
       )}
       {source && (
-        <Suspense fallback={<p role="status">正在打开参考窗…</p>}>
-          <EpubSourcePreview
-            {...source}
-            backRef={sourceBack}
-            onBack={closeLayer}
-            onClose={() => setSource(undefined)}
-          />
-        </Suspense>
+        <EpubSourcePreview
+          {...source}
+          loadExit={{ label: '返回笔记', leave: () => setSource(undefined) }}
+          backRef={sourceBack}
+          onBack={closeLayer}
+          onClose={() => setSource(undefined)}
+        />
       )}
       {preview && (
         <NotePreview
@@ -875,7 +876,7 @@ export function NotesPage() {
           close={() => setExporting(undefined)}
         >
           {conflicts.some((f) => f.startsWith('notesExport')) && (
-            <p role="alert">导出偏好有不同版本。冲突项暂用默认值，请在原生端核对。</p>
+            <PreferenceConflicts group="notes" fields={conflicts.filter((f) => f.startsWith('notesExport'))} />
           )}
           {exportingNotes.some((n) => n.pendingId) && (
             <p className="mb-3">

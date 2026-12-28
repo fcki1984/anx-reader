@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/search_hits.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/service/book_player/toc_thought.dart';
@@ -147,17 +148,14 @@ class _BookTocState extends ConsumerState<BookToc>
     final progressValue = progress <= 0.0 ? null : progress.clamp(0.0, 1.0);
     final currentHref = widget.epubPlayerKey.currentState?.chapterHref ?? '';
     final currentState = widget.epubPlayerKey.currentState;
-    Map<String, int> counts = const {};
-    if ((_titleFilterMode || !isSearchActive) && currentState != null) {
-      counts = ref.watch(bookNotesControllerProvider(currentState.book)
-          .select(_countThoughts));
-    }
+    final showCounts = Prefs().prefs.getBool('showThoughtCounts') ?? true;
     final currentProgress = currentState == null
         ? ''
         : '${currentState.chapterCurrentPage} / ${currentState.chapterTotalPages}';
 
     var locatingButton = IconButton(
       icon: const Icon(Icons.my_location),
+      tooltip: L10n.of(context).readingPageCurrentPage,
       onPressed: () {
         setState(() {
           if (_titleFilterMode) {
@@ -254,26 +252,12 @@ class _BookTocState extends ConsumerState<BookToc>
         Expanded(
           child: searchResults.isEmpty
               ? const SizedBox()
-              : ListView.builder(
+              : SearchHits(
                   key: ValueKey(currentQuery),
+                  groups: searchResults,
                   controller: searchResultsScrollController,
-                  itemCount: searchResults.length,
-                  itemBuilder: (context, index) {
-                    final result = searchResults[index];
-                    return _searchResultWidget(
-                      context: context,
-                      isExpanded: !_collapsedResults.contains(result),
-                      onToggle: () => setState(() {
-                        if (!_collapsedResults.remove(result)) {
-                          _collapsedResults.add(result);
-                        }
-                      }),
-                      searchResult: result,
-                      hideAppBarAndBottomBar: widget.hideAppBarAndBottomBar,
-                      epubPlayerKey: widget.epubPlayerKey,
-                      closeDrawer: widget.closeDrawer,
-                    );
-                  },
+                  collapsed: _collapsedResults,
+                  rowBuilder: _searchRow,
                 ),
         ),
       ],
@@ -308,39 +292,119 @@ class _BookTocState extends ConsumerState<BookToc>
                 items: items,
                 currentHref: currentHref,
                 filter: _titleFilterMode ? _titleFilterQuery : '',
+                marker: (item) => (
+                  currentState,
+                  currentState?.book.id,
+                  showCounts,
+                  item.href == currentHref &&
+                          currentState?.customNavigation != true
+                      ? currentProgress
+                      : null,
+                ),
                 itemBuilder:
                     (context, tocItem, ancestors, selected, expanded, toggle) {
                   late final target = TocThought([...ancestors, tocItem]);
-                  final count = counts.isEmpty ? 0 : counts[target.id] ?? 0;
                   final href = TocThought.firstHref(tocItem);
-                  return TocItemWidget(
-                    tocItem: tocItem,
-                    depth: ancestors.length,
-                    thoughtCount: count,
-                    onThoughts: currentState == null
-                        ? null
-                        : () => _openThoughts(target, count > 0),
-                    isExpanded: expanded,
-                    isSelected: selected,
-                    showProgress: selected &&
-                        currentHref == tocItem.href &&
-                        tocItem.subitems.isEmpty &&
-                        currentState?.customNavigation != true,
-                    progressText: currentProgress,
-                    onToggle: toggle,
-                    onTap: href == null || currentState == null
-                        ? null
-                        : () {
-                            widget.hideAppBarAndBottomBar(false);
-                            currentState.goToHref(href);
-                            widget.closeDrawer();
-                          },
-                  );
+                  Widget row(int count) => TocItemWidget(
+                        tocItem: tocItem,
+                        depth: ancestors.length,
+                        thoughtCount: count,
+                        onThoughts: currentState == null
+                            ? null
+                            : () => _openThoughts(target, count > 0),
+                        isExpanded: expanded,
+                        isSelected: selected,
+                        showProgress: selected &&
+                            currentHref == tocItem.href &&
+                            tocItem.subitems.isEmpty &&
+                            currentState?.customNavigation != true,
+                        progressText: currentProgress,
+                        onToggle: toggle,
+                        onTap: href == null || currentState == null
+                            ? null
+                            : () {
+                                widget.hideAppBarAndBottomBar(false);
+                                currentState.goToHref(href);
+                                widget.closeDrawer();
+                              },
+                      );
+                  if (currentState == null) return row(0);
+                  return Consumer(builder: (_, ref, __) {
+                    final count = ref.watch(
+                        bookNotesControllerProvider(currentState.book)
+                            .select((value) {
+                      final counts = _countThoughts(value);
+                      return counts.isEmpty ? 0 : counts[target.id] ?? 0;
+                    }));
+                    return row(count);
+                  });
                 },
               ),
             ),
     );
     return Column(children: columnChildren);
+  }
+
+  Widget _searchRow(BuildContext context, SearchResultModel searchResult,
+      SearchResultSubitemModel? subItem) {
+    if (subItem == null) {
+      final collapsed = _collapsedResults.contains(searchResult);
+      return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: () => setState(() {
+              if (!_collapsedResults.remove(searchResult)) {
+                _collapsedResults.add(searchResult);
+              }
+            }),
+            child: Row(children: [
+              Flexible(child: Text(searchResult.label)),
+              Icon(collapsed ? Icons.expand_more : Icons.expand_less),
+              Text(searchResult.subitems.length.toString(),
+                  style: const TextStyle(color: Colors.grey)),
+            ]),
+          ));
+    }
+    TextStyle matchStyle = TextStyle(
+      color: Theme.of(context).colorScheme.primary,
+      fontWeight: FontWeight.bold,
+    );
+    TextStyle prePostStyle = const TextStyle(
+      color: Colors.grey,
+    );
+    return FilledContainer(
+      margin: EdgeInsets.only(bottom: 5),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+      radius: 10,
+      child: InkWell(
+        onTap: () async {
+          await previewReaderMatchAndResume(
+            context,
+            searchResult.label,
+            subItem,
+            onResume: () async {
+              widget.hideAppBarAndBottomBar(false);
+              final navigated = await widget.epubPlayerKey.currentState
+                      ?.goToCfiVerified(subItem.cfi, subItem.match) ??
+                  false;
+              if (!navigated || !context.mounted) return false;
+              widget.closeDrawer();
+              return true;
+            },
+          );
+        },
+        child: RichText(
+          text: TextSpan(
+            children: [
+              TextSpan(text: subItem.pre, style: prePostStyle),
+              TextSpan(text: subItem.match, style: matchStyle),
+              TextSpan(text: subItem.post, style: prePostStyle),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -351,79 +415,6 @@ class _SearchController extends ScrollController {
   final double Function() _readOffset;
   @override
   double get initialScrollOffset => _readOffset();
-}
-
-Widget _searchResultWidget({
-  required BuildContext context,
-  required bool isExpanded,
-  required VoidCallback onToggle,
-  required SearchResultModel searchResult,
-  required Function hideAppBarAndBottomBar,
-  required GlobalKey<EpubPlayerState> epubPlayerKey,
-  required VoidCallback closeDrawer,
-}) {
-  TextStyle matchStyle = TextStyle(
-    color: Theme.of(context).colorScheme.primary,
-    fontWeight: FontWeight.bold,
-  );
-  TextStyle prePostStyle = const TextStyle(
-    color: Colors.grey,
-  );
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      TextButton(
-        onPressed: onToggle,
-        child: Row(
-          children: [
-            Flexible(child: Text(searchResult.label)),
-            isExpanded
-                ? const Icon(Icons.expand_less)
-                : const Icon(Icons.expand_more),
-            Text(
-              searchResult.subitems.length.toString(),
-              style: const TextStyle(color: Colors.grey),
-            ),
-          ],
-        ),
-      ),
-      if (isExpanded)
-        for (var subItem in searchResult.subitems)
-          FilledContainer(
-            margin: EdgeInsets.only(bottom: 5),
-            width: double.infinity,
-            padding: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-            radius: 10,
-            child: InkWell(
-              onTap: () async {
-                await previewReaderMatchAndResume(
-                  context,
-                  searchResult.label,
-                  subItem,
-                  onResume: () async {
-                    hideAppBarAndBottomBar(false);
-                    final navigated = await epubPlayerKey.currentState
-                            ?.goToCfiVerified(subItem.cfi, subItem.match) ??
-                        false;
-                    if (!navigated || !context.mounted) return false;
-                    closeDrawer();
-                    return true;
-                  },
-                );
-              },
-              child: RichText(
-                text: TextSpan(
-                  children: [
-                    TextSpan(text: subItem.pre, style: prePostStyle),
-                    TextSpan(text: subItem.match, style: matchStyle),
-                    TextSpan(text: subItem.post, style: prePostStyle),
-                  ],
-                ),
-              ),
-            ),
-          ),
-    ],
-  );
 }
 
 class TocItemWidget extends StatelessWidget {

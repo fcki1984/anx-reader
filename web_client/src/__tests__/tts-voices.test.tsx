@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { api } from '../api/client';
 import { TtsControlBar } from '../reader/TtsControlBar';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -96,6 +97,69 @@ it('keeps the selected system voice across filtering, missing voices and asynchr
   }
 });
 
+it('marks online narration active only while the audio is actually playing', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const player = document.createElement('audio');
+  player.play = vi.fn(async () => {});
+  player.pause = vi.fn();
+  vi.stubGlobal('Audio', function () {
+    return player;
+  });
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL() {
+        return 'blob:fixture';
+      }
+      static revokeObjectURL() {}
+    },
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ values: {}, conflicts: [] }))),
+  );
+  const synth = vi
+    .spyOn(api, 'synthesizeTts')
+    .mockResolvedValue(new Blob(['fixture'], { type: 'audio/wav' }));
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  query.setQueryData(['servicesConfig'], {
+    tts: { engine: 'openai', voice: 'alloy', baseUrl: 'https://speech.invalid', model: 'test', speed: 1 },
+  });
+  const bridge = {
+    ttsHere: async () => 'Fixture',
+    ttsNext: async () => '',
+    ttsPrev: async () => '',
+    ttsStop: async () => {},
+  };
+  const host = document.createElement('div'),
+    root = createRoot(host);
+  const narrating = { current: false };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={query}>
+          <TtsControlBar bridge={bridge} narrating={narrating} onClose={() => {}} />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="tts-play-btn"]')!.click());
+    expect(player.play).toHaveBeenCalledOnce();
+    expect(narrating.current).toBe(false);
+    for (const event of ['playing', 'waiting', 'playing', 'pause', 'playing', 'ended']) {
+      await act(async () => {
+        player.dispatchEvent(new Event(event));
+      });
+      expect(narrating.current).toBe(event === 'playing');
+    }
+    player.dispatchEvent(new Event('playing'));
+    expect(narrating.current).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    query.clear();
+    synth.mockRestore();
+  }
+});
+
 it('accepts media commands while the reader is open, rechecks expiry on return and releases controls', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const actions = new Map<string, (() => void) | null>();
@@ -136,11 +200,12 @@ it('accepts media commands while the reader is open, rechecks expiry on return a
     root = createRoot(host);
   const now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const narrating = { current: false };
   try {
     await act(async () =>
       root.render(
         <QueryClientProvider client={query}>
-          <TtsControlBar bridge={bridge} onClose={() => {}} />
+          <TtsControlBar bridge={bridge} narrating={narrating} onClose={() => {}} />
         </QueryClientProvider>,
       ),
     );
@@ -151,17 +216,28 @@ it('accepts media commands while the reader is open, rechecks expiry on return a
       host.querySelector<HTMLButtonElement>('[data-testid="tts-play-btn"]')!.click();
     });
     expect(mediaSession.playbackState).toBe('playing');
+    expect(narrating.current).toBe(false);
+    const first = synth.speak.mock.calls[0][0];
+    first.onstart();
+    expect(narrating.current).toBe(true);
     await act(async () => actions.get('pause')!());
     expect(synth.pause).toHaveBeenCalledOnce();
+    expect(narrating.current).toBe(false);
     expect(mediaSession.playbackState).toBe('paused');
     await act(async () => actions.get('play')!());
+    first.onresume();
+    expect(narrating.current).toBe(true);
     await act(async () => actions.get('nexttrack')!());
+    expect(narrating.current).toBe(false);
+    synth.speak.mock.calls.at(-1)?.[0].onstart();
+    expect(narrating.current).toBe(true);
     expect(synth.speak.mock.calls.at(-1)?.[0].text).toBe('Next sentence.');
     clock.mockReturnValue(now + 301000);
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(host.textContent).toContain('定时已到');
+    expect(narrating.current).toBe(false);
     expect(mediaSession.playbackState).toBe('none');
     expect([...actions.values()].every((h) => h === null)).toBe(true);
     expect(bridge.ttsStop).toHaveBeenCalledOnce();

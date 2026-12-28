@@ -18,7 +18,7 @@
 | 有自定义字体和纸张背景 | 三个客户端都核对资源字节。Chromium 解码迁入的字体和图片，在网页排版面板实际选用该字体，验证书页载入成功。 |
 | 灾备恢复 | 停服务，重新备份，在空目录恢复并用空客户端连接。书库标识保持，恢复代次改变。核对第三章位置、两条想法、时长记录、三个版本、会话图片、字体和背景。旧代次待提交数据不会自动进入恢复后的库。 |
 
-[只读迁入](../server/lib/import/anx_dir_importer.dart) · [转换前校验](../packages/anx_sync_core/lib/src/epub/text.dart) · [旧库测试](../server/test/legacy_import_test.dart)
+只读迁入（旧版 `git show 82eec24f:server/lib/import/anx_dir_importer.dart`） · [转换前校验](../packages/anx_sync_core/lib/src/epub/text.dart) · 旧库测试（旧版 `git show 82eec24f:server/test/legacy_import_test.dart`）
 
 ## 断网时能做什么
 

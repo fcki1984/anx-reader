@@ -332,7 +332,10 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('本版数据去向'));
     await t.pumpAndSettle();
-    expect(find.textContaining('设备权限和本机服务密钥不会上传'), findsOneWidget);
+    expect(find.textContaining('已开启同步的类别会跟随网页端已配置的服务'), findsOneWidget);
+    expect(find.textContaining('设备权限和本机密钥不会上传'), findsOneWidget);
+    expect(find.textContaining('云端密钥保留在服务器上'), findsOneWidget);
+    expect(find.textContaining('网页服务需单独配置'), findsNothing);
     expect(find.textContaining('接收设置不会打开联网搜索'), findsOneWidget);
     expect(t.takeException(), isNull);
   });

@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/reading_page/reader_desktop.dart';
+import 'package:anx_reader/widgets/reading_page/epub_page_input.dart' show readerIsEditingText;
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
@@ -8,7 +10,6 @@ import 'dart:ui' as ui;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
-import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -128,6 +129,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   late final PdfAnnotationManager _annotationManager;
   late final PdfTtsAdapter _ttsAdapter;
   final FocusNode _readerFocusNode = FocusNode(debugLabel: 'pdf_reader_focus');
+  late final _desktop = ReaderDesktopController(
+    changed: () => setState(() {}),
+    hideChrome: () {
+      if (!_chromeHidden) _toggleChrome(false);
+    },
+    focusReader: _readerFocusNode.requestFocus,
+    closeChatHistory: () => _aiChatKey.currentState?.dismissHistory() ?? false,
+  );
   final Object _persistenceSessionToken = Object();
 
   late Book _book;
@@ -161,13 +170,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // UI chrome state
   bool _chromeHidden = true;
-  late final _directory = ReaderDrawerGuard(onBlockedChanged: (blocked) {
-    if (!mounted) return;
-    ReaderSystemBars.directory(this,
-        open: blocked, immersive: _chromeHidden && Prefs().hideStatusBar);
-  });
+  final _directory = ReaderDrawerGuard();
   bool get _drawerOpen => _directory.blocked;
   bool _hasSelection = false;
+  final _selectionResults = PdfSelectionResults();
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
   int _drawerFocusSearchToken = 0;
   final _readingTime = ForegroundReadingTime();
@@ -1274,7 +1280,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     // turning pages.
     if (controller.isReady &&
         controller.textSelectionDelegate.hasSelectedText) {
-      controller.textSelectionDelegate.clearTextSelection();
+      _clearTextSelection();
       return true;
     }
 
@@ -1450,8 +1456,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_drawerOpen || event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (_drawerOpen || event is! KeyDownEvent || readerIsEditingText ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return KeyEventResult.ignored;
+    }
 
+    if (event.logicalKey == LogicalKeyboardKey.escape &&
+        _desktop.enabled(context)) {
+      return KeyEventResult.ignored;
+    }
     final action = PdfKeyboardHandler.resolveKeyDown(
       logicalKey: event.logicalKey,
       physicalKey: event.physicalKey,
@@ -1559,6 +1572,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   // ==================== Chrome, Panels & AI Chat ====================
 
   bool get _hasOverlay =>
+      _desktop.open ||
       !_chromeHidden ||
       _isRegionCaptureActive ||
       _ocrSelection != null ||
@@ -1567,16 +1581,28 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _hasSelection ||
       _splitOpen;
 
+  bool get _hasLiveSelection => _pdfController.isReady &&
+      _pdfController.textSelectionDelegate.hasSelectedText;
+
   void _syncSelection() {
     if (!mounted || _exitCommitScheduled) return;
-    final selected = _pdfController.isReady &&
-        _pdfController.textSelectionDelegate.hasSelectedText;
+    final selected = _hasLiveSelection;
     if (_hasSelection != selected) setState(() => _hasSelection = selected);
+  }
+
+  void _clearTextSelection() {
+    // The viewer's selection notification is debounced. A reader can
+    // already be replying in the side panel when the next Back arrives.
+    unawaited(_pdfController.textSelectionDelegate
+        .clearTextSelection()
+        .then((_) => _syncSelection()));
   }
 
   bool _dismissOverlay() {
     if (_drawerOpen) {
       _scaffoldKey.currentState?.closeDrawer();
+    } else if (_selectionResults.dismiss()) {
+      return true;
     } else if (_activePanel != _PdfBottomPanelType.none) {
       _togglePanel(_activePanel);
     } else if (!_chromeHidden) {
@@ -1591,16 +1617,16 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         _tappedNoteAnchor = null;
         _tappedNoteBottomY = null;
       });
+    } else if (_desktop.open && !_hasLiveSelection) {
+      _desktop.dismiss();
     } else if (_isReflowMode) {
       if (_splitOpen) {
         _closeSplit();
       } else {
         setState(() => _isReflowMode = false);
       }
-    } else if (_pdfController.isReady &&
-        _pdfController.textSelectionDelegate.hasSelectedText) {
-      _pdfController.textSelectionDelegate.clearTextSelection();
-      _syncSelection();
+    } else if (_hasLiveSelection) {
+      _clearTextSelection();
     } else if (_splitOpen) {
       _closeSplit();
     } else {
@@ -1610,18 +1636,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     return true;
   }
 
-  void _toggleChrome(bool show, {bool openingDirectory = false}) {
+  void _toggleChrome(bool show) {
     _overlayRequest++;
     setState(() {
       _chromeHidden = !show;
       if (!show) {
         _activePanel = _PdfBottomPanelType.none;
         if (Prefs().hideStatusBar) {
-          ReaderSystemBars.hideChrome(this, openingDirectory: openingDirectory);
+          ReaderSystemBars.chrome(this, visible: false);
         }
         _readerFocusNode.requestFocus();
       } else {
-        showStatusBarWithoutResize();
+        ReaderSystemBars.chrome(this, visible: true);
         _readerFocusNode.unfocus();
       }
     });
@@ -1718,6 +1744,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       passageText: passage.text,
       promoteReading: true,
     );
+    if (mounted && found && _desktop.open) _desktop.openSource();
     // Keep the reflowed text and scroll position until a source is verified.
     if (mounted && found && fromReflow && _isReflowMode) {
       setState(() => _isReflowMode = false);
@@ -1767,14 +1794,24 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               )
             : null);
 
-    final displayMode = Prefs().aiChatDisplayMode;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final bool split = switch (displayMode) {
-      AiChatDisplayMode.adaptive => screenWidth >= 600,
-      AiChatDisplayMode.split => true,
-      AiChatDisplayMode.popup => false,
-    };
-
+    final split = _desktop.splitChat(context);
+    if (_desktop.enabled(context) && split) {
+      _desktop.showChat(AiChatStream(
+        bookId: _book.id,
+        bookTitle: _book.title,
+        key: _aiChatKey,
+        readerBook: _book,
+        onOpenPassage: _openBookSource,
+        initialQuoteContext: effectiveQuote,
+        initialImageBytes: effectiveQuote == null ? imageBytes : null,
+        sendImmediate: false,
+        onCaptureCurrentPage: _captureCurrentPagePng,
+      ));
+      if (effectiveQuote != null && !effectiveQuote.isEmpty) {
+        _aiChatKey.currentState?.setQuoteContext(effectiveQuote);
+      }
+      return;
+    }
     if (!split) {
       if (_aiChat != null) {
         _split.value = 0;
@@ -1795,7 +1832,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               child: AiChatStream(
                 bookId: _book.id,
                 bookTitle: _book.title,
-                key: _aiChatKey,
+                key: _desktop.hasChat ? null : _aiChatKey,
                 readerBook: _book,
                 onOpenPassage: (passage) {
                   Navigator.pop(ctx);
@@ -2047,7 +2084,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               result.lines, _pdfConfig.columnOrder);
           final selection = OcrSelection.hitTest(page, lines, point);
           if (selection != null) {
-            _pdfController.textSelectionDelegate.clearTextSelection();
+            _clearTextSelection();
             setState(() => _ocrSelection = selection);
             return;
           }
@@ -2106,6 +2143,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               onDismiss: dismiss,
               buildMenu: (text, box, screen) => PdfContextMenuOverlay(
                 key: ValueKey((selection.start, selection.end)),
+                results: _selectionResults,
                 book: _book,
                 chapterTitle: chapterTitle,
                 selectedText: text,
@@ -2514,11 +2552,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       maxPage: _totalPages,
     );
     if (anchor != null || region != null) {
+      if (_desktop.open) _desktop.openSource();
       unawaited(_jumpToSelectionLocation(location, recordHistory: true));
       return;
     }
     final page = PdfLocator.extractPageNumber(location, maxPage: _totalPages);
     if (page != null) {
+      if (_desktop.open) _desktop.openSource();
       unawaited(_goToPageInternal(page));
     }
   }
@@ -2674,6 +2714,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                       return Positioned.fill(
                         key: const Key('anxPdfContextMenuFill'),
                         child: PdfSelectionMenuHost(
+                          clearSelection: _clearTextSelection,
+                          results: _selectionResults,
                           quarterTurns: _pdfConfig.rotationQuarterTurns,
                           params: params,
                           controller: _pdfController,
@@ -2802,6 +2844,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                 builder: (ctx, constraints) {
                   final tappedNote = _tappedNote!;
                   return PdfContextMenuOverlay(
+                    key: ValueKey(tappedNote.id),
+                    results: _selectionResults,
                     book: _book,
                     chapterTitle: tappedNote.chapter.isNotEmpty
                         ? tappedNote.chapter
@@ -2901,6 +2945,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         indexBook: _book,
         onFindInBook: _findInBook,
         onToggleAiChat: () {
+          if (_desktop.showingChat) {
+            _toggleChrome(false);
+            _desktop.closeTool();
+            return;
+          }
           if (_splitOpen) {
             _closeSplit();
             return;
@@ -3015,29 +3064,44 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         resizeToAvoidBottomInset: false,
         drawerScrimColor: const Color(0x47000000),
         onDrawerChanged: _directory.onDrawerChanged,
-        drawer: _reduceMotion
+        drawerEdgeDragWidth: ReaderDrawerGuard.edgeWidth(context),
+        drawer: _reduceMotion || _desktop.enabled(context)
             ? null
             : _directory.surface(
                 _drawer(context, () => _scaffoldKey.currentState?.closeDrawer()),
                 modal: false,
               ),
-        body: Stack(
+        body: ReaderDesktop(
+          controller: _desktop,
+          directory: (close) => _drawer(context, close),
+          notes: (_) => _buildNotesPanel(desktop: true),
+          onOpenChat: _showAiChat,
+          protectViewport: _isDocumentReady &&
+              _pdfController.isReady &&
+              _pdfController.currentZoom > _baselineZoomForCurrentPage() + .15,
+          child: Stack(
           children: [
-            _directory.protect(_buildSplitView(readerWidget)),
+            _directory.protect(_buildSplitView(readerWidget, viewerBg)),
             chromeOverlay,
             Positioned(
               right: 16,
-              bottom: 24,
+              bottom: 24 + readerNavigationInset(context),
               child: Offstage(offstage: !_chromeHidden, child: const TtsFab()),
             ),
           ],
+        ),
         ),
       ),
     );
   }
 
   void _openDrawer({bool search = false}) {
-    _toggleChrome(false, openingDirectory: true);
+    if (_desktop.enabled(context)) {
+      _drawerFocusSearchToken = search ? _drawerFocusSearchToken + 1 : 0;
+      _desktop.showDirectory();
+      return;
+    }
+    _toggleChrome(false);
     _drawerFocusSearchToken = search ? _drawerFocusSearchToken + 1 : 0;
     if (!_reduceMotion) {
       final scaffold = _scaffoldKey.currentState;
@@ -3110,8 +3174,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         ),
       );
 
-  Widget _buildSplitView(Widget reader) {
+  Widget _buildSplitView(Widget reader, Color viewerBg) {
     final right = Prefs().aiPanelPosition == AiPanelPositionEnum.right;
+    if (readerUsesNavigationInset) {
+      // Only the pane touching the screen edge needs to clear navigation.
+      // Its page indicators, history and reflow must not reserve it again.
+      reader = ColoredBox(
+        color: viewerBg,
+        child: Padding(
+          padding: EdgeInsets.only(
+              bottom: !right && _aiChat != null
+                  ? 0
+                  : readerNavigationInset(context)),
+          child: MediaQuery.removeViewPadding(
+              context: context, removeBottom: true, child: reader),
+        ),
+      );
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final available = right ? constraints.maxWidth : constraints.maxHeight;
       final maximum = math.min(available * .7, right ? 560.0 : 480.0);
@@ -3188,9 +3267,55 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   void _togglePanel(_PdfBottomPanelType panel) {
+    if (panel == _PdfBottomPanelType.notes && _desktop.enabled(context)) {
+      _desktop.showNotes();
+      return;
+    }
     setState(() {
       _activePanel = _activePanel == panel ? _PdfBottomPanelType.none : panel;
     });
+  }
+
+  Widget _buildNotesPanel({bool desktop = false}) {
+    return Column(
+      mainAxisSize: desktop ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.crop, size: 18),
+              label: Text(L10n.of(context).pdfAreaNoteAction),
+              onPressed: _isDocumentReady
+                  ? () {
+                      if (desktop) _desktop.closeTool();
+                      _toggleChrome(false);
+                      setState(() => _isRegionCaptureActive = true);
+                    }
+                  : null,
+            ),
+          ),
+        ),
+        Flexible(
+          fit: desktop ? FlexFit.tight : FlexFit.loose,
+          child: ReadingNotes(
+            book: _book,
+            onOpenSource: (note) {
+              if (desktop) _desktop.openSource();
+              _toggleChrome(false);
+              final text = noteSourceText(note);
+              if (text == null) {
+                goToLocation(note.cfi);
+              } else {
+                unawaited(_jumpToSelectionLocation(note.cfi,
+                    recordHistory: true, passageText: text));
+              }
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildActivePanel() {
@@ -3198,42 +3323,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       case _PdfBottomPanelType.none:
         return const SizedBox.shrink();
       case _PdfBottomPanelType.notes:
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.tonalIcon(
-                  icon: const Icon(Icons.crop, size: 18),
-                  label: Text(L10n.of(context).pdfAreaNoteAction),
-                  onPressed: _isDocumentReady
-                      ? () {
-                          _toggleChrome(false);
-                          setState(() => _isRegionCaptureActive = true);
-                        }
-                      : null,
-                ),
-              ),
-            ),
-            Flexible(
-              child: ReadingNotes(
-                book: _book,
-                onOpenSource: (note) {
-                  _toggleChrome(false);
-                  final text = noteSourceText(note);
-                  if (text == null) {
-                    goToLocation(note.cfi);
-                  } else {
-                    unawaited(_jumpToSelectionLocation(note.cfi,
-                        recordHistory: true, passageText: text));
-                  }
-                },
-              ),
-            ),
-          ],
-        );
+        return _buildNotesPanel();
       case _PdfBottomPanelType.progress:
         return PdfProgressPanel(
           currentPage: _currentPage,

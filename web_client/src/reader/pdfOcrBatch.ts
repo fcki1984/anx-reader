@@ -1,13 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { libraryStorageKey, requestJson } from '../api/client';
+import { ApiError } from '../api/client';
+import type { CloudBook } from '../api/types';
 import { useReadingDraft } from '../api/useReadingDraft';
 import type { PdfRegionAnchor } from './locators';
 import type { OcrPage } from './PdfOcr';
+import {
+  cacheScope,
+  adoptCache,
+  clearedKey,
+  clearCache,
+  completePages,
+  readCache,
+  writeCache,
+} from './pdfOcrCache';
+import { defaultEngine, defaultKey, engineNames, isRemote, requestOcr, useOcrEngines } from './pdfOcrEngines';
 
-export type Engine = { name: string; label: string; scope: string };
-type Job = { pages: number[]; engine: string; area?: PdfRegionAnchor };
-const local = { name: 'local', label: '当前云库服务器', scope: '' };
+type Job = {
+  pages: number[];
+  engine: string;
+  total: number;
+  area?: PdfRegionAnchor;
+  failed?: boolean;
+  scope?: string;
+};
 export function parsePages(value: string, total: number) {
   const pages = new Set<number>();
   for (const token of value.split(/[,，]/)) {
@@ -30,44 +45,37 @@ export function formatPages(pages: number[]) {
   return ranges.join(', ');
 }
 
-function loadJob(value: string, total: number): Job | undefined {
+export function loadJob(value: string, total: number): Job | undefined {
   try {
     const job = JSON.parse(value);
     if (
-      !['local', 'vision', 'mineru'].includes(job.engine) ||
+      !engineNames.includes(job.engine) ||
       !Array.isArray(job.pages) ||
       !job.pages.length ||
-      !job.pages.every((p: number) => Number.isInteger(p) && p >= 1 && p <= total)
+      !Number.isInteger(job.total) ||
+      job.total < job.pages.length ||
+      job.total > total ||
+      !job.pages.every(
+        (p: number, i: number) =>
+          Number.isInteger(p) && p >= 1 && p <= total && (i === 0 || p > job.pages[i - 1]),
+      )
     )
       return;
-    if (job.area && (job.pages.length !== 1 || job.area.pageNumber !== job.pages[0])) return;
+    if (job.area) {
+      const { pageNumber, left, top, right, bottom } = job.area;
+      if (
+        job.total !== 1 ||
+        pageNumber !== job.pages[0] ||
+        ![left, top, right, bottom].every((n) => Number.isFinite(n) && n >= 0 && n <= 1) ||
+        left >= right ||
+        top >= bottom
+      )
+        return;
+    }
     return job;
   } catch {
     return;
   }
-}
-
-// Machine output is local to this browser and library. Read only the pages
-// needed for display, search or speech so opening a long scan stays cheap.
-let connection: Promise<IDBDatabase> | undefined;
-function open() {
-  return (connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('anx-pdf-ocr', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('pages');
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => resolve(req.result);
-  }));
-}
-async function cache(scope: string, page: number, write?: OcrPage | null) {
-  const db = await open();
-  return new Promise<OcrPage | undefined>((resolve, reject) => {
-    const tx = db.transaction('pages', write === undefined ? 'readonly' : 'readwrite');
-    const pages = tx.objectStore('pages');
-    const key = [scope, page];
-    const request = write === undefined ? pages.get(key) : write ? pages.put(write, key) : pages.delete(key);
-    tx.oncomplete = () => resolve(request.result as OcrPage | undefined);
-    tx.onabort = () => reject(tx.error);
-  });
 }
 export function mergeArea(source: OcrPage | undefined, area: PdfRegionAnchor, result: OcrPage): OcrPage {
   const outside =
@@ -81,70 +89,93 @@ export function mergeArea(source: OcrPage | undefined, area: PdfRegionAnchor, re
 }
 
 export function useOcrBatch(
-  bookKey: string,
+  book: CloudBook,
   total: number,
   current: number,
   edits: Map<number, unknown>,
   shown: boolean,
 ) {
-  const scope = libraryStorageKey('pdf-ocr:' + bookKey);
-  const [stored, setStored] = useReadingDraft('pdf-batch', bookKey);
+  const { bookKey, fileSha256: sha } = book;
+  const scope = cacheScope(book);
+  const [stored, setStored] = useReadingDraft('pdf-batch', bookKey, sha ?? '');
   const pending = loadJob(stored, total);
   const [progress, setProgress] = useState('');
   const [status, setStatus] = useState('');
   const [area, setArea] = useState<PdfRegionAnchor>();
-  const [name, setName] = useState('local');
-  const providers = useQuery({
-    queryKey: ['pdf-ocr-engines'],
-    queryFn: () => requestJson<{ engines: Engine[] }>('/api/pdf/engines'),
-    enabled: shown,
-    staleTime: 0,
-  });
-  const engines = [local, ...(providers.data?.engines ?? [])];
+  const [name, setName] = useState(defaultEngine);
+  const { engines, providers } = useOcrEngines(shown);
   const [machine, setMachine] = useState<Record<number, OcrPage>>({});
   const active = useRef(0);
   const pausing = useRef(false);
   const locked = useRef(false);
   const latest = useRef(edits);
+  const visible = useRef(current);
   latest.current = edits;
-  useEffect(
-    () => () => {
+  visible.current = current;
+  useEffect(() => {
+    function changed(event: StorageEvent) {
+      if (event.key === defaultKey()) setName(defaultEngine());
+      if (event.key === clearedKey() && event.newValue) {
+        try {
+          const [changedScope, page] = JSON.parse(event.newValue);
+          if (changedScope === scope) forget(page);
+        } catch {
+          /* Invalid notification. */
+        }
+      }
+    }
+    window.addEventListener('storage', changed);
+    return () => {
       active.current++;
-    },
-    [],
-  );
+      window.removeEventListener('storage', changed);
+    };
+  }, [scope]);
   const read = useCallback(
-    async (page: number) => machine[page] ?? (await cache(scope, page).catch(() => undefined)),
+    async (page: number) => machine[page] ?? (await readCache(scope, page).catch(() => undefined)),
     [machine, scope],
   );
   useEffect(() => {
+    void adoptCache(book).catch(() => {});
+  }, [scope]);
+  useEffect(() => {
     let live = true;
-    if (current > 0)
+    if (current > 0) {
       for (const page of [current - 1, current, current + 1]) {
         if (page <= 0 || page > total) continue;
-        void cache(scope, page)
+        void readCache(scope, page)
           .then((data) => {
             if (live && data) setMachine((prev) => (prev[page] ? prev : { ...prev, [page]: data }));
           })
           .catch(() => {});
       }
+    }
     return () => {
       live = false;
     };
   }, [scope, current, total]);
-  const clear = async (page: number) => {
-    try {
-      await cache(scope, page, null);
-    } catch {
-      setStatus('未能清除浏览器识别缓存。');
-      return;
-    }
+  function forget(page?: number) {
     setMachine((prev) => {
+      if (!page) return {};
       const next = { ...prev };
       delete next[page];
       return next;
     });
-    setStatus('已清除本页识别结果。');
+  }
+  const clear = async (page?: number) => {
+    if (
+      locked.current ||
+      !window.confirm(
+        '清除本浏览器中' + (page ? '本页' : '整本书') + '的机器识别缓存？保留校正、草稿和批注。',
+      )
+    )
+      return;
+    try {
+      await clearCache(scope, page);
+      forget(page);
+      setStatus(page ? '已清除本页识别结果。' : '已清除本书识别缓存。');
+    } catch {
+      setStatus('未能清除浏览器识别缓存。');
+    }
   };
   const run = async (job: Job) => {
     if (locked.current || !job.pages.length) return;
@@ -153,64 +184,105 @@ export function useOcrBatch(
       setStatus('上次的识别服务不可用，请检查服务设置。');
       return;
     }
-    const pages = job.pages.filter((page) => !latest.current.has(page));
-    if (!pages.length) {
-      setStored('');
-      setStatus('已跳过人工校正页。');
-      return;
-    }
-    const description = job.area
-      ? '第 ' + pages[0] + ' 页框选区域'
-      : '第 ' + formatPages(pages) + ' 页的整页图像';
-    if (
-      engine.name !== 'local' &&
-      !window.confirm('将向 ' + engine.label + ' 发送' + description + '，可能产生费用。继续吗？')
-    )
-      return;
     locked.current = true;
     pausing.current = false;
     const id = ++active.current;
-    let done = 0,
-      blank = 0,
-      skipped = job.pages.length - pages.length;
-    const checkpoint = (next: number[]) =>
-      setStored(next.length ? JSON.stringify({ ...job, pages: next }) : '');
-    checkpoint(pages);
+    setProgress('核对页码和缓存…');
     setStatus('');
+    let done = 0,
+      blank = 0;
+    const failed: number[] = [];
+    let lastFailure = '';
     try {
+      const complete =
+        job.total > 1 ? await completePages(scope).catch(() => new Set<number>()) : new Set<number>();
+      if (active.current !== id || pausing.current) return;
+      const pages = job.pages.filter((p) => !latest.current.has(p) && !complete.has(p));
+      let skipped = job.pages.length - pages.length;
+      if (!pages.length) {
+        setStored('');
+        setStatus('已跳过 ' + skipped + ' 页，均已校正或识别完成。');
+        return;
+      }
+      const description = job.area
+        ? '第 ' + pages[0] + ' 页框选区域'
+        : '第 ' + formatPages(pages) + ' 页的整页图像';
+      const notice =
+        (job.scope && job.scope !== engine.scope ? '识别服务已变更，请重新核对。\n' : '') +
+        (job.total === 1 && !job.area && (await read(pages[0]))
+          ? '重新识别会更新本页机器结果，已有校正和草稿将保留。\n'
+          : '') +
+        '共 ' +
+        job.total +
+        ' 页，本次处理 ' +
+        pages.length +
+        ' 页，跳过已校正或完整识别 ' +
+        skipped +
+        ' 页。\n' +
+        (isRemote(engine.name)
+          ? '将向 ' + engine.label + ' 发送' + description + '，可能产生费用。'
+          : '由 ' + engine.label + ' 处理' + description + '，图像不会发往外部服务。') +
+        '继续吗？';
+      if (active.current !== id || pausing.current || !window.confirm(notice)) return;
+      const checkpoint = (remaining: number[]) => {
+        const next = [...failed, ...remaining];
+        setStored(
+          next.length
+            ? JSON.stringify({ ...job, scope: engine.scope, pages: next, failed: !remaining.length })
+            : '',
+        );
+      };
+      checkpoint(pages);
       for (let i = 0; i < pages.length; i++) {
         const page = pages[i];
-        setProgress('第 ' + page + ' 页 · ' + (i + 1) + ' / ' + pages.length);
+        setProgress('第 ' + page + ' 页 · ' + (job.total - pages.length + i + 1) + ' / ' + job.total);
         const previous = await read(page);
         if (active.current !== id) return;
         if (pausing.current) break;
-        if (latest.current.has(page) || (job.pages.length > 1 && previous && !previous.partial)) skipped++;
+        if (latest.current.has(page) || (job.total > 1 && previous && !previous.partial)) skipped++;
         else {
           const a = job.area;
-          const result = await requestJson<OcrPage>(
-            '/api/pdf/' + encodeURIComponent(bookKey) + '/ocr/' + page,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                engine: engine.name,
-                scope: engine.scope,
-                area: a ? [a.left, a.top, a.right, a.bottom] : undefined,
-              }),
-            },
-          );
+          let result: OcrPage;
+          try {
+            result = await requestOcr<OcrPage>(bookKey, page, {
+              sha,
+              engine: engine.name,
+              scope: engine.scope,
+              area: a ? [a.left, a.top, a.right, a.bottom] : undefined,
+            });
+          } catch (error) {
+            if (active.current !== id) return;
+            // Do not continue transmitting on lost connectivity, service changes,
+            // a different book, or rate limits. Only this page failed for 422.
+            if (!(error instanceof ApiError) || error.status !== 422) throw error;
+            failed.push(page);
+            lastFailure = error.message;
+            checkpoint(pages.slice(i + 1));
+            if (pausing.current) break;
+            continue;
+          }
           if (active.current !== id) return;
-          if (!result.lines.length) blank++;
-          else {
+          if (latest.current.has(page)) skipped++;
+          else if (a && !result.lines.length) {
+            // An empty crop must never erase the old lines in that region.
+            failed.push(page);
+            lastFailure = '框选区域未识别出文字。可重试，或结束任务后重新框选。';
+          } else {
             const value = a ? mergeArea(previous, a, result) : result;
-            setMachine((prev) => ({ ...prev, [page]: value }));
             try {
-              await cache(scope, page, value);
+              await writeCache(scope, page, { ...value, title: book.title });
             } catch {
-              setStatus('本页暂存于本次阅读中，浏览器无法持久保存。请先保存人工校正。');
+              if (active.current !== id) return;
+              setMachine((prev) => ({ ...prev, [page]: value }));
+              setStatus('第 ' + page + ' 页暂存在本次阅读中，浏览器无法持久保存。已暂停，请先保存人工校正。');
               return;
             }
             if (active.current !== id) return;
-            done++;
+            if (Math.abs(visible.current - page) <= 1 || machine[page]) {
+              setMachine((prev) => ({ ...prev, [page]: value }));
+            }
+            if (value.lines.length) done++;
+            else blank++;
           }
         }
         checkpoint(pages.slice(i + 1));
@@ -218,13 +290,19 @@ export function useOcrBatch(
       }
       setArea(undefined);
       setStatus(
-        pausing.current
-          ? '已暂停，已完成的页面仍可查看。'
-          : '已识别 ' + done + ' 页，跳过 ' + skipped + ' 页，未识别出文字 ' + blank + ' 页。',
+        (pausing.current ? '已暂停，已完成的页面仍可查看。' : '') +
+          '已识别 ' +
+          done +
+          ' 页，跳过 ' +
+          skipped +
+          ' 页，未识别出文字 ' +
+          blank +
+          ' 页。' +
+          (failed.length ? '第 ' + formatPages(failed) + ' 页失败。' + lastFailure : ''),
       );
     } catch (error) {
       if (id === active.current) {
-        setStatus(error instanceof Error ? error.message : '识别未完成。');
+        setStatus('识别已暂停。' + (error instanceof ApiError ? error.message : '请检查网络后继续识别。'));
         void providers.refetch();
       }
     } finally {
@@ -243,8 +321,16 @@ export function useOcrBatch(
     engines,
     name,
     setName,
+    checking: providers.isFetching,
+    unavailable: providers.isError || !!providers.data?.locked,
+    refresh: () => providers.refetch(),
     run: (pages: number[]) =>
-      run({ pages, engine: name, area: area?.pageNumber === current ? area : undefined }),
+      run({
+        pages,
+        engine: name,
+        total: pages.length,
+        area: area?.pageNumber === current ? area : undefined,
+      }),
     resume: () => pending && run(pending),
     discard: () => {
       setStored('');

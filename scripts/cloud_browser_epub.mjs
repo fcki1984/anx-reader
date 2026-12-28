@@ -464,6 +464,7 @@ sys.stdout.buffer.write(buf.getvalue())
   await page.locator('aside mark').first().waitFor();
   await screenshot('15-search');
   await page.locator('aside mark').first().click();
+  await page.getByRole('dialog', { name: '原文预览' }).getByText('从此处阅读').click();
   await wait('d.body.innerText.includes("标记甲")');
   console.log('PASS persistent selection highlight, in-book search and jump to first chapter');
 } catch (e) {

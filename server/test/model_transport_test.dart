@@ -15,6 +15,14 @@ void main() {
       var requests = 0;
       final client = MockClient((request) async {
         final data = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+        final options = data['generationConfig'] ?? data;
+        final field = switch (protocol) {
+          'responses' => 'max_output_tokens',
+          'gemini' => 'maxOutputTokens',
+          _ => 'max_tokens',
+        };
+        expect(options[field], 3333);
+        expect(options['temperature'], protocol == 'responses' ? null : 0.27);
         expect(request.url.queryParameters.containsKey('key'), false);
         expect(
             request.headers[switch (protocol) {
@@ -120,6 +128,8 @@ void main() {
             'model': 'test',
             'baseUrl': 'http://localhost/v1',
             'protocol': protocol,
+            'temperature': 0.27,
+            'maxTokens': 3333,
             'apiKey': 'fixture-secret'
           },
           systemPrompt: '',
@@ -146,6 +156,55 @@ void main() {
       expect(requests, 2);
     });
   }
+  test(
+      'web and native agree on sampling and budget fields for automatic and explicit reasoning',
+      () async {
+    for (final (model, effort, key, temperature) in [
+      ('gpt-4o', 'high', 'max_tokens', 0.6),
+      ('o1-preview', 'high', 'max_completion_tokens', null),
+      ('openai/o3-mini', 'auto', 'max_completion_tokens', null),
+      ('gpt-5.2', 'auto', 'max_completion_tokens', null),
+      ('private-alias', 'high', 'max_completion_tokens', null),
+      ('private-alias', 'auto', 'max_tokens', 0.6),
+    ]) {
+      final provider = {
+        'model': model,
+        'baseUrl': 'http://127.0.0.1/v1',
+        'protocol': 'openai',
+        'effort': effort,
+        'maxTokens': 12000,
+        'contextLimit': 4096,
+        'temperature': 0.6,
+      };
+      final native = <String, dynamic>{
+        'model': model,
+        'max_completion_tokens': 8192,
+        if (effort != 'auto') 'reasoning_effort': effort,
+      };
+      nativeGeneration(native, provider, 'provider');
+      final client = MockClient((req) async {
+        final web = jsonDecode(req.body);
+        for (final data in [native, web]) {
+          expect(data[key], 1024);
+          expect(
+              data[
+                  temperature == null ? 'max_tokens' : 'max_completion_tokens'],
+              isNull);
+          expect(data['temperature'], temperature);
+          expect(data['reasoning_effort'],
+              model == 'private-alias' && effort == 'high' ? 'high' : null);
+        }
+        return http.Response('{"choices":[{"message":{"content":"ok"}}]}', 200);
+      });
+      await streamModel(client,
+          provider: provider,
+          systemPrompt: '',
+          messages: messages,
+          stream: false,
+          onDelta: (_) {});
+      client.close();
+    }
+  });
   test('failed invocation shows the attempted tool without its private error',
       () async {
     final client = MockClient((request) async => http.Response(

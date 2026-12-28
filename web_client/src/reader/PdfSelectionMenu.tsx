@@ -17,12 +17,15 @@ import {
   X,
 } from 'lucide-react';
 import { decodePdfRegionAnchor, decodePdfSelectionAnchor } from './locators';
-import { PdfSelectionResult } from './PdfSelectionResult';
+import { SelectionResult } from './SelectionResult';
+import { useAutomaticSelection } from './useAutomaticSelection';
 import { selectionActions, SelectionPalette } from './SelectionActions';
 import { SelectionSearch } from './SelectionSearch';
 import type { useReadingMarks } from './useReadingMarks';
 
 export interface PdfTextSelectionPopup {
+  gesture?: number;
+  stillSelected?: () => boolean;
   pageNumber: number;
   text: string;
   cfi: string;
@@ -41,7 +44,7 @@ interface Props {
   allowCopy: boolean;
   backRef: Ref<() => boolean>;
   close: () => void;
-  mark: (color: string) => Promise<void>;
+  mark: (color: string, automatic?: boolean) => Promise<void>;
   ask: () => void;
   thought: () => void;
   share: () => void;
@@ -90,8 +93,15 @@ export function PdfSelectionMenu({
   // Frozen PdfAnnotationManager.maxCrossPageSpan. OCR is a single-page rectangle.
   const tooLong = !!anchor && anchor.endPage - anchor.startPage + 1 > 8;
   const canMark = !tooLong && !!(anchor || decodePdfRegionAnchor(selection.cfi));
+  const auto = useAutomaticSelection(
+    anchor ? selection.gesture : undefined,
+    async () => selection.stillSelected?.() === true,
+    () => setMode('translate'),
+    anchor && anchor.startPage === anchor.endPage ? () => mark(marks.color, true) : undefined,
+  );
   const item = selectionActions(labels);
   const switchMode = (next: Mode) => {
+    auto.manual();
     setError('');
     setMode(next === mode ? 'main' : next);
   };
@@ -122,6 +132,7 @@ export function PdfSelectionMenu({
   return (
     <div
       data-pdf-selection
+      {...auto.events}
       role="group"
       aria-label="PDF 选文操作"
       className="anx-panel @container fixed z-40 overflow-auto overscroll-contain text-[var(--anx-on-surface)] shadow-xl"
@@ -169,15 +180,18 @@ export function PdfSelectionMenu({
             </div>
           )}
           {(mode === 'translate' || mode === 'explain') && (
-            <PdfSelectionResult
+            <SelectionResult
               key={mode}
               bookKey={bookKey}
+              allowCopy={allowCopy}
+              automatic={auto.automatic}
               source={selection.text}
               context={selection.contextText}
               explain={mode === 'explain'}
               onClose={() => switchMode('main')}
             />
           )}
+          {auto.notice && <p role="status" className="px-4 pb-2 text-sm">{auto.notice}</p>}
           {(error || marks.error) && (
             <div role="alert" className="px-4 py-2 text-sm">
               {error || marks.error}

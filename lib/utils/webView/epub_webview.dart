@@ -14,6 +14,7 @@ class EpubWebView extends StatelessWidget {
     super.key,
     required this.url,
     required this.onWebViewCreated,
+    required this.onRendererLost,
     this.onLoadStop,
     this.onConsoleMessage,
     this.initialSettings,
@@ -21,6 +22,7 @@ class EpubWebView extends StatelessWidget {
   });
 
   final String url;
+  final VoidCallback onRendererLost;
   final FutureOr<void> Function(EpubWebViewController controller)
       onWebViewCreated;
   final void Function(EpubWebViewController controller, Uri? url)? onLoadStop;
@@ -46,6 +48,10 @@ class EpubWebView extends StatelessWidget {
               webViewEnvironment: environment,
               initialUrlRequest: URLRequest(url: WebUri(url)),
               initialSettings: initialSettings,
+              onRenderProcessGone: (_, __) => onRendererLost(),
+              onProcessFailed: (_, failure) {
+                if (webPageExited(failure)) onRendererLost();
+              },
               contextMenu: contextMenu,
               onWebViewCreated: (controller) {
                 wrapped = InAppEpubWebViewController(controller);

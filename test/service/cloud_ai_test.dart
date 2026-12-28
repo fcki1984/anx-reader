@@ -214,6 +214,8 @@ void main() {
   late HttpServer server;
   late int revision;
   late String address;
+  final generation = <String, Object>{};
+  final outputModes = <String?>[];
   Completer<void>? waiting;
   final requests =
       <({String protocol, String model, bool streaming, _Json body})>[];
@@ -221,6 +223,8 @@ void main() {
 
   setUp(() async {
     requests.clear();
+    generation.clear();
+    outputModes.clear();
     waiting = null;
     revision = 5;
     address = 'http://127.0.0.1:1/inert';
@@ -230,8 +234,9 @@ void main() {
       expect(headers.value('authorization'), 'Bearer fixture');
       if (request.uri.path == '/api/services/config') {
         request.response.headers.contentType = ContentType.json;
-        request.response
-            .add(utf8.encode(jsonEncode(_catalog(revision, address))));
+        final catalog = _catalog(revision, address);
+        (catalog['ai']['providers'].first as Map).addAll(generation);
+        request.response.add(utf8.encode(jsonEncode(catalog)));
       } else {
         expect(request.uri.toString(), '/api/services/model/$_id');
         expect(request.method, 'POST');
@@ -241,6 +246,7 @@ void main() {
         expect(headers.value('x-api-key'), isNull);
         expect(headers.value('x-goog-api-key'), isNull);
         final protocol = headers.value('x-anx-protocol')!;
+        outputModes.add(headers.value('x-anx-output-mode'));
         final model =
             utf8.decode(base64Url.decode(headers.value('x-anx-model')!));
         final streaming = headers.value('x-anx-stream') == '1';
@@ -292,6 +298,73 @@ void main() {
 
   Future<void> confirm() async =>
       CloudServiceProfile.confirm(await CloudServiceProfile.preview(), {'ai'});
+
+  test(
+      'confirmed generation settings reach all four SDKs and never leak into a same-id local provider',
+      () async {
+    generation.addAll({'temperature': 0.7, 'maxTokens': 777});
+    await confirm();
+    final catalog = loadAiProviders();
+    final chat = resolveAiProvider(catalog, AiScenario.chat)!;
+    expect(AiContextWindow.forProvider(chat).replyTokens, 777);
+    expect(AiContextWindow.forProvider(chat).inputTokens, 32000 - 777);
+    expect(const CompactionOptions(output: 4096).budgetFor(chat).output, 4096);
+    expect(CloudAi.generation(_local).output, isNull);
+    for (final (scene, field, temperature) in [
+      (AiScenario.chat, 'max_completion_tokens', null),
+      (AiScenario.inline, 'max_output_tokens', null),
+      (AiScenario.translate, 'max_tokens', 0.7),
+      (AiScenario.ocr, 'maxOutputTokens', 0.7),
+    ]) {
+      await aiGenerateStream(messages, scenario: scene, sessionId: _session)
+          .last;
+      final body = requests.last.body;
+      final options = body['generationConfig'] ?? body;
+      expect(options[field], 777, reason: scene.name);
+      expect(options['temperature'], temperature, reason: scene.name);
+      expect(outputModes.last, 'provider');
+    }
+    for (final limit in [512, 4096]) {
+      await aiGenerateStream(messages,
+              explicitProvider: chat,
+              sessionId: _session,
+              maxOutputTokens: limit)
+          .last;
+      expect(requests.last.body['max_completion_tokens'], limit);
+      expect(outputModes.last, 'task');
+    }
+    generation['maxTokens'] = 999;
+    revision++;
+    await expectLater(aiGenerateStream(messages, sessionId: _session).last,
+        throwsA(anything));
+    expect(requests, hasLength(6));
+  });
+
+  test(
+      'legacy automatic 2048 stays automatic, explicit 2048 and zero temperature survive confirmation',
+      () async {
+    generation.addAll({'temperature': 0, 'maxTokens': 2048});
+    await confirm();
+    AiProvider current() =>
+        resolveAiProvider(loadAiProviders(), AiScenario.chat)!;
+    expect(AiContextWindow.forProvider(current()).replyTokens, 8000);
+    generation['maxTokensExplicit'] = true;
+    revision++;
+    await confirm();
+    final provider =
+        current().copyWith(reasoningEffort: AiReasoningEffort.auto);
+    expect(AiContextWindow.forProvider(provider).replyTokens, 2048);
+    await aiGenerateStream(messages,
+            explicitProvider: provider, sessionId: _session)
+        .last;
+    expect(requests.single.body['temperature'], 0);
+    expect(requests.single.body['max_completion_tokens'], 2048);
+    generation['maxTokens'] = 15000;
+    revision++;
+    await confirm();
+    expect(AiContextWindow.forProvider(current()).replyTokens, 8000);
+    expect(CloudAi.generation(provider).output, isNull);
+  });
 
   for (final (scene, model) in [
     (AiScenario.chat, '读书'),
@@ -539,6 +612,65 @@ void main() {
       expect(aiScenarioIssue(l, list, AiScenario.chat),
           contains(l.cloudServicesChanged));
     }
+    expect(requests, isEmpty);
+  });
+
+  testWidgets(
+      'local provider draft pauses when sync selects a same-id cloud provider',
+      (tester) async {
+    await tester.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: AiProviderListPage())));
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(AiProviderListPage)));
+    await tester.tap(find.text(_local.title));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'My local draft');
+    await tester.pumpAndSettle();
+    final save = tester
+        .widget<TextButton>(find.widgetWithText(TextButton, l.commonSave))
+        .onPressed!;
+    await tester.runAsync(confirm);
+    // The old action may still be dispatched before the first new frame.
+    save();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text(l.cloudServicesManaged), findsOneWidget);
+    expect(find.byTooltip(l.aiCatalogTest), findsNothing);
+    expect(find.text(l.commonSave), findsNothing);
+    expect(Prefs().prefs.getString('aiProviders'), jsonEncode([_local]));
+    await CloudServiceProfile.disable('ai');
+    await tester.pumpAndSettle();
+    expect(find.text('My local draft'), findsOneWidget);
+    await tester.tap(find.text(l.commonSave));
+    await tester.pumpAndSettle();
+    expect(loadAiProviders().single.title, 'My local draft');
+    expect(loadAiProviders().single.url, _local.url);
+    expect(
+        loadAiProviders().single.apiKeys.single.key, _local.apiKeys.single.key);
+    expect(requests, isEmpty);
+  });
+
+  testWidgets('a pending local deletion cannot affect a new cloud provider',
+      (tester) async {
+    await tester.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: AiProviderListPage())));
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(AiProviderListPage)));
+    await tester.longPress(find.text(_local.title));
+    await tester.pumpAndSettle();
+    await tester.runAsync(confirm);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, l.commonDelete));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Library'), findsOneWidget);
+    expect(Prefs().prefs.getString('aiProviders'), jsonEncode([_local]));
     expect(requests, isEmpty);
   });
 

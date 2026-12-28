@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, authChangeKey, libraryUrl, outbox } from './client';
+import { api, authChangeKey, libraryStorageKey, libraryUrl, outbox } from './client';
+import { deleteChatDrafts } from './useChatDraft';
 import { readingTab } from './readingOutbox';
 import type { CloudSyncEvent, CloudBook } from './types';
 
@@ -20,6 +21,7 @@ export function useSyncEvents(opts: {
       return;
     }
 
+    const chatLibrary = libraryStorageKey('chat-maintenance');
     const es = new EventSource(libraryUrl('/api/events'), { withCredentials: true });
 
     let disposed = false;
@@ -133,6 +135,10 @@ export function useSyncEvents(opts: {
             }
           }
           for (const change of parsed.changes) {
+            if (change.type === 'ai.deleted' && typeof change.sessionId === 'string' &&
+              chatLibrary === libraryStorageKey('chat-maintenance')) {
+              deleteChatDrafts([change.sessionId]);
+            }
             if (change.bookKey) {
               // Keep/undo must use the version that was offered. The book GET
               // can arrive after the click, and offline edits keep their base.

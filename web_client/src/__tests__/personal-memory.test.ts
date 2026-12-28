@@ -175,3 +175,21 @@ it('omits unavailable models and binds the actual per-model protocol without cop
   expect(memoryRequest(models[1].route).memoryTarget).toEqual('["http://127.0.0.1:1/v1","responses"]');
   expect(JSON.stringify(models)).not.toContain('private-key');
 });
+
+it('applies effort to the chosen session model only, stripping it from ineligible requests', async () => {
+  const bodies = mockStream();
+  saveMemorySettings({ ...enabled, enabled: false });
+  const explicit = { ...turn, memoryAgent: model.route, memoryEffort: 'high' };
+  await api.streamAiChat(explicit, {});
+  expect(bodies[0]).toMatchObject({
+    memoryAgent: '["agent","extract"]',
+    memoryTarget: '["http://127.0.0.1:1/v1","openai"]',
+    memoryEffort: 'high',
+  });
+  expect(memorySettings()).toEqual({ ...enabled, enabled: false });
+  for (const exception of [{ selectedText: 'excerpt' }, { revision: undefined }, { memoryAgent: 'off' },
+    { sendImage: true }, { retryMessageId: 'old' }, { memoryAgent: undefined }]) {
+    await api.streamAiChat({ ...explicit, ...exception }, {});
+    expect(JSON.stringify(bodies.at(-1))).not.toContain('memory');
+  }
+});

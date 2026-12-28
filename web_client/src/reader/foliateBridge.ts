@@ -25,6 +25,7 @@ export interface RelocatedPayload {
 }
 
 export interface SelectionPayload {
+  gesture?: number;
   text: string;
   cfi: string;
   left: number;
@@ -60,7 +61,7 @@ export interface TtsDetail {
 }
 
 interface LoadEndPayload {
-  initialTarget?: { resolved: boolean } | null;
+  initialTarget?: { resolved: boolean; cfi?: string } | null;
   fixedLayout?: boolean;
   chapterNavigation?: boolean;
 }
@@ -68,6 +69,7 @@ interface LoadEndPayload {
 export interface FoliateEventHandlers {
   onLoadEnd?: (data: LoadEndPayload) => void;
   onSetToc?: (toc: TocItem[]) => void;
+  onBookHistory?: (state: { back: boolean; forward: boolean }) => void;
   onReadingPosition?: (loc: RelocatedPayload) => void;
   onRelocated?: (loc: RelocatedPayload) => void;
   onRenderAnnotations?: () => void;
@@ -170,6 +172,9 @@ export class FoliateBridge {
         break;
       case 'onSetToc':
         this.handlers.onSetToc?.((data as TocItem[]) ?? []);
+        break;
+      case 'onBookHistory':
+        this.handlers.onBookHistory?.(data as { back: boolean; forward: boolean });
         break;
       case 'onReadingPosition':
         this.handlers.onReadingPosition?.(data as RelocatedPayload);

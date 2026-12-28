@@ -6,6 +6,7 @@ import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -57,7 +58,12 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
               : OcrEngine.local;
     }
     batch.addListener(_changed);
+    CloudServiceProfile.changes.addListener(_profileChanged);
     _load(config: true);
+  }
+
+  void _profileChanged() {
+    if (mounted) setState(() {});
   }
 
   void _changed() {
@@ -89,6 +95,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   @override
   void dispose() {
     batch.removeListener(_changed);
+    CloudServiceProfile.changes.removeListener(_profileChanged);
     _range.dispose();
     super.dispose();
   }
@@ -110,19 +117,29 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     final l = L10n.of(context);
     final remote = _remote;
     final vision = _vision;
-    final url = _url;
-    final token = _token;
+    final cloudUrl = remote ? MineruOcr.cloudUrl : null;
+    final url = cloudUrl ?? _url;
+    final token = cloudUrl == null ? _token : '';
     final chooseArea = !batch.pending && _scope == _Scope.area;
     Rect? area = batch.pending ? batch.area : null;
     setState(() => _starting = true);
     try {
       final provider = vision ? VisionOcr.configured() : null;
       if ((vision && provider == null) ||
-          (remote && !MineruOcr.validConfig(url: url, token: token))) {
+          (remote &&
+              (cloudUrl != null
+                  ? !MineruOcr.cloudReady
+                  : !MineruOcr.validConfig(url: url, token: token)))) {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            content: vision ? const OcrModelTile() : Text(l.pdfOcrConfigError),
+            content: vision
+                ? const OcrModelTile()
+                : Text(cloudUrl == null
+                    ? l.pdfOcrConfigError
+                    : MineruOcr.cloudChanged
+                        ? l.cloudServicesChanged
+                        : l.cloudServicesFailed),
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
@@ -131,6 +148,8 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         );
         return;
       }
+      final cloud =
+          cloudUrl == null ? null : CloudServiceProfile.client('mineru');
       if (chooseArea) {
         final bytes = await session.render(widget.page);
         if (!mounted || !_active) return;
@@ -150,7 +169,11 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         }
       }
       if (remote || provider != null) {
-        final target = provider != null ? VisionOcr.destination(provider) : url;
+        final target = provider != null
+            ? VisionOcr.destination(provider)
+            : cloud != null
+                ? '${l.cloudServicesTitle} · $url'
+                : url;
         final info = vision
             ? l.pdfOcrAiConsent
             : area != null
@@ -176,8 +199,22 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
           return;
         }
       }
+      if (remote &&
+          (cloud?.scope != CloudServiceProfile.scope('mineru') ||
+              (cloud != null && !MineruOcr.cloudReady))) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(l.cloudServicesChanged)));
+        }
+        return;
+      }
       await session.start(pages,
-          remote: remote, url: url, token: token, vision: provider, area: area);
+          remote: remote,
+          url: url,
+          token: token,
+          cloud: cloud,
+          vision: provider,
+          area: area);
     } catch (_) {
       if (mounted) setState(() => _failed = true);
     } finally {
@@ -422,9 +459,15 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                     if (_remote)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(_url,
+                        title: Text(MineruOcr.cloudUrl ?? _url,
                             maxLines: 2, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(l.ocrSettingsTitle),
+                        subtitle: Text(MineruOcr.cloudUrl == null
+                            ? l.ocrSettingsTitle
+                            : MineruOcr.cloudChanged
+                                ? l.cloudServicesChanged
+                                : MineruOcr.cloudReady
+                                    ? l.cloudServicesTitle
+                                    : l.cloudServicesFailed),
                         trailing: const Icon(Icons.settings_outlined),
                         onTap: () async {
                           await Navigator.push(

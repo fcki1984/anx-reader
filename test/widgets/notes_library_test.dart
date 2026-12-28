@@ -377,6 +377,85 @@ void main() {
     }
   });
 
+  testWidgets('wide notes retain the current view only for the same edition',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(1120, 850));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final list = find.byType(BookNotesList);
+    Book displayed() => t.widget<BookNotesList>(list).book;
+    Future<void> waitFor(bool Function() ready) async {
+      for (var i = 0; i < 80; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        if (ready()) return;
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      }
+      fail('The notes page did not finish loading');
+    }
+
+    await t.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: Locale('zh', 'CN'),
+            home: Scaffold(body: NotesPage()))));
+    await waitFor(() => find.byType(BookNoteTile).evaluate().isNotEmpty);
+    final l = L10n.of(t.element(find.byType(NotesPage)));
+    await t.tap(find.text(l.notesByBook));
+    await waitFor(() => list.evaluate().isNotEmpty);
+    expect(displayed().id, a.id);
+    final c = ProviderScope.containerOf(t.element(list), listen: false);
+    BookNotesController controller() =>
+        c.read(bookNotesControllerProvider(displayed()).notifier);
+    BookNotesState view() =>
+        c.read(bookNotesControllerProvider(displayed())).requireValue;
+    controller()
+      ..setContentFilter(NotesContentFilter.annotations)
+      ..toggleShowBookmarks()
+      ..toggleTypeColor('highlight', 'FF0000');
+    await t.pumpAndSettle();
+    final selected = view().visibleNotes.single;
+    await t.longPress(find.text(selected.content));
+    await t.pumpAndSettle();
+    expect(view().selectedNoteIds, {selected.id});
+
+    // An update from another view returns fresh Book instances from SQLite.
+    final previous = displayed();
+    await t.runAsync(() async {
+      await bookDao.updateBook(a.copyWith(title: 'New title'));
+      await post(a, 'A new comment');
+    });
+    await waitFor(() => displayed().title == 'New title');
+    expect(displayed(), isNot(same(previous)));
+    expect(view().allNotes, hasLength(5));
+    expect(view().visibleNotes.single.id, selected.id);
+    expect(view().selectedNoteIds, {selected.id});
+    expect(view().showBookmarks, isFalse);
+    expect(view().enabledTypeColors, isNot(contains('highlight#FF0000')));
+    expect(controller().contentFilter, NotesContentFilter.annotations);
+    expect(find.byTooltip(l.commonDelete), findsOneWidget);
+
+    await t.runAsync(() async {
+      await bookDao.updateBook(a.copyWith(md5: 'replacement'));
+      await post(a, 'After replacement');
+    });
+    await waitFor(() => displayed().md5 == 'replacement');
+    expect(view().selectedNoteIds, isEmpty);
+    expect(controller().contentFilter, NotesContentFilter.all);
+    expect(controller().hasActiveFilters, isFalse);
+    controller()
+      ..toggleShowBookmarks()
+      ..selectAllVisible();
+    await t.pumpAndSettle();
+    await t.tap(find.text(b.title).first);
+    await waitFor(() => displayed().id == b.id);
+    expect(view().selectedNoteIds, isEmpty);
+    expect(view().showBookmarks, isTrue);
+    expect(view().visibleNotes.single.bookId, b.id);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'wide notes retain the last book until the current filter and book are ready',
       (t) async {

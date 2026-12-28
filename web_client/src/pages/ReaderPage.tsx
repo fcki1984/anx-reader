@@ -1,9 +1,11 @@
-import { useBookNoteScroll, useReaderExit } from '../reader/readerReturn';
+import { PreferenceConflicts } from '../components/PreferenceConflicts';
+import { SemanticBookSearch } from '../components/SemanticIndex';
+import { BookmarkDeleteButton, BookNotesPanel, useBookNotesView } from '../reader/BookNotesPanel';
+import { useReaderExit } from '../reader/readerReturn';
 import { useReaderOverlay, useSpeechBar } from '../reader/useReaderOverlay';
-import { ChapterList } from '../reader/ChapterList';
+import { FilteredChapters, HistoryButtons, SearchPreview } from '../reader/BookNavigation';
 import { ChapterDiscussion, discussionIndex } from '../reader/ChapterDiscussion';
 import { useSharedPreferences } from '../theme/sharedPreferences';
-import { isIndependentNote } from '../reader/locators';
 import { EpubSelectionMenu } from '../reader/EpubSelectionMenu';
 import { useEpubThoughtActions } from '../reader/useEpubThoughtActions';
 import { useReadingMarks } from '../reader/useReadingMarks';
@@ -27,7 +29,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Focus,
-  Highlighter,
   Languages,
   List,
   MessageSquare,
@@ -45,9 +46,12 @@ import { useEpubStyle } from '../reader/useEpubStyle';
 import { StyleControls } from '../reader/EpubStylePanel';
 import { ReadingRulesPanel } from '../reader/ReadingRulesPanel';
 import { useReaderBack } from '../reader/useReaderBack';
+import { useReaderBookMenu } from '../reader/ReaderBookMenu';
+import { epubChapter } from '../reader/readerChapter';
 import { captureReadingPage } from '../reader/pageCapture';
 import { ReferencePane, ReferencePicker } from '../reader/ReferencePane';
-import { availableEpub } from '../reader/referencePosition';
+import { availableEpub, sameEdition } from '../reader/referencePosition';
+import { useEpubLocation } from '../reader/useEpubLocation';
 import { outlineTree, type Outline } from '../reader/epubOutline';
 import { api, bookFileUrl, libraryStorageKey } from '../api/client';
 import type { CloudBook, CloudNote, CloudSyncEvent } from '../api/types';
@@ -66,7 +70,7 @@ import { useReaderChatLayout } from '../components/ChatDisplay';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
 import { bookmarkFraction, bookmarkLabel, compareBookmarks } from '../reader/bookmarkProgress';
 import { EpubProgressSlider } from '../reader/EpubProgressSlider';
-import { PdfReaderView } from '../reader/PdfReaderView';
+import { onDemand } from '../components/onDemand';
 import { buildReaderFrameUrl, toFoliateStylePayload } from '../reader/readerStyle';
 import { AnnotationDrafts, draftVersion, type ThoughtAnchor } from '../reader/AnnotationDrafts';
 import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
@@ -81,6 +85,8 @@ interface RemoteProgressBanner {
   percentage: number;
   chapterTitle?: string;
 }
+
+const PdfReaderView = onDemand(() => import('../reader/PdfReaderView').then((m) => m.PdfReaderView), 'PDF 阅读器');
 
 interface ReaderPageProps {
   latestRemoteEvent: CloudSyncEvent | null;
@@ -149,6 +155,7 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
     return (
       <PdfReaderView
         key={JSON.stringify([bookKey, draftVersion(book)])}
+        loadExit={exit}
         book={book}
         initialCfiParam={initialCfiParam}
         latestRemoteEvent={latestRemoteEvent}
@@ -205,6 +212,10 @@ function EpubReaderView({
   const [ruleTarget, setRuleTarget] = useState<string>();
   const [ruleParams, setRuleParams] = useSearchParams();
   const [reload, setReload] = useState(0);
+  const [referenceReload, setReferenceReload] = useState(0);
+  // A reply to a previous frame's replacement request must not satisfy a
+  // request with the same sequence number in its newly loaded chapter.
+  const frameToken = frameTokenRef.current + ':' + reload;
   const [currentBookmark, setCurrentBookmark] = useState('');
   const [notice, setNotice] = useState('');
   const [externalLink, setExternalLink] = useState('');
@@ -227,13 +238,12 @@ function EpubReaderView({
   const [source, setSource] = useState<{ passage: NoteReference; revision: number }>();
   const [requestedPanel, setSidePanel] = useState<SidePanel>('none');
   const chatPanel = useReaderChatLayout(requestedPanel === 'ai', !!reference);
-  const overlay = useReaderOverlay(requestedPanel, 840, chatPanel.layout === 'popup', () => setSidePanel('none'));
+  const overlay = useReaderOverlay(requestedPanel, 840, chatPanel.layout === 'popup', closePanel);
   const { panel: sidePanel, blocked } = overlay;
-  const noteScroll = useBookNoteScroll();
+  const noteView = useBookNotesView();
   const [toc, setToc] = useState<TocItem[]>([]);
-  const [location, setLocation] = useState<RelocatedPayload | null>(null);
-  const originalHeading = useRef<Partial<RelocatedPayload>>({});
   const [pageReady, setPageReady] = useState(false);
+  const [location, relocate] = useEpubLocation(bridgeRef, pageReady, outline, setNotice);
   // A reviewed proposal opens a saved rule. No activation or jump is implied.
   useEffect(() => {
     const kind = ruleParams.get('rules'), id = ruleParams.get('rule');
@@ -260,12 +270,19 @@ function EpubReaderView({
   };
   const tapConfig = useRef(styleCfg);
   tapConfig.current = styleCfg;
-  const [thoughtAnchor, setThoughtAnchor] = useState<ThoughtAnchor | null>(null);
+  const [thoughtAnchor, setThoughtAnchor] = useState<(ThoughtAnchor & { fromNotes?: boolean }) | null>(null);
+  function closePanel() {
+    setSidePanel(requestedPanel === 'thought' && thoughtAnchor?.fromNotes ? 'notes' : 'none');
+  }
   const [shareQuote, setShareQuote] = useState<string | null>(null);
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   const [readingFocus, setReadingFocus] = useState(false);
 
   // Search state
+  const [history, setHistory] = useState({ back: false, forward: false });
+  const [searchPreview, setSearchPreview] = useState<{
+    label?: string; hit: NonNullable<SearchResultPayload['subitems']>[number];
+  }>();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResultPayload[]>([]);
   const [searchProgress, setSearchProgress] = useState<number>(1);
@@ -280,9 +297,19 @@ function EpubReaderView({
   const renderSpeechBar = useSpeechBar(showTtsBar, 840);
   const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string } | null>(null);
   const ttsBack = useRef<() => void>(null);
+  const narrating = useRef(false);
   const referenceBack = useRef<() => void>(null);
   const [footnote, setFootnote] = useState(false);
+  const currentChapter = pageReady && bridgeRef.current
+    ? (limit?: number) => epubChapter(bridgeRef.current!, location?.chapterHref, alternateToc ?? toc, limit)
+    : undefined;
+  const bookMenu = useReaderBookMenu(
+    location ? { ...book, lastReadPosition: location.cfi, readingPercentage: location.percentage } : book,
+    currentChapter && (() => currentChapter()),
+    () => setSidePanel('notes'),
+  );
   const closeLayer = useReaderBack(
+    bookMenu.dismiss,
     choosingReference && (() => setChoosingReference(false)),
     zoomImage && (() => setZoomImage(null)),
     externalLink && (() => setExternalLink('')),
@@ -290,7 +317,7 @@ function EpubReaderView({
     showGlossary && (() => setShowGlossary(false)),
     showTranslateMenu && (() => setShowTranslateMenu(false)),
     showTtsBar && (() => ttsBack.current?.()),
-    requestedPanel !== 'none' && (() => setSidePanel('none')),
+    requestedPanel !== 'none' && closePanel,
     selection && (() => {
       if (!selectionBack.current?.()) closeSelection();
     }),
@@ -343,6 +370,7 @@ function EpubReaderView({
             bookKey,
             cachedOnly: active.cachedOnly,
             scope: active.scope,
+            provider: active.provider,
             sourceLang: active.sourceLang,
             targetLang: active.targetLang,
           })
@@ -394,14 +422,14 @@ function EpubReaderView({
     [bookKey],
   );
 
-  const lastActivityRef = useReadingClock(bookKey, pageReady, flushProgress);
+  const recordActivity = useReadingClock(bookKey, pageReady, flushProgress, narrating);
   const rememberPosition = useCallback((loc: RelocatedPayload) => {
     if (restoring.current || !loc.cfi) return;
-    lastActivityRef.current = Date.now();
+    recordActivity();
     readingPosition.current = loc;
     if (progressTimerRef.current) window.clearTimeout(progressTimerRef.current);
     progressTimerRef.current = window.setTimeout(flushProgress, 1500);
-  }, [flushProgress, lastActivityRef]);
+  }, [flushProgress, recordActivity]);
 
   const restorePosition = async (position: RelocatedPayload, save = false) => {
     if (progressTimerRef.current) window.clearTimeout(progressTimerRef.current);
@@ -484,23 +512,6 @@ function EpubReaderView({
   }, [notes, location?.cfi, pageReady]);
   useEffect(() => {
     if (!pageReady || !bridgeRef.current) return;
-    let live = true;
-    void bridgeRef.current
-      .call<Partial<RelocatedPayload> | null>('__anxChapters', outline?.rows ?? [])
-      .then((chapter) => {
-        if (!live) return;
-        if (chapter) setLocation((old) => old && { ...old, ...chapter });
-        else setLocation((old) => old && { ...old, ...originalHeading.current });
-      })
-      .catch(() => {
-        if (live) setNotice('无法定位分章目录，请恢复原目录。');
-      });
-    return () => {
-      live = false;
-    };
-  }, [outline, pageReady]);
-  useEffect(() => {
-    if (!pageReady || !bridgeRef.current) return;
     void bridgeRef.current
       .readingFeatures(
         { convertChineseMode: styleCfg.convertChineseMode },
@@ -566,7 +577,7 @@ function EpubReaderView({
       initialCfi:
         (reload && (readingPosition.current ?? latestLocationRef.current)?.cfi) ||
         (initialCfiParam?.startsWith('epubcfi(') ? initialCfiParam : book.lastReadPosition || ''),
-      frameToken: frameTokenRef.current,
+      frameToken,
       // CSS is sent after the frame is ready. Keep user text out of URL logs.
       stylePayload: { ...initialStyle, customCSS: '' },
     });
@@ -580,7 +591,7 @@ function EpubReaderView({
     if (!initialFrameUrl) return;
     setFootnote(false);
     seekId.current = 0;
-    const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameTokenRef.current, {
+    const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameToken, {
       onLoadEnd: ({ initialTarget }) => {
         setPageReady(true);
         const passage = exit.passage;
@@ -598,18 +609,15 @@ function EpubReaderView({
           void bridge.goToHref(initialCfiParam).catch(() => setFrameError('未能打开引文章节'));
         setFrameError(null);
       },
+      onBookHistory: setHistory,
       onSetToc: (items) => setToc(items),
       onReadingPosition: (loc) => {
         if ((loc.seekId ?? 0) >= seekId.current) rememberPosition(loc);
       },
       onRelocated: (loc) => {
         if ((loc.seekId ?? 0) < seekId.current) return;
-        originalHeading.current = {
-          chapterTitle: loc.originalTitle ?? loc.chapterTitle,
-          chapterHref: loc.originalHref ?? loc.chapterHref,
-        };
         latestLocationRef.current = loc;
-        setLocation(loc);
+        relocate(loc);
       },
       onRenderAnnotations: () => {
         void bridge.renderAnnotations(toFoliateAnnotations(notesRef.current)).catch(() => {});
@@ -734,6 +742,8 @@ function EpubReaderView({
     };
   }, [
     initialFrameUrl,
+    frameToken,
+    relocate,
     closeLayer,
     bookKey,
     rememberPosition,
@@ -760,7 +770,9 @@ function EpubReaderView({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const handleHighlightSelection = async (selection: SelectionPayload, hexColor: string) => {
+  const handleHighlightSelection = async (selection: SelectionPayload, hexColor: string, automatic = false) => {
+    if (automatic && !notesQuery.isSuccess) throw Error('尚未核对已有笔记');
+    if (automatic && notes.some((n) => !n.isDeleted && n.type !== 'bookmark' && n.cfi === selection.cfi)) return;
     await api.createNote(
       bookKey,
       {
@@ -773,9 +785,20 @@ function EpubReaderView({
       notes,
     );
     marks.rememberColor(hexColor);
-    setSelection(null);
-    void bridgeRef.current?.clearSelection();
+    if (!automatic) closeSelection();
     void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+  };
+
+  const refreshRules = (target: string | null) => {
+    if (target === null || target === bookKey) {
+      setPageReady(false);
+      setSelection(null);
+      setReadingFocus(false);
+      setShowTtsBar(false);
+      setReload((v) => v + 1);
+    }
+    if (reference && (target === null || target === reference.bookKey))
+      setReferenceReload((v) => v + 1);
   };
 
   const openNoteReference = (target: CloudBook, passage: NoteReference) => {
@@ -828,6 +851,7 @@ function EpubReaderView({
       data-reader-paper={activePaper}
       style={{ backgroundColor: activePaper, color: activeInk }}
     >
+      {bookMenu.layer}
       {/* Main Reading Viewport */}
       <div inert={overlay.active} className="relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ containerType: 'inline-size' }}>
         {/* Top Chrome Bar */}
@@ -841,7 +865,7 @@ function EpubReaderView({
               color: 'var(--anx-on-surface)',
             }}
           >
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 grow items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -853,12 +877,14 @@ function EpubReaderView({
               >
                 <ArrowLeft size={20} />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 grow">
                 <div className="truncate font-semibold text-[15px]">{book?.title ?? '正在打开…'}</div>
                 <div className="truncate text-[12px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
                   {location?.chapterTitle || book?.author || ''}
                 </div>
               </div>
+              {pageReady && <HistoryButtons {...history}
+                go={(direction) => void bridgeRef.current?.call(direction)} />}
               {availableEpub(book) && (
                 <button
                   type="button"
@@ -870,6 +896,7 @@ function EpubReaderView({
                   <Columns2 size={19} />
                 </button>
               )}
+              {bookMenu.button}
             </div>
 
             <div className="anx-reader-actions relative flex shrink-0 items-center gap-1">
@@ -897,8 +924,10 @@ function EpubReaderView({
                       云库 · {serviceName(bilingual.profile.provider)} · {bilingual.profile.sourceLang} → {bilingual.profile.targetLang}
                       {bilingual.profile.host && <span className="block break-all">{bilingual.profile.host}</span>}
                     </p>}
-                    {bilingual.fullService && <p>原生端 · {bilingual.fullService}</p>}
+                    {bilingual.fullService && <p>此前的本机设置 · {bilingual.fullService}</p>}
                     <p className="opacity-75">{bilingual.message}</p>
+                    <PreferenceConflicts group="books" fields={bilingual.bookConflicts} book={book} />
+                    <PreferenceConflicts group="translation" fields={bilingual.conflicts} />
                   </div>
                   {(
                     [
@@ -913,7 +942,7 @@ function EpubReaderView({
                       key={m}
                       type="button"
                       data-testid={`epub-translate-mode-${m}`}
-                      disabled={m !== 'off' && !bilingual.profile}
+                      disabled={m !== 'off' && (!bilingual.profile || (bilingual.disabled && !cachedOnly))}
                       onClick={() => {
                         bilingual.choose(m);
                         setShowTranslateMenu(false);
@@ -935,7 +964,7 @@ function EpubReaderView({
                     窄屏上下对照
                   </label>
                   <small className="block px-2 opacity-70">取消后，窄屏点句查看译文。</small>
-                  {cachedOnly && (
+                  {cachedOnly && !bilingual.disabled && (
                     <button
                       className="w-full rounded-xl bg-[var(--anx-primary-container)] p-2"
                       onClick={() => {
@@ -957,7 +986,7 @@ function EpubReaderView({
                     >
                       <option value="manual">手动开启</option>
                       <option value="cached">仅显示已有缓存</option>
-                      <option value="automatic">自动恢复翻译</option>
+                      <option value="automatic" disabled={bilingual.disabled}>自动恢复翻译</option>
                     </select>
                   </label>
                   <button
@@ -1321,7 +1350,10 @@ function EpubReaderView({
       {reference && (
         <ReferencePane
           inert={overlay.active}
-          key={JSON.stringify([reference.bookKey, reference.filePath, reference.fileSha256, reload, source?.revision])}
+          key={JSON.stringify([reference.bookKey, reference.filePath, reference.fileSha256, source?.revision])}
+          ruleRevision={referenceReload}
+          onRefresh={refreshRules}
+          sharedOutline={sameEdition(book, reference) ? outline ?? null : undefined}
           passage={source?.passage}
           onOpenReference={openNoteReference}
           book={reference}
@@ -1334,6 +1366,7 @@ function EpubReaderView({
           fontUrl={fontUrl}
           rules={rules}
           backRef={referenceBack}
+          onActivity={recordActivity}
           onBack={closeLayer}
           onChange={() => setChoosingReference(true)}
           onClose={() => setReference(undefined)}
@@ -1375,7 +1408,7 @@ function EpubReaderView({
               anchorQuote={thoughtAnchor.quote}
               chapterTitle={thoughtAnchor.chapter}
               notes={notes}
-              onClose={() => setSidePanel('none')}
+              onClose={closePanel}
               onJumpToCfi={(cfi) => {
                 if (overlay.active) setSidePanel('none');
                 void bridgeRef.current?.call('showBookPassage', cfi, thoughtAnchor.quote).catch(() => {});
@@ -1417,16 +1450,21 @@ function EpubReaderView({
 
           {sidePanel === 'notes' && (
             <BookNotesPanel
-              scrollRef={noteScroll}
-              notes={notes.filter((n) => !n.isDeleted && n.type !== 'bookmark')}
-              onClose={() => setSidePanel('none')}
-              onSelectNote={(n) => {
-                if (!isIndependentNote(n.cfi))
-                  void bridgeRef.current?.call('showBookPassage', n.cfi, n.content).catch(() => {});
+              book={book}
+              view={noteView}
+              notes={notes}
+              onClose={closePanel}
+              onRead={(n) => {
+                if (reference || overlay.active) setSidePanel('none');
+                if (n.type === 'bookmark') void bridgeRef.current?.goToCfi(n.cfi);
+                else void bridgeRef.current?.call('showBookPassage', n.cfi, n.content).catch(() => {});
+              }}
+              onDiscuss={(n) => {
                 setThoughtAnchor({
                   cfi: n.cfi,
                   quote: n.content,
                   chapter: n.chapter,
+                  fromNotes: true,
                 });
                 setSidePanel('thought');
               }}
@@ -1444,6 +1482,10 @@ function EpubReaderView({
                   <X size={18} />
                 </button>
               </div>
+              <SemanticBookSearch bookKey={bookKey} sha={book.fileSha256} open={(hit) => {
+                if (reference || window.innerWidth < 840) setSidePanel('none');
+                void bridgeRef.current?.goToCfi(hit.locator);
+              }}>
               <form onSubmit={handleRunSearch} className="flex gap-2 p-3">
                 <input
                   value={searchQuery}
@@ -1487,10 +1529,7 @@ function EpubReaderView({
                       <button
                         key={si}
                         type="button"
-                        onClick={() => {
-                          if (reference || window.innerWidth < 840) setSidePanel('none');
-                          void bridgeRef.current?.goToCfi(item.cfi);
-                        }}
+                        onClick={() => setSearchPreview({ label: group.label, hit: item })}
                         className="mb-1.5 w-full rounded-xl border p-2.5 text-left text-[13px] leading-relaxed hover:opacity-90"
                         style={{
                           borderColor: 'var(--anx-outline-variant)',
@@ -1507,6 +1546,19 @@ function EpubReaderView({
                   </div>
                 ))}
               </div>
+              {searchPreview && (
+                <SearchPreview
+                  title={searchPreview.label || book.title}
+                  onClose={() => setSearchPreview(undefined)}
+                  onRead={() => {
+                    if (reference || window.innerWidth < 840) setSidePanel('none');
+                    void bridgeRef.current?.goToCfi(searchPreview.hit.cfi);
+                  }}
+                >
+                  {searchPreview.hit.excerpt?.pre}<mark>{searchPreview.hit.excerpt?.match}</mark>{searchPreview.hit.excerpt?.post}
+                </SearchPreview>
+              )}
+              </SemanticBookSearch>
             </div>
           )}
 
@@ -1532,12 +1584,7 @@ function EpubReaderView({
                   setOutline(next);
                   setSidePanel('toc');
                 }}
-                onRefresh={() => {
-                  setPageReady(false);
-                  setReadingFocus(false);
-                  setShowTtsBar(false);
-                  setReload((v) => v + 1);
-                }}
+                onRefresh={refreshRules}
               />
             </div>
           )}
@@ -1554,13 +1601,7 @@ function EpubReaderView({
               currentCfi={location?.cfi ?? book.lastReadPosition ?? ''}
               initialQuote={aiQuote?.text}
               initialQuoteCfi={aiQuote?.cfi}
-              getChapterText={async () => {
-                try {
-                  return (await bridgeRef.current?.theChapterContent({ maxChars: 6000 })) ?? '';
-                } catch {
-                  return '';
-                }
-              }}
+              getChapterText={async (limit) => (await currentChapter?.(limit))?.text ?? ''}
               onJumpToLocator={(locator) => {
                 if (reference || window.innerWidth < 840) setSidePanel('none');
                 if (locator.startsWith('epubcfi(')) {
@@ -1592,6 +1633,7 @@ function EpubReaderView({
         <TtsControlBar
           closing={!showTtsBar}
           backRef={ttsBack}
+          narrating={narrating}
           bridge={bridgeRef.current}
           onClose={() => setShowTtsBar(false)}
         />
@@ -1727,7 +1769,7 @@ export function TocPanel({
     const ancestor = match?.path.find((item) => closed.has(item));
     return ancestor ? all.find(({ item }) => item === ancestor) : match;
   }, [all, currentHref, closed]);
-  const renderItem = ({ item, path }: (typeof all)[number], i: number) => {
+  const renderItem = ({ item, path }: (typeof all)[number], i: number, filtering = false) => {
     const children = !!item.subitems?.length;
     const open = !closed.has(item);
     const toggle = () =>
@@ -1746,7 +1788,7 @@ export function TocPanel({
           background: item === current?.item ? 'var(--anx-primary-container)' : undefined,
         }}
       >
-        {children && (
+        {children && !filtering && (
           <button
             className="size-9 shrink-0"
             aria-label={(open ? '收起' : '展开') + item.label}
@@ -1821,7 +1863,7 @@ export function TocPanel({
       {tab === 'toc' ? (
         rows.length ? (
           <div className="flex min-h-0 flex-1 flex-col p-2">
-            <ChapterList items={rows} current={current} render={renderItem} />
+            <FilteredChapters items={rows} all={all} label={({ item }) => item.label} current={current} render={renderItem} />
           </div>
         ) : (
           <div className="p-6 text-center text-[13px] opacity-60">暂无目录</div>
@@ -1830,108 +1872,34 @@ export function TocPanel({
         <div className="flex-1 overflow-y-auto overscroll-contain p-2">
           {bookmarks.length > 0 ? (
             bookmarks.map((bm) => (
-              <button
+              <div
                 key={bm.noteKey}
-                type="button"
-                onClick={() => onJumpCfi(bm.cfi)}
-                className="mb-2 w-full rounded-xl border p-3 text-left text-[13px]"
+                data-book-note={bm.noteKey}
+                className="mb-2 flex items-center rounded-xl border pr-1 text-[13px]"
                 style={{
                   borderColor: 'var(--anx-outline-variant)',
                   backgroundColor: 'var(--anx-surface)',
                 }}
               >
-                <div className="flex justify-between gap-2 font-medium">
-                  <span className="truncate">{bm.chapter || '书签'}</span>
-                  <span className="shrink-0 tabular-nums">{bookmarkLabel(bm.color)}</span>
-                </div>
-                <div className="mt-1 line-clamp-2 opacity-75">{bm.content}</div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onJumpCfi(bm.cfi)}
+                  className="min-w-0 flex-1 p-3 text-left"
+                >
+                  <div className="flex justify-between gap-2 font-medium">
+                    <span className="truncate">{bm.chapter || '书签'}</span>
+                    <span className="shrink-0 tabular-nums">{bookmarkLabel(bm.color)}</span>
+                  </div>
+                  <div className="mt-1 line-clamp-2 opacity-75">{bm.content}</div>
+                </button>
+                <BookmarkDeleteButton note={bm} />
+              </div>
             ))
           ) : (
             <div className="p-6 text-center text-[13px] opacity-60">暂无书签</div>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function BookNotesPanel({
-  scrollRef,
-  notes,
-  onClose,
-  onSelectNote,
-}: {
-  notes: CloudNote[];
-  onClose: () => void;
-  scrollRef: React.Ref<HTMLDivElement>;
-  onSelectNote: (n: CloudNote) => void;
-}) {
-  const prefs = useSharedPreferences('notes');
-  const conflict = prefs.conflicts.includes('showThoughtCounts');
-  return (
-    <div className="flex h-full flex-col">
-      <div
-        className="flex items-center justify-between border-b px-4 py-3"
-        style={{ borderColor: 'var(--anx-outline-variant)' }}
-      >
-        <div className="flex items-center gap-2">
-          <Highlighter size={18} style={{ color: 'var(--anx-primary)' }} />
-          <span className="font-semibold text-[16px]">本书笔记 ({notes.length})</span>
-        </div>
-        <button type="button" aria-label="关闭本书笔记" onClick={onClose}>
-          <X size={18} />
-        </button>
-      </div>
-      <label className="flex items-center justify-between gap-2 px-4 py-2 text-sm">
-        显示想法数
-        <input
-          type="checkbox"
-          checked={prefs.values.showThoughtCounts !== false}
-          disabled={!prefs.ready || prefs.saving || conflict}
-          onChange={(e) => void prefs.save({ showThoughtCounts: e.target.checked }).catch(() => {})}
-        />
-      </label>
-      {(conflict || prefs.failed) && (
-        <p className="px-4 text-sm" role="alert">
-          {conflict ? '想法数偏好有不同版本，请在原生端核对。' : '想法数偏好暂不可用，请检查网络。'}
-        </p>
-      )}
-      <div ref={scrollRef} className="flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3">
-        {notes.length === 0 ? (
-          <div className="p-6 text-center text-[13px] opacity-60">选中正文即可划线或记录想法。</div>
-        ) : (
-          notes.map((n) => (
-            <button
-              key={n.noteKey}
-              type="button"
-              onClick={() => onSelectNote(n)}
-              className="w-full rounded-xl border p-3 text-left transition-opacity hover:opacity-90"
-              style={{
-                borderColor: n.hasConflict ? '#d97706' : 'var(--anx-outline-variant)',
-                backgroundColor: 'var(--anx-surface)',
-              }}
-            >
-              <div
-                className="border-l-3 pl-2 text-[13px] leading-relaxed"
-                style={{ borderLeftColor: `#${n.color.replace(/^#/, '') || '66CCFF'}` }}
-              >
-                <div className="line-clamp-3">{n.content}</div>
-              </div>
-              {n.readerNote && (
-                <div className="mt-2 line-clamp-3 text-[13.5px] font-medium">{n.readerNote}</div>
-              )}
-              <div
-                className="mt-1.5 flex items-center justify-between text-[11px]"
-                style={{ color: 'var(--anx-on-surface-variant)' }}
-              >
-                <span className="truncate">{n.chapter}</span>
-                {n.hasConflict && <span className="font-semibold text-amber-600">存在冲突</span>}
-              </div>
-            </button>
-          ))
-        )}
-      </div>
     </div>
   );
 }

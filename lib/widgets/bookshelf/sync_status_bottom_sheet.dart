@@ -160,7 +160,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       ),
                     ),
                   ],
-                  if (v2 && syncState.isSyncing)
+                  if (v2 && !revoked && syncState.isSyncing && index != 2)
                     _buildSyncingIndicator(syncState, theme, l10n),
                   if (v2 && index != 2 && localChanges.isNotEmpty)
                     SyncLocalChanges(
@@ -197,7 +197,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
                     const SyncHistoryView()
-                  else if (revoked)
+                  // Until the current run finishes, this report belongs to
+                  // the preceding run. Keep it available under History only.
+                  else if (revoked || (v2 && syncState.isSyncing))
                     const SizedBox.shrink()
                   else if (latest?.hasError == true)
                     Text(l10n.syncV2ReadError)
@@ -235,7 +237,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     )
                   else if (v2)
                     Text(l10n.syncV2NoHistory),
-                  if (index == 0 && !revoked) ...[
+                  if (index == 0 &&
+                      !revoked &&
+                      !(v2 && syncState.isSyncing)) ...[
                     if (!v2 &&
                         report == null &&
                         lastSyncError != null &&

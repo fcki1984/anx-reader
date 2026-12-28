@@ -1,4 +1,5 @@
 """Offline optional worker. stdin/stdout are private to one library process."""
+import base64
 import hashlib
 import json
 import sys
@@ -47,7 +48,7 @@ def encode(text, query=False):
                    "token_type_ids": np.zeros_like(ids)}
         hidden = session.run(["last_hidden_state"],
                              {x.name: tensors[x.name] for x in session.get_inputs()})[0][0]
-        vectors.append(hidden.mean(axis=0) if model == "e5" else hidden[0])
+        vectors.append(hidden.mean(axis=0, dtype=np.float64) if model == "e5" else hidden[0].astype(np.float64))
     total = np.sum(vectors, axis=0)
     norm = np.linalg.norm(total)
     if not norm or not np.isfinite(norm):
@@ -55,22 +56,15 @@ def encode(text, query=False):
     return total / norm
 
 
-# Retain vectors for the current book only. No raw text, chat or persistent index.
-def rank(request, previous, matrix):
-    key = request["identity"]
-    if key != previous:
-        matrix = np.stack([encode(s) for s in request["passages"]])
-    scores = matrix @ encode(request["query"], query=True)
-    order = np.argsort(-scores, kind="stable")[:10]
-    return key, matrix, order.tolist()
-
-
-previous, matrix = None, None
+# No text, matrix or query is cached between requests.
 for line in sys.stdin:
     try:
-        previous, matrix, hits = rank(json.loads(line), previous, matrix)
-        print(json.dumps(hits), flush=True)
+        request = json.loads(line)
+        result = [base64.b64encode(encode(text, request["asQuery"]).astype("<f4")).decode("ascii")
+                  for text in request["encode"]]
+        print(json.dumps(result), flush=True)
     except Exception:
         print("null", flush=True)
     finally:
+        request = result = None
         del line

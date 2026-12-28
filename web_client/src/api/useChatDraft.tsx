@@ -1,8 +1,11 @@
+import { chatPartSlots, forgetChatParts, moveChatParts } from './chatDraftParts';
 import { useEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from './client';
 import { storageWarning } from './readingOutbox';
 
 const acknowledged = 'anx:chat-draft-consumed';
+const rejected = 'anx:chat-draft-rejected';
+const discarded = 'anx:chat-draft-deleted';
 // If storage is blocked, the status banner warns the reader. Switching
 // conversations should still preserve local edits for this page's lifetime.
 const unsaved = new Map<string, string>();
@@ -22,11 +25,14 @@ function read(key: string) {
 }
 
 function copies(base: string) {
-  const keys = new Set([base, ...unsaved.keys()]);
+  const slots = chatPartSlots(base);
+  const keys = new Set([base, ...slots, ...unsaved.keys()]);
   try {
     for (const key of Object.keys(localStorage)) keys.add(key);
   } catch {}
-  return [...keys].filter((key) => (key === base || key.startsWith(base + ':')) && read(key));
+  return [...keys].filter(
+    (key) => (key === base || key.startsWith(base + ':')) && (slots.has(key) || read(key)),
+  );
 }
 
 function write(key: string, text: string) {
@@ -37,6 +43,22 @@ function write(key: string, text: string) {
   } catch {
     unsaved.set(key, text);
     storageWarning();
+  }
+}
+
+export function deleteChatDrafts(ids: string[]) {
+  for (const id of ids) {
+    if (!id) continue;
+    const base = primary(id, '');
+    forgetChatParts(base);
+    for (const key of copies(base)) write(key, '');
+    // The deleting tab may already have removed the stored text. Clear
+    // stale editors in this window even if there are no remaining copies.
+    window.dispatchEvent(new CustomEvent(discarded, { detail: base }));
+    try {
+      sessionStorage.removeItem(base);
+      localStorage.removeItem(libraryStorageKey('localChatPins.' + id));
+    } catch {}
   }
 }
 
@@ -61,20 +83,22 @@ export function useChatDraft(session: string, book: string) {
     editor.keys = copies(base);
     // Session storage holds only the selected key, never another copy of the text.
     try {
-      if (editor.text && editor.key !== base) sessionStorage.setItem(base, editor.key);
+      if (editor.keys.includes(editor.key)) sessionStorage.setItem(base, editor.key);
       else if (editor.key === base || sessionStorage.getItem(base) === editor.key)
         sessionStorage.removeItem(base);
     } catch {}
     render();
   }
   function fork() {
+    const previous = editor.key;
     editor.key = base + ':' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+    moveChatParts(previous, editor.key);
   }
   useEffect(() => {
     function changed(e: StorageEvent) {
       if (e.key && e.key !== base && !e.key.startsWith(base + ':')) return;
       if (read(editor.key) !== editor.text) {
-        if (editor.edited && editor.text && read(editor.key)) {
+        if ((editor.edited && editor.text && read(editor.key)) || chatPartSlots(base).has(editor.key)) {
           fork();
           write(editor.key, editor.text);
         } else {
@@ -93,9 +117,26 @@ export function useChatDraft(session: string, book: string) {
       editor.edited = editor.stale = false;
       refresh();
     }
+    function restore(event: Event) {
+      if ((event as CustomEvent<string>).detail !== editor.key || editor.text || editor.stale) return;
+      editor.text = read(editor.key);
+      refresh();
+    }
+    function deleted(event: Event) {
+      if ((event as CustomEvent<string>).detail !== base) return;
+      editor.text = '';
+      editor.key = base;
+      editor.revision++;
+      editor.edited = editor.stale = false;
+      refresh();
+    }
+    window.addEventListener(discarded, deleted);
+    window.addEventListener(rejected, restore);
     window.addEventListener(acknowledged, consumed);
     window.addEventListener('storage', changed);
     return () => {
+      window.removeEventListener(discarded, deleted);
+      window.removeEventListener(rejected, restore);
       window.removeEventListener(acknowledged, consumed);
       window.removeEventListener('storage', changed);
     };
@@ -134,7 +175,17 @@ export function useChatDraft(session: string, book: string) {
     editor.stale = false;
     refresh();
   }
-  const others = editor.keys.filter((k) => k !== slot || editor.stale || !draft);
+  // The model can reject the image after the question was committed. Do
+  // not replace a follow-up that the reader already started in the meantime.
+  function restoreRejected(id: string, restoreParts: (slot: string) => boolean) {
+    if (primary(session, book) !== base || editor.revision !== revision) return false;
+    const target = session ? slot : primary(id, '');
+    if (read(target) || !restoreParts(target)) return false;
+    if (draft) write(target, draft);
+    window.dispatchEvent(new CustomEvent(rejected, { detail: target }));
+    return true;
+  }
+  const others = editor.keys.filter((k) => k !== slot || editor.stale || (!draft && read(k)));
   function choose(key: string) {
     editor.key = key;
     editor.text = read(key);
@@ -181,11 +232,11 @@ export function useChatDraft(session: string, book: string) {
               choose(key);
             }}
           >
-            切换草稿 · {read(key).slice(0, 40)}
+            切换草稿 · {read(key).slice(0, 40) || '附图或引用'}
           </button>
         ))}
       </div>
     );
   }
-  return { draft, setDraft, clearSubmitted, alternatives, stale: editor.stale, slot };
+  return { draft, setDraft, clearSubmitted, restoreRejected, alternatives, stale: editor.stale, slot };
 }

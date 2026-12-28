@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/cloud/reading_assets.dart';
@@ -60,6 +61,45 @@ class PreferenceSync {
   static final _id = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
   static const _credentials = PreferenceGroup.credentials;
   static const _books = PreferenceGroup.books;
+  static const _serviceGroups = {
+    PreferenceGroup.ai: ['ai', 'mineru'],
+    PreferenceGroup.translation: ['translate'],
+    PreferenceGroup.narration: ['tts'],
+    PreferenceGroup.search: ['search'],
+  };
+
+  // The cloud service catalog is authoritative for the effective destination.
+  // Older device preferences can refer to a different provider ID, which has
+  // no API key on a new installation. Preserve these registers untouched for a
+  // device using its own provider. They must not shadow the cloud catalog.
+  bool _managed(PreferenceGroup g, String key) {
+    final service = _serviceGroups[g]?.first;
+    if (service == null ||
+        (!CloudServiceProfile.deviceOnly(service) &&
+            CloudServiceProfile.selected(service) == null)) {
+      return false;
+    }
+    return switch (g) {
+      PreferenceGroup.ai => key.startsWith('aiRoute_') ||
+          key.startsWith(aiDefaultModelPrefix) ||
+          key.startsWith('aiEffort_') ||
+          const {
+            'selectedAiService',
+            'aiTranslateProviderId',
+            'aiVisionProviderId',
+            'aiVisionServiceId',
+            'aiTranslateServiceId'
+          }.contains(key),
+      PreferenceGroup.translation => const {
+          'translateService',
+          'fullTextTranslateService',
+          'translationServices'
+        }.contains(key),
+      PreferenceGroup.narration => key != 'ttsRate' && key != 'ttsPitch',
+      PreferenceGroup.search => true,
+      _ => false,
+    };
+  }
 
   void _check() {
     final current = PreferenceAccess.current();
@@ -156,6 +196,31 @@ class PreferenceSync {
   }) async {
     _check();
     Object? failure;
+    // This path is skipped by progress-only syncs. A services edit increments
+    // the library cursor, so a change made after login also reaches this path.
+    final services = {
+      for (final entry in _serviceGroups.entries)
+        if (access.enabled(entry.key)) ...entry.value,
+    };
+    if (services.isNotEmpty && LibraryWorkspace.owns(client.config)) {
+      try {
+        final updated = await CloudServiceProfile.reconcile(
+            enabled: services,
+            current: () {
+              _check();
+              return LibraryWorkspace.owns(client.config);
+            });
+        if (updated.isNotEmpty) onApplied();
+      } on CloudServiceException catch (error) {
+        if (error.statusCode == 401 || error.statusCode == 403) {
+          rethrow;
+        }
+        failure = error;
+      } catch (error) {
+        _check();
+        failure = error;
+      }
+    }
     for (final group in [
       if (access.enabled(_credentials)) _credentials,
       ...access.active.where((g) => g != _credentials),
@@ -259,6 +324,13 @@ class PreferenceSync {
     final missing = <String>{};
 
     for (final key in {...prior.keys, ...current.keys, ...incoming.keys}) {
+      if (_managed(g, key)) {
+        // A dormant legacy register is never a source of truth. In particular
+        // don't recreate a server-side deletion by echoing the previous pull.
+        final existing = incoming[key];
+        if (existing != null) result[key] = existing;
+        continue;
+      }
       if (g == _books && !books.containsValue(key)) {
         final inherited = incoming[key];
         if (inherited != null && !inherited.deleted) missing.add(key);
@@ -486,9 +558,11 @@ class PreferenceSync {
       final names = (state['names'] as Map?) ?? const {};
       final entries = _parse(g, state['entries'] as Map);
       for (final key in (state['missing'] as List? ?? const [])) {
+        if (_managed(g, key.toString())) continue;
         issues.add(PreferenceIssue(g, key.toString(), const [], (_) async {}));
       }
       for (final MapEntry(:key, :value) in entries.entries) {
+        if (_managed(g, key)) continue;
         if (!value.pending) continue;
         final stamps = value.ordered;
         final options = [

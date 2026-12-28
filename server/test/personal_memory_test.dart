@@ -319,6 +319,25 @@ void main() {
     expect((await send('again', text, options)).body, contains('"added":0'));
     expect(await list(), hasLength(3));
   });
+  if (Platform.environment['ANX_ROLE_CHECK'] case final String script) {
+    test('global and book roles and memory receipts stay with the submitted turn', () async {
+      final result = await Process.run('node', [script], environment: {
+        'MEMORY_TEST_ORIGIN': 'http://127.0.0.1:${server.port}',
+        'MEMORY_TEST_AUTH': headers['authorization']!,
+      });
+      print(result.stdout);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      expect(requests, hasLength(2));
+      for (final (index, label) in ['global', 'book'].indexed) {
+        final sent = jsonEncode(requests[index]);
+        expect(sent, contains('selected-$label'));
+        expect(sent, contains('Read carefully $label'));
+        expect(sent, isNot(contains(index == 0 ? 'selected-book' : 'selected-global')));
+        expect(sent, isNot(contains('unrelated-memory')));
+        expect(sent, isNot(contains('unsubmitted-draft')));
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
   if (Platform.environment['ANX_MEMORY_CHECK'] case final String script) {
     test(
         'browser manages private records and sends only the selected automatic route',

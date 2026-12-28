@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
-import { hasTags, manualKeys, orderedBooks, readable, shelfPercent, shelfStatus } from '../utils/shelf';
+import { hasTags, inShelf, manualKeys, orderedBooks, readable, shelfHome, shelfPercent, shelfStatus } from '../utils/shelf';
 import { discussionRows, isCategory, sortNotes } from '../utils/noteList';
 import { exportNotesAsCsv, exportNotesAsJson, exportNotesAsMarkdown } from '../utils/notesExport';
 
@@ -26,6 +26,14 @@ const note = {
   cfi: 'epubcfi(/6/10)',
   updateTimeIso: '2026-01-01',
 } as CloudNote;
+it('opens books for an unconfigured library and keeps comics even with no original', () => {
+  for (const raw of [undefined, null, '', 'bad', 1, 'book']) expect(shelfHome(raw)).toBe('book');
+  const items = [book, { ...book, format: 'pdf' }, { ...book, format: 'CBZ', hasFile: false }];
+  const selected = (value: string) => items.filter((b) => inShelf(b, shelfHome(value)));
+  expect(selected('book')).toEqual(items.slice(0, 2));
+  expect(selected('comic')).toEqual([items[2]]);
+  expect(selected('all')).toEqual(items);
+});
 it('honours the native finish line, final comic page and unavailable books', () => {
   expect(shelfStatus(book)).toBe('在读');
   expect(shelfPercent(book)).toBe(97);

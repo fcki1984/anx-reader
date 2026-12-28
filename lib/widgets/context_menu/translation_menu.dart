@@ -167,22 +167,18 @@ class TranslationMenuState extends State<TranslationMenu> {
       return;
     }
     final from = prefs.translateFrom, to = prefs.translateTo;
-    final key = _translate
-        ? readingDigest([
-            'selection',
-            translationProfile(service, from, to),
-            widget.content
-          ])
-        : SelectionMode.explain.name;
-    final saved = _cache[key];
-    if (saved != null) {
-      _complete = _text = saved;
-      return;
-    }
+    String? keyForBook, profile;
+    String signature() => translationProfile(service, from, to,
+        bookKey: keyForBook, fullText: false);
     bool current() =>
         mounted &&
         revision == _revision &&
-        (!_translate || scope == CloudTranslateProvider.scope) &&
+        (!_translate ||
+            scope == CloudTranslateProvider.scope &&
+                service == prefs.translateService &&
+                from == prefs.translateFrom &&
+                to == prefs.translateTo &&
+                (profile == null || profile == signature())) &&
         (_translate && (scope != null || service != TranslateService.ai) ||
             aiScope == CloudServiceProfile.scope('ai'));
     void fail() {
@@ -195,13 +191,24 @@ class TranslationMenuState extends State<TranslationMenu> {
         final override = widget.request;
         final store = ReadingCache.instance;
         final cacheRevision = store.revision;
-        final keyForBook = _translate &&
-                override == null &&
-                (scope != null || !service.isWebView)
+        keyForBook = _translate && (scope != null || !service.isWebView)
             ? await _bookKey()
             : null;
-        final book = keyForBook == null ? null : readingDigest(keyForBook);
         if (!current()) return;
+        // The same lookup must identify both the glossary used by the
+        // provider and any in-memory or persistent cached answer.
+        if (_translate) profile = signature();
+        final key = _translate
+            ? readingDigest(['selection', profile, widget.content])
+            : SelectionMode.explain.name;
+        final saved = _cache[key];
+        if (saved != null) {
+          setState(() => _complete = _text = saved);
+          return;
+        }
+        final book = keyForBook == null || override != null
+            ? null
+            : readingDigest(keyForBook!);
         if (book != null) {
           final hit = await store.read(book, key, null);
           if (!current()) return;
@@ -263,24 +270,35 @@ class TranslationMenuState extends State<TranslationMenu> {
   }
 
   Widget _langPicker(bool from) {
-    final current = from ? Prefs().translateFrom : Prefs().translateTo;
+    final prefs = Prefs();
+    final choice = prefs.translationLanguage(source: from);
+    final current = choice.value;
+    void choose(LangListEnum? language) {
+      if (!mounted || language == choice.selected) return;
+      prefs.setTranslationLanguage(language, source: from);
+      final next = prefs.translationLanguage(source: from);
+      if (mounted) setState(next.code == choice.code ? () {} : _request);
+    }
+
     return MenuAnchor(
       style:
           const MenuStyle(maximumSize: WidgetStatePropertyAll(Size(300, 300))),
       menuChildren: [
+        PointerInterceptor(
+          child: MenuItemButton(
+            key: ValueKey(from ? 'selection-default-from' : 'selection-default-to'),
+            onPressed: () => choose(null),
+            trailingIcon: choice.selected == null ? const Icon(Icons.check) : null,
+            child: Text('${L10n.of(context).settingsTranslateFollowDefault} · '
+                '${choice.fallback.getNative(context)}'),
+          ),
+        ),
         for (final lang in LangListEnum.values)
           if (from || lang != LangListEnum.auto)
             PointerInterceptor(
               child: MenuItemButton(
-                onPressed: () {
-                  if (!mounted || current == lang) return;
-                  if (from) {
-                    Prefs().translateFrom = lang;
-                  } else {
-                    Prefs().translateTo = lang;
-                  }
-                  setState(_request);
-                },
+                onPressed: () => choose(lang),
+                trailingIcon: choice.selected == lang ? const Icon(Icons.check) : null,
                 child: Text(lang.getNative(context)),
               ),
             ),
@@ -314,7 +332,7 @@ class TranslationMenuState extends State<TranslationMenu> {
                 final key = await _bookKey();
                 final hash = key == null ? null : readingDigest(key);
                 if (!mounted) return;
-                await TtsHandler().tts.speakPreview(text, bookHash: hash);
+                await TtsHandler().speakPreview(text, bookHash: hash);
               } catch (_) {
                 if (mounted) {
                   AnxToast.show(L10n.of(context).selectionAudioFailed);

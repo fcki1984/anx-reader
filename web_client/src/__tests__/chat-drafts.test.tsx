@@ -1,13 +1,16 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api, libraryStorageKey } from '../api/client';
+import { api, ApiError, authChangeKey, libraryStorageKey } from '../api/client';
+import { draftBranch, forgetChatParts, imageModelIssue, useChatParts } from '../api/chatDraftParts';
 import { aiTabChoice, rememberAiTab, rememberChat, resumeChat } from '../api/sessionChoice';
-import { useChatDraft } from '../api/useChatDraft';
+import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { useChatReferences } from '../components/ChatReferences';
-import type { AiSession } from '../api/types';
+import type { AiChatMessage, AiSession, CloudServicesConfig } from '../api/types';
+import { useChatImage } from '../components/ChatImage';
 
 afterEach(() => {
+  forgetChatParts();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -19,15 +22,24 @@ function mount() {
   const el = document.createElement('div'),
     root = createRoot(el);
   let draft!: ReturnType<typeof useChatDraft>, refs!: ReturnType<typeof useChatReferences>;
+  let parts!: ReturnType<typeof useChatParts>, image!: ReturnType<typeof useChatImage>;
   function Panel({ session, book, tip }: { session: string; book: string; tip?: number }) {
     draft = useChatDraft(session, book);
-    refs = useChatReferences(session, book, [], tip);
+    parts = useChatParts(draft.slot, tip?.toString(), book);
+    refs = useChatReferences(session, book, [], parts, tip);
+    image = useChatImage(refs.scope, parts);
     return draft.alternatives(false, () => {});
   }
   return {
     render: async (session: string, book = 'a', tip?: number) =>
       act(async () => root.render(<Panel session={session} book={book} tip={tip} />)),
     stop: async () => act(async () => root.unmount()),
+    get parts() {
+      return parts;
+    },
+    get image() {
+      return image;
+    },
     get draft() {
       return draft;
     },
@@ -102,8 +114,8 @@ it('a selection or acknowledgement arriving after another picker cannot replace 
     await app.render('s', 'a', 2);
     expect(app.refs.items).toEqual([]);
     await app.render('s');
-    await act(async () => pending([second]));
-    expect(app.refs.items).toEqual([]);
+    await act(async () => pending([first]));
+    expect(app.refs.items).toEqual([second]);
     expect(app.refs.pinIds).toEqual(['old-pin']);
     await app.render('different');
     expect(app.refs.pinIds).toBeUndefined();
@@ -129,7 +141,9 @@ it('library change during a first write does not copy a follow-up or a pin to th
     const old = app.draft,
       refs = app.refs;
     await act(async () => app.draft.setDraft('旧库追问'));
-    await api.logout();
+    await act(async () => {
+      await api.logout();
+    });
     libraryId = 'b';
     await api.me();
     await app.render('created');
@@ -145,6 +159,7 @@ it('library change during a first write does not copy a follow-up or a pin to th
     await api.me();
     await app.render('');
     expect(app.draft.draft).toBe('旧库追问');
+    expect(app.refs.items).toEqual([]);
   } finally {
     await app.stop();
     await api.logout();
@@ -203,5 +218,226 @@ it('a failed storage write keeps text while switching away and back within this 
     await act(async () => app.draft.setDraft(''));
   } finally {
     await app.stop();
+  }
+});
+
+const snapshot = { url: 'data:image/png;base64,ZW1wdHk=', description: '合成页' };
+const reference = { label: '读书摘录', text: '不应写入网站储存的文字' };
+const quote = { text: '仅留当前页的选文', cfi: 'synthetic-cfi' };
+
+it('shares unsent images, references and selected text only within this conversation, edition and branch', async () => {
+  const app = mount();
+  try {
+    await app.render('saved');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.refs.choose([reference]);
+      app.parts.update({ quote });
+    });
+    for (const [session, book, tip] of [
+      ['saved', 'b'],
+      ['other', 'a'],
+      ['saved', 'a', 2],
+    ] as const) {
+      await app.render(session, book, tip);
+      expect(app.parts.value).toEqual({});
+    }
+    await app.render('saved');
+    expect(app.parts.value).toEqual({ image: snapshot.url, references: [reference], quote });
+    const serialized = JSON.stringify([localStorage, sessionStorage]);
+    for (const text of [snapshot.url, reference.text, quote.text, quote.cfi])
+      expect(serialized).not.toContain(text);
+  } finally {
+    await app.stop();
+  }
+  const reopened = mount();
+  try {
+    await reopened.render('saved');
+    expect(reopened.image.image).toBe(snapshot.url);
+    expect(reopened.refs.items).toEqual([reference]);
+    const submitted = reopened.parts;
+    await reopened.render('other');
+    await reopened.render('saved');
+    await act(async () => reopened.image.attach({ ...snapshot, url: 'newer' }));
+    await act(async () => submitted.consumed());
+    expect(reopened.image.image).toBe('newer');
+    await act(async () => reopened.parts.consumed());
+    expect(reopened.parts.value).toEqual({});
+  } finally {
+    await reopened.stop();
+  }
+});
+
+it('restores a rejected image to the newly created thread without overwriting a follow-up', async () => {
+  const app = mount();
+  try {
+    await app.render('');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.refs.choose([reference]);
+      app.draft.setDraft('模型拒绝的这条');
+    });
+    const draft = app.draft,
+      parts = app.parts;
+    await act(async () => {
+      draft.clearSubmitted('new');
+      parts.consumed();
+    });
+    await app.render('new');
+    await act(async () => {
+      expect(draft.restoreRejected('new', parts.restore)).toBe(true);
+    });
+    expect(app.draft.draft).toBe('模型拒绝的这条');
+    expect(app.image.image).toBe(snapshot.url);
+    expect(app.refs.items).toEqual([reference]);
+    await act(async () => app.draft.setDraft('后来输入'));
+    await act(async () => {
+      expect(draft.restoreRejected('new', parts.restore)).toBe(false);
+    });
+    expect(app.draft.draft).toBe('后来输入');
+  } finally {
+    await app.stop();
+  }
+});
+
+it('deletion removes all saved branches, rejects delayed writes and leaves a different thread intact', async () => {
+  const app = mount();
+  try {
+    await app.render('keep');
+    await act(async () => app.image.attach(snapshot));
+    await app.render('delete');
+    await act(async () => {
+      app.draft.setDraft('待删除');
+      app.image.attach(snapshot);
+    });
+    const old = app.parts;
+    await app.render('delete', 'a', 3);
+    await act(async () => app.refs.choose([reference]));
+    await act(async () => {
+      deleteChatDrafts(['delete']);
+      old.update({ quote });
+      expect(old.restore(app.draft.slot)).toBe(false);
+    });
+    expect(app.parts.value).toEqual({});
+    await app.render('delete');
+    expect(app.parts.value).toEqual({});
+    expect(app.draft.draft).toBe('');
+    await app.render('keep');
+    expect(app.image.image).toBe(snapshot.url);
+  } finally {
+    await app.stop();
+  }
+});
+
+it('library replacement, expired authentication and login in another tab discard pending images', async () => {
+  const app = mount();
+  try {
+    await app.render('saved');
+    for (const clear of [
+      () => new ApiError(409, 'library_changed', 'changed'),
+      () => new ApiError(401, 'unauthorized', 'expired'),
+      () => window.dispatchEvent(new StorageEvent('storage', { key: authChangeKey })),
+    ]) {
+      await act(async () => app.image.attach(snapshot));
+      expect(app.image.image).toBe(snapshot.url);
+      const old = app.parts;
+      await act(async () => {
+        clear();
+        old.update({ image: 'late' });
+      });
+      expect(app.parts.value).toEqual({});
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+it('keeps the original and regenerated paths separate even after a later continuation', () => {
+  const messages: AiChatMessage[] = [
+    { id: 'q', role: 'user', content: 'Q' },
+    { id: 'a1', role: 'assistant', content: 'A' },
+    { id: 'a2', role: 'assistant', content: 'B', parent: 0 },
+    { id: 'b', role: 'user', content: 'follow B' },
+    { id: 'a', role: 'user', content: 'follow A', parent: 1 },
+  ];
+  expect(draftBranch(messages, 1)).toBeUndefined();
+  expect(draftBranch(messages, 2)).toBe('a2');
+  expect(draftBranch(messages, 3)).toBe('a2');
+  expect(draftBranch(messages)).toBeUndefined();
+});
+
+it('checks the actual chat route, an explicit override and an unavailable provider before accepting images', () => {
+  const config = {
+    ai: {
+      activeProviderId: 'site',
+      scenes: { chat: { id: 'site', model: 'gpt-4' } },
+      providers: [{ id: 'site', model: 'my-vision', models: ['gpt-4', 'o3-mini'] }],
+    },
+  } as CloudServicesConfig;
+  expect(imageModelIssue({}, config)).toContain('无法处理图片');
+  expect(imageModelIssue({ providerId: 'site', model: 'my-vision' }, config)).toBeUndefined();
+  expect(imageModelIssue({ providerId: 'site', model: 'o3-mini' }, config)).toContain('无法处理图片');
+  expect(imageModelIssue({ providerId: 'removed' }, config)).toContain('请先选择');
+  config.ai.providers[0].enabled = false;
+  expect(imageModelIssue({ providerId: 'site', model: 'my-vision' }, config)).toContain('请先选择');
+});
+
+it('isolates an image-only draft from a different tab writing to the same conversation', async () => {
+  const app = mount();
+  try {
+    await app.render('saved');
+    await act(async () => app.image.attach(snapshot));
+    const key = app.draft.slot;
+    localStorage.setItem(key, '另一页的文字');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: '另一页的文字' }));
+    });
+    expect(app.draft.slot).not.toBe(key);
+    await app.render('different');
+    await app.render('saved');
+    expect(app.draft.draft).toBe('');
+    expect(app.image.image).toBe(snapshot.url);
+    expect(app.el.textContent).toContain('切换草稿 · 另一页的文字');
+    await act(async () => app.el.querySelector('button')!.click());
+    expect(app.draft.draft).toBe('另一页的文字');
+    expect(app.image.image).toBeUndefined();
+    expect(app.el.textContent).toContain('切换草稿 · 附图或引用');
+    await act(async () => app.el.querySelector('button')!.click());
+    expect(app.image.image).toBe(snapshot.url);
+  } finally {
+    await app.stop();
+  }
+});
+
+it('drops private draft parts if the authenticated web identity changes within one library', async () => {
+  let deviceId = 'account-a';
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ libraryId: 'bookcase', generation: 'same', deviceId })),
+  );
+  await api.me();
+  const app = mount();
+  try {
+    await app.render('saved');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.refs.choose([reference]);
+      app.parts.update({ quote });
+    });
+    const old = app.parts;
+    deviceId = 'account-b';
+    await act(async () => {
+      await api.me();
+      old.update({ image: 'late' });
+    });
+    expect(app.parts.value).toEqual({});
+    deviceId = 'account-a';
+    await act(async () => {
+      await api.me();
+    });
+    expect(app.parts.value).toEqual({});
+  } finally {
+    await app.stop();
+    await api.logout();
   }
 });

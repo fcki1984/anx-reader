@@ -1,4 +1,4 @@
-"""API 36 signed APK check, immediately after the disposable 2.0.17 upgrade."""
+"""Clean signed APK on API 36. Start offline and then connect to a loopback library."""
 
 from contextlib import closing, contextmanager
 import os
@@ -12,9 +12,9 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
-from android_upgrade_test import PACKAGE, adb, open_comic, require_offline, start, tap, wait_screen
-from upgrade_fixture import COLORS, png
-from upgrade_cloud_fixture import (
+from android_install_test import PACKAGE, adb, import_comic, open_comic, require_offline, start, tap, wait_screen
+from install_fixture import COLORS, png
+from install_cloud_fixture import (
     check_empty_hub, progress_received, temporary_hub, trace, wait as wait_hub,
 )
 
@@ -63,13 +63,6 @@ def labels(raw):
     if len(fields) == 3 and fields[-1] is result.get("password field"):
         result["URL field"] = fields[0]
     return result
-
-
-def original_title(raw):
-    titles = [s for s in labels(raw) if re.fullmatch(r"share-[0-9a-f]{8}", s)]
-    if len(titles) != 1:
-        raise RuntimeError("Expected one private comic from the 2.0.17 upgrade")
-    return titles[0]
 
 
 def screen():
@@ -296,12 +289,26 @@ def exercise(info, work, comic, password, command, local):
 def main():
     require_ci()
     REPORT.write_text("", encoding="utf-8")
-    local = original_title(Path("android-upgrade-stable2017-reopen.xml").read_bytes())
-    with tempfile.TemporaryDirectory(prefix="anx-api36-") as temp:
+    with airplane(), tempfile.TemporaryDirectory(prefix="anx-api36-") as temp:
+        # Keep the new app and library used for the empty shelf test. No older
+        # executable, account, backup or copied application profile is needed.
+        tap(wait_screen("initial", "Switch to list view")["Switch to list view"])
+        wait_screen("list", "Switch to cover view")
+        local = import_comic(pages=3)
+        controls = open_comic("local", local, 1)
+        tap(controls["Next Page"])
+        wait_screen("local-progress", "Page 2 of 3")
+        close_reader(local)
+        restart()
+        wait_screen("local-reopened", local, "Switch to cover view")
+        open_comic("reopened", local, 2)
+        close_reader(local)
+        require_offline()
+        report("PASS clean offline install, shelf preference and page 2 after restart")
         work = Path(temp)
         report("Preparing empty loopback service and a separate synthetic comic")
         comic = make_comic(work)
-        with temporary_hub(work) as (info, password, command), airplane():
+        with temporary_hub(work) as (info, password, command):
             try:
                 exercise(info, work, comic, password, command, local)
             finally:

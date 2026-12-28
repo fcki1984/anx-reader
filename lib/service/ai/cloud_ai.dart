@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/cloud_task_preferences.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
 import 'package:crypto/crypto.dart';
@@ -19,8 +20,13 @@ abstract final class CloudAi {
   static String _digest(String value) =>
       sha256.convert(utf8.encode(value)).toString();
   static String scopedKey(String key) {
-    final scope = CloudAi.scope;
-    return scope == null ? key : 'localChatScene.cloud.${_digest(scope)}.$key';
+    final scope = CloudServiceProfile.aiPreferenceScope;
+    return scope == null ? key : '${CloudTaskPreferences.prefix(scope)}$key';
+  }
+
+  static String receiptKey(String key) {
+    final scope = CloudServiceProfile.aiReceiptScope;
+    return scope == null ? key : '${CloudTaskPreferences.prefix(scope)}$key';
   }
 
   static AiProtocol? protocol(Object? code) => switch (code) {
@@ -32,6 +38,12 @@ abstract final class CloudAi {
       };
   static String wireProtocol(AiProtocol value) =>
       value == AiProtocol.claude ? 'anthropic' : value.code;
+
+  static String _destination(String scope, String address) => Uri(
+          scheme: 'anx-cloud',
+          host: Uri.parse(address).host,
+          path: '/${_digest(jsonEncode([scope, address]))}')
+      .toString();
 
   static List<AiProvider>? providers() {
     final ai = selected;
@@ -80,14 +92,10 @@ abstract final class CloudAi {
               (limits is Map ? limits[m] : null) ?? row['contextLimit'];
           if (limit is int && isValidContextLimit(limit)) windows[m] = limit;
         }
-        final destination = Uri(
-            scheme: 'anx-cloud',
-            host: Uri.parse(address).host,
-            path: '/${_digest(jsonEncode([scope, address]))}');
         providers.add(AiProvider(
             id: id,
             title: name is String && name.isNotEmpty ? name : id,
-            url: destination.toString(),
+            url: _destination(scope, address),
             protocol: base,
             enabled: valid && (row['enabled'] ?? true) == true,
             model: model,
@@ -101,6 +109,29 @@ abstract final class CloudAi {
 
   static bool isVirtual(AiProvider provider) =>
       provider.url.startsWith('anx-cloud://');
+
+  /// Public options belong to the confirmed library, never the device's
+  /// provider with the same id. Keep them out of the local provider catalog.
+  static ({int? output, double? temperature}) generation(AiProvider provider) {
+    final bound = isVirtual(provider) ? scope : null;
+    final rows = bound == null ? null : selected?['providers'];
+    if (bound != null && rows is List) {
+      for (final row in rows.whereType<Map>()) {
+        final address = row['baseUrl'];
+        if (row['id'] != provider.id ||
+            address is! String ||
+            !validServiceAddress(address) ||
+            _destination(bound, address) != provider.url) {
+          continue;
+        }
+        return (
+          output: row['maxTokens'] as int?,
+          temperature: (row['temperature'] as num?)?.toDouble(),
+        );
+      }
+    }
+    return (output: null, temperature: null);
+  }
 
   static bool available(AiProvider provider) {
     if (!isVirtual(provider)) return !active && provider.hasValidKey;

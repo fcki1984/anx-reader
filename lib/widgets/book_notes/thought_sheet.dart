@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_desktop.dart';
 import 'package:anx_reader/widgets/markdown/message_input.dart';
 import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/widgets/markdown/markdown_input.dart';
@@ -13,6 +14,7 @@ import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
@@ -69,6 +71,22 @@ Future<void> showThoughts(
     bool allowAI = false,
     int? revealPost,
     BookNote? edit}) async {
+  final desktop = ReaderDesktop.of(context);
+  final sheet = ThoughtSheet(
+    key: ValueKey((book.id, quote.cfi, edit?.id, revealPost)),
+    book: book,
+    quote: quote,
+    anchors: anchors,
+    write: write,
+    selection: selection,
+    edit: edit,
+    revealPost: revealPost,
+    allowAI: allowAI,
+  );
+  if (desktop != null) {
+    desktop.showThought(sheet);
+    return;
+  }
   await showReaderSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -77,17 +95,7 @@ Future<void> showThoughts(
       constraints: const BoxConstraints(maxWidth: 680),
       clipBehavior: Clip.antiAlias,
       builder: (_) => PointerInterceptor(
-          child: ReaderPanel(
-              startExpanded: edit != null,
-              child: ThoughtSheet(
-                  book: book,
-                  quote: quote,
-                  anchors: anchors,
-                  write: write,
-                  selection: selection,
-                  edit: edit,
-                  revealPost: revealPost,
-                  allowAI: allowAI))));
+          child: ReaderPanel(startExpanded: edit != null, child: sheet)));
 }
 
 class ThoughtSheet extends ConsumerStatefulWidget {
@@ -208,6 +216,14 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     super.initState();
     input.onMarkdownChanged = draft;
     changes = bookNoteDao.changesFor(widget.book.id).listen((_) {
+      // A docked discussion is modeless. The notes list and chapter counts
+      // can already be visible when a post, reply or sync change arrives.
+      if (mounted && ReaderDesktop.of(context) != null) {
+        final provider = bookNotesControllerProvider(widget.book);
+        if (ref.exists(provider)) {
+          unawaited(ref.read(provider.notifier).refresh());
+        }
+      }
       if (_savingPost) {
         _reloadPending = true;
       } else {
@@ -233,6 +249,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   }
 
   void changeRange(ReadingSelection value) {
+    if (value.quote.cfi != cfi) {
+      ReaderDesktop.of(context)?.thoughtRangeChanged();
+    }
     final prefs = Prefs().prefs;
     final nextKey = keyFor(value.quote.cfi!);
     final targetDraft = prefs.getString(nextKey);
@@ -1357,7 +1376,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                     tooltip: widget.allowAI ? l.thoughtHelp : l.thoughtDraft,
                     icon: const Icon(Icons.info_outline, size: 20),
                     onPressed: () => showHelp(l)),
-                const CloseButton(),
+                if (ReaderDesktop.of(context) == null) const CloseButton(),
               ]),
             ),
           if (showOriginal)

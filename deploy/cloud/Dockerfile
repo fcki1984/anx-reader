@@ -33,7 +33,7 @@ COPY server/tool/requirements-semantic.txt /app/
 RUN python3 -m venv /opt/anx \
     && /opt/anx/bin/pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: -r /app/requirements-semantic.txt \
     && /opt/anx/bin/python -c 'import numpy, onnxruntime, tokenizers'
-COPY server/tool/semantic_search.py /app/
+COPY server/tool/semantic_search.py server/tool/rapid_ocr.py /app/
 # Dart sqlite3 opens the unversioned name. Debian's runtime package ships
 # the ABI soname only. Keep the loader's architecture-specific directory.
 RUN set -eu; \

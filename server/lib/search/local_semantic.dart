@@ -1,39 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:crypto/crypto.dart';
+import 'dart:typed_data';
 
 /// Operator-supplied local model. No remote embedding endpoint, downloads,
-/// persisted vectors or process shared between libraries.
+/// shared state or process shared between libraries.
 class LocalSemantic {
   LocalSemantic(
       {required this.model, required this.directory, required this.script});
-  static LocalSemantic? configured() {
-    final env = Platform.environment;
-    final id = env['ANX_LOCAL_ENCODER'],
-        dir = env['ANX_LOCAL_MODEL_DIR'],
-        worker = env['ANX_LOCAL_WORKER'];
-    if (!['bge', 'e5'].contains(id) ||
-        dir == null ||
-        worker == null ||
-        !File(worker).existsSync() ||
-        !File('$dir/model.onnx').existsSync() ||
-        !File('$dir/tokenizer.json').existsSync()) return null;
-    return LocalSemantic(model: id!, directory: dir, script: worker);
-  }
-
   final String model, directory, script;
   Process? _process;
   StreamIterator<String>? _out;
   Future<void> _tail = Future.value();
   Timer? _expiry;
   bool _closed = false;
-  String? _identity;
   void _stop() {
     _expiry?.cancel();
     _process?.kill();
     _process = null;
-    _identity = null;
     unawaited(_out?.cancel());
     _out = null;
   }
@@ -43,10 +27,31 @@ class LocalSemantic {
     _stop();
   }
 
-  Future<List<int>> query(
-      String library, String book, List<String> passages, String term,
+  /// Send only this batch over the local pipe. The reader and indexer
+  /// share one CPU worker, with the same cancellation and idle timeout.
+  Future<List<Uint8List>> encode(List<String> texts,
+      {bool query = false, Future<void>? abort}) async {
+    final raw =
+        await _request({'encode': texts, 'asQuery': query}, abort: abort);
+    final width = model == 'bge' ? 512 : 384;
+    if (raw.length != texts.length)
+      throw const FormatException('Invalid batch size');
+    return [for (final item in raw) _vector(item as String, width)];
+  }
+
+  static Uint8List _vector(String value, int width) {
+    final bytes = base64Decode(value);
+    if (bytes.length != width * 4)
+      throw const FormatException('Invalid vector width');
+    final norm =
+        Float32List.sublistView(bytes).fold<double>(0, (n, x) => n + x * x);
+    if (!norm.isFinite || (norm - 1).abs() > .001)
+      throw const FormatException('Invalid embedding');
+    return bytes;
+  }
+
+  Future<List<dynamic>> _request(Map<String, dynamic> payload,
       {Future<void>? abort}) async {
-    if (passages.isEmpty) return [];
     final wait = _tail;
     final done = Completer<void>();
     _tail = done.future;
@@ -97,15 +102,8 @@ class LocalSemantic {
             .transform(utf8.decoder)
             .transform(const LineSplitter()));
       }
-      final identity = sha256
-          .convert(utf8.encode(jsonEncode([library, book, passages])))
-          .toString();
       final input = _process!.stdin;
-      input.writeln(jsonEncode({
-        'identity': identity,
-        'query': term,
-        if (_identity != identity) 'passages': passages
-      }));
+      input.writeln(jsonEncode(payload));
       final output = _out!;
       await input.flush();
       if (cancelled ||
@@ -113,12 +111,9 @@ class LocalSemantic {
           cancelled) {
         throw StateError('Encoder stopped');
       }
-      final ids = List<int>.from(jsonDecode(output.current) as List);
-      if (ids.any((i) => i < 0 || i >= passages.length))
-        throw const FormatException('Unknown passage');
-      _identity = identity;
+      final result = jsonDecode(output.current) as List;
       _expiry = Timer(const Duration(minutes: 5), _stop);
-      return ids;
+      return result;
     } catch (_) {
       _stop();
       rethrow;

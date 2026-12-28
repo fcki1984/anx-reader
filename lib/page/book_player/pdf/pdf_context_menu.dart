@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -116,6 +117,20 @@ class PdfContextMenuPlacement {
   }
 }
 
+/// The three PDF selection menus share one reader-level Back/Escape handler.
+/// Do not put an entry on the route: explicit book exit and drawer history
+/// must remain independent of a transient translation or search.
+class PdfSelectionResults {
+  _PdfContextMenuOverlayState? _active;
+
+  bool dismiss() {
+    final active = _active;
+    if (active == null) return false;
+    active._collapse();
+    return true;
+  }
+}
+
 /// Floating selection & annotation menu tailored for native PDF reading.
 ///
 /// Reuses Anx Reader's existing `TranslationMenu`, `SearchMenu`,
@@ -133,6 +148,7 @@ class PdfContextMenuOverlay extends StatefulWidget {
     required this.viewportSize,
     this.dismissOnBackgroundTap = true,
     this.existingNoteId,
+    this.results,
     this.contextText,
     this.allowCopy = true,
     this.isOcr = false,
@@ -153,6 +169,7 @@ class PdfContextMenuOverlay extends StatefulWidget {
   final Size viewportSize;
   final bool dismissOnBackgroundTap;
   final int? existingNoteId;
+  final PdfSelectionResults? results;
   final String? contextText;
   final bool allowCopy;
   final bool isOcr;
@@ -168,9 +185,9 @@ class PdfContextMenuOverlay extends StatefulWidget {
 }
 
 class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
-  final GlobalKey<ReaderNoteMenuState> _noteMenuKey =
-      GlobalKey<ReaderNoteMenuState>();
-
+  TextEditingController? _draft;
+  late final Future<void> _initialMark;
+  bool _saving = false;
   BookNote? _currentNote;
   int? _noteId;
   late String _annoType;
@@ -178,7 +195,30 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   bool _deleteConfirm = false;
   SelectionMode? _selectionMode;
   bool _showSearch = false;
-  bool _showNoteEditor = false;
+  bool get _hasResult => _selectionMode != null || _showSearch;
+
+  void _result(SelectionMode? mode, {bool search = false}) {
+    _selectionMode = mode;
+    _showSearch = search;
+    if (_hasResult) {
+      widget.results?._active = this;
+    } else {
+      _detach();
+    }
+  }
+
+  void _detach() {
+    if (widget.results?._active == this) widget.results?._active = null;
+  }
+
+  void _collapse() => setState(() => _result(null));
+
+  @override
+  void dispose() {
+    _detach();
+    _draft?.dispose();
+    super.dispose();
+  }
 
   AiReadingQuoteContext get _quote => AiReadingQuoteContext(
         selectedText: widget.selectedText,
@@ -207,9 +247,16 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     if (!widget.isOcr &&
         widget.existingNoteId == null &&
         CloudTranslateProvider.autoSelection) {
-      _selectionMode = SelectionMode.translate;
+      _result(SelectionMode.translate);
     }
-    _initNote();
+    _initialMark = _initNote();
+  }
+
+  void _useMark(BookNote note) {
+    _currentNote = note;
+    _noteId = note.id;
+    _annoType = note.type;
+    _annoColor = note.color;
   }
 
   Future<void> _initNote() async {
@@ -217,14 +264,15 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       try {
         final note =
             await bookNoteDao.selectBookNoteById(widget.existingNoteId!);
-        if (!mounted) return;
+        if (!mounted ||
+            note.bookId != widget.book.id ||
+            note.cfi != widget.anchorCfi) {
+          return;
+        }
         setState(() {
-          _currentNote = note;
-          _noteId = note.id;
-          _annoType = note.type;
-          _annoColor = note.color;
+          _useMark(note);
           if (note.readerNote != null && note.readerNote!.isNotEmpty) {
-            _showNoteEditor = true;
+            _draft = TextEditingController(text: note.readerNote);
           }
         });
       } catch (_) {}
@@ -239,12 +287,67 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     }
   }
 
-  Future<BookNote> _persistNote({String? color, String? type}) async {
+  Future<void> _openEditor() async {
+    _collapse();
+    if (_draft != null) return;
+    try {
+      await _initialMark;
+      if (!mounted || _draft != null) return;
+      if (_noteId != null && _currentNote == null) {
+        throw StateError('Original annotation unavailable');
+      }
+      if (_currentNote == null) {
+        // Selecting an already marked range can arrive without a note ID.
+        // Look up that range without creating a mark or updating its style.
+        final notes = await bookNoteDao.selectBookNoteByCfiAndBookId(
+            widget.anchorCfi, widget.book.id);
+        if (!mounted || _draft != null) return;
+        if (_currentNote == null && notes.isNotEmpty) {
+          _useMark(notes.last);
+        }
+      }
+      setState(
+          () => _draft = TextEditingController(text: _currentNote?.readerNote));
+    } catch (_) {
+      if (mounted) AnxToast.show(L10n.of(context).inlineCompanionSaveFailed);
+    }
+  }
+
+  Future<void> _saveDraft() async {
+    // The transaction may run after the reader has closed this selection.
+    final original = _currentNote ?? _mark();
+    final text = _draft!.text.trim();
+    if (_saving || text == (original.readerNote ?? '').trim()) return;
+    setState(() => _saving = true);
+    try {
+      final saved = await bookNoteDao.editReaderNote(
+        bookId: original.bookId,
+        cfi: original.cfi,
+        create: original.id == null ? () => original : null,
+        edit: (latest) {
+          if (latest.id != original.id ||
+              latest.readerNote != original.readerNote) {
+            throw StateError('The annotation changed while editing');
+          }
+          return text;
+        },
+      );
+      if (!mounted) return;
+      widget.onNoteSaved(saved);
+      widget.onDismiss();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      AnxToast.show(L10n.of(context).inlineCompanionSaveFailed);
+    }
+  }
+
+  BookNote _mark({String? color, String? type}) {
     final now = DateTime.now();
     final resolvedType = type ?? _currentNote?.type ?? _annoType;
     final resolvedColor = color ?? _currentNote?.color ?? _annoColor;
 
-    final note = BookNote(
+    return BookNote(
       id: _noteId ?? _currentNote?.id,
       bookId: widget.book.id,
       content: _currentNote?.content.isNotEmpty == true
@@ -260,23 +363,15 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       createTime: _currentNote?.createTime ?? now,
       updateTime: now,
     );
+  }
 
+  Future<void> _persistNote({String? color, String? type}) async {
+    final note = _mark(color: color, type: type);
     final id = await bookNoteDao.save(note);
     note.setId(id);
     widget.onNoteSaved(note);
 
-    if (mounted) {
-      setState(() {
-        _currentNote = note;
-        _noteId = id;
-        _annoType = resolvedType;
-        _annoColor = resolvedColor;
-      });
-    } else {
-      _currentNote = note;
-      _noteId = id;
-    }
-    return note;
+    if (mounted) setState(() => _useMark(note));
   }
 
   Future<void> _handleDelete() async {
@@ -331,8 +426,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       ],
     );
 
-    final bool hasExpandedPanel =
-        _showNoteEditor || _selectionMode != null || _showSearch;
+    final bool hasExpandedPanel = _draft != null || _hasResult;
     final placement = PdfContextMenuPlacement.resolve(
       selectionTopCenter: widget.anchorPoint,
       selectionBottomY: widget.selectionBottomY ?? widget.anchorPoint.dy,
@@ -394,6 +488,26 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                 widget.onDismiss();
                               },
                             ),
+                          if (!widget.isCrossPageSelection &&
+                              widget.selectedText.trim().isNotEmpty &&
+                              (PdfLocator.decodeSelectionAnchor(
+                                          widget.anchorCfi) !=
+                                      null ||
+                                  PdfLocator.decodeRegionAnchor(
+                                          widget.anchorCfi) !=
+                                      null))
+                            _actionItem(
+                              icon: Icons.edit_note_rounded,
+                              label: l10n.thoughtWrite,
+                              onTap: () {
+                                // Capture the exact text range or OCR rectangle
+                                // before clearing pdfrx's transient selection.
+                                final quote = _quote;
+                                widget.onDismiss();
+                                showThoughts(context, widget.book, quote,
+                                    write: true, allowAI: true);
+                              },
+                            ),
                           if (EnvVar.enableAIFeature)
                             _actionItem(
                               icon: EvaIcons.message_circle_outline,
@@ -409,15 +523,11 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                               final url = engine.buildUrl(widget.selectedText);
                               switch (mode) {
                                 case SearchDisplayMode.popup:
-                                  setState(() {
-                                    _showSearch = !_showSearch;
-                                    if (_showSearch) {
-                                      _selectionMode = null;
-                                      _showNoteEditor = false;
-                                    }
-                                  });
+                                  setState(() =>
+                                      _result(null, search: !_showSearch));
                                 case SearchDisplayMode.fullScreen:
-                                  openFullScreenSearch(context, widget.selectedText);
+                                  openFullScreenSearch(
+                                      context, widget.selectedText);
                                   widget.onDismiss();
                                 case SearchDisplayMode.external:
                                   widget.onDismiss();
@@ -440,11 +550,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                   ? l10n.selectionTranslate
                                   : l10n.selectionExplain,
                               active: _selectionMode == mode,
-                              onTap: () => setState(() {
-                                _selectionMode = mode;
-                                _showSearch = false;
-                                _showNoteEditor = false;
-                              }),
+                              onTap: () => setState(() => _result(mode)),
                             ),
                           if (!widget.isOcr)
                             _actionItem(
@@ -460,19 +566,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                             _actionItem(
                               icon: EvaIcons.edit_2_outline,
                               label: l10n.pdfWriteAnnotation,
-                              onTap: () async {
-                                final saved = await _persistNote();
-                                if (!mounted) return;
-                                setState(() {
-                                  _showNoteEditor = true;
-                                  _selectionMode = null;
-                                  _showSearch = false;
-                                });
-                                WidgetsBinding.instance.addPostFrameCallback(
-                                  (_) => _noteMenuKey.currentState
-                                      ?.showNoteDialog(saved.id!),
-                                );
-                              },
+                              onTap: _openEditor,
                             ),
                           _actionItem(
                             icon: EvaIcons.share_outline,
@@ -548,7 +642,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                 onPressed: () async {
                                   Prefs().annotationColor = color;
                                   await _persistNote(color: color);
-                                  if (mounted && !_showNoteEditor) {
+                                  if (mounted && _draft == null) {
                                     widget.onDismiss();
                                   }
                                 },
@@ -584,8 +678,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                           content: widget.selectedText,
                           contextText: widget.contextText,
                           mode: mode,
-                          onCollapse: () =>
-                              setState(() => _selectionMode = null),
+                          onCollapse: _collapse,
                         ),
                       ),
                     ),
@@ -598,6 +691,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                         child: Column(
                           children: [
                             SearchMenu(
+                              onCollapse: _collapse,
                               query: widget.selectedText,
                               decoration: decoration,
                               axis: Axis.horizontal,
@@ -607,16 +701,14 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                       ),
                     ),
                   ],
-                  if (_showNoteEditor && _noteId != null) ...[
+                  if (_draft != null && !_hasResult) ...[
                     const SizedBox(height: 8),
                     ReaderNoteMenu(
-                      key: _noteMenuKey,
-                      noteId: _noteId,
+                      controller: _draft!,
+                      original: _currentNote?.readerNote ?? '',
                       decoration: decoration,
-                      axis: Axis.horizontal,
-                      onVisibilityChange: (_) {},
-                      onSizeChanged: () {},
-                      onSaved: widget.onDismiss,
+                      onSave: _saveDraft,
+                      saving: _saving,
                     ),
                   ],
                 ],

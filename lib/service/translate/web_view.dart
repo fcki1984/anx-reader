@@ -27,9 +27,14 @@ abstract class WebViewTranslateProvider extends TranslateServiceProvider {
       height: 400,
       child: Stack(
         children: [
-          LibraryWebView(
-              builder: (environment) => InAppWebView(
+          RetryableLibraryWebView(
+              key: ValueKey(url),
+              builder: (environment, lost) => InAppWebView(
                     webViewEnvironment: environment,
+                    onRenderProcessGone: (_, __) => lost(),
+                    onProcessFailed: (_, failure) {
+                      if (webPageExited(failure)) lost();
+                    },
                     initialUrlRequest: URLRequest(url: WebUri(url)),
                     initialSettings: InAppWebViewSettings(
                       isInspectable: kDebugMode,

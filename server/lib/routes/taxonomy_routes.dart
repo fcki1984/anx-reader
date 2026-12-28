@@ -45,6 +45,8 @@ class TaxonomyRoutes {
       }
       return jsonOk(SharedPreferences(db, group).read());
     });
+    r.get('/api/preferences/<group>/conflicts', _preferenceConflicts);
+    r.post('/api/preferences/<group>/conflicts', _preferenceConflicts);
     r.patch('/api/preferences/<prefGroup>', _patchPreferences);
 
     r.get('/api/statistics', _getStatistics);
@@ -492,6 +494,32 @@ class TaxonomyRoutes {
   Response _getPreferences(Request req) {
     final safe = PreferencePolicy.publicList(db.getAllPreferences());
     return jsonOk({'preferences': safe});
+  }
+
+  Future<Response> _preferenceConflicts(Request req, String group) async {
+    final principal = requirePrincipal(req);
+    if (group != 'books' && !SharedPreferences.groups.contains(group)) {
+      return jsonError(400, 'invalid_group', 'Invalid preference group.');
+    }
+    final prefs = SharedPreferences(db, group);
+    final book = req.url.queryParameters['book'];
+    final sha = req.url.queryParameters['sha'];
+    if (req.method == 'GET') {
+      return jsonOk({'items': prefs.reviews(book: book, sha: sha)});
+    }
+    try {
+      final body = await readJsonBody(req);
+      final seq = await db.writeTxn(() =>
+          prefs.resolve(body, principal.deviceId, book: book, sha: sha));
+      _emit(principal, seq, 'preference.updated', prefs.wire);
+      return jsonOk({'ok': true, 'seq': seq});
+    } on StateError {
+      return jsonError(409, 'preference_conflict', 'Setting changed.');
+    } on FormatException {
+      return jsonError(400, 'invalid_preference', 'Invalid choice.');
+    } on TypeError {
+      return jsonError(400, 'invalid_preference', 'Invalid choice.');
+    }
   }
 
   Future<Response> _patchPreferences(Request req, String rawGroup) async {
