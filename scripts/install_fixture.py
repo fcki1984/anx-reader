@@ -109,8 +109,15 @@ def check(root, page):
                         file_md5 FROM tb_books WHERE is_deleted=0""").fetchall()
         book = root / "file/local-comic.cbz"
         digest = hashlib.md5(book.read_bytes()).hexdigest()
-        if rows != [(TITLE, f"cbz:1:{page}:3:0", page / 3, digest)]:
-            raise RuntimeError(f"Expected original file, title and page {page}")
+        if len(rows) != 1:
+            raise RuntimeError(f"Expected one synthetic comic, got {len(rows)}")
+        title, location, percent, stored_digest = rows[0]
+        if title != TITLE or stored_digest != digest:
+            raise RuntimeError(f"Wrong comic identity (title match {title == TITLE}, file match {stored_digest == digest})")
+        if location != f"cbz:1:{page}:3:0" or percent != page / 3:
+            match = re.fullmatch(r"cbz:1:(\d+):3:0", location or "")
+            actual = match[1] if match else "invalid locator"
+            raise RuntimeError(f"Expected page {page}, found {actual}, percentage match {percent == page / 3}")
         if db.execute("""SELECT reader_note FROM tb_notes WHERE book_id=1
                        AND content='Sample'""").fetchall() != [("Offline note",)]:
             raise RuntimeError("Missing or duplicated reader note")

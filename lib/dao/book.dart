@@ -81,7 +81,8 @@ class BookDao extends BaseDao {
       whereParts.add("COALESCE(last_read_position, '') = ''");
     }
     if (expectedMd5 != null && expectedMd5.isNotEmpty) {
-      whereParts.add('(file_md5 = ? OR file_md5 IS NULL OR file_md5 = "")');
+      // The Windows SQLite build treats double quotes as identifiers.
+      whereParts.add("(file_md5 = ? OR file_md5 IS NULL OR file_md5 = '')");
       whereArgs.add(expectedMd5);
     }
 
