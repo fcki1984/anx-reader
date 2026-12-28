@@ -7,6 +7,7 @@ import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -66,6 +67,9 @@ class PdfMotionFixture {
       await file.parent.create(recursive: true);
       await file.writeAsBytes(buildThreePageTestPdf(secondPage: secondPage));
       book.id = await bookDao.insertBook(book);
+      // Indexing opens its own PDFium document. Complete it on the real
+      // clock so leaving a widget test cannot strand an open file handle.
+      await BookIndex.instance.ensure(book);
     });
     tearDownAll(() async {
       try {
