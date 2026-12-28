@@ -37,6 +37,16 @@ class AnxHeadlessWebView {
   final AnxHeadlessLoadErrorCallback? onLoadError;
   final AnxHeadlessLoadErrorCallback? onLoadHttpError;
   bool _disposed = false;
+  WindowsWebView? _profile;
+
+  void _onProfileChanged() {
+    if (_profile?.active == false) {
+      unawaited(dispose().catchError((Object error) {
+        AnxLog.warning(
+            'Closing background WebView2 failed (${error.runtimeType})');
+      }));
+    }
+  }
 
   AnxHeadlessWebView({
     required this.initialUrl,
@@ -80,7 +90,7 @@ class AnxHeadlessWebView {
     if (windows != null && windows.ready == null) {
       throw const WebView2Unavailable();
     }
-    _headlessWebView = HeadlessInAppWebView(
+    final view = HeadlessInAppWebView(
       webViewEnvironment: environment,
       initialUrlRequest: URLRequest(url: WebUri(initialUrl)),
       initialSettings: initialSettings,
@@ -112,8 +122,11 @@ class AnxHeadlessWebView {
         onLoadHttpError?.call(wrapped, url, statusCode, description);
       },
     );
+    _headlessWebView = view;
+    _profile = windows;
+    windows?.addListener(_onProfileChanged);
     try {
-      await _headlessWebView?.run();
+      await view.run();
     } catch (e) {
       AnxLog.info(
           "HeadlessInAppWebView failed to run, falling back to Overlay: $e");
@@ -123,7 +136,10 @@ class AnxHeadlessWebView {
         throw const WebView2Unavailable();
       }
       _runInAppOverlay(environment);
+      return;
     }
+    // On Windows dispose() does nothing while creation is still pending.
+    if (_disposed && windows != null) await view.dispose();
   }
 
   void _runLinuxCefOverlay() {
@@ -216,6 +232,8 @@ class AnxHeadlessWebView {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _profile?.removeListener(_onProfileChanged);
+    _profile = null;
     final view = _headlessWebView;
     _headlessWebView = null;
     if (_overlayEntry != null) {

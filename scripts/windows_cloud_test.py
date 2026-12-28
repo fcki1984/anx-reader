@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -297,7 +298,24 @@ def reader(install, tmp):
                 report_reader_fault(process.pid)
 
 
-def open_epub(install, tmp, library, title, expected, authenticated=None):
+def check_epub_shutdown(library):
+    # Only use known stage names, never emit file paths or arbitrary lines.
+    log = (library / "anx_reader.log").read_text(encoding="utf-8", errors="replace")
+    _, marker, shutdown = log.rpartition("[onWindowClose: hide window ")
+    require(marker and shutdown.startswith("done in "), "Missing window close record")
+    require("[onWindowClose: WebView2 exited normally]" in shutdown and
+            "[onWindowClose: WebView2 exited unexpectedly]" not in shutdown and
+            "[onWindowClose: WebView2 exit timed out]" not in shutdown and
+            "[onWindowClose: WebView2 detach frame timed out]" not in shutdown and
+            "[onWindowClose: forcing exit]" not in shutdown,
+            "No orderly WebView2 shutdown for the active EPUB")
+    elapsed = re.search(r"\[onWindowClose: dispose webview environment done in (\d+)ms\]", shutdown)
+    require(elapsed and shutdown.index("[onWindowClose: WebView2 exited normally]") < elapsed.start(),
+            "Profile was not released after WebView2 shutdown")
+    print(f"PASS WebView2 exited normally before profile disposal ({elapsed[1]}ms)", flush=True)
+
+
+def open_epub(install, tmp, library, title, expected, authenticated=None, *, linger=0):
     db = library / "databases/app_database.db"
     with reader(install, tmp) as ui:
         if authenticated:
@@ -308,6 +326,11 @@ def open_epub(install, tmp, library, title, expected, authenticated=None):
         wait(f"{title} wrote a real EPUB location", lambda: rows(db,
              "SELECT 1 FROM tb_books WHERE title=? AND last_read_position LIKE 'epubcfi(%'",
              (title,)))
+        if linger:
+            time.sleep(linger)
+    check_epub_shutdown(library)
+    require(rows(db, "SELECT 1 FROM tb_books WHERE title=? AND last_read_position LIKE 'epubcfi(%'",
+                 (title,)), "Lost the saved EPUB location at shutdown")
 
 
 def position_synced(cloud, hub):
@@ -408,7 +431,13 @@ def local_probe(root, install, tmp):
                    group_id,file_md5) VALUES (?,?,?,'',0,'CI',0,'Synthetic',?,?,0,?)""",
                    (LOCAL_TITLE, "cover/local-probe.png", "file/local-probe.epub", DATE, DATE,
                     hashlib.md5(book.read_bytes()).hexdigest()))
-    open_epub(install, tmp, root, LOCAL_TITLE, tmp)
+    # Exercise both immediate close and a settled page on a warm local profile.
+    for linger in (0, 2, 0):
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            changed = db.execute("UPDATE tb_books SET last_read_position='', reading_percentage=0 "
+                                 "WHERE title=?", (LOCAL_TITLE,)).rowcount
+            require(changed == 1, "Missing synthetic EPUB")
+        open_epub(install, tmp, root, LOCAL_TITLE, tmp, linger=linger)
     require(NEXT not in read_json(root / "shared_preferences.json"), "Reopened wrong library")
     print("PASS separate local WebView2 profile after offline return", flush=True)
 

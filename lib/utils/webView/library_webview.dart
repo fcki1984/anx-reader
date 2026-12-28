@@ -82,12 +82,47 @@ class WindowsWebView extends ChangeNotifier {
     return environment;
   }
 
-  Future<void> close() async {
+  Future<void>? _closing;
+  Future<void> close() => _closing ??= _close();
+
+  Future<void> _close() async {
     _closed = true;
     final environment = _ready;
     _ready = null;
-    notifyListeners();
-    await environment?.dispose();
+    if (environment == null || !hasListeners) {
+      notifyListeners();
+      await environment?.dispose();
+      return;
+    }
+
+    // The Windows platform view disposes its controller asynchronously.
+    // Listen before notifying the widgets so even a fast exit is observed.
+    final exited = Completer<void>();
+    environment.onBrowserProcessExited = (detail) {
+      if (exited.isCompleted) return;
+      AnxLog.info(detail.kind == BrowserProcessExitKind.NORMAL
+          ? 'onWindowClose: WebView2 exited normally'
+          : 'onWindowClose: WebView2 exited unexpectedly');
+      exited.complete();
+    };
+    try {
+      notifyListeners();
+      // The window has already been hidden. A normal frame request may be
+      // suppressed, leaving all platform views mounted during engine teardown.
+      final binding = WidgetsBinding.instance;
+      binding.scheduleForcedFrame();
+      await binding.endOfFrame.timeout(const Duration(seconds: 1),
+          onTimeout: () {
+        AnxLog.warning('onWindowClose: WebView2 detach frame timed out');
+      });
+      // Another process using the same profile can keep its browser alive.
+      await exited.future.timeout(const Duration(seconds: 2), onTimeout: () {
+        AnxLog.warning('onWindowClose: WebView2 exit timed out');
+      });
+    } finally {
+      environment.onBrowserProcessExited = null;
+      await environment.dispose();
+    }
   }
 
   Future<bool> prepare(BuildContext context, {bool startup = false}) async {

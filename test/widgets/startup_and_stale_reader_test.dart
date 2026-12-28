@@ -74,7 +74,7 @@ class _WindowsPlatform extends InAppWebViewPlatform {
       PlatformHeadlessInAppWebViewCreationParams params) {
     environment.headless.add(params.webViewEnvironment);
     environment.headlessCallbacks = params;
-    return _Headless(params);
+    return _Headless(params, environment);
   }
 }
 
@@ -90,11 +90,22 @@ class _WebView extends PlatformInAppWebViewWidget {
 }
 
 class _Headless extends PlatformHeadlessInAppWebView {
-  _Headless(super.params) : super.implementation();
+  _Headless(super.params, this.environment) : super.implementation();
+  final _WebViewEnvironment environment;
+  bool running = false;
   @override
-  Future<void> run() async => throw StateError('exercise overlay fallback');
+  Future<void> run() async {
+    final start = environment.headlessStart;
+    if (start == null) throw StateError('exercise overlay fallback');
+    await start.future;
+    running = true;
+  }
+
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    if (running) environment.headlessStops++;
+    running = false;
+  }
 }
 
 class _WebViewEnvironment extends PlatformWebViewEnvironment {
@@ -103,6 +114,8 @@ class _WebViewEnvironment extends PlatformWebViewEnvironment {
   final views = <PlatformWebViewEnvironment?>[];
   final headless = <PlatformWebViewEnvironment?>[];
   late PlatformHeadlessInAppWebViewCreationParams headlessCallbacks;
+  Completer<void>? headlessStart;
+  int headlessStops = 0;
   int checks = 0;
   bool installed = true;
   Completer<void>? creating;
@@ -414,7 +427,8 @@ void main() {
     addTearDown(() async {
       if (previous != null) InAppWebViewPlatform.instance = previous;
       testTempDirOverride = null;
-      await WindowsWebView.current?.close();
+      final current = WindowsWebView.current;
+      if (current != null && current.active) await current.close();
       WindowsWebView.current = previousProfile;
     });
     return windows.environment;
@@ -477,6 +491,107 @@ void main() {
     expect(webview.checks, 3);
     expect(webview.disposed, 2);
   });
+
+  testWidgets(
+      'A hidden Windows reader detaches every view before closing its profile',
+      (t) async {
+    final webview = windowsEnvironment();
+    final windows = WindowsWebView.current!;
+    await t.pumpWidget(MaterialApp(
+      navigatorKey: navigatorKey,
+      home: Stack(children: [
+        for (var i = 0; i < 2; i++)
+          EpubWebView(
+              url: 'about:blank',
+              onWebViewCreated: (_) {},
+              onRendererLost: () {}),
+      ]),
+    ));
+    await _wait(t, () => webview.views.length == 2);
+    final background = AnxHeadlessWebView(initialUrl: 'about:blank');
+    final starting = background.run();
+    await _wait(t, () => webview.views.length == 3);
+    await starting;
+    await t.pump();
+    expect(find.byType(InAppWebView, skipOffstage: false), findsNWidgets(3));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    try {
+      expect(t.binding.framesEnabled, isFalse);
+      final closing = windows.close();
+      expect(windows.active, isFalse);
+      expect(windows.ready, isNull);
+      expect(webview.disposed, 0);
+      expect(t.binding.hasScheduledFrame, isTrue);
+      await t.pump();
+      expect(find.byType(InAppWebView, skipOffstage: false), findsNothing);
+      expect(webview.disposed, 0);
+      await expectLater(
+          windows.ensureReady(), throwsA(isA<WebView2Unavailable>()));
+      final closingAgain = windows.close();
+      final exited = webview.onBrowserProcessExited!;
+      exited(BrowserProcessExitedDetail(kind: BrowserProcessExitKind.NORMAL));
+      await t.pump();
+      expect(closingAgain, same(closing));
+      expect(webview.disposed, 1);
+      await closing;
+      expect(webview.onBrowserProcessExited, isNull);
+      await background.dispose();
+    } finally {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+      'Windows shutdown stays bounded if another app holds the browser profile',
+      (t) async {
+    final webview = windowsEnvironment();
+    final windows = WindowsWebView.current!;
+    await t.pumpWidget(LibraryWebView(
+      builder: (environment) => const SizedBox.expand(),
+    ));
+    await _wait(t, () => windows.ready != null);
+    final closing = windows.close();
+    await t.pump();
+    expect(webview.disposed, 0);
+    await t.pump(const Duration(seconds: 3));
+    await closing;
+    expect(webview.disposed, 1);
+    expect(webview.onBrowserProcessExited, isNull);
+  });
+
+  testWidgets(
+      'A Windows shelf with no views closes without waiting for browser events',
+      (t) async {
+    final webview = windowsEnvironment();
+    final windows = WindowsWebView.current!;
+    await t.runAsync(() => windows.ensureReady());
+    await windows.close();
+    expect(webview.disposed, 1);
+    expect(webview.onBrowserProcessExited, isNull);
+  });
+
+  testWidgets(
+      'Closing Windows while a background import starts releases its late controller',
+      (t) async {
+    final webview = windowsEnvironment()..headlessStart = Completer<void>();
+    final windows = WindowsWebView.current!;
+    final background = AnxHeadlessWebView(initialUrl: 'about:blank');
+    final starting = background.run();
+    await _wait(t, () => webview.headless.isNotEmpty);
+    final closing = windows.close();
+    await t.pump();
+    expect(webview.disposed, 0);
+    webview.headlessStart!.complete();
+    await t.pump();
+    await starting;
+    expect(webview.headlessStops, 1);
+    expect(webview.disposed, 0);
+    webview.onBrowserProcessExited!(
+        BrowserProcessExitedDetail(kind: BrowserProcessExitKind.NORMAL));
+    await t.pump();
+    await closing;
+    expect(webview.disposed, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Windows unavailable profile folder never opens a default view',
       (t) async {

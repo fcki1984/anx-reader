@@ -207,14 +207,14 @@ class _MyAppState extends ConsumerState<MyApp>
           flushReadingBeforeWindowClose, const Duration(seconds: 3));
     }
 
-    await runWindowCloseStep(
-        'stop local server', () => Server().stop(), const Duration(seconds: 3));
-
     final windows = WindowsWebView.current;
     if (windows != null) {
-      await runWindowCloseStep('dispose webview environment',
-          windows.close, const Duration(seconds: 5));
+      await runWindowCloseStep('dispose webview environment', windows.close,
+          const Duration(seconds: 5));
     }
+
+    await runWindowCloseStep(
+        'stop local server', () => Server().stop(), const Duration(seconds: 3));
 
     if (AnxPlatform.isLinux) {
       await runWindowCloseStep('quit CEF webview manager',
