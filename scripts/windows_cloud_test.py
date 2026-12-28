@@ -129,6 +129,9 @@ class Reader:
                 raw = getattr(element, "CurrentHelpText", "") or ""
             labels = [" ".join(raw.split()), *(line.strip() for line in raw.splitlines())]
             if any(name == label or name.startswith((label + " ", label + ",")) or
+                   (label in ("Using this device’s library", "Connect to a cloud library",
+                              "Sign in again or change cloud library", "Use the local library on next launch")
+                    and label in name) or
                    (label == "Cloud connection enabled" and label in name)
                    for name in labels):
                 return node
@@ -137,11 +140,16 @@ class Reader:
         try:
             return wait("UI " + label, lambda: self.find(label))
         except RuntimeError as error:
-            raise RuntimeError(f"{error}. Visible tree nodes: {self.node_count}") from None
+            visible = self.window.descendants()
+            matches = [(x.element_info.control_type, x.is_visible(), x.is_enabled(), str(x.rectangle()))
+                       for x in visible if label in (x.element_info.name or "")]
+            raise RuntimeError(f"{error}. Tree nodes: {self.node_count}, candidate controls: {matches}") from None
 
     def click(self, label):
         node = self.element(label)
         self.foreground()
+        if label in ("Settings", "Sync"):
+            print("Desktop target", label, node.element_info.control_type, node.rectangle(), flush=True)
         node.click_input()
         time.sleep(0.5)
 
@@ -184,7 +192,23 @@ class Reader:
 
     def sync_settings(self):
         self.click("Settings")
+        self.element("Sync")
+        # A category in the desktop pane can first appear mid-transition.
+        # Avoid acting on an old UIA rectangle while that pane is settling.
+        time.sleep(0.35)
         self.click("Sync")
+        for attempt in range(2):
+            for _ in range(8):
+                if self.find("Connect to a cloud library") or self.find("Sign in again or change cloud library"):
+                    return
+                time.sleep(0.3)
+            # Only synthetic fixture states, never node text, screenshots or field values.
+            known = ("Sync", "Theme", "Appearance", "Reading", "Cloud connection enabled",
+                     "Using this device’s library", "Using the cloud library", "Cloud copies on this device",
+                     "Sync preferences", "Connect to a cloud library", "Preview cloud library")
+            print("Settings states", [name for name in known if self.find(name)], flush=True)
+            if attempt == 0 and self.find("Theme"):
+                self.click("Sync")
 
     def login(self, info, password, again=False):
         self.sync_settings()
