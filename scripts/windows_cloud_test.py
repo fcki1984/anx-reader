@@ -242,7 +242,7 @@ class Reader:
         origin = win32gui.ClientToScreen(self.window.handle, (0, 0))
         left = appearance.rectangle().left - origin[0]
         require(350 < left < 420, "Expected the wide desktop settings page")
-        point = (origin[0] + left - 136, origin[1] + 56 + 4 + 56 * 3 + 28)
+        point = (origin[0] + left - 136, origin[1] + 56 + 4 + 48 * 3 + 24)
         require(win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) == self.window.handle,
                 "Sync category is not in this window")
         print("Desktop target Sync from the adjacent detail header", point, flush=True)
@@ -250,6 +250,8 @@ class Reader:
         time.sleep(0.6)
         if not (self.find("Using this device’s library") or self.find("Using the cloud library")):
             self.refresh()
+        if self.find("Narrate") and not self.find("Using the cloud library"):
+            raise RuntimeError("Wrong category after Sync navigation")
 
     def login(self, info, password, again=False):
         self.sync_settings()
