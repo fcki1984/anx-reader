@@ -69,7 +69,9 @@ class PdfMotionFixture {
     });
     tearDownAll(() async {
       try {
-        await PdfPersistenceCoordinator.instance.flushAll();
+        await PdfPersistenceCoordinator.instance
+            .flushAll()
+            .timeout(const Duration(seconds: 10));
         await Sync().closeSyncV2StoreForTesting();
         await DBHelper.close();
         for (var attempt = 0; attempt < 30; attempt++) {
@@ -80,7 +82,9 @@ class PdfMotionFixture {
             break;
           } on PathAccessException {
             if (attempt == 29) rethrow;
-            await PdfPersistenceCoordinator.instance.flushAll();
+            await PdfPersistenceCoordinator.instance
+                .flushAll()
+                .timeout(const Duration(seconds: 10));
             await Sync().closeSyncV2StoreForTesting();
             await DBHelper.close();
             await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -131,5 +135,21 @@ Future<void> disposePdfReader(WidgetTester t) async {
         .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     await t.pump();
   }
-  await t.runAsync(() => PdfPersistenceCoordinator.instance.flushAll());
+  await drainPdfWrites(t, PdfPersistenceCoordinator.instance);
+}
+
+// Keep the last link of the shared save queue in a real async zone so the
+// next widget test and tearDownAll can use it after this fake clock is gone.
+// While a prior write is in flight, keep driving its widget clock as well.
+Future<void> drainPdfWrites(
+    WidgetTester t, PdfPersistenceCoordinator coordinator) async {
+  PdfFlushResult? result;
+  await t.runAsync(() async {
+    coordinator.flushAll().then((value) {
+      result = value;
+    });
+  });
+  await waitForPdf(t, () => result != null);
+  expect(result!.allSucceeded, isTrue);
+  expect(coordinator.hasPendingWrites, isFalse);
 }

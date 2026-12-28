@@ -11,6 +11,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
@@ -25,6 +26,35 @@ import 'reader_bars_probe.dart';
 
 void main() {
   final fixture = PdfMotionFixture();
+
+  testWidgets('a delayed progress write finishes before PDF teardown', (t) async {
+    final queue = PdfPersistenceCoordinator(updateReadingProgress: ({
+      required bookId,
+      required lastReadPosition,
+      required readingPercentage,
+      required updateTime,
+      required expectedFilePath,
+      expectedMd5,
+    }) async {
+      await Future<void>.delayed(const Duration(milliseconds: 320));
+      return true;
+    });
+    final book = fixture.book.copyWith(id: 7);
+    queue.recordPendingProgress(PendingPdfProgress(
+      book: book,
+      pageNumber: 2,
+      lastReadPosition: 'p2',
+      readingPercentage: .5,
+      updateTime: DateTime.now(),
+    ));
+    final pending = queue.flushAll();
+    await t.pump();
+    expect(queue.hasPendingWrites, isTrue);
+    await drainPdfWrites(t, queue);
+    expect((await pending).wroteAnyData, isTrue);
+    expect(book.lastReadPosition, 'p2');
+  });
+
   for (final (size, scale) in [
     (const Size(400, 800), 1.0),
     (const Size(800, 400), 1.0),
