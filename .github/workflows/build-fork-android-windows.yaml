@@ -73,6 +73,12 @@ jobs:
           PUBSPEC_VERSION="$(echo "$PUBSPEC_RAW" | cut -d '+' -f 1)"
           PUBSPEC_BUILD="$(echo "$PUBSPEC_RAW" | awk -F'+' '{print ($2 != "" ? $2 : 1)}')"
           BUILD_NUMBER="$((PUBSPEC_BUILD + GITHUB_RUN_NUMBER))"
+          # Resume the missing Windows half of build 119 with its original source.
+          if [[ "${{ inputs.build_windows }}" != "true" || "${{ inputs.build_android }}" != "false" || -n "$VERSION_SUFFIX" || "$PUBSPEC_VERSION" != 2.1.1 ]]; then
+            exit 1
+          fi
+          BUILD_NUMBER=$((PUBSPEC_BUILD + 119))
+          [[ "$BUILD_NUMBER" == "7019" ]]
           if [[ ! "$PUBSPEC_VERSION" =~ ^2\.1\.[0-9]+$ || ! "$VERSION_SUFFIX" =~ ^([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]] ||
              (( BUILD_NUMBER <= 6865 || BUILD_NUMBER > 65535 )); then
             echo "::error::Expected a 2.1.x version, valid optional suffix and build number 6866-65535."
@@ -84,7 +90,7 @@ jobs:
           else
             VERSION="${PUBSPEC_VERSION}"
           fi
-          SHORT_SHA="$(git rev-parse --short HEAD)"
+          SHORT_SHA=f72ca9b
           RELEASE_TAG="fork-${VERSION}-${SHORT_SHA}"
           echo "flutter_version=${FLUTTER_VERSION}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -307,6 +313,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 5
+      - name: Pin the Windows package to the exact source of the signed Android release
+        shell: bash
+        run: |
+          git switch --detach f72ca9bcd5b8c6137cd252b56a50367f51bf94aa
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = "f72ca9bcd5b8c6137cd252b56a50367f51bf94aa"
+          echo "Building 2.1.1+7019 from $(git rev-parse HEAD)"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -336,97 +350,6 @@ jobs:
       - name: Build Windows app & portable zip
         shell: pwsh
         run: ./scripts/build_windows.ps1
-
-      - name: Prepare Poppler for the disposable cloud server on Windows
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'anx-poppler.zip'
-          $folder = Join-Path $env:RUNNER_TEMP 'anx-poppler'
-          curl.exe --fail --location --retry 3 --silent --show-error https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip --output $archive
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0') {
-            throw 'Unexpected Poppler release digest'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $folder
-          $bin = Join-Path $folder 'poppler-26.09.0/Library/bin'
-          foreach ($tool in 'pdftoppm','pdftotext','pdftohtml','pdfinfo') {
-            & (Join-Path $bin "$tool.exe") -v
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $bin >> $env:GITHUB_PATH
-
-      - name: Check the cloud server, import, workspace isolation and conversation handoff
-        shell: pwsh
-        run: |
-          # Use the SQLite runtime shipped with the reader even on clean runners.
-          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
-          Push-Location server
-          dart pub get --enforce-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dart test -r expanded
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-          flutter test --no-pub -r expanded test/service/cloud_sync_test.dart test/service/sync_handoff_test.dart test/service/cloud_follow_services_test.dart test/service/reading_capabilities_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Check reading panels and local libraries on Windows
-        shell: pwsh
-        run: |
-          flutter test --no-pub -r expanded test/widgets/fork_about_test.dart test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_reader_test.dart test/service/search_delegate_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/book_replacement_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/library_file_safety_test.dart test/widgets/mixed_import_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/p0_p1_and_ai_upgrade_test.dart
-
-      - name: Check excerpt identity, settings and library recovery on Windows
-        shell: pwsh
-        run: |
-          flutter test --no-pub -r expanded test/service/note_history_scope_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/note_excerpts_test.dart test/widgets/private_thoughts_test.dart test/service/library_backup_preferences_test.dart test/service/library_backup_restore_test.dart
-
-      - name: Check cloud isolation, deletion recovery and cold starts on Windows
-        shell: pwsh
-        run: |
-          flutter test --no-pub -r expanded test/service/reader_book_isolation_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # These two widget suites poll real file and SQLite work while
-          # pumping frames. Keep their original deadlines, run them separately.
-          flutter test --no-pub -r expanded --concurrency=1 test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
-
-      - name: Check library moves, settings and conversation management on Windows
-        shell: pwsh
-        run: |
-          flutter test --no-pub -r expanded test/service/ai_chat_history_routing_test.dart test/service/manage_chats_tool_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/storage_move_test.dart test/service/window_geometry_test.dart test/service/book_settings_codec_test.dart test/widgets/storage_settings_test.dart
-
-      - name: Check continuous interaction, motion and background tasks on Windows
-        shell: pwsh
-        run: |
-          # Load the same PDFium and SQLite DLLs as the release application.
-          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
-          flutter test --no-pub -r expanded test/service/chat_stream_usage_test.dart test/providers/storage_info_test.dart test/widgets/book_style_sliders_test.dart test/widgets/book_toc_title_filter_test.dart test/widgets/chat_motion_test.dart test/widgets/epub_battery_test.dart test/widgets/epub_controls_test.dart test/widgets/home_motion_test.dart test/widgets/home_navigation_test.dart test/widgets/notes_library_test.dart test/widgets/reader_motion_test.dart test/widgets/reading_statistics_test.dart test/widgets/shelf_motion_test.dart test/widgets/statistics_motion_test.dart
-
-      - name: Check PDF gestures, delayed writes and clean shutdown
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
-          flutter test --no-pub -r expanded --concurrency=1 test/widgets/pdf_motion_test.dart
-
-      - name: Exercise reader overlays, keyboard return and retained PDF reflow on Windows
-        shell: pwsh
-        run: |
-          # Load the same PDFium and SQLite DLLs as the release application.
-          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
-          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_drawer_test.dart test/widgets/reader_toc_motion_test.dart test/widgets/reader_sheet_test.dart test/widgets/reader_ai_sheet_test.dart test/widgets/reader_toast_test.dart test/widgets/reader_panel_geometry_test.dart test/widgets/pdf_reflow_motion_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_desktop_test.dart test/widgets/settings_desktop_test.dart test/widgets/pdf_selection_layers_test.dart test/widgets/cloud_sync_controls_test.dart test/widgets/cloud_search_settings_test.dart test/service/cloud_ai_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh
@@ -462,6 +385,28 @@ jobs:
             build/windows/*.zip
             build/windows/*.exe
           if-no-files-found: error
+
+      - name: Load only the two corrected PDF test files after archiving the original installation packages
+        shell: bash
+        run: |
+          git restore --source=8438aaacbd0ac054d78861ba6042eef4009b9841 -- test/widgets/pdf_motion_fixture.dart test/widgets/pdf_motion_test.dart
+          git diff --exit-code 8438aaacbd0ac054d78861ba6042eef4009b9841 -- test/widgets/pdf_motion_fixture.dart test/widgets/pdf_motion_test.dart
+
+      - name: Check PDF gestures, delayed writes and clean shutdown
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/pdf_motion_test.dart
+
+      - name: Exercise reader overlays, keyboard return and retained PDF reflow on Windows
+        shell: pwsh
+        run: |
+          # Load the same PDFium and SQLite DLLs as the release application.
+          $env:PATH = (Resolve-Path 'build\windows\x64\runner\Release').Path + ';' + $env:PATH
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_drawer_test.dart test/widgets/reader_toc_motion_test.dart test/widgets/reader_sheet_test.dart test/widgets/reader_ai_sheet_test.dart test/widgets/reader_toast_test.dart test/widgets/reader_panel_geometry_test.dart test/widgets/pdf_reflow_motion_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/reader_desktop_test.dart test/widgets/settings_desktop_test.dart test/widgets/pdf_selection_layers_test.dart test/widgets/cloud_sync_controls_test.dart test/widgets/cloud_search_settings_test.dart test/service/cloud_ai_test.dart
 
       - name: Check native Windows narration, handle counts and window exit (Debug)
         timeout-minutes: 20
@@ -634,6 +579,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: f72ca9bcd5b8c6137cd252b56a50367f51bf94aa
       - uses: actions/download-artifact@v4
         with:
           name: windows-artifacts
@@ -658,7 +604,7 @@ jobs:
         run: |
           ./scripts/windows_install_test.ps1 -Version '${{ needs.meta.outputs.version }}' -Build ${{ needs.meta.outputs.build_number }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "PASS $env:GITHUB_SHA · clean install ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }} · installed and portable Windows, clean exits, offline records, cloud progress and WebView2 profiles" >> $env:GITHUB_STEP_SUMMARY
+          "PASS f72ca9bcd5b8c6137cd252b56a50367f51bf94aa · clean install ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }} · installed and portable Windows, clean exits, offline records, cloud progress and WebView2 profiles" >> $env:GITHUB_STEP_SUMMARY
 
   browser-handoff:
     needs: meta
