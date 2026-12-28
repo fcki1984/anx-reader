@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -297,7 +298,7 @@ def reader(install, tmp):
                 report_reader_fault(process.pid)
 
 
-def open_epub(install, tmp, library, title, expected, authenticated=None):
+def open_epub(install, tmp, library, title, expected, authenticated=None, delay=0):
     db = library / "databases/app_database.db"
     with reader(install, tmp) as ui:
         if authenticated:
@@ -308,6 +309,9 @@ def open_epub(install, tmp, library, title, expected, authenticated=None):
         wait(f"{title} wrote a real EPUB location", lambda: rows(db,
              "SELECT 1 FROM tb_books WHERE title=? AND last_read_position LIKE 'epubcfi(%'",
              (title,)))
+        if delay:
+            time.sleep(delay)
+
 
 
 def position_synced(cloud, hub):
@@ -408,7 +412,25 @@ def local_probe(root, install, tmp):
                    group_id,file_md5) VALUES (?,?,?,'',0,'CI',0,'Synthetic',?,?,0,?)""",
                    (LOCAL_TITLE, "cover/local-probe.png", "file/local-probe.epub", DATE, DATE,
                     hashlib.md5(book.read_bytes()).hexdigest()))
-    open_epub(install, tmp, root, LOCAL_TITLE, tmp)
+    failures = []
+    for attempt, delay in enumerate((0,2,0,2,0,2,0,2,0,2),1):
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            n=db.execute("UPDATE tb_books SET last_read_position='',reading_percentage=0 WHERE title=?",(LOCAL_TITLE,)).rowcount
+            require(n == 1, "Missing synthetic EPUB")
+        print(f"TEST local probe {attempt} from new CFI, delay {delay}s",flush=True)
+        try:
+            open_epub(install, tmp, root, LOCAL_TITLE, tmp, delay=delay)
+        except RuntimeError as err:
+            if not str(err).startswith("Installed reader exited with code"):
+                raise
+            print(f"FAILED close probe {attempt}: {err}",flush=True)
+            failures.append((attempt,delay))
+        finally:
+            log = root / "anx_reader.log"
+            if log.is_file():
+                phases = re.findall(r"\[onWindowClose: (forcing exit|(?:save window bounds|hide window|save reading progress|stop local server|dispose webview environment|close database|destroy window) (?:done in|failed or timed out after) \d+ms)", log.read_text(encoding="utf-8",errors="replace"))
+                print("SHUTDOWN",phases[-7:],flush=True)
+    require(not failures, f"Abnormal exits (attempt,delay): {failures}")
     require(NEXT not in read_json(root / "shared_preferences.json"), "Reopened wrong library")
     print("PASS separate local WebView2 profile after offline return", flush=True)
 
