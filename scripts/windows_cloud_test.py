@@ -128,6 +128,10 @@ class Reader:
                 element = getattr(node.element_info, "element", None)
                 raw = getattr(element, "CurrentHelpText", "") or ""
             labels = [" ".join(raw.split()), *(line.strip() for line in raw.splitlines())]
+            if label == "Sync":
+                if "Sync" in labels:
+                    return node
+                continue
             if any(name == label or name.startswith((label + " ", label + ",")) or
                    (label in ("Using this device’s library", "Connect to a cloud library",
                               "Sign in again or change cloud library", "Use the local library on next launch")
@@ -143,6 +147,12 @@ class Reader:
             visible = self.window.descendants()
             matches = [(x.element_info.control_type, x.is_visible(), x.is_enabled(), str(x.rectangle()))
                        for x in visible if label in (x.element_info.name or "")]
+            known = ("Sync", "Theme", "Appearance", "Reading", "Cloud connection enabled",
+                     "Using this device’s library", "Using the cloud library", "Cloud copies on this device",
+                     "Sync preferences", "Connect to a cloud library", "Preview cloud library", "Sync details",
+                     "Switch to cover view", "Settings", "Sign in again or change cloud library")
+            # No labels, field values, or screenshots. Only static fixture states.
+            print("Visible state flags", [idx for idx,name in enumerate(known) if self.find(name)], flush=True)
             raise RuntimeError(f"{error}. Tree nodes: {self.node_count}, candidate controls: {matches}") from None
 
     def click(self, label):
@@ -191,24 +201,21 @@ class Reader:
                 win32clipboard.CloseClipboard()
 
     def sync_settings(self):
-        self.click("Settings")
-        self.element("Sync")
-        # A category in the desktop pane can first appear mid-transition.
-        # Avoid acting on an old UIA rectangle while that pane is settling.
-        time.sleep(0.35)
+        # The shelf's "Sync details" tooltip and the "Sync" category
+        # can coexist in a transitioning accessibility tree. Wait for the
+        # actual settings list, then click its category, not the shelf icon.
+        for _ in range(3):
+            self.click("Settings")
+            for _ in range(7):
+                if self.find("Appearance"):
+                    break
+                time.sleep(0.25)
+            if self.find("Appearance"):
+                break
+            print("Waiting for categories, shelf still visible:", bool(self.find("Sync details")),
+                  "window bounds", self.window.rectangle(), flush=True)
+        self.element("Appearance")
         self.click("Sync")
-        for attempt in range(2):
-            for _ in range(8):
-                if self.find("Connect to a cloud library") or self.find("Sign in again or change cloud library"):
-                    return
-                time.sleep(0.3)
-            # Only synthetic fixture states, never node text, screenshots or field values.
-            known = ("Sync", "Theme", "Appearance", "Reading", "Cloud connection enabled",
-                     "Using this device’s library", "Using the cloud library", "Cloud copies on this device",
-                     "Sync preferences", "Connect to a cloud library", "Preview cloud library")
-            print("Settings states", [name for name in known if self.find(name)], flush=True)
-            if attempt == 0 and self.find("Theme"):
-                self.click("Sync")
 
     def login(self, info, password, again=False):
         self.sync_settings()
