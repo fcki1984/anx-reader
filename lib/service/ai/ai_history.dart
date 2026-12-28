@@ -1,4 +1,5 @@
-import 'package:anx_sync_core/chat_transcript.dart' show normalizeChatTags;
+import 'package:anx_sync_core/chat_transcript.dart'
+    show activePath, chatAnswerForContext, normalizeChatTags;
 export 'package:anx_sync_core/chat_transcript.dart' show normalizeChatTags;
 import 'ai_failure.dart';
 import 'dart:async';
@@ -111,6 +112,8 @@ class AiChatHistoryEntry {
     this.archived = false,
     this.fieldUpdates = const {},
     this.messageParents = const {},
+    this.branchIds = const {},
+    this.activeTip,
     this.attachmentHashes = const {},
     this.evidence = const {},
     this.usage = const {},
@@ -146,6 +149,34 @@ class AiChatHistoryEntry {
   /// parent index. -1 denotes a second root.
   final Map<int, int> messageParents;
 
+  /// New alternatives have their own identity even if the answer is identical
+  /// to an earlier one. Legacy linear transcripts keep their old hashes.
+  final Map<int, String> branchIds;
+  final int? activeTip;
+
+  List<int> get selectedPath =>
+      activePath(messages.length, messageParents, tip: activeTip);
+
+  /// As in the web transcript, keep raw system and tool exchanges on disk.
+  /// Only the visible answer belongs to the conversation and its summaries.
+  static bool visible(ChatMessage message) =>
+      message is HumanChatMessage ||
+      message is AIChatMessage &&
+          (message.toolCalls.isEmpty || message.content.trim().isNotEmpty);
+
+  static Iterable<ChatMessage> forContext(Iterable<ChatMessage> path) sync* {
+    for (final m in path.where(visible)) {
+      if (m is AIChatMessage && m.toolCalls.isNotEmpty) {
+        yield ChatMessage.ai(chatAnswerForContext(m.content));
+      } else {
+        yield m;
+      }
+    }
+  }
+
+  Iterable<ChatMessage> get selectedMessages => forContext(
+      messageParents.isEmpty ? messages : selectedPath.map((i) => messages[i]));
+
   /// Use transcript indices throughout so citations, images and usage remain
   /// attached to their original messages when a sibling is hidden.
   List<int> get branchTips {
@@ -176,8 +207,12 @@ class AiChatHistoryEntry {
     for (var i = 0; i < messages.length; i++) {
       final index = messageParents[i] ?? i - 1;
       final parent = index < 0 ? id : ids[index];
-      ids.add(
-          sha256.convert(utf8.encode('$parent/${messageHash(i)}')).toString());
+      final body = messageHash(i);
+      final branch = branchIds[i];
+      ids.add(sha256
+          .convert(utf8.encode(
+              branch == null ? '$parent/$body' : '$parent/$body/$branch'))
+          .toString());
     }
     return ids;
   }
@@ -235,6 +270,9 @@ class AiChatHistoryEntry {
     bool? archived,
     Map<String, int>? fieldUpdates,
     Map<int, int>? messageParents,
+    Map<int, String>? branchIds,
+    int? activeTip,
+    bool clearActiveTip = false,
     Map<int, String>? attachmentHashes,
     Map<int, BookEvidence>? evidence,
     Map<int, AiMessageUsage>? usage,
@@ -260,6 +298,8 @@ class AiChatHistoryEntry {
       archived: archived ?? this.archived,
       fieldUpdates: fieldUpdates ?? this.fieldUpdates,
       messageParents: messageParents ?? this.messageParents,
+      branchIds: branchIds ?? this.branchIds,
+      activeTip: clearActiveTip ? null : activeTip ?? this.activeTip,
       attachmentHashes: attachmentHashes ?? this.attachmentHashes,
       evidence: evidence ?? this.evidence,
       usage: usage ?? this.usage,
@@ -301,6 +341,9 @@ class AiChatHistoryEntry {
           for (final pair in messageParents.entries)
             pair.key.toString(): pair.value,
         },
+      if (branchIds.isNotEmpty)
+        'branchIds': {for (final e in branchIds.entries) '${e.key}': e.value},
+      if (activeTip != null) 'activeTip': activeTip,
       if (evidence.isNotEmpty)
         'evidence': {
           for (final pair in evidence.entries)
@@ -395,6 +438,25 @@ class AiChatHistoryEntry {
         }
       }
     }
+    final branches = <int, String>{};
+    if (json['branchIds'] is Map) {
+      for (final pair in (json['branchIds'] as Map).entries) {
+        final index = int.tryParse(pair.key.toString());
+        if (index != null &&
+            index >= 0 &&
+            index < messages.length &&
+            pair.value is String &&
+            (pair.value as String).isNotEmpty) {
+          branches[index] = pair.value as String;
+        }
+      }
+    }
+    final tip = json['activeTip'];
+    final validTip = tip is int &&
+        tip >= 0 &&
+        tip < messages.length &&
+        !parents.containsValue(tip) &&
+        (tip == messages.length - 1 || parents.containsKey(tip + 1));
     if (json['evidence'] is Map) {
       for (final pair in (json['evidence'] as Map).entries) {
         final index = int.tryParse(pair.key.toString());
@@ -473,6 +535,8 @@ class AiChatHistoryEntry {
             if (pair.value is int) pair.key.toString(): pair.value as int,
       },
       messageParents: parents,
+      branchIds: branches,
+      activeTip: validTip ? tip : null,
       attachmentHashes: attachments,
       evidence: evidence,
       usage: usage,
@@ -778,6 +842,11 @@ class AiHistoryStore {
 
       if (existingIndex >= 0) {
         final existing = history[existingIndex];
+        // Selecting a branch queues its own disk write. A reply started
+        // immediately afterwards may still hold the previous timestamp.
+        final lastTip = existing.fieldUpdates['activeTip'] ?? 0;
+        final nextTip = compactEntry.fieldUpdates['activeTip'];
+        final moved = existing.activeTip != compactEntry.activeTip;
         history[existingIndex] = compactEntry.copyWith(
           bookId: compactEntry.bookId ?? existing.bookId,
           bookTitle: compactEntry.bookTitle ?? existing.bookTitle,
@@ -790,7 +859,12 @@ class AiHistoryStore {
           clearCustomTags: existing.customTags == null,
           pinned: existing.pinned,
           archived: existing.archived,
-          fieldUpdates: existing.fieldUpdates,
+          fieldUpdates: {
+            ...existing.fieldUpdates,
+            if (nextTip != null)
+              'activeTip':
+                  nextTip > lastTip ? nextTip : lastTip + (moved ? 1 : 0),
+          },
           attachmentHashes: {
             for (final pair in existing.attachmentHashes.entries)
               if (pair.key < compactEntry.messages.length &&
@@ -928,6 +1002,14 @@ class AiHistoryStore {
 
   static Future<List<AiChatHistoryEntry>?> setPinned(String id, bool value) =>
       _editField(id, 'pinned', (entry) => entry.copyWith(pinned: value));
+
+  static Future<List<AiChatHistoryEntry>?> setActiveTip(
+          String id, String version) =>
+      _editField(id, 'activeTip', (entry) {
+        final tip = entry.messageVersions.indexOf(version);
+        if (!entry.branchTips.contains(tip)) return null;
+        return entry.copyWith(activeTip: tip);
+      });
 
   static Future<List<AiChatHistoryEntry>?> setArchived(String id, bool value) =>
       _editField(id, 'archived', (entry) => entry.copyWith(archived: value));

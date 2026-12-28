@@ -27,7 +27,7 @@ export function useChatImage(scope: string, parts: ChatParts) {
     return outgoing?.session === session && outgoing.id === id ? outgoing.url : undefined;
   }
   function settled(id: string) {
-    setOutgoing((last) => last?.id === id ? undefined : last);
+    setOutgoing((last) => (last?.id === id ? undefined : last));
   }
   const remove = () => {
     token.current += 1;
@@ -62,7 +62,18 @@ export function useChatImage(scope: string, parts: ChatParts) {
     warn('');
     parts.update({ image: snapshot.url });
   }
-  return { image, upload: image?.split(',')[1], reading, warning, remove, select, attach, sending, preview, settled };
+  return {
+    image,
+    upload: image?.split(',')[1],
+    reading,
+    warning,
+    remove,
+    select,
+    attach,
+    sending,
+    preview,
+    settled,
+  };
 }
 
 export function ChatImage({
@@ -103,27 +114,41 @@ export function ChatImage({
       />
       <button
         type="button"
-        className="grid h-11 w-11 shrink-0 place-items-center rounded-full"
+        className="flex items-center gap-2 rounded-xl px-2 py-2"
         disabled={disabled || draft.reading}
-        aria-label={draft.image ? '移除附图' : '添加附图'}
-        title={draft.image ? '移除附图' : '随本轮问题发送一张图片'}
-        style={{ color: 'var(--anx-primary)', background: 'var(--anx-surface)' }}
-        onClick={() => (draft.image ? draft.remove() : file.current?.click())}
+        onClick={() => file.current?.click()}
       >
-        {draft.image ? (
-          <span className="relative block">
-            <img alt="待发送的图片" className="h-10 w-10 rounded-xl object-cover" src={draft.image} />
-            <X
-              className="absolute -end-1 -top-1 rounded-full"
-              size={18}
-              style={{ color: 'var(--anx-on-primary)', background: 'var(--anx-primary)' }}
-            />
-          </span>
-        ) : (
-          <ImagePlus size={21} />
-        )}
+        <ImagePlus size={18} />
+        {draft.image ? '替换附图' : '添加附图'}
       </button>
     </>
+  );
+}
+
+export function AttachedImage({
+  draft,
+  disabled,
+}: {
+  draft: ReturnType<typeof useChatImage>;
+  disabled: boolean;
+}) {
+  if (!draft.image) return null;
+  return (
+    <button
+      type="button"
+      aria-label="移除附图"
+      title="移除附图"
+      onClick={draft.remove}
+      disabled={disabled}
+      className="relative mx-1 shrink-0"
+    >
+      <img alt="待发送的图片" className="h-8 w-8 rounded-lg object-cover" src={draft.image} />
+      <X
+        className="absolute -end-1 -top-1 rounded-full"
+        size={16}
+        style={{ color: 'var(--anx-on-primary)', background: 'var(--anx-primary)' }}
+      />
+    </button>
   );
 }
 

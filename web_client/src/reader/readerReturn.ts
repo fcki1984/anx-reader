@@ -32,6 +32,7 @@ export function notePosition(key: string) {
 }
 
 export type ShelfReturn = {
+  rootScroll?: number;
   status: string;
   format: string;
   query: string;

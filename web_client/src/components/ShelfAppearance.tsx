@@ -29,7 +29,7 @@ export function ShelfAppearance() {
       <h2 className="font-semibold">书架外观</h2>
       <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
       <label className="flex flex-wrap items-center justify-between gap-2">
-        打开网页主页时显示
+        默认书架
         <select
           disabled={!prefs.ready || prefs.saving || prefs.conflicts.includes('webShelfHome')}
           className="rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2"
@@ -37,7 +37,7 @@ export function ShelfAppearance() {
           onChange={(e) => save('webShelfHome', e.target.value)}
         >
           {Object.entries(shelfViews).map(([id, label]) => (
-            <option key={id} value={id}>{id === 'book' ? '书架（仅书籍）' : label}</option>
+            <option key={id} value={id}>{label}</option>
           ))}
         </select>
       </label>

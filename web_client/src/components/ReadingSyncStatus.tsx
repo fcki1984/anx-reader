@@ -1,8 +1,20 @@
-import { useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { CircleAlert, Wifi } from 'lucide-react';
+import { ReferenceDialog } from '../reader/ReferenceDialog';
+import { notify } from './Notifications';
 import { useQueryClient } from '@tanstack/react-query';
 import { outbox } from '../api/client';
 import type { CloudNote } from '../api/types';
-import { noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
+import { inspectProgressEvent, noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
 
 const labels = {
   progress: '进度',
@@ -12,7 +24,60 @@ const labels = {
   delete: '删除笔记',
 };
 
-export function ReadingSyncStatus() {
+const SyncInfo = createContext({ problem: '', show: () => {} });
+
+// The reader never reserves space for the outbox or interrupts a page turn.
+export function ReadingAlert({ home = false }: { home?: boolean }) {
+  const { problem, show } = useContext(SyncInfo);
+  if (!home && !problem) return null;
+  const Icon = problem ? CircleAlert : Wifi;
+  const label = (problem || '云端已连接') + '，查看同步详情';
+  return (
+    <button
+      type="button"
+      className={home ? 'anx-connection' : 'inline-grid size-9 shrink-0 place-items-center rounded-full'}
+      aria-label={label}
+      title={label}
+      data-reading-alert={problem ? 'warning' : 'online'}
+      onClick={show}
+    >
+      <Icon
+        aria-hidden
+        size={home ? 17 : 19}
+        color={problem ? 'var(--anx-error)' : 'var(--anx-primary)'}
+      />
+    </button>
+  );
+}
+
+export function ReadingSyncStatus({
+  children,
+  reading = false,
+  connected = true,
+}: {
+  children?: ReactNode;
+  reading?: boolean;
+  connected?: boolean;
+}) {
+  const [offline, setOffline] = useState(!navigator.onLine);
+  useEffect(() => {
+    // A browser 'online' event only confirms the network adapter. If we
+    // lost the cloud connection, keep the warning until it reconnects.
+    const update = () => {
+      if (!navigator.onLine) setOffline(true);
+      else if (connected) setOffline(false);
+    };
+    // Do not surface the normal EventSource connection delay as offline.
+    const timer = connected ? undefined : window.setTimeout(() => setOffline(true), 5000);
+    if (connected) update();
+    window.addEventListener('offline', update);
+    window.addEventListener('online', update);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('offline', update);
+      window.removeEventListener('online', update);
+    };
+  }, [connected]);
   const qc = useQueryClient();
   const [rows, setRows] = useState<Pending[]>([]);
   const [open, setOpen] = useState(false);
@@ -24,8 +89,12 @@ export function ReadingSyncStatus() {
     setError(undefined);
     try {
       await outbox.resolveProgress(row, choice);
+      if (!outbox.pending().some((r) => r.conflict || outbox.rejected.has(r.id))) setOpen(false);
     } catch (e) {
-      setError({ id: row.id, message: e instanceof Error ? e.message : '请联网后重试，位置仍保存在此浏览器。' });
+      setError({
+        id: row.id,
+        message: e instanceof Error ? e.message : '请联网后重试，位置仍保存在此浏览器。',
+      });
     } finally {
       setResolving(undefined);
     }
@@ -75,7 +144,6 @@ export function ReadingSyncStatus() {
           setNow(Date.now());
           if (pending.some((r) => r.notBefore && r.notBefore <= Date.now() && !outbox.rejected.has(r.id)))
             void outbox.flush();
-          if (!pending.length) setOpen(false);
         } catch {
           setFailed(true);
         }
@@ -118,101 +186,166 @@ export function ReadingSyncStatus() {
     return () => clearTimeout(timer);
   }, [rows, now]);
 
-  if (!rows.length && !failed) return null;
-  const conflicts = rows.filter((r) => r.conflict || outbox.rejected.has(r.id));
-  const readingOnly =
-    !failed && !conflicts.length && rows.every((r) => r.kind === 'progress' || r.kind === 'reading-time');
+  const needsReview = rows.some((r) => r.conflict || outbox.rejected.has(r.id));
+  const problem = failed
+    ? '浏览器无法保存修改'
+    : needsReview
+      ? '有修改需核对'
+      : offline
+        ? '正在重新连接云端'
+        : '';
+  const show = useCallback(() => {
+    window.dispatchEvent(new Event(inspectProgressEvent));
+    try {
+      setRows(outbox.pending());
+    } catch {
+      setFailed(true);
+    }
+    setOpen(true);
+  }, []);
+  const info = useMemo(() => ({ problem, show }), [problem, show]);
+  const leaving = useRef(reading);
+  const latest = useRef(problem);
+  latest.current = problem;
+  useEffect(() => {
+    setOpen(false);
+    if (reading) {
+      leaving.current = true;
+      return;
+    }
+    if (!leaving.current) return;
+    // Allow the reader's last synchronous local write to reach the outbox
+    // and the outgoing view transition to finish. A slow PATCH is normal.
+    const timer = window.setTimeout(() => {
+      leaving.current = false;
+      if (latest.current) notify(latest.current, { label: '查看详情', onClick: show });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [reading, show]);
+
   return (
-    <section
-      data-reading-pending={readingOnly || undefined}
-      className="relative z-[100] shrink-0 text-sm"
-      style={{ background: 'var(--anx-primary-container)', color: 'var(--anx-on-primary-container)' }}
-      aria-label="待同步修改"
-    >
-      {rows
-        .filter((row) => row.notBefore && row.notBefore > now)
-        .map((row) => (
-          <div key={row.id} className="flex items-center justify-center gap-3 p-1" role="status">
-            {row.kind === 'delete' ? '想法已删除' : '想法已修改'}
-            <button
-              type="button"
-              className="rounded-lg px-3 py-1 font-bold underline"
-              onClick={() => {
-                if (Date.now() < row.notBefore!) outbox.discard(row.id);
-              }}
+    <SyncInfo.Provider value={info}>
+      {children}
+      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[105] flex flex-col items-center gap-1 text-sm">
+        {rows
+          .filter((row) => row.notBefore && row.notBefore > now)
+          .map((row) => (
+            <div
+              key={row.id}
+              className="anx-panel pointer-events-auto flex items-center justify-center gap-3 px-4 py-1 shadow-lg"
+              role="status"
             >
-              撤销 ({Math.ceil((row.notBefore! - now) / 1000)} 秒)
-            </button>
-          </div>
-        ))}
-      {failed && (
-        <div role="alert" className="max-w-xs p-3">
-          浏览器存储不可用，修改可能未保存。请先复制文字并检查站点空间。
-        </div>
-      )}
-      {rows.length > 0 && (
-        <button className="w-full px-4 py-2" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {conflicts.length ? '有修改需核对 · ' : ''}
-          {rows.length} 条待同步
-        </button>
-      )}
-      {open && rows.length > 0 && (
-        <div className="anx-panel absolute left-1/2 top-full max-h-[60dvh] w-[24rem] max-w-[96vw] -translate-x-1/2 space-y-3 overflow-auto p-4 shadow-lg">
-          <p>已保存在此浏览器，恢复连接后自动提交到原书库。清除站点数据会丢失这些修改。</p>
-          <button
-            className="font-semibold"
-            style={{ color: 'var(--anx-primary)' }}
-            onClick={() => void outbox.retry()}
-          >
-            立即重试
-          </button>
-          {rows.map((r) => (
-            <div key={r.id} className="border-t pt-2" style={{ borderColor: 'var(--anx-outline-variant)' }}>
-              <strong>
-                {r.body?.type === 'thought' ? '想法' : labels[r.kind]} ·{' '}
-                {new Date(r.created).toLocaleTimeString('zh-CN')}
-              </strong>
-              <p className="whitespace-pre-wrap break-words select-text">
-                {String(
-                  r.body?.readerNote ||
-                    r.body?.content ||
-                    r.body?.chapterTitle ||
-                    (r.kind === 'reading-time' ? r.body?.deltaSeconds + ' 秒' : r.key),
-                )}
-              </p>
-              {r.conflict && (
-                <div className="space-y-2" role="alert">
-                  <p>{r.conflict.title || r.key} 的云端位置已更新。请选择从哪里继续阅读，选择前暂停同步这本书的位置。</p>
-                  <div className="flex flex-wrap gap-3">
-                    <button className="underline" disabled={!!resolving} onClick={() => void resolve(r, 'local')}>
-                      使用本地位置（{Math.round(Number(r.body?.readingPercentage) * 100)}%）
-                    </button>
-                    <button className="underline" disabled={!!resolving} onClick={() => void resolve(r, 'cloud')}>
-                      使用云端位置（{Math.round(r.conflict.readingPercentage * 100)}%）
-                    </button>
-                  </div>
-                  {resolving === r.id && <p>正在核对进度…</p>}
-                  {error?.id === r.id && <p>{error.message}</p>}
-                </div>
-              )}
-              {!r.conflict && outbox.rejected.has(r.id) && (
-                <>
-                  <p>云端未接受此修改。请复制需要保留的内容，核对云端版本后再编辑。</p>
-                  <button
-                    className="mt-1 underline"
-                    onClick={() => {
-                      if (window.confirm('只移除此条未提交的本地修改？此操作无法撤销。'))
-                        outbox.discard(r.id);
-                    }}
-                  >
-                    放弃此条修改
-                  </button>
-                </>
-              )}
+              {row.kind === 'delete' ? '想法已删除' : '想法已修改'}
+              <button
+                type="button"
+                className="rounded-lg px-3 py-1 font-bold underline"
+                onClick={() => {
+                  if (Date.now() < row.notBefore!) outbox.discard(row.id);
+                }}
+              >
+                撤销 ({Math.ceil((row.notBefore! - now) / 1000)} 秒)
+              </button>
             </div>
           ))}
-        </div>
+      </div>
+      {open && (
+        <ReferenceDialog title="同步详情" onClose={() => setOpen(false)}>
+          <div className="space-y-3 overflow-y-auto p-1">
+            {problem && <p className="font-semibold">{problem}</p>}
+            {failed && (
+              <div role="alert" className="max-w-xs p-3">
+                <p>写入浏览器时出现错误，修改可能未保存。请先复制文字，检查站点空间后重新保存。</p>
+                <button
+                  type="button"
+                  className="mt-2 font-semibold underline"
+                  onClick={() => setFailed(false)}
+                >
+                  已了解
+                </button>
+              </div>
+            )}
+            {!rows.length && !failed && <p>没有待同步的修改。</p>}
+            {rows.length > 0 && (
+              <>
+                <p>{rows.length} 条待同步</p>
+                <p>
+                  以下记录已留在此浏览器。恢复连接后自动提交到原书库，需要核对的修改会等你选择。清除站点数据会丢失这些记录。
+                </p>
+                {rows.some((r) => !r.conflict && (!r.notBefore || r.notBefore <= now)) && (
+                  <button
+                    className="font-semibold text-[var(--anx-primary)]"
+                    onClick={() => void outbox.retry()}
+                  >
+                    立即重试
+                  </button>
+                )}
+              </>
+            )}
+            {rows.map((r) => (
+              <div key={r.id} className="border-t pt-2" style={{ borderColor: 'var(--anx-outline-variant)' }}>
+                <strong>
+                  {r.body?.type === 'thought' ? '想法' : labels[r.kind]} ·{' '}
+                  {new Date(r.created).toLocaleTimeString('zh-CN')}
+                </strong>
+                {!r.conflict && (
+                  <p className="whitespace-pre-wrap break-words select-text">
+                    {String(
+                      r.body?.readerNote ||
+                        r.body?.content ||
+                        r.body?.chapterTitle ||
+                        (r.kind === 'reading-time'
+                          ? r.body?.deltaSeconds + ' 秒'
+                          : r.kind === 'progress'
+                            ? Math.round(Number(r.body?.readingPercentage) * 100) + '%'
+                            : ''),
+                    )}
+                  </p>
+                )}
+                {r.conflict && (
+                  <div className="space-y-2" role="alert">
+                    <p>
+                      {r.conflict.title || '这本书'}{' '}
+                      的云端位置已更新。请选择从哪里继续阅读，选择前暂停同步这本书的位置。
+                    </p>
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        className="underline"
+                        disabled={!!resolving}
+                        onClick={() => void resolve(r, 'local')}
+                      >
+                        使用本地位置（{Math.round(Number(r.body?.readingPercentage) * 100)}%）
+                      </button>
+                      <button
+                        className="underline"
+                        disabled={!!resolving}
+                        onClick={() => void resolve(r, 'cloud')}
+                      >
+                        使用云端位置（{Math.round(r.conflict.readingPercentage * 100)}%）
+                      </button>
+                    </div>
+                    {resolving === r.id && <p>正在核对进度…</p>}
+                    {error?.id === r.id && <p>{error.message}</p>}
+                  </div>
+                )}
+                {!r.conflict && outbox.rejected.has(r.id) && (
+                  <>
+                    <p>云端未接受此修改。请复制需要保留的内容，核对云端版本后再编辑。</p>
+                    <button
+                      className="mt-1 underline"
+                      onClick={() => {
+                        if (window.confirm('只移除此条未提交的本地修改？此操作无法撤销。'))
+                          outbox.discard(r.id);
+                      }}
+                    >
+                      放弃此条修改
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </ReferenceDialog>
       )}
-    </section>
+    </SyncInfo.Provider>
   );
 }

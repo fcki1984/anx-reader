@@ -66,12 +66,14 @@ class SyncReportView extends StatelessWidget {
     this.pendingOnly = false,
     this.historical = false,
     this.awaitingReview = const {},
+    this.preferenceSummary,
   });
   final SyncV2Report report;
   final VoidCallback? onRetry;
   final bool pendingOnly;
   final bool historical;
   final Set<SyncV2Module> awaitingReview;
+  final Widget? preferenceSummary;
 
   @override
   Widget build(BuildContext context) {
@@ -188,20 +190,23 @@ class SyncReportView extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
-            Expanded(
-                flex: 2,
-                child: Text(rows[module]!, style: theme.textTheme.bodyLarge)),
-            const SizedBox(width: 8),
-            Flexible(
-                child: Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: Text(label,
-                        textAlign: TextAlign.end,
-                        style: TextStyle(color: color)))),
-          ]),
+          if (module == SyncV2Module.settings && preferenceSummary != null)
+            preferenceSummary!
+          else
+            Row(children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                  flex: 2,
+                  child: Text(rows[module]!, style: theme.textTheme.bodyLarge)),
+              const SizedBox(width: 8),
+              Flexible(
+                  child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Text(label,
+                          textAlign: TextAlign.end,
+                          style: TextStyle(color: color)))),
+            ]),
           if (direction != null)
             Padding(
                 padding: const EdgeInsetsDirectional.only(start: 26, top: 3),

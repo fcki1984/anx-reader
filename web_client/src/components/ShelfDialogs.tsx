@@ -4,11 +4,21 @@ import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, ApiError, libraryUrl, requestJson } from '../api/client';
 import type { CloudBook, CloudGroup, CloudTag } from '../api/types';
+import { TrashActions } from './TrashActions';
 import { BookEdition } from './BookEdition';
 import { BookReadingHistory } from './BookReadingHistory';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { embeddedCover } from '../utils/bookCover';
-import { readable, pageLabel, root, shelfPercent, toggleKey } from '../utils/shelf';
+import {
+  importError,
+  repairAccept,
+  readable,
+  pageLabel,
+  root,
+  shelfPercent,
+  toggleKey,
+  reorderSlots,
+} from '../utils/shelf';
 import { formatDuration, ShelfCover } from './BookCard';
 
 export const pill =
@@ -54,7 +64,7 @@ export function ShelfDialog({
       className="anx-panel m-auto max-h-[92dvh] w-[min(94vw,34rem)] overflow-y-auto p-4 text-sm shadow-xl backdrop:bg-black/40"
     >
       <header className="mb-3 flex items-center justify-between">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <h2 className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{title}</h2>
         <button disabled={busy} onClick={close} className="p-2" aria-label="关闭">
           <X size={20} />
         </button>
@@ -72,6 +82,7 @@ export function shelfError(e: unknown) {
       return '文件未传完整，请重新选择原文件并重试。';
     if (e.code === 'invalid_book') return '文件为空、损坏或不支持此格式。';
     if (e.code === 'different_edition') return '文件与原书内容不符，请选择相同版本的原件。';
+    if (e.code === 'book_changed') return '书目已变动，请返回书架或回收站核对。';
     if (e.code === 'has_children') return '请先移出子文件夹。';
     if (e.code === 'duplicate') return '名称已存在，请换个名字。';
     if (e.status === 410) return '已过 30 天恢复期，请重新导入原件。';
@@ -153,6 +164,7 @@ export function BookDetail({
   const client = useQueryClient();
   const prefs = useSharedPreferences('shelf');
   const [edition, setEdition] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [restore, setRestore] = useState(false);
   const [newTag, setNewTag] = useState(false);
   const [title, setTitle] = useState(book.title),
@@ -164,6 +176,10 @@ export function BookDetail({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [image, setImage] = useState('');
+  const errorMessage = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorMessage.current?.scrollIntoView({ block: 'nearest' });
+  }, [error]);
   const original = libraryUrl('/api/books/' + encodeURIComponent(book.bookKey) + '/original');
   const dirty =
     title !== book.title ||
@@ -231,6 +247,16 @@ export function BookDetail({
                 }}
               />
             </label>
+            {!book.isDeleted && (
+              <button
+                className={pill}
+                onClick={() => {
+                  if (leave()) setDeleting(true);
+                }}
+              >
+                移至回收站
+              </button>
+            )}
             {readable(book) && (
               <button
                 className="mt-1 min-h-9 w-full text-xs text-[var(--anx-primary)]"
@@ -347,12 +373,16 @@ export function BookDetail({
                 补原件
                 <input
                   aria-label="补原件"
+                  accept={repairAccept(book)}
                   className="sr-only"
                   type="file"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     e.target.value = '';
-                    if (file && leave())
+                    if (!file) return;
+                    const invalid = importError(file.name, book.format === 'cbz' ? 'comic' : 'book', book);
+                    if (invalid) return setError(invalid);
+                    if (leave())
                       void run(
                         () => api.importBookFile(file, undefined, book.bookKey),
                         '已补齐原件，保留原进度和笔记。',
@@ -363,7 +393,7 @@ export function BookDetail({
             )}
           </div>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p ref={errorMessage} role="alert">{error}</p>}
         <footer className="flex flex-wrap items-center gap-2">
           {book.hasFile && (
             <a
@@ -430,6 +460,13 @@ export function BookDetail({
           </button>
         </footer>
       </fieldset>
+      {deleting && (
+        <TrashActions
+          selection={{ books: [book], action: 'trash' }}
+          close={() => setDeleting(false)}
+          done={close}
+        />
+      )}
       {edition && <BookEdition book={book} done={done} close={() => setEdition(false)} />}
       {newTag && (
         <TaxonEditor
@@ -456,14 +493,18 @@ export function BookDetail({
 }
 
 export type Taxon =
-  { kind: 'tags'; item?: CloudTag } | { kind: 'groups'; item?: CloudGroup; books?: CloudBook[] };
+  | { kind: 'tags'; item?: CloudTag }
+  | { kind: 'groups'; item?: CloudGroup; books?: CloudBook[] };
 export function TaxonEditor({
   target,
   close,
   done,
   createdTag,
-}: { target: Taxon; createdTag?: (tag: CloudTag) => void } & DialogProps) {
+  choices,
+}: { target: Taxon; choices?: CloudBook[]; createdTag?: (tag: CloudTag) => void } & DialogProps) {
   const { kind, item } = target;
+  const [picked, setPicked] = useState(() => (target.kind === 'groups' ? (target.books ?? []) : []));
+  const [search, setSearch] = useState('');
   const client = useQueryClient();
   const tag = kind === 'tags',
     label = tag ? '标签' : '文件夹';
@@ -475,12 +516,12 @@ export function TaxonEditor({
     if (
       remove &&
       !window.confirm(
-        '删除「' +
+        (tag ? '删除「' : '解散文件夹「') +
           item?.name +
           '」？' +
           (tag
-            ? '将从全库 ' + (item?.bookCount ?? '未知数量的') + ' 本书移除此标签（含最近删除）。'
-            : '其中的书会回到根目录。'),
+            ? '将从全库 ' + (item?.bookCount ?? '未知数量的') + ' 本书移除此标签（含回收站）。'
+            : '书籍和漫画都会回到各自书架的根目录，保留书目和笔记。'),
       )
     )
       return;
@@ -494,15 +535,12 @@ export function TaxonEditor({
           name: remove ? item?.name : name.trim(),
           hlc: item?.hlc,
           ...(tag && remove ? { bookCount: item?.bookCount, usageSeq: item?.usageSeq } : {}),
-          books:
-            !tag && target.books
-              ? Object.fromEntries(target.books.map((b) => [b.bookKey, b.metaHlc]))
-              : undefined,
+          books: !tag && !item ? Object.fromEntries(picked.map((b) => [b.bookKey, b.metaHlc])) : undefined,
           colorValue: tag ? parseInt('ff' + color.slice(1), 16) : undefined,
         }),
       });
       if (tag && !item) createdTag?.(result);
-      done(label + (remove ? '已删除' : '已保存'));
+      done(!tag && remove ? '文件夹已解散，书已移回书架。' : label + (remove ? '已删除' : '已保存'));
     } catch (e) {
       setError(shelfError(e));
       if (e instanceof ApiError && e.status === 409)
@@ -520,7 +558,7 @@ export function TaxonEditor({
         }}
         className="space-y-4"
       >
-        {!tag && target.books && (
+        {!tag && !choices && target.books && (
           <p className="[overflow-wrap:anywhere]">
             将{target.books.map((b) => '《' + b.title + '》').join('和')}移入新文件夹。
           </p>
@@ -535,6 +573,40 @@ export function TaxonEditor({
             onChange={(e) => setName(e.target.value)}
           />
         </label>
+        {!tag && !item && choices && choices.length > 0 && (
+          <fieldset disabled={busy}>
+            <legend>移入本架的书（已选 {picked.length} 本，可不选）</legend>
+            <input
+              type="search"
+              className={field}
+              placeholder="筛选书名或作者"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <div className="mt-2 max-h-[35dvh] overflow-y-auto">
+              {choices
+                .filter((b) => (b.title + ' ' + b.author).toLowerCase().includes(search.trim().toLowerCase()))
+                .map((b) => {
+                  const checked = picked.some((x) => x.bookKey === b.bookKey);
+                  return (
+                    <label
+                      key={b.bookKey}
+                      className="flex min-h-10 items-center gap-2 [overflow-wrap:anywhere]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setPicked(checked ? picked.filter((x) => x.bookKey !== b.bookKey) : [...picked, b])
+                        }
+                      />
+                      {b.title} <small>{b.author}</small>
+                    </label>
+                  );
+                })}
+            </div>
+          </fieldset>
+        )}
         {tag && (
           <label className="flex items-center gap-3">
             标签颜色
@@ -545,7 +617,7 @@ export function TaxonEditor({
         <div className="flex justify-between">
           {item && (
             <button type="button" disabled={busy} onClick={() => void submit(true)} className={pill}>
-              删除{label}
+              {tag ? '删除标签' : '解散文件夹'}
             </button>
           )}
           <button className={primary + ' ml-auto'} disabled={busy || !name.trim()}>
@@ -571,9 +643,11 @@ export function saveOrder(folder: CloudGroup, keys: string[]) {
 export function FolderOrder({
   folder,
   books,
+  all,
+  defaults,
   done,
   close,
-}: DialogProps & { folder: CloudGroup; books: CloudBook[] }) {
+}: DialogProps & { folder: CloudGroup; books: CloudBook[]; all: CloudBook[]; defaults: string[] }) {
   const [rows, setRows] = useState(books);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -587,7 +661,15 @@ export function FolderOrder({
   async function submit(reset: boolean) {
     setBusy(true);
     try {
-      await saveOrder(folder, reset ? [] : rows.map((b) => b.bookKey));
+      await saveOrder(
+        folder,
+        reset
+          ? defaults
+          : reorderSlots(
+              all,
+              rows.map((b) => b.bookKey),
+            ),
+      );
       done(reset ? '已恢复书架排序。' : '已保存文件夹顺序。');
     } catch (e) {
       setError(shelfError(e));
@@ -600,7 +682,7 @@ export function FolderOrder({
   return (
     <ShelfDialog title="手动排序" close={close} busy={busy}>
       <p className="mb-2 [overflow-wrap:anywhere]">
-        {folder.name} · 全部 {rows.length} 本。当前筛选不影响此列表。
+        {folder.name} · 本架 {rows.length} 本。只调整本架的顺序。
       </p>
       <ol className="max-h-[55dvh] overflow-y-auto">
         {rows.map((book, i) => (

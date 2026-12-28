@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from '../api/client';
 import { cacheInventory, clearCache } from './pdfOcrCache';
-import { defaultEngine, defaultKey, engineLabel, useOcrEngines } from './pdfOcrEngines';
+import { defaultEngine, defaultKey, engineOptions, useOcrEngines } from './pdfOcrEngines';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 
 type Model = { version: string; size: number; installed: boolean; valid: boolean; available: boolean };
@@ -61,6 +61,9 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
     }
   };
   const state = model.data;
+  useEffect(() => {
+    if (window.location.hash === '#rapidocr') document.getElementById('rapidocr')?.scrollIntoView();
+  }, []);
   return (
     <div className="space-y-4 text-sm leading-relaxed">
       <section className="anx-panel space-y-3 p-5">
@@ -80,27 +83,26 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
               }
             }}
           >
-            {!engines.some((e) => e.name === name) && (
-              <option value={name} disabled>
-                上次选择的方式暂不可用
-              </option>
-            )}
-            {engines.map((e) => (
-              <option key={e.name} value={e.name}>
-                {engineLabel(e)}
+            {engineOptions(engines, name, providers.isFetching).map((e) => (
+              <option key={e.name} value={e.name} disabled={e.disabled}>
+                {e.label}
               </option>
             ))}
           </select>
         </label>
         <p>只对本浏览器的当前云库生效。打开 PDF 的「识别与校正」后，也可以临时换用其他方式。</p>
-        <p>云库自带 Tesseract。它与 RapidOCR 都在云库服务器处理图像，需要连接云库。</p>
+        <p>
+          RapidOCR 在云库服务器处理图像，需要连接云库。首次使用请先
+          <a className="underline" href="#rapidocr">安装或检查 RapidOCR</a>。
+          模型不可用时不会自动改用远程服务。
+        </p>
         <p>
           AI 文字识别和 MinerU 会在确认后接收所选页面或区域图像，可能产生费用。AI
           校对还会发送待校对的那一行文字。
         </p>
         {providers.isError && (
           <p role="alert">
-            无法读取其他识别服务。
+            无法读取识别服务。
             <button className="underline" onClick={() => void providers.refetch()}>
               重试
             </button>
@@ -120,7 +122,7 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
         })}
       </section>
       {notice && <p role="status">{notice}</p>}
-      <section className="anx-panel space-y-3 p-5">
+      <section id="rapidocr" className="anx-panel scroll-mt-20 space-y-3 p-5">
         <h3 className="font-semibold">RapidOCR · 云库本机模型</h3>
         <p>PP-OCRv4 中英文检测与识别，Apache-2.0。模型由当前云库的所有浏览器共用。</p>
         {state && (

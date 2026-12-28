@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
+import { useInterfaceFont } from './useInterfaceFont';
 import { useSharedPreferences } from './sharedPreferences';
 import {
   applyThemeTokensToDom,
@@ -15,6 +16,7 @@ import {
 const keys = {
   paletteId: 'themeColor',
   themeMode: 'themeMode',
+  interfaceFont: 'interfaceFont',
   trueDark: 'trueDarkMode',
   eInk: 'eInkMode',
   showStatisticsTab: 'bottomNavigatorShowStatistics',
@@ -35,6 +37,7 @@ export interface AppearancePrefs {
   paletteId: AppPaletteId;
   openBookAnimation: boolean;
   themeMode: ThemeModePref;
+  interfaceFont: string;
   trueDark: boolean;
   eInk: boolean;
   reduceMotion: boolean;
@@ -49,6 +52,7 @@ const defaults: AppearancePrefs = {
   paletteId: 'pine',
   openBookAnimation: true,
   themeMode: 'system',
+  interfaceFont: 'system',
   trueDark: false,
   eInk: false,
   reduceMotion: false,
@@ -63,6 +67,7 @@ const STORAGE_KEY = 'anx.web.appearance.v1';
 type AppearanceResult = 'applied' | 'empty' | 'failed';
 interface ThemeContextValue {
   prefs: AppearancePrefs;
+  interfaceFont: ReturnType<typeof useInterfaceFont>;
   tokens: ResolvedThemeTokens;
   reduceMotion: boolean;
   saving: boolean;
@@ -103,6 +108,8 @@ export function appearancePrefs(
         : (group[keys[key]] ?? previous[key]);
     if (key === 'paletteId') {
       result.paletteId = fromSeed(value);
+    } else if (key === 'interfaceFont') {
+      if (typeof value === 'string' && /^anxFont_[a-f0-9]{12}$/.test(value)) result.interfaceFont = value;
     } else if (key === 'themeMode') {
       if (value === 'dark' || value === 'light' || value === 'system') result.themeMode = value;
     } else if (typeof value === 'boolean') result[key] = value;
@@ -152,6 +159,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }),
     [stored, old.data, appearance.values, shelf.values, pending],
   );
+  const interfaceFont = useInterfaceFont(prefs.interfaceFont);
   const systemDark = useMedia('(prefers-color-scheme: dark)');
   const systemReduced = useMedia('(prefers-reduced-motion: reduce)');
   const reduceMotion = systemReduced || prefs.eInk || prefs.reduceMotion;
@@ -214,6 +222,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     <ThemeContext.Provider
       value={{
         prefs,
+        interfaceFont,
         tokens,
         updatePrefs,
         syncFromCloud,

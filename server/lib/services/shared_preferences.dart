@@ -41,7 +41,13 @@ class SharedPreferences {
       'fullTextTranslateService',
     },
     'narration': {'ttsRate', 'ttsPitch'},
-    'appearance': {'themeColor', 'themeMode', 'eInkMode', 'trueDarkMode'},
+    'appearance': {
+      'themeColor',
+      'themeMode',
+      'eInkMode',
+      'trueDarkMode',
+      'interfaceFont',
+    },
     'shelf': {
       'webShelfHome',
       'bottomNavigatorShowStatistics',
@@ -264,7 +270,11 @@ class SharedPreferences {
       case 'excerptShareBgimgIndex':
         return value is int && value >= 0 && value <= 7;
       case 'comicDefaultWidth':
-        return value is int && value >= 60 && value <= 100;
+        return value is int && value >= 20 && value <= 100;
+      case 'interfaceFont':
+        return value is String &&
+            (value == 'system' ||
+                RegExp(r'^anxFont_[a-f0-9]{12}$').hasMatch(value));
       case 'themeColor':
         return value is int && value >= 0 && value <= 0xffffffff;
       case 'aiReadingPersona':
@@ -467,7 +477,7 @@ class SharedPreferences {
             'mode' => _choices['comicDefaultMode']!.contains(e.value),
             'layout' => _choices['comicDefaultLayout']!.contains(e.value),
             'trim' => e.value is bool,
-            'width' => e.value is int && e.value >= 60 && e.value <= 100,
+            'width' => e.value is int && e.value >= 20 && e.value <= 100,
             _ => false,
           }),
       _ => false,

@@ -75,10 +75,12 @@ export function stopPendingMemory() {
 
 // An explicit session choice takes priority, including an explicit opt-out.
 // Never serialize the browser's inventory, local sources, or saved originals.
-export function memoryRequest(override?: string, overrideEffort?: string) {
+export function memoryRequest(override?: string, overrideEffort?: string, defaultRoute?: string | null) {
   const local = memorySettings();
-  const route = override ?? (local.enabled === true ? local.route : '');
-  if (!route || route === 'off') return { memoryAgent: undefined };
+  const follow = override === 'default' || (!override && local.enabled === true &&
+    (defaultRoute !== undefined || local.route === 'default'));
+  const route = follow ? defaultRoute : (override ?? (local.enabled === true ? local.route : ''));
+  if (!route || route === 'off') return { memoryAgent: undefined, memoryTarget: undefined };
   const choice = JSON.parse(route);
   if (!Array.isArray(choice) || choice.length !== 4 || !choice.every((v) => typeof v === 'string' && v))
     throw new Error('自动记忆模型不可用，请重新选择。');
@@ -86,7 +88,8 @@ export function memoryRequest(override?: string, overrideEffort?: string) {
     memoryAgent: JSON.stringify(choice.slice(0, 2)),
     memoryTarget: JSON.stringify(choice.slice(2)),
     memoryRules: local.rules,
-    memoryEffort: override && overrideEffort ? overrideEffort : local.effort,
+    ...(follow ? { memoryDefault: true } :
+      { memoryEffort: override && overrideEffort ? overrideEffort : local.effort }),
   };
 }
 

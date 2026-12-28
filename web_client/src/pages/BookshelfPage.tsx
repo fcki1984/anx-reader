@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  ArrowLeft,
   Folder,
   FolderPlus,
   LayoutGrid,
@@ -20,12 +21,16 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { rememberShelf, shelfPosition } from '../reader/readerReturn';
-import { api, requestJson } from '../api/client';
+import { notify } from '../components/Notifications';
+import { useShelfImport } from '../components/ShelfImport';
+import { TrashActions, type TrashSelection } from '../components/TrashActions';
+import { api } from '../api/client';
 import type { CloudBook, CloudGroup } from '../api/types';
 import { coverWidth } from '../components/ShelfAppearance';
 import { BookCard, FolderCover, ShelfCover, formatDuration } from '../components/BookCard';
 import {
   BookDetail,
+  ShelfDialog,
   FolderOrder,
   TaxonEditor,
   TagChoice,
@@ -42,6 +47,7 @@ import {
   inShelf,
   manualKeys,
   orderedBooks,
+  reorderSlots,
   readable,
   root,
   shelfPercent,
@@ -55,9 +61,6 @@ import {
 import { useSharedPreferences } from '../theme/sharedPreferences';
 
 const empty: CloudBook[] = [];
-const acceptedBooks = '.epub,.pdf,.mobi,.azw3,.cbz,.fb2,.fb2.zip,.txt';
-type ImportItem = { file: File; destination: string; folder: string };
-type ImportFailure = ImportItem & { reason: string };
 const dragType = 'application/x-anx-book';
 const statuses = ['未读', '在读', '已读完', '缺原件'];
 const fields: Record<string, string> = {
@@ -71,29 +74,36 @@ export function BookshelfPage() {
   const { prefs: theme, reduceMotion } = useAnxTheme();
   const navigate = useNavigate(),
     client = useQueryClient();
-  const { key } = useLocation();
+  const { key, state } = useLocation();
   const [saved] = useState(() => shelfPosition(key));
   const pendingReturn = useRef(saved);
   const shelf = useRef<HTMLDivElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [trashAction, setTrashAction] = useState<TrashSelection>();
+  const rootScroll = useRef(saved?.rootScroll ?? 0);
+  const lastLocation = useRef(key);
+  const pendingScroll = useRef<number | null>(null);
   const [trash, setTrash] = useState(false),
-    [category, setCategory] = useState<ShelfView | undefined>(
-      saved && shelfHome(saved.format),
-    ),
-    [trashCategory, setTrashCategory] = useState<ShelfView>('all'),
+    [category, setCategory] = useState<ShelfView | undefined>(saved && shelfHome(saved.format)),
+    [trashCategory, setTrashCategory] = useState<ShelfView>('book'),
     [query, setQuery] = useState(saved?.query ?? ''),
     [status, setStatus] = useState(saved?.status ?? '');
   const [group, setGroup] = useState(saved?.group ?? ''),
     [tags, setTags] = useState<string[]>(saved?.tags ?? []),
     [more, setMore] = useState(saved?.more ?? false);
-  const [failures, setFailures] = useState<ImportFailure[]>([]);
-  const [orderDraft, setOrderDraft] = useState<{ folder: CloudGroup; books: CloudBook[] }>();
+
+  const [orderDraft, setOrderDraft] = useState<{
+    folder: CloudGroup;
+    books: CloudBook[];
+    all: CloudBook[];
+    defaults: string[];
+  }>();
+  const [menu, setMenu] = useState<CloudBook>();
+  const [manageTags, setManageTags] = useState(false);
   const [detail, setDetail] = useState<CloudBook | null>(null),
     [editor, setEditor] = useState<Taxon | null>(null);
-  const [selection, setSelection] = useState<string[] | null>(null),
-    [message, setMessage] = useState(''),
+  const [selection, setSelection] = useState<CloudBook[] | null>(null),
     [busy, setBusy] = useState(false);
-  const [drag, setDrag] = useState(false),
+  const [drag, setDrag] = useState(''),
     [limit, setLimit] = useState(saved?.limit ?? 72),
     [target, setTarget] = useState('');
   const booksQuery = useQuery({
@@ -106,7 +116,7 @@ export function BookshelfPage() {
   // The preference is a starting point, never a remote instruction to switch
   // the shelf someone is browsing. Returning from a reader takes precedence.
   const home = shelfHome(prefs.values.webShelfHome);
-  const format = trash ? trashCategory : category ?? home;
+  const format = trash ? trashCategory : (category ?? home);
   const setFormat = trash ? setTrashCategory : setCategory;
   useEffect(() => {
     if (prefs.checked || prefs.failed) setCategory((current) => current ?? home);
@@ -115,12 +125,22 @@ export function BookshelfPage() {
     asc = prefs.values.sortOrder === 'ascending',
     list = prefs.values.bookshelfListView === true;
   const savePrefs = (patch: Record<string, unknown>) =>
-    void prefs.save(patch).catch(() => setMessage('未能保存书架偏好，请检查连接。'));
+    void prefs.save(patch).catch(() => notify('未能保存书架偏好，请检查连接。'));
   const groups = (groupsQuery.data?.groups ?? []).filter((g) => g.groupKey !== root);
   const allTags = tagsQuery.data?.tags ?? [];
   const books = booksQuery.data?.books ?? empty;
   const folder = groups.find((g) => g.groupKey === group);
-  const active = folder?.groupKey ?? (group === root ? root : '');
+  const active = folder?.groupKey ?? '';
+  useEffect(() => {
+    if (group && !folder && groupsQuery.isSuccess && !groupsQuery.isFetching) setGroup('');
+  }, [group, folder, groupsQuery.isSuccess, groupsQuery.isFetching]);
+  const imports = useShelfImport(
+    format,
+    active || root,
+    folder?.name ?? '根目录',
+    books,
+    busy || trash || (!!group && !folder) || groupsQuery.isError || groupsQuery.isLoading,
+  );
   const manual = manualKeys(folder?.manualOrder);
   const chosen = tags.filter((k) => k === 'none' || allTags.some((t) => t.tagKey === k));
   const filtered = !!(status || chosen.length || query.trim());
@@ -139,10 +159,27 @@ export function BookshelfPage() {
     groupBooks.push(b);
     members.set(b.groupKey, groupBooks);
   }
-  // Folder buttons are filters. A change of start view must not hide the
-  // books already filed away or change the positions of mixed-folder items.
-  const inGroup = active ? members.get(active) ?? empty : matches;
+  const visibleFolders =
+    !active && !trash && !filtered && !selection ? groups.filter((g) => members.has(g.groupKey)) : [];
+  const folderKeys = new Set(groups.map((g) => g.groupKey));
+  const inGroup = active
+    ? (members.get(active) ?? empty)
+    : trash || filtered || selection
+      ? matches
+      : matches.filter((b) => !folderKeys.has(b.groupKey));
   const shown = manual.length ? orderedBooks(inGroup, sort, asc, manual) : inGroup;
+  const shelfCounts = new Map<string, number>();
+  if (more && !trash) {
+    for (const book of books)
+      if (inShelf(book, format)) shelfCounts.set(book.groupKey, (shelfCounts.get(book.groupKey) ?? 0) + 1);
+  }
+  const defaultOrder = folder ? sorted.filter((b) => b.groupKey === folder.groupKey) : [];
+  const fullOrder = manual.length ? orderedBooks(defaultOrder, sort, asc, manual) : defaultOrder;
+  const shelfOrder = fullOrder.filter((b) => inShelf(b, format));
+  const defaultKeys = defaultOrder.filter((b) => inShelf(b, format)).map((b) => b.bookKey);
+  const resetOrder = defaultKeys.length === fullOrder.length ? [] : reorderSlots(fullOrder, defaultKeys);
+  const selected = new Set(selection?.map((b) => b.bookKey));
+  const allSelected = shown.length > 0 && shown.every((b) => selected.has(b.bookKey));
   const resume =
     !list &&
     sort === 'lastReadTime' &&
@@ -162,22 +199,111 @@ export function BookshelfPage() {
             inShelf(b, format),
         )
       : undefined;
-  const waiting = booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading ||
-    (!prefs.ready && !prefs.failed);
+  const waiting =
+    booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading || (!prefs.ready && !prefs.failed);
   useLayoutEffect(() => {
     const saved = pendingReturn.current;
     const container = shelf.current;
     if (!saved || !container || waiting) return;
-    const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
-      .find((el) => el.dataset.book === saved.bookKey);
+    const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]')).find(
+      (el) => el.dataset.book === saved.bookKey,
+    );
     // A book sorted by recent reading may have moved to the first row.
     // In that case preserve the part of the shelf that was being browsed.
-    const top = card && saved.top != null
-      ? container.scrollTop + card.getBoundingClientRect().top - saved.top
-      : saved.scrollTop;
+    const top =
+      card && saved.top != null
+        ? container.scrollTop + card.getBoundingClientRect().top - saved.top
+        : saved.scrollTop;
     container.scrollTop = Math.abs(top - saved.scrollTop) < container.clientHeight ? top : saved.scrollTop;
     pendingReturn.current = undefined;
   }, [waiting]);
+  // Folder navigation participates in browser history. The actual contents,
+  // query and parent scroll position stay in the library-scoped return cache.
+  useLayoutEffect(() => {
+    if (lastLocation.current === key) return;
+    lastLocation.current = key;
+    const position =
+      shelfPosition(key) ??
+      (typeof state?.shelfFolder === 'string' ? shelfPosition(state.shelfFolder) : undefined);
+    if (!position) return;
+    setGroup(position.group);
+    setCategory(shelfHome(position.format));
+    setQuery(position.query);
+    setTags(position.tags);
+    setStatus(position.status);
+    setMore(position.more);
+    setLimit(position.limit);
+    lastFilter.current = JSON.stringify([
+      false,
+      position.group,
+      position.status,
+      shelfHome(position.format),
+      position.query,
+      position.tags,
+    ]);
+    setTrash(false);
+    setSelection(null);
+    pendingScroll.current = position.scrollTop;
+    rootScroll.current = position.rootScroll ?? position.scrollTop;
+  }, [key]);
+  useLayoutEffect(() => {
+    if (pendingScroll.current != null && shelf.current && !waiting) {
+      shelf.current.scrollTop = pendingScroll.current;
+      pendingScroll.current = null;
+    }
+  }, [group, waiting]);
+  function enterFolder(next: CloudGroup) {
+    if (active) {
+      pendingScroll.current = 0;
+      setGroup(next.groupKey);
+      setMore(false);
+      return;
+    }
+    rootScroll.current = shelf.current?.scrollTop ?? 0;
+    rememberShelf(key, {
+      status,
+      format,
+      query,
+      group: '',
+      tags,
+      more: false,
+      limit,
+      scrollTop: rootScroll.current,
+      bookKey: '',
+    });
+    const shelfFolder = rememberShelf(key + '.folder', {
+      status: '',
+      format,
+      query: '',
+      group: next.groupKey,
+      tags: [],
+      more: false,
+      limit: 72,
+      scrollTop: 0,
+      rootScroll: rootScroll.current,
+      bookKey: '',
+    });
+    navigate('/', { state: { shelfFolder } });
+  }
+  function leaveFolder() {
+    rememberShelf(key, {
+      status,
+      format,
+      query,
+      group,
+      tags,
+      more: false,
+      limit,
+      rootScroll: rootScroll.current,
+      scrollTop: shelf.current?.scrollTop ?? 0,
+      bookKey: '',
+    });
+    if (state?.shelfFolder) navigate(-1);
+    else {
+      pendingScroll.current = rootScroll.current;
+      setGroup('');
+    }
+  }
   const filterKey = JSON.stringify([trash, group, status, format, query, tags]);
   const lastFilter = useRef(filterKey);
   useEffect(() => {
@@ -192,7 +318,6 @@ export function BookshelfPage() {
     setQuery('');
     setStatus('');
     setTags([]);
-    setGroup('');
     setMore(false);
     setSelection(null);
   }
@@ -201,7 +326,7 @@ export function BookshelfPage() {
       void client.invalidateQueries({ queryKey: [key] });
   }
   function done(msg: string) {
-    setMessage(msg);
+    notify(msg);
     setEditor(null);
     setDetail(null);
     refresh();
@@ -209,11 +334,10 @@ export function BookshelfPage() {
   async function run(task: () => Promise<string>) {
     if (busy) return;
     setBusy(true);
-    setMessage('');
     try {
-      setMessage(await task());
+      notify(await task());
     } catch (e) {
-      setMessage(shelfError(e));
+      notify(shelfError(e));
     } finally {
       setBusy(false);
       refresh();
@@ -221,7 +345,9 @@ export function BookshelfPage() {
   }
   function open(b: CloudBook) {
     if (selection) {
-      setSelection(toggleKey(selection, b.bookKey));
+      setSelection(
+        selected.has(b.bookKey) ? selection.filter((item) => item.bookKey !== b.bookKey) : [...selection, b],
+      );
       return;
     }
     if (!readable(b)) {
@@ -230,82 +356,30 @@ export function BookshelfPage() {
     }
     const container = shelf.current!;
     const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
-      .find((el) => el.dataset.book === b.bookKey)?.getBoundingClientRect();
+      .find((el) => el.dataset.book === b.bookKey)
+      ?.getBoundingClientRect();
     const shelfPage = rememberShelf(key, {
-      status, format, query, group, tags, more, limit,
-      scrollTop: container.scrollTop, bookKey: b.bookKey,
+      status,
+      format,
+      query,
+      group,
+      tags,
+      more,
+      limit,
+      scrollTop: container.scrollTop,
+      rootScroll: rootScroll.current,
+      bookKey: b.bookKey,
       top: card && card.bottom > 0 && card.top < innerHeight ? card.top : undefined,
     });
     navigate('/read/' + encodeURIComponent(b.bookKey), {
       state: { shelfPage, animateOpen: theme.openBookAnimation && !reduceMotion },
     });
   }
-  function change(b: CloudBook) {
-    if (
-      !b.isDeleted &&
-      !window.confirm('将《' + b.title + '》移至最近删除？所有联网设备都会移除这本书，30 天内可恢复。')
-    )
-      return;
-    if (b.isDeleted && !b.hasFile && !window.confirm('缺少原件，只恢复书目、进度和笔记？')) return;
-    void run(async () => {
-      if (b.isDeleted) {
-        await api.restoreBook(b.bookKey, b.deleteHlc);
-        return '《' + b.title + '》已恢复到书架。';
-      }
-      await api.deleteBook(b.bookKey, b.deleteHlc);
-      return '《' + b.title + '》已移至最近删除，可在 30 天内恢复。';
-    });
-  }
-  function upload(input: FileList) {
-    submitFiles(Array.from(input, (file) => ({ file, destination: active || root, folder: folder?.name ?? '根目录' })));
-  }
-  function submitFiles(files: ImportItem[], retrying: ImportFailure[] = []) {
-    if (!files.length || trash) return;
-    void run(async () => {
-      let ok = 0,
-        skipped = 0,
-        deleted = 0,
-        repaired = 0;
-      const failed: ImportFailure[] = [];
-      const imported = new Set<ShelfView>();
-      for (const [index, item] of files.entries()) {
-        const { file, destination } = item;
-        setMessage('正在导入 ' + (index + 1) + ' / ' + files.length + ' · ' + file.name);
-        try {
-          const result = await api.importBookFile(file, destination);
-          if (result.isDeleted) deleted++;
-          else if (result.alreadyExists) skipped++;
-          else {
-            if (books.some((b) => b.bookKey === result.bookKey && !b.hasFile)) repaired++;
-            else ok++;
-            imported.add(/\.cbz$/i.test(file.name) ? 'comic' : 'book');
-          }
-        } catch (e) {
-          failed.push({ ...item, reason: shelfError(e) });
-        }
-      }
-      // Each selection has its own file handle and destination. Matching by
-      // name would remove a different book with the same name.
-      const retried = new Set(retrying);
-      setFailures((old) => [...old.filter((item) => !retried.has(item)), ...failed]);
-      return [
-        '已导入 ' + ok + ' 本',
-        repaired && '已补齐 ' + repaired + ' 本原件，保留原进度和笔记',
-        skipped && '跳过重复 ' + skipped + ' 本',
-        deleted && deleted + ' 本仍在最近删除，可从那里恢复',
-        failed.length && failed.length + ' 本导入失败',
-        format === 'book' && imported.has('comic') && '漫画请在「漫画」中查看',
-        format === 'comic' && imported.has('book') && '电子书请在「书籍」中查看',
-      ]
-        .filter(Boolean)
-        .join('，');
-    });
-  }
   function move(keys: string[], to: string) {
     const selectedKeys = new Set(keys);
     const selected = books.filter((b) => selectedKeys.has(b.bookKey));
     void run(async () => {
-      const failed = [];
+      const failed: string[] = [];
       for (const book of selected) {
         try {
           await patchDetails(book, to.startsWith('tag_') ? { addTags: [to] } : { groupKey: to });
@@ -313,7 +387,7 @@ export function BookshelfPage() {
           failed.push(book.bookKey);
         }
       }
-      setSelection(failed.length ? failed : null);
+      setSelection(failed.length ? selected.filter((book) => failed.includes(book.bookKey)) : null);
       return (
         '已整理 ' +
         (selected.length - failed.length) +
@@ -325,7 +399,7 @@ export function BookshelfPage() {
   function order(folder: CloudGroup, keys: string[]) {
     void run(async () => {
       await saveOrder(folder, keys);
-      return keys.length ? '已保存文件夹顺序。' : '已恢复书架排序。';
+      return keys.length && keys !== resetOrder ? '已保存文件夹顺序。' : '已恢复书架排序。';
     });
   }
   function reorder(from: string, to: string) {
@@ -336,50 +410,58 @@ export function BookshelfPage() {
     if (a < 0 || b < 0) return;
     keys.splice(a, 1);
     keys.splice(b, 0, from);
-    // A filtered view may contain only one format of a mixed folder.
-    // Replace those slots only, preserving every hidden volume and its order.
-    const all = orderedBooks(
-      books.filter((b) => b.groupKey === folder.groupKey),
-      sort,
-      asc,
-      manual,
-    );
-    const changed = new Set(keys);
-    let next = 0;
-    order(
-      folder,
-      all.map((b) => (changed.has(b.bookKey) ? keys[next++] : b.bookKey)),
-    );
+    order(folder, reorderSlots(fullOrder, keys));
   }
-  const folderButton = (key: string, name: string, item?: CloudGroup) => {
-    const items = members.get(key) ?? [];
-    const sequence = manualKeys(item?.manualOrder);
+  function dropFolder(target: EventTarget) {
+    const key = target instanceof Element ? target.closest<HTMLElement>('[data-folder]')?.dataset.folder : null;
+    return key ? visibleFolders.find((g) => g.groupKey === key) : folder;
+  }
+  function folderCard(item: CloudGroup) {
+    const items = members.get(item.groupKey) ?? [];
+    const sequence = manualKeys(item.manualOrder);
     const preview = sequence.length ? orderedBooks(items, sort, asc, sequence) : items;
     return (
       <button
-        key={key}
-        className={choice(active === key) + ' max-w-full'}
-        aria-pressed={active === key}
+        key={item.groupKey}
+        data-folder={item.groupKey}
+        className={
+          'anx-card anx-panel flex w-full min-w-0 items-center gap-2 text-left ' +
+          (list ? 'p-2' : 'flex-col overflow-hidden pb-3')
+        }
+        aria-label={'打开文件夹 ' + item.name + '，' + items.length + ' 本'}
         onDragOver={(e) => {
-          if (key && e.dataTransfer.types.includes(dragType)) {
+          if (e.dataTransfer.types.includes(dragType)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
           }
         }}
         onDrop={(e) => {
           const from = e.dataTransfer.getData(dragType);
-          if (key && from) {
+          if (from && shown.some((book) => book.bookKey === from)) {
             e.preventDefault();
-            move([from], key);
+            e.stopPropagation();
+            move([from], item.groupKey);
           }
         }}
-        onClick={() => setGroup(key)}
+        onClick={() => enterFolder(item)}
       >
-        {item && items.length ? <FolderCover books={preview} display={prefs.values} /> : <Folder size={15} />}
-        <span className="truncate">{name}</span> {key ? items.length : matches.length}
+        <span
+          className={
+            'block aspect-[5/7] shrink-0 rounded-lg bg-[var(--anx-primary-container)] p-[6%] ' +
+            (list ? 'w-16 !p-1' : 'w-full')
+          }
+        >
+          <FolderCover books={preview} display={prefs.values} />
+        </span>
+        <span className="min-w-0 w-full px-2">
+          <span className="line-clamp-2 font-semibold [overflow-wrap:anywhere]">{item.name}</span>
+          <span className="mt-1 flex items-center gap-1 text-xs opacity-70">
+            <Folder size={14} /> {items.length} 本
+          </span>
+        </span>
       </button>
     );
-  };
+  }
   return (
     <div
       ref={shelf}
@@ -388,48 +470,33 @@ export function BookshelfPage() {
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          setDrag(!trash);
+          if (!trash) setDrag(dropFolder(e.target)?.name ?? '根目录');
         }
       }}
-      onDragLeave={() => setDrag(false)}
+      onDragLeave={() => setDrag('')}
       onDrop={(e) => {
         e.preventDefault();
-        setDrag(false);
-        upload(e.dataTransfer.files);
+        setDrag('');
+        const target = dropFolder(e.target);
+        imports.upload(e.dataTransfer.files, target);
       }}
     >
       <header className="flex flex-wrap items-center justify-between gap-2 py-4">
-        <h1 className="text-2xl font-semibold">{trash ? '最近删除' : '书架'}</h1>
+        <h1 className="text-2xl font-semibold">{trash ? '回收站' : '书架'}</h1>
         <div className="flex items-center gap-2">
           <button
             className={pill}
             onClick={() => {
               clear();
-              setMessage('');
-              setTrashCategory('all');
+              setGroup('');
+              setTrashCategory(format);
               setTrash(!trash);
             }}
           >
-            <Trash2 size={16} />
-            {trash ? '返回书架' : '最近删除'}
+            {trash ? <ArrowLeft size={16} /> : <Trash2 size={16} />}
+            {trash ? '返回书架' : '回收站'}
           </button>
-          {!trash && (
-            <button disabled={busy} className={primary} onClick={() => fileInput.current?.click()}>
-              <Upload size={16} />
-              导入电子书
-            </button>
-          )}
-          <input
-            ref={fileInput}
-            className="hidden"
-            type="file"
-            multiple
-            accept={acceptedBooks}
-            onChange={(e) => {
-              if (e.target.files) upload(e.target.files);
-              e.target.value = '';
-            }}
-          />
+          {!trash && imports.button}
         </div>
       </header>
       <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
@@ -450,7 +517,7 @@ export function BookshelfPage() {
           onClick={() => setMore(!more)}
         >
           <SlidersHorizontal size={16} />
-          筛选与排序
+          {trash ? '筛选与排序' : '书架管理'}
         </button>
         <button
           className={pill}
@@ -467,17 +534,31 @@ export function BookshelfPage() {
               key={f}
               aria-pressed={format === f}
               className={choice(format === f)}
-              onClick={() => setFormat(f)}
+              onClick={() => {
+                if (f !== format) setGroup('');
+                // An explicit choice also wins while the saved home is loading.
+                setFormat(f);
+              }}
             >
               {shelfViews[f]}
             </button>
           );
         })}
-        {!trash && (
-          <button className={pill + ' ml-auto'} onClick={() => setSelection(selection ? null : [])}>
-            {selection ? '取消整理' : '整理'}
+        {trash && !selection && (
+          <button className={pill + ' ml-auto'} onClick={() => setSelection([])}>
+            批量管理
           </button>
         )}
+        {status && (
+          <button className={pill} onClick={() => setStatus('')}>
+            {status} <X size={14} />
+          </button>
+        )}
+        {chosen.map((key) => (
+          <button key={key} className={pill} onClick={() => setTags(chosen.filter((t) => t !== key))}>
+            {key === 'none' ? '无标签' : allTags.find((t) => t.tagKey === key)?.name} <X size={14} />
+          </button>
+        ))}
         {filtered && (
           <button className={pill} onClick={clear}>
             清除筛选
@@ -538,171 +619,149 @@ export function BookshelfPage() {
                     )
                   }
                 />
-                {!trash && (
-                  <button
-                    title={'编辑标签 ' + t.name}
-                    className="p-2.5"
-                    onClick={() => setEditor({ kind: 'tags', item: t })}
-                  >
-                    <Pencil size={14} />
-                  </button>
-                )}
               </span>
             ))}
-            {!trash && (
-              <button className={pill} onClick={() => setEditor({ kind: 'tags' })}>
-                <Tag size={15} />
-                新建标签
-              </button>
-            )}
             {chosen.length > 1 && <small>同时包含所选标签</small>}
           </div>
-        </section>
-      )}
-      {!trash && (
-        <div className="mb-4 flex max-h-36 flex-wrap gap-2 overflow-auto">
-          {groups.length > 0 && (
+          {!trash && (
             <>
-              {folderButton('', '全部文件夹')}
-              {folderButton(root, '根目录')}
-              {groups.map((g) => folderButton(g.groupKey, g.name, g))}
+              <div className="flex flex-wrap gap-2 border-t border-[var(--anx-outline-variant)] pt-3">
+                <button className={pill} onClick={() => setEditor({ kind: 'groups' })}>
+                  <FolderPlus size={16} /> 新建文件夹
+                </button>
+                <button className={pill} onClick={() => setManageTags(true)}>
+                  <Tag size={15} /> 管理标签
+                </button>
+                <button
+                  className={pill}
+                  onClick={() => {
+                    setMore(false);
+                    setSelection([]);
+                  }}
+                >
+                  批量整理
+                </button>
+                {imports.results}
+              </div>
+              {!!groups.length && (
+                <details>
+                  <summary className="cursor-pointer py-2">管理文件夹（含空文件夹）</summary>
+                  <div className="max-h-60 overflow-y-auto">
+                    {groups.map((g) => (
+                      <div key={g.groupKey} className="flex items-center gap-2 py-1">
+                        <button
+                          className="min-w-0 flex-1 truncate py-2 text-left"
+                          onClick={() => enterFolder(g)}
+                        >
+                          {g.name} · 本架 {shelfCounts.get(g.groupKey) ?? 0} 本
+                        </button>
+                        <button className={pill} onClick={() => setEditor({ kind: 'groups', item: g })}>
+                          编辑
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </>
           )}
-          <button className={pill} onClick={() => setEditor({ kind: 'groups' })}>
-            <FolderPlus size={16} />
-            新建文件夹
-          </button>
-          {!more && (
-            <button
-              className={pill}
-              onClick={() => {
-                setMore(true);
-                setEditor({ kind: 'tags' });
-              }}
-            >
-              <Tag size={15} />
-              新建标签
-            </button>
-          )}
-        </div>
+        </section>
       )}
       {selection && (
         <div className="anx-panel sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 p-2">
           <button
             className={pill}
-            onClick={() => setSelection(selection.length === shown.length ? [] : shown.map((b) => b.bookKey))}
+            disabled={!shown.length}
+            onClick={() => setSelection(allSelected ? [] : [...shown])}
           >
-            全选（已选 {selection.length}）
+            {allSelected ? '取消全选' : '选中筛选结果 ' + shown.length + ' 本'}
           </button>
-          <select
-            aria-label="批量整理"
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            className={pill + ' max-w-full'}
-          >
-            <option value="">移动或加标签</option>
-            <option value={root}>移到根目录</option>
-            {groups.map((g) => (
-              <option key={g.groupKey} value={g.groupKey}>
-                移到 {g.name}
-              </option>
-            ))}
-            {allTags.map((t) => (
-              <option key={t.tagKey} value={t.tagKey}>
-                添加 #{t.name}
-              </option>
-            ))}
-          </select>
+          <span>已选 {selection.length} 本</span>
+          {!trash && (
+            <>
+              <select
+                aria-label="批量整理"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                className={pill + ' max-w-full'}
+              >
+                <option value="">移动或加标签</option>
+                <option value={root}>移到根目录</option>
+                {groups.map((g) => (
+                  <option key={g.groupKey} value={g.groupKey}>
+                    移到 {g.name}
+                  </option>
+                ))}
+                {allTags.map((t) => (
+                  <option key={t.tagKey} value={t.tagKey}>
+                    添加 #{t.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className={primary}
+                disabled={busy || !target || !selection.length}
+                onClick={() =>
+                  move(
+                    selection.map((b) => b.bookKey),
+                    target,
+                  )
+                }
+              >
+                应用
+              </button>
+            </>
+          )}
+          {trash && (
+            <button
+              className={pill}
+              disabled={!selection.length}
+              onClick={() => setTrashAction({ books: selection, action: 'restore' })}
+            >
+              批量恢复
+            </button>
+          )}
           <button
-            className={primary}
-            disabled={busy || !target || !selection.length}
-            onClick={() => move(selection, target)}
+            className={pill}
+            disabled={!selection.length}
+            onClick={() => setTrashAction({ books: selection, action: trash ? 'expire' : 'trash' })}
           >
-            应用
+            {trash ? '批量永久删除' : '移至回收站'}
+          </button>
+          <button className={pill} onClick={() => setSelection(null)}>
+            取消
           </button>
         </div>
       )}
       {folder && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
+          <button className={pill + ' max-w-full'} onClick={leaveFolder}>
+            <ArrowLeft size={16} /> 返回书架
+          </button>
+          <strong className="max-w-full truncate">{folder.name}</strong>
           <button className={pill} onClick={() => setEditor({ kind: 'groups', item: folder })}>
             <Pencil size={15} />
             编辑文件夹
           </button>
           <button
             className={pill}
-            disabled={busy || !books.some((b) => b.groupKey === folder.groupKey)}
-            onClick={() =>
-              setOrderDraft({
-                folder,
-                books: orderedBooks(
-                  books.filter((b) => b.groupKey === folder.groupKey),
-                  sort,
-                  asc,
-                  manual,
-                ),
-              })
-            }
+            disabled={busy || !shelfOrder.length}
+            onClick={() => setOrderDraft({ folder, books: shelfOrder, all: fullOrder, defaults: resetOrder })}
           >
             手动排序
           </button>
           {manual.length > 0 && (
-            <button className={pill} onClick={() => order(folder, [])}>
+            <button className={pill} onClick={() => order(folder, resetOrder)}>
               恢复书架排序
             </button>
           )}
           <small>
             {manual.length > 0 ? '已按手动顺序显示。' : ''}
-            {shown.length > 1 ? '拖动或点箭头立即调整当前结果，手动排序可编辑整个文件夹。' : ''}
+            {shown.length > 1 ? '拖动或点箭头立即调整当前结果，手动排序可编辑本架在夹内的顺序。' : ''}
           </small>
         </div>
       )}
-      {message && (
-        <div
-          role="status"
-          className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-[var(--anx-primary-container)] px-3 py-2 [overflow-wrap:anywhere]"
-        >
-          {message}
-          <button aria-label="关闭提示" onClick={() => setMessage('')}>
-            <X size={16} />
-          </button>
-        </div>
-      )}
-      {!trash && failures.length > 0 && (
-        <section className="anx-panel mb-3 space-y-2 p-3" aria-label="导入失败清单">
-          <div className="flex flex-wrap items-center gap-2">
-            <strong className="min-w-0 flex-1">{failures.length} 本失败</strong>
-            <button disabled={busy} className={pill} onClick={() => submitFiles(failures, failures)}>
-              重试失败项
-            </button>
-            <button disabled={busy} aria-label="关闭失败清单" onClick={() => setFailures([])}>
-              <X size={16} />
-            </button>
-          </div>
-          <p className="text-xs">重试会放回原文件夹。离开书架或刷新后需要重新选择文件。</p>
-          <ol className="max-h-64 list-inside list-decimal overflow-auto text-xs leading-6 [overflow-wrap:anywhere]">
-            {failures.map((item, i) => (
-              <li key={i} className="border-t border-[var(--anx-outline-variant)] py-2">
-                {item.file.name} · {item.folder} · {item.reason}
-                <div className="mt-1 flex flex-wrap gap-2">
-                  <button disabled={busy} className={pill} aria-label={'重试 ' + item.file.name}
-                    onClick={() => submitFiles([item], [item])}>重试这本</button>
-                  <label className={pill + ' relative cursor-pointer focus-within:ring-2'}>
-                    重新选文件
-                    <input type="file" disabled={busy} className="absolute inset-0 w-full cursor-pointer opacity-0"
-                      aria-label={'重新选择 ' + item.file.name} accept={acceptedBooks}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) submitFiles([{ ...item, file }], [item]);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
+      {!trash && imports.panel}
       {(booksQuery.isError || groupsQuery.isError || tagsQuery.isError) && (
         <button className={pill} onClick={refresh}>
           书架未能完整加载，点击重试
@@ -728,21 +787,15 @@ export function BookshelfPage() {
       )}
       {waiting ? (
         <p>正在读取书架…</p>
-      ) : !shown.length && !booksQuery.isError ? (
+      ) : !shown.length && !visibleFolders.length && !booksQuery.isError ? (
         <div className="anx-panel p-8 text-center">
           {filtered || active
             ? '没有符合条件的书。'
             : trash
-              ? '最近删除为空'
+              ? '回收站为空'
               : format === 'comic'
                 ? '还没有漫画，可以导入 CBZ 文件。'
-              : format === 'book' && books.length
-                ? '还没有电子书。'
-              : '把电子书拖到这里，或点击「导入电子书」。'}
-          {format !== 'all' && books.some((b) => !inShelf(b, format) && (!active || b.groupKey === active)) && (
-            <button type="button" className={pill + ' mt-3 block mx-auto'}
-              onClick={() => setFormat('all')}>查看全部类型</button>
-          )}
+                : '把书籍拖到这里，或点击「导入」。'}
         </div>
       ) : (
         <div
@@ -753,6 +806,7 @@ export function BookshelfPage() {
               : { gridTemplateColumns: `repeat(auto-fill,minmax(min(100%,max(6rem,${coverWidth()}px)),1fr))` }
           }
         >
+          {visibleFolders.map(folderCard)}
           {shown.slice(0, limit).map((b, i) => (
             <div
               key={b.bookKey}
@@ -773,11 +827,16 @@ export function BookshelfPage() {
                 display={prefs.values}
                 list={list}
                 book={b}
-                selected={selection?.includes(b.bookKey)}
+                selected={selection ? selected.has(b.bookKey) : undefined}
+                path={
+                  !active && (filtered || !!selection || trash)
+                    ? groups.find((g) => g.groupKey === b.groupKey)?.name
+                    : undefined
+                }
                 onOpen={open}
-                onShowDetail={setDetail}
-                onDelete={change}
-                onRestore={change}
+                onShowDetail={setMenu}
+                onDelete={(b) => setTrashAction({ books: [b], action: 'expire' })}
+                onRestore={(b) => setTrashAction({ books: [b], action: 'restore' })}
               />
               {folder && !selection && shown.length > 1 && (
                 <div className="flex justify-center gap-3">
@@ -810,8 +869,61 @@ export function BookshelfPage() {
       )}
       {drag && (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-black/40">
-          <div className="anx-panel p-6">松开导入到{folder?.name ?? '根目录'}</div>
+          <div className="anx-panel max-w-full p-6 [overflow-wrap:anywhere]">松开导入到{drag}</div>
         </div>
+      )}
+      {menu && (
+        <ShelfDialog title={menu.title} close={() => setMenu(undefined)}>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={pill}
+              onClick={() => {
+                setDetail(menu);
+                setMenu(undefined);
+              }}
+            >
+              书籍详情
+            </button>
+            <button
+              className={pill}
+              onClick={() => {
+                setTrashAction({ books: [menu], action: 'trash' });
+                setMenu(undefined);
+              }}
+            >
+              移至回收站
+            </button>
+          </div>
+        </ShelfDialog>
+      )}
+      {manageTags && (
+        <ShelfDialog title="管理标签" close={() => setManageTags(false)}>
+          <button className={primary} onClick={() => setEditor({ kind: 'tags' })}>
+            新建标签
+          </button>
+          {allTags.map((tag) => (
+            <div key={tag.tagKey} className="mt-2 flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+              <button
+                className={pill}
+                aria-label={'编辑标签 ' + tag.name}
+                onClick={() => setEditor({ kind: 'tags', item: tag })}
+              >
+                <Pencil size={14} /> 编辑
+              </button>
+            </div>
+          ))}
+        </ShelfDialog>
+      )}
+      {trashAction && (
+        <TrashActions
+          selection={trashAction}
+          close={() => setTrashAction(undefined)}
+          done={() => {
+            setTrashAction(undefined);
+            setSelection(null);
+          }}
+        />
       )}
       {orderDraft && (
         <FolderOrder
@@ -837,9 +949,16 @@ export function BookshelfPage() {
       {editor && (
         <TaxonEditor
           target={editor}
+          choices={
+            editor.kind === 'groups' && !editor.item ? sorted.filter((b) => inShelf(b, format)) : undefined
+          }
           close={() => setEditor(null)}
           done={(msg) => {
-            if (editor.item) clear();
+            setManageTags(false);
+            if (editor.item) {
+              clear();
+              if (editor.kind === 'groups') setGroup('');
+            }
             done(msg);
           }}
         />

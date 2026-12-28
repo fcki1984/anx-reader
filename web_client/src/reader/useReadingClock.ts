@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { inspectProgressEvent } from '../api/readingOutbox';
 import { api } from '../api/client';
 import { formatLocalDateIso } from './locators';
 
@@ -84,6 +85,10 @@ export function useReadingClock(
     };
     // Iframe events don't bubble to the shell. Resume on the actual turn,
     // even if the next timer callback comes more than a second later.
+    // A turn may still be inside the debounce window when the user asks
+    // to choose between devices. Commit it before the dialog reads the queue.
+    const savePosition = () => leave.current();
+    window.addEventListener(inspectProgressEvent, savePosition);
     frameInput.current = input;
     resume();
     const tick = window.setInterval(() => {
@@ -100,6 +105,7 @@ export function useReadingClock(
     window.addEventListener('blur', blur);
     window.addEventListener('focus', resume);
     return () => {
+      window.removeEventListener(inspectProgressEvent, savePosition);
       frameInput.current = null;
       window.clearInterval(tick);
       for (const name of ['pointerdown', 'keydown', 'wheel']) window.removeEventListener(name, input);

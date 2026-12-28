@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pencil, RefreshCw } from 'lucide-react';
+import { Copy, Pencil, RefreshCw } from 'lucide-react';
 import type { AiChatMessage } from '../api/types';
 import { useTextDraft } from '../api/useReadingDraft';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
@@ -17,13 +17,17 @@ export function TurnActions({
   message,
   sessionId,
   path,
+  previous,
   disabled,
+  retryQuestion,
   submit,
 }: {
   message: AiChatMessage;
   sessionId: string;
   path: AiChatMessage[];
+  previous?: AiChatMessage;
   disabled: boolean;
+  retryQuestion?: string;
   submit: (turn: Resend) => Promise<void>;
 }) {
   // Edits live outside the main composer. If the conversation moves while
@@ -31,19 +35,44 @@ export function TurnActions({
   const [editing, setEditing] = useState<{ through?: string }>();
   const changed = editing && editing.through !== path.at(-1)?.id;
   const [warning, setWarning] = useState('');
-  const question = message.role === 'user' ? message : path.at(-2);
+  const question = message.role === 'user' ? message : previous;
+  const [copy, setCopy] = useState('复制');
   const last = path.at(-1)?.id === message.id;
   const [text, change, clear] = useTextDraft(message.content, 'edit-question', sessionId, message.id);
   const [includeImage, setIncluded] = useState(true);
-  if (!question || question.role !== 'user') return null;
+  if (message.role === 'system') return null;
   const canEdit = message.role === 'user';
-  const picture = question.images?.length === 1;
-  const missing = (question.images?.length ?? 0) > 1 || !!question.missingImage;
+  const picture = question?.images?.length === 1;
+  const missing = (question?.images?.length ?? 0) > 1 || !!question?.missingImage;
   const retry = picture ? '连同原图重新生成' : canEdit ? '重新发送' : '重新生成';
-  if (!canEdit && !last) return null;
+  const retryable = canEdit && last && retryQuestion === message.id;
+  const showActions = retryable || !!message.interruption || editing || warning;
   return (
-    <div className="flex items-center justify-end gap-3 text-xs">
-      {!missing && last && !!question.content.trim() && (
+    <div
+      className={
+        'flex flex-wrap items-center justify-end gap-2 text-xs ' + (showActions ? '' : 'anx-message-actions')
+      }
+    >
+      {message.content && (
+        <button
+          type="button"
+          className="flex min-h-8 items-center gap-1"
+          title={copy}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(message.content);
+              setCopy('已复制');
+            } catch {
+              setWarning('复制失败，请选中文字手动复制。');
+            }
+          }}
+        >
+          <Copy size={14} />
+          {copy}
+        </button>
+      )}
+      {!editing && warning && <small role="alert">{warning}</small>}
+      {!missing && (!canEdit || retryable) && question?.role === 'user' && !!question.content.trim() && (
         <button
           type="button"
           className="flex min-h-8 items-center gap-1 opacity-80"
@@ -79,7 +108,7 @@ export function TurnActions({
       )}
       {editing && (
         <ReferenceDialog title="编辑并重发" onClose={() => setEditing(undefined)}>
-          <p className="mb-3 text-sm">修改后会作为新消息发送，保留原对话。</p>
+          <p className="mb-3 text-sm">修改后从这条问题开始新分支，保留原问题、回答和后续追问。</p>
           <MessageInput
             scope={message.id}
             value={text}
@@ -100,9 +129,11 @@ export function TurnActions({
             </label>
           )}
           {missing && <p>缺少原图或有多张图片，只重发文字。</p>}
-          {changed
-            ? <p role="alert">会话有新消息。修改已保留，请关闭窗口核对后，再打开这条问题继续。</p>
-            : warning && <p role="alert">{warning}</p>}
+          {changed ? (
+            <p role="alert">会话有新消息。修改已保留，请关闭窗口核对后，再打开这条问题继续。</p>
+          ) : (
+            warning && <p role="alert">{warning}</p>
+          )}
           <div className="mt-3 flex justify-end gap-4">
             <button
               type="button"
@@ -134,7 +165,7 @@ export function TurnActions({
                 if (!saved) setWarning('未能发送。修改仍在此处，关闭后可核对会话。');
               }}
             >
-              作为新消息发送
+              发送到新分支
             </button>
           </div>
         </ReferenceDialog>

@@ -7,6 +7,7 @@ import { lineCrop, ProofDiff, region } from '../reader/PdfOcrRegion';
 import { useOcrBatch, loadJob, type OcrBatch } from '../reader/pdfOcrBatch';
 import { cacheScope, completePages, readCache, writeCache } from '../reader/pdfOcrCache';
 import { defaultEngine, defaultKey } from '../reader/pdfOcrEngines';
+import { libraryStorageKey } from '../api/client';
 import { setSceneEnabled } from '../api/scenePermissions';
 
 vi.mock('../reader/pdfOcrCache', async (importOriginal) => ({
@@ -21,7 +22,7 @@ vi.mock('../reader/pdfOcrEngines', async (importOriginal) => ({
   useOcrEngines: () => ({
     engines: [
       { name: 'vision', label: '图像模型', scope: 'fixture' },
-      { name: 'local', label: '云库本机', scope: '' },
+      ...(localReady ? [{ name: 'rapid', label: 'RapidOCR · 云库本机', scope: 'rapid-fixture' }] : []),
     ],
     providers: { isFetching: false, isError: false, refetch: vi.fn() },
   }),
@@ -30,6 +31,7 @@ vi.mock('../reader/pdfOcrEngines', async (importOriginal) => ({
 const host = document.createElement('div');
 let root: ReturnType<typeof createRoot>;
 let batch: OcrBatch;
+let localReady = true;
 const book = { bookKey: 'sample', title: '样书', fileSha256: 'first' } as CloudBook;
 const machine = { lines: [{ text: 'A🙂甲', box: [0.1, 0.2, 0.9, 0.3] as [number, number, number, number] }] };
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
@@ -62,6 +64,7 @@ const button = (name: string) =>
   Array.from(host.querySelectorAll('button')).find((b) => b.textContent === name);
 
 beforeEach(() => {
+  localReady = true;
   localStorage.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(host);
@@ -96,7 +99,9 @@ it('validates restored jobs, bounded crops and Unicode comparison ranges', () =>
 
 it('binds cached pages and pending tasks to the exact edition, preserves defaults on a per-library key', async () => {
   expect(cacheScope(book)).not.toBe(cacheScope({ ...book, fileSha256: 'next' }));
-  expect(defaultEngine()).toBe('local');
+  expect(defaultEngine()).toBe('rapid');
+  localStorage.setItem(defaultKey(), 'local');
+  expect(defaultEngine()).toBe('rapid');
   localStorage.setItem(defaultKey(), 'vision');
   await render();
   expect(batch.name).toBe('vision');
@@ -112,6 +117,54 @@ it('binds cached pages and pending tasks to the exact edition, preserves default
   ask.mockReturnValueOnce(false);
   await act(async () => batch.resume());
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('never selects a remote engine when the local model is missing, even with cached results', async () => {
+  localReady = false;
+  localStorage.setItem(defaultKey(), 'local');
+  await render('first', undefined, true);
+  expect(batch.name).toBe('rapid');
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="识别服务"]')!;
+  expect(select.value).toBe('rapid');
+  expect([...select.options].map((e) => e.value)).toEqual(['rapid', 'vision']);
+  expect(button('重新识别本页')?.disabled).toBe(true);
+  expect(host.querySelector('a[href="/settings?section=ocr#rapidocr"]')).toBeTruthy();
+  expect(host.querySelector('textarea')?.value).toBe('A🙂甲');
+  await act(async () => batch.run([1, 2]));
+  act(() => batch.setArea(region(1, [0.1, 0.1, 0.7, 0.5])));
+  await act(async () => batch.run([1]));
+  expect(ask).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(writeCache).not.toHaveBeenCalled();
+});
+
+it('keeps the pages and exact crop of a retired local job until the user confirms RapidOCR', async () => {
+  localReady = false;
+  localStorage.setItem(defaultKey(), 'vision');
+  const key = libraryStorageKey('draft.' + JSON.stringify(['pdf-batch', book.bookKey, 'first']));
+  const area = region(1, [0.1, 0.2, 0.5, 0.6]);
+  localStorage.setItem(key, JSON.stringify({ engine: 'local', pages: [1], total: 1, failed: true, area }));
+  await render('first', undefined, true);
+  expect(batch.pending).toMatchObject({ engine: 'rapid', pages: [1], area });
+  expect(button('重试失败页')?.disabled).toBe(true);
+  await act(async () => batch.resume());
+  expect(ask).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+  localReady = true;
+  await render('first', undefined, true);
+  ask.mockReturnValueOnce(false);
+  await act(async () => batch.resume());
+  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/RapidOCR.*第 1 页框选区域/));
+  expect(fetcher).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(response(machine));
+  await act(async () => batch.resume());
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+    engine: 'rapid',
+    scope: 'rapid-fixture',
+    area: [0.1, 0.2, 0.5, 0.6],
+  });
+  expect(batch.pending).toBeUndefined();
 });
 
 it('skips complete and corrected pages before confirmation and retries isolated errors only', async () => {

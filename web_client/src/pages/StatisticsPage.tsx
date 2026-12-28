@@ -1,3 +1,4 @@
+import { notify } from '../components/Notifications';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { StatisticsDashboard } from '../components/StatisticsDashboard';
 import { ReadingTimeEditor, exactDuration } from '../components/ReadingTimeEditor';
@@ -79,7 +80,6 @@ export function StatisticsPage() {
   });
 
   const [detail, setDetail] = useState<CloudBook | null>(null);
-  const [message, setMessage] = useState('');
   const groups = useQuery({ queryKey: ['groups'], queryFn: api.listGroups, enabled: !!detail });
   const tags = useQuery({ queryKey: ['tags'], queryFn: api.listTags, enabled: !!detail });
   type Receipt = { seq: number; removed: Record<string, number> };
@@ -373,11 +373,6 @@ export function StatisticsPage() {
         </button>
       </header>
 
-      {message && (
-        <button className="p-2 text-sm" role="status" onClick={() => setMessage('')}>
-          {message} · 关闭
-        </button>
-      )}
       {deleteTimeMut.isError && (
         <p role="alert" className="p-2 text-sm">
           {deleteTimeMut.error instanceof ApiError && deleteTimeMut.error.status === 409
@@ -842,7 +837,7 @@ export function StatisticsPage() {
           open={() => navigate('/read/' + encodeURIComponent(detail.bookKey))}
           close={() => setDetail(null)}
           done={(msg) => {
-            setMessage(msg);
+            notify(msg);
             setDetail(null);
             for (const key of ['books', 'book', 'groups', 'tags', 'notes', 'statistics'])
               void queryClient.invalidateQueries({ queryKey: [key] });

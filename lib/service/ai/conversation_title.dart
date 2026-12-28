@@ -21,7 +21,8 @@ abstract final class ConversationTitle {
       .toString();
 
   static String _question(AiChatHistoryEntry entry) {
-    final message = entry.messages.whereType<HumanChatMessage>().firstOrNull;
+    final message =
+        entry.selectedMessages.whereType<HumanChatMessage>().firstOrNull;
     if (message == null) return '';
     final lines =
         const LineSplitter().convert(chatMessageDisplayContent(message));
@@ -48,7 +49,7 @@ abstract final class ConversationTitle {
 
   static List<ChatMessage> prompt(AiChatHistoryEntry entry) {
     final question = _short(_question(entry), 200);
-    final first = entry.messages.whereType<AIChatMessage>().firstOrNull;
+    final first = entry.selectedMessages.whereType<AIChatMessage>().firstOrNull;
     if (question.isEmpty || first == null) return const [];
     final answer = _short(_answer(first.content), 240);
     if (answer.isEmpty) return const [];

@@ -53,11 +53,12 @@ void main() {
       await t.ensureVisible(control);
       await t.pumpAndSettle();
       expect(control.hitTestable(), findsOneWidget);
-      await t.tap(control);
+      expect(t.widget<Slider>(control).min, 20);
+      await t.tapAt(t.getTopLeft(control) + const Offset(2, 20));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       final savedWidth = Prefs().prefs.getInt('comicDefaultWidth');
-      expect(savedWidth, isNotNull);
+      expect(savedWidth, 20);
       await t.pumpWidget(const SizedBox());
       await t.pumpWidget(
         MaterialApp(

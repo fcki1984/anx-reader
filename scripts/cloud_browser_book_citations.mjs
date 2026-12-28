@@ -96,7 +96,7 @@ export async function checkBookCitations({
         document.querySelector('iframe').contentWindow.reader.view.lastLocation.tocItem?.label === name,
       name,
     );
-    await title('书内 AI 伴读').click();
+    await title('书内 AI 对话').click();
     await wait(() => ai.isEnabled());
   }
   async function send(label, question, target = source) {
@@ -120,7 +120,7 @@ export async function checkBookCitations({
   const modelLong = JSON.stringify(calls.at(-1).messages);
   console.log('Third chapter', long.chapterTitle, long.chapterText?.length, long.chapterText?.slice(0, 20));
   await chapter('Second');
-  const tools = page.locator('.anx-chat-tools details summary').first();
+  const tools = page.locator('summary[aria-label^="工具"]').first();
   async function selectSource(name) {
     await tools.click();
     await page.locator('summary').filter({ hasText: '本轮另选可检索的书' }).click();

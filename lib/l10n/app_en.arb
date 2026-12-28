@@ -36,7 +36,7 @@
   "cloudDeviceNameLength": "Use a device name of 1 to 80 characters.",
   "cloudServicesTitle": "Cloud services",
   "ttsReviewDestination": "The cloud voice service has changed. Check the address before choosing where to read aloud. Cloud speech sends the text to this address through your library.",
-  "cloudServicesManaged": "Managed by the cloud library. Edit models under Settings → AI and other providers under Settings → Services on the web. Choose local settings under Sync → Cloud services on this device.",
+  "cloudServicesManaged": "Use the cloud library’s models. Edit them on the web under Settings → AI settings → AI services → Models by task. Switch to local settings under Sync → Cloud services on this device.",
   "cloudServicesAbout": "Enabled sync groups follow the services set up in the web app. Keys stay on the server. You can use local settings for any service.",
   "cloudServicesInfo": "Using a service sends the relevant text, images or search terms through this library to the address shown. Sync never enables automatic calls or web access. Requests pause if you sign out or pause sync.",
   "cloudServicesPreview": "Preview cloud settings",
@@ -389,7 +389,7 @@
   "aiCatalogAdd": "Add models",
   "aiCatalogAddCount": "Add ({count})",
   "aiCatalogManual": "Model IDs, one per line",
-  "aiCloudRecommended": "Cloud library recommendation",
+  "aiCloudTaskDefault": "Follow cloud default",
   "aiCatalogFilter": "Filter models",
   "aiCatalogMissing": "Enter an API URL and enable an API key first.",
   "aiCatalogNoResults": "No matching models",
@@ -2621,6 +2621,51 @@
   "syncPreferenceOldAi": "Previously shared model choices, personas and prompts. The full group adds the selected role and more task preferences.",
   "syncPreferenceEnableGroup": "Sync full group",
   "syncPreferenceDisableGroup": "Stop syncing this group",
+  "syncPrefWaiting": "Waiting for download {count}",
+  "@syncPrefWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncPrefChoices": "Choose a version {count}",
+  "@syncPrefChoices": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncPrefFailed": "Failed {count}",
+  "@syncPrefFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncPrefBlocked": "Needs attention {count}",
+  "@syncPrefBlocked": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncPrefApplyAfterDownload": "Settings apply automatically after the original is downloaded and verified.",
+  "syncPrefUnmatched": "No matching edition in this library. Check the library, then sync again.",
+  "syncPrefDeleted": "This edition is marked as deleted. Settings are on hold.",
+  "syncPrefDuplicate": "Several books match this edition. Check the copies before applying settings.",
+  "syncPrefUnverified": "The original has not passed verification. Check the edition and try again.",
+  "syncPrefViewEdition": "View matching edition",
+  "syncPrefMissingFont": "Font unavailable on this device. Install it, then sync again.",
+  "syncPrefMissingImage": "The background is unavailable. Check your reading backgrounds and sync again.",
+  "syncPrefMissingModel": "This service or model is unavailable on this device. Check its settings, then sync again.",
+  "syncPrefMissingRole": "The selected role is unavailable. Check your custom roles and sync again.",
+  "syncPrefWordSpacing": "Word spacing",
+  "syncPrefOn": "On",
+  "syncPrefOff": "Off",
   "syncPreferenceMissing": "A matching service, model, font or book is unavailable. Check your cloud settings and local content, then sync again.",
   "syncPreferenceConflict": "Different versions on your devices",
   "syncOutlineReview": "Books with a different chapter rule",

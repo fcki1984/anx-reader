@@ -32,9 +32,12 @@ export interface Pending extends ReadingWrite {
 type Sender = (url: string, init: RequestInit) => Promise<unknown>;
 
 function operationId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(
+    '',
+  );
 }
 export const readingTab = operationId();
+export const inspectProgressEvent = 'anx:inspect-progress';
 export const resolvedProgressEvent = 'anx:resolved-progress';
 export const noteReceiptEvent = 'anx:note-receipt';
 export const outboxEvent = 'anx:reading-outbox';
@@ -50,12 +53,117 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
   const prefix = () => (scope() ? scope() + ':' : undefined);
 
   const progressVersions = new Map<string, { progressHlc: string; serverSeq: number }>();
-  function observeProgress(key: string, receipt: ProgressReceipt) {
+  type Position = Pick<ProgressReceipt, 'lastReadPosition' | 'readingPercentage'>;
+  // Only the primary reader subscribes. A preview or background GET never
+  // opens a book or moves its local position.
+  let reading:
+    | {
+        id: string;
+        title?: string;
+        position: Position;
+        beforeFirstPage?: ProgressReceipt;
+        accepts?: (position: string) => boolean;
+      }
+    | undefined;
+  function trackReading(key: string, initial: ProgressReceipt) {
+    const current = {
+      id: prefix() + key,
+      title: initial.title,
+      position: { lastReadPosition: initial.lastReadPosition, readingPercentage: initial.readingPercentage },
+    };
+    reading = current;
+    rememberVersion(key, initial);
+    return () => {
+      if (reading === current) reading = undefined;
+    };
+  }
+  function markPosition(
+    key: string,
+    position: Position,
+    options?: {
+      first?: boolean;
+      accepts?: (remote: string) => boolean;
+    },
+  ) {
+    if (reading?.id !== prefix() + key || !position.lastReadPosition) return;
+    if (options?.accepts) reading.accepts = options.accepts;
+    if (options?.first && reading.position.lastReadPosition) return;
+    reading.position = position;
+    if (reading.beforeFirstPage) {
+      const delayed = reading.beforeFirstPage;
+      delete reading.beforeFirstPage;
+      observeProgress(key, delayed);
+    }
+  }
+
+  function rememberVersion(key: string, receipt: ProgressReceipt) {
     if (!receipt.progressHlc || !prefix()) return;
     const scopedKey = prefix() + key;
     const serverSeq = receipt.serverSeq ?? 0;
     if ((progressVersions.get(scopedKey)?.serverSeq ?? 0) <= serverSeq)
       progressVersions.set(scopedKey, { serverSeq, progressHlc: receipt.progressHlc });
+  }
+
+  // SSE and reconnect GETs pass through the same gate. A different cloud
+  // position is evidence for a choice, not permission to rebase a local write.
+  function observeProgress(key: string, receipt: ProgressReceipt) {
+    const start = prefix();
+    if (!start || !receipt.progressHlc) return;
+    const version = progressVersions.get(start + key);
+    if (version && (receipt.serverSeq ?? 0) < version.serverSeq) return;
+    if (
+      reading?.id !== start + key ||
+      receipt.progressHlc === version?.progressHlc ||
+      !receipt.lastReadPosition ||
+      !Number.isFinite(receipt.readingPercentage) ||
+      (reading.accepts && !reading.accepts(receipt.lastReadPosition))
+    ) {
+      rememberVersion(key, receipt);
+      return;
+    }
+    const { lastReadPosition, readingPercentage, progressHlc, serverSeq } = receipt;
+    const local = reading.position;
+    // A brand new book can receive another device's progress before its
+    // own first page has rendered. Do not silently adopt that write base.
+    if (!local.lastReadPosition) {
+      if ((reading.beforeFirstPage?.serverSeq ?? 0) <= (serverSeq ?? 0)) reading.beforeFirstPage = receipt;
+      return;
+    }
+    try {
+      const row = pending().find((r) => r.kind === 'progress' && r.key === key);
+      if (
+        row?.conflict &&
+        (row.conflict.progressHlc === progressHlc || (row.conflict.serverSeq ?? 0) > (serverSeq ?? 0))
+      )
+        return;
+      if (local.lastReadPosition !== lastReadPosition) {
+        const created = Date.now();
+        const entry: Pending = {
+          id: operationId(),
+          kind: 'progress',
+          key,
+          created,
+          sourceTab: readingTab,
+          body: { ...row?.body, ...local, readAt: new Date(created).toISOString() },
+          conflict: {
+            title: receipt.title ?? reading.title,
+            lastReadPosition,
+            readingPercentage,
+            progressHlc,
+            serverSeq,
+          },
+        };
+        localStorage.setItem(start + entry.id, JSON.stringify(entry));
+        if (row && stillPending(start, row)) localStorage.removeItem(start + row.id);
+        changed();
+      } else if (row?.conflict && local.lastReadPosition === lastReadPosition && stillPending(start, row)) {
+        discard(row.id);
+      }
+      rememberVersion(key, receipt);
+    } catch {
+      // Preserve the old write base if even saving the choice failed.
+      storageWarning();
+    }
   }
 
   function pending() {
@@ -159,15 +267,25 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
 
   function acknowledgeProgress(start: string, item: Pending, response: unknown, useCloud = false) {
     const receipt = response as ProgressReceipt | null;
-    if (!receipt || typeof receipt.lastReadPosition !== 'string' ||
-        !Number.isFinite(receipt.readingPercentage) || !receipt.progressHlc) {
+    if (
+      !receipt ||
+      typeof receipt.lastReadPosition !== 'string' ||
+      !Number.isFinite(receipt.readingPercentage) ||
+      !receipt.progressHlc
+    ) {
       throw new Error('云端未确认阅读位置');
     }
     const { title, lastReadPosition, readingPercentage, progressHlc } = receipt;
     // A successful HTTP response also carries the winning position when a
     // delayed write lost. Keep both versions across reloads until chosen.
     if (!useCloud && lastReadPosition !== item.body?.lastReadPosition) {
-      const conflict = { title, lastReadPosition, readingPercentage, progressHlc };
+      const conflict = {
+        title,
+        lastReadPosition,
+        readingPercentage,
+        progressHlc,
+        serverSeq: receipt.serverSeq,
+      };
       try {
         localStorage.setItem(start + item.id, JSON.stringify({ ...item, conflict }));
       } catch (error) {
@@ -177,13 +295,16 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
       changed('progress');
       return false;
     }
-    observeProgress(item.key, receipt);
+    rememberVersion(item.key, receipt);
+    if (item.conflict) markPosition(item.key, { lastReadPosition, readingPercentage });
     localStorage.removeItem(start + item.id);
     changed('progress');
     if (item.conflict) {
-      window.dispatchEvent(new CustomEvent(resolvedProgressEvent, {
-        detail: { bookKey: item.key, lastReadPosition, readingPercentage },
-      }));
+      window.dispatchEvent(
+        new CustomEvent(resolvedProgressEvent, {
+          detail: { bookKey: item.key, lastReadPosition, readingPercentage },
+        }),
+      );
     }
     return true;
   }
@@ -193,12 +314,17 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
     if (!start || !item.conflict || item.kind !== 'progress' || !stillPending(start, item)) return;
     const url = '/api/books/' + encodeURIComponent(item.key);
     const local = choice === 'local';
-    const response = await send(local ? url + '/progress' : url, local ? {
-      method: 'PATCH',
-      headers: { 'X-Anx-Operation': item.id, 'X-Anx-Tab': readingTab },
-      body: JSON.stringify({ ...item.body, resolveProgressHlc: item.conflict.progressHlc }),
-      signal: AbortSignal.timeout(15000),
-    } : { method: 'GET', signal: AbortSignal.timeout(15000) });
+    const response = await send(
+      local ? url + '/progress' : url,
+      local
+        ? {
+            method: 'PATCH',
+            headers: { 'X-Anx-Operation': item.id, 'X-Anx-Tab': readingTab },
+            body: JSON.stringify({ ...item.body, resolveProgressHlc: item.conflict.progressHlc }),
+            signal: AbortSignal.timeout(15000),
+          }
+        : { method: 'GET', signal: AbortSignal.timeout(15000) },
+    );
     if (!stillPending(start, item)) return;
     if (!acknowledgeProgress(start, item, response, !local))
       throw new Error('云端位置又有变化，请重新选择。');
@@ -244,9 +370,15 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
           if (item.kind === 'progress' && item.sourceTab === readingTab) {
             const receipt = response as ProgressReceipt;
             if (receipt?.progressHlc && receipt.lastReadPosition === item.body?.lastReadPosition) {
-              observeProgress(item.key, receipt);
-              const next = pending().find(r => r.kind === 'progress' && r.key === item.key &&
-                r.sourceTab === readingTab && !r.conflict && r.body?.baseProgressHlc === item.body?.baseProgressHlc);
+              rememberVersion(item.key, receipt);
+              const next = pending().find(
+                (r) =>
+                  r.kind === 'progress' &&
+                  r.key === item.key &&
+                  r.sourceTab === readingTab &&
+                  !r.conflict &&
+                  r.body?.baseProgressHlc === item.body?.baseProgressHlc,
+              );
               if (next && stillPending(start, next)) {
                 next.body = { ...next.body, baseProgressHlc: receipt.progressHlc };
                 localStorage.setItem(start + next.id, JSON.stringify(next));
@@ -315,7 +447,8 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
     if (write.kind === 'notes' && write.body?.type === 'thought') {
       entry.body = { ...write.body, clientThoughtId: operationId() };
     }
-    if (write.kind === 'notes' || write.kind === 'edit' || write.original?.type === 'bookmark') entry.unsent = true;
+    if (write.kind === 'notes' || write.kind === 'edit' || write.original?.type === 'bookmark')
+      entry.unsent = true;
     if (write.body?.branch) {
       const count = Object.keys(write.body.branch).length;
       if (count && !window.confirm('这条想法下的 ' + count + ' 条回复也会移除，10 秒内可撤销。继续吗？'))
@@ -323,15 +456,30 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
       entry.notBefore = Date.now() + 10000;
     }
     try {
+      if (
+        entry.kind === 'progress' &&
+        typeof entry.body?.lastReadPosition === 'string' &&
+        Number.isFinite(entry.body.readingPercentage)
+      ) {
+        markPosition(entry.key, {
+          lastReadPosition: entry.body.lastReadPosition,
+          readingPercentage: Number(entry.body.readingPercentage),
+        });
+      }
       const earlier =
         entry.kind === 'progress'
           ? pending().filter((r) => r.kind === 'progress' && r.key === entry.key)
           : [];
       if (entry.kind === 'progress') {
         const conflict = earlier.find((row) => row.conflict);
-        if (conflict) return conflict.id;
+        if (conflict) {
+          if (!entry.body?.lastReadPosition || !Number.isFinite(entry.body.readingPercentage))
+            return conflict.id;
+          entry.conflict = conflict.conflict;
+        }
         entry.sourceTab = readingTab;
-        const baseProgressHlc = earlier.at(-1)?.body?.baseProgressHlc ?? progressVersions.get(start + entry.key)?.progressHlc;
+        const baseProgressHlc =
+          earlier.at(-1)?.body?.baseProgressHlc ?? progressVersions.get(start + entry.key)?.progressHlc;
         entry.body = { readAt: new Date(created).toISOString(), baseProgressHlc, ...entry.body };
       }
       if (entry.kind === 'reading-time') entry.body = { ...entry.body, idempotencyKey: 'web-time-' + id };
@@ -345,7 +493,7 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
     }
     changed();
     if (entry.notBefore) window.setTimeout(() => void flush(), Math.max(1, entry.notBefore - Date.now() + 1));
-    void flush();
+    if (!entry.conflict) void flush();
     return id;
   }
   async function save(write: ReadingWrite) {
@@ -357,5 +505,18 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
     return flush();
   }
 
-  return { save, saveWithId, flush, retry, pending, discard, rejected, reviseMark, resolveProgress, observeProgress };
+  return {
+    save,
+    saveWithId,
+    flush,
+    retry,
+    pending,
+    discard,
+    rejected,
+    reviseMark,
+    resolveProgress,
+    observeProgress,
+    trackReading,
+    markPosition,
+  };
 }

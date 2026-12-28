@@ -1,7 +1,7 @@
 import { act, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useComicGestures } from '../reader/useComicGestures';
+import { stripBookmark, useComicGestures } from '../reader/useComicGestures';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -135,7 +135,8 @@ it('a second finger takes over even when pinch ends at original scale', () => {
     pointer('down', 270);
     pointer('down', 150, 2);
     pointer('move', 200, 2);
-    pointer('up', 200, 2);
+    pointer('move', 150, 2);
+    pointer('up', 150, 2);
     pointer('move', 40);
     pointer('up', 40);
     wait(350);
@@ -150,4 +151,39 @@ it('a second finger takes over even when pinch ends at original scale', () => {
   } finally {
     close();
   }
+});
+
+it('pinching to 25% still allows swiping to the next page and double tapping to reset', () => {
+  const { el, turn, pointer, tap, wait, close } = reader();
+  try {
+    pointer('down', 320);
+    pointer('down', 80, 2);
+    pointer('move', 300, 2);
+    pointer('up', 300, 2);
+    pointer('up', 320);
+    expect(el.dataset.zoom).toBe('0.25');
+    pointer('down', 330);
+    pointer('move', 140);
+    pointer('up', 140);
+    wait(250);
+    expect(turn.mock.calls).toEqual([[1]]);
+    tap(200);
+    tap(200);
+    expect(el.dataset.zoom).toBe('1');
+  } finally {
+    close();
+  }
+});
+
+it('keeps the same image point when zoom recycles more than a screen of strip tiles', () => {
+  const focus = { page: 17, fraction: 0.9, y: 417 };
+  const small = stripBookmark(focus, () => 29);
+  expect(small.page).toBe(3);
+  expect((focus.page - small.page + focus.fraction - small.fraction) * 29).toBeCloseTo(417);
+  const reset = stripBookmark(focus, () => 117);
+  expect(reset.page).toBe(14);
+  expect((focus.page - reset.page + focus.fraction - reset.fraction) * 117).toBeCloseTo(417);
+  expect(stripBookmark({ ...focus, page: 2 }, () => 29)).toMatchObject({ page: 1, fraction: 0 });
+  expect(stripBookmark({ ...focus, y: 160 }, (n) => n === 17 ? 100 : 140))
+    .toMatchObject({ page: 16, fraction: 0.5 });
 });

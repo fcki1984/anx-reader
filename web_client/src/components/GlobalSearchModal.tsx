@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BookOpen, FileText, RefreshCw, Search, Sparkles, StickyNote, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { api, libraryUrl } from '../api/client';
+import { api, bookCoverUrl, libraryUrl } from '../api/client';
 import type { SearchHit } from '../api/types';
 import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
@@ -418,6 +418,16 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                     className="mb-2 block w-full rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-3 text-left"
                   >
                     <span className="flex min-w-0 items-center gap-2">
+                      {h.entityType === 'book' && h.coverSha256 && (
+                        <img
+                          key={h.coverSha256}
+                          src={bookCoverUrl(h)}
+                          alt=""
+                          loading="lazy"
+                          className="h-10 w-7 shrink-0 rounded object-cover"
+                          onError={(event) => { event.currentTarget.hidden = true; }}
+                        />
+                      )}
                       <span className="flex shrink-0 items-center gap-1 text-xs text-[var(--anx-primary)]">
                         <Icon size={14} />
                         {label}

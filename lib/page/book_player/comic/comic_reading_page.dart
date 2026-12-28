@@ -29,7 +29,7 @@ _Mode get _preferredMode =>
     _Mode.values.asNameMap()[Prefs().prefs.getString(_defaultMode)] ??
     _Mode.ltr;
 int get _preferredWidth =>
-    (Prefs().prefs.getInt(_defaultWidth) ?? 100).clamp(60, 100);
+    (Prefs().prefs.getInt(_defaultWidth) ?? 100).clamp(20, 100);
 _Layout _layout(String key) {
   final names = _Layout.values.asNameMap();
   final prefs = Prefs().prefs;
@@ -93,7 +93,7 @@ class _ComicSettingsState extends State<ComicSettings> {
     final mode =
         _Mode.values.asNameMap()[prefs.getString(modeKey)] ?? _preferredMode;
     final width =
-        (_pending ?? prefs.getInt(widthKey) ?? _preferredWidth).clamp(60, 100);
+        (_pending ?? prefs.getInt(widthKey) ?? _preferredWidth).clamp(20, 100);
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         child: Column(
@@ -202,9 +202,9 @@ class _ComicSettingsState extends State<ComicSettings> {
                 Text('$width%')
               ]),
               Slider(
-                  min: 60,
+                  min: 20,
                   max: 100,
-                  divisions: 40,
+                  divisions: 80,
                   value: width.toDouble(),
                   onChanged: (v) => setState(() => _pending = v.round()),
                   onChangeEnd: (v) {
@@ -271,7 +271,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
     _mode = _Mode.values.asNameMap()[Prefs().prefs.getString(_modeKey)] ??
         _preferredMode;
     _width =
-        (Prefs().prefs.getInt(_widthKey) ?? _preferredWidth).clamp(60, 100);
+        (Prefs().prefs.getInt(_widthKey) ?? _preferredWidth).clamp(20, 100);
     _pageLayout = _layout(_layoutFor(widget.book));
   }
 

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="frame-src blob: about:">
   <title>Anx Reader Frame</title>
   <style>
     html {
@@ -59,6 +60,15 @@
   <script>
     (function () {
       const params = new URLSearchParams(window.location.search);
+      // Foliate's native option would give a chapter the library's origin.
+      // Web books never receive that permission, even from a saved frame URL.
+      if (params.has('style')) {
+        const style = JSON.parse(params.get('style'));
+        if (style?.allowScript) {
+          params.set('style', JSON.stringify({ ...style, allowScript: false }));
+          history.replaceState(null, '', location.pathname + '?' + params);
+        }
+      }
       const frameToken = params.get('frameToken') || '';
       const pendingHostCalls = new Map();
       let hostCallSeq = 0;
@@ -417,6 +427,10 @@
         // push history only after navigation. Initial restore is already over.
         history.addEventListener('pushstate', ({ detail }) => reportProgress(detail));
       }
+
+      let exercises;
+      window.__anxEnableExercises = () => exercises ??= import('/book-interactions.js')
+        .then(({ enableExercises }) => enableExercises(window.reader.view));
 
       let frameLoaded = false;
       const origCallHandler = window.flutter_inappwebview.callHandler;

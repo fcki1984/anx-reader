@@ -32,6 +32,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:langchain_core/chat_models.dart';
+import 'package:uuid/uuid.dart';
 
 part 'ai_chat.g.dart';
 
@@ -62,12 +63,24 @@ class AiChat extends _$AiChat {
     if (entry.messageParents.isEmpty) return true;
     final tip = _tip ?? entry.messages.length - 1;
     if (tip < 0 || tip >= entry.messages.length) return false;
-    final question = entry.messageParents[tip] ?? tip - 1;
+    if (!entry.completed &&
+        entry.interruption == null &&
+        entry.messages.last is AIChatMessage) {
+      return false;
+    }
     return entry.messages[tip] is AIChatMessage &&
-        question >= 0 &&
-        entry.messages[question] is HumanChatMessage &&
-        (entry.completed ||
-            entry.interruption != null && tip == entry.messages.length - 1);
+        questionBefore(entry, tip) != null;
+  }
+
+  static int? questionBefore(AiChatHistoryEntry entry, int answer) {
+    for (var i = entry.messageParents[answer] ?? answer - 1;
+        i >= 0;
+        i = entry.messageParents[i] ?? i - 1) {
+      final m = entry.messages[i];
+      if (m is HumanChatMessage) return i;
+      if (AiChatHistoryEntry.visible(m)) break;
+    }
+    return null;
   }
 
   bool selectBranch(AiChatHistoryEntry entry, int tip) {
@@ -78,13 +91,31 @@ class AiChat extends _$AiChat {
         !entry.branchTips.contains(tip)) {
       return false;
     }
-    _selected[entry.id] = entry.messageVersions[tip];
+    final version = entry.messageVersions[tip];
+    _selected[entry.id] = version;
     _tip = tip;
     _branchChanged = false;
     _revision++;
     _forgetBranch(entry.id);
+    if (entry.completed || entry.interruption != null) {
+      unawaited(_saveSelection(entry.id, version));
+    }
     ref.notifyListeners();
     return true;
+  }
+
+  Future<void> _saveSelection(String id, String version) async {
+    final saved = await ref
+        .read(aiHistoryProvider.notifier)
+        .setActiveTip(id, version)
+        .catchError((Object _) => false);
+    if (_selected[id] != version) return;
+    if (saved) {
+      _selected.remove(id);
+    } else if (id == _currentSessionId && !isReplying) {
+      _branchChanged = true;
+      ref.notifyListeners();
+    }
   }
 
   void _forgetBranch(String id) {
@@ -96,7 +127,7 @@ class AiChat extends _$AiChat {
 
   void _restoreBranch(AiChatHistoryEntry entry) {
     final selection = _selected[entry.id];
-    _tip = null;
+    _tip = entry.activeTip;
     _branchChanged = false;
     if (selection == null) return;
     final tips = entry.branchTips;
@@ -287,6 +318,7 @@ class AiChat extends _$AiChat {
   @override
   FutureOr<List<ChatMessage>> build() async {
     ref.onDispose(_suggestions.clearAll);
+    ref.onDispose(_selected.clear);
     _switchSession(null);
     ref.listen(aiHistoryProvider, (previous, next) {
       final id = _currentSessionId;
@@ -299,14 +331,25 @@ class AiChat extends _$AiChat {
           after == null ||
           before.messages.length != live.length ||
           (listEquals(before.messages, after.messages) &&
-              mapEquals(before.messageParents, after.messageParents))) {
+              mapEquals(before.messageParents, after.messageParents) &&
+              mapEquals(before.branchIds, after.branchIds) &&
+              before.activeTip == after.activeTip)) {
         return;
       }
 
       _revision++;
       if (before.messageParents.isNotEmpty || after.messageParents.isNotEmpty) {
-        if (before.messages.isNotEmpty) {
-          _selected.putIfAbsent(id, () => before.messageVersions.last);
+        if (before.messages.isNotEmpty && after.activeTip == null) {
+          _selected.putIfAbsent(
+              id,
+              () => before.messageVersions[
+                  before.activeTip ?? before.messages.length - 1]);
+        }
+        if (after.activeTip != null &&
+            !_selected.containsKey(id) &&
+            (after.fieldUpdates['activeTip'] ?? 0) >
+                (before.fieldUpdates['activeTip'] ?? 0)) {
+          _forgetBranch(id);
         }
         _restoreBranch(after);
       }
@@ -350,6 +393,7 @@ class AiChat extends _$AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
+    int? sourceQuestion,
     bool allowCompaction = false,
     Book? memoryBook,
     Set<String> selectedMemories = const {},
@@ -394,33 +438,40 @@ class AiChat extends _$AiChat {
             : ChatMessage.humanText(message);
 
     final previous = state.valueOrNull ?? const <ChatMessage>[];
-    final branched = entry != null && entry.messageParents.isNotEmpty;
+    final fork = isRegenerate || sourceQuestion != null;
+    final branched = entry != null && (entry.messageParents.isNotEmpty || fork);
     final tip = _tip ?? previous.length - 1;
     if (_branchChanged ||
+        (fork && entry == null) ||
         (branched &&
             (previous.length != entry.messages.length ||
                 !entry.branchTips.contains(tip) ||
                 !canContinue(entry)))) {
       return Stream.error(StateError('Branch changed or still pending'));
     }
-    // A regenerated answer to a branched question is a new sibling. When a
-    // stopped request is retried, replace only its unfinished checkpoint.
-    final retry = branched && isRegenerate;
-    final replaceCheckpoint =
-        retry && !entry.completed && tip == previous.length - 1;
-    final parent = retry ? entry.messageParents[tip] ?? tip - 1 : tip;
-    final retained = previous.length - (replaceCheckpoint ? 1 : 0);
+    // Keep every prior message, including the first answer and interrupted
+    // alternatives. The model sees only the ancestors of the chosen question.
+    final edges = entry?.messageParents ?? const <int, int>{};
+    final question =
+        sourceQuestion ?? (isRegenerate ? questionBefore(entry!, tip) : null);
+    if (fork &&
+        (question == null ||
+            !activePath(previous.length, edges, tip: tip).contains(question) ||
+            previous[question] is! HumanChatMessage)) {
+      return Stream.error(StateError('Question changed'));
+    }
+    final historyTip = question == null ? tip : edges[question] ?? question - 1;
+    final parent = isRegenerate ? question! : historyTip;
+    final retained = previous.length;
     final messages = [
-      ...previous.take(retained),
-      if (!retry) humanMessage,
+      ...previous,
+      if (!isRegenerate) humanMessage,
     ];
-    final pathHistory = branched
-        ? [
-            for (final i in activePath(previous.length, entry.messageParents,
-                tip: retry ? entry.messageParents[parent] ?? parent - 1 : tip))
-              previous[i]
-          ]
+    final history = branched
+        ? activePath(previous.length, edges, tip: historyTip)
+            .map((i) => previous[i])
         : previous;
+    final pathHistory = AiChatHistoryEntry.forContext(history).toList();
     final thisBranch = [...pathHistory, humanMessage];
 
     // Check the minimum required input before saving a draft or queuing any
@@ -435,7 +486,6 @@ class AiChat extends _$AiChat {
             ChatPins(sessionId).protect(thisBranch, [humanMessage], window, 0);
         window.fit(required);
       } on AiContextTooLong catch (error, stack) {
-        if (isRegenerate && entry != null) loadHistoryEntry(entry);
         return Stream.error(error, stack);
       }
     }
@@ -468,7 +518,15 @@ class AiChat extends _$AiChat {
       customTags: entry?.customTags,
       pinned: entry?.pinned ?? false,
       archived: entry?.archived ?? false,
-      fieldUpdates: entry?.fieldUpdates ?? const {},
+      fieldUpdates: {
+        ...?entry?.fieldUpdates,
+        if (branched) 'activeTip': _nextTipStamp(entry),
+      },
+      activeTip: branched ? updatedMessages.length - 1 : null,
+      branchIds: {
+        ...?entry?.branchIds,
+        if (fork) retained: const Uuid().v4(),
+      },
       evidence: {
         if (entry != null)
           for (final pair in entry.evidence.entries)
@@ -478,10 +536,7 @@ class AiChat extends _$AiChat {
         if (entry != null)
           for (final pair in entry.sentAt.entries)
             if (pair.key < retained) pair.key: pair.value,
-        if (!isRegenerate)
-          messages.length - 1: now
-        else if (!retry && entry?.sentAt[messages.length - 1] != null)
-          messages.length - 1: entry!.sentAt[messages.length - 1]!,
+        if (!isRegenerate) messages.length - 1: now,
       },
       usage: {
         if (entry != null)
@@ -508,7 +563,7 @@ class AiChat extends _$AiChat {
       SearchAgent.delegates.forget(sessionId);
       _pendingParents[sessionId] = draftEntry.messageParents;
     }
-    state = AsyncData(retry ? updatedMessages : messages);
+    state = AsyncData(isRegenerate ? updatedMessages : messages);
 
     Stream<List<ChatMessage>> run() async* {
       final job = _jobs[sessionId] ?? _ReplyJob(route);
@@ -712,7 +767,7 @@ class AiChat extends _$AiChat {
             }
             if (!isRegenerate) {
               unawaited(MemoryBackground.schedule(
-                  sessionId, completedEntry.messages));
+                  sessionId, [...thisBranch, updatedMessages.last]));
             }
             if (allowCompaction && replyProvider != null) {
               unawaited(ConversationCompaction(sessionId, replyProvider!, [
@@ -763,6 +818,12 @@ class AiChat extends _$AiChat {
   void clear() {
     _switchSession(null);
     state = AsyncData(List<ChatMessage>.empty());
+  }
+
+  static int _nextTipStamp(AiChatHistoryEntry entry) {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final last = entry.fieldUpdates['activeTip'] ?? 0;
+    return now > last ? now : last + 1;
   }
 
   void loadHistoryEntry(AiChatHistoryEntry entry) {

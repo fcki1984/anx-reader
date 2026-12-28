@@ -12,10 +12,13 @@ import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import '../storage/blob_store.dart';
 import '../storage/comic_archive.dart';
+import '../storage/cover_thumbnails.dart';
 import '../storage/epub_metadata.dart';
 import '../storage/pdf_tools.dart';
 import '../import/book_importer.dart';
 import 'api_helpers.dart';
+import 'book_trash.dart';
+import 'scan_import.dart';
 import 'taxonomy_routes.dart';
 import 'upload_body.dart';
 
@@ -29,18 +32,33 @@ class LibraryRoutes {
     required this.blobStore,
     required this.eventBus,
     ComicArchiveService? comics,
-  }) : comics = comics ?? ComicArchiveService();
+    String importDir = '/import',
+  })  : comics = comics ?? ComicArchiveService(),
+        _scan = ScanImport(importDir);
+
+  final ScanImport _scan;
 
   final CloudDatabase db;
   final BlobStore blobStore;
   final CloudEventBus eventBus;
   final ComicArchiveService comics;
+  final _thumbnails = CoverThumbnails();
   late final _importer = BookImporter(db, blobStore, comics);
 
   Router get router {
     final r = Router();
+    r.post('/api/browser/cache/clear', (Request req) {
+      // Only remove the HTTP cache. Clearing storage or cookies would
+      // discard unsent reading records or sign the browser out.
+      return jsonOk({'ok': true}, headers: {'clear-site-data': '"cache"'});
+    });
     r.get('/api/books', _listBooks);
     r.post('/api/books/import', _importBook);
+    r.post('/api/books/trash',
+        (Request req) => changeBookTrash(req, db, eventBus));
+    r.post('/api/import/scan', _scan.list);
+    r.post('/api/import/selected',
+        (Request req) => _importBook(req, scanned: true));
     r.get('/api/books/<bookKey>', _getBook);
     r.patch('/api/books/<bookKey>', _patchBook);
     r.delete('/api/books/<bookKey>', _deleteBook);
@@ -102,7 +120,18 @@ class LibraryRoutes {
     return jsonOk(book.toApiJson());
   }
 
-  Future<Response> _importBook(Request req) async {
+  Future<Response> _importBook(Request req, {bool scanned = false}) async {
+    final timer = Stopwatch()..start();
+    var received = 0;
+    Stream<List<int>> timed(Stream<List<int>> source) async* {
+      yield* source;
+      received = timer.elapsedMilliseconds;
+    }
+
+    Map<String, String> timing() => {
+          'server-timing':
+              'receive;dur=$received, process;dur=${timer.elapsedMilliseconds - received}',
+        };
     final principal = requirePrincipal(req);
     final contentType = req.headers['content-type'] ?? '';
     final group = req.url.queryParameters['groupKey'] ?? 'group:root';
@@ -111,35 +140,46 @@ class LibraryRoutes {
       return jsonError(409, 'group_changed', 'Folder no longer exists.');
     }
     final CloudBookRow saved;
+    final bool repaired;
     BookForm? form;
     try {
-      final multipart =
-          contentType.toLowerCase().startsWith('multipart/form-data');
-      if (multipart) {
-        form = BookForm(uploadBody(req, multipart: true),
-            _extractBoundary(contentType) ?? '');
+      final String fileName;
+      final Stream<List<int>> input;
+      if (scanned) {
+        final selected = await _scan.selected(req);
+        fileName = selected.name;
+        input = selected.input;
+      } else {
+        final multipart =
+            contentType.toLowerCase().startsWith('multipart/form-data');
+        if (multipart) {
+          form = BookForm(uploadBody(req, multipart: true),
+              _extractBoundary(contentType) ?? '');
+        }
+        fileName = form == null
+            ? uploadName(req.headers['x-filename'] ?? 'book.epub')
+            : await form.firstFile();
+        final max = fileName.toLowerCase().endsWith('.txt')
+            ? maxTextUploadBytes
+            : maxUploadBytes;
+        input = form == null
+            ? uploadBody(req, limit: max)
+            : checkedUpload(form.file(),
+                limit: max,
+                expected: uploadSize(req.headers['x-anx-file-size'], max));
       }
-      final fileName = form == null
-          ? uploadName(req.headers['x-filename'] ?? 'book.epub')
-          : await form.firstFile();
-      final max = fileName.toLowerCase().endsWith('.txt')
-          ? maxTextUploadBytes
-          : maxUploadBytes;
-      final input = form == null
-          ? uploadBody(req, limit: max)
-          : checkedUpload(form.file(),
-              limit: max,
-              expected: uploadSize(req.headers['x-anx-file-size'], max));
       final result = await _importer.add(
         fileName: fileName,
-        upload: input,
-        repairKey: req.url.queryParameters['repairKey'],
+        upload: timed(input),
+        repairKey: scanned ? null : req.url.queryParameters['repairKey'],
         device: principal.deviceId,
         groupKey: group,
       );
       saved = result.book;
+      repaired = result.repaired;
       if (!result.added) {
-        return jsonOk({...saved.toApiJson(), 'alreadyExists': true});
+        return jsonOk({...saved.toApiJson(), 'alreadyExists': true},
+            headers: timing());
       }
     } on UploadFailure catch (e) {
       return e.response();
@@ -147,6 +187,8 @@ class LibraryRoutes {
       return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
     } on IOException {
       return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
+    } on ImportTargetChanged catch (e) {
+      return jsonError(409, e.code, e.message);
     } on FormatException catch (e) {
       return jsonError(
           400,
@@ -172,7 +214,8 @@ class LibraryRoutes {
       ),
     );
 
-    return jsonOk(saved.toApiJson(), status: 201);
+    return jsonOk({...saved.toApiJson(), if (repaired) 'repaired': true},
+        status: 201, headers: timing());
   }
 
   // Re-read the immutable edition, never an old user-selected cover blob.
@@ -540,6 +583,7 @@ class LibraryRoutes {
         req, File(blobStore.absolutePath(blob['rel_path'] as String)),
         mimeType: 'text/plain',
         etag: blob['sha256'] as String,
+        cacheControl: browserFileCache(req),
         contentDisposition:
             "attachment; filename*=UTF-8''${Uri.encodeComponent(row['filename'] as String)}");
   }
@@ -557,6 +601,10 @@ class LibraryRoutes {
     if (book == null || book.fileSha256 == null) {
       return jsonError(404, 'file_not_found', 'Book file is not available.');
     }
+    final version = req.url.queryParameters['v'];
+    if (version != null && version != book.fileSha256) {
+      return jsonError(409, 'source_changed', '原件已更新，请重新打开。');
+    }
     final blob = db.getBlobBySha256(book.fileSha256!);
     if (blob == null) {
       return jsonError(404, 'blob_not_found', 'Book blob missing on server.');
@@ -567,6 +615,11 @@ class LibraryRoutes {
       file,
       mimeType: blob['mime_type'] as String,
       etag: blob['sha256'] as String,
+      // Reuse individual PDF blocks and comic pages, never a download of
+      // the entire PDF or comic archive.
+      cacheControl: const {'epub', 'mobi', 'azw3', 'fb2'}.contains(book.format)
+          ? browserFileCache(req)
+          : 'private, no-store',
     );
   }
 
@@ -576,11 +629,45 @@ class LibraryRoutes {
     if (book == null || book.coverSha256 == null) {
       return jsonError(404, 'cover_not_found', 'Cover not found.');
     }
+    final version = req.url.queryParameters['v'];
+    if (version != null && version != book.coverSha256) {
+      return jsonError(409, 'cover_changed', '封面已更新，请刷新书架。');
+    }
     final blob = db.getBlobBySha256(book.coverSha256!);
     if (blob == null) {
       return jsonError(404, 'blob_not_found', 'Cover blob missing.');
     }
     final file = File(blobStore.absolutePath(blob['rel_path'] as String));
+    final variant = req.url.queryParameters['variant'] ?? 'original';
+    if (variant == 'thumb') {
+      final sha = book.coverSha256!;
+      if (!await file.exists()) {
+        return jsonError(404, 'cover_not_found', 'Cover not found.');
+      }
+      final headers = {
+        'etag': '"$sha-${CoverThumbnails.version}"',
+        'cache-control': browserFileCache(req),
+      };
+      if (req.headers['if-none-match'] == headers['etag']) {
+        return Response.notModified(headers: headers);
+      }
+      try {
+        final thumb = await _thumbnails.get(file, sha);
+        if (db.getBook(bookKey)?.coverSha256 != sha) {
+          return jsonError(409, 'cover_changed', '封面已更新，请刷新书架。');
+        }
+        return Response.ok(req.method == 'HEAD' ? null : thumb.bytes, headers: {
+          ...headers,
+          'content-type': thumb.mimeType,
+          'content-length': '${thumb.bytes.length}',
+        });
+      } on FormatException {
+        return jsonError(422, 'invalid_cover', '无法生成封面缩略图。');
+      }
+    }
+    if (variant != 'original') {
+      return jsonError(400, 'invalid_variant', 'Invalid cover variant.');
+    }
     return serveFileWithRange(
       req,
       file,
@@ -742,12 +829,19 @@ class LibraryRoutes {
       return jsonError(404, 'asset_not_found', 'Asset not found.');
     }
     final r = rows.first;
+    final version = req.url.queryParameters['v'];
+    if (version != null && version != r['sha256']) {
+      return jsonError(409, 'asset_changed', '文件已更新，请重新选择。');
+    }
     final file = File(blobStore.absolutePath(r['rel_path'] as String));
     return serveFileWithRange(
       req,
       file,
       mimeType: r['mime_type'] as String,
       etag: r['sha256'] as String,
+      cacheControl: kind == 'font' || kind == 'bgimg'
+          ? browserFileCache(req)
+          : 'private, no-store',
     );
   }
 

@@ -94,9 +94,9 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
       },
       headers,
     );
-    await tab('AI');
+    await tab('AI 对话');
     const ai = page.getByTestId('ai-chat-input');
-    const tools = page.locator('header details summary').first();
+    const tools = page.locator('summary[aria-label^="工具"]').first();
     const confirm = button('确认整批应用');
     const plan = page.getByLabel('整批修改明细');
     const send = async (question) => {
@@ -109,9 +109,9 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
     };
     await tools.click();
     await page.getByText('允许读取', { exact: true }).click();
-    await page.getByLabel('书架和分组', { exact: true }).check();
+    await page.getByLabel('查看书架', { exact: true }).check();
     await page.getByText('允许提出修改', { exact: true }).click();
-    const organize = page.getByLabel('调整分组', { exact: true });
+    const organize = page.getByLabel('整理书架', { exact: true });
     await organize.check();
     await tools.click();
     await send('按书架分组整理，移出一本，清理空文件夹。');
@@ -156,7 +156,7 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
     );
     await page.getByText('已应用', { exact: true }).first().waitFor({ state: 'attached' });
     await tools.click();
-    await page.getByLabel('书架和分组', { exact: true }).uncheck();
+    await page.getByLabel('查看书架', { exact: true }).uncheck();
     await organize.uncheck();
     await page.getByLabel('调整标签', { exact: true }).check();
     await tools.click();

@@ -174,6 +174,7 @@ class AuthRoutes {
       {'ok': true},
       headers: {
         'set-cookie': auth.buildClearCookieHeader(isHttps: isHttpsRequest(req)),
+        'clear-site-data': '"cache"',
       },
     );
   }

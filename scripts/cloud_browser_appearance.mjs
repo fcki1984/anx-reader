@@ -31,7 +31,7 @@ export async function checkAppearance({
     await width(screen);
     await button('帮助与关于').first().click();
     const dialog = page.getByRole('dialog', { name: '帮助与关于' });
-    await dialog.getByText('网页版 · 云库 2.1.1', { exact: true }).waitFor();
+    await dialog.getByText('网页版 · 云库 2.1.2', { exact: true }).waitFor();
     await dialog.getByText('断网时怎样保住修改').click();
     await dialog.getByText('授权与隐私', { exact: true }).click();
     await dialog.getByText(/共享电脑请退出/).waitFor();
@@ -44,6 +44,7 @@ export async function checkAppearance({
   };
   await checkHelp(1180);
   await tab('设置');
+  await button('外观').click();
   await checkHelp(320);
   await page.getByText('自定义主题色', { exact: true }).click();
   const field = byName('选择主题色');
@@ -110,6 +111,7 @@ export async function checkAppearance({
     assert.equal(await page.locator('.anx-opening').count(), 0);
     await page.goBack();
     await tab('设置');
+    await button('外观').click();
   }
   assert(epubKey);
   await checkBook(true);

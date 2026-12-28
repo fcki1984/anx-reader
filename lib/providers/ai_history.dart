@@ -72,6 +72,9 @@ class AiHistoryNotifier
   Future<bool> setPinned(String id, bool value) =>
       _applyEdit(AiHistoryStore.setPinned(id, value));
 
+  Future<bool> setActiveTip(String id, String version) =>
+      _applyEdit(AiHistoryStore.setActiveTip(id, version));
+
   Future<bool> setArchived(String id, bool value) =>
       _applyEdit(AiHistoryStore.setArchived(id, value));
 

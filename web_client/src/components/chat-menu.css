@@ -1,0 +1,68 @@
+.anx-chat-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.anx-chat-menu[open] > summary,
+.anx-chat-menu > summary[data-enabled='true'],
+.anx-chat-menu > summary:hover,
+.anx-chat-menu-panel > button:hover {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-chat-menu-panel {
+  background: var(--anx-surface);
+  color: var(--anx-on-surface);
+  border-color: var(--anx-outline-variant);
+  width: min(22rem, 94vw);
+}
+.anx-chat-menu-panel > button {
+  min-height: 2.3rem;
+  padding-inline: 0.75rem;
+  border-radius: 0.65rem;
+  text-align: start;
+}
+.anx-chat-menu-panel > .anx-chat-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.anx-chat-menu-panel select {
+  min-width: 0;
+  max-width: 100%;
+}
+.anx-chat-menu-panel button:disabled {
+  opacity: 0.5;
+}
+.anx-chat-menu-panel a {
+  color: var(--anx-primary);
+  text-decoration: underline;
+}
+.anx-chat-menu-panel fieldset {
+  min-width: 0;
+}
+.anx-chat-commands {
+  container-type: inline-size;
+}
+@container (max-width: 440px) {
+  .anx-chat-commands .anx-chat-menu > summary {
+    min-width: 2rem;
+    padding-inline: 0.3rem;
+  }
+  .anx-chat-commands .anx-tools-icon {
+    display: none;
+  }
+}
+[data-chat-row] .anx-message-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+[data-chat-row]:is(:focus-within, [data-show-actions='true']) .anx-message-actions,
+[data-chat-row] .anx-message-actions:is([open], :has(dialog[open])) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  [data-chat-row]:hover .anx-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

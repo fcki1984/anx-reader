@@ -70,3 +70,6 @@ google_service_account.json
 
 # FVM Version Cache
 .fvm/
+
+# Private drop folder for manual server-side book imports.
+/deploy/cloud/import/

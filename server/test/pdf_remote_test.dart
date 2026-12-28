@@ -102,7 +102,7 @@ void main() {
     final status = await http.get(url('pdf/rapid'), headers: headers);
     expect(jsonDecode(status.body)['installed'], isFalse);
     for (final body in [
-      {'engine': 'local', 'sha': 'stale'},
+      {'engine': 'rapid', 'sha': 'stale'},
       {'engine': 'rapid', 'scope': RapidOcr.description['scope']},
     ]) {
       expect(
@@ -179,6 +179,10 @@ void main() {
         Directory('${dir.path}/models').listSync().whereType<File>().single;
     await file.writeAsBytes([1, 2, 3]);
     expect(await rapid.verified(), isFalse);
+    expect(
+        jsonDecode((await http.get(url('pdf/engines'), headers: headers)).body)[
+            'engines'],
+        isEmpty);
     expect((await recognize()).statusCode, 409);
     final deleted = await http.delete(url('pdf/rapid'),
         headers: headers, body: jsonEncode({'confirm': true}));
@@ -275,7 +279,20 @@ void main() {
     final profile = (await http.get(url('pdf/engines'), headers: headers)).body;
     expect(profile, isNot(contains('ai-token')));
     final engines = jsonDecode(profile)['engines'] as List;
-    expect(engines, hasLength(2));
+    expect(engines.map((engine) => engine['name']), ['vision', 'mineru']);
+    // Neither a removed engine, missing local model nor a missing name may
+    // cause a request to the configured external services.
+    for (final name in [null, 'local', 'unknown', 'rapid']) {
+      final rejected = await http.post(url('pdf/$key/ocr/3'),
+          headers: headers,
+          body: jsonEncode({
+            if (name != null) 'engine': name,
+            'scope': name == 'rapid'
+                ? RapidOcr.description['scope']
+                : engines.first['scope'],
+          }));
+      expect(rejected.statusCode, name == 'rapid' ? 409 : 400);
+    }
     expect(observed, isEmpty);
     for (final engine in engines) {
       Future<http.Response> call(String scope) =>
@@ -323,6 +340,9 @@ void main() {
         }));
     for (final bad in [
       {'extract': 'formula', 'area': null},
+      {
+        'area': [0, 0, 2, 2]
+      },
       {'extract': 'formula', 'proofread': '错字'},
       {'extract': 'other'},
     ]) {

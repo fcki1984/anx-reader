@@ -425,10 +425,11 @@ void main() {
     await t.pump(const Duration(milliseconds: 450));
     final slider = t.widget<Slider>(find.descendant(
         of: find.byType(ComicSettings), matching: find.byType(Slider)));
-    slider.onChangeEnd!(65);
+    expect(slider.min, 20);
+    slider.onChangeEnd!(20);
     await t.pump();
     await t.pump();
-    expect(t.widget<RawImage>(find.byType(RawImage).first).width, 260);
+    expect(t.widget<RawImage>(find.byType(RawImage).first).width, 80);
     expect(Prefs().prefs.getInt('comicDefaultWidth'), 80);
     await t.tap(find.text('Use comic defaults'));
     await t.pump();

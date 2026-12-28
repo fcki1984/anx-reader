@@ -71,7 +71,7 @@ export async function selectionProfile(bookKey: string, languages?: SelectionOpt
       ['translateFrom', 'translateTo', 'translateService', 'translationRequirements'].includes(k),
     )
   )
-    throw Error('划词翻译设置有冲突，请先在设置的服务页核对翻译设置。');
+    throw Error('选文翻译设置有冲突，请先在「设置 → 翻译」核对。');
   const overrides = { ...languageOverrides(shared.values, true), ...languages };
   const target = await translationTarget(bookKey, overrides, true);
   return { target, overrides, requested: serviceName(shared.values.translateService) };
@@ -90,11 +90,11 @@ export async function translateSelection(
   if (consent && library !== selectionPreferenceKey()) throw Error('书库已切换，未发送。');
   if (consent && (!target.destination || consent.destination !== target.destination || target.available !== true)) {
     revokeSelectionTranslation(consent);
-    throw Error('划词服务已变更或不可用，自动翻译已关闭。请在设置中重新确认。');
+    throw Error('选文翻译服务已变更或不可用，自动翻译已关闭。请在设置中重新确认。');
   }
   if (options.destination && options.destination !== target.destination)
-    throw Error('划词服务已变更，请关闭结果后重新选择翻译。');
-  if (target.available === false) throw Error('划词服务不可用，请检查云库服务的地址、密钥或 AI 模型。');
+    throw Error('选文翻译服务已变更，请关闭结果后重新选择翻译。');
+  if (target.available === false) throw Error('选文翻译服务不可用，请检查云库服务的地址、密钥或 AI 模型。');
   if (target.provider === 'ai') requireScene('translate');
   const actual = serviceName(target.provider);
   if (

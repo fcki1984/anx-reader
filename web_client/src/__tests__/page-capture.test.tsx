@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { forgetChatParts, useChatParts } from '../api/chatDraftParts';
-import { ChatImage, useChatImage } from '../components/ChatImage';
+import { AttachedImage, ChatImage, useChatImage } from '../components/ChatImage';
 import type { CapturePage, PageSnapshot } from '../reader/pageCapture';
 
 afterEach(() => {
@@ -13,7 +13,12 @@ afterEach(() => {
 
 function Composer({ capture, page, scope }: { capture: CapturePage; page: string; scope: string }) {
   const draft = useChatImage(scope, useChatParts(scope));
-  return <ChatImage key={scope} draft={draft} capturePage={capture} pageKey={page} disabled={false} />;
+  return (
+    <>
+      <AttachedImage draft={draft} disabled={false} />
+      <ChatImage key={scope} draft={draft} capturePage={capture} pageKey={page} disabled={false} />
+    </>
+  );
 }
 
 it('discards late captures after cancellation, page changes and switching conversations', async () => {

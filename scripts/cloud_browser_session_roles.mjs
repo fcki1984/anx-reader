@@ -84,8 +84,12 @@ try {
     return route.continue();
   });
   await page.goto(url);
-  const role = page.getByRole('combobox', { name: '伴读角色', exact: true });
-  await role.waitFor();
+  const role = page.locator('select[aria-label="伴读角色"]');
+  const parameters = page.locator('summary[aria-label="对话参数"]');
+  const openParameters = async () => {
+    if (!await role.isVisible()) await parameters.click();
+  };
+  await role.waitFor({ state: 'attached' });
   const key = await page.evaluate(async () => {
     const api = window.fixtureApi;
     for (const [id, text] of [
@@ -109,6 +113,7 @@ try {
     const ack = page.waitForResponse(
       (r) => r.request().method() === 'PUT' && r.url().endsWith('/api/ai/sessions/' + id),
     );
+    await openParameters();
     await role.selectOption(value);
     const response = await ack;
     assert.equal(response.status(), 200);
@@ -135,13 +140,12 @@ try {
     const input = page.getByTestId(book ? 'inbook-ai-input' : 'ai-chat-input');
     const send = page.getByTestId(book ? 'inbook-ai-send-btn' : 'ai-chat-send-btn');
     const custom = 'custom-' + kind;
+    await openParameters();
     await role.selectOption(custom);
     assert.equal((await sessions()).length, index);
     assert.equal(await entry.count(), 0);
-    const summary = page.locator('summary').filter({ hasText: '工具与记忆' }).first();
-    await summary.click();
     await page.getByLabel('本轮附带一条记忆').selectOption({ label: 'selected-' + kind });
-    await page.locator('summary').filter({ hasText: '记忆' }).first().click();
+    await parameters.click();
     await input.fill('Question ' + kind);
     await send.click();
     await entry.waitFor();
@@ -177,6 +181,7 @@ try {
       await api.deleteReadingData('roles', id, item.revision);
     }, custom);
     await send.click();
+    await openParameters();
     await page.getByText('原角色不可用，请重选', { exact: true }).waitFor();
     assert(await send.isDisabled());
     assert.equal((await sessions()).find((s) => s.id === session.id).messages.length, 2);
@@ -188,6 +193,7 @@ try {
       const choice = page.getByLabel('本书对话');
       await choice.selectOption('');
       await entry.waitFor({ state: 'detached' });
+      await openParameters();
       await role.selectOption('critical');
       assert.equal((await sessions()).length, 2);
       await choice.selectOption(session.id);

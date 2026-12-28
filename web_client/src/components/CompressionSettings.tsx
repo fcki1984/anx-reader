@@ -3,7 +3,7 @@ import type { AiChatMessage } from '../api/types';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { compressionDefaults, compressionOptions, recalledTurns, saveCompression } from '../api/compaction';
-import { optionalChoices } from '../api/optionalModels';
+import { hasTaskDefault, optionalChoices, taskDefault } from '../api/optionalModels';
 
 const fields = [
   ['trigger', '触发占用（%）', 10, 100],
@@ -16,16 +16,25 @@ const fields = [
   ['output', '摘要输出上限（tokens）', 256, 65536],
   ['timeout', '单次等待（秒）', 10, 1800],
 ] as const;
-export function CompressionSettings({ embedded = false }: { embedded?: boolean } = {}) {
+export function CompressionSettings({
+  embedded = false,
+  expanded = false,
+}: { embedded?: boolean; expanded?: boolean } = {}) {
   const [values, set] = useState(compressionOptions);
   const [notice, report] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
   const targets = optionalChoices(services.data, 'compression');
-  const current = targets.find((t) => t.id === values.route);
-  const unavailable = !!values.route && (!current || (!!values.target && current.target !== values.target));
+  const shared = hasTaskDefault(services.data, 'compression') || values.route === 'default';
+  const follow = shared && !values.useConversation;
+  const current = follow
+    ? taskDefault(services.data, 'compression')
+    : targets.find((t) => t.id === values.route);
+  const unavailable = follow
+    ? !current
+    : !!values.route && (!current || (!!values.target && current.target !== values.target));
   return (
     <section className="anx-panel p-4">
-      <details>
+      <details open={expanded || undefined}>
         <summary className="cursor-pointer font-semibold">
           {embedded ? '本书库的压缩设置' : '会话压缩'}
         </summary>
@@ -47,7 +56,11 @@ export function CompressionSettings({ embedded = false }: { embedded?: boolean }
               return;
             }
             try {
-              saveCompression({ ...values, target: unavailable ? values.target : (current?.target ?? '') });
+              saveCompression(
+                follow
+                  ? { ...values, route: 'default', effort: 'auto', target: '' }
+                  : { ...values, target: unavailable ? values.target : (current?.target ?? '') },
+              );
               report('已保存');
             } catch {
               report('浏览器无法保存设置。');
@@ -75,44 +88,44 @@ export function CompressionSettings({ embedded = false }: { embedded?: boolean }
             压缩模型
             <select
               className="min-w-0 rounded-lg border p-2"
-              value={unavailable ? 'unavailable' : values.route}
-              onChange={(e) => {
-                const choice = targets.find((t) => t.id === e.target.value);
+              value={follow ? 'default' : values.route}
+              onChange={(e) =>
                 set({
                   ...values,
                   route: e.target.value,
-                  target: choice?.target ?? '',
-                  effort: choice?.effort ?? values.effort,
-                });
-              }}
+                  useConversation: e.target.value === '',
+                  target: '',
+                  effort: 'auto',
+                })
+              }
             >
+              <option value="default" disabled={!taskDefault(services.data, 'compression')}>
+                跟随默认 · {taskDefault(services.data, 'compression')?.label ?? '未配置或不可用'}
+              </option>
               <option value="">跟随会话模型</option>
-              {unavailable && (
-                <option value="unavailable" disabled>
-                  原模型或地址已变化，请重新选择
+              {!follow && values.route && (
+                <option value={values.route} disabled>
+                  原有本机选择 · {unavailable ? '模型或地址已变化，请重新选择' : current?.label}
                 </option>
               )}
-              {targets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
             </select>
           </label>
-          <label className="grid gap-1">
-            推理强度
-            <select
-              className="rounded-lg border p-2"
-              value={values.effort}
-              onChange={(e) => set({ ...values, effort: e.target.value })}
-            >
-              {['auto', 'low', 'medium', 'high'].map((v, i) => (
-                <option key={v} value={v}>
-                  {['自动', '低', '中', '高'][i]}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!follow && (
+            <label className="grid gap-1">
+              推理强度
+              <select
+                className="rounded-lg border p-2"
+                value={values.effort}
+                onChange={(e) => set({ ...values, effort: e.target.value })}
+              >
+                {['auto', 'low', 'medium', 'high'].map((v, i) => (
+                  <option key={v} value={v}>
+                    {['自动', '低', '中', '高'][i]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-4">
             {fields.map(([name, label, min, max]) => (
               <label key={name} className="grid min-w-0 content-end gap-1">

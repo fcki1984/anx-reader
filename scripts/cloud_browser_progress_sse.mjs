@@ -181,7 +181,7 @@ sys.stdout.buffer.write(buf.getvalue())
   const login = page.locator('input[type=password]');
   await login.fill(password);
   await login.press('Enter');
-  await page.waitForSelector('input[type=file]', { state: 'attached' });
+  await page.locator('.anx-home').waitFor();
   const me = await page.evaluate(async () => (await import('/src/api/client.ts')).api.me());
   await open(book);
   const pos = () =>
@@ -190,8 +190,12 @@ sys.stdout.buffer.write(buf.getvalue())
   const far = initial.replace('/6/2!', '/6/4!');
   assert.notEqual(far, initial);
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const jump = button('跳转'),
-    keep = button('保留当前位置');
+  const warning = page.locator('[data-reading-alert="warning"]');
+  async function choose(side) {
+    await warning.click();
+    await page.getByRole('button', { name: side === 'local' ? /使用本地位置/ : /使用云端位置/ }).click();
+    await page.getByRole('dialog', { name: '同步详情' }).waitFor({ state: 'hidden' });
+  }
   const pending = () =>
     page.evaluate(async () =>
       (await import('/src/api/client.ts')).outbox
@@ -223,20 +227,12 @@ sys.stdout.buffer.write(buf.getvalue())
   };
   async function measure(b, cfi, pct) {
     const { start, seq } = await push(b, cfi, pct);
-    if (b === book) {
-      await page.waitForFunction(
-        (pct) => {
-          const jump = [...document.querySelectorAll('button')].find(
-            (el) => el.textContent === '跳转' && el.getBoundingClientRect().width > 0,
-          );
-          return (
-            jump?.parentElement.textContent.includes('Test Phone') &&
-            jump.parentElement.textContent.includes(pct + '%')
-          );
-        },
-        Math.round(pct * 100),
-      );
-    } else await button('立即跳转').waitFor();
+    await page.waitForFunction(async ([key, pct]) => {
+      const row = (await import('/src/api/client.ts')).outbox.pending().find((item) => item.key === key && item.conflict);
+      return row?.conflict.readingPercentage === pct;
+    }, [b.bookKey, pct]);
+    await warning.waitFor();
+    assert.equal(await page.getByText(/条待同步|立即跳转|保留当前位置|收到来自/).count(), 0);
     const ms = Math.ceil(performance.now() - start);
     console.log(b.format, 'seq', seq, 'elapsedMs', ms);
     assert(ms <= 1000);
@@ -257,18 +253,16 @@ sys.stdout.buffer.write(buf.getvalue())
     times[8],
     times[9],
   );
-  await jump.click();
-  await eventually(async () => (await pos()).includes('/6/4!'));
-  await button('回到原位置').click();
+  await choose('local');
   await eventually(async () => (await pos()) === initial && (await remote()).lastReadPosition === initial);
-  console.log('PASS exact EPUB jump and undo');
+  console.log('PASS EPUB keeps position through repeated updates, explicit choice commits it');
   await measure(book, far, 0.72);
   // The direct device GET can observe the server transaction before the
   // browser has received its acknowledgement. Check both ends of this write.
   const acknowledged = page.waitForResponse(
     (r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/' + endpoint(book) + '/progress',
   );
-  await keep.click();
+  await choose('local');
   assert.equal((await acknowledged).ok(), true);
   await eventually(async () => (await remote()).lastReadPosition === initial);
   await eventually(async () => (await pending()).length === 0, 5);
@@ -282,21 +276,21 @@ sys.stdout.buffer.write(buf.getvalue())
   await page.waitForFunction(() => !navigator.onLine);
   const missed = await push(book, far, 0.73);
   await delay(350);
-  assert.equal(await jump.count(), 0);
+  assert.equal(await button('跳转').count(), 0);
   const resumed = performance.now();
   await context.setOffline(false);
   await eventually(async () => cursors.length > cursor);
   console.log('reconnect', cursors.slice(-2), 'frames', await frames(), 'expect', missed.seq);
-  await jump.waitFor({ timeout: 5000 });
+  await eventually(async () => (await pending()).some(([_, conflict]) => conflict), 25);
   console.log(
     'PASS disconnect before first sync, replay after online (ms)',
     Math.ceil(performance.now() - resumed),
   );
-  await keep.click();
+  await choose('local');
   await eventually(async () => (await remote()).lastReadPosition === initial);
   slowBook = true;
   await measure(book, far, 0.74);
-  await keep.click();
+  await choose('local');
   await delay(400);
   console.log('delayed GET count', delayed, 'pending after keep', await pending());
   assert(delayed > 0);
@@ -317,24 +311,26 @@ sys.stdout.buffer.write(buf.getvalue())
   for (let i = 0; i < 101; i++) await writeTime();
   const newest = await push(book, far, 0.89);
   await writeTime();
-  assert.equal(await jump.count(), 0);
+  assert.equal(await button('跳转').count(), 0);
   await context.setOffline(false);
-  await jump.waitFor({ timeout: 8000 });
-  assert.match(await jump.locator('..').textContent(), /89%/);
+  await eventually(async () => (await pending()).some(([_, conflict]) => conflict), 40);
+  await warning.click();
+  await page.getByRole('button', { name: /使用云端位置（89%）/ }).waitFor();
+  await page.getByLabel('关闭同步详情').click();
   assert.equal(await pos(), initial);
-  await keep.click();
+  await choose('local');
   await eventually(async () => (await remote()).lastReadPosition === initial);
   console.log('PASS long gap with unrelated events, latest seq', newest.seq);
   await page.waitForFunction(() => window.framesSeen.some((e) => e[0] === 'ready'));
   await measure(book, far, 0.88);
   await push(book, initial, 0.05);
-  await jump.waitFor({ state: 'hidden', timeout: 3000 });
+  await warning.waitFor({ state: 'hidden', timeout: 3000 });
   await device(endpoint(book), {
     method: 'PATCH',
     body: JSON.stringify({ title: 'Renamed for progress test' }),
   });
   await delay(350);
-  assert.equal(await jump.count(), 0);
+  assert.equal(await button('跳转').count(), 0);
   console.log('PASS stale progress dismissed on return, metadata only never prompts');
   for (const b of [pdf, cbz]) {
     await open(b);
@@ -346,18 +342,15 @@ sys.stdout.buffer.write(buf.getvalue())
       await delay(120);
       assert.deepEqual(await canvas.boundingBox(), before);
     }
-    await button('立即跳转').click();
+    await choose('cloud');
     await page.locator(b === pdf ? '[data-pdf-page="2"] canvas' : '[data-comic-page="4"] img').waitFor();
-    await page.getByRole('button', { name: /^撤销/ }).click();
-    await page.locator(b === pdf ? '[data-pdf-page="1"] canvas' : '[data-comic-page="1"] img').waitFor();
-    await eventually(
-      async () => (await remote(b)).lastReadPosition === (b === pdf ? 'epubcfi(/6/2)' : 'cbz:1:1:4:0'),
-    );
-    console.log('PASS', b.format, 'jump and undo');
+    assert.equal((await remote(b)).lastReadPosition, cfi);
+    assert.deepEqual(await pending(), []);
+    console.log('PASS', b.format, 'explicit cloud selection, no echo');
   }
   await open(book);
   await device(endpoint(book), { method: 'DELETE' });
-  await page.getByText('这本书已移入最近删除。').waitFor();
+  await page.getByText('这本书已移至回收站。').waitFor();
   await device(endpoint(book) + '/restore', { method: 'POST' });
   await page.waitForFunction(
     () => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi,
@@ -367,7 +360,7 @@ sys.stdout.buffer.write(buf.getvalue())
   assert.equal(revoked.revokedDeviceId, me.deviceId);
   const afterRevoke = await push(book, far, 0.81);
   await login.waitFor();
-  assert.equal(await jump.count(), 0);
+  assert.equal(await button('跳转').count(), 0);
   assert(!(await frames()).some(([type, seq]) => type === 'sync' && seq === afterRevoke.seq));
   console.log('PASS revoked session does not get new event, reader returns to login');
   assert.deepEqual(errors, []);

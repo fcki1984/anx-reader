@@ -95,6 +95,13 @@ try {
     if (path.startsWith('/api/ai/sessions/') && req.method() === 'PUT') {
       const id = path.split('/').pop(),
         payload = req.postDataJSON();
+      const original = sessions.find((s) => s.id === id);
+      if (payload.activeTip !== undefined && original?.messages.length === payload.messages.length && payload.continueFrom === undefined) {
+        assert(original.leaves.includes(payload.activeTip));
+        original.activeTip = payload.activeTip;
+        original.revision++;
+        return route.fulfill({ json: { ok: true, session: original, seq: original.revision } });
+      }
       sent.push({ id, payload });
       if (reject)
         return route.fulfill({ status: 409, json: { error: 'conversation_changed', message: '会话已变化' } });
@@ -217,11 +224,15 @@ try {
   console.log('PASS wrapped Markdown mirror matches textarea at 320, 620, 390 px');
   await input().fill('全局空稿');
   const book = page.getByTestId('ai-book-select');
-  await book.selectOption('a');
+  const chooseBook = async (value) => {
+    if (!await book.isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+    await book.selectOption(value);
+  };
+  await chooseBook('a');
   await input().fill('甲书空稿');
-  await book.selectOption('b');
+  await chooseBook('b');
   await input().fill('乙书空稿');
-  await book.selectOption('a');
+  await chooseBook('a');
   await expectText(input(), '甲书空稿');
   await choose('a1');
   await choose('a2');
@@ -244,9 +255,9 @@ try {
   await expectText(input(), '甲书空稿');
   await page.reload();
   await expectText(input(), '甲书空稿');
-  await book.selectOption('b');
+  await chooseBook('b');
   await expectText(input(), '乙书空稿');
-  await book.selectOption('');
+  await chooseBook('');
   await expectText(input(), '全局空稿');
   await choose('a1');
   for (const [lib, gen] of [
@@ -347,7 +358,9 @@ try {
   assert(await page.getByTestId('ai-chat-send-btn').isDisabled());
   assert.equal(await button('移除引用').count(), 0);
   await expectText(input(), '甲页正在写');
-  await page.getByLabel('对话分支').selectOption('1');
+  await button('上一版本').click();
+  await page.waitForFunction(() => !document.querySelector('[data-testid=ai-chat-send-btn]').disabled);
+  assert.equal(sessions[0].activeTip, 1);
   assert(await page.getByTestId('ai-chat-send-btn').isEnabled());
   await picture.waitFor();
   await button('移除引用').waitFor();
@@ -355,6 +368,7 @@ try {
   sessions[0].messages.pop();
   sessions[0].revision = 3;
   delete sessions[0].leaves;
+  delete sessions[0].activeTip;
   await blank();
   await expectText(input(), '甲书空稿');
   await page.getByTestId('ai-chat-send-btn').click();
@@ -441,7 +455,7 @@ try {
   await picker.selectOption('a2');
   await expectText(inside(), '另一个话题');
   await page.reload();
-  await page.getByTitle('书内 AI 伴读', { exact: true }).click();
+  await page.getByTitle('书内 AI 对话', { exact: true }).click();
   await expectText(inside(), '另一个话题');
   release = undefined;
   reject = false;

@@ -411,7 +411,7 @@ abstract final class WorkPreferencesCodec {
       case 'excerptShareBgimgIndex':
         return _integer(value, 0, 7);
       case 'comicDefaultWidth':
-        return _integer(value, 60, 100);
+        return _integer(value, 20, 100);
       case 'pdfConfig':
         return _pdf(_map(value));
       case 'userPrompts':

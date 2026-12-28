@@ -97,6 +97,7 @@ class AiAndServicesRoutes {
 
     // AI sessions CRUD (shares `ai_sessions` table with Flutter CloudSyncEngine)
     r.get('/api/ai/sessions', _listSessions);
+    r.post('/api/ai/sessions/<id>/clone', _cloneSession);
     r.put('/api/ai/sessions/<id>', _upsertSession);
     r.delete('/api/ai/sessions/<id>', _deleteSession);
 
@@ -452,6 +453,7 @@ class AiAndServicesRoutes {
       if (!includeArchived && m['archived'] == true) {
         continue;
       }
+      if (isReplying(m['id'])) m['replying'] = true;
       sessions.add(m);
     }
     sessions.sort((a, b) {
@@ -463,6 +465,35 @@ class AiAndServicesRoutes {
       return tsB.compareTo(tsA);
     });
     return jsonOk({'sessions': sessions});
+  }
+
+  Future<Response> _cloneSession(Request req, String rawId) async {
+    final principal = requirePrincipal(req);
+    final source = decodePathParam(rawId).trim();
+    final body = await readJsonBody(req, maxBytes: 16384);
+    final revision = body['revision'], tip = body['tip'];
+    if (source.isEmpty || revision is! int || tip is! int) {
+      return jsonError(400, 'invalid_session', '请重新选择要复制的对话。');
+    }
+    final id = const Uuid().v4();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final result = await db.writeTxn(() {
+      if (isReplying(source)) throw const ConversationConflict();
+      final copy = ConversationCodec.clone(
+          _stored(source, revision), revision, id, tip, now);
+      final seq = _writeSession(id, copy, principal.deviceId);
+      return (seq: seq, session: ConversationCodec.web(copy, seq));
+    });
+    await fts.syncMetadataIndex();
+    eventBus.publish(CloudSyncEvent(
+        seq: result.seq,
+        sourceDevice: principal.deviceId,
+        sourceName: principal.deviceName,
+        changes: [
+          {'type': 'ai.updated', 'sessionId': id}
+        ],
+        timestampMs: now));
+    return jsonOk({'session': result.session, 'tip': tip});
   }
 
   Future<Response> _upsertSession(Request req, String rawId) async {
@@ -533,6 +564,7 @@ class AiAndServicesRoutes {
     }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final seq = await db.writeTxn(() {
+      if (isReplying(id)) throw const ConversationConflict();
       final current = db.db.select(
           'SELECT server_seq,payload_json FROM ai_sessions WHERE session_id=? AND is_deleted=0',
           [id]);
@@ -599,6 +631,9 @@ class AiAndServicesRoutes {
     bool Function()? authorized,
   }) {
     return db.writeTxn(() {
+      if (authorized == null && isReplying(sessionId)) {
+        throw const ConversationConflict();
+      }
       if (authorized != null && !authorized())
         throw const ConversationConflict();
       final current = db.db.select(
@@ -1019,6 +1054,9 @@ class AiAndServicesRoutes {
         .toList();
     final sessionId = body['sessionId']?.toString().trim() ?? '';
     final revision = body['revision'] ?? 0;
+    if (sessionId.isNotEmpty && isReplying(sessionId)) {
+      throw const ConversationConflict();
+    }
     // An image-only turn still needs a committed question. The exact image
     // and its type are checked against that revision below.
     if (rawMessages.isEmpty &&
@@ -1169,8 +1207,9 @@ class AiAndServicesRoutes {
     }
 
     final childId = body['bookAgent'], memoryId = body['memoryAgent'];
-    Document? child(Object? id) {
+    Document? child(Object? id, {String? follow}) {
       if (id is! String || id.trim().isEmpty) return null;
+      if (follow != null) return configStore.forTask(follow, expected: id);
       final Document? p;
       try {
         p = id.startsWith('[')
@@ -1185,7 +1224,15 @@ class AiAndServicesRoutes {
       return p;
     }
 
-    final bookAgent = child(childId), memoryAgent = child(memoryId);
+    final bookDefault = body['bookDefault'] == true ? 'bookAgent' : null;
+    final webDefault = body['webDefault'] == true ? 'webAgent' : null;
+    final otherDefault = body['otherBookDefault'] == true ? 'bookAgent' : null;
+    final memoryDefault = body['memoryDefault'] == true ? 'memory' : null;
+    final bookAgent = child(childId, follow: bookDefault);
+    final memoryAgent = child(memoryId, follow: memoryDefault);
+    if (bookDefault != null && bookAgent == null) {
+      return jsonError(409, 'book_agent_changed', '书内检索子代理已变化，请核对默认模型。');
+    }
     for (final tag in [body['bookTrail'], body['webTrail']]) {
       if (tag != null && (tag is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(tag))) {
         return jsonError(400, 'bad_trail', '请重新选择检索子代理。');
@@ -1196,7 +1243,9 @@ class AiAndServicesRoutes {
       return jsonError(409, 'book_agent_changed', '书内检索子代理已变化，请重新选择。');
     }
     final memoryRules = body['memoryRules'] ?? '';
-    final memoryEffort = body['memoryEffort'] ?? 'auto';
+    final memoryEffort = memoryDefault != null
+        ? (memoryAgent?['effort'] ?? 'auto')
+        : body['memoryEffort'] ?? 'auto';
     if (memoryId != null &&
         (memoryRules is! String ||
             memoryRules.length > 1000 ||
@@ -1235,7 +1284,7 @@ class AiAndServicesRoutes {
     // A provider ID alone follows its current default model. Web lookup
     // requires an explicit provider-model pair, even for an older client.
     final webAgent =
-        webId is String && webId.startsWith('[') ? child(webId) : null;
+        webId is String && webId.startsWith('[') ? child(webId, follow: webDefault) : null;
     if (network != null && webAgent == null) {
       return jsonError(400, 'bad_agent', '请先选择联网搜索子代理模型，或关闭联网搜索后继续对话。');
     }
@@ -1599,11 +1648,13 @@ class AiAndServicesRoutes {
         String query,
         Future<List<Document>> Function(String term) lookup,
         {void Function()? verify, bool oneTurn = false}) async {
+      final follow = oneTurn ? otherDefault
+          : backend.startsWith('web:') ? webDefault : bookDefault;
       void check() {
         verify?.call();
         if (stop.isCompleted ||
             !authorized() ||
-            jsonEncode(child(id)) != jsonEncode(worker))
+            jsonEncode(child(id, follow: follow)) != jsonEncode(worker))
           throw const ConversationConflict();
         if (verify == null) _stored(sessionId, revision);
       }
@@ -1695,8 +1746,8 @@ class AiAndServicesRoutes {
       return jsonError(400, 'bad_book_selection', '请在对话中重新选择允许检索的书。');
     }
     if (selectedBooks.isNotEmpty) {
-      final worker = child(otherId);
-      if ((otherId != null || otherTarget != null) &&
+      final worker = child(otherId, follow: otherDefault);
+      if ((otherId != null || otherTarget != null || otherDefault != null) &&
           (worker == null || otherTarget !=
               jsonEncode([worker['baseUrl'], worker['protocol']]))) {
         return jsonError(409, 'book_agent_changed', '另选书籍的检索子代理已变化，请重新选择。');
@@ -1763,6 +1814,7 @@ class AiAndServicesRoutes {
     final sessionTitle = body['sessionTitle']?.toString().trim() ?? '';
 
     if (sessionId.isNotEmpty) {
+      if (isReplying(sessionId)) throw const ConversationConflict();
       final current = db.db.select(
           'SELECT server_seq,is_deleted,payload_json FROM ai_sessions WHERE session_id=?',
           [sessionId]);
@@ -1853,8 +1905,6 @@ class AiAndServicesRoutes {
                   revision == 0 ||
                   fullReply.toString().trim().isEmpty)) rethrow;
           interruption = 'interrupted';
-        } finally {
-          _running.remove(task);
         }
         if (!authorized()) return;
         if (stop.isCompleted) interruption = 'stopped';
@@ -1965,6 +2015,7 @@ class AiAndServicesRoutes {
             sourceDevice: principal.deviceId,
             authorized: authorized,
           );
+          _running.remove(task);
           await fts.syncMetadataIndex();
           saved = {'revision': savedRevision, 'messageId': assistantId};
           eventBus.publish(CloudSyncEvent(
@@ -1998,7 +2049,7 @@ class AiAndServicesRoutes {
                 _stored(sessionId, rev);
                 if (memoryStop.isCompleted ||
                     !authorized() ||
-                    jsonEncode(child(memoryId)) != jsonEncode(memoryAgent))
+                    jsonEncode(child(memoryId, follow: memoryDefault)) != jsonEncode(memoryAgent))
                   throw const ConversationConflict();
               }
 
@@ -2188,6 +2239,9 @@ class AiAndServicesRoutes {
       if (turn == null) return null;
       Document? resolve() {
         if (title) return configStore.forScene('title');
+        if (body['followUpDefault'] == true) {
+          return configStore.forTask('followUp', expected: followUp as String);
+        }
         final model = configStore.modelChoice(followUp as String);
         if (model == null) return null;
         return {...model, 'effort': effort};
@@ -2290,9 +2344,11 @@ class AiAndServicesRoutes {
     try {
       plan = CompactPlan(Document.from(body['settings'] as Map? ?? {}),
           automatic: automatic);
-      provider = plan.route.isEmpty
-          ? conversation
-          : configStore.modelChoice(plan.route);
+      provider = plan.route == 'default'
+          ? configStore.forTask('compression')
+          : plan.route.isEmpty
+              ? conversation
+              : configStore.modelChoice(plan.route);
     } on Object {
       return jsonError(400, 'invalid_compression', '请检查压缩设置和模型。');
     }
@@ -2361,7 +2417,9 @@ class AiAndServicesRoutes {
         final result = await compactBranch(session, tip, (batch) async {
           if (!current()) throw const ConversationConflict();
           return _completeOnce(
-              provider: {...provider!, 'effort': plan.effort},
+              provider: plan.route == 'default'
+                  ? provider!
+                  : {...provider!, 'effort': plan.effort},
               abort: stop.future,
               timeout: Duration(seconds: plan.timeout),
               systemPrompt:

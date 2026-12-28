@@ -53,6 +53,7 @@ abstract final class PreferencePolicy {
     'themeMode',
     'themeColor',
     'trueDarkMode',
+    'interfaceFont',
     'eInkMode',
     'bookStyle',
     'readStyle',

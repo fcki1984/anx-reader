@@ -7,7 +7,9 @@ function sample(name: string, size: number) {
   const file = new File(['x'], name);
   Object.defineProperty(file, 'size', { value: size });
   Object.defineProperty(file, 'arrayBuffer', {
-    value: () => { throw new Error('The entire file was copied into JavaScript'); },
+    value: () => {
+      throw new Error('The entire file was copied into JavaScript');
+    },
   });
   return file;
 }
@@ -36,6 +38,41 @@ it('rejects empty or oversized uploads before making a request', async () => {
   await expect(api.importBookFile(sample('empty.epub', 0))).rejects.toMatchObject({ status: 400 });
   await expect(api.importBookFile(sample('big.epub', 2 ** 31 + 1))).rejects.toMatchObject({ status: 413 });
   await expect(api.importBookFile(sample('big.TXT', (32 << 20) + 1))).rejects.toMatchObject({ status: 413 });
-  await expect(api.uploadAsset('font', sample('big.ttf', 2 ** 31 + 1))).rejects.toMatchObject({ status: 413 });
+  await expect(api.uploadAsset('font', sample('big.ttf', 2 ** 31 + 1))).rejects.toMatchObject({
+    status: 413,
+  });
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('reports transmitted bytes and upload completion separately from the server response', async () => {
+  const file = sample('原件.cbz', 1 << 20);
+  const progress = vi.fn();
+  const xhr = {
+    upload: {} as { onprogress(e: { loaded: number }): void; onload(): void },
+    open: vi.fn(),
+    setRequestHeader: vi.fn(),
+    send: vi.fn(),
+    withCredentials: false,
+    response: { bookKey: 'example' },
+    status: 201,
+    onload: () => {},
+  };
+  vi.stubGlobal(
+    'XMLHttpRequest',
+    vi.fn(function () {
+      return xhr;
+    }),
+  );
+  const result = api.importBookFile(file, '目标', undefined, progress);
+  expect(xhr.open).toHaveBeenCalledWith('POST', '/api/books/import?groupKey=' + encodeURIComponent('目标'));
+  expect(xhr.setRequestHeader).toHaveBeenCalledWith('X-Anx-Client', 'web');
+  expect(xhr.setRequestHeader).toHaveBeenCalledWith('X-Anx-File-Size', String(file.size));
+  expect(xhr.send).toHaveBeenCalledWith(file);
+  expect(xhr.withCredentials).toBe(true);
+  xhr.upload.onprogress({ loaded: 123 });
+  expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ loaded: 123, complete: false }));
+  xhr.upload.onload();
+  expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ loaded: file.size, complete: true }));
+  xhr.onload();
+  await expect(result).resolves.toEqual(xhr.response);
 });

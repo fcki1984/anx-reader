@@ -70,6 +70,7 @@ try {
   dev = await viteServer({
     root: web,
     configFile: join(web, 'vite.config.ts'),
+    cacheDir: join(dir, 'vite'),
     server: { host, port: 0, proxy: { '/api': { target: base, changeOrigin: false } }, hmr: false },
     logLevel: 'error',
   });
@@ -178,7 +179,7 @@ sys.stdout.buffer.write(buf.getvalue())
   await clickBook(keys[0]);
   assert.equal(requests.length, 0);
   await screenshot('01-reader');
-  await title('阅读聚焦模式').click();
+  await title('聚焦阅读').click();
   await wait('!!v.shadowRoot.querySelector("#anx-reading-focus")');
   await get('v.shadowRoot.querySelector("[data-action=sentence]").click()');
   await screenshot('02-focus');
@@ -255,7 +256,7 @@ sys.stdout.buffer.write(buf.getvalue())
     'PASS typography, real font and image upload, built-in paper, user theme, CSS shared preferences',
   );
   await title('目录与书签').click();
-  await btn('调整目录').click();
+  await btn('分章设置').click();
   await btn('新建分章规则').click();
   await page.getByPlaceholder('规则名称').fill('标记分章');
   await page.getByPlaceholder('分章表达式').fill('^标记');
@@ -268,7 +269,7 @@ sys.stdout.buffer.write(buf.getvalue())
   await screenshot('07-chapters');
   await btn('应用到本书').click();
   await page.locator('aside').getByText('标记甲', { exact: true }).waitFor();
-  await btn('正文替换').click();
+  await btn('替换规则').click();
   await btn('新增替换').click();
   assert.notEqual(await label('替换范围').inputValue(), '');
   await page.getByPlaceholder('查找内容').fill('Nora');
@@ -421,11 +422,13 @@ sys.stdout.buffer.write(buf.getvalue())
   console.log('PASS live selection, explanation, glossary translation, parallel stacked and split');
   await title('目录与书签').click();
   await page.locator('aside').getByText('标记乙', { exact: true }).click();
-  await wait('d.body.innerText.includes("标记乙")');
+  await wait('d.body.innerText.includes("标记乙") && v.lastLocation?.cfi?.includes("/6/4!")');
   const target = await get('v.lastLocation.cfi');
   await page.locator('aside').getByText('标记甲', { exact: true }).click();
   await wait('d.body.innerText.includes("标记甲")');
   await btn('关闭目录与书签').click();
+  await delay(1800); // settle the last deliberate table-of-contents jump
+  assert.notEqual(await get('v.lastLocation.cfi'), target);
   const other = await browser.newContext();
   const logged = await other.request.post(url + '/api/auth/login', {
     data: { password, mode: 'web' },
@@ -433,24 +436,85 @@ sys.stdout.buffer.write(buf.getvalue())
   });
   assert(logged.ok(), await logged.text());
   const me = await api('me');
-  const moved = await other.request.patch(url + '/api/books/' + encodeURIComponent(keys[0]) + '/progress', {
-    data: { lastReadPosition: target, readingPercentage: 0.91, chapterTitle: '标记乙' },
-    headers: {
-      'X-Anx-Library': me.libraryId,
-      'X-Anx-Generation': me.generation,
-      'X-Anx-Client': 'web',
-      Origin: url,
-    },
+  const headers = {
+    'X-Anx-Library': me.libraryId,
+    'X-Anx-Generation': me.generation,
+    'X-Anx-Client': 'web',
+    Origin: url,
+  };
+  const bookUrl = url + '/api/books/' + encodeURIComponent(keys[0]);
+  const remote = async () => {
+    const response = await other.request.get(bookUrl, { headers });
+    assert(response.ok(), await response.text());
+    return response.json();
+  };
+  const before = await remote();
+  // The chosen TOC anchor is a point inside the visible range, not its start.
+  const local = before.lastReadPosition;
+  assert.match(local, /^epubcfi\(\/6\/2!/);
+  const inView = (cfi) => get('w.__anxBookmark([' + JSON.stringify(cfi) + '])');
+  assert.equal(await inView(local), local);
+  const writes = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PATCH' && r.url() === bookUrl + '/progress') writes.push(r.postDataJSON());
   });
-  assert(moved.ok(), await moved.text());
-  await btn('跳转').waitFor();
-  assert(await get('d.body.innerText.includes("标记甲")'), 'SSE must wait for the user before moving');
+  const warning = page.locator('[data-reading-alert="warning"]');
+  const details = page.getByRole('dialog', { name: '同步详情' });
+  async function offer(lastReadPosition, readingPercentage, chapterTitle) {
+    const here = await get('v.lastLocation.cfi');
+    const viewport = await page.locator('iframe').boundingBox();
+    const moved = await other.request.patch(bookUrl + '/progress', {
+      data: { lastReadPosition, readingPercentage, chapterTitle },
+      headers,
+    });
+    assert(moved.ok(), await moved.text());
+    const result = await moved.json();
+    assert.equal(result.lastReadPosition, lastReadPosition);
+    await warning.waitFor();
+    assert.equal(await get('v.lastLocation.cfi'), here, 'SSE must wait for a choice before moving');
+    assert.deepEqual(
+      await page.locator('iframe').boundingBox(),
+      viewport,
+      'the alert must not resize the book',
+    );
+    assert.equal(await page.getByText(/条待同步|立即跳转|保留当前位置|回到原位置/).count(), 0);
+    assert.equal(await btn('跳转').count(), 0);
+    return result;
+  }
+  async function choose(side) {
+    await warning.click();
+    if (side === 'local') {
+      await details.getByRole('button', { name: /使用云端位置（91%）/ }).waitFor();
+      await screenshot('13-remote-choices');
+    }
+    await details.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用本地位置/ }).click();
+    await details.waitFor({ state: 'hidden' });
+    await warning.waitFor({ state: 'hidden' });
+  }
+  const firstOffer = await offer(target, 0.91, '标记乙');
   await screenshot('13-remote');
-  await btn('跳转').click();
+  await choose('local');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].resolveProgressHlc, firstOffer.progressHlc);
+  assert.equal(writes[0].lastReadPosition, local);
+  assert.equal(writes[0].readingPercentage, before.readingPercentage);
+  assert.equal((await remote()).lastReadPosition, local);
+  await offer(target, 0.91, '标记乙');
+  await choose('cloud');
   await wait('d.body.innerText.includes("标记乙")');
-  await btn('回到原位置').click();
+  await delay(1800);
+  assert.equal(await inView(target), target);
+  assert.equal((await remote()).lastReadPosition, target);
+  assert.equal(writes.length, 1, 'choosing cloud must not echo the viewport start');
+  await offer(local, before.readingPercentage, '标记甲');
+  await choose('cloud');
   await wait('d.body.innerText.includes("标记甲")');
-  console.log('PASS independent browser session SSE jump and undo');
+  await delay(1800);
+  assert.equal(await inView(local), local);
+  assert.equal(writes.length, 1);
+  assert.equal((await remote()).lastReadPosition, local);
+  await other.close();
+  console.log('PASS independent browser SSE, explicit local and cloud choices, return without echo');
   await page.goto(url + '/read/' + encodeURIComponent(keys[0]) + '?cfi=b.xhtml&sha=stale');
   await page.getByText('原件版本已变化，无法按原引文定位。').waitFor();
   assert.equal(await page.locator('iframe').count(), 0);

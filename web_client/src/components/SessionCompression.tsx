@@ -89,7 +89,7 @@ function Panel({
   const previous = messages.at(-1)?.usage?.inputTokens;
   const allow =
     !busy &&
-    (enabled || !!settings.route) &&
+    (enabled || !!settings.route || route.followDefault) &&
     !status.automatic &&
     !!route.model &&
     !services.isFetching &&
@@ -126,6 +126,7 @@ function Panel({
               providerId: model.providerId,
               model: model.model,
               configRevision: services.data?.revision,
+              followDefault: route.followDefault,
               rebuild: action === 'rebuild',
             });
       if (libraryStorageKey('chat') !== scope) return;

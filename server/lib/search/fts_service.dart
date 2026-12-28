@@ -52,6 +52,7 @@ class SearchHit {
     required this.sectionTotal,
     required this.rank,
     this.fileSha256,
+    this.coverSha256,
     this.format,
     this.preview,
   });
@@ -68,7 +69,7 @@ class SearchHit {
   final int sectionIndex;
   final int sectionTotal;
   final double rank;
-  final String? fileSha256, format, preview;
+  final String? fileSha256, coverSha256, format, preview;
 
   Map<String, dynamic> toJson() => {
         'entityType': entityType,
@@ -86,6 +87,7 @@ class SearchHit {
         'sectionTotal': sectionTotal,
         'rank': rank,
         'fileSha256': fileSha256,
+        if (coverSha256 != null) 'coverSha256': coverSha256,
         'format': format,
         'preview': preview,
       };
@@ -935,6 +937,7 @@ class FtsSearchService {
       entity_type, entity_key, p.book_key,
       CASE WHEN EXISTS (SELECT 1 FROM blobs bl WHERE bl.sha256=b.file_sha256)
            THEN b.file_sha256 END AS file_sha256,b.format,
+      CASE WHEN entity_type='book' THEN b.cover_sha256 END AS cover_sha256,
       CASE WHEN entity_type='ai_session' THEN title_raw ELSE b.title END AS title_raw,
       CASE WHEN entity_type='ai_session' THEN COALESCE(b.title,'全局伴读') ELSE chapter_raw END AS chapter_raw,
       locator, body_raw, section_index, section_total
@@ -990,6 +993,7 @@ class FtsSearchService {
         SearchHit(
           entityType: eType,
           fileSha256: r['file_sha256'],
+          coverSha256: r['cover_sha256'],
           format: r['format'],
           preview: bodyRaw.length <= 1600 ? bodyRaw : _preview(bodyRaw, query),
           entityKey: r['entity_key'] as String,

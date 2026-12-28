@@ -103,6 +103,34 @@ function libraryHeaders() {
   };
 }
 
+export type UploadProgress = { loaded: number; elapsedMs: number; complete: boolean };
+
+function uploadFile<T>(url: string, file: File, headers: Record<string, string>,
+  progress: (value: UploadProgress) => void): Promise<T> {
+  // XMLHttpRequest exposes transmitted bytes for the same single raw File POST.
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const start = performance.now();
+    const update = (loaded: number, complete: boolean) =>
+      progress({ loaded, elapsedMs: performance.now() - start, complete });
+    xhr.upload.onprogress = (e) => update(e.loaded, false);
+    xhr.upload.onload = () => update(file.size, true);
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    for (const [k, v] of Object.entries({ ...libraryHeaders(), 'X-Anx-Client': 'web', ...headers }))
+      xhr.setRequestHeader(k, v);
+    xhr.responseType = 'json';
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
+      else reject(new ApiError(xhr.status, xhr.response?.error ?? 'request_failed',
+        xhr.response?.message ?? '上传未确认'));
+    };
+    xhr.onerror = xhr.onabort = () => reject(new ApiError(0, 'upload_interrupted', '上传中断'));
+    update(0, false);
+    xhr.send(file);
+  });
+}
+
 export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
@@ -137,13 +165,13 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
 export function bookFileUrl(book: CloudBook): string {
   const rawBase = book.filePath.split('/').pop() || `book.${book.format || 'epub'}`;
   const safeBase = rawBase.includes('.') ? rawBase : `${rawBase}.${book.format || 'epub'}`;
-  return libraryUrl(`/api/books/${encodeURIComponent(book.bookKey)}/file/${encodeURIComponent(safeBase)}`);
+  const version = book.fileSha256 ? '?v=' + encodeURIComponent(book.fileSha256) : '';
+  return libraryUrl(`/api/books/${encodeURIComponent(book.bookKey)}/file/${encodeURIComponent(safeBase)}` + version);
 }
 
-export function bookCoverUrl(book: CloudBook): string {
-  return libraryUrl(
-    `/api/books/${encodeURIComponent(book.bookKey)}/cover?v=${encodeURIComponent(book.coverSha256 ?? '')}`,
-  );
+export function bookCoverUrl(book: Pick<CloudBook, 'bookKey' | 'coverSha256'>): string {
+  const version = book.coverSha256 ? '&v=' + encodeURIComponent(book.coverSha256) : '';
+  return libraryUrl(`/api/books/${encodeURIComponent(book.bookKey)}/cover?variant=thumb` + version);
 }
 
 export function comicPageUrl(bookKey: string, index: number): string {
@@ -238,16 +266,19 @@ export const api = {
     if (book.fileSha256) openedFiles.set(key, book.fileSha256);
     else openedFiles.delete(key);
     try {
-      const pending = outbox
+      let pending = outbox
         .pending()
         .filter((r) => r.kind === 'progress' && r.key === bookKey)
         .at(-1);
-      if (!pending) outbox.observeProgress(bookKey, book);
+      if (!pending || pending.conflict) {
+        outbox.observeProgress(bookKey, book);
+        pending = outbox.pending().find((r) => r.kind === 'progress' && r.key === bookKey);
+      }
       const readAt = pending?.body?.readAt;
       if (
         pending &&
-        (typeof readAt === 'string' ? Date.parse(readAt) : pending.created) >
-          Date.parse(book.progressUpdateTimeIso)
+        (pending.conflict || (typeof readAt === 'string' ? Date.parse(readAt) : pending.created) >
+          Date.parse(book.progressUpdateTimeIso))
       ) {
         book.lastReadPosition = String(pending.body?.lastReadPosition);
         book.readingPercentage = Number(pending.body?.readingPercentage);
@@ -262,22 +293,23 @@ export const api = {
     file: File,
     groupKey?: string,
     repairKey?: string,
-  ): Promise<CloudBook & { alreadyExists?: boolean }> => {
+    progress?: (value: UploadProgress) => void,
+  ): Promise<CloudBook & { alreadyExists?: boolean; repaired?: boolean }> => {
     checkUploadSize(file);
     const sp = repairKey
       ? '?repairKey=' + encodeURIComponent(repairKey)
       : groupKey
         ? `?groupKey=${encodeURIComponent(groupKey)}`
         : '';
-    return requestJson<CloudBook>(`/api/books/import${sp}`, {
-      method: 'POST',
-      headers: {
-        'X-Filename': encodeURIComponent(file.name),
-        'X-Anx-File-Size': String(file.size),
-        'Content-Type': file.type || 'application/octet-stream',
-      },
-      body: file,
-    });
+    const url = `/api/books/import${sp}`;
+    const headers = {
+      'X-Filename': encodeURIComponent(file.name),
+      'X-Anx-File-Size': String(file.size),
+      'Content-Type': file.type || 'application/octet-stream',
+    };
+    return progress
+      ? uploadFile<CloudBook>(url, file, headers, progress)
+      : requestJson<CloudBook>(url, { method: 'POST', headers, body: file });
   },
 
   patchBook: (
@@ -618,6 +650,12 @@ export const api = {
     return requestJson<{ sessions: AiSession[] }>(`/api/ai/sessions${qs ? `?${qs}` : ''}`);
   },
 
+  cloneAiSession: (id: string, revision: number, tip: number) =>
+    requestJson<{ session: AiSession; tip: number }>(
+      `/api/ai/sessions/${encodeURIComponent(id)}/clone`,
+      { method: 'POST', body: JSON.stringify({ revision, tip }) },
+    ),
+
   upsertAiSession: (sessionId: string, session: Partial<AiSession>) =>
     requestJson<{ ok: boolean; seq: number; session: AiSession }>(
       `/api/ai/sessions/${encodeURIComponent(sessionId)}`,
@@ -676,6 +714,11 @@ export const api = {
       skillIds?: string[];
       sameTurnSuggestions?: boolean;
       otherBooks?: { bookKey: string; fileSha256: string; passages: boolean; annotations: boolean; semanticModel?: string }[];
+      otherBookDefault?: boolean;
+      bookDefault?: boolean;
+      webDefault?: boolean;
+      compressionDefault?: boolean;
+      memoryDefaultRoute?: string | null;
       otherBookAgent?: string;
       otherBookTarget?: string;
       searchBook?: boolean;
@@ -731,17 +774,17 @@ export const api = {
     const scene = payload.thought ? 'inline' : 'chat';
     requireScene(scene);
     const compression = payload.sessionId && payload.revision && !payload.thought
-      ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model},
+      ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model, followDefault: payload.compressionDefault},
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
       : undefined;
     const memoryLibrary = settingsKey();
     const attached = payload.memory ? [payload.memory, ...(payload.additionalMemories ?? [])] : [];
     if (attached.some(m => localMemory(m.id).paused))
       throw new Error('所选记忆已暂停，请重新选择。');
-    const { memoryAgent, memoryEffort, verifyTools, ...request } = payload;
+    const { memoryAgent, memoryEffort, memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
     const capture = payload.sessionId && payload.revision && !payload.thought &&
       !payload.sendImage && !payload.memory && !payload.retryMessageId && !payload.selectedText
-      ? memoryRequest(memoryAgent, memoryEffort) : {};
+      ? memoryRequest(memoryAgent, memoryEffort, memoryDefaultRoute) : {};
     const customSkills = payload.useSkills ? Object.fromEntries(
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
     ) : undefined;

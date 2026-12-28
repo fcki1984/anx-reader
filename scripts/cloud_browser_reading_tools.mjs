@@ -90,33 +90,24 @@ export async function checkReadingTools({
     assert.equal(imported.status, 201);
     other = (await imported.json()).bookKey;
     await tab('设置');
-    await button('AI').click();
-    const [manager] = await Promise.all([
-      page.waitForEvent('popup'),
-      page.getByRole('link', { name: '管理与试用阅读技能（新标签页）' }).click(),
-    ]);
-    try {
-      await manager.getByText('内置技能 · 8', { exact: true }).waitFor();
-      await manager.getByText('试用技能', { exact: true }).waitFor();
-      assert.equal(calls.length, 0);
-    } finally {
-      await manager.close();
-    }
-    console.log('PASS AI settings opens the skills editor directly without losing drafts or calling a model');
-    await page.getByText('本浏览器的工具与技能权限', { exact: true }).click();
-    await page
-      .locator('summary')
-      .filter({ hasText: /^读取 ·/ })
-      .click();
+    await button('AI 设置').click();
+    await button('技能管理').click();
+    await page.getByText('内置技能 · 8', { exact: true }).waitFor();
+    await page.getByText('试用技能', { exact: true }).waitFor();
+    assert.equal(calls.length, 0);
+    await button('关闭伴读设置').click();
+    await button('工具默认权限').click();
+    console.log('PASS AI settings opens the skills editor and restores its menu without calling a model');
     await page.getByLabel('计算器默认权限').selectOption('on');
     await page.getByLabel('当前时间默认权限').selectOption('off');
     await snap('tool-settings');
-    await tab('AI');
+    await tab('AI 对话');
     const ai = page.getByTestId('ai-chat-input');
-    const tools = page.locator('header details summary').first();
+    const tools = page.locator('summary[aria-label^="工具"]').first();
     const catalogs = page.getByTestId('ai-knowledge-btn');
     const enabled = page.getByLabel('在此浏览器启用技能 核对原文');
     const editor = page.getByPlaceholder('详细指令…');
+    await page.locator('summary[aria-label="会话菜单"]').click();
     await catalogs.click();
     await button('技能').click();
     await page.getByPlaceholder('名称 / 标题').fill('核对原文');
@@ -181,6 +172,7 @@ export async function checkReadingTools({
     const calculator = page.getByLabel('计算器', { exact: true });
     assert(await calculator.isChecked());
     await calculator.uncheck();
+    await page.locator('summary[aria-label="对话参数"]').click();
     await page.getByLabel('允许按需调用阅读技能').check();
     await page.locator('summary').filter({ hasText: '可用技能' }).click();
     await page.getByText('一次只给出一条证据。', { exact: true }).waitFor();
@@ -196,7 +188,7 @@ export async function checkReadingTools({
     ])
       await page.getByRole('checkbox', { name: new RegExp(name) }).uncheck();
     await snap('selected-skill');
-    await tools.click();
+    await page.locator('summary[aria-label="对话参数"]').click();
     const custom = await send('custom', '用核对原文的方法。');
     assert.deepEqual(names(custom[0]), ['load_reading_skill']);
     assert.deepEqual(custom[0].tools[0].function.parameters.properties.skill.enum, [skillId]);
@@ -244,6 +236,7 @@ export async function checkReadingTools({
     await page.getByLabel('本对话使用工具与技能').check();
     await page.locator('summary').filter({ hasText: '本轮另选可检索的书' }).click();
     await page.getByRole('checkbox', { name: '原文', exact: true }).check();
+    await page.getByLabel('本轮另选书籍的检索', { exact: true }).selectOption('direct');
     await tools.click();
     const extra = await send('other', '查另一本书里写到了什么鸟');
     assert(names(extra[0]).includes('search_book'));
@@ -270,6 +263,7 @@ export async function checkReadingTools({
     await snap('review-change');
     await confirm.click();
     await wait(async () => (await read('reading-data/skills')).items[0].data.body === '复核提议的指令。');
+    await page.locator('summary[aria-label="会话菜单"]').click();
     await catalogs.click();
     await button('技能').click();
     await enabled.waitFor();
@@ -286,12 +280,13 @@ export async function checkReadingTools({
           ?.doc?.body?.innerText.includes('春天'),
       ),
     );
-    await page.getByTitle('书内 AI 伴读', { exact: true }).click();
+    await page.getByTitle('书内 AI 对话', { exact: true }).click();
     const inside = page.getByTestId('inbook-ai-input');
     await wait(async () => await inside.isEnabled());
-    await page.locator('.anx-chat-tools details summary').first().click();
+    await page.locator('summary[aria-label="对话参数"]').click();
     await page.getByLabel('允许按需调用阅读技能').check();
     page.once('dialog', (d) => d.accept());
+    await tools.click();
     await button('记住本对话工具选择').click();
     scenario = 'built-in';
     const before = calls.length;

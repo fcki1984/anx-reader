@@ -237,7 +237,7 @@ export function ReadingRulesPanel({
                 setNote('');
               }}
             >
-              {i ? '分章规则' : '正文替换'}
+              {i ? '分章设置' : '替换规则'}
             </button>
           ))}
         </div>

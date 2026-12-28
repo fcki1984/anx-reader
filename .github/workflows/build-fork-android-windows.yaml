@@ -715,13 +715,13 @@ jobs:
           dart run build_runner build --delete-conflicting-outputs
           (cd server && dart pub get --enforce-lockfile)
           pnpm --dir web_client install --frozen-lockfile
-      - name: Prepare PDF, OCR and MOBI tools for the cloud server
+      - name: Prepare PDF and MOBI tools for the cloud server
         shell: bash
         working-directory: server
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get install -y --no-install-recommends libsqlite3-dev poppler-utils poppler-data fonts-noto-cjk libmobi-tools util-linux tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra
-          for tool in pdfinfo pdftohtml pdftoppm pdftotext tesseract prlimit mobitool; do
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev poppler-utils poppler-data fonts-noto-cjk libmobi-tools util-linux
+          for tool in pdfinfo pdftohtml pdftoppm pdftotext prlimit mobitool; do
             command -v "$tool"
           done
       - name: Check server tests and required system tools for the release
@@ -736,7 +736,7 @@ jobs:
           awk '
             /Skip: Requires ANX_TEST_MODELS, ANX_PDF_TEST=1 and Poppler$/ { next }
             /Skip: Requires pdftoppm, local ONNX runtime and ANX_TEST_RAPIDOCR$/ { next }
-            tolower($0) ~ /skip:.*(poppler|pdfto|mobitool|libmobi|tesseract)/ { print; bad=1 }
+            tolower($0) ~ /skip:.*(poppler|pdfto|mobitool|libmobi)/ { print; bad=1 }
             END { exit bad }
           ' "$RUNNER_TEMP/server-tests.log"
       - name: Verify web tests and the deployed Vite reader assets
@@ -767,8 +767,12 @@ jobs:
           (cd server && ANX_PREFERENCE_BROWSER=1 dart test -r expanded test/shared_display_test.dart) | tee "$RUNNER_TEMP/home.log"
           grep -F 'PASS explicit click during late preference fetch wins' "$RUNNER_TEMP/home.log" >> "$GITHUB_STEP_SUMMARY"
           grep -F 'PASS conflict cancellation, reviewed skills remain disabled' "$RUNNER_TEMP/home.log" >> "$GITHUB_STEP_SUMMARY"
-          ANX_TEST_SERVICE_HANDOFF=1 flutter test --no-pub -r expanded test/service/cloud_service_handoff_test.dart | tee "$RUNNER_TEMP/services.log"
-          grep -F 'PASS first sign-in -> browser edit -> native SSE' "$RUNNER_TEMP/services.log" >> "$GITHUB_STEP_SUMMARY"
+          ANX_TEST_SERVICE_HANDOFF=1 flutter test --no-pub -j 2 -r expanded \
+            test/service/cloud_service_handoff_test.dart \
+            test/service/cloud_service_handoff_android_test.dart | tee "$RUNNER_TEMP/services.log"
+          for platform in windows android; do
+            grep -F "PASS $platform browser save -> SSE and sync -> native Chat/OCR and all five Responses task requests" "$RUNNER_TEMP/services.log" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: Import a synthetic book, share it across phone, Chrome and desktop and restore a backup
         shell: bash
         run: |

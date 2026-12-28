@@ -178,7 +178,7 @@ export function MessageExtras({ message: m, live, imagePreview }: {
       })}
       {m.missingImage && <small>此附图未上传，请在原设备查看。</small>}
       {u && Object.values(u).some((v) => typeof v === 'number') && (
-        <details aria-label="模型用量" className="mt-1 text-xs" style={{ color: 'var(--anx-on-surface-variant)' }}>
+        <details aria-label="模型用量" className="anx-message-actions mt-1 text-xs" style={{ color: 'var(--anx-on-surface-variant)' }}>
           <summary className="cursor-pointer">用量</summary>
           <div className="flex flex-wrap gap-3 py-1">
             {u.inputTokens != null && <span>输入 {u.inputTokens}</span>}

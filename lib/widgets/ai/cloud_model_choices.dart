@@ -1,15 +1,13 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 
-/// Only decorate a model that this picker already considers usable. Opening
-/// the list must not select a model or change a device's opt-in settings.
+/// Global task settings have a single model in managed libraries. Temporary
+/// chat overrides and independent libraries use their own model pickers.
 Map<AiRoute, String> cloudModelChoices(
-    L10n l, Map<AiRoute, String> choices, AiRoute? recommended) {
-  final label = choices[recommended];
-  if (recommended == null || label == null) return choices;
-  return {
-    recommended: '${l.aiCloudRecommended} · $label',
-    for (final entry in choices.entries)
-      if (entry.key != recommended) entry.key: entry.value,
-  };
+    L10n l, Map<AiRoute, String> choices, AiRoute? shared,
+    {bool managed = false}) {
+  if (!managed) return choices;
+  final label = choices[shared];
+  if (shared == null || label == null) return {};
+  return {shared: '${l.aiCloudTaskDefault} · $label'};
 }

@@ -95,6 +95,12 @@ class SyncKeyBuilder {
 class SyncBookRecord {
   static const retention = Duration(days: 30);
 
+  // Explicit early expiry is a positive, already expired timestamp so older
+  // clients and the offline collector also exclude it from the recovery window.
+  static const permanentDeletionMs = 1;
+  bool get permanentlyDeleted =>
+      isDeleted && explicitDelete && deletedAtMs == permanentDeletionMs;
+
   int daysInTrashLeft(int nowMs) {
     final stamp = deletedAtMs;
     if (!isDeleted || stamp == null || stamp <= 0 || stamp > nowMs) return 0;

@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Request tokens change as soon as the catalog changes. Device grants and
-/// reading preferences outlive that request, but only for the same destination.
+/// Request tokens change as soon as the catalog changes. Explicit device
+/// grants can follow a new cloud default. A silently redirected endpoint
+/// must still be confirmed before resuming the affected background work.
 abstract final class CloudTaskPreferences {
   static String prefix(String scope) =>
       'localChatScene.cloud.${sha256.convert(utf8.encode(scope))}.';
@@ -73,6 +74,26 @@ abstract final class CloudTaskPreferences {
       return null;
     }
 
+    bool managed(Map? catalog, String task) {
+      final choices = catalog?['taskDefaults'];
+      return choices is Map && choices.containsKey(task);
+    }
+
+    // Changing the selected model is the point of following a shared
+    // default. Replacing the endpoint or protocol of the same model still
+    // invalidates a local grant, as does removing or withdrawing the task.
+    bool keepTask(String task, Map? local) {
+      final previous =
+          managed(before, task) ? before!['taskDefaults'][task] : local;
+      final next = managed(after, task) ? after!['taskDefaults'][task] : local;
+      if (previous is! Map || next is! Map) return false;
+      final a = _target(before, previous);
+      final b = _target(after, next);
+      if (a == null || b == null) return false;
+      if (a.$1 != b.$1) return true;
+      return a.$3 == b.$3 && (a.$2 != b.$2 || a.$4 == b.$4);
+    }
+
     const destinations = [
       'followUpRoute',
       'searchAgent.book',
@@ -81,7 +102,21 @@ abstract final class CloudTaskPreferences {
     for (final name in destinations) {
       final key = 'localChatScene.$name';
       final route = read(key);
-      if (route != null && !same(route, route)) changes[key] = null;
+      final task = switch (name) {
+        'followUpRoute' => 'followUp',
+        'searchAgent.book' => 'bookAgent',
+        _ => 'webAgent',
+      };
+      if (name == 'followUpRoute') {
+        if ((route != null || prefs.get('$old$key') == 'default') &&
+            !keepTask(task, route)) {
+          changes[key] = null;
+        }
+      } else if (route != null &&
+          !managed(after, task) &&
+          !same(route, route)) {
+        changes[key] = null;
+      }
     }
     if (prefs.get('${old}autoChatTitles') == true &&
         !same(_scene(before, 'title'), _scene(after, 'title'))) {
@@ -91,16 +126,21 @@ abstract final class CloudTaskPreferences {
     final memoryOptions = read(memory);
     if (memoryOptions != null &&
         memoryOptions['enabled'] == true &&
-        !same(memoryOptions, memoryOptions)) {
+        !keepTask('memory', memoryOptions)) {
       changes[memory] = jsonEncode({...memoryOptions, 'enabled': false});
     }
     const budget = 'localChatBudget.compaction';
     final compression = read(budget);
     if (compression != null && compression['enabled'] == true) {
       final route = compression['route'];
-      final keep = route == null
+      final keep = compression['useConversation'] == true
           ? same(_scene(before, 'chat'), _scene(after, 'chat'))
-          : route is Map && same(route, route);
+          : route == null &&
+                  !managed(before, 'compression') &&
+                  !managed(after, 'compression')
+              ? same(_scene(before, 'chat'), _scene(after, 'chat'))
+              : keepTask(
+                  'compression', route is Map ? route : _scene(before, 'chat'));
       if (!keep) {
         changes[budget] = jsonEncode({...compression, 'enabled': false});
       }

@@ -11,7 +11,7 @@ type Actions = Required<
   >
 >;
 
-export function useEpubThoughtActions(bookKey: string, notes: CloudNote[]): Actions {
+export function useThoughtActions(bookKey: string, notes: CloudNote[]): Actions {
   const queryClient = useQueryClient();
   return {
     onRecolorMark: async (note, color) => {
@@ -44,11 +44,10 @@ export function useEpubThoughtActions(bookKey: string, notes: CloudNote[]): Acti
           noteKey,
           text === null ? { delete: true, serverSeq } : { readerNote: text, serverSeq },
         );
-      } catch {
-        window.alert('未能处理冲突，请检查网络和最新回复。有跟帖时请先保留文字版本。');
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+        void queryClient.invalidateQueries({ queryKey: ['books'] });
       }
-      void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-      void queryClient.invalidateQueries({ queryKey: ['books'] });
     },
   };
 }

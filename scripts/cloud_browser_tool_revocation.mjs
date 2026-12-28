@@ -6,9 +6,9 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
   try {
     await peer.goto(page.url());
     await peer.getByTestId('ai-chat-input').waitFor();
-    await peer.locator('header details summary').first().click();
+    await peer.locator('summary[aria-label^="工具"]').first().click();
     for (const window of [page, peer]) await window.getByText('允许读取', { exact: true }).click();
-    const shelf = (window) => window.getByLabel('书架和分组', { exact: true });
+    const shelf = (window) => window.getByLabel('查看书架', { exact: true });
     for (let i = 0; i < 2; i++) {
       // The second revocation saves the same 'off' value again.
       await shelf(page).check();
@@ -22,13 +22,10 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
       .getByRole('navigation', { name: '主导航' })
       .getByRole('link', { name: '设置', exact: true })
       .click();
-    await peer.getByRole('button', { name: 'AI', exact: true }).click();
-    await peer.getByText('本浏览器的工具与技能权限', { exact: true }).click();
-    await peer
-      .locator('summary')
-      .filter({ hasText: /^检索、技能与视图 ·/ })
-      .click();
-    const web = page.getByRole('checkbox', { name: /允许联网搜索/ });
+    await peer.getByRole('button', { name: 'AI 设置', exact: true }).click();
+    await peer.getByRole('button', { name: '工具默认权限', exact: true }).click();
+    await page.locator('summary[aria-label="联网搜索"]').click();
+    const web = page.getByLabel(/允许联网搜索/);
     await web.check();
     await page.getByLabel('联网搜索子代理', { exact: true }).selectOption({ index: 1 });
     const sent = [];

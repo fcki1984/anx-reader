@@ -191,10 +191,17 @@ try {
     const start = reports.length;
     await picker.setInputFiles(names.map((n) => path.join(files, n)));
     await wait(() => reports.length >= start + names.length);
-    await button('导入电子书').waitFor();
-    await wait(() => button('导入电子书').isEnabled());
+    await button('导入').waitFor();
+    await wait(() => button('导入').isEnabled());
   };
-  await upload([...valid, ...broken]);
+  const samples = [...valid, ...broken];
+  const comic = (name) => /\.cbz$/i.test(name);
+  await button('漫画').click();
+  assert.equal(await picker.getAttribute('accept'), '.cbz');
+  await upload(samples.filter(comic));
+  await button('书籍').click();
+  assert(!/cbz/i.test(await picker.getAttribute('accept')));
+  await upload(samples.filter((name) => !comic(name)));
   const books = (await read('books')).books;
   check(books.length === valid.length, 'only valid books registered', books.length);
   for (const name of broken) check(reports.find((r) => r.name === name)?.status === 400, 'rejected ' + name);
@@ -364,7 +371,7 @@ try {
   const failed = page.getByRole('region', { name: '导入失败清单' });
   const count = async (n) =>
     wait(
-      async () => (await failed.locator('li').count()) === n && (await button('导入电子书').isEnabled()),
+      async () => (await failed.locator('li').count()) === n && (await button('导入').isEnabled()),
       90000,
     );
   await count(broken.length);
@@ -407,10 +414,13 @@ try {
   });
   await upload(batch);
   await count(100);
+  await button('书架管理').click();
   await button('新建文件夹').click();
   await page.getByLabel('文件夹名', { exact: true }).fill('海岸');
   await button('保存').click();
-  await page.getByRole('button', { name: /海岸\s*0/ }).click();
+  await page.getByText('管理文件夹（含空文件夹）', { exact: true }).click();
+  await button('海岸 · 本架 0 本').click();
+  await button('手动排序').waitFor();
   const group = (await read('groups')).groups.find((g) => g.name === '海岸').groupKey;
   const dropFiles = dragged.map((name) => ({ name, data: xml(name, 'coast') }));
   for (const file of dropFiles) addExpected(file.data, group);

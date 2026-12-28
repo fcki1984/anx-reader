@@ -3,6 +3,7 @@ import 'package:anx_sync_core/chat_transcript.dart';
 import 'package:anx_sync_core/web_citation_limits.dart';
 import 'package:crypto/crypto.dart';
 import 'package:mime/mime.dart';
+import 'package:uuid/uuid.dart';
 
 import 'chat_references.dart';
 import 'reading_visualization.dart';
@@ -263,7 +264,8 @@ abstract final class ConversationCodec {
         if (m['parent'] is int) i: m['parent']
     };
     return [
-      for (final i in activePath(all.length, parents, tip: tip))
+      for (final i
+          in activePath(all.length, parents, tip: tip ?? session['activeTip']))
         if (all[i]['internal'] != true) Document.from(all[i])
     ];
   }
@@ -464,6 +466,7 @@ abstract final class ConversationCodec {
       'createdAtMs': data['createdAt'],
       'updatedAtMs': data['updatedAt'],
       if (leaves.length > 1) 'leaves': leaves,
+      if (leaves.contains(data['activeTip'])) 'activeTip': data['activeTip'],
       if (data['customTags'] != null) 'customTags': data['customTags'],
       if (data['generatedTags'] != null) 'generatedTags': data['generatedTags'],
       'messages': displayed,
@@ -472,9 +475,117 @@ abstract final class ConversationCodec {
     };
   }
 
-  // The target must still be a visible leaf of this revision. A prior
-  // answer may contain tool calls, but only the original question and its
-  // ancestors are inputs to another answer.
+  static int _checkedTip(Document session, Object? tip) {
+    final all = _messages(session);
+    final leaves = session['leaves'] as List? ?? [all.length - 1];
+    if (tip is! int ||
+        tip < 0 ||
+        !leaves.contains(tip) ||
+        all[tip]['internal'] == true) {
+      throw const ConversationConflict();
+    }
+    return tip;
+  }
+
+  // Older native transcripts embed editable previews in the reply envelope.
+  // Their opaque local receipt must stay with the original session. Retain
+  // ordinary read receipts, the answer and any historical visualization.
+  static Document _cloneMessage(Map message) {
+    final copy = Document.from(message);
+    if (message['type'] != 'ai') return copy;
+    for (final key in const ['content', 'reasoningContent']) {
+      final text = message[key];
+      if (text is! String || !text.contains('<tool-step')) continue;
+      copy[key] =
+          text.replaceAllMapped(RegExp(r'<tool-step\s+[^>]*?/>'), (tag) {
+        final step = parseReasoningContent(tag[0]!).toolSteps.firstOrNull;
+        if (step == null ||
+            step.status == 'pending' ||
+            const {'create_book_note', 'bookshelf_organize', 'apply_book_tags'}
+                .contains(step.name)) {
+          return '';
+        }
+        return tag[0]!;
+      });
+    }
+    return copy;
+  }
+
+  /// Clone durable transcript data only. Browser coordinates are derived from
+  /// the new session and revision, never copied from the old presentation.
+  static Document clone(
+      Document source, int revision, String id, int tip, int now) {
+    final data = native(source);
+    final session = web(data, revision);
+    if (session['readOnly'] == true) throw const ConversationConflict();
+    _checkedTip(session, tip);
+    final original =
+        data['customTitle'] ?? data['generatedTitle'] ?? data['title'] ?? '新对话';
+    final extra = data['_webMeta'] as List? ?? const [];
+    return {
+      'id': id,
+      'createdAt': now,
+      'updatedAt': now,
+      'customTitle': '$original（副本）',
+      'activeTip': tip,
+      'fieldUpdates': {'customTitle': now * 1000, 'activeTip': now * 1000},
+      'messages': [
+        for (final message in _messages(data)) _cloneMessage(message)
+      ],
+      for (final key in const [
+        'bookKey',
+        'bookTitle',
+        'messageParents',
+        'branchIds',
+        'attachmentHashes',
+        'evidence',
+        'usage',
+        'sentAt',
+        'completed',
+        'interruption',
+        'generatedTitle',
+        'generatedTags',
+        'customTags',
+        'roleId',
+        'scope',
+        'contextSummary',
+        'model',
+        'serviceId'
+      ])
+        if (data[key] != null) key: data[key],
+      if (extra.isNotEmpty)
+        '_webMeta': [
+          for (final m in extra)
+            if (m is Map)
+              {
+                for (final key in const [
+                  'id',
+                  'timestampMs',
+                  'citations',
+                  'model',
+                  'interruption',
+                  'visualization',
+                  'quotedSelection',
+                  '_route'
+                ])
+                  if (m[key] != null) key: m[key],
+                if (m['toolSteps'] is List)
+                  'toolSteps': [
+                    for (final step
+                        in (m['toolSteps'] as List).whereType<Map>())
+                      if (step['status'] != 'pending' &&
+                          step['requiresConfirmation'] != true)
+                        step,
+                  ]
+              }
+            else
+              null,
+        ],
+    };
+  }
+
+  // Regenerate any visible answer. Only an unanswered leaf may be retried
+  // by question ID. Skip internal tool records on the way to its question.
   static int questionForRetry(Document session, Object? answerId) {
     final messages = _messages(session);
     if (session['readOnly'] == true ||
@@ -484,7 +595,9 @@ abstract final class ConversationCodec {
     }
     final leaves = session['leaves'] as List? ?? [messages.length - 1];
     final index = messages.indexWhere((m) => m['id'] == answerId);
-    if (!leaves.contains(index) || messages[index]['internal'] == true) {
+    if (index < 0 ||
+        messages[index]['internal'] == true ||
+        (messages[index]['role'] == 'user' && !leaves.contains(index))) {
       throw const ConversationConflict();
     }
     var cursor = index;
@@ -547,6 +660,8 @@ abstract final class ConversationCodec {
       }
     }
     final parents = Document.from(base['messageParents'] as Map? ?? {});
+    final branchIds = Document.from(base['branchIds'] as Map? ?? {});
+    final added = sent.length > before.length;
     if (next.containsKey('_retry')) {
       // Only an authenticated stream can set this (the PUT drops private keys).
       if (previous == null ||
@@ -557,11 +672,41 @@ abstract final class ConversationCodec {
       }
       final parent = questionForRetry(previous, next['_retry']);
       if (parent != before.length - 1) parents['${before.length}'] = parent;
-    } else if (before.length < sent.length && previous?['leaves'] != null) {
-      final tip = next['continueFrom'];
-      if (tip is! int || !(previous!['leaves'] as List).contains(tip))
+      if (before[parent]['id'] != next['_retry']) {
+        branchIds['${before.length}'] = const Uuid().v4();
+      }
+    } else if (next['editMessageId'] != null) {
+      if (previous == null ||
+          sent.length != before.length + 1 ||
+          sent.last is! Map ||
+          sent.last['role'] != 'user') {
         throw const ConversationConflict();
+      }
+      final tip = _checkedTip(previous, next['continueFrom']);
+      final source = before.indexWhere(
+          (m) => m['id'] == next['editMessageId'] && m['role'] == 'user');
+      if (source < 0 ||
+          !branch(previous, tip: tip)
+              .any((m) => m['id'] == next['editMessageId'])) {
+        throw const ConversationConflict();
+      }
+      parents['${before.length}'] = before[source]['parent'] ?? source - 1;
+      branchIds['${before.length}'] = const Uuid().v4();
+    } else if (added && previous?['leaves'] != null) {
+      final tip = _checkedTip(previous!, next['continueFrom']);
       if (tip != before.length - 1) parents['${before.length}'] = tip;
+    }
+    final activeTip =
+        added ? sent.length - 1 : next['activeTip'] ?? previous?['activeTip'];
+    if (!added && activeTip != null) {
+      if (previous == null) throw const ConversationConflict();
+      _checkedTip(previous, activeTip);
+    }
+    final saveTip = activeTip != null &&
+        (parents.isNotEmpty || previous?['activeTip'] != null);
+    if (saveTip && (added || activeTip != previous?['activeTip'])) {
+      final last = changes['activeTip'] as int? ?? 0;
+      changes['activeTip'] = updated * 1000 > last ? updated * 1000 : last + 1;
     }
     for (final m in sent.skip(before.length)) {
       if (m is! Map ||
@@ -580,13 +725,21 @@ abstract final class ConversationCodec {
       final last = combined.last as Map;
       final index = before.indexWhere((m) =>
           m['id'] == last['reuseImageOf'] &&
-          m['role'] == 'user' && m['missingImage'] != true);
-      if (index < 0 || last['upload'] != null || last['role'] != 'user') {
+          m['role'] == 'user' &&
+          m['missingImage'] != true);
+      if (index < 0 ||
+          last['upload'] != null ||
+          last['role'] != 'user' ||
+          next['editMessageId'] != last['reuseImageOf']) {
         throw const ConversationConflict();
       }
-      final images = parts(_messages(base)[index]).where((p) => p['type'] == 'image');
+      final images =
+          parts(_messages(base)[index]).where((p) => p['type'] == 'image');
       if (images.length != 1) throw const ConversationConflict();
-      combined.last = {...last, 'upload': checkedImage(images.single['data']).data};
+      combined.last = {
+        ...last,
+        'upload': checkedImage(images.single['data']).data
+      };
     }
     // Normalize only newly appended questions. Never rewrite saved history.
     for (var i = before.length; i < combined.length; i++) {
@@ -698,6 +851,8 @@ abstract final class ConversationCodec {
       'createdAt': base['createdAt'] ?? normalized['createdAt'],
       'fieldUpdates': changes,
       if (parents.isNotEmpty) 'messageParents': parents,
+      if (branchIds.isNotEmpty) 'branchIds': branchIds,
+      if (saveTip) 'activeTip': activeTip,
       if (sentAt.isNotEmpty) 'sentAt': sentAt,
       if (next['_answerUsage'] is Map && combined.length > before.length)
         'usage': {
@@ -767,6 +922,7 @@ abstract final class ConversationCodec {
     final data = native(row);
     final versions = <String>[];
     final parents = data['messageParents'] as Map? ?? const {};
+    final branches = data['branchIds'] as Map? ?? const {};
     final attachments = data['attachmentHashes'] as Map? ?? const {};
     String hash(String s) => sha256.convert(utf8.encode(s)).toString();
     for (final (i, m) in _messages(data).indexed) {
@@ -776,7 +932,9 @@ abstract final class ConversationCodec {
       final parent = index < 0 ? data['id'] : versions[index];
       final body =
           attachments['$i'] ?? hash(jsonEncode(_versionMessage(m as Map)));
-      versions.add(hash('$parent/$body'));
+      final branch = branches['$i'];
+      versions.add(
+          hash(branch == null ? '$parent/$body' : '$parent/$body/$branch'));
     }
     return versions;
   }
@@ -825,6 +983,7 @@ abstract final class ConversationCodec {
       }
       final signature = jsonEncode([
         m['type'],
+        row['branchIds']?['$i'],
         attachments[i.toString()] ??
             sha256
                 .convert(utf8.encode(jsonEncode(_versionMessage(m))))
@@ -847,7 +1006,12 @@ abstract final class ConversationCodec {
     }
     final extra = old['_webMeta'] as List? ?? const [];
     final keys = <(int, String), int>{};
-    final from = _messageKeys(old, keys);
+    // Older clients can echo a branched transcript without its new optional
+    // fields. Realign unambiguous rows and retain their original identities.
+    // Ambiguous duplicates are still rejected by the subtree check below.
+    final restoreIds = old['branchIds'] is Map && incoming['branchIds'] == null;
+    final from = _messageKeys(
+        restoreIds ? (Document.of(old)..remove('branchIds')) : old, keys);
     final to = _messageKeys(incoming, keys);
     final candidates = <int, List<int>>{};
     for (final (i, key) in to.indexed) {
@@ -871,6 +1035,8 @@ abstract final class ConversationCodec {
 
     List<String>? oldTrees, newTrees;
     final aligned = <int, dynamic>{};
+    final branches = <String, String>{};
+    int? selected;
     var prefix = (incoming['messageParents'] as Map?)?.isNotEmpty != true;
     final used = <int>{};
     for (final (i, key) in from.indexed) {
@@ -894,6 +1060,10 @@ abstract final class ConversationCodec {
       }
       final j = matches.single;
       if (!used.add(j)) throw const ConversationConflict();
+      if (restoreIds && old['branchIds']['$i'] is String) {
+        branches['$j'] = old['branchIds']['$i'];
+      }
+      if (old['activeTip'] == i) selected = j;
       if (i != j) prefix = false;
       // A peer may hold only a placeholder or have recompressed the same
       // image for its cache. A matched immutable message keeps its original.
@@ -926,6 +1096,11 @@ abstract final class ConversationCodec {
         if (!{'scope', 'roleId', '_webMeta', 'contextSummary', 'skillId'}
             .contains(entry.key))
           entry.key: entry.value,
+      if (branches.isNotEmpty) 'branchIds': branches,
+      if (selected != null &&
+          incoming['activeTip'] == null &&
+          after.length == before.length)
+        'activeTip': selected,
       'messages': after,
     };
   }

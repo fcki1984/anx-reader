@@ -6,6 +6,7 @@ export const compressionDefaults = {
   enabled: false,
   route: '',
   target: '',
+  useConversation: false,
   effort: 'auto',
   trigger: 90,
   release: 37.5,
@@ -30,6 +31,7 @@ export function compressionOptions(): CompressionOptions {
       ...data,
       enabled: data?.enabled === true,
       recall: data?.recall === true,
+      useConversation: data?.useConversation === true,
     };
   } catch {
     return { ...compressionDefaults };
@@ -41,6 +43,9 @@ export function saveCompression(options: CompressionOptions) {
 }
 
 export type CompressionModel = {
+  // Missing keeps older libraries' explicit browser settings. False marks a
+  // stopped or unavailable shared model and must never fall back to chat.
+  followDefault?: boolean;
   providerId?: string;
   model?: string;
   configRevision?: number;
@@ -176,6 +181,11 @@ export async function requestCompression(
 ) {
   watch();
   const settings = compressionOptions();
+  if (model?.followDefault && !settings.useConversation) {
+    settings.route = 'default';
+    settings.target = '';
+    settings.effort = 'auto';
+  }
   const busy = active.has(sessionId);
   if (
     auto &&
@@ -295,6 +305,7 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
       }
       if (
         !settings.enabled ||
+        (model.followDefault === false && !settings.useConversation) ||
         compressionPaused(sessionId) ||
         (questionCount != null && questionCount <= settings.recent) ||
         prepared.get(sessionId)?.revision === revision

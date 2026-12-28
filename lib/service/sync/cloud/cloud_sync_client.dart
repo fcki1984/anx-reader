@@ -191,6 +191,7 @@ class CloudPushRequest {
     this.bookCoverSha256s = const {},
     this.baseProgress = const {},
     this.baseDelete = const {},
+    this.reimportAfter = const {},
     this.notes = const [],
     this.groups = const [],
     this.tags = const [],
@@ -206,6 +207,7 @@ class CloudPushRequest {
   final Map<String, String> bookCoverSha256s;
   final Map<String, HlcTimestamp> baseProgress;
   final Map<String, HlcTimestamp> baseDelete;
+  final Map<String, HlcTimestamp> reimportAfter;
   final List<SyncNoteRecord> notes;
   final List<SyncGroupRecord> groups;
   final List<SyncTagRecord> tags;
@@ -233,6 +235,8 @@ class CloudPushRequest {
                 ...b.toJson(),
                 if (baseDelete[b.bookKey] case final stamp?)
                   'baseDeleteHlc': stamp.encode(),
+                if (reimportAfter[b.bookKey] case final stamp?)
+                  'reimportAfter': stamp.encode(),
                 if (baseProgress[b.bookKey] case final stamp?)
                   'baseProgressHlc': stamp.encode(),
                 if (bookFileSha256s[b.bookKey] case final sha?)

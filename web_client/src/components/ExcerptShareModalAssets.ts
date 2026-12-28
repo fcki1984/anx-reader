@@ -1,5 +1,5 @@
-import { api, libraryUrl } from '../api/client';
-import { digest } from '../reader/useEpubStyle';
+import { api } from '../api/client';
+import { cloudFontUrl, fetchFont, fontId } from '../theme/fonts';
 
 // Served by readerPaperPlugin from the same assets as the native sheet.
 const sourceHan = '/excerpt-card/SourceHanSerifSC-Regular.otf';
@@ -21,10 +21,10 @@ export async function cloudFonts() {
   return Promise.all(
     items
       .filter((x) => x.name !== 'SourceHanSerifSC-Regular.otf')
-      .map(async ({ name }) => ({
-        id: 'anxFont_' + (await digest(name, 'SHA-1')).slice(0, 12),
+      .map(async ({ name, sha256 }) => ({
+        id: await fontId(name),
         label: name,
-        url: libraryUrl('/api/assets/font/' + encodeURIComponent(name)),
+        url: cloudFontUrl(name, sha256),
       })),
   );
 }
@@ -57,11 +57,7 @@ let nextFamily = 0;
 // The caller removes it on selection change or close.
 export async function cardFont(url: string, signal: AbortSignal) {
   if (!url) return;
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    signal,
-    cache: url === sourceHan ? 'default' : 'no-store',
-  });
+  const response = await fetchFont(url, signal);
   if (!response.ok) throw Error();
   return new FontFace('AnxExcerpt' + ++nextFamily, await response.arrayBuffer()).load();
 }

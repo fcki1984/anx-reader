@@ -61,8 +61,9 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final thoughts = enabled ? ref.watch(pendingThoughtsProvider) : null;
     final deletion = enabled ? ref.watch(deletionReviewProvider) : null;
     final issues = enabled ? ref.watch(preferenceIssuesProvider) : null;
-    final issueCount =
-        issues?.isLoading == false ? issues?.asData?.value.length ?? 0 : 0;
+    final issueCount = issues?.isLoading == false
+        ? issues?.asData?.value.where((issue) => !issue.waiting).length ?? 0
+        : 0;
     final report = latest?.isLoading == false ? latest?.asData?.value : null;
     final needsDeletionReview =
         deletion?.isLoading == false && deletion?.asData?.value != null;
@@ -73,7 +74,8 @@ class _SyncButtonState extends ConsumerState<SyncButton>
       failures.remove(SyncV2Module.library);
     }
     if (issueCount > 0 &&
-        report?.errors[SyncV2Module.settings] == SyncFailure.conflict) {
+        (report?.errors[SyncV2Module.settings] == SyncFailure.conflict ||
+            issues?.asData?.value.any((issue) => issue.failed) == true)) {
       failures.remove(SyncV2Module.settings);
     }
     final states = [latest, reading, thoughts, deletion, issues];

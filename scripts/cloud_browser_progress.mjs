@@ -136,23 +136,25 @@ try {
   const button = (p, name) => p.getByRole('button', { name, exact: true });
   const leave = (p) => p.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await jump(2);
-  await button(tab, '立即跳转').waitFor();
+  const warning = (p) => p.locator('[data-reading-alert="warning"]');
+  await warning(tab).waitFor();
   assert.equal(await button(page, '立即跳转').count(), 0);
   assert.equal((await cloud()).lastReadPosition, locate(2));
   await jump(3, tab);
   await leave(tab);
   await delay(800);
   assert.equal(writes.length, 1);
-  await button(tab, '立即跳转').click();
-  await tab.locator('[data-pdf-page="2"] canvas').waitFor();
-  await delay(750);
-  assert.equal(writes.length, 1);
-  await tab.getByRole('button', { name: /撤销/ }).click();
+  assert.equal((await pending())[0].body.lastReadPosition, locate(3));
+  assert.equal((await pending())[0].conflict.lastReadPosition, locate(2));
+  await warning(tab).click();
+  await tab.getByRole('button', { name: /使用本地位置/ }).click();
   await eventually(async () => (await cloud()).lastReadPosition === locate(3));
-  await button(page, '留在这里').click();
-  await eventually(async () => (await cloud()).lastReadPosition === locate(2));
   await tab.close();
-  console.log('PASS same login PDF jump, hold through pagehide, undo and keep here');
+  await eventually(async () => (await pending())[0]?.conflict?.lastReadPosition === locate(3));
+  await warning(page).click();
+  await page.getByRole('button', { name: /使用本地位置/ }).click();
+  await eventually(async () => (await cloud()).lastReadPosition === locate(2) && !(await pending()).length);
+  console.log('PASS same login PDF retains both positions through pagehide and further turns');
   // Simulate an interrupted write without taking the server itself offline.
   await page.route('**/progress', (route) => route.abort());
   await jump(1);
@@ -179,7 +181,7 @@ try {
   const blocked = new Promise((resolve) => {
     release = resolve;
   });
-  await page.route('**/file/**', async (route) => {
+  await page.route('**/block/**', async (route) => {
     await blocked;
     await route.continue();
   });
@@ -190,7 +192,7 @@ try {
   await eventually(async () => !(await pending()).length);
   release();
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
-  await page.unroute('**/file/**');
+  await page.unroute('**/block/**');
   assert.equal((await cloud()).lastReadPosition, locate(1));
   assert.deepEqual(await pending(), []);
   console.log(
@@ -253,18 +255,19 @@ sys.stdout.buffer.write(buf.getvalue())
   await page.getByTitle('下一页').click();
   await eventually(async () => (await cloud(comicKey)).lastReadPosition === 'cbz:1:2:4:0');
   await remote('cbz:1:4:4:220000', comicKey);
-  await button(page, '立即跳转').waitFor();
+  await warning(page).waitFor();
   await page.getByTitle('下一页').click();
   await leave(page);
   await delay(400);
   assert.equal((await cloud(comicKey)).lastReadPosition, 'cbz:1:4:4:220000');
-  await button(page, '立即跳转').click();
+  assert.equal((await pending())[0].body.lastReadPosition, 'cbz:1:3:4:0');
+  await warning(page).click();
+  await page.getByRole('button', { name: /使用云端位置/ }).click();
   await page.locator('[data-comic-page="4"]').waitFor();
   await delay(400);
   assert.equal((await cloud(comicKey)).lastReadPosition, 'cbz:1:4:4:220000');
-  await page.getByRole('button', { name: /撤销回到第 3 页/ }).click();
-  await eventually(async () => (await cloud(comicKey)).lastReadPosition === 'cbz:1:3:4:0');
-  console.log('PASS comic hold, pagehide, jump to exact fraction, undo');
+  assert.deepEqual(await pending(), []);
+  console.log('PASS comic hold, pagehide and explicit selection of exact cloud fraction');
   assert.deepEqual(errors, []);
 } catch (error) {
   if (page)

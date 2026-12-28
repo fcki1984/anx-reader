@@ -41,10 +41,12 @@ class _Trail {
 class SearchDelegate {
   SearchDelegate(
       {required this.selectedRoute,
+      this.selectedForChat,
       this.ttl = const Duration(minutes: 15),
       this.timeout = const Duration(seconds: 45)});
 
   final AiRoute? Function({required bool web}) selectedRoute;
+  final AiRoute? Function(String chat, bool web)? selectedForChat;
   final Duration ttl;
   final Duration timeout;
   final _trails = <_Slot, _Trail>{};
@@ -98,7 +100,10 @@ class SearchDelegate {
           (web ? !tools.web : !tools.enabled.contains('book_content_search'))) {
         throw SearchFailure(SearchIssue.permission);
       }
-      if (selectedRoute(web: web) != scope.route) {
+      final selected = selectedForChat == null
+          ? selectedRoute(web: web)
+          : selectedForChat!(scope.chat, web);
+      if (selected != scope.route) {
         throw SearchFailure(SearchIssue.model);
       }
       if (_trails[slot] != trail || !current()) {

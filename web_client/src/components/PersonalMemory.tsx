@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { CompanionVersions } from './CompanionVersions';
-import { optionalChoices } from '../api/optionalModels';
+import { hasTaskDefault, optionalChoices, taskDefault } from '../api/optionalModels';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import {
   clearPending,
@@ -43,7 +43,7 @@ export function useMemoryChanges() {
   }, []);
 }
 
-export function AutomaticMemory() {
+export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {}) {
   useMemoryChanges();
   const [values, set] = useState(memorySettings);
   useEffect(() => {
@@ -59,11 +59,13 @@ export function AutomaticMemory() {
   const [status, show] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
   const models = optionalChoices(services.data, 'memory');
-  const valid = models.some((m) => m.route === values.route);
+  const shared = hasTaskDefault(services.data, 'memory') || values.route === 'default' || !values.route;
+  const current = shared ? taskDefault(services.data, 'memory') : models.find((m) => m.route === values.route);
+  const valid = !!current;
   const report = memoryReport();
   return (
     <section className="anx-panel p-4">
-      <details>
+      <details open={expanded || undefined}>
         <summary className="cursor-pointer font-semibold">自动记忆 · 仅此浏览器和当前库</summary>
         <p className="mt-2 text-sm">
           额外请求所选模型，可能产生费用。只提交本次发言的候选原句和筛选规则。最多保存三条原句到当前云库。附图、附带选文或已有记忆时跳过。不会自动把记忆加入其他对话。
@@ -74,7 +76,7 @@ export function AutomaticMemory() {
           onSubmit={async (e) => {
             e.preventDefault();
             try {
-              saveMemorySettings({ ...values, rules: values.rules.trim() });
+              saveMemorySettings({ ...values, ...(shared && { route: 'default', effort: 'auto' }), rules: values.rules.trim() });
             } catch {
               show('此浏览器无法保存设置');
               return;
@@ -87,39 +89,8 @@ export function AutomaticMemory() {
             }
           }}
         >
-          <label>
-            记忆模型
-            <select
-              className={field}
-              value={values.route}
-              onChange={(e) => {
-                const choice = models.find((m) => m.route === e.target.value);
-                set({ ...values, route: e.target.value, effort: choice?.effort ?? values.effort, enabled: false });
-              }}
-            >
-              <option value="">请选择模型</option>
-              {values.route && !valid && <option value={values.route} disabled>原模型或地址已变化，请重新选择</option>}
-              {models.map((m) => (
-                <option key={m.route} value={m.route}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            记忆推理强度
-            <select
-              className={field}
-              value={values.effort}
-              onChange={(e) => set({ ...values, effort: e.target.value })}
-            >
-              {['auto', 'low', 'medium', 'high'].map((v, i) => (
-                <option key={v} value={v}>
-                  {['自动', '低', '中', '高'][i]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <p>记忆模型 · {shared ? '跟随默认' : '原有本机选择'} · {current?.label ?? '未配置或不可用'}
+          </p>
           <label>
             自动记忆规则
             <textarea

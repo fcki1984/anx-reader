@@ -4,7 +4,6 @@ import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
-import 'package:anx_reader/widgets/ai/cloud_model_choices.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -325,16 +324,13 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
   Future<void> _choose(BuildContext context) async {
     final l = L10n.of(context);
     final scope = CloudAi.scope;
-    final recommendation = cloudOptionalRoute('memory');
-    final choices = cloudModelChoices(
-        l,
-        {
-          for (final p in loadAiProviders())
-            if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
-              for (final model in p.availableModels)
-                AiRoute(providerId: p.id, model: model): '${p.title} · $model',
-        },
-        recommendation);
+    if (cloudTaskManaged('memory')) return;
+    final choices = {
+      for (final p in loadAiProviders())
+        if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
+          for (final model in p.availableModels)
+            AiRoute(providerId: p.id, model: model): '${p.title} · $model',
+    };
     final route = await showDialog<AiRoute>(
       context: context,
       builder: (ctx) => SimpleDialog(
@@ -357,14 +353,7 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
         route == MemoryBackground.route) {
       return;
     }
-    if (route == recommendation && cloudOptionalRoute('memory') != route) {
-      return;
-    }
-    await MemoryBackground.configure(route,
-        enabled: false,
-        effort: route == recommendation
-            ? cloudOptionalEffort('memory')
-            : AiReasoningEffort.auto);
+    await MemoryBackground.configure(route, enabled: false);
   }
 
   Future<void> _editRules(BuildContext context) async {
@@ -429,6 +418,7 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     final target = MemoryBackground.target;
     final route = MemoryBackground.route;
     final usage = MemoryBackground.usage;
+    final shared = cloudTaskManaged('memory');
     return ExpansionTile(
       leading: const Icon(Icons.auto_awesome_outlined),
       title: Text(l.aiMemoryAutomatic),
@@ -440,12 +430,18 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
       children: [
         ListTile(
             title: Text(l.aiMemoryModel),
-            subtitle: Text(target == null
-                ? l.aiMemoryNotConfigured
-                : '${target.title} · ${target.model}'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _choose(context)),
-        if (target != null &&
+            subtitle: Text([
+              if (shared) l.aiCloudTaskDefault,
+              if (target == null)
+                l.aiMemoryNotConfigured
+              else
+                '${target.title} · ${target.model}',
+              if (shared && target == null) l.cloudServicesManaged,
+            ].join(' · ')),
+            trailing: shared ? null : const Icon(Icons.chevron_right),
+            onTap: shared ? null : () => _choose(context)),
+        if (!shared &&
+            target != null &&
             supportsScenarioEffort(AiScenario.chat, target, target.model))
           ListTile(
               title: Text(l.settingsAiProviderReasoningEffort),

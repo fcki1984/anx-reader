@@ -3,7 +3,7 @@ import { libraryStorageKey, requestJson } from '../api/client';
 import { requireScene, useSceneEnabled } from '../api/scenePermissions';
 
 export type Engine = { name: string; label: string; scope: string };
-export const engineNames = ['local', 'rapid', 'vision', 'mineru'];
+export const engineNames = ['rapid', 'vision', 'mineru'];
 export const defaultKey = () => libraryStorageKey('pdf-ocr-default');
 export function defaultEngine() {
   try {
@@ -12,11 +12,27 @@ export function defaultEngine() {
   } catch {
     /* Unavailable browser storage. */
   }
-  return 'local';
+  return 'rapid';
 }
 export const isRemote = (name: string) => name === 'vision' || name === 'mineru';
 export function engineLabel(engine: Engine) {
   return engine.name === 'vision' ? 'AI 文字识别 · ' + engine.label : engine.label;
+}
+// Keep the local choice visible even when only paid services are ready.
+// An unavailable option can be saved as a preference but cannot run a job.
+export function engineOptions(engines: Engine[], current: string, checking: boolean) {
+  const options = engines.map((e) => ({ name: e.name, label: engineLabel(e), disabled: false }));
+  if (!options.some((o) => o.name === 'rapid')) {
+    options.unshift({
+      name: 'rapid',
+      label: checking ? 'RapidOCR · 正在检查…' : 'RapidOCR · 未就绪',
+      disabled: false,
+    });
+  }
+  if (!options.some((o) => o.name === current)) {
+    options.push({ name: current, label: '上次选择的方式暂不可用', disabled: true });
+  }
+  return options;
 }
 export function useOcrEngines(enabled: boolean) {
   const vision = useSceneEnabled('ocr');
@@ -27,10 +43,9 @@ export function useOcrEngines(enabled: boolean) {
     staleTime: 0,
     retry: false,
   });
-  const engines = [
-    { name: 'local', label: 'Tesseract · 云库本机', scope: '' },
-    ...(providers.data?.engines ?? []).filter((e) => vision || e.name !== 'vision'),
-  ];
+  const engines = (providers.data?.engines ?? []).filter(
+    (e) => engineNames.includes(e.name) && (vision || e.name !== 'vision'),
+  );
   return { engines, providers };
 }
 
@@ -48,6 +63,7 @@ export async function requestOcr<T>(
     proofread?: string;
   },
 ) {
+  if (!engineNames.includes(body.engine)) throw new Error('请选择可用的文字识别方式。');
   if (body.engine === 'vision') requireScene('ocr');
   return requestJson<T>('/api/pdf/' + encodeURIComponent(bookKey) + '/ocr/' + page, {
     method: 'POST',

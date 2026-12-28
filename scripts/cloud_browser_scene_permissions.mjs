@@ -66,23 +66,23 @@ export async function checkScenePermissions({
     );
     const before = await read('services/config');
     await tab('设置');
-    await button('AI').click();
+    await button('AI 设置').click();
+    await button('会话标题与标签').click();
     const names = ['对话', '想法中的 @AI', 'AI 翻译与解释', 'AI 文字识别与校对', '会话标题与标签生成'];
     const control = (name, screen = settings) => screen.getByRole('checkbox', { name, exact: true });
-    await control('对话', page).waitFor();
-    await page.getByText('伴读角色与对话偏好', { exact: true }).click();
     const title = page.getByLabel(/首次回复后生成标题和标签/);
     assert.equal(await title.isChecked(), false);
     await title.check();
+    await button('按场景指定模型').click();
     for (const name of names) await control(name, page).uncheck();
+    await button('返回会话标题与标签').click();
     assert(await title.isDisabled());
+    await button('按场景指定模型').click();
     await page.reload();
-    await button('AI').click();
     for (const name of names) assert.equal(await control(name, page).isChecked(), false);
     await control('对话', page).scrollIntoViewIfNeeded();
     await snap('per-library-scenes');
     await settings.goto(page.url());
-    await settings.getByRole('button', { name: 'AI', exact: true }).click();
     for (const name of names) assert.equal(await control(name).isChecked(), false);
     assert.deepEqual(await read('services/config'), before);
     assert(!writes.includes('/api/services/config'));
@@ -90,7 +90,7 @@ export async function checkScenePermissions({
       'PASS five local switches persist across reload, automatic titles pause, no service config writes',
     );
     await width(1240);
-    await tab('AI');
+    await tab('AI 对话');
     const input = page.getByTestId('ai-chat-input');
     const send = page.getByTestId('ai-chat-send-btn');
     const picker = page.getByTestId('chat-model-select');
@@ -113,8 +113,11 @@ export async function checkScenePermissions({
     await wait(
       async () => (await read('ai/sessions')).sessions[0]?.messages[0]?.content === '本轮应仅保存提问',
     );
-    const details = page.locator('header').getByRole('button', { name: '标题与标签' });
+    const details = button('标题与标签');
+    const menu = page.locator('summary[aria-label="会话菜单"]');
+    await menu.click();
     await details.waitFor();
+    await menu.click();
     await send.waitFor();
     assert.equal(calls.length, 0);
     assert(!writes.includes('/api/ai/chat/stream'));
@@ -133,6 +136,7 @@ export async function checkScenePermissions({
     await send.click();
     await page.getByText('已接收这次提问。', { exact: true }).last().waitFor();
     await wait(async () => (await input.isEnabled()) && !(await input.inputValue()));
+    await menu.click();
     await details.click();
     const editor = page.getByRole('dialog', { name: '标题与标签' });
     await editor.getByText(/本浏览器已关闭会话标题/).waitFor();

@@ -3,10 +3,26 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
-import 'package:anx_reader/page/settings_page/sync.dart' show cloudAccountLabel;
+import 'package:anx_reader/page/settings_page/sync.dart'
+    show cloudAccountLabel, SyncSetting;
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_detail.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/page/settings_page/translate.dart';
+import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/font_list.dart';
+import 'package:anx_reader/service/font.dart';
+import 'package:anx_reader/service/sync/v2/book_preference_review.dart';
+import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
+import 'package:anx_reader/widgets/bookshelf/recently_deleted_page.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/bgimg_selector.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+part 'preference_review.dart';
 
 /// Provider secrets belong to the dedicated cloud service configuration.
 final syncPreferenceGroups = PreferenceGroup.values
@@ -298,41 +314,6 @@ String preferenceFieldLabel(String id, L10n t) {
   };
 }
 
-/// The provider supplies safe comparison text. Never include serialized
-/// settings, option IDs, server errors or locally stored credentials.
-class PreferenceReview extends StatelessWidget {
-  const PreferenceReview({super.key, required this.issue, required this.busy});
-  final PreferenceIssue issue;
-  final bool busy;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = L10n.of(context);
-    final missing = issue.options.isEmpty;
-    final title = preferenceGroupLabel(issue.group, t);
-    return Card(
-      child: ListTile(
-        leading: Icon(missing ? Icons.info_outline : Icons.difference_outlined),
-        title: Text(title),
-        subtitle: Text(issue.failed
-            ? '${t.syncV2Failed} · ${t.syncV2NeedsRetry}'
-            : [
-                if (issue.field.isNotEmpty)
-                  preferenceFieldLabel(issue.field, t),
-                missing ? t.syncPreferenceMissing : t.syncPreferenceConflict,
-              ].join('\n')),
-        trailing: missing ? null : const Icon(Icons.chevron_right),
-        onTap: missing || busy
-            ? null
-            : () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => _PreferenceChoice(issue: issue)),
-                ),
-      ),
-    );
-  }
-}
-
 class _PreferenceChoice extends ConsumerStatefulWidget {
   const _PreferenceChoice({required this.issue});
   final PreferenceIssue issue;
@@ -415,8 +396,7 @@ class _PreferenceChoiceState extends ConsumerState<_PreferenceChoice> {
             else ...[
               Text(preferenceGroupLabel(issue.group, t),
                   style: theme.textTheme.titleLarge),
-              if (issue.field.isNotEmpty)
-                Text(preferenceFieldLabel(issue.field, t)),
+              if (issue.field.isNotEmpty) Text(_title(issue, t)),
               const SizedBox(height: 16),
               RadioGroup<int>(
                 groupValue: _choice,
@@ -424,7 +404,7 @@ class _PreferenceChoiceState extends ConsumerState<_PreferenceChoice> {
                   if (!disabled) setState(() => _choice = i);
                 },
                 child: Column(children: [
-                  for (final (i, label) in issue.options.indexed)
+                  for (var i = 0; i < issue.options.length; i++)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: Material(
@@ -444,7 +424,7 @@ class _PreferenceChoiceState extends ConsumerState<_PreferenceChoice> {
                           value: i,
                           enabled: !disabled,
                           controlAffinity: ListTileControlAffinity.trailing,
-                          title: Text(label),
+                          title: Text(_option(issue, i, t)),
                         ),
                       ),
                     ),

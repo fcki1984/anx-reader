@@ -157,7 +157,7 @@ async function tab(cdp, url) {
   };
   const chooseBooks = async (files) => {
     await send('Page.setInterceptFileChooserDialog', { enabled: true });
-    await button('导入电子书');
+    await button('导入', 'header');
     const chosen = await waitFor(() => picker);
     assert.equal(chosen.mode, 'selectMultiple');
     await send('DOM.setFileInputFiles', { backendNodeId: chosen.backendNodeId, files });
@@ -312,7 +312,7 @@ try {
     await a.chooseBooks(files);
     await waitFor(async () => (await a.text()).includes('跳过重复 1 本'));
     assert((await a.text()).includes('已导入 2 本'));
-    assert((await a.text()).includes('1 本导入失败'));
+    assert((await a.text()).includes('1 本未导入'));
     await waitFor(() =>
       a.run(
         `Array.from(document.querySelectorAll('button')).find(el=>el.textContent.includes('窄屏测试'))?.innerText`,
@@ -359,24 +359,28 @@ try {
     );
     await a.run(`document.querySelector('[aria-label="返回书架"]').click()`);
     console.log('PASS narrow title and actions, open chapter without shrinking book, return to shelf');
-    await waitFor(async () => (await a.text()).includes('导入电子书'));
-    const changeTrash = async () => {
-      await a.run(
-        "Array.from(document.querySelectorAll('button')).find(el=>['最近删除','返回书架'].includes(el.innerText.trim())).click()",
-      );
+    await waitFor(async () => (await a.text()).includes('书架管理'));
+    const cardCount = () => a.run(`document.querySelectorAll('article[data-book]').length`);
+    const removeBook = async (accept) => {
+      await waitFor(async () => await cardCount() === 2);
+      await a.run(`document.querySelector('article [aria-label$="的更多操作"]').click()`);
+      await a.button('移至回收站', 'dialog[open]');
+      await waitFor(() => a.run(`document.querySelector('dialog[open]')?.innerText.includes('30 天')`));
+      await a.button(accept ? '确认移至回收站 1 本' : '取消', 'dialog[open]');
+      await waitFor(() => a.run(`!document.querySelector('dialog[open]')`));
     };
-    const remove = () => a.run(`document.querySelector('[title="移至最近删除"]').click()`);
-    await a.confirm(false, /移至最近删除.*30 天/, remove);
-    assert.equal(await a.run(`document.querySelectorAll('[title="移至最近删除"]').length`), 2);
-    await a.confirm(true, /移至最近删除.*30 天/, remove);
-    await waitFor(() => a.run(`document.querySelectorAll('[title="移至最近删除"]').length === 1`));
-    await changeTrash();
+    await removeBook(false);
+    assert.equal(await cardCount(), 2);
+    await removeBook(true);
+    await waitFor(async () => await cardCount() === 1);
+    await a.button('回收站', 'header');
     await waitFor(async () => (await a.text()).includes('剩余 30 天'));
     await screenshot(a, 'cloud-trash');
-    await a.run(`document.querySelector('[title="恢复到书架"]').click()`);
-    await waitFor(async () => (await a.text()).includes('最近删除为空'));
-    await changeTrash();
-    await waitFor(() => a.run(`document.querySelectorAll('[title="移至最近删除"]').length === 2`));
+    await a.button('恢复', 'article');
+    await a.button('确认恢复到书架 1 本', 'dialog[open]');
+    await waitFor(async () => (await a.text()).includes('回收站为空'));
+    await a.button('返回书架', 'header');
+    await waitFor(async () => await cardCount() === 2);
     console.log('PASS cancel removal, move to cloud trash, 30 days visible, restore to shelf');
     // Populate one synthetic conversation without asking a model to generate it.
     const visit = async (route) => a.send('Page.navigate', { url: new URL(route, url).href });
@@ -390,7 +394,14 @@ try {
     await a.run(
       "import('/src/api/client.ts').then(async({api})=>api.upsertAiSession('sample-conversation',{bookKey:(await api.listBooks()).books[0].bookKey,title:'回到文本',customTags:['精读'],messages:[{id:'q',role:'user',content:'怎样理解这一段？'},{id:'r',role:'assistant',content:'**先看叙述者的语气。** 试着把这一段和前文放在一起读。'}]}))",
     );
+    const menu = async (label) => {
+      const summary = `document.querySelector('.anx-chat-menu > summary[aria-label^="${label}"]')`;
+      await waitFor(() => a.run(`!!${summary}?.getClientRects().length`));
+      await a.run(`if (!${summary}.parentElement.open) ${summary}.click()`);
+      await waitFor(() => a.run(`${summary}.parentElement.open && document.querySelectorAll('.anx-chat-menu[open]').length === 1`));
+    };
     await visit('/ai?session=' + sessionId);
+    await menu('会话菜单');
     await a.button('标题与标签', 'header');
     await a.fill('dialog [aria-label="对话标签"]', '精读，回看，精读');
     await a.button('保存', 'dialog[aria-label="标题与标签"]');
@@ -400,26 +411,22 @@ try {
         "import('/src/api/client.ts').then(async({api})=>(await api.listAiSessions()).sessions[0]?.customTags?.join(',')==='精读,回看')",
       ),
     );
-    await a.run("document.querySelector('header details summary').click()");
+    await menu('对话参数');
     await waitFor(async () => (await a.text()).includes('自动记忆'));
+    await menu('工具');
     const enable = async (label) => {
-      const box = `[...document.querySelectorAll('header details label')].find(l=>l.innerText.includes(${JSON.stringify(label)}))?.querySelector('input[type=checkbox]:enabled')`;
+      const box = `[...document.querySelectorAll('.anx-chat-menu[open] label')].find(l=>l.innerText.includes(${JSON.stringify(label)}))?.querySelector('input[type=checkbox]:enabled')`;
       await waitFor(() => a.run(`!!(${box})?.getClientRects().length`));
       assert.equal(await a.run(`(${box}).checked`), false);
       await a.run(`(${box}).click()`);
       await waitFor(() => a.run(`(${box}).checked`));
     };
     await enable('在这本书里查原文');
-    await waitFor(() =>
-      a.run(
-        `Array.from(document.querySelectorAll('header details option')).some(o=>o.textContent==='直接查原文')`,
-      ),
-    );
-    assert(
-      !(await a.run(
-        `Array.from(document.querySelectorAll('header details option')).some(o=>o.textContent==='直接查网页')`,
-      )),
-    );
+    const bookAgent = "document.querySelector('.anx-chat-menu select[aria-label=书内检索]')";
+    await waitFor(() => a.run(`${bookAgent}?.querySelector('option[value=direct]')?.textContent.includes('直接查原文')`));
+    assert.equal(await a.run(`${bookAgent}.value`), '');
+    await a.run(`${bookAgent}.value='direct'; ${bookAgent}.dispatchEvent(new Event('change', {bubbles:true}))`);
+    await waitFor(() => a.run(`${bookAgent}.value==='direct'`));
     if (
       await a.run(
         "import('/src/api/client.ts').then(async({api})=>!!(await api.getServicesConfig()).semanticModel)",
@@ -429,29 +436,32 @@ try {
       assert(!(await a.text()).includes('直接查网页'));
       console.log('PASS optional local semantic toggle stays independent of web search');
     } else console.log('INFO no local semantic model configured, optional control absent');
+    await menu('联网搜索');
     await enable('允许联网搜索');
     await waitFor(async () => (await a.text()).includes('https://search.invalid/search'));
-    assert(await a.run("Array.from(document.querySelectorAll('header details select')).every(s=>!s.value)"));
-    const agent = "document.querySelector('header details select[aria-label=联网搜索子代理]')";
-    assert(await a.run(`Array.from(${agent}.options).every(o => o.textContent !== '直接查网页')`));
-    const allowWeb = "[...document.querySelectorAll('header details label')].find(l=>l.innerText.includes('允许联网搜索')).querySelector('input')";
-    await waitFor(async () => (await a.text()).includes('主模型不会代查网页'));
+    const agent = "document.querySelector('.anx-chat-menu select[aria-label=联网搜索子代理]')";
+    assert.equal(await a.run(`${agent}.value`), '');
+    assert(await a.run(`Array.from(${agent}.options).every(o => o.value !== 'direct' && !o.textContent.includes('直接查网页'))`));
+    const allowWeb = "[...document.querySelectorAll('.anx-chat-menu label')].find(l=>l.innerText.includes('允许联网搜索')).querySelector('input')";
+    await waitFor(async () => (await a.text()).includes('请先选择联网搜索子代理模型'));
     await a.fill('[data-testid=ai-chat-input]', '保持这条草稿');
     await a.run("document.querySelector('[data-testid=ai-chat-send-btn]').click()");
     await waitFor(async () => (await a.text()).includes('请先选择联网搜索子代理模型'));
     assert.equal(await a.run("document.querySelector('[data-testid=ai-chat-input]').value"), '保持这条草稿');
     assert.equal(await a.run("import('/src/api/client.ts').then(async({api})=>(await api.listAiSessions()).sessions[0].messages.length)"), 2);
+    await menu('联网搜索');
     await a.run(`${agent}.scrollIntoView({block:'center'})`);
     await screenshot(a, 'cloud-conversation-controls');
     await a.run(`${allowWeb}.click()`);
     await a.run(`const pick=${agent}; pick.selectedIndex=1; pick.dispatchEvent(new Event('change', {bubbles:true}))`);
     await waitFor(() => a.run(`!!${agent}.value && !${allowWeb}.checked`));
     await enable('允许联网搜索');
-    await waitFor(() => a.run("document.querySelector('header details summary').innerText.includes('联网子代理')"));
+    await waitFor(() => a.run("document.querySelector('summary[aria-label=联网搜索]').dataset.enabled === 'true'"));
+    assert.equal(await a.run(`${bookAgent}.value`), 'direct');
     assert.deepEqual(unexpectedRequests, []);
     console.log('PASS missing web agent preserves the draft, model selection grants no access, book lookup stays independent');
-    await a.run("document.querySelector('header details summary').click()");
-    await waitFor(() => a.run("!document.querySelector('header details').open"));
+    await a.run("document.querySelector('summary[aria-label=联网搜索]').click()");
+    await waitFor(() => a.run("!document.querySelector('.anx-chat-menu[open]')"));
     assert(!(await a.text()).includes('请先选择联网搜索子代理模型'));
     await a.run("document.querySelector('header').scrollTop=0");
     await screenshot(a, 'cloud-conversation');
@@ -461,11 +471,12 @@ try {
       ),
     );
     console.log('PASS narrow conversation, tag edits, and separate per-chat controls');
+    await menu('会话菜单');
     await a.button('角色与记忆', 'header');
     for (const [label, kind] of [
       ['伴读角色', 'roles'],
       ['技能', 'skills'],
-      ['个人记忆', 'memories'],
+      ['记忆库', 'memories'],
     ]) {
       const get = () =>
         a.run(
@@ -527,7 +538,7 @@ try {
     );
     await a.run(`document.querySelector('[aria-label=关闭伴读设置]').click()`);
     await a.run(`document.querySelector('nav a[href="/"]').click()`);
-    await waitFor(async () => (await a.text()).includes('导入电子书'));
+    await waitFor(async () => (await a.text()).includes('书架管理'));
     await waitFor(async () => (await a.text()).includes('窄屏测试'));
     console.log('PASS role, skill and memory create, edit in place and delete with revisions');
     upstream = B;
@@ -542,13 +553,13 @@ try {
     }
     console.log('PASS old event subscription reconnect, cover, file and comic URLs received 409');
     await waitFor(async () => (await a.text()).includes('云书库已切换'));
-    assert(!(await a.text()).includes('导入电子书'));
+    assert(!(await a.text()).includes('书架管理'));
     assert((await b.text()).includes('书架'));
     console.log('PASS old tab blocked, current tab still usable');
     await screenshot(a, 'switch');
     await a.button('打开当前书架');
-    await waitFor(async () => (await a.text()).includes('导入电子书'));
-    await waitFor(async () => (await a.text()).includes('把电子书拖到这里'));
+    await waitFor(async () => (await a.text()).includes('书架管理'));
+    await waitFor(async () => (await a.text()).includes('把书籍拖到这里'));
     for (const t of [a, b]) {
       const summary = await t.run(`import('/src/api/client.ts').then(async({api})=>({
         books:(await api.listBooks()).books.length,
@@ -569,13 +580,15 @@ try {
     );
     const key = path.join(dir, 'b', 'secrets', 'services.key');
     fs.renameSync(key, key + '.saved');
-    await b.send('Page.navigate', { url: url + 'settings' });
+    await b.send('Page.navigate', { url: url + 'settings?section=ai&item=providers' });
     await waitFor(async () => (await b.text()).includes('服务配置无法解锁'));
     await screenshot(b, 'locked');
     fs.renameSync(key + '.saved', key);
     await b.button('重新检查', '[role=alert]');
     await waitFor(async () => !(await b.text()).includes('服务配置无法解锁'));
     console.log('PASS missing service key notice and live recovery via recheck');
+    await b.send('Page.navigate', { url: url + 'settings?section=appearance' });
+    await waitFor(() => b.run('!!document.querySelector("[data-testid=settings-sync-prefs-btn]:enabled")'));
     await b.run('document.querySelector("[data-testid=settings-sync-prefs-btn]").click()');
     await waitFor(async () => (await b.text()).includes('云端还没有网页外观设置'));
     console.log('PASS missing web preferences keep local appearance');

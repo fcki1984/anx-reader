@@ -24,7 +24,7 @@ export function SessionExports({
   disabled: boolean;
   onStatus: (message: string) => void;
 }) {
-  const title = session.customTitle || session.title || 'AI伴读对话';
+  const title = session.customTitle || session.title || 'AI 对话';
   const content = () => chatMarkdown(session, path, book);
   return (
     <>
@@ -59,7 +59,7 @@ export function SessionExports({
         }}
       >
         <Copy size={13} />
-        复制当前分支
+        复制分支文本
       </button>
     </>
   );
@@ -259,7 +259,7 @@ export function ChatSessionList({
           '正在读取对话…'
         ) : filteredSessions.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12.5px] opacity-60">
-            暂无匹配对话，点击「新对话」开启伴读
+            暂无匹配对话，点击「新对话」开始提问
           </div>
         ) : (
           filteredSessions.map((s) => {
@@ -267,7 +267,7 @@ export function ChatSessionList({
             const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
             const title = s.customTitle || s.title || '新对话';
             const stale = active && !!scopedBook && activeRevision !== s.revision;
-            const disabled = !!s.readOnly || (active && busy) || mutating || stale;
+            const disabled = !!s.readOnly || !!s.replying || (active && busy) || mutating || stale;
             const pin = s.pinned ? '取消置顶' : '置顶';
             const removeSession = () => {
               if (window.confirm('删除这条对话及其所有分支？其他已连接的设备也会移除它。')) remove.mutate(s);
@@ -348,7 +348,7 @@ export function ChatSessionList({
                         s.messages.find((m) => m.role === 'user' && !m.internal)?.content
                       : book
                         ? `《${book.title}》`
-                        : '自由伴读'}
+                        : '自由对话'}
                   </span>
                   <span className="truncate">
                     {chatTags(s).join(' · ') || s.messages.filter((m) => !m.internal).length + ' 条'}
@@ -370,7 +370,7 @@ export function ChatSessionList({
                     <SessionDetails
                       session={s}
                       config={config}
-                      tip={active ? tip : undefined}
+                      tip={active ? tip ?? s.activeTip : s.activeTip}
                       pinnedLabels={active ? (pinnedLabels ?? []) : []}
                       disabled={busy || stale || mutating}
                       onSave={(next) => save.mutateAsync(next)}
@@ -387,7 +387,7 @@ export function ChatSessionList({
                     <SessionExports
                       session={s}
                       book={book}
-                      path={visibleMessages(s.messages, active ? tip : undefined)}
+                      path={visibleMessages(s.messages, active ? tip : s.activeTip)}
                       disabled={stale || busy}
                       onStatus={setStatus}
                     />

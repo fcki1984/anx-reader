@@ -133,7 +133,7 @@ export function SelectionResult({
   return (
     <section className="px-4 pb-4 text-base leading-7 [overflow-wrap:anywhere]">
       <div className="flex items-center justify-between gap-2">
-        <strong className="text-sm text-[var(--anx-primary)]">{explain ? '临时解释' : '划词译文'}</strong>
+        <strong className="text-sm text-[var(--anx-primary)]">{explain ? '临时解释' : '选文译文'}</strong>
         {target && <span className="min-w-0 flex-1 truncate text-xs">{translationLabel(target)}</span>}
         <button type="button" className="grid size-12 place-items-center rounded-full"
           title="关闭结果" aria-label="关闭结果" onClick={onClose}><X size={20} /></button>

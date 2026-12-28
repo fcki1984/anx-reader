@@ -33,6 +33,7 @@ import 'storage/comic_archive.dart';
 class AnxCloudApp {
   AnxCloudApp({
     required this.dataDir,
+    this.importDir = '/import',
     this.webDir,
     this.foliateDir,
     this.secureCookie = false,
@@ -51,6 +52,7 @@ class AnxCloudApp {
   }
 
   final String dataDir;
+  final String importDir;
   final String? webDir;
   final String? foliateDir;
   final bool secureCookie;
@@ -70,6 +72,7 @@ class AnxCloudApp {
     final authRoutes =
         AuthRoutes(auth: auth, db: db, trustedProxy: trustedProxy);
     final libraryRoutes = LibraryRoutes(
+      importDir: importDir,
       db: db,
       blobStore: blobStore,
       eventBus: eventBus,
@@ -82,11 +85,6 @@ class AnxCloudApp {
     );
     final notesRoutes = NotesRoutes(db: db, eventBus: eventBus);
     final taxonomyRoutes = TaxonomyRoutes(db: db, eventBus: eventBus);
-    final syncRoutes = SyncRoutes(
-      db: db,
-      blobStore: blobStore,
-      eventBus: eventBus,
-    );
     final searchRoutes = SearchRoutes(fts: fts);
     final aiRoutes = AiAndServicesRoutes(
       auth: auth,
@@ -94,6 +92,12 @@ class AnxCloudApp {
       eventBus: eventBus,
       fts: fts,
       configStore: servicesConfig,
+    );
+    final syncRoutes = SyncRoutes(
+      db: db,
+      isReplying: aiRoutes.isReplying,
+      blobStore: blobStore,
+      eventBus: eventBus,
     );
     final translateTtsRoutes = TranslateAndTtsRoutes(
       db: db,
@@ -240,7 +244,12 @@ class AnxCloudApp {
               'referrer-policy': 'no-referrer',
               'cross-origin-resource-policy': 'same-origin',
               if (req.url.path.startsWith('api/')) ...{
-                'cache-control': 'private, no-store, no-transform',
+                if ((res.statusCode == 200 || res.statusCode == 304) &&
+                    res.headers['cache-control'] == privateFileCache) ...{
+                  'cache-control': privateFileCache,
+                  'vary': 'Cookie, Authorization, X-Anx-Library, X-Anx-Generation',
+                } else
+                  'cache-control': 'private, no-store, no-transform',
                 // A direct visit to book data (including SVG covers) must
                 // not create a scriptable document on the app's origin.
                 'content-security-policy':

@@ -18,7 +18,7 @@ export function comicPrefs(p: Record<string, unknown>): ComicPrefs {
     comicDefaultTrim: p.comicDefaultTrim === true,
     comicDefaultWidth:
       typeof p.comicDefaultWidth === 'number'
-        ? Math.min(100, Math.max(60, Math.round(p.comicDefaultWidth)))
+        ? Math.min(100, Math.max(20, Math.round(p.comicDefaultWidth)))
         : 100,
   };
 }
@@ -89,7 +89,7 @@ export function ComicSettings({
         画面宽度
         <input
           type="range"
-          min="60"
+          min="20"
           max="100"
           className="min-w-0 flex-1 accent-[var(--anx-primary)]"
           value={width ?? prefs.comicDefaultWidth}
@@ -115,7 +115,7 @@ export function ComicDefaults() {
   const prefs = comicPrefs(values);
   return (
     <section className="anx-panel space-y-3 p-4">
-      <h3 className="font-semibold">漫画阅读默认设置</h3>
+      <h3 className="font-semibold">默认阅读方式</h3>
       <PreferenceConflicts group="comicPdf" fields={conflicts} />
       {ready && (
         <>
@@ -146,7 +146,7 @@ export function ComicDefaults() {
       <p className="text-xs opacity-75">
         {failed
           ? '无法同步漫画设置，请检查连接后重试。'
-          : '默认设置在此书库共享。为单册调整过的项目保持原样。'}
+          : '默认设置在此书库共享。单独为一本漫画调整过的项目保持原样。'}
       </p>
     </section>
   );

@@ -124,11 +124,11 @@ export async function checkRuleRefresh({ page, ready, choose, click, shot, write
     else assert.notEqual(await page.getByLabel('替换范围').inputValue(), '');
     await page.getByPlaceholder('替换为，留空即移除').fill(replacement);
     await button('保存规则').click();
-    await button('关闭参考书正文替换').waitFor({ state: 'hidden' });
+    await button('关闭参考书替换规则').waitFor({ state: 'hidden' });
   };
   const fromMain = async (word, replacement) => {
     await click('目录与书签');
-    await button('正文替换').click();
+    await button('替换规则').click();
     await button('新增替换').click();
     await page.getByPlaceholder('查找内容').fill(word);
     await page.getByPlaceholder('替换为，留空即移除').fill(replacement);
@@ -141,7 +141,7 @@ export async function checkRuleRefresh({ page, ready, choose, click, shot, write
     const before = await Promise.all([cfi(0), cfi(1)]);
     await rememberFrames();
     await click('目录与书签');
-    await button('调整目录').click();
+    await button('分章设置').click();
     if (apply) {
       await button('预览目录').click();
       await button('应用到本书').click();
@@ -203,7 +203,7 @@ export async function checkRuleRefresh({ page, ready, choose, click, shot, write
   await shot('global');
   await rememberFrames();
   await click('目录与书签');
-  await button('正文替换').click();
+  await button('替换规则').click();
   await page.getByLabel('启用 crossing').locator('..').getByRole('button', { name: '编辑' }).click();
   await page.getByLabel('替换范围').selectOption({ label: '仅本书' });
   await page.getByPlaceholder('替换为，留空即移除').fill('sailing');

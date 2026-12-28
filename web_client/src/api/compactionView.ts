@@ -1,7 +1,7 @@
 import type { AiChatMessage, AiSession, CloudServicesConfig } from './types';
 import type { CompressionModel, CompressionOptions } from './compaction';
 import { summaryBoundary } from './context';
-import { modelTargets } from './optionalModels';
+import { hasTaskDefault, modelTargets, taskDefault } from './optionalModels';
 
 export function compressionTargets(config?: CloudServicesConfig) {
   return modelTargets(config?.ai.providers ?? []);
@@ -24,11 +24,16 @@ export function compressionRoute(
   const conversation = targets.find(
     (t) => t.id === JSON.stringify([route?.id, (model.providerId && model.model) || route?.model]),
   );
-  const chosen = settings.route
-    ? targets.find((t) => t.id === settings.route && (!settings.target || settings.target === t.target))
-    : conversation;
+  const followDefault =
+    !settings.useConversation && (settings.route === 'default' || hasTaskDefault(config, 'compression'));
+  const chosen = followDefault
+    ? taskDefault(config, 'compression')
+    : settings.route
+      ? targets.find((t) => t.id === settings.route && (!settings.target || settings.target === t.target))
+      : conversation;
   return {
     model: model.providerId && !conversation ? undefined : chosen?.label,
+    ...(followDefault && { followDefault }),
     budget: conversation?.limit,
   };
 }

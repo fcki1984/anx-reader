@@ -79,6 +79,7 @@ class _HistoryReviews {
     final positions = <int, int>{};
     final messages = <ChatMessage>[];
     final parents = <int, int>{};
+    final branches = <int, String>{};
     final evidence = <int, BookEvidence>{};
     final usage = <int, AiMessageUsage>{};
     final attachments = <int, String>{};
@@ -87,6 +88,7 @@ class _HistoryReviews {
       final parent = positions[source.messageParents[i] ?? i - 1] ?? -1;
       final index = positions[i] = messages.length;
       if (parent != index - 1) parents[index] = parent;
+      if (source.branchIds[i] case final branch?) branches[index] = branch;
       if (source.evidence[i] case final citation?) evidence[index] = citation;
       if (source.usage[i] case final messageUsage?) usage[index] = messageUsage;
       if (source.attachmentHashes[i] case final hash?) {
@@ -118,6 +120,8 @@ class _HistoryReviews {
       bookTitle: source.bookTitle,
       messages: messages,
       messageParents: parents,
+      branchIds: branches,
+      activeTip: positions[source.activeTip],
       evidence: evidence,
       usage: usage,
       attachmentHashes: attachments,

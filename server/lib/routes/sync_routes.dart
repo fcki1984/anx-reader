@@ -21,11 +21,13 @@ class SyncRoutes {
     required this.db,
     required this.blobStore,
     required this.eventBus,
+    required this.isReplying,
   });
 
   final CloudDatabase db;
   final BlobStore blobStore;
   final CloudEventBus eventBus;
+  final bool Function(String id) isReplying;
 
   Router get router {
     final r = Router();
@@ -372,6 +374,7 @@ class SyncRoutes {
           coverSha256: map['coverSha256']?.toString(),
           formatOverride: map['format']?.toString(),
           baseProgressHlc: map['baseProgressHlc']?.toString(),
+          deviceReimportBase: map['reimportAfter']?.toString() ?? '',
           onChange: events.add,
         );
         if (jsonEncode(merged.toJson()) != jsonEncode(rec.toJson())) {
@@ -710,6 +713,7 @@ class SyncRoutes {
     }
     final seq = await db.writeTxn(() => db.putAiHistoryBundleInTxn(
           bundle: body,
+          isReplying: isReplying,
           sourceDevice: principal.deviceId,
         ));
     _notify(req, seq, 'ai.updated');

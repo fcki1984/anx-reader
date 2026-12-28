@@ -9,6 +9,7 @@ import { rememberChat } from '../api/sessionChoice';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { AiPage } from '../pages/AiPage';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
+import { messageVersions } from '../components/ChatBranches';
 
 const book = { bookKey: 'book', fileSha256: 'current', title: '合成书', format: 'epub' } as CloudBook;
 const saved: AiSession = {
@@ -53,7 +54,10 @@ async function chat(session: AiSession = saved, services = config('vision')) {
   vi.spyOn(api, 'listBooks').mockResolvedValue({ latestSeq: 1, books: [book] });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(services);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
-  const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 2, session });
+  const save = vi.spyOn(api, 'upsertAiSession').mockImplementation(async (_id, data) => {
+    const revision = (data.revision ?? 0) + 1;
+    return { ok: true, seq: revision, session: { ...session, ...data, revision } };
+  });
   const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
   const target = document.createElement('main');
   document.body.append(target);
@@ -142,7 +146,8 @@ async function chat(session: AiSession = saved, services = config('vision')) {
     save,
     stream,
     client,
-    review: () => [...target.querySelectorAll('button')].find((b) => b.textContent === '沿当前显示的分支继续'),
+    review: () =>
+      [...target.querySelectorAll('button')].find((b) => b.textContent === '沿当前显示的分支继续'),
     refresh: async (...sessions: AiSession[]) => {
       vi.mocked(api.listAiSessions).mockResolvedValue({ sessions });
       await act(async () => {
@@ -193,6 +198,27 @@ it('keeps unsent image, selection and text when moving between the open book and
   }
 });
 
+it('skips hidden tool envelopes and returns to the descendant of the selected question or answer', () => {
+  const versions = messageVersions(
+    [
+      saved.messages[0],
+      { id: 'hidden', role: 'assistant', content: '工具存档', internal: true },
+      { id: 'first', role: 'assistant', content: '第一份回答' },
+      { id: 'follow', role: 'user', content: '追问' },
+      { id: 'second', role: 'assistant', content: '第二份回答', parent: 0 },
+      { id: 'edit', role: 'user', content: '编辑后的问题', parent: -1 },
+      { id: 'edited-reply', role: 'assistant', content: '编辑后的回答' },
+    ],
+    [3, 4, 6],
+  );
+  expect(versions.get('q')).toEqual({ position: 0, tips: [4, 6] });
+  expect(versions.get('edit')).toEqual({ position: 1, tips: [4, 6] });
+  expect(versions.get('second')).toEqual({ position: 1, tips: [3, 4] });
+  expect(versions.get('first')).toEqual({ position: 0, tips: [3, 4] });
+  expect(versions.has('hidden')).toBe(false);
+  expect(versions.has('follow')).toBe(false);
+});
+
 const continued: AiSession = {
   ...saved,
   revision: 4,
@@ -240,7 +266,10 @@ for (const where of ['reader', 'library'] as const) {
       await act(async () => view.review()!.click());
       await view.submit();
       expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 5, continueFrom: 3 });
-      expect(view.save.mock.calls[0][1].messages?.at(-1)).toMatchObject({ content: '写到一半', upload: data });
+      expect(view.save.mock.calls[0][1].messages?.at(-1)).toMatchObject({
+        content: '写到一半',
+        upload: data,
+      });
     } finally {
       await view.close();
     }
@@ -249,7 +278,9 @@ for (const where of ['reader', 'library'] as const) {
   it(`${where} asks on a remote branch change even without text and keeps an explicit branch on rename`, async () => {
     const view = await chat();
     const sibling: AiSession = {
-      ...saved, revision: 6, leaves: [1, 2],
+      ...saved,
+      revision: 6,
+      leaves: [1, 2],
       messages: [...saved.messages, { id: 'other', parent: 0, role: 'assistant', content: '另一条答复' }],
     };
     try {
@@ -262,12 +293,13 @@ for (const where of ['reader', 'library'] as const) {
       });
       await view.type('针对原分支提问');
       await view.pick();
-      await view.refresh({ ...sibling, revision: 7, customTitle: '手机改名' });
+      await view.refresh({ ...sibling, revision: 8, activeTip: 1, customTitle: '手机改名' });
       expect(view.review()).toBeUndefined();
       expect(view.branch().value).toBe('1');
       expect(view.picture()?.src).toContain(data);
       await view.submit();
-      expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 7, continueFrom: 1 });
+      expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 6, activeTip: 1 });
+      expect(view.save.mock.calls[1][1]).toMatchObject({ revision: 8, continueFrom: 1 });
       expect(view.stream.mock.calls[0][0].messages.at(-2)?.content).toBe('上一条答复');
     } finally {
       await view.close();
@@ -277,7 +309,12 @@ for (const where of ['reader', 'library'] as const) {
   it(`${where} keeps a rejected in-flight draft for review without automatically retrying it`, async () => {
     const view = await chat();
     let reject!: (e: Error) => void;
-    view.save.mockImplementationOnce(() => new Promise((_, no) => { reject = no; }));
+    view.save.mockImplementationOnce(
+      () =>
+        new Promise((_, no) => {
+          reject = no;
+        }),
+    );
     try {
       await view.open(where);
       await view.type('尚未保存的提问');
@@ -305,13 +342,16 @@ for (const where of ['reader', 'library'] as const) {
   it(`${where} distinguishes its own saved turn from another device while typing the next question`, async () => {
     const view = await chat();
     let finish!: () => void;
-    view.save.mockImplementationOnce((_id, data) => new Promise((resolve) => {
-      finish = () => {
-        const session = { ...saved, revision: 2, messages: data.messages! };
-        vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [session] });
-        resolve({ ok: true, seq: 2, session });
-      };
-    }));
+    view.save.mockImplementationOnce(
+      (_id, data) =>
+        new Promise((resolve) => {
+          finish = () => {
+            const session = { ...saved, revision: 2, messages: data.messages! };
+            vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [session] });
+            resolve({ ok: true, seq: 2, session });
+          };
+        }),
+    );
     try {
       await view.open(where);
       await view.type('刚刚点击发送');
@@ -349,43 +389,57 @@ for (const where of ['reader', 'library'] as const) {
     }
   });
 
-  it.each(['rename', 'new turn'] as const)(`${where} keeps an in-progress image read through remote %s`, async (change) => {
-    const rename = change === 'rename';
-    const original: AiSession = rename ? {
-      ...saved, leaves: [1, 2],
-      messages: [...saved.messages, { id: 'alternate', parent: 0, role: 'assistant', content: '上一条答复的分支' }],
-    } : saved;
-    const view = await chat(original);
-    const read = FileReader.prototype.readAsDataURL;
-    let finish!: () => void;
-    vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementationOnce(function (this: FileReader, blob) {
-      finish = () => read.call(this, blob);
-    });
-    try {
-      await view.open(where);
-      if (rename) await act(async () => {
-        view.branch().value = '1';
-        view.branch().dispatchEvent(new Event('change', { bubbles: true }));
+  it.each(['rename', 'new turn'] as const)(
+    `${where} keeps an in-progress image read through remote %s`,
+    async (change) => {
+      const rename = change === 'rename';
+      const original: AiSession = rename
+        ? {
+            ...saved,
+            leaves: [1, 2],
+            messages: [
+              ...saved.messages,
+              { id: 'alternate', parent: 0, role: 'assistant', content: '上一条答复的分支' },
+            ],
+          }
+        : saved;
+      const view = await chat(original);
+      const read = FileReader.prototype.readAsDataURL;
+      let finish!: () => void;
+      vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementationOnce(function (
+        this: FileReader,
+        blob,
+      ) {
+        finish = () => read.call(this, blob);
       });
-      await view.startPick();
-      if (rename) {
-        await view.refresh({ ...original, revision: 2, customTitle: '只改标题' });
-        expect(view.branch().value).toBe('1');
-        expect(view.review()).toBeUndefined();
-      } else {
-        await view.refresh({ ...continued, revision: 3, messages: continued.messages.slice(0, -1) });
-        expect(view.review()).toBeDefined();
-        await view.refresh(continued);
-        expect(view.review()).toBeDefined();
+      try {
+        await view.open(where);
+        if (rename)
+          await act(async () => {
+            view.branch().value = '1';
+            view.branch().dispatchEvent(new Event('change', { bubbles: true }));
+          });
+        await view.startPick();
+        if (rename) {
+          await view.refresh({ ...original, revision: 3, activeTip: 1, customTitle: '只改标题' });
+          expect(view.branch().value).toBe('1');
+          expect(view.review()).toBeUndefined();
+        } else {
+          await view.refresh({ ...continued, revision: 3, messages: continued.messages.slice(0, -1) });
+          expect(view.review()).toBeDefined();
+          await view.refresh(continued);
+          expect(view.review()).toBeDefined();
+        }
+        await act(async () => finish());
+        await view.until(() => !!view.picture());
+        expect(view.save).toHaveBeenCalledTimes(rename ? 1 : 0);
+        if (rename) expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 1, activeTip: 1 });
+        expect(view.stream).not.toHaveBeenCalled();
+      } finally {
+        await view.close();
       }
-      await act(async () => finish());
-      await view.until(() => !!view.picture());
-      expect(view.save).not.toHaveBeenCalled();
-      expect(view.stream).not.toHaveBeenCalled();
-    } finally {
-      await view.close();
-    }
-  });
+    },
+  );
 
   it(`${where} holds an open edit-and-resend draft for review when the phone continues the thread`, async () => {
     const view = await chat();
@@ -394,14 +448,18 @@ for (const where of ['reader', 'library'] as const) {
     modal.showModal = modal.close = vi.fn();
     const edit = () => view.target.querySelector<HTMLButtonElement>('[aria-label="编辑并重发"]')!;
     const editor = () => view.target.querySelector<HTMLTextAreaElement>('dialog textarea')!;
-    const resend = () => [...view.target.querySelectorAll('dialog button')].find(
-      (button) => button.textContent === '作为新消息发送',
-    ) as HTMLButtonElement;
+    const resend = () =>
+      [...view.target.querySelectorAll('dialog button')].find(
+        (button) => button.textContent === '发送到新分支',
+      ) as HTMLButtonElement;
     try {
       await view.open(where);
       await act(async () => edit().click());
       await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor(), '修改原题');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+          editor(),
+          '修改原题',
+        );
         editor().dispatchEvent(new Event('input', { bubbles: true }));
       });
       await view.refresh({ ...saved, revision: 2, pinned: true });
@@ -411,15 +469,18 @@ for (const where of ['reader', 'library'] as const) {
       expect(resend().disabled).toBe(true);
       expect(view.target.querySelector('dialog')?.textContent).toContain('核对');
       expect(view.save).not.toHaveBeenCalled();
-      await act(async () => view.target.querySelector<HTMLButtonElement>('[aria-label="关闭编辑并重发"]')!.click());
+      await act(async () =>
+        view.target.querySelector<HTMLButtonElement>('[aria-label="关闭编辑并重发"]')!.click(),
+      );
       expect(view.target.textContent).toContain('手机续答');
       await act(async () => edit().click());
       expect(editor().value).toBe('修改原题');
       expect(resend().disabled).toBe(false);
       await act(async () => resend().click());
       await view.until(() => !!view.stream.mock.calls.length);
-      expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 4, continueFrom: 3 });
+      expect(view.save.mock.calls[0][1]).toMatchObject({ revision: 4, continueFrom: 3, editMessageId: 'q' });
       expect(view.save.mock.calls[0][1].messages?.at(-1)?.content).toBe('修改原题');
+      expect(view.stream.mock.calls[0][0].messages).toEqual([{ role: 'user', content: '修改原题' }]);
     } finally {
       await view.close();
       modal.showModal = showModal;
@@ -664,6 +725,303 @@ for (const where of ['reader', 'library'] as const) {
       expect(view.picture()?.src).toContain(data);
       expect(view.input().value).toBe('是否有两块石头');
       expect(view.target.textContent).toContain('已保留输入和附图');
+    } finally {
+      await view.close();
+    }
+  });
+}
+
+// The same stream and history contract is shared by the reader and global chat.
+for (const where of ['reader', 'library'] as const) {
+  it(`${where} keeps the reply row on a delayed, failed or stale history refresh`, async () => {
+    const view = await chat();
+    let finish!: () => void;
+    let pending!: AiSession;
+    const retry = () => [...view.target.querySelectorAll('button')].find((b) => b.textContent === '重新发送');
+    const check = () => [...view.target.querySelectorAll('button')].find((b) => b.textContent === '重新核对');
+    const rows = () =>
+      [...view.target.querySelectorAll('[data-chat-row]')].filter((row) =>
+        row.textContent?.includes('这份回答只出现一次'),
+      );
+    view.save.mockImplementationOnce(async (_id, data) => {
+      pending = { ...saved, revision: 2, messages: data.messages! };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [pending] });
+      return { ok: true, seq: 2, session: pending };
+    });
+    view.stream.mockImplementationOnce(async (_request, handlers) => {
+      handlers.onDelta?.('这份回答只出现一次');
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      vi.mocked(api.listAiSessions).mockRejectedValue(new Error('offline'));
+      handlers.onDone?.({ revision: 3, messageId: 'done', text: '这份回答只出现一次', citations: [] });
+    });
+    try {
+      await view.open(where);
+      await view.type('合成的追问');
+      await act(async () => view.send().click());
+      await view.until(() => !!finish && rows().length === 1);
+      const live = rows()[0];
+      expect(retry()).toBeUndefined();
+      expect(view.target.textContent).not.toContain('正在检索书库');
+      await act(async () => finish());
+      await view.until(() => !!check() && !check()!.disabled);
+      expect(rows()).toEqual([live]);
+      expect(view.send().disabled).toBe(true);
+      expect(retry()).toBeUndefined();
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [pending] });
+      await act(async () => check()!.click());
+      expect(rows()).toEqual([live]);
+      expect(retry()).toBeUndefined();
+      const completed: AiSession = {
+        ...pending,
+        revision: 3,
+        messages: [...pending.messages, { role: 'assistant', id: 'done', content: '这份回答只出现一次' }],
+      };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [completed] });
+      await act(async () => check()!.click());
+      await view.until(() => rows()[0]?.getAttribute('data-chat-row') === 'done');
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toBe(live);
+      expect(check()).toBeUndefined();
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} preserves unconfirmed streamed text when a fresh read finds only the question`, async () => {
+    const view = await chat();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    let pending!: AiSession;
+    const button = (text: string) =>
+      [...view.target.querySelectorAll('button')].find((b) => b.textContent === text);
+    view.save.mockImplementationOnce(async (_id, data) => {
+      pending = { ...saved, revision: 2, messages: data.messages! };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [pending] });
+      return { ok: true, seq: 2, session: pending };
+    });
+    view.stream.mockImplementationOnce(async (_request, handlers) => {
+      handlers.onDelta?.('还没有写回的片段');
+      vi.mocked(api.listAiSessions).mockResolvedValue({
+        sessions: [{ ...pending, title: '手机改名', revision: 3 }],
+      });
+      handlers.onError?.('会话有变动');
+    });
+    try {
+      await view.open(where);
+      await view.type('保住我的回复');
+      await view.submit();
+      await view.until(() => !!view.target.textContent?.includes('会话有变动'));
+      expect(view.target.textContent).toContain('还没有写回的片段');
+      expect(button('重新发送')).toBeUndefined();
+      await view.until(() => !!button('返回已保存记录'));
+      await act(async () => button('复制片段')!.click());
+      expect(writeText).toHaveBeenCalledWith('还没有写回的片段');
+      await act(async () => button('重新核对')!.click());
+      expect(view.target.textContent).toContain('还没有写回的片段');
+      expect(view.send().disabled).toBe(true);
+      await act(async () => button('返回已保存记录')!.click());
+      await view.until(() => !!button('重新发送'));
+      expect(view.target.textContent).not.toContain('还没有写回的片段');
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} matches a lost final event only to a new answer on the same question`, async () => {
+    const view = await chat();
+    const button = (text: string) =>
+      [...view.target.querySelectorAll('button')].find((b) => b.textContent === text);
+    view.stream.mockImplementationOnce(async (_request, handlers) => {
+      vi.mocked(api.listAiSessions).mockResolvedValue({
+        sessions: [{ ...saved, revision: 2, pinned: true }],
+      });
+      // Regenerate the same words. A revision bump and the original answer
+      // must not be mistaken for the new response after disconnection.
+      handlers.onDelta?.('上一条答复');
+      throw new Error('dropped');
+    });
+    try {
+      await view.open(where);
+      await act(async () => button('重新生成')!.click());
+      await view.until(() => !!button('返回已保存记录'));
+      expect(view.send().disabled).toBe(true);
+      expect(view.target.querySelector('[data-chat-row="a"]')).toBeNull();
+      const completed: AiSession = {
+        ...saved,
+        revision: 3,
+        activeTip: 2,
+        leaves: [1, 2],
+        messages: [...saved.messages, { role: 'assistant', id: 'new', parent: 0, content: '上一条答复的新版' }],
+      };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [completed] });
+      await act(async () => button('重新核对')!.click());
+      await view.until(() => !!view.target.querySelector('[data-chat-row="new"]'));
+      expect(button('返回已保存记录')).toBeUndefined();
+      expect(button('重新发送')).toBeUndefined();
+      expect(view.target.querySelectorAll('[data-chat-row]')).toHaveLength(2);
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} can verify a later unanswered phone question after a completed local turn`, async () => {
+    const view = await chat();
+    let done!: AiSession;
+    const button = (text: string) =>
+      [...view.target.querySelectorAll('button')].find((b) => b.textContent === text);
+    view.stream.mockImplementationOnce(async (_request, handlers) => {
+      done = {
+        ...saved,
+        revision: 3,
+        messages: [...view.save.mock.calls[0][1].messages!, { id: 'done', role: 'assistant', content: '已回答' }],
+      };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [done] });
+      handlers.onDone?.({ revision: 3, messageId: 'done', text: '已回答', citations: [] });
+    });
+    try {
+      await view.open(where);
+      await view.type('第一题');
+      await view.submit();
+      await view.until(() => !!view.target.querySelector('[data-chat-row="done"]'));
+      await view.refresh({
+        ...done,
+        revision: 4,
+        messages: [...done.messages, { id: 'phone', role: 'user', content: '另一端的问题' }],
+      });
+      await view.until(() => !!view.target.querySelector('[data-chat-row="phone"]'));
+      expect(button('重新发送')).toBeUndefined();
+      expect(button('核对最后一条问题的回复')).toBeTruthy();
+      await act(async () => button('核对最后一条问题的回复')!.click());
+      await view.until(() => !!button('重新发送'));
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} requires confirmation after a dropped stream and offers a retry only for a saved unanswered question`, async () => {
+    const view = await chat();
+    let pending!: AiSession;
+    const button = (text: string) =>
+      [...view.target.querySelectorAll('button')].find((b) => b.textContent === text);
+    view.save.mockImplementationOnce(async (_id, data) => {
+      pending = { ...saved, revision: 2, messages: data.messages! };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [pending] });
+      return { ok: true, seq: 2, session: pending };
+    });
+    view.stream.mockImplementationOnce(async () => {
+      vi.mocked(api.listAiSessions).mockRejectedValue(new Error('offline'));
+      throw new Error('connection lost');
+    });
+    try {
+      await view.open(where);
+      await view.type('断线前的问题');
+      await view.submit();
+      await view.until(() => !!button('重新核对') && !button('重新核对')!.disabled);
+      expect(button('重新发送')).toBeUndefined();
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [{ ...pending, replying: true }] });
+      await act(async () => button('重新核对')!.click());
+      expect(button('重新发送')).toBeUndefined();
+      expect(view.stream).toHaveBeenCalledOnce();
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [pending] });
+      await act(async () => button('重新核对')!.click());
+      await view.until(() => !!button('重新发送'));
+      await act(async () => button('重新发送')!.click());
+      await view.until(() => view.stream.mock.calls.length === 2);
+      expect(view.stream.mock.calls[1][0].retryMessageId).toBe(pending.messages.at(-1)?.id);
+      expect(view.save).toHaveBeenCalledOnce();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} checks a reopened unanswered question without issuing a second generation`, async () => {
+    const openQuestion = { ...continued, messages: continued.messages.slice(0, -1) };
+    const view = await chat(openQuestion);
+    const button = (text: string) =>
+      [...view.target.querySelectorAll('button')].find((b) => b.textContent === text);
+    try {
+      await view.open(where);
+      expect(button('重新发送')).toBeUndefined();
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [{ ...continued, revision: 5 }] });
+      await act(async () => button('核对最后一条问题的回复')!.click());
+      await view.until(() => !!view.target.querySelector('[data-chat-row="phone-a"]'));
+      expect(button('重新发送')).toBeUndefined();
+      expect(view.stream).not.toHaveBeenCalled();
+      expect(view.save).not.toHaveBeenCalled();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} copies a non-latest branch to a separate conversation without sending the draft or invoking a model`, async () => {
+    const original: AiSession = {
+      ...continued,
+      activeTip: 3,
+      leaves: [3, 4],
+      messages: [...continued.messages, { id: 'alt', role: 'assistant', content: '另一支', parent: 0 }],
+    };
+    const view = await chat(original);
+    const copy = { ...original, id: 'copy', title: '独立副本', revision: 5 };
+    const clone = vi.spyOn(api, 'cloneAiSession').mockResolvedValue({ session: copy, tip: 3 });
+    try {
+      await view.open(where);
+      await view.type('不复制未提交的草稿');
+      const cloneButton = [...view.target.querySelectorAll('button')].find(
+        (b) => b.textContent === '复制对话',
+      );
+      await act(async () => cloneButton!.click());
+      await view.until(() => view.target.textContent!.includes('独立副本') && !view.input().value);
+      expect(clone).toHaveBeenCalledWith('one', 4, 3);
+      expect(view.branch().value).toBe('3');
+      expect(view.target.querySelector('[data-chat-scroll]')?.textContent).toContain('手机续答');
+      expect(view.target.querySelector('[data-chat-scroll]')?.textContent).not.toContain('另一支');
+      expect(view.stream).not.toHaveBeenCalled();
+      expect(view.save).not.toHaveBeenCalled();
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} regenerates an earlier reply from its own question and navigates to its saved continuation`, async () => {
+    const view = await chat(continued);
+    const result: AiSession = {
+      ...continued,
+      revision: 5,
+      activeTip: 4,
+      leaves: [3, 4],
+      messages: [
+        ...continued.messages,
+        { role: 'assistant', id: 'other', parent: 0, content: '原题的第二份答复' },
+      ],
+    };
+    view.stream.mockImplementationOnce(async (_, handlers) => {
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [result] });
+      handlers.onDone?.({ text: '原题的第二份答复', messageId: 'other', revision: 5, citations: [] });
+    });
+    try {
+      await view.open(where);
+      const retry = [...view.target.querySelectorAll('button')].find((b) => b.textContent === '重新生成')!;
+      await act(async () => retry.click());
+      await view.until(() => !!view.target.querySelector('[data-chat-row="other"]'));
+      expect(view.stream.mock.calls[0][0]).toMatchObject({
+        retryMessageId: 'a',
+        messages: [{ role: 'user', content: '问题' }],
+      });
+      const back = view.target.querySelector<HTMLButtonElement>('[aria-label="上一版本"]')!;
+      expect(back).toBeTruthy();
+      expect(view.target.querySelector('[data-chat-scroll]')?.textContent).not.toContain('手机续答');
+      await act(async () => back.click());
+      await view.until(
+        () => !!view.target.querySelector('[data-chat-scroll]')?.textContent?.includes('手机续答'),
+      );
+      expect(view.save.mock.calls[0][1]).toMatchObject({ activeTip: 3, revision: 5 });
+      expect(view.stream).toHaveBeenCalledOnce();
     } finally {
       await view.close();
     }

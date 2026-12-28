@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/book_text_extractor.dart';
 import 'package:anx_cloud_server/storage/pdf_tools.dart';
+import 'package:anx_sync_core/pdf_ocr_geometry.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
@@ -12,9 +13,7 @@ import 'pdf_fixture.dart';
 
 bool _has(String tool) {
   try {
-    return Process.runSync(tool, [tool == 'tesseract' ? '--version' : '-v'])
-            .exitCode ==
-        0;
+    return Process.runSync(tool, ['-v']).exitCode == 0;
   } on ProcessException {
     return false;
   }
@@ -49,18 +48,27 @@ void main() {
     expect(edited.last.body, contains('LOCAL READER'));
     expect(edited.last.body, contains('局部'));
   }, skip: available ? false : 'Install poppler-utils and poppler-data');
-  test('Local OCR and page crop retain normalized page coordinates', () async {
-    final lines = await PdfTools.recognize(file.path, 3, null);
-    expect(lines.first['text'], contains('READ'));
-    expect(lines.last['text'], contains('LOCAL'));
-    final crop =
-        await PdfTools.recognize(file.path, 3, [0.05, 0.12, 0.9, 0.27]);
-    expect(crop.single['text'], contains('READ'));
-    expect(crop.single['box'][1], closeTo(lines.first['box'][1], 0.02));
-  },
-      skip: available && _has('tesseract')
-          ? false
-          : 'Install poppler-utils and Tesseract');
+  test('local OCR only receives the crop and maps coordinates back to the page',
+      () async {
+    const area = [0.25, 0.125, 0.75, 0.375];
+    final lines =
+        await PdfTools.recognize(file.path, 3, area, localPpm: (ppm) async {
+      final header = ascii.encode('P6\n720 480\n255\n');
+      expect(ppm.take(header.length), header);
+      expect(ppm.length, header.length + 720 * 480 * 3);
+      return const [
+        OcrLine(text: 'A', box: Rect.fromLTRB(0, 0, 1, 1), charBoxes: [
+          Rect.fromLTRB(.25, .25, .75, .75),
+        ])
+      ];
+    });
+    expect(lines.single['box'], area);
+    expect(lines.single['charBoxes'].single, [.375, .1875, .625, .3125]);
+  }, skip: available ? false : 'Install poppler-utils');
+  test('OCR has no implicit engine', () async {
+    await expectLater(
+        PdfTools.recognize(file.path, 3, null), throwsArgumentError);
+  });
   test('PDF import, edits, conflict and deletion against temporary cloud',
       () async {
     final app = AnxCloudApp(dataDir: dir.path);
@@ -91,9 +99,10 @@ void main() {
           await http.get(url('pdf/$key/thumbnail/2'), headers: headers);
       expect(thumb.bodyBytes.take(2), [255, 216]);
     }
-    final bad = await http.post(url('pdf/$key/ocr/2'),
-        headers: headers, body: '{"area":[0,0,2,2]}');
-    expect(bad.statusCode, 400);
+    final unsupported = await http.post(url('pdf/$key/ocr/2'),
+        headers: headers, body: '{"engine":"local"}');
+    expect(unsupported.statusCode, 400);
+    expect(jsonDecode(unsupported.body)['error'], 'invalid_engine');
     Future<Map> list() async => jsonDecode(
         (await http.get(url('pdf/$key/corrections'), headers: headers))
             .body) as Map;

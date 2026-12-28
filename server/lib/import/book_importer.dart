@@ -18,6 +18,16 @@ import '../storage/comic_archive.dart';
 import '../storage/epub_metadata.dart';
 import '../storage/pdf_tools.dart';
 
+class ImportTargetChanged extends FormatException {
+  const ImportTargetChanged.book()
+      : code = 'book_changed',
+        super('Book changed');
+  const ImportTargetChanged.folder()
+      : code = 'group_changed',
+        super('Folder no longer exists');
+  final String code;
+}
+
 /// The web uploader and the operator's single-file importer must create
 /// interchangeable records. The displayed title is never a cache filename.
 class BookImporter {
@@ -149,7 +159,25 @@ class BookImporter {
           ? !old.record.trashExpired(DateTime.now().millisecondsSinceEpoch)
           : old.fileSha256 != null);
 
-  Future<({CloudBookRow book, bool added})> add({
+  // Check before promoting the upload and again when registering it. A repair
+  // must never turn a concurrent deletion into a successful duplicate result.
+  void _checkTarget(CloudBookRow? old, String? repairKey, String groupKey) {
+    if (repairKey != null && (old == null || old.record.isDeleted)) {
+      throw const ImportTargetChanged.book();
+    }
+    if (groupKey != 'group:root' &&
+        (old == null || old.record.isDeleted) &&
+        !db.listGroups().any((g) => g.groupKey == groupKey)) {
+      throw const ImportTargetChanged.folder();
+    }
+  }
+
+  static bool supported(String name) =>
+      RegExp(r'\.(?:epub|pdf|cbz|mobi|azw3|fb2(?:\.zip)?|txt)$',
+              caseSensitive: false)
+          .hasMatch(name);
+
+  Future<({CloudBookRow book, bool added, bool repaired})> add({
     required String fileName,
     required String device,
     Uint8List? bytes,
@@ -160,9 +188,7 @@ class BookImporter {
     String groupKey = 'group:root',
   }) async {
     final name = p.posix.basename(fileName.replaceAll('\\', '/'));
-    if (!RegExp(r'\.(?:epub|pdf|cbz|mobi|azw3|fb2(?:\.zip)?|txt)$',
-            caseSensitive: false)
-        .hasMatch(name)) {
+    if (!supported(name)) {
       throw const FormatException('Unsupported book format');
     }
     if (upload == null && (bytes?.isEmpty ?? (await source!.length() == 0)))
@@ -170,9 +196,11 @@ class BookImporter {
     final plain = name.toLowerCase().endsWith('.txt');
     final format = plain ? 'epub' : CloudDatabase.inferFormat(name);
     final repair = repairKey == null ? null : db.getBook(repairKey);
+    if (repair?.record.isDeleted == true) {
+      throw const ImportTargetChanged.book();
+    }
     if (repairKey != null &&
         (repair == null ||
-            repair.record.isDeleted ||
             repairKey != 'md5:${repair.record.fileMd5}' ||
             repair.format != format)) {
       throw const FormatException('Different edition');
@@ -195,7 +223,9 @@ class BookImporter {
         await earlier;
         final previous = db.getBook(SyncKeyBuilder.bookKey(
             fileMd5: identity, filePath: name, title: name));
-        if (_keep(previous)) return (book: previous!, added: false);
+        _checkTarget(previous, repairKey, groupKey);
+        if (_keep(previous))
+          return (book: previous!, added: false, repaired: false);
         final epub = await _convert(text, name, store.tmpRoot);
         try {
           final originalText = await store.putBytes(text,
@@ -216,7 +246,9 @@ class BookImporter {
     Future<void> validate(File file, String digest) async {
       // Already registered originals may predate these probes. A matching
       // repair is governed by its existing edition and the MD5 check above.
-      if (repair != null || db.getBook('md5:$digest')?.format == format) return;
+      final previous = db.getBook('md5:$digest');
+      _checkTarget(previous, repairKey, groupKey);
+      if (repair != null || previous?.format == format) return;
       await validateDocument(file, ext);
     }
 
@@ -235,7 +267,7 @@ class BookImporter {
     return _register(blob, name, format, device, repairKey, groupKey, null);
   }
 
-  Future<({CloudBookRow book, bool added})> _register(
+  Future<({CloudBookRow book, bool added, bool repaired})> _register(
       StoredBlob blob,
       String name,
       String format,
@@ -249,7 +281,9 @@ class BookImporter {
     if (repairKey != null && key != repairKey)
       throw const FormatException('Different edition');
     final previous = db.getBook(key);
-    if (_keep(previous)) return (book: previous!, added: false);
+    _checkTarget(previous, repairKey, groupKey);
+    if (_keep(previous))
+      return (book: previous!, added: false, repaired: false);
     var title = name.toLowerCase().endsWith('.fb2.zip')
         ? name.substring(0, name.length - '.fb2.zip'.length)
         : p.posix.basenameWithoutExtension(name);
@@ -292,16 +326,9 @@ class BookImporter {
       // Recheck after the file I/O. A retry must not reset newer metadata,
       // move progress, or silently restore a book left in Recently Deleted.
       final old = db.getBook(key);
+      _checkTarget(old, repairKey, groupKey);
       if (_keep(old)) {
-        return (book: old!, added: false);
-      }
-      if (repairKey != null && (old == null || old.record.isDeleted)) {
-        throw const FormatException('Book changed');
-      }
-      if (old == null &&
-          groupKey != 'group:root' &&
-          !db.listGroups().any((g) => g.groupKey == groupKey)) {
-        throw const FormatException('Folder no longer exists');
+        return (book: old!, added: false, repaired: false);
       }
       db.registerBlob(blob);
       if (originalText != null) {
@@ -317,6 +344,8 @@ class BookImporter {
       final now = DateTime.now().toUtc().toIso8601String();
       final record = old?.record.copyWith(
               filePath: path,
+              // Only an expired reimport should use the newly chosen folder.
+              groupKey: old.record.isDeleted ? groupKey : old.record.groupKey,
               coverPath: newCover == null
                   ? null
                   : 'cover/${newCover.sha256}${newCover.ext}',
@@ -348,7 +377,12 @@ class BookImporter {
           fileSha256: blob.sha256,
           coverSha256: newCover?.sha256,
           formatOverride: format);
-      return (book: db.getBook(key)!, added: true);
+      return (
+        book: db.getBook(key)!,
+        added: true,
+        repaired:
+            old != null && !old.record.isDeleted && old.fileSha256 == null,
+      );
     });
   }
 }

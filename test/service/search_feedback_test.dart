@@ -217,7 +217,8 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Offline · child'));
     await t.pumpAndSettle();
-    expect(SearchAgent.book.route, _route);
+    expect(SearchAgent.book.routeFor('one'), _route);
+    expect(SearchAgent.book.routeFor('two'), isNull);
     expect(find.textContaining(l.toolSearchModelMissing), findsNothing);
     expect(find.textContaining(l.aiToolBookContentSearchDescription),
         findsOneWidget);
@@ -258,7 +259,8 @@ void main() {
     await t.tap(find.text('Offline · child'));
     await t.pumpAndSettle();
     expect(configured, 1);
-    expect(SearchAgent.web.route, _route);
+    expect(SearchAgent.web.routeFor('one'), _route);
+    expect(SearchAgent.web.routeFor('two'), isNull);
     expect(session.web, isFalse);
     await session.setWeb(true);
     await show();

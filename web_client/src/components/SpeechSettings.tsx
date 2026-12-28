@@ -66,7 +66,7 @@ export function SpeechSettings({
     >
       <div className="flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-base font-semibold">
-          <Volume2 size={18} color="var(--anx-primary)" /> 朗读
+          <Volume2 size={18} color="var(--anx-primary)" /> 朗读服务
         </h2>
         <button
           data-testid="settings-save-tts-btn"
@@ -78,7 +78,7 @@ export function SpeechSettings({
       </div>
       <PreferenceConflicts group="narration" fields={narration.conflicts} />
       <label className="block">
-        朗读模式
+        朗读引擎类型
         <select
           className="anx-field"
           value={draft.engine}
@@ -187,7 +187,7 @@ export function SpeechSettings({
           <p>开始在线朗读时，当前朗读内容会发送至所选服务。</p>
         </>
       ) : (
-        <p>系统音色只保存在本机。在线音色可能需要联网。</p>
+        <p>系统音色只保存在当前浏览器。在线音色可能需要联网。</p>
       )}
       <div>
         {online ? '在线音色' : '系统音色'}

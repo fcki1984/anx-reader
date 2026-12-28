@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../api/client';
+import { api, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
+import { comicPrefs } from '../reader/ComicSettings';
 import { ComicReaderView } from '../reader/ComicReaderView';
 import { shelfPercent, shelfStatus } from '../utils/shelf';
 
@@ -42,7 +43,7 @@ async function reader(page: number, total = 5, unread = false) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ComicReaderView book={book} initialCfiParam={null} latestRemoteEvent={null} />
+        <ComicReaderView book={book} initialCfiParam={null} />
       </MemoryRouter>
     </QueryClientProvider>,
   ));
@@ -105,6 +106,28 @@ it('an unread one-page comic finishes on its first successful display', async ()
     await load(image(1));
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][1].lastReadPosition).toBe('cbz:1:1:1:0');
+  } finally {
+    await close();
+  }
+});
+
+it.each([[19, 20], [20, 20], [59, 59], [100, 100], [101, 100]])(
+  'uses width %d from either default or per-book preferences as %d percent',
+  (width, expected) => {
+    expect(comicPrefs({ comicDefaultWidth: width }).comicDefaultWidth).toBe(expected);
+  },
+);
+
+it('tracks an unread first image after it loads without publishing a page turn', async () => {
+  const track = vi.spyOn(outbox, 'markPosition');
+  const { image, load, save, close } = await reader(1, 5, true);
+  try {
+    expect(track).not.toHaveBeenCalled();
+    await load(image(1));
+    expect(track).toHaveBeenCalledWith(
+      'comic', { lastReadPosition: 'cbz:1:1:5:0', readingPercentage: 0.2 }, { first: true, accepts: expect.any(Function) },
+    );
+    expect(save).not.toHaveBeenCalled();
   } finally {
     await close();
   }

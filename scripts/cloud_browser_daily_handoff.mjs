@@ -81,8 +81,8 @@ async function select(action) {
 }
 async function answered(text) {
   await page.locator('[data-chat-answer]').filter({ hasText: text }).waitFor();
-  await button('重新生成').waitFor();
-  await wait(async () => await button('重新生成').isEnabled(), 'committed assistant reply');
+  await button('重新生成').last().waitFor();
+  await wait(async () => await button('重新生成').last().isEnabled(), 'committed assistant reply');
 }
 async function ask(question, answer) {
   await page.getByTestId('inbook-ai-input').fill(question);
@@ -224,7 +224,8 @@ try {
     await ask('灯光为何还在？', '第一种解释');
     await preview();
     await ask('能再说说吗？', '第二种解释');
-    await button('重新生成').click();
+    await button('重新生成').last().focus();
+    await button('重新生成').last().click();
     await answered('另一条分支');
     await wait(async () => (await state()).sessions[0]?.messages.length === 5, 'second branch');
     const chat = (await state()).sessions[0];
@@ -245,10 +246,11 @@ try {
     assert.equal(chat.bookKey, key);
     assert.deepEqual(chat.customTags, ['离线核对']);
     await snap('pc-chapter');
-    await page.getByTitle('书内 AI 伴读', { exact: true }).click();
+    await page.getByTitle('书内 AI 对话', { exact: true }).click();
     const selector = page.getByLabel('本书对话', { exact: true });
     await wait(async () => await selector.isEnabled(), 'restored history');
     await selector.selectOption(chat.id);
+    await page.locator('summary[aria-label="会话菜单"]').click();
     const branches = page.getByLabel('对话分支', { exact: true });
     const old = chat.messages.findIndex((m) => m.content.includes('第二种解释'));
     const other = chat.messages.findIndex((m) => m.content.includes('另一条分支'));

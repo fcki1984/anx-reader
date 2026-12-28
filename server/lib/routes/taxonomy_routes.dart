@@ -79,9 +79,9 @@ class TaxonomyRoutes {
       parentKey: parentKey,
     );
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final pair = body['books'];
-    if (pair != null && (pair is! Map || pair.length != 2)) {
-      return jsonError(400, 'invalid_group', 'Select two books.');
+    final selected = body['books'];
+    if (selected != null && selected is! Map) {
+      return jsonError(400, 'invalid_group', 'Invalid book selection.');
     }
     final response = await db.writeTxn(() {
       final prior = db
@@ -89,13 +89,13 @@ class TaxonomyRoutes {
           .where((g) => g.groupKey == groupKey)
           .firstOrNull;
       if (prior != null && !prior.isDeleted) {
-        return pair == null
+        return selected == null
             ? jsonOk(prior.toJson(), status: 201)
             : jsonError(409, 'duplicate', 'Folder already exists.');
       }
       final members = <SyncBookRecord>[];
-      if (pair is Map) {
-        for (final entry in pair.entries) {
+      if (selected is Map) {
+        for (final entry in selected.entries) {
           final book = db.getBook(entry.key as String)?.record;
           if (book == null ||
               book.isDeleted ||

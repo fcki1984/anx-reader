@@ -38,9 +38,9 @@ export function SelectionSettings({ revision }: { revision?: number }) {
           (saved.destination === target.destination && target.available === true)) return;
       revokeSelectionTranslation(saved);
       setValues(selectionPreferences());
-      setNotice('划词服务已变更或不可用，自动翻译已关闭。');
+      setNotice('选文翻译服务已变更或不可用，自动翻译已关闭。');
     }).catch(() => {
-      if (active) setNotice('暂时无法核对已保存的划词服务，核对成功前不会自动发送选文。');
+      if (active) setNotice('暂时无法核对已保存的选文翻译服务，核对成功前不会自动发送选文。');
     });
     return () => { active = false; };
   }, [revision]);
@@ -57,7 +57,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
         return;
       }
       if (!target.destination || !target.available || !target.host) {
-        setNotice('请先保存可用的划词服务、接口地址和密钥或 AI 模型。');
+        setNotice('请先保存可用的选文翻译服务、接口地址和密钥或 AI 模型。');
         return;
       }
       const label = translationLabel(target);
@@ -67,7 +67,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
         '服务会收到选文，译名表和翻译要求也可能随请求发送。译文可能被云库缓存，调用可能产生费用。',
       )) save({ translation: { destination: target.destination, label } });
     } catch {
-      setNotice('无法核对已保存的划词服务，请检查联网状态和翻译偏好冲突。');
+      setNotice('无法核对已保存的选文翻译服务，请检查联网状态和翻译偏好冲突。');
     } finally {
       setChecking(false);
     }
@@ -89,7 +89,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
         自动翻译选文
       </label>
       <p className="break-words text-xs opacity-75">
-        {values.translation ? values.translation.label + '。' : '使用已保存的划词服务。'} 更换服务地址或模型后需要重新授权。
+        {values.translation ? values.translation.label + '。' : '使用已保存的选文翻译服务。'} 更换服务地址或模型后需要重新授权。
       </p>
       {!translationEnabled && <p className="text-xs">{sceneOff('translate')} 其他翻译服务仍可使用。</p>}
       <label className="block">

@@ -177,20 +177,21 @@ it('limits both lists and searches to the book, and keeps the selected branch an
     await app.write(search, '内部工具内容');
     expect(modal.querySelectorAll('[data-chat-session]')).toHaveLength(0);
     await app.write(search, '');
-    await app.click(app.action('复制当前分支'));
+    await app.click(app.action('复制分支文本'));
     expect(app.copy.mock.calls[0][0]).toContain('第一份回答');
     expect(app.copy.mock.calls[0][0]).not.toContain('另一份回答');
     expect(app.copy.mock.calls[0][0]).not.toContain('我的下一步');
     await app.click(app.action('置顶'));
     await app.until(() => !!app.action('取消置顶'));
     expect(app.save.mock.calls[0][0]).toBe(first.id);
-    expect(app.save.mock.calls[0][1]).toMatchObject({ revision: 12, pinned: true });
+    expect(app.save.mock.calls[0][1]).toMatchObject({ revision: 12, activeTip: 1 });
+    expect(app.save.mock.calls[1][1]).toMatchObject({ revision: 13, pinned: true });
     await app.click(app.label('关闭管理本书对话'));
     expect(app.input.value).toBe('我的下一步');
     expect(branch.value).toBe('1');
     expect(app.stream).not.toHaveBeenCalled();
     await app.click(app.target.querySelector<HTMLButtonElement>('[data-testid="inbook-ai-send-btn"]')!);
-    expect(app.save.mock.calls[1][1]).toMatchObject({ revision: 13, continueFrom: 1, pinned: true });
+    expect(app.save.mock.calls[2][1]).toMatchObject({ revision: 14, continueFrom: 1, pinned: true });
     expect(app.stream.mock.calls[0][0].messages.map((m) => m.content)).toEqual([
       '海边是什么地方',
       '第一份回答',

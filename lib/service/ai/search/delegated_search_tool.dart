@@ -26,8 +26,8 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
   DelegatedSearchTool(this.context, this.agent)
       : _searchScope =
             agent == SearchAgent.web ? TavilySettings.load().cloudScope : null,
-        route = agent.route!,
-        provider = agent.provider!,
+        route = agent.routeFor(context.sessionId)!,
+        provider = agent.providerFor(context.sessionId)!,
         super(
           name: agent == SearchAgent.web
               ? TavilySearchTool.id
@@ -81,7 +81,8 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
             : !session.enabled.contains(name))) {
       return SearchIssue.permission;
     }
-    if (agent.route != route || agent.provider != provider) {
+    if (agent.routeFor(context.sessionId) != route ||
+        agent.providerFor(context.sessionId) != provider) {
       return SearchIssue.model;
     }
     return null;

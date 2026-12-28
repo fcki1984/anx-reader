@@ -192,6 +192,14 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
               ListTile(
                   title: Text(l.tavilyTitle),
                   subtitle: Text(status(TavilySearchTool.id))),
+              TextButton.icon(
+                  icon: const Icon(Icons.tune),
+                  label: Text(l.webAgentTitle),
+                  onPressed: () async {
+                    await showSearchAgentSettings(ctx, SearchAgent.web,
+                        sessionId: sessionId);
+                    update();
+                  }),
               for (final def in AiToolRegistry.definitions) ...[
                 SwitchListTile(
                     key: ValueKey('chat-tool-${def.id}'),
@@ -209,14 +217,13 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
                             await settings.setEnabled(def.id, v);
                             update();
                           }),
-                if (def.id == 'book_content_search' &&
-                    enabled.contains(def.id) &&
-                    !available.contains(def.id))
+                if (def.id == 'book_content_search' && enabled.contains(def.id))
                   TextButton.icon(
                       icon: const Icon(Icons.tune),
                       label: Text(l.bookAgentTitle),
                       onPressed: () async {
-                        await showSearchAgentSettings(ctx, SearchAgent.book);
+                        await showSearchAgentSettings(ctx, SearchAgent.book,
+                            sessionId: sessionId);
                         update();
                       }),
               ],

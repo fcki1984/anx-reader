@@ -285,22 +285,39 @@ try {
     headers,
   );
   const titleSwitch = page.getByLabel(/首次回复后生成标题/);
-  const suggestionSelect = page.getByLabel('智能追问建议');
+  const suggestionSelect = page.locator('label').filter({ hasText: '智能追问建议' }).locator('select');
+  const changeAiItem = async (label) => {
+    await button('返回AI 设置').click();
+    await button(label).click();
+    await page.getByRole('heading', { name: label, exact: true }).waitFor();
+  };
+  const savePreference = async () => {
+    const saved = page.waitForResponse((response) =>
+      response.request().method() === 'PATCH' && response.url().endsWith('/api/preferences/ai'));
+    await button('保存').click();
+    assert((await saved).ok());
+  };
   await tab('设置');
-  await button('AI').click();
-  await page.getByText('伴读角色与对话偏好', { exact: true }).click();
+  await button('AI 设置').click();
+  await button('伴读角色（系统提示词）').click();
+  await page.getByLabel('默认伴读角色').selectOption('scholar');
+  await savePreference();
+  await changeAiItem('自定义全局系统指令');
+  await page.getByRole('textbox', { name: '自定义全局系统指令', exact: true }).fill('合成的个人指令');
+  await savePreference();
+  await changeAiItem('会话标题与标签');
   await wait(async () => await titleSwitch.isEnabled());
   assert(!(await titleSwitch.isChecked()));
-  assert.equal(await suggestionSelect.inputValue(), '');
-  await page.getByLabel('默认伴读角色').selectOption('scholar');
-  await page.getByLabel('全局系统指令').fill('合成的个人指令');
-  await button('保存伴读设置').click();
-  await page.getByText('已保存伴读设置。', { exact: true }).waitFor();
   await titleSwitch.check();
-  await suggestionSelect.selectOption('["test","suggest"]');
-  const effort = page.getByLabel(/追问推理强度/);
-  assert.equal(await effort.inputValue(), 'auto');
+  await changeAiItem('智能追问建议');
+  assert.equal(await suggestionSelect.inputValue(), '');
+  await page.getByLabel('智能追问默认模型', { exact: true }).selectOption({ label: '本地模拟 · suggest' });
+  const effort = page.getByLabel('智能追问推理强度', { exact: true });
+  assert.equal(await effort.locator('option:checked').innerText(), '自动');
   await effort.selectOption('medium');
+  await page.getByTestId('settings-save-ai-btn').click();
+  await wait(async () => (await read('services/config')).ai.taskDefaults?.followUp?.effort === 'medium');
+  await suggestionSelect.selectOption('default');
   // Another device reconfigures the same provider ID and model names.
   const source = await read('services/config');
   const draft = source.ai.providers[0];
@@ -312,22 +329,22 @@ try {
       ai: { activeProviderId: draft.id, providers: [{...draft, baseUrl: target}] }
     }, headers);
     await page.reload();
-    await tab('设置');
-    await button('AI').click();
-    await page.getByText('伴读角色与对话偏好', { exact: true }).click();
+    await changeAiItem('会话标题与标签');
     await wait(async () => await titleSwitch.isEnabled());
   };
   await changeDestination(baseUrl + '/alternate');
   assert(!(await titleSwitch.isChecked()));
-  assert.equal(await suggestionSelect.inputValue(), 'unavailable');
+  await changeAiItem('智能追问建议');
+  assert.equal(await suggestionSelect.inputValue(), 'default');
   await changeDestination(baseUrl);
   assert(await titleSwitch.isChecked());
-  assert.equal(await suggestionSelect.inputValue(), '["test","suggest"]');
-  assert.equal(await effort.inputValue(),'medium');
-  console.log('PASS automatic follow-up and title consent are bound to the saved endpoint');
+  await changeAiItem('智能追问建议');
+  assert.equal(await suggestionSelect.inputValue(), 'default');
+  assert.equal(await effort.inputValue(), 'medium');
+  console.log('PASS automatic titles pause on endpoint change; separate suggestions follow the cloud default');
   await snap('settings');
   assert.equal(hits.length, 0);
-  await tab('AI');
+  await tab('AI 对话');
   const ai = page.getByTestId('ai-chat-input');
   await ai.fill('观察这张图片，有哪些线索？');
   await page
@@ -393,16 +410,18 @@ try {
   assert.equal(await next.count(), 0);
   assert.equal(hits.length, 5);
   await tab('设置');
-  await button('AI').click();
-  await page.getByText('伴读角色与对话偏好', { exact: true }).click();
+  await button('AI 设置').click();
+  await button('会话标题与标签').click();
   await titleSwitch.uncheck();
+  await changeAiItem('智能追问建议');
   await suggestionSelect.selectOption('');
-  await tab('AI');
-  await button('重新生成').waitFor();
+  await tab('AI 对话');
+  await button('重新生成').last().waitFor();
   await ai.fill('稍后再发送的草稿');
-  await button('重新生成').click();
+  await button('重新生成').last().focus();
+  await button('重新生成').last().click();
   await wait(() => hits.length === 6);
-  await page.getByLabel('对话分支').waitFor();
+  await button('上一版本').waitFor();
   let active = (await read('ai/sessions')).sessions.find((s) => s.id === first.id);
   assert.deepEqual(active.leaves, [3, 4]);
   assert.equal(active.messages[4].parent, 2);
@@ -410,19 +429,20 @@ try {
   assert(!JSON.stringify(hits[5]).includes('稍后再发送的草稿'));
   assert(!JSON.stringify(hits[5]).includes(image.toString('base64')));
   assert.equal(hits[5].messages.filter((m) => m.role === 'assistant').length, 1);
-  await page.getByLabel('对话分支').selectOption('3');
+  await button('上一版本').click();
+  await button('编辑并重发').first().focus();
   await button('编辑并重发').first().click();
   const edit = page.getByRole('dialog', { name: '编辑并重发' });
   await edit.getByLabel('编辑问题').fill('请核对图片里的字体。');
   assert(await edit.getByLabel('重新发送原图').isChecked());
   await snap('edit');
-  await button('作为新消息发送').click();
+  await button('发送到新分支').click();
   await button('连同原图重新生成').waitFor();
   await wait(() => hits.length === 7);
   assert(JSON.stringify(hits[6]).includes(image.toString('base64')));
   active = (await read('ai/sessions')).sessions.find((s) => s.id === first.id);
-  assert.deepEqual(active.leaves, [4, 6]);
-  assert.equal(active.messages[5].parent, 3);
+  assert.deepEqual(active.leaves, [3, 4, 6]);
+  assert.equal(active.messages[5].parent, -1);
   assert.equal(active.messages[5].content, '请核对图片里的字体。');
   assert.equal(active.messages[0].content, '观察这张图片，有哪些线索？');
   assert.equal(await ai.inputValue(), '稍后再发送的草稿');
@@ -432,11 +452,11 @@ try {
   );
   await width(1180);
   await page.getByTestId('ai-new-session-btn').click();
-  await page.getByText('工具与记忆', { exact: true }).click();
+  await page.locator('summary[aria-label^="工具"]').first().click();
   await page.getByText('允许提出修改', { exact: true }).click();
   await page.getByLabel('编辑自定义角色或技能').check();
-  await page.getByLabel('交互图表与演示').check();
-  await page.locator('summary').filter({ hasText: '2 项授权' }).click();
+  await page.getByLabel('交互展示').check();
+  await page.locator('summary').filter({ hasText: '工具 · 2' }).click();
   await ai.fill('希望创建一个讨论角色，展示叙事视角的对照。');
   await page.getByTestId('ai-chat-send-btn').click();
   const view = button('打开交互视图');
@@ -473,6 +493,7 @@ try {
   console.log(
     'PASS opted-out settings, per-turn grants, role proposal confirmed once, interactive view, no new calls or inherited grants on reload',
   );
+  await page.locator('summary[aria-label="会话菜单"]').click();
   await page.getByTestId('ai-knowledge-btn').click();
   await button('技能').click();
   await page.locator('summary').filter({ hasText: '内置技能' }).click();
@@ -530,7 +551,7 @@ try {
     await page.waitForTimeout(600);
   };
   await open();
-  await page.getByTitle('书内 AI 伴读', { exact: true }).click();
+  await page.getByTitle('书内 AI 对话', { exact: true }).click();
   const inside = page.getByTestId('inbook-ai-input');
   await wait(async () => await inside.isEnabled());
 
@@ -543,8 +564,9 @@ try {
   await snap('inbook');
   assert.equal(hits.length, 10);
   await inside.fill('尚未发送的书内问题');
-  await button('重新生成').click();
-  await page.getByLabel('对话分支').waitFor();
+  await button('重新生成').last().focus();
+  await button('重新生成').last().click();
+  await button('上一版本').waitFor();
   await wait(() => hits.length === 11);
   const bookThread = (await read('ai/sessions')).sessions.find((s) => s.bookKey === key);
   assert.deepEqual(bookThread.leaves, [1, 2]);
@@ -562,6 +584,7 @@ try {
   await note('highlight', 'here', '普通笔记');
   const rootPost = await note('thought', 'elsewhere', '读者私密文字');
   await note('thought', 'elsewhere', '论坛人工智能回复', { replyTo: rootPost.thoughtId, isAi: true });
+  await page.locator('summary[aria-label="对话参数"]').click();
   await page.getByTestId('inbook-ai-scope-notes').click();
   const question = async (count) => {
     await inside.fill('观察细节');
@@ -576,21 +599,28 @@ try {
   const withDiscussion = (req) => assert(req.includes('读者私密文字') && req.includes('论坛人工智能回复'));
   without(await question(12));
   const consent = page.getByRole('checkbox', { name: /本轮也允许查本书想法/ });
-  await page.getByText('工具与记忆', { exact: true }).click();
+  await page.locator('summary[aria-label^="工具"]').first().click();
+  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
   await consent.check();
   const mineOnly = (req) => assert(req.includes('读者私密文字') && !req.includes('论坛人工智能回复'));
   const aiConsent = page.getByRole('checkbox', { name: /本轮同时允许查 AI 回复/ });
   mineOnly(await question(13));
+  await page.locator('summary[aria-label^="工具"]').first().click();
   assert.equal(await consent.isChecked(), false);
+  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
   await consent.check();
   await aiConsent.check();
   withDiscussion(await question(14));
+  await page.locator('summary[aria-label^="工具"]').first().click();
   assert.equal(await consent.isChecked(), false);
   without(await question(15));
+  await page.locator('summary[aria-label^="工具"]').first().click();
   await page.getByRole('checkbox', { name: /允许模型自行查本书标注/ }).check();
   without(await question(17));
+  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
   await consent.check();
   mineOnly(await question(19));
+  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
   await consent.check();
   await aiConsent.check();
   withDiscussion(await question(21));

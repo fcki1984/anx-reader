@@ -100,6 +100,20 @@ Future<Map<String, dynamic>> readJsonBody(Request req, {int? maxBytes}) async {
   return decoded.map((k, v) => MapEntry(k.toString(), v));
 }
 
+// Only opt in authenticated web file reads. The browser has to ask the
+// server again before displaying a local copy. Never cache sync blobs,
+// partially downloaded originals, errors, or a request without a library.
+const privateFileCache = 'private, no-cache, must-revalidate, no-transform';
+
+String browserFileCache(Request req) =>
+    req.method == 'GET' &&
+            !req.headers.containsKey('range') &&
+            req.url.queryParameters.containsKey('libraryId') &&
+            req.url.queryParameters.containsKey('generation') &&
+            requirePrincipal(req).viaCookie
+        ? privateFileCache
+        : 'private, no-store';
+
 /// Serves a local file with HTTP Range (`206 Partial Content`) and ETag (`304`).
 Future<Response> serveFileWithRange(
   Request req,

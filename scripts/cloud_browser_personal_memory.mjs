@@ -88,8 +88,9 @@ try {
   });
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const memory = async () => {
+    await page.locator('summary[aria-label="会话菜单"]').click();
     await button('角色与记忆').click();
-    await button('个人记忆').click();
+    await button('记忆库').click();
     await button('新增记忆').waitFor();
   };
   const entry = (text) => page.locator('aside article').filter({ hasText: text });
@@ -157,12 +158,12 @@ try {
   await entry('secret-two').waitFor();
   console.log('PASS select all matching, pause, enable and forget only filtered records');
   await button('关闭伴读设置').click();
-  await page.locator('header details summary').first().click();
+  await page.locator('summary[aria-label="对话参数"]').click();
   const manual = page.getByLabel('本轮附带一条记忆');
   await manual.locator('option').filter({ hasText: 'secret-two' }).waitFor({ state: 'attached' });
   assert.equal(await manual.locator('option').filter({ hasText: 'secret-one' }).count(), 0);
   await manual.selectOption({ label: 'secret-two' });
-  await page.locator('header details summary').first().click();
+  await page.locator('summary[aria-label="对话参数"]').click();
   await page.getByLabel('输入你的阅读问题…').fill('Review the selected preference.');
   await button('发送').click();
   await page.getByText('saved answer', { exact: true }).first().waitFor();
@@ -175,8 +176,7 @@ try {
   await page.locator('summary').click();
   const enabled = page.getByLabel('开启自动记忆');
   assert.equal(await enabled.isChecked(), false);
-  await page.getByLabel('记忆模型').selectOption({ label: 'ci · memory' });
-  await page.getByLabel('记忆推理强度').selectOption('low');
+  await page.getByText('记忆模型 · 跟随默认 · ci · memory').waitFor();
   await page.getByLabel('自动记忆规则').fill('Save only durable preferences.');
   await enabled.check();
   await button('保存自动记忆设置').click();
@@ -199,7 +199,7 @@ try {
   const second = await other.newPage();
   await second.goto(url + '?settings');
   await second.locator('summary').click();
-  assert.equal(await second.getByLabel('记忆模型').inputValue(), '');
+  await second.getByText('记忆模型 · 跟随默认 · ci · memory').waitFor();
   assert.equal(await second.getByLabel('开启自动记忆').isChecked(), false);
   await button('恢复默认规则').click();
   assert.equal(await page.getByLabel('自动记忆规则').inputValue(), '');
@@ -211,7 +211,7 @@ try {
   assert.equal(await enabled.isChecked(), false);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS paused memory unavailable, explicit model and rule, usage and source, reset, no inherited permission',
+    'PASS paused memory unavailable, shared model and local rule, usage and source, reset, no inherited permission',
   );
 } finally {
   await browser?.close();

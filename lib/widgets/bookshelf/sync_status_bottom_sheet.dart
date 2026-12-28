@@ -94,13 +94,28 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final removal = v2 ? ref.watch(deletionReviewProvider) : null;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
     final preferences = v2 ? ref.watch(preferenceIssuesProvider) : null;
-    final issues =
+    final currentIssues =
         preferences?.isLoading == false ? preferences?.asData?.value : null;
+    final issues = tab == 1
+        ? currentIssues?.where((issue) => !issue.waiting).toList()
+        : currentIssues;
     final List<ThoughtConflict> reviews =
         (pending?.isLoading == true ? null : pending?.asData?.value) ??
             const [];
     final reading = v2 ? ref.watch(readingConflictsProvider) : null;
     final index = v2 ? tab : 0;
+    final settingsInReport = !revoked &&
+        !syncState.isSyncing &&
+        report != null &&
+        (index == 0
+            ? report.modules.containsKey(SyncV2Module.settings)
+            : report.failedModules.contains(SyncV2Module.settings));
+    final summary = v2 && index != 2 && issues != null && issues.isNotEmpty
+        ? PreferenceSummary(
+            issues: issues,
+            expanded: index == 1,
+            busy: syncState.isSyncing || revoked)
+        : null;
     final labels = [
       l10n.syncV2Recent,
       l10n.syncV2PendingTab,
@@ -171,9 +186,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                                 report?.success != false
                             ? retry
                             : null),
-                  if (v2 && index != 2 && issues != null)
-                    for (final issue in issues)
-                      PreferenceReview(issue: issue, busy: syncState.isSyncing),
+                  if (summary != null && !settingsInReport) summary,
                   if (index != 2 &&
                       removal?.isLoading == false &&
                       removal?.asData?.value != null)
@@ -224,9 +237,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                   ] else if (report != null)
                     SyncReportView(
                       report: report,
+                      preferenceSummary: settingsInReport ? summary : null,
                       awaitingReview: {
                         if (reviews.isNotEmpty) SyncV2Module.library,
-                        if (issues?.isNotEmpty == true) SyncV2Module.settings,
                         if (reading?.isLoading == false)
                           for (final conflict
                               in reading?.asData?.value ?? const [])

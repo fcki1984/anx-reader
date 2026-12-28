@@ -32,7 +32,7 @@ it('opens books for an unconfigured library and keeps comics even with no origin
   const selected = (value: string) => items.filter((b) => inShelf(b, shelfHome(value)));
   expect(selected('book')).toEqual(items.slice(0, 2));
   expect(selected('comic')).toEqual([items[2]]);
-  expect(selected('all')).toEqual(items);
+  expect(selected('all')).toEqual(items.slice(0, 2));
 });
 it('honours the native finish line, final comic page and unavailable books', () => {
   expect(shelfStatus(book)).toBe('在读');
@@ -95,4 +95,25 @@ it('treats commented highlights separately and compares numbered locators numeri
   expect(isCategory({ ...mark, type: 'bookmark' }, 'all')).toBe(false);
   const earlier = { ...note, cfi: 'epubcfi(/6/2)' };
   expect(sortNotes([note, earlier], new Map(), 'cfi', false)[0]).toBe(earlier);
+});
+
+it('validates shelf choice, compound extensions, and the original format before sending', async () => {
+  const { importError, shelfAccept } = await import('../utils/shelf');
+  expect(shelfAccept.comic).toBe('.cbz');
+  expect(shelfAccept.book).not.toContain('.cbz');
+  for (const ext of ['.epub','.pdf','.FB2.ZIP','.fb2','.MOBI','.AZW3','.txt']) {
+    expect(importError('卷' + ext, 'book')).toBe('');
+    expect(importError('卷' + ext, 'comic')).toContain('书籍');
+  }
+  expect(importError('卷.CBZ', 'comic')).toBe('');
+  expect(importError('卷.CBZ', 'book')).toContain('漫画');
+  expect(importError('卷.cbz.tmp', 'comic')).toContain('不受支持');
+  expect(importError('卷.pdf', 'book', book)).toContain('相同格式');
+  expect(importError('卷.txt', 'book', { ...book, convertedFromTxt: true })).toBe('');
+});
+it('only rewrites visible slots when sorting or resetting a mixed folder', async () => {
+  const { reorderSlots } = await import('../utils/shelf');
+  const all = ['c1', 'book2', 'c3', 'book4', 'c5'].map((bookKey) => ({ ...book, bookKey }));
+  expect(reorderSlots(all, ['book4', 'book2'])).toEqual(['c1', 'book4', 'c3', 'book2', 'c5']);
+  expect(reorderSlots(all, ['c5', 'c1'])).toEqual(['c5', 'book2', 'c3', 'book4', 'c1']);
 });

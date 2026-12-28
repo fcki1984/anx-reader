@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
 import 'package:anx_reader/widgets/ai/compaction_settings.dart';
@@ -246,7 +247,11 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ? l10n.searchAgentOff
         : provider == null
             ? '${current.providerId} · ${current.model} · ${l10n.aiSceneUnavailable}'
-            : '${provider.title} · ${provider.model}';
+            : [
+                if (agent.managed) l10n.aiCloudTaskDefault,
+                provider.title,
+                provider.model,
+              ].join(' · ');
     return SettingsTile.navigation(
       key: ValueKey('search-agent-${agent.name}'),
       leading: Icon(web ? Icons.travel_explore : Icons.manage_search),
@@ -534,6 +539,10 @@ class _AiScenarioSettingsPageState
             supportsScenarioEffort(scenario, provider, model);
     final details = [
       if (route == null) _default(l10n, scenario),
+      if (route != null &&
+          scenario == AiScenario.followUp &&
+          cloudTaskManaged('followUp'))
+        l10n.aiCloudTaskDefault,
       if (remoteDefault) l10n.aiNewChatDefault,
       if (provider != null)
         provider.title
@@ -601,7 +610,8 @@ class _AiScenarioSettingsPageState
           AiReasoningEffort.high => l10n.settingsAiProviderReasoningEffortHigh,
         };
     final display = label(current);
-    if (cloudManagedScene(scenario)) {
+    if (cloudManagedScene(scenario) ||
+        (scenario == AiScenario.followUp && cloudTaskManaged('followUp'))) {
       return Text('${l10n.settingsAiProviderReasoningEffort} · $display');
     }
     return TextButton.icon(
@@ -642,19 +652,14 @@ class _AiScenarioSettingsPageState
 
   Future<void> _choose(L10n l10n, AiScenario scenario, AiRoute? current) async {
     final scope = CloudAi.scope;
-    final recommendation =
-        scenario == AiScenario.followUp ? cloudOptionalRoute('followUp') : null;
+    final shared =
+        scenario == AiScenario.followUp && cloudTaskManaged('followUp');
     final selection = await _chooseModel(context, l10n, current,
         aiScenarioLabel(l10n, scenario), _default(l10n, scenario),
-        scenario: scenario, recommendation: recommendation);
+        scenario: scenario,
+        managed: shared,
+        defaultRoute: shared ? cloudOptionalRoute('followUp') : null);
     if (selection == null || scope != CloudAi.scope) return;
-    if (recommendation != null &&
-        selection.route == recommendation &&
-        current != recommendation) {
-      if (cloudOptionalRoute('followUp') != recommendation) return;
-      await setScenarioEffort(scenario, cloudOptionalEffort('followUp'));
-      if (scope != CloudAi.scope) return;
-    }
     await setAiRoute(scenario, selection.route);
     if (mounted) setState(() {});
   }
@@ -771,31 +776,55 @@ Future<({AiRoute? route})?> showAiSessionModelPicker(
       scenario: AiScenario.chat);
 }
 
-Future<void> showSearchAgentSettings(
-    BuildContext context, SearchAgent agent) async {
+Future<void> showSearchAgentSettings(BuildContext context, SearchAgent agent,
+    {String? sessionId}) async {
   final l = L10n.of(context);
   final scope = CloudAi.scope;
-  final name = agent == SearchAgent.web ? 'webAgent' : 'bookAgent';
-  final recommendation = cloudOptionalRoute(name);
+  final inChat = sessionId != null;
+  final inherited = agent.provider;
+  final temporary = SessionTools(sessionId).agentChoice(agent.name);
+  const off = AiRoute(providerId: '', model: 'off');
+  final current = !inChat
+      ? agent.route
+      : temporary == null
+          ? null
+          : temporary == 'off'
+              ? off
+              : agent.routeFor(sessionId);
   final selection = await _chooseModel(
       context,
       l,
-      agent.route,
+      current,
       agent == SearchAgent.web ? l.webAgentTitle : l.bookAgentTitle,
-      l.searchAgentOff,
-      recommendation: recommendation);
+      inChat
+          ? [
+              agent.managed && inherited != null
+                  ? l.aiCloudTaskDefault
+                  : l.aiSessionFollowScenario,
+              if (inherited == null)
+                l.searchAgentOff
+              else ...[inherited.title, inherited.model],
+            ].join(' · ')
+          : l.searchAgentOff,
+      off: inChat ? off : null,
+      managed: !inChat && agent.managed,
+      defaultRoute: cloudOptionalRoute(agent.task));
   if (selection == null || scope != CloudAi.scope) return;
-  if (recommendation != null &&
-      selection.route == recommendation &&
-      cloudOptionalRoute(name) != recommendation) {
-    return;
+  if (sessionId != null) {
+    final disabled = selection.route == off;
+    await agent.selectFor(sessionId, disabled ? null : selection.route,
+        off: disabled);
+  } else {
+    await agent.select(selection.route);
   }
-  await agent.select(selection.route);
 }
 
 Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
     AiRoute? current, String title, String fallback,
-    {AiScenario? scenario, AiRoute? recommendation}) {
+    {AiScenario? scenario,
+    AiRoute? defaultRoute,
+    bool managed = false,
+    AiRoute? off}) {
   var filter = '';
   // Dismissing the picker and choosing the default have different effects.
   return showDialog<({AiRoute? route})>(
@@ -840,12 +869,14 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
       final selectedProvider =
           providers.where((p) => p.id == selected?.providerId).firstOrNull;
       final invalid = selected != null &&
+          selected != off &&
           !options.containsKey(selected) &&
           (current != null ||
               selectedProvider != null ||
               Prefs().prefs.containsKey('selectedAiService'));
       if (invalid) problems.remove(selected.providerId);
-      final choices = cloudModelChoices(l10n, options, recommendation);
+      final choices =
+          cloudModelChoices(l10n, options, defaultRoute, managed: managed);
       return StatefulBuilder(builder: (context, update) {
         final matches = choices.entries
             .where((entry) => entry.value.toLowerCase().contains(filter))
@@ -868,6 +899,9 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
             );
         final header = <Widget>[
           choice(null, fallback),
+          if (off != null) choice(off, l10n.searchAgentOff),
+          if (managed && choices.isEmpty)
+            ListTile(title: Text(l10n.cloudServicesManaged)),
           if (invalid)
             repair(
                 [
@@ -877,7 +911,7 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
                   if (selected.model.isNotEmpty) selected.model,
                 ].join(' · '),
                 aiModelIssue(l10n, selectedProvider, selected.model)!),
-          if (matches.isEmpty)
+          if (!managed && matches.isEmpty)
             ListTile(
                 title: Text(options.isEmpty
                     ? l10n.aiSceneNoModels
@@ -908,7 +942,7 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
             height: 420,
             child: Column(
               children: [
-                if (options.isNotEmpty)
+                if (!managed && options.isNotEmpty)
                   TextField(
                     decoration: InputDecoration(
                       prefixIcon: const Icon(Icons.search),

@@ -31,27 +31,45 @@ export function modelTargets(providers: AiProviderConfig[]) {
   );
 }
 
-// These are shortcuts in the existing selectors, never effective defaults.
-// Save the chosen destination at selection time, not a reference to a later
-// cloud setting. A previously selected device route stays ahead of the hint.
-export function optionalChoices(
-  config: CloudServicesConfig | undefined,
-  task: OptionalTask,
-  recent?: string,
-) {
-  const preferred = config?.ai?.optionalModels?.[task];
+// Keep in step with anx_sync_core/model_generation.dart. Model-specific
+// protocol overrides take precedence over the gateway's default protocol.
+export function supportsTaskEffort(protocol: string | undefined, model: string) {
+  return (
+    (protocol === 'openai' || protocol === 'responses') &&
+    !!model.trim() &&
+    !/^(?:openai\/)?(?:gpt-3\.5|gpt-4(?:o|\.1|\.5)?|text-embedding|o1-(?:mini|preview))(?:-|$)/i.test(
+      model.trim(),
+    )
+  );
+}
+
+export function hasTaskDefault(config: CloudServicesConfig | undefined, task: OptionalTask) {
+  // A null entry means the cloud default has been explicitly turned off.
+  return Object.hasOwn(config?.ai?.taskDefaults ?? {}, task);
+}
+
+export function optionalChoices(config: CloudServicesConfig | undefined, task: OptionalTask) {
+  const preferred = config?.ai?.taskDefaults?.[task];
   const id = preferred && JSON.stringify([preferred.id, preferred.model]);
-  const effort = task === 'bookAgent' || task === 'webAgent' ? undefined : preferred?.effort;
-  return modelTargets(config?.ai?.providers ?? [])
-    .map((model) => {
-      const cloud = model.id === id;
-      const previous = model.route === recent;
-      return {
-        ...model,
-        label: (cloud ? '云端选择 · ' : '') + model.label + (previous ? '（上次选择）' : ''),
-        effort: cloud && effort && ['auto', 'low', 'medium', 'high'].includes(effort) ? effort : undefined,
-        priority: previous ? 2 : cloud ? 1 : 0,
-      };
-    })
-    .sort((a, b) => b.priority - a.priority);
+  return modelTargets(config?.ai?.providers ?? []).map((model) => {
+    const current = preferred && model.id === id;
+    const effort =
+      current && supportsTaskEffort(JSON.parse(model.target)[1], preferred.model)
+        ? preferred.effort
+        : undefined;
+    return {
+      ...model,
+      isDefault: !!current,
+      effort: effort && ['low', 'medium', 'high'].includes(effort) ? effort : 'auto',
+    };
+  });
+}
+
+export function taskDefault(config: CloudServicesConfig | undefined, task: OptionalTask) {
+  return optionalChoices(config, task).find((model) => model.isDefault);
+}
+
+export function defaultLabel(config: CloudServicesConfig | undefined, task: OptionalTask) {
+  const model = taskDefault(config, task);
+  return model?.label ?? (config?.ai?.taskDefaults?.[task] ? '模型不可用' : '未指定');
 }

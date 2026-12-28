@@ -230,7 +230,7 @@ class AiToolRegistry {
                   ? context.sources?.bookId != null
                   : context.sessionId != null &&
                       context.sources != null &&
-                      SearchAgent.book.provider != null,
+                      SearchAgent.book.providerFor(context.sessionId) != null,
               VisualizationTool.id => !context.discussion,
               'manage_chats' =>
                 !context.discussion && context.sessionId != null,
@@ -259,7 +259,7 @@ class AiToolRegistry {
           context.sessionId != null &&
           !SessionTools(context.sessionId).allOff &&
           SessionTools(context.sessionId).web &&
-          SearchAgent.web.provider != null)
+          SearchAgent.web.providerFor(context.sessionId) != null)
         tavilySearchDefinition.build(context),
     ];
   }

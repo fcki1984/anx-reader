@@ -256,11 +256,11 @@ try {
 
   await button('问 AI').click();
   const input = page.getByTestId('inbook-ai-input');
-  await page.getByText('工具与记忆', { exact: true }).click();
+  await page.locator('summary[aria-label^="工具"]').first().click();
   await page.getByText('允许读取', { exact: true }).click();
   await page.getByLabel('计算器').check();
   await page.getByLabel('当前时间').check();
-  await page.locator('summary').filter({ hasText: '2 项授权' }).click();
+  await page.locator('summary').filter({ hasText: '工具 · 2' }).click();
   await input.fill('计算并查询当前时间');
   await page.getByTestId('inbook-ai-send-btn').click();
   await wait(() => hits.length === 2, 30000);

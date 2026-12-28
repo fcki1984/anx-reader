@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { parsePages, formatPages, type OcrBatch } from './pdfOcrBatch';
-import { engineLabel, isRemote } from './pdfOcrEngines';
+import { engineOptions, isRemote } from './pdfOcrEngines';
 import { OcrRegionPicker, QuickExtract, pageImage } from './PdfOcrRegion';
 
 export function PdfOcrControls({
@@ -38,7 +38,8 @@ export function PdfOcrControls({
   const vision = batch.engines.find((e) => e.name === 'vision');
   const current = pages.length === 1 && pages[0] === page;
   const url = pageImage(bookKey, page, sha);
-  const unavailable = !batch.engines.some((e) => e.name === (pending?.engine ?? batch.name));
+  const selected = pending?.engine ?? batch.name;
+  const unavailable = !batch.engines.some((e) => e.name === selected);
   const aiEnabled = useSceneEnabled('ocr');
   return (
     <section className="space-y-2" aria-label="识别范围和方式">
@@ -54,11 +55,22 @@ export function PdfOcrControls({
           {batch.checking ? '正在检查…' : '刷新服务'}
         </button>
       </div>
-      {batch.unavailable && (
-        <p role="alert">无法读取其他识别服务，请检查设置或刷新服务。仍可尝试 Tesseract。</p>
-      )}
+      {batch.unavailable && <p role="alert">无法读取部分识别服务，请检查设置或刷新服务。</p>}
       {!aiEnabled && <p role="status">{sceneOff('ocr')}</p>}
-      {!batch.checking && unavailable && (aiEnabled || (pending?.engine ?? batch.name) !== 'vision') && (
+      {!batch.checking && unavailable && selected === 'rapid' && (
+        <p role="status">
+          RapidOCR 尚未就绪。已有识别结果和校正仍可查看。
+          <a
+            className="underline"
+            target="_blank"
+            rel="noopener noreferrer"
+            href="/settings?section=ocr#rapidocr"
+          >
+            安装或检查 RapidOCR
+          </a>
+        </p>
+      )}
+      {!batch.checking && unavailable && selected !== 'rapid' && (aiEnabled || selected !== 'vision') && (
         <p role="alert">原识别方式暂不可用，请在文字识别设置中检查模型和服务。</p>
       )}
       {progress ? (
@@ -108,14 +120,9 @@ export function PdfOcrControls({
             disabled={busy}
             onChange={(e) => batch.setName(e.target.value)}
           >
-            {unavailable && (
-              <option value={batch.name} disabled>
-                上次选择的方式暂不可用
-              </option>
-            )}
-            {batch.engines.map((e) => (
-              <option key={e.name} value={e.name}>
-                {engineLabel(e)}
+            {engineOptions(batch.engines, batch.name, batch.checking).map((e) => (
+              <option key={e.name} value={e.name} disabled={e.disabled}>
+                {e.label}
               </option>
             ))}
           </select>

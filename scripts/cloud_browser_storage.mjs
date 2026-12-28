@@ -83,7 +83,6 @@ export async function checkStorage({
     }
     const report = () => read('storage');
     const storage = async () => {
-      await button('设备').click();
       await page.getByText('云库空间与阅读缓存', { exact: true }).click();
       await page.getByText(/其中译文缓存/).waitFor();
     };
@@ -96,6 +95,7 @@ export async function checkStorage({
       if (req.url().includes('/api/translate/cache')) edits.push(req.method());
     });
     await tab('设置');
+    await button('存储').click();
     await storage();
     await width(320);
     await page.getByText(/云库已登记用量/).scrollIntoViewIfNeeded();

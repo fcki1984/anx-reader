@@ -26,6 +26,8 @@ class RapidOcr {
     'scope': _hash,
   };
 
+  Future<bool> get installed => _package.exists();
+
   Future<bool> verified() async {
     try {
       return await _package.length() == _size &&

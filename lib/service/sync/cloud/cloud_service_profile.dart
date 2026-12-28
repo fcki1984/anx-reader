@@ -726,16 +726,19 @@ CloudServiceConfig _publicGroups(CloudServiceConfig raw, int revision) {
       groups['ai'] = {
         'revision': revision,
         'providers': providers,
-        if (ai['optionalModels'] case Map choices when choices.isNotEmpty)
-          'optionalModels': {
+        if (ai['taskDefaults'] case Map choices when choices.isNotEmpty)
+          'taskDefaults': {
             for (final name in _optionalTasks)
-              if (choices[name] case {'id': String id, 'model': String model})
-                name: {
-                  'id': id,
-                  'model': model,
-                  if (const {'low', 'medium', 'high'}
-                      .contains(choices[name]['effort']))
-                    'effort': choices[name]['effort'],
+              if (choices.containsKey(name))
+                name: switch (choices[name]) {
+                  {'id': String id, 'model': String model} => {
+                      'id': id,
+                      'model': model,
+                      if (const {'low', 'medium', 'high'}
+                          .contains(choices[name]['effort']))
+                        'effort': choices[name]['effort'],
+                    },
+                  _ => null,
                 },
           },
         'activeProviderId':

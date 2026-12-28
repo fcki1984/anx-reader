@@ -31,10 +31,14 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
     setAway(!!anchor.current);
     const rows = () => content.current?.querySelectorAll<HTMLElement>('[data-chat-row]');
     let positioned = -1;
+    let width = 0;
+    let height = 0;
     // A growing response has no final height or permanent ID yet.
     let liveOffset: number | undefined;
     const restore = () => {
       if (!el.clientHeight) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
       const list = rows();
       const saved = anchor.current;
       if (!saved) {
@@ -73,6 +77,12 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
       // A restore queues a scroll event. Another layout may already be visible
       // by the time it fires (a mobile popup turning into a sidebar).
       if (!el.clientHeight || el.scrollTop === positioned) return;
+      // Switching from a sidebar to a wide bottom panel can clamp scrollTop
+      // to the new end before ResizeObserver runs. Keep the reader's anchor.
+      if (el.clientWidth !== width || el.clientHeight !== height) {
+        restore();
+        return;
+      }
       positioned = -1;
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) {
         anchor.current = null;

@@ -5,6 +5,7 @@ import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as shelf;
 import 'package:test/test.dart';
+import 'fixtures/shelf_fixture.dart' show comic;
 import 'pdf_fixture.dart';
 
 void main() {
@@ -60,6 +61,23 @@ void main() {
         body: jsonEncode(choice));
     expect(res.statusCode, status, reason: res.body);
   }
+
+  test('interface font is portable and independent of the reading font', () async {
+    Future<Map> current(String group) async =>
+        (await read('preferences/values/$group'))['values'] as Map;
+    final reading = await current('reading');
+    const font = 'anxFont_431a23c09480';
+    await patch('appearance', {'interfaceFont': font});
+    await patch('appearance', {'themeMode': 'dark'});
+    for (final value in ['book', 'font.ttf', '/private/path', 'anxFont_bad', true]) {
+      await patch('appearance', {'interfaceFont': value}, status: 400);
+    }
+    expect((await current('appearance'))['interfaceFont'], font);
+    await patch('appearance', {'interfaceFont': 'system'});
+    expect((await current('appearance'))['interfaceFont'], 'system');
+    expect((await current('appearance'))['themeMode'], 'dark');
+    expect(await current('reading'), reading);
+  });
 
   test('web home category is optional and survives a native shelf edit', () async {
     Future<Map> current() async =>
@@ -516,7 +534,6 @@ void main() {
     expect(
         (await read('preferences/values/reading'))['values']['pageTurnStyle'],
         'curl');
-    await patch('comicPdf', {'comicDefaultWidth': 59}, status: 400);
     await patch(
         'comicPdf', {'comicDefaultMode': 'rtl', 'comicDefaultWidth': 80});
     await patch('narration', {'ttsRate': 1.25, 'ttsPitch': 1});
@@ -564,6 +581,34 @@ void main() {
         jsonEncode('medium'));
     expect((await read('preferences')).toString(),
         isNot(contains('test-private')));
+  });
+
+  test('comic width has the same 20–100 range for defaults and books', () async {
+    final imported = await http.post(base.resolve('books/import'),
+        headers: {...headers, 'x-filename': 'sample.cbz'}, body: comic(1));
+    expect(imported.statusCode, 201, reason: imported.body);
+    final key = jsonDecode(imported.body)['bookKey'] as String;
+    final path = 'books/${Uri.encodeComponent(key)}/preferences'
+        '?sha=${app.db.getBook(key)!.fileSha256}';
+    var revision = '';
+    for (final width in [19, 20, 59, 100, 101]) {
+      final status = width < 20 || width > 100 ? 400 : 200;
+      await patch('comicPdf', {'comicDefaultWidth': width}, status: status);
+      final result = await http.patch(base.resolve(path),
+          headers: headers,
+          body: jsonEncode({
+            'revision': revision,
+            'patch': {'width': width}
+          }));
+      expect(result.statusCode, status, reason: result.body);
+      if (status == 200) {
+        final defaults = await read('preferences/values/comicPdf');
+        expect(defaults['values']['comicDefaultWidth'], width);
+        final saved = await read(path);
+        expect(saved['values']['width'], width);
+        revision = saved['revision'];
+      }
+    }
   });
 
   test('book preferences require the original, version and safe fields',

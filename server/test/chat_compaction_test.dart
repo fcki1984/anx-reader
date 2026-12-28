@@ -439,6 +439,13 @@ void main() {
           'scope': 'current_chapter',
           'messages': turns
         });
+        await ok('services/config', method: 'PUT', data: {
+          'ai': {
+            'taskDefaults': {
+              'compression': {'id': 'fixture', 'model': 'compact'}
+            }
+          }
+        });
         final result = await Process.run('node', [
           script
         ], environment: {

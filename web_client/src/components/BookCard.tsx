@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, MoreVertical, RotateCcw, Trash2 } from 'lucide-react';
+import { BookOpen, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react';
 import { bookCoverUrl } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { pageLabel, shelfPercent } from '../utils/shelf';
@@ -36,11 +36,16 @@ export function ShelfCover({
       }
     />
   ) : (
-    <span className="flex h-full flex-col items-center justify-center gap-2 bg-[var(--anx-primary-container)] px-2 text-center text-[var(--anx-on-primary-container)]">
+    <span
+      className={
+        'flex h-full flex-col items-center justify-center gap-2 bg-[var(--anx-primary-container)] text-center text-[var(--anx-on-primary-container)] ' +
+        (small ? 'px-0.5' : 'px-2')
+      }
+    >
       {display.showBookTitleOnDefaultCover !== false && (
         <span
           className={
-            small ? 'line-clamp-1 text-[10px]' : 'line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]'
+            small ? 'line-clamp-1 max-w-full text-[10px]' : 'line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]'
           }
         >
           {book.title}
@@ -61,15 +66,18 @@ export function FolderCover({ books, display }: { books: CloudBook[]; display: D
       aria-hidden="true"
       data-layout={grid ? 'grid2x2' : 'stacked'}
       className={
-        'relative h-12 w-12 shrink-0 rounded-md bg-[var(--anx-surface)] ' +
+        'relative h-full w-full shrink-0 rounded-md bg-[var(--anx-surface)] ' +
         (grid ? 'grid grid-cols-2 grid-rows-2 gap-0.5 p-0.5' : 'block')
       }
     >
       {books.slice(0, grid ? 4 : 3).map((book, i) => (
         <span
           key={book.bookKey}
-          className={'overflow-hidden rounded-sm border border-black/10 ' + (grid ? '' : 'absolute h-10 w-7')}
-          style={grid ? undefined : { left: 3 + i * 7, top: 6 - i * 2, zIndex: 3 - i }}
+          className={
+            'overflow-hidden rounded-sm border border-black/10 ' +
+            (grid ? '' : 'absolute h-[82%] w-[66%] shadow-sm')
+          }
+          style={grid ? undefined : { left: 5 + i * 12 + '%', top: 13 - i * 4 + '%', zIndex: 3 - i }}
         >
           <ShelfCover book={book} display={display} small />
         </span>
@@ -85,6 +93,7 @@ interface BookCardProps {
   onOpen: (book: CloudBook) => void;
   onShowDetail: (book: CloudBook) => void;
   onDelete?: (book: CloudBook) => void;
+  path?: string;
   onRestore?: (book: CloudBook) => void;
   selected?: boolean;
 }
@@ -97,12 +106,13 @@ export function BookCard({
   onOpen,
   onShowDetail,
   onDelete,
+  path,
   onRestore,
 }: BookCardProps) {
   const pct = shelfPercent(book);
   const manual = selected != null;
   const open = () => {
-    if (!book.isDeleted) onOpen(book);
+    if (!book.isDeleted || manual) onOpen(book);
   };
   return (
     <article
@@ -119,7 +129,7 @@ export function BookCard({
       }
     >
       <button
-        disabled={book.isDeleted}
+        disabled={book.isDeleted && !manual}
         onClick={open}
         aria-pressed={selected}
         aria-label={(manual ? '选择' : '打开') + book.title}
@@ -139,10 +149,15 @@ export function BookCard({
         </span>
       </button>
       <div className={'flex min-w-0 flex-1 flex-col justify-between ' + (list ? '' : 'px-2 pt-2')}>
-        <button disabled={book.isDeleted} onClick={open} className="text-left">
+        <button disabled={book.isDeleted && !manual} onClick={open} className="text-left">
           <span className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{book.title}</span>
           {book.author && <span className="line-clamp-1 text-xs opacity-70">{book.author}</span>}
         </button>
+        {path && (
+          <span className="truncate text-xs opacity-70" title={path}>
+            {path}
+          </span>
+        )}
         {book.conflictNoteCount > 0 && (
           <span className="text-xs text-[var(--anx-primary)]">{book.conflictNoteCount} 条想法待核对</span>
         )}
@@ -159,22 +174,35 @@ export function BookCard({
                 (list ? ' · ' + formatDuration(book.totalReadingSeconds) : '')}
           </span>
           {!manual && (
-            <div className="flex shrink-0 items-center">
+            <div className="flex max-w-full items-center">
               {book.isDeleted ? (
-                <button onClick={() => onRestore?.(book)} title="恢复到书架" className="p-3">
-                  <RotateCcw size={17} />
-                </button>
-              ) : (
-                <>
-                  <button onClick={() => onShowDetail(book)} title="书籍详情" className="p-2.5">
-                    <MoreVertical size={18} />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => onRestore?.(book)}
+                    aria-label={'恢复' + book.title}
+                    className="inline-flex min-h-10 items-center gap-1 text-xs"
+                  >
+                    <RotateCcw size={14} />
+                    恢复
                   </button>
-                  {onDelete && (
-                    <button onClick={() => onDelete(book)} title="移至最近删除" className="p-2.5 opacity-65">
-                      <Trash2 size={16} />
-                    </button>
-                  )}
-                </>
+                  <button
+                    onClick={() => onDelete?.(book)}
+                    aria-label={'永久删除' + book.title}
+                    className="inline-flex min-h-10 items-center gap-1 text-xs"
+                  >
+                    <Trash2 size={14} />
+                    永久删除
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => onShowDetail(book)}
+                  aria-label={book.title + '的更多操作'}
+                  title="更多操作"
+                  className="p-2.5"
+                >
+                  <MoreHorizontal size={18} />
+                </button>
               )}
             </div>
           )}

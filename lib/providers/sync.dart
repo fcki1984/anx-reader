@@ -918,7 +918,10 @@ class Sync extends _$Sync {
     }
     _beginFileWork();
     try {
-      await _downloadBook(book.copyWith(), SyncFileSession(client));
+      final session = SyncFileSession(client);
+      final edition = book.copyWith();
+      await _downloadBook(edition, session);
+      await _applyDownloadedSettings(session, [edition]);
       return true;
     } catch (_) {
       return false;
@@ -935,6 +938,7 @@ class Sync extends _$Sync {
     var successCount = 0;
     var failCount = 0;
     var skipped = 0;
+    final received = <Book>[];
     _beginFileWork();
     try {
       session.check();
@@ -948,6 +952,7 @@ class Sync extends _$Sync {
             continue;
           }
           await _downloadBook(book, session);
+          received.add(book);
           successCount++;
         } catch (error) {
           if (!session.isCurrent ||
@@ -961,6 +966,7 @@ class Sync extends _$Sync {
       failCount = bookIds.length - successCount - skipped;
       AnxLog.warning('Stopped batch download (${error.runtimeType})');
     } finally {
+      await _applyDownloadedSettings(session, received);
       _endFileWork();
       ref.invalidate(syncStatusProvider);
     }
@@ -974,6 +980,50 @@ class Sync extends _$Sync {
       if (skipped > 0) l10n.syncComicFilesDisabled,
     ].join('\n');
     AnxToast.show(report);
+  }
+
+  // Concurrent file transfers may finish together. Serialize updates of the
+  // account's book register and keep the file lock until the settings are ready.
+  Future<void> _bookSettingsTail = Future.value();
+  Completer<void>? _syncReleased;
+
+  Future<void> _applyDownloadedSettings(
+      SyncFileSession session, List<Book> books) {
+    if (books.isEmpty || !session.isCurrent) return Future.value();
+    return _bookSettingsTail = _bookSettingsTail.then((_) async {
+      try {
+        // A shelf download may have started while an existing sync was
+        // applying settings. Its file lock holds back any subsequent sync.
+        if (_syncInFlight) {
+          await (_syncReleased ??= Completer<void>()).future;
+        }
+        if (!session.isCurrent || isAuthRevoked) return;
+        final access = PreferenceAccess.current();
+        if (!access.enabled(PreferenceGroup.books)) return;
+        final changed =
+            await PreferenceSync(_metaStore, access).applyDownloaded(
+          client: session.client,
+          database: await bookDao.database,
+          keys: {
+            for (final book in books)
+              SyncKeyBuilder.bookKey(fileMd5: book.md5, filePath: book.filePath)
+          },
+          checkSession: session.check,
+          apply: (keys, write) async {
+            final monitor = SyncChangeMonitor.instance;
+            final before = monitor.capture(except: keys);
+            await write();
+            monitor.acceptPulledSettings(before, keys);
+          },
+        );
+        if (changed && session.isCurrent) ref.invalidate(syncV2ReportProvider);
+      } catch (error) {
+        // A preferences failure must not turn a verified book into a failed
+        // download. Keep its missing entry available for a manual retry.
+        if (session.isCurrent) ref.invalidate(syncV2ReportProvider);
+        AnxLog.warning('Book settings check failed (${error.runtimeType})');
+      }
+    });
   }
 
   Future<void> _downloadBook(Book book, SyncFileSession session) {
@@ -1380,7 +1430,10 @@ class Sync extends _$Sync {
   }
 
   void _drainNextQueuedSyncIfIdle() {
-    if (_syncInFlight || _activeStandaloneFileTransfers > 0) return;
+    if (_syncInFlight) return;
+    _syncReleased?.complete();
+    _syncReleased = null;
+    if (_activeStandaloneFileTransfers > 0) return;
     final next = _syncQueue.takeNext();
     if (next == null) {
       _notifyIdleIfDone();

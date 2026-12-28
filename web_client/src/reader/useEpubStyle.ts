@@ -1,7 +1,9 @@
 import { readingInfo } from './readingPreferences';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, libraryUrl } from '../api/client';
+import { api } from '../api/client';
+import { digest, fontId, useFontAssets } from '../theme/fonts';
+export { digest, readerFonts } from '../theme/fonts';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { resolveThemeTokens } from '../theme/readerPalette';
@@ -12,33 +14,6 @@ import {
   safeCss,
   type ReaderStyleConfig,
 } from './readerStyle';
-
-export async function digest(text: string, algorithm = 'SHA-256') {
-  if (!crypto.subtle) throw Error('请使用 HTTPS 或本机地址来匹配资源和书籍。');
-  const bytes = await crypto.subtle.digest(algorithm, new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-const sourceHan = 'SourceHanSerifSC-Regular.otf';
-
-// Keep the bundled option local to the reader. Settings uses the original
-// asset list so only files actually stored by the library can be removed.
-export function readerFonts(items?: readonly { name: string }[]) {
-  // Wait for the list before choosing a source for a same-named cloud font.
-  if (!items) return [];
-  const fonts = items.map(({ name }) => ({
-    name,
-    label: name,
-    url: libraryUrl('/api/assets/font/' + encodeURIComponent(name)),
-  }));
-  if (!fonts.some((f) => f.name === sourceHan))
-    fonts.unshift({
-      name: sourceHan,
-      label: '思源宋体',
-      url: '/excerpt-card/' + sourceHan,
-    });
-  return fonts;
-}
 
 type Fields = Record<string, unknown>;
 function parse(data: unknown): Fields {
@@ -114,9 +89,7 @@ export async function cloudStyle(
   const font = parse(values.font).name;
   if (font === 'book' || font === 'system') Object.assign(part, { fontName: font, fontPath: '' });
   else if (font && crypto.subtle) {
-    const ids = await Promise.all(
-      fonts.map(async (n) => 'anxFont_' + (await digest(n, 'SHA-1')).slice(0, 12)),
-    );
+    const ids = await Promise.all(fonts.map(fontId));
     const name = fonts[ids.indexOf(String(font))];
     if (name) Object.assign(part, { fontName: name, fontPath: name });
   }
@@ -183,7 +156,7 @@ export async function stylePatch(
     const name = cfg.fontName;
     result.font = JSON.stringify(
       cfg.fontPath
-        ? { name: 'anxFont_' + (await digest(name, 'SHA-1')).slice(0, 12) }
+        ? { name: await fontId(name) }
         : { name, label: name, path: name },
     );
   }
@@ -232,8 +205,8 @@ export function syncableEdits(edits: Partial<ReaderStyleConfig>, conflicts: stri
 export function useEpubStyle() {
   const { tokens, prefs } = useAnxTheme();
   const { values, ready, failed, save, conflicts } = useSharedPreferences('reading');
-  const fonts = useQuery({ queryKey: ['assets', 'font'], queryFn: () => api.listAssets('font') });
-  const fontOptions = useMemo(() => readerFonts(fonts.data?.items), [fonts.data]);
+  const fonts = useFontAssets();
+  const fontOptions = useMemo(() => fonts.data?.options ?? [], [fonts.data]);
   const images = useQuery({ queryKey: ['assets', 'bgimg'], queryFn: () => api.listAssets('bgimg') });
   const [base, setBase] = useState(loadReaderStyle);
   const [error, setError] = useState('');
@@ -315,7 +288,7 @@ export function useEpubStyle() {
     list.some(
       (t) => t.backgroundColor.toLowerCase() === 'ff040404' && t.textColor.toLowerCase() === 'fffeffeb',
     );
-  const cfg = useMemo(() => {
+  const themed = useMemo(() => {
     const night = base.autoAdjustReadingTheme ? tokens.isDark : base.selectedMode === 'night';
     const paletteId = base.paper === 'app' ? prefs.paletteId : base.paper;
     if (paletteId) {
@@ -330,6 +303,16 @@ export function useEpubStyle() {
       };
     return base;
   }, [base, prefs.paletteId, tokens.isDark, factoryPair]);
+  // A reload can restore a local filename before the library returns its
+  // version. Keep reading available and draw the paper once it is known.
+  const cfg = useMemo(
+    () => ({
+      ...themed,
+      bgimgVersion: images.data?.items.find((image) => image.name === themed.bgimg)?.sha256 ?? null,
+      nightImageVersion: images.data?.items.find((image) => image.name === themed.nightImage)?.sha256 ?? null,
+    }),
+    [themed, images.data],
+  );
   return {
     cfg,
     conflicts,
@@ -337,6 +320,8 @@ export function useEpubStyle() {
     change,
     fontOptions,
     fontError: fonts.isError,
+    fontLoading: fonts.isPending,
+    reloadFonts: () => { void fonts.refetch(); },
     images,
     loaded: loaded && ready,
     error: failed ? '读取云端排版失败，已保留本机排版。' : error,

@@ -1,19 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, authChangeKey, libraryStorageKey, libraryUrl, outbox } from './client';
 import { deleteChatDrafts } from './useChatDraft';
 import { readingTab } from './readingOutbox';
-import type { CloudSyncEvent, CloudBook } from './types';
+import type { CloudSyncEvent } from './types';
 
 export function useSyncEvents(opts: {
   enabled: boolean;
   currentDeviceId?: string;
-  onRemoteEvent?: (event: CloudSyncEvent) => void;
 }) {
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(false);
-  const callbackRef = useRef(opts.onRemoteEvent);
-  callbackRef.current = opts.onRemoteEvent;
 
   useEffect(() => {
     if (!opts.enabled) {
@@ -24,17 +21,6 @@ export function useSyncEvents(opts: {
     const chatLibrary = libraryStorageKey('chat-maintenance');
     const es = new EventSource(libraryUrl('/api/events'), { withCredentials: true });
 
-    let disposed = false;
-    const visibleAtDisconnect = new Map<string, CloudBook>();
-    const rememberReader = () => {
-      for (const [key, book] of queryClient.getQueriesData<CloudBook>({
-        queryKey: ['book'],
-        type: 'active',
-      })) {
-        if (book && typeof key[1] === 'string' && !visibleAtDisconnect.has(key[1]))
-          visibleAtDisconnect.set(key[1], book);
-      }
-    };
     const onReady = () => setConnected(true);
     const check = () => {
       void queryClient
@@ -42,7 +28,6 @@ export function useSyncEvents(opts: {
         .catch(() => {});
     };
     const onError = () => {
-      rememberReader();
       setConnected(false);
       check();
     };
@@ -56,51 +41,15 @@ export function useSyncEvents(opts: {
     window.addEventListener('pageshow', check);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', check);
-    // A long disconnection is represented by one reconcile event instead
-    // of a truncated list of old positions. Fetch only mounted books. A
-    // revalidation on window focus may already have populated the cache.
-    const reconcile = async (event: CloudSyncEvent) => {
-      rememberReader();
-      const previous = new Map(visibleAtDisconnect);
-      visibleAtDisconnect.clear();
-      void queryClient.invalidateQueries({
-        predicate: (q) => !['book', 'auth'].includes(String(q.queryKey[0])),
-      });
-      await queryClient.invalidateQueries({ queryKey: ['book'] });
-      if (disposed) return;
-      for (const [bookKey, before] of previous) {
-        const after = queryClient.getQueryData<CloudBook>(['book', bookKey]);
-        if (
-          !after ||
-          after.isDeleted ||
-          !after.lastReadPosition ||
-          after.progressHlc === before.progressHlc ||
-          after.serverSeq > event.seq
-        )
-          continue;
-        callbackRef.current?.({
-          ...event,
-          changes: [
-            {
-              type: 'book.progress',
-              bookKey,
-              progressHlc: after.progressHlc,
-              lastReadPosition: after.lastReadPosition,
-              readingPercentage: after.readingPercentage,
-            },
-          ],
-        });
-      }
-    };
-
     const onSync = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as CloudSyncEvent;
         if (parsed.changes.some((change) => change.type === 'sync.reconcile')) {
-          void reconcile(parsed);
+          // After a long gap, refetch mounted views. api.getBook offers the
+          // authoritative position through the same gate as ordinary events.
+          void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
           return;
         }
-        visibleAtDisconnect.clear();
         // Another browser tab may use the same device id. Refresh non-progress
         // changes even for that device, but never offer this tab its own jump.
         const sameDevice = opts.currentDeviceId && parsed.sourceDevice === opts.currentDeviceId;
@@ -108,12 +57,16 @@ export function useSyncEvents(opts: {
           parsed.changes = parsed.changes.filter(
             (change) => change.type !== 'book.progress' || change.sourceTab !== readingTab,
           );
-          parsed.sourceName = '其他标签页';
         }
         if (parsed.changes.length) {
           const progressOnly = parsed.changes.every(
             (change) => change.type === 'book.progress' && !change.metadataChanged,
           );
+          for (const kind of ['font', 'bgimg']) {
+            if (parsed.changes.some((change) => change.type === 'asset.updated' && change.kind === kind)) {
+              void queryClient.invalidateQueries({ queryKey: ['assets', kind] });
+            }
+          }
           if (parsed.changes.some((change) => change.type.startsWith('preference'))) {
             void queryClient.invalidateQueries({ queryKey: ['preferences'] });
             void queryClient.invalidateQueries({ queryKey: ['servicesConfig'] });
@@ -140,8 +93,7 @@ export function useSyncEvents(opts: {
               deleteChatDrafts([change.sessionId]);
             }
             if (change.bookKey) {
-              // Keep/undo must use the version that was offered. The book GET
-              // can arrive after the click, and offline edits keep their base.
+              // Record the offered cloud version before the book refresh.
               if (
                 change.type === 'book.progress' &&
                 change.progressHlc &&
@@ -149,6 +101,7 @@ export function useSyncEvents(opts: {
                 change.readingPercentage != null
               ) {
                 outbox.observeProgress(change.bookKey, {
+                  title: change.title,
                   lastReadPosition: change.lastReadPosition,
                   readingPercentage: change.readingPercentage,
                   progressHlc: change.progressHlc,
@@ -163,7 +116,6 @@ export function useSyncEvents(opts: {
               }
             }
           }
-          callbackRef.current?.(parsed);
         }
       } catch {
         // ignore malformed frames
@@ -175,7 +127,6 @@ export function useSyncEvents(opts: {
     es.addEventListener('error', onError);
 
     return () => {
-      disposed = true;
       es.removeEventListener('ready', onReady);
       es.removeEventListener('sync', onSync as EventListener);
       es.removeEventListener('error', onError);

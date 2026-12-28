@@ -7,8 +7,8 @@ export type Grant = [string, string, Scope?, string?];
 export const lookupTools: Grant[] = [
   ['calculator', '计算器', undefined, '计算四则运算、括号和乘方。'],
   ['current_time', '当前时间', undefined, '提供本机日期、时间和时区偏移。'],
-  ['bookshelf_lookup', '书架和分组', undefined, '按书名、作者或文件夹找书，列出空文件夹。'],
-  ['reading_history', '阅读时长', undefined, '按书和日期查询。全库统计需在问题里明确提出。'],
+  ['bookshelf_lookup', '查看书架', undefined, '按书名、作者或文件夹找书，列出空文件夹。'],
+  ['reading_history', '阅读历史', undefined, '按书和日期查询。全库统计需在问题里明确提出。'],
   ['tags_list', '标签列表', undefined, '列出标签字典。'],
   ['books_tags_list', '书籍的标签', undefined, '按书籍标识查询已分配的标签。'],
   ['search_chat_metadata', '对话标题和标签', undefined, '只查会话信息，不读取消息正文。'],
@@ -21,7 +21,7 @@ export const lookupTools: Grant[] = [
 ];
 export const proposalTools: Grant[] = [
   ['manage_chats', '整理对话', undefined, '改标题、标签或归档，不改消息内容。'],
-  ['bookshelf_organize', '调整分组'],
+  ['bookshelf_organize', '整理书架'],
   ['apply_book_tags', '调整标签'],
   ['create_book_note', '写笔记', undefined, '根据提供的书摘拟写笔记。'],
   ['companion_catalog', '编辑自定义角色或技能', undefined, '可提议新建、修改或删除，内置项目只读。'],
@@ -30,11 +30,11 @@ export const proposalTools: Grant[] = [
   ['cleanup_rule', '编辑本书替换规则', 'epub'],
 ];
 export const otherTools: Grant[] = [
-  ['render_visualization', '交互图表与演示'],
-  ['search_book', '书中原文检索', 'book'],
-  ['search_notes', '标注和书签检索', 'book', '想法和 AI 回复均需逐轮授权。'],
+  ['render_visualization', '交互展示'],
+  ['search_book', '书内搜索', 'book'],
+  ['search_notes', '搜索笔记', 'book', '想法和 AI 回复均需逐轮授权。'],
   ['load_reading_skill', '阅读技能', undefined, '按任务加载方法，不会增加其他权限。'],
-  ['search_web', '联网搜索', undefined, '须另选子代理并在当前窗口授权。'],
+  ['search_web', '联网搜索', undefined, '需要可用的联网搜索子代理，并在当前窗口授权。'],
 ];
 const catalog = [...lookupTools, ...proposalTools, ...otherTools];
 const toolIds = [...catalog.map(([id]) => id), 'allOff'];
@@ -104,7 +104,7 @@ export function forgetToolPermissions(ids: string[]) {
     // Deleting an already removed conversation must still finish.
   }
 }
-export function ToolDefaults() {
+export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
   const key = defaultsKey();
   const source = useSyncExternalStore(subscribe, () => snapshot(key));
   const defaults = parse(source);
@@ -119,24 +119,23 @@ export function ToolDefaults() {
     }
   };
   return (
-    <details className="space-y-2 text-sm">
-      <summary className="cursor-pointer font-semibold">本浏览器的工具与技能权限</summary>
+    <div className="space-y-3 text-sm">
+      <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前浏览器</h3>
       <p>
         仅当前书库。「默认开启」适用于跟随设置的对话，「禁用」会阻止所有会话使用该项。想法讨论仍须单独勾选。
       </p>
       <p>工具查询结果会发给对话模型。修改需再次确认，联网、附带记忆和讨论内容另行授权。</p>
       {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请检查站点存储后重置。</p>}
-      {(
-        [
-          ['读取', lookupTools],
-          ['提议修改', proposalTools],
-          ['检索、技能与视图', otherTools],
-        ] as const
+      {(skills
+        ? ([['技能', otherTools.filter(([id]) => id === 'load_reading_skill')]] as const)
+        : ([
+            ['读取', lookupTools],
+            ['提议修改', proposalTools],
+            ['检索与视图', otherTools.filter(([id]) => id !== 'load_reading_skill')],
+          ] as const)
       ).map(([title, tools]) => (
-        <details key={title}>
-          <summary className="cursor-pointer">
-            {title} · {tools.length}
-          </summary>
+        <div key={title} className="border-t border-[var(--anx-outline-variant)] pt-3">
+          {!skills && <h4 className="font-semibold">{title}</h4>}
           {tools.map(([id, name, , hint]) => (
             <label key={id} className="my-2 flex flex-wrap items-center justify-between gap-1">
               <span>{name}</span>
@@ -158,30 +157,39 @@ export function ToolDefaults() {
               {hint && <small className="w-full opacity-75">{hint}</small>}
             </label>
           ))}
-        </details>
+        </div>
       ))}
-      <button
-        type="button"
-        className="rounded-lg border px-3 py-1"
-        onClick={() => {
-          const blocked = catalog.filter(([id]) => defaults[id] === false).map(([, name]) => name);
-          if (
-            window.confirm(
-              '全部恢复为按对话选择。已保存的会话选择将继续生效。' +
-                (blocked.length ? '\n解除禁用后可能重新开启的项目\n' + blocked.join('、') : ''),
+      {!skills && (
+        <button
+          type="button"
+          className="rounded-lg border px-3 py-1"
+          onClick={() => {
+            const blocked = catalog
+              .filter(([id]) => id !== 'load_reading_skill' && defaults[id] === false)
+              .map(([, name]) => name);
+            if (
+              window.confirm(
+                '将工具恢复为按对话选择，技能权限保持不变。已保存的会话选择将继续生效。' +
+                  (blocked.length ? '\n解除禁用后可能重新开启的项目\n' + blocked.join('、') : ''),
+              )
             )
-          )
-            save({});
-        }}
-      >
-        重置工具权限
-      </button>
+              save(
+                defaults.load_reading_skill === undefined
+                  ? {}
+                  : { load_reading_skill: defaults.load_reading_skill },
+              );
+          }}
+        >
+          重置工具权限
+        </button>
+      )}
       {problem && <p role="alert">{problem}</p>}
-    </details>
+    </div>
   );
 }
 
 type Context = { book?: boolean; format?: string; location?: boolean; thought?: boolean };
+
 export function missingContext(scope: Scope | undefined, ctx: Context) {
   if (scope && !ctx.book) return '需先关联书籍';
   if (scope === 'location' && !ctx.location) return '需在书内打开阅读位置';
@@ -388,7 +396,7 @@ export function useToolPermissions(session: string, context: Context) {
         本对话使用工具与技能
       </label>
       <small>
-        临时授权只在此窗口的当前对话生效。已保存的限制持续有效。本浏览器仅为当前书库记住上次选择的子代理模型。切换对话后须重新选择，联网需另行授权。另选书籍和附带材料不会保存。
+        临时授权只在此窗口的当前对话生效。已保存的限制持续有效。子代理模型可跟随默认，联网需另行授权。另选书籍和附带材料不会保存。
       </small>
       {!!Object.keys(temporary).length && !allOff && (
         <button

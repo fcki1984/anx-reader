@@ -179,10 +179,11 @@ it('blocks vision pages, formulas, text extraction and proofreading without disa
     );
   }
   expect(calls).toEqual([]);
-  for (const engine of ['rapid', 'local', 'mineru']) await requestOcr('book', 1, { engine, scope: 'v1' });
+  await expect(requestOcr('book', 1, { engine: 'local', scope: '' })).rejects.toThrow('请选择可用');
+  for (const engine of ['rapid', 'mineru']) await requestOcr('book', 1, { engine, scope: 'v1' });
   setSceneEnabled('ocr', true);
   await requestOcr('book', 1, { engine: 'vision', scope: 'v1', extract: 'formula' });
-  expect(calls.map((c) => c.data?.engine)).toEqual(['rapid', 'local', 'mineru', 'vision']);
+  expect(calls.map((c) => c.data?.engine)).toEqual(['rapid', 'mineru', 'vision']);
 });
 
 it('preserves title opt-in, checks again after the answer, and sends only a separately allowed follow-up', async () => {

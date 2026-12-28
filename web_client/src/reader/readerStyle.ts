@@ -34,6 +34,10 @@ export interface ReaderStyleConfig extends PageTaps {
   paper?: PaletteId | 'app';
   bgimg: string;
   nightImage?: string;
+  // A null version means this library has no matching asset yet.
+  // Never send content versions to preferences on other clients.
+  bgimgVersion?: string | null;
+  nightImageVersion?: string | null;
   bgimgOpacity: number;
   bgimgBlur: number;
   bgimgFit: 'cover' | 'stretch';
@@ -134,9 +138,11 @@ export function toFoliateStylePayload(
 ): Record<string, unknown> {
   const night = cfg.autoAdjustReadingTheme ? opts.isDark : cfg.selectedMode === 'night';
   const image = night && cfg.nightImage ? cfg.nightImage : cfg.bgimg;
-  const background = image?.startsWith('assets:')
+  const version = night && cfg.nightImage ? cfg.nightImageVersion : cfg.bgimgVersion;
+  const builtIn = image?.startsWith('assets:');
+  const background = builtIn
     ? '/reader-paper/' + encodeURIComponent(image.slice(7))
-    : libraryUrl('/api/assets/bgimg/' + encodeURIComponent(image));
+    : libraryUrl('/api/assets/bgimg/' + encodeURIComponent(image) + (version ? '?v=' + version : ''));
   return {
     reduceMotion: opts.reduceMotion,
     fontSize: cfg.fontSize,
@@ -161,7 +167,7 @@ export function toFoliateStylePayload(
     writingMode: cfg.writingMode,
     textAlign: cfg.textAlign,
     backgroundImage:
-      image && !opts.eInk
+      image && !opts.eInk && (builtIn || version !== null)
         ? new URL(background, location.origin).href.replaceAll('(', '%28').replaceAll(')', '%29')
         : 'none',
     bgimgBlur: cfg.bgimgBlur,

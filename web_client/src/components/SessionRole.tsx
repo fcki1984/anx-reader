@@ -93,6 +93,7 @@ export function useSessionRole(
     id,
     pending,
     blocked: pending || !!issue,
+    issue,
     reset: () => {
       setDraft('');
       setFailure(undefined);

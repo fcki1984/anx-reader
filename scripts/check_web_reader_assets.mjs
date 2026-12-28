@@ -16,16 +16,23 @@ export async function checkAssets(base) {
   for (let i = 1; i <= 7; i++) {
     files.push([`excerpt-card/bg${i}.jpg`, `assets/images/book_share/bg${i}.jpg`]);
   }
+  for (const name of ['reader-frame.html', 'book-interactions.js']) {
+    files.push([name, 'web_client/public/' + name]);
+  }
   const font = 'SourceHanSerifSC-Regular.otf';
   files.push([`excerpt-card/${font}`, `assets/fonts/${font}`]);
   for (const [path, original] of files) {
     const response = await fetch(`${base}/${path}`, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     assert.equal(response.status, 200, path);
-    assert.equal(response.headers.get('content-type'), path.endsWith('.jpg') ? 'image/jpeg' : 'font/otf', path);
+    const type = path.endsWith('.jpg') ? 'image/jpeg'
+      : path.endsWith('.html') ? 'text/html; charset=utf-8'
+      : path.endsWith('.js') ? 'application/javascript; charset=utf-8'
+      : 'font/otf';
+    assert.equal(response.headers.get('content-type'), type, path);
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.ok(bytes.length && bytes.equals(await readFile(original)), `Incorrect response for ${path}`);
   }
-  console.log(`PASS ${papers.length} reader papers, 7 excerpt backgrounds and Source Han Serif, MIME and bytes`);
+  console.log(`PASS ${papers.length} reader papers, 7 excerpt backgrounds, Source Han Serif, reader frame and exercise script, MIME and bytes`);
 }
 
 export async function checkOutput(webDir) {

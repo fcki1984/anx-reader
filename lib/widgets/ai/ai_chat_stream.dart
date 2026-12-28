@@ -105,6 +105,14 @@ class AiChatStream extends ConsumerStatefulWidget {
   ConsumerState<AiChatStream> createState() => AiChatStreamState();
 }
 
+typedef _ChatDraft = ({
+  TextEditingValue input,
+  Uint8List? image,
+  AiReadingQuoteContext? quote,
+  Set<String> memories,
+  ChatSelection references,
+});
+
 class AiChatStreamState extends ConsumerState<AiChatStream> {
   final inputController = MarkdownInputController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -117,16 +125,39 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   final _drafts = <String?,
       ({
     ChatScrollAnchor anchor,
-    TextEditingValue input,
-    Uint8List? image,
-    AiReadingQuoteContext? quote,
-    Set<String> memories,
-    ChatSelection references,
+    _ChatDraft draft,
+    _ChatDraft? beforeEdit,
+    String? editing,
   })>{};
   final _showScrollToBottom = ValueNotifier(false);
 
   double _fontSize = 17.0;
   Uint8List? _pendingImageBytes;
+  String? _editingQuestion;
+  _ChatDraft? _beforeEdit;
+
+  _ChatDraft _captureDraft() => (
+        input: inputController.sourceValue,
+        image: _pendingImageBytes,
+        quote: _quoteContext,
+        memories: _memories,
+        references: _references,
+      );
+
+  void _restoreDraft(_ChatDraft draft) {
+    inputController.sourceValue = draft.input;
+    _pendingImageBytes = draft.image;
+    _quoteContext = draft.quote;
+    _memories = draft.memories;
+    _references = draft.references;
+  }
+
+  void _finishEdit() {
+    if (_beforeEdit case final draft?) _restoreDraft(draft);
+    _beforeEdit = null;
+    _editingQuestion = null;
+  }
+
   AiReadingQuoteContext? _quoteContext;
   int? get _scopeBookId => widget.bookId ?? widget.initialQuoteContext?.bookId;
   String? _resumeKey;
@@ -473,22 +504,18 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (previous == null || history.findById(previous) != null) {
       _drafts[previous] = (
         anchor: _scrollController.save(),
-        input: inputController.sourceValue,
-        image: _pendingImageBytes,
-        quote: _quoteContext,
-        memories: _memories,
-        references: _references,
+        draft: _captureDraft(),
+        beforeEdit: _beforeEdit,
+        editing: _editingQuestion,
       );
     }
     final draft = _drafts.remove(next);
     _resetComposer();
     _scrollController.anchor = draft?.anchor ?? ChatScrollAnchor();
     if (draft != null) {
-      inputController.sourceValue = draft.input;
-      _pendingImageBytes = draft.image;
-      _quoteContext = draft.quote;
-      _memories = draft.memories;
-      _references = draft.references;
+      _restoreDraft(draft.draft);
+      _beforeEdit = draft.beforeEdit;
+      _editingQuestion = draft.editing;
       _showScrollToBottom.value = draft.anchor.offset > 96;
     }
   }
@@ -496,13 +523,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   // ==================== Sending & Contextual Actions ====================
 
   Future<void> _sendMessage({
-    List<ChatMessage>? regenerateHistory,
+    int? regenerateQuestion,
     Uint8List? regenerateImage,
     String? overrideMessage,
     bool applyQuoteEnvelope = true,
   }) async {
     if (_isStreaming || _opening) return;
-    final isRegenerate = regenerateHistory != null;
+    final isRegenerate = regenerateQuestion != null;
     final rawInput = (overrideMessage ?? inputController.text).trim();
     final activeQuote = isRegenerate ? null : _quoteContext;
     final references = isRegenerate ? _emptyReferences : _references;
@@ -519,10 +546,25 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final chat = ref.read(aiChatProvider.notifier);
     final active = _activeHistory;
-    if (chat.branchChanged || active != null && !chat.canContinue(active)) {
+    final editing = overrideMessage == null ? _editingQuestion : null;
+    final beforeEdit = _beforeEdit;
+    final source = editing == null
+        ? regenerateQuestion
+        : active?.messageVersions.indexOf(editing) ?? -1;
+    final stale = editing != null &&
+        (active == null ||
+            source == null ||
+            source < 0 ||
+            !(chat
+                    .branchPath(active, active.messages.length)
+                    ?.contains(source) ??
+                true));
+    if (stale ||
+        chat.branchChanged ||
+        active != null && !chat.canContinue(active)) {
       final l = L10n.of(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(chat.branchChanged
+          content: Text(stale || chat.branchChanged
               ? l.chatBranchUpdated
               : l.chatBranchReadOnly)));
       return;
@@ -594,10 +636,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         unawaited(target.allow());
       }
     }
-    if (isRegenerate && active?.messageParents.isNotEmpty != true) {
-      chat.restore(regenerateHistory);
-    }
-
     String message;
     if (applyQuoteEnvelope && activeQuote != null && !activeQuote.isEmpty) {
       final instruction = rawInput.isNotEmpty
@@ -643,6 +681,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       message,
       appRef,
       isRegenerate,
+      sourceQuestion: source,
       scenario: effectiveScenario,
       allowCompaction: true,
       memoryBook: widget.readerBook ?? linkedBook,
@@ -659,6 +698,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         _references = _emptyReferences;
         _pendingImageBytes = null;
         _quoteContext = null;
+        if (editing != null) _finishEdit();
       }
     });
     _scrollToBottom();
@@ -681,6 +721,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           _memories.isEmpty) {
         setState(() {
           inputController.sourceValue = draft;
+          _editingQuestion = editing;
+          _beforeEdit = beforeEdit;
           _pendingImageBytes = pendingImage;
           _quoteContext = activeQuote;
           _memories = selectedMemories;
@@ -750,6 +792,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   void _resetComposer() {
+    _beforeEdit = null;
+    _editingQuestion = null;
     _references = _emptyReferences;
     inputController.clear();
     _showScrollToBottom.value = false;
@@ -776,11 +820,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   void _editAndResendUserMessage(int index, List<ChatMessage> messages) {
     if (_isStreaming || index < 0 || index >= messages.length) return;
     final message = messages[index];
-    if (message is! HumanChatMessage) return;
+    final entry = _activeHistory;
+    if (message is! HumanChatMessage ||
+        entry == null ||
+        entry.messages.length != messages.length) {
+      return;
+    }
 
     final images = extractChatMessageImageBytes(message);
     if (_missingImage(message, images)) return;
     setState(() {
+      _beforeEdit ??= _captureDraft();
+      _editingQuestion = entry.messageVersions[index];
+      _quoteContext = null;
+      _memories = {};
+      _references = _emptyReferences;
       inputController.text = chatMessageDisplayContent(message);
       inputController.selection = TextSelection.collapsed(
         offset: inputController.value.text.length,
@@ -789,7 +843,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     });
   }
 
-  Future<void> _regenerateLastMessage() async {
+  Future<void> _regenerateMessage(int answer) async {
     if (_isStreaming) {
       return;
     }
@@ -801,24 +855,20 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final chat = ref.read(aiChatProvider.notifier);
     final entry = _activeHistory;
     if (entry != null && !chat.canContinue(entry)) return;
-    final path = chat.branchPath(entry, messages.length);
-    for (int i = path?.last ?? messages.length - 1;
-        i >= 0;
-        i = entry?.messageParents[i] ?? i - 1) {
-      final message = messages[i];
-      if (message is HumanChatMessage) {
-        final history = messages.take(i).toList(growable: false);
-        final images = extractChatMessageImageBytes(message);
-        if (_missingImage(message, images)) return;
-        await _sendMessage(
-          regenerateHistory: history,
-          regenerateImage: images.firstOrNull,
-          overrideMessage: chatMessageDisplayContent(message),
-          applyQuoteEnvelope: false,
-        );
-        break;
-      }
-    }
+    if (answer >= messages.length || messages[answer] is! AIChatMessage) return;
+    final question =
+        entry == null ? answer - 1 : AiChat.questionBefore(entry, answer);
+    if (question == null || question < 0 || question >= messages.length) return;
+    final message = messages[question];
+    if (message is! HumanChatMessage) return;
+    final images = extractChatMessageImageBytes(message);
+    if (_missingImage(message, images)) return;
+    await _sendMessage(
+      regenerateQuestion: question,
+      regenerateImage: images.firstOrNull,
+      overrideMessage: chatMessageDisplayContent(message),
+      applyQuoteEnvelope: false,
+    );
   }
 
   void _copyMessageContent(String content) {
@@ -839,7 +889,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         : (await ref.read(conversationBooksProvider.future)).resolve(entry);
     if (!mounted || _activeHistory?.id != id) return;
     final book = entry == null ? widget.readerBook : linked;
-    final question = entry?.messageParents[index] ?? index - 1;
+    final question =
+        entry == null ? index - 1 : AiChat.questionBefore(entry, index) ?? -1;
     final sent = id == null ? null : _sentQuotes[(id, question)];
     final quote = sent != null &&
             question >= 0 &&
@@ -879,7 +930,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         : null;
     final compact = target != null && entry != null && CloudAi.available(target)
         ? ConversationCompaction(
-            entry.id, target, chat.branchMessages(entry, entry.messages))
+            entry.id,
+            target,
+            AiChatHistoryEntry.forContext(
+                    chat.branchMessages(entry, entry.messages))
+                .toList())
         : null;
     final book = widget.readerBook ??
         (entry == null
@@ -1233,6 +1288,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         child: Column(
           children: [
             _buildQuoteContextCard(context),
+            if (_editingQuestion != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: InputChip(
+                  key: const ValueKey('chat-editing-question'),
+                  label: Text(l10n.aiEditAndResend),
+                  deleteButtonTooltipMessage: l10n.commonCancel,
+                  onDeleted: () => setState(_finishEdit),
+                ),
+              ),
             if (pinnedReferences.isNotEmpty || _references.items.isNotEmpty)
               _referenceChips(pinnedReferences),
             if (_memories.isNotEmpty)
@@ -1464,8 +1529,12 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 !_isStreaming)
               Text(l10n.chatBranchReadOnly,
                   style: Theme.of(context).textTheme.labelSmall)
-            else if (active?.completed == false && !_isStreaming)
-              Text(active?.interruption?.label(l10n) ?? l10n.aiReplyInterrupted,
+            else if (active != null &&
+                !active.completed &&
+                !_isStreaming &&
+                (chat.branchTip == null ||
+                    chat.branchTip == active.messages.length - 1))
+              Text(active.interruption?.label(l10n) ?? l10n.aiReplyInterrupted,
                   style: Theme.of(context).textTheme.labelSmall),
             Expanded(
                 child: LayoutBuilder(
@@ -1749,6 +1818,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     bool isStreaming, {
     required bool isLastAssistant,
   }) {
+    if (!AiChatHistoryEntry.visible(message)) return const SizedBox.shrink();
     ChatMeasurement.record
         ?.call('row', index: index, length: allMessages.length);
     final l10n = L10n.of(context);
@@ -1823,6 +1893,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                           ),
                         if (!_isStreaming)
                           IconButton(
+                            key: ValueKey('edit-question-$index'),
                             tooltip: l10n.aiEditAndResend,
                             color: colors.onSurfaceVariant,
                             visualDensity: VisualDensity.compact,
@@ -1939,15 +2010,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               icon: const Icon(Icons.bookmark_add_outlined,
                                   size: 19),
                             ),
-                            if (isLastAssistant &&
+                            if (!_isStreaming &&
                                 (saved == null ||
                                     ref
                                         .read(aiChatProvider.notifier)
                                         .canContinue(saved)))
                               IconButton(
+                                key: ValueKey('regenerate-answer-$index'),
                                 tooltip: l10n.aiRegenerate,
                                 visualDensity: VisualDensity.compact,
-                                onPressed: _regenerateLastMessage,
+                                onPressed: () => _regenerateMessage(index),
                                 icon: const Icon(Icons.refresh, size: 19),
                               ),
                             IconButton(

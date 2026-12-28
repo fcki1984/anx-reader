@@ -47,6 +47,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -143,7 +144,8 @@ void main() {
     }
   });
 
-  Future<_TestDevice> createDevice(String name, String platform) async {
+  Future<_TestDevice> createDevice(String name, String platform,
+      {String? baseUrl}) async {
     final root = await Directory.systemTemp.createTemp('anx_cloud_dev_$name');
     await Directory(p.join(root.path, 'file')).create(recursive: true);
     await Directory(p.join(root.path, 'cover')).create(recursive: true);
@@ -154,7 +156,7 @@ void main() {
     final devId = await meta.getOrCreateDeviceId();
 
     final login = await CloudSyncClient.loginDevice(
-      url: serverUrl,
+      url: baseUrl ?? serverUrl,
       password: masterPassword,
       deviceId: devId,
       deviceName: name,
@@ -1160,6 +1162,256 @@ void main() {
     expect(result['messages'], hasLength(5));
     expect((await http.delete(Uri.parse('$url/album?revision=${result['revision']}'),headers:headers)).statusCode,200);
   });
+
+  test('web edits and identical alternatives keep their path across two native caches', () async {
+    final a = await createDevice('Device-branch-A', 'android');
+    final b = await createDevice('Device-branch-B', 'windows');
+    addTearDown(() => destroyDevice(a));
+    addTearDown(() => destroyDevice(b));
+    final headers = {
+      'Authorization': 'Bearer ${a.client.token}',
+      'Content-Type': 'application/json',
+      'X-Anx-Library': a.client.libraryId,
+      'X-Anx-Generation': a.client.generation
+    };
+    final url = Uri.parse('$serverUrl/api/ai/sessions');
+    const id = 'equal-alternatives';
+    Future<Map> put(Map doc) async {
+      final result = await http.put(Uri.parse('$url/$id'),
+          headers: headers, body: jsonEncode(doc));
+      expect(result.statusCode, 200, reason: result.body);
+      return jsonDecode(result.body)['session'];
+    }
+
+    Future<Map> latest() async {
+      final result = await http.get(url, headers: headers);
+      return (jsonDecode(result.body)['sessions'] as List)
+          .singleWhere((s) => s['id'] == id);
+    }
+
+    final caches = <_TestDevice, List<AiChatHistoryEntry>>{a: [], b: []};
+    Future<AiChatHistoryEntry> sync(_TestDevice dev) async {
+      await SyncOptionalModules.syncAiHistory(
+        client: dev.client,
+        metaStore: dev.metaStore,
+        localDeviceId: dev.client.deviceId,
+        localBookIdToKey: {},
+        bookKeyToLocalId: {},
+        readLocalHistory: () async => caches[dev]!,
+        replaceLocalHistory: (entries) async => caches[dev] = entries,
+      );
+      return caches[dev]!.singleWhere((e) => e.id == id);
+    }
+
+    final initial = await put({
+      'title': 'Same words',
+      'messages': [
+        {'role': 'user', 'content': 'Question', 'id': 'q'},
+        {
+          'role': 'assistant',
+          'content': 'Answer',
+          'id': 'a',
+          'citations': [
+            {'index': 1, 'excerpt': 'first source'}
+          ]
+        },
+        {'role': 'user', 'content': 'Follow-up', 'id': 'q2'},
+        {'role': 'assistant', 'content': 'Final', 'id': 'a2'},
+      ],
+    });
+    expect(initial['messages'], hasLength(4));
+    await sync(a);
+    await sync(b);
+    final current = await latest();
+    final edited = await put({
+      ...current,
+      'editMessageId': 'q',
+      'continueFrom': 3,
+      'messages': [
+        ...current['messages'],
+        {'role': 'user', 'content': 'Question', 'id': 'q3'},
+      ],
+    });
+    final next = await put({
+      ...edited,
+      'continueFrom': 4,
+      'messages': [
+        ...edited['messages'],
+        {
+          'role': 'assistant',
+          'content': 'Answer',
+          'id': 'a3',
+          'citations': [
+            {'index': 1, 'excerpt': 'second source'}
+          ]
+        },
+      ]
+    });
+    expect(next['activeTip'], 5);
+    final one = await sync(a);
+    final two = await sync(b);
+    for (final entry in [one, two]) {
+      expect(entry.messages, hasLength(6));
+      expect(entry.messageVersions.toSet(), hasLength(6));
+      expect(entry.branchTips, hasLength(2));
+      expect(entry.selectedPath, hasLength(2));
+      expect(entry.branchIds, hasLength(1));
+      expect(entry.messages[entry.activeTip!].contentAsString, 'Answer');
+    }
+    final chosen = two.branchTips.singleWhere((i) => i != two.activeTip);
+    caches[b] = [
+      for (final entry in caches[b]!)
+        if (entry.id == id)
+          entry.copyWith(activeTip: chosen, fieldUpdates: {
+            ...entry.fieldUpdates,
+            'activeTip': entry.fieldUpdates['activeTip']! + 1
+          })
+        else
+          entry,
+    ];
+    await sync(b);
+    final reopened = await sync(a);
+    expect(reopened.selectedPath, hasLength(4));
+    expect(reopened.messages[reopened.activeTip!].contentAsString, 'Final');
+    final web = await latest();
+    expect(web['messages'][web['activeTip']]['id'], 'a2');
+    expect(web['messages'], hasLength(6));
+    for (final pair in [('a', 'first source'), ('a3', 'second source')]) {
+      final message = web['messages'].singleWhere((m) => m['id'] == pair.$1);
+      expect(message['citations'].single['excerpt'], pair.$2);
+    }
+    final removed = await http.delete(
+        Uri.parse('$url/$id?revision=${web['revision']}'),
+        headers: headers);
+    expect(removed.statusCode, 200);
+    final bundle = await a.client.getAiHistory();
+    expect(bundle['deletedMessages'][id],
+        unorderedEquals(reopened.messageVersions));
+  });
+
+  test('a phone keeps its pending rename through a live web reply and retry',
+      () async {
+    final (hub, url) = await startServer('live-chat');
+    addTearDown(() => stopCloudTestServer(hub));
+    final phone = await createDevice('Phone-rename', 'android', baseUrl: url);
+    addTearDown(() => destroyDevice(phone));
+    testDocumentsPathOverride = phone.rootDir.path;
+    testCacheDirOverride = Directory(p.join(phone.rootDir.path, 'cache'))
+      ..createSync();
+    SharedPreferences.setMockInitialValues({});
+    await LibraryWorkspace.scheduleCloud(phone.client.config);
+    LibraryWorkspace.simulateRestart();
+    await Prefs().initPrefs();
+    addTearDown(() async {
+      testDocumentsPathOverride = null;
+      testCacheDirOverride = null;
+      SharedPreferences.setMockInitialValues({});
+      LibraryWorkspace.simulateRestart();
+      await Prefs().initPrefs();
+    });
+    final entered = Completer<void>(), release = Completer<void>();
+    final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      if (!release.isCompleted) release.complete();
+      await model.close(force: true);
+    });
+    var calls = 0;
+    model.listen((req) async {
+      await req.drain();
+      calls++;
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'choices': [
+          {
+            'message': {'content': 'One answer'}
+          }
+        ]
+      }));
+      await req.response.close();
+    });
+    final headers = {
+      'Authorization': 'Bearer ${phone.client.token}',
+      'Content-Type': 'application/json',
+      'X-Anx-Library': phone.client.libraryId,
+      'X-Anx-Generation': phone.client.generation
+    };
+    Uri endpoint(String path) => Uri.parse('$url/api/$path');
+    Future<void> put(String path, Map body) async {
+      final result = await http.put(endpoint(path),
+          headers: headers, body: jsonEncode(body));
+      expect(result.statusCode, 200, reason: result.body);
+    }
+
+    Future<Map> latest() async {
+      final result = await http.get(endpoint('ai/sessions'), headers: headers);
+      return (jsonDecode(utf8.decode(result.bodyBytes))['sessions'] as List)
+          .single as Map;
+    }
+
+    var uploads = 0;
+    Future<void> sync() async {
+      await SyncOptionalModules.syncAiHistory(
+          client: phone.client,
+          metaStore: phone.metaStore,
+          localDeviceId: phone.client.deviceId,
+          onUploaded: () => uploads++,
+          localBookIdToKey: {},
+          bookKeyToLocalId: {});
+    }
+
+    await put('services/config', {
+      'ai': {
+        'activeProviderId': 'fixture',
+        'providers': [
+          {
+            'id': 'fixture',
+            'model': 'sample',
+            'name': 'sample',
+            'protocol': 'openai',
+            'baseUrl': 'http://127.0.0.1:${model.port}/v1'
+          }
+        ]
+      }
+    });
+    const question = {'id': 'question', 'role': 'user', 'content': 'Question'};
+    await put('ai/sessions/rename', {
+      'title': 'Before',
+      'messages': [question]
+    });
+    await sync();
+    final initial = await latest();
+    final before = uploads;
+    final pending = http.post(endpoint('ai/chat/stream'),
+        headers: headers,
+        body: jsonEncode({
+          'sessionId': 'rename',
+          'revision': initial['revision'],
+          'messages': [question]
+        }));
+    await entered.future.timeout(const Duration(seconds: 5));
+    await AiHistoryStore.renameEntry('rename', 'Phone title');
+    await expectLater(
+        sync(),
+        throwsA(isA<DioException>()
+            .having((e) => e.response?.statusCode, 'status', 409)));
+    expect(uploads, before);
+    expect((await AiHistoryStore.readHistory()).single.customTitle, 'Phone title');
+    expect((await latest())['revision'], initial['revision']);
+    release.complete();
+    expect((await pending).body, contains('event: done'));
+    await sync();
+    expect(uploads, before + 1);
+    final saved = await latest();
+    expect(saved['customTitle'], 'Phone title');
+    expect(saved['messages'], hasLength(2));
+    expect(saved['messages'].last['content'], 'One answer');
+    final local = (await AiHistoryStore.readHistory()).single;
+    expect(local.customTitle, 'Phone title');
+    expect(local.messages.last.contentAsString, 'One answer');
+    expect(calls, 1);
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('web → native → web: append, compress and delete without losing history',
       () async {
@@ -2424,6 +2676,75 @@ void main() {
             .readingPercentage,
         0.57);
   }, timeout: const Timeout(Duration(minutes: 2)));
+  test('permanent removal wins over offline restore until a verified reimport',
+      () async {
+    final dev = await createDevice('offline-expiry', 'windows');
+    addTearDown(() => destroyDevice(dev));
+    final body = utf8.encode('offline expired original');
+    final hash = md5.convert(body).toString();
+    final key = 'md5:$hash';
+    final file = File(p.join(dev.rootDir.path, 'file', 'expired.epub'));
+    await file.writeAsBytes(body);
+    await dev.db.insert(
+        'tb_books',
+        Book.mock()
+            .copyWith(
+                title: '永久删除',
+                filePath: 'file/expired.epub',
+                coverPath: '',
+                md5: hash)
+            .toMap());
+    Future<Book> local() async => Book.fromDb((await dev.db.query('tb_books',
+        where: 'file_md5=?', whereArgs: [hash])).single);
+    final bin = RecentlyDeleted(dev.db, root: dev.rootDir.path);
+    Future<void> cycle() async {
+      final result = await dev.sync();
+      expect(result.success, true, reason: result.errorMessage);
+      await bin.reconcile(cloudReconciled: true);
+    }
+
+    await cycle();
+    final headers = {
+      'authorization': 'Bearer ${dev.client.token}',
+      'x-anx-library': dev.client.libraryId,
+      'x-anx-generation': dev.client.generation
+    };
+    final url = Uri.parse('$serverUrl/api/books/${Uri.encodeComponent(key)}');
+    final removed = await http.delete(url, headers: headers);
+    expect(removed.statusCode, 200);
+    await cycle();
+    final entry = (await bin.entries()).singleWhere((e) => e.book.md5 == hash);
+    final expired = await http.post(Uri.parse('$serverUrl/api/books/trash'),
+        headers: headers,
+        body: jsonEncode({
+          'action': 'expire',
+          'books': {key: jsonDecode(removed.body)['deleteHlc']}
+        }));
+    expect(jsonDecode(expired.body)['skipped'], 0);
+    // The local client has not observed the new deletion decision yet.
+    await bin.restore(entry);
+    expect((await local()).isDeleted, false);
+    await cycle();
+    expect((await local()).isDeleted, true);
+    expect((await bin.entries()).where((e) => e.book.md5 == hash), isEmpty);
+    expect((await dev.client.lookupBook(key))!.record.permanentlyDeleted, true);
+
+    // BookDao.save reactivates the existing row on reimport. A wrong local
+    // file cannot authorize this transition, even with the current version.
+    Future<void> reimport(List<int> bytes) async {
+      await file.writeAsBytes(bytes);
+      await dev.db.update('tb_books', {'is_deleted': 0, 'deleted_at_ms': null},
+          where: 'file_md5=?', whereArgs: [hash]);
+      await cycle();
+    }
+
+    await reimport(utf8.encode('different edition'));
+    expect((await local()).isDeleted, true);
+    await reimport(body);
+    expect((await local()).isDeleted, false);
+    expect((await dev.client.lookupBook(key))!.record.isDeleted, false);
+  });
+
   test(
       'two cached clients: offline note, web trash, native restore and exact expiry',
       () async {

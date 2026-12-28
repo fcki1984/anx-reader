@@ -354,6 +354,15 @@ class SyncOptionalModules {
     final book =
         local.bookKey != null || remote.bookKey == null ? local : remote;
     final transcript = _mergeMessages(local, remote);
+    String? selection(AiChatHistoryEntry entry) => entry.activeTip == null
+        ? null
+        : entry.messageVersions[entry.activeTip!];
+    final selected = choose('activeTip', selection(local), selection(remote));
+    final tip = selected == null ? -1 : transcript.ids.indexOf(selected);
+    final validTip = tip >= 0 &&
+        !transcript.parents.containsValue(tip) &&
+        (tip == transcript.ids.length - 1 ||
+            transcript.parents.containsKey(tip + 1));
     final evidenceByMessage = <String, BookEvidence>{};
     final sentByMessage = <String, int>{};
     final usageByMessage = <String, AiMessageUsage>{};
@@ -409,6 +418,9 @@ class SyncOptionalModules {
       bookTitle: book.bookTitle,
       messages: transcript.messages,
       messageParents: transcript.parents,
+      branchIds: transcript.branches,
+      activeTip: validTip ? tip : null,
+      clearActiveTip: !validTip,
       attachmentHashes: transcript.attachments,
       evidence: evidence,
       usage: usage,
@@ -463,6 +475,7 @@ class SyncOptionalModules {
   static ({
     List<ChatMessage> messages,
     Map<int, int> parents,
+    Map<int, String> branches,
     Map<int, String> attachments,
     List<String> ids
   }) _mergeMessages(AiChatHistoryEntry local, AiChatHistoryEntry remote) {
@@ -471,6 +484,7 @@ class SyncOptionalModules {
     final drafts = <String, int>{};
     final finished = <String>{};
     final attachmentById = <String, String>{};
+    final branchById = <String, String>{};
     // The last branch is the one continued by the native composer. A newer
     // question on an older branch must beat the arbitrary message hash order.
     final activity = <String, int>{};
@@ -490,6 +504,7 @@ class SyncOptionalModules {
         final parent = index < 0 ? '' : ids[index];
         final id = ids[i];
         final previous = messages[id];
+        if (entry.branchIds[i] case final branch?) branchById[id] = branch;
         if (previous == null ||
             (!hasChatMessageImages(previous) &&
                 hasChatMessageImages(entry.messages[i]))) {
@@ -513,6 +528,9 @@ class SyncOptionalModules {
     drafts.removeWhere((id, _) => finished.contains(id));
     bool supersedes(String next, String previous) {
       if (next == previous || messages[next] is! AIChatMessage) return false;
+      // Another regeneration is independent, even when its text happens
+      // to start with (or exactly match) an interrupted reply.
+      if (branchById[next] != branchById[previous]) return false;
       if (!drafts.containsKey(next)) return true;
       final a = messages[previous] as AIChatMessage;
       final b = messages[next] as AIChatMessage;
@@ -554,6 +572,10 @@ class SyncOptionalModules {
     return (
       messages: result,
       parents: parents,
+      branches: {
+        for (var i = 0; i < resultIds.length; ++i)
+          if (branchById[resultIds[i]] case final branch?) i: branch,
+      },
       ids: resultIds,
       attachments: {
         for (var i = 0; i < resultIds.length; ++i)

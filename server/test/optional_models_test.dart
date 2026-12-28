@@ -70,6 +70,99 @@ void main() {
     expect((await edit({'optionalModels': {}}))['optionalModels'], isNull);
     expect(config.forScene('chat')?['model'], 'read');
   });
+  test('task defaults follow the real protocol and stop without reviving hints',
+      () async {
+    const tasks = CloudServicesConfigStore.optionalTasks;
+    final legacy = {for (final name in tasks) name: choice};
+    await edit({'optionalModels': legacy});
+    for (final name in tasks) {
+      expect(config.forTask(name), isNull);
+    }
+    final modelProvider = {
+      ...provider,
+      'models': ['read', 'companion', 'gpt-4o', 'other'],
+      'modelProtocols': {'companion': 'responses', 'other': 'gemini'},
+    };
+    final result = await edit({
+      'providers': [modelProvider],
+      'taskDefaults': legacy,
+    });
+    expect(result['taskDefaults'], legacy);
+    expect(result['scenes'].values, everyElement(primary));
+    for (final name in tasks) {
+      final worker = config.forTask(name, expected: '["library","companion"]');
+      expect(worker?['model'], 'companion');
+      expect(worker?['protocol'], 'responses');
+      expect(worker?['effort'], 'low');
+      expect(config.forTask(name, expected: '["library","read"]'), isNull);
+    }
+    final available = config.loadMaskedConfig();
+    for (final bad in [
+      {'unknown': choice},
+      {
+        'bookAgent': {...choice, 'enabled': true}
+      },
+      {
+        'webAgent': {...choice, 'id': 'missing'}
+      },
+      {
+        'memory': {...choice, 'model': 'gone'}
+      },
+      {
+        'compression': {...choice, 'effort': 'huge'}
+      },
+      {
+        'followUp': {...choice, 'apiKey': 'ignored'}
+      },
+    ]) {
+      await expectLater(
+          edit({'taskDefaults': bad, 'rpm': 4}), throwsFormatException);
+      expect(config.loadMaskedConfig(), available);
+    }
+    await edit({
+      'taskDefaults': {
+        ...legacy,
+        'memory': {...choice, 'model': 'other'},
+        'webAgent': {...choice, 'model': 'gpt-4o'},
+      }
+    });
+    expect(config.forTask('memory')?['protocol'], 'gemini');
+    expect(config.forTask('memory')?['effort'], 'auto');
+    expect(config.forTask('webAgent')?['effort'], 'auto');
+    await edit({
+      'providers': [
+        {...modelProvider, 'enabled': false}
+      ]
+    });
+    expect(config.forTask('bookAgent'), isNull);
+    final reduced = await edit({
+      'providers': [
+        {
+          ...provider,
+          'enabled': true,
+          'models': ['read']
+        }
+      ]
+    });
+    expect(reduced['taskDefaults'], {for (final name in tasks) name: null});
+    await edit({
+      'providers': [provider],
+      'optionalModels': legacy
+    });
+    await app.close();
+    app = AnxCloudApp(dataDir: root.path);
+    config = app.servicesConfig;
+    expect(config.forScene('chat')?['model'], 'read');
+    for (final name in tasks) {
+      expect(config.forTask(name), isNull);
+    }
+    await edit({'taskDefaults': legacy});
+    final stopped = await edit({'taskDefaults': {}});
+    expect(stopped['taskDefaults'], {for (final name in tasks) name: null});
+    expect(stopped['optionalModels'], isNotEmpty);
+    expect(config.forTask('bookAgent'), isNull);
+  });
+
   test('invalid references never partially update the service catalog',
       () async {
     await edit({

@@ -9,18 +9,15 @@ export function SharedTranslationSettings({ revision }: { revision?: number }) {
   const { values, ready, saving, failed, conflicts, save } = useSharedPreferences('translation');
   const services = values.translationServices;
   return (
-    <section className="space-y-3 rounded-xl bg-[var(--anx-surface)] p-3 text-sm">
-      <h3 className="font-semibold">划词和全文翻译语言</h3>
-      <p className="text-xs opacity-75">
-        与手机和电脑共享。这里指定的语言优先于对应云库服务的默认语言。
-      </p>
+    <section className="anx-panel space-y-3 p-4 text-sm">
+      <p className="text-xs opacity-75">与手机和电脑共享。这里指定的语言优先于对应云库服务的默认语言。</p>
       {[
-        ['划词', 'translateFrom', 'translateTo', 'translateService'],
+        ['选文', 'translateFrom', 'translateTo', 'translateService'],
         ['全文', 'fullTextTranslateFrom', 'fullTextTranslateTo', 'fullTextTranslateService'],
       ].map(([label, from, to, provider]) => (
         <div key={from}>
           <div className="flex items-center justify-between gap-2">
-            <strong>{label}翻译</strong>
+            <h3 className="text-base font-semibold">{label}翻译</h3>
             {values[provider] != null && <small>此前的本机设置 · {serviceName(values[provider])}</small>}
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -47,6 +44,7 @@ export function SharedTranslationSettings({ revision }: { revision?: number }) {
               );
             })}
           </div>
+          {from === 'translateFrom' && <SelectionSettings revision={revision} />}
         </div>
       ))}
       {Array.isArray(services) && services.length > 0 && (
@@ -56,7 +54,6 @@ export function SharedTranslationSettings({ revision }: { revision?: number }) {
       )}
       <PreferenceConflicts group="translation" fields={conflicts} />
       {failed && <p role="alert">翻译偏好未能同步，请联网后重试。</p>}
-      <SelectionSettings revision={revision} />
       <SelectionSearchSettings />
     </section>
   );

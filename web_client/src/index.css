@@ -2,7 +2,11 @@
 @import "./reader/pdfReader.css";
 
 :root {
+  --anx-system-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+  --font-sans: var(--anx-ui-font, var(--anx-system-font));
   --anx-primary: #146550;
+  --anx-error: #ba1a1a;
   --anx-on-primary: #ffffff;
   --anx-primary-container: #e2eee5;
   --anx-on-primary-container: #146550;
@@ -29,8 +33,7 @@ body,
   margin: 0;
   background-color: var(--anx-surface);
   color: var(--anx-on-surface);
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -131,31 +134,10 @@ body,
     grid-template-columns: repeat(9, minmax(0, 1fr));
     gap: 0;
   }
+  .anx-reader-actions:has([data-reading-alert]) {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
   .anx-reader-actions > button { width: 100%; }
-}
-
-/* A progress receipt must not change the height of a paginated book.
-   Keep the compact button beside the title, below active reader dialogs. */
-[data-reading-pending]:has(+ div [data-epub-reader]) {
-  position: fixed;
-  top: 6px;
-  left: 3.5rem;
-  z-index: 24;
-  border-radius: 999px;
-}
-[data-reading-pending]:has(+ div [data-epub-reader]) > button {
-  padding-inline: 0.4rem;
-  white-space: nowrap;
-}
-[data-reading-pending]:has(+ div [data-epub-reader]) > .anx-panel {
-  position: fixed;
-  top: 46px;
-}
-[data-reading-pending] + div .anx-reader-header > div:first-child {
-  gap: 4px;
-}
-[data-reading-pending] + div .anx-reader-header > div:first-child > div:first-of-type {
-  margin-inline-start: 5.5rem;
 }
 
 :focus-visible {
@@ -191,12 +173,17 @@ body,
   gap: 3px;
   cursor: pointer;
 }
-.anx-search { margin-bottom: auto; }
+.anx-search-group { position: relative; margin-bottom: auto; }
+.anx-search-group .anx-search > svg { transform: translateX(-6px); }
 .anx-connection {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  background: var(--anx-surface-container);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  top: -3px;
+  right: -7px;
+  background: transparent;
   color: var(--anx-primary);
   border-radius: 50%;
 }
@@ -213,26 +200,45 @@ body,
 .anx-nav-item:hover .anx-nav-icon { background: var(--anx-primary-container); }
 
 @media (max-width: 600px) {
-  .anx-home { flex-direction: column-reverse; }
+  .anx-home {
+    --anx-bottom-bar: calc(66px + env(safe-area-inset-bottom));
+    flex-direction: column-reverse;
+  }
   .anx-home > nav {
     width: 100%;
     margin: 0;
     gap: 0;
-    height: calc(66px + env(safe-area-inset-bottom));
+    height: var(--anx-bottom-bar);
     padding: 0 2px env(safe-area-inset-bottom);
     flex-direction: row;
     border-radius: 0;
     border-width: 1px 0 0;
-    transition: margin-bottom 160ms ease;
+    transition: transform 160ms ease;
   }
-  .anx-home > nav[data-hidden="true"]:not(:has(:focus-visible)) {
-    margin-bottom: calc(-66px - env(safe-area-inset-bottom));
+  .anx-home[data-autohide="true"] > nav {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 20;
+  }
+  /* Keep the same scroll range while the bar moves. Only the page itself
+     needs clearance, not nested lists, dialogs or the AI composer. */
+  .anx-home[data-autohide="true"] > main > .overflow-y-auto,
+  .anx-home[data-autohide="true"] > main > .anx-stats > .flex-1.overflow-y-auto,
+  .anx-home[data-autohide="true"] > main > .anx-settings :is(nav, [data-settings-content]) {
+    padding-bottom: calc(var(--anx-bottom-bar) + 16px);
+    scroll-padding-bottom: var(--anx-bottom-bar);
+    overscroll-behavior-y: contain;
+  }
+  .anx-home[data-autohide="true"] > nav[data-hidden="true"]:not(:has(:focus-visible)) {
+    transform: translateY(100%);
   }
   .anx-logo { display: none; }
   .anx-nav-icon { width: min(48px, 100%); }
-  .anx-nav-item, .anx-search { flex: 1; min-width: 0; gap: 0; }
-  .anx-search { order: 1; margin: 0; padding-top: 5px; gap: 5px; }
-  .anx-connection { right: calc(50% - 23px); top: 6px; }
+  .anx-nav-item, .anx-search-group { flex: 1; min-width: 0; gap: 0; }
+  .anx-search-group { order: 1; margin: 0; }
+  .anx-search-group .anx-search > svg { transform: translateX(-8px); }
+  .anx-search { width: 100%; min-width: 0; margin: 0; padding-top: 5px; gap: 5px; }
+  .anx-connection { right: max(0px, calc(50% - 31px)); top: 1px; }
   .anx-home > main { min-height: 0; }
   .anx-home > main[data-page="/ai"] > :first-child { animation: anx-ai-appear 180ms ease-out; }
   #root > div > form.anx-panel input { min-width: 0; }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:uuid/uuid.dart';
@@ -495,6 +496,7 @@ class CloudDatabase {
     String? coverSha256,
     String? formatOverride,
     String? baseProgressHlc,
+    String? deviceReimportBase,
     String? sourceTab,
     void Function(Map<String, dynamic>)? onChange,
   }) {
@@ -516,6 +518,21 @@ class CloudDatabase {
     } else {
       final row = existingRows.first;
       final existing = previous = _bookFromRow(row);
+      // A device can restore its old trash while offline and only stamp the
+      // change on reconnect. A later clock alone does not reopen a permanently
+      // removed edition. An explicit reimport must refer to the expired version.
+      if (deviceReimportBase != null &&
+          existing.permanentlyDeleted &&
+          incoming.deleteHlc > existing.deleteHlc &&
+          !incoming.permanentlyDeleted &&
+          (incoming.isDeleted ||
+              deviceReimportBase != existing.deleteHlc.encode())) {
+        incoming = incoming.copyWith(
+            isDeleted: true,
+            explicitDelete: true,
+            deletedAtMs: SyncBookRecord.permanentDeletionMs,
+            deleteHlc: nextServerHlc(observe: incoming.deleteHlc));
+      }
       // A cold start may see both offline progress and a different remote
       // version, or a retry of an already accepted position. Keep the
       // confirmed position in both cases and return it for review/undo.
@@ -1845,7 +1862,15 @@ class CloudDatabase {
   int putAiHistoryBundleInTxn({
     required Map<String, dynamic> bundle,
     required String sourceDevice,
+    bool Function(String id)? isReplying,
   }) {
+    // A native upload contains the whole library. Unchanged rows may pass
+    // through, but any actual mutation of a live turn conflicts atomically.
+    // The device keeps its local edits until a later merge succeeds.
+    void checkWritable(String id) {
+      if (isReplying?.call(id) == true) throw const ConversationConflict();
+    }
+
     if (bundle['baseRevision'] != historyRevision)
       throw const ConversationConflict();
     final seq = _recordChange(
@@ -1892,11 +1917,12 @@ class CloudDatabase {
         final existing =
             jsonDecode(previous.single['payload_json'] as String) as Document;
         map = ConversationCodec.mergeNative(existing, map);
-        if (jsonEncode(existing) == jsonEncode(map)) {
+        if (const DeepCollectionEquality().equals(existing, map)) {
           keepIds.add(id);
           continue;
         }
       }
+      checkWritable(id);
       keepIds.add(id);
       db.execute(
         '''
@@ -1920,6 +1946,7 @@ class CloudDatabase {
       );
     }
     for (final id in tombstones.keys) {
+      checkWritable(id);
       db.execute(
         'UPDATE ai_sessions SET is_deleted = 1, server_seq = ? WHERE session_id = ?',
         [seq, id],
@@ -1937,6 +1964,7 @@ class CloudDatabase {
           jsonDecode(rows.single['payload_json'] as String) as Document;
       final version = ConversationCodec.cleanupVersion(current);
       if ((requested[id] as List).contains(version)) {
+        checkWritable(id);
         db.execute('DELETE FROM ai_sessions WHERE session_id=?', [id]);
       }
     }

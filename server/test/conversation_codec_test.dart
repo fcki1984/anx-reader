@@ -255,4 +255,163 @@ void main() {
     expect(ConversationCodec.mergeNative(original, finished)['messages'],
         finished['messages']);
   });
+
+  test(
+      'a clone keeps immutable context but never receives a proposal or a grant',
+      () {
+    final source = ConversationCodec.append(
+        null,
+        {
+          'id': 'original',
+          'updatedAtMs': 100,
+          'messages': [
+            {'role': 'user', 'id': 'q', 'content': 'Original question'},
+            {'role': 'assistant', 'id': 'a', 'content': 'Answer'}
+          ],
+          '_proposals': [
+            {
+              'id': 'one',
+              'sessionId': 'original',
+              'state': 'pending',
+              'plan': 'private'
+            }
+          ],
+          '_toolSteps': [
+            {'name': 'calculator', 'status': 'success'},
+            {'name': 'manage_chats', 'status': 'pending'}
+          ],
+        },
+        0)
+      ..['grants'] = ['manage_chats']
+      ..['sendImage'] = true
+      ..['evidence'] = {
+        '1': {
+          'citations': [
+            {'number': 1, 'chapter': 'Chapter one'}
+          ]
+        }
+      };
+    final copy = ConversationCodec.clone(source, 1, 'copy', 1, 200);
+    final view = ConversationCodec.web(copy, 2);
+    expect(copy, isNot(contains('grants')));
+    expect(copy, isNot(contains('sendImage')));
+    expect(copy['_webMeta'].last, isNot(contains('proposals')));
+    expect(copy['_webMeta'].last['toolSteps'].single['name'], 'calculator');
+    expect(view['messages'].last['citations'].single['nativeRef'],
+        {'sessionId': 'copy', 'revision': 2, 'position': 1, 'number': 1});
+    expect(source['_webMeta'].last['proposals'].single['state'], 'pending');
+    expect(ConversationCodec.messageVersions(copy),
+        isNot(ConversationCodec.messageVersions(source)));
+  });
+
+  test(
+      'identical regenerated answers retain separate identities through native reorder',
+      () {
+    final original = ConversationCodec.append(
+        null,
+        {
+          'id': 's',
+          'updatedAtMs': 100,
+          'messages': [
+            {'role': 'user', 'id': 'q', 'content': 'Question'},
+            {
+              'role': 'assistant',
+              'id': 'a',
+              'content': 'Same answer',
+              'citations': [
+                {'index': 1}
+              ]
+            }
+          ],
+        },
+        0);
+    final web = ConversationCodec.web(original, 1);
+    final both = ConversationCodec.append(
+        original,
+        {
+          ...web,
+          '_retry': 'a',
+          'messages': [
+            ...web['messages'],
+            {'role': 'assistant', 'id': 'a2', 'content': 'Same answer'}
+          ]
+        },
+        1);
+    final versions = ConversationCodec.messageVersions(both);
+    expect(versions[1], isNot(versions[2]));
+    final merged = ConversationCodec.mergeNative(both, {
+      ...both,
+      'activeTip': 1,
+      'branchIds': {'1': both['branchIds']['2']},
+    });
+    final reordered = ConversationCodec.web(merged, 3);
+    expect(reordered['messages'][2]['id'], 'a');
+    expect(reordered['messages'][2]['citations'], hasLength(1));
+    expect(reordered['messages'][1]['id'], 'a2');
+    expect(reordered['messages'][1]['citations'], isNull);
+    expect(ConversationCodec.branch(reordered).last['id'], 'a2');
+  });
+
+  test(
+      'native proposal previews stay out of copies, read receipts remain visible',
+      () {
+    final original = {
+      'id': 'source',
+      'createdAt': 10,
+      'updatedAt': 20,
+      'completed': true,
+      'messages': [
+        {
+          'type': 'human',
+          'content': {'type': 'text', 'content': 'Question'}
+        },
+        {
+          'type': 'ai',
+          'content':
+              "<tool-step name='apply_book_tags' status='success' output='pending-plan'/><reply text='Answer'/>",
+          'reasoningContent':
+              "<tool-step name='create_book_note' status='success' output='draft-note'/><tool-step name='search_book' status='success'/><tool-step name='calculator' status='pending'/>"
+        },
+      ],
+    };
+    final copy = ConversationCodec.clone(original, 1, 'copy', 1, 200);
+    final reply = ConversationCodec.web(copy, 2)['messages'].last;
+    expect(reply['content'], 'Answer');
+    expect(reply['toolSteps'].single['name'], 'search_book');
+    expect(copy['messages'].last['content'], isNot(contains('pending-plan')));
+    expect(copy['messages'].last['reasoningContent'],
+        isNot(contains('draft-note')));
+    expect((original['messages'] as List).last['content'],
+        contains('pending-plan'));
+  });
+
+  test(
+      'a legacy native metadata edit cannot strip existing branch ids or selected path',
+      () {
+    final source = {
+      'id': 'legacy',
+      'createdAt': 10,
+      'updatedAt': 20,
+      'completed': true,
+      'messageParents': {'2': 0},
+      'activeTip': 1,
+      'branchIds': {'2': 'alternative'},
+      'messages': [
+        {
+          'type': 'human',
+          'content': {'type': 'text', 'content': 'Question'}
+        },
+        {'type': 'ai', 'content': 'Original'},
+        {'type': 'ai', 'content': 'Another'},
+      ]
+    };
+    final incoming = {...source, 'customTitle': 'Updated'}
+      ..remove('activeTip')
+      ..remove('branchIds');
+    final merged = ConversationCodec.mergeNative(source, incoming);
+    expect(merged['activeTip'], 1);
+    expect(merged['customTitle'], 'Updated');
+    expect(ConversationCodec.messageVersions(merged),
+        ConversationCodec.messageVersions(source));
+  });
 }

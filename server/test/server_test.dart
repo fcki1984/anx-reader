@@ -853,6 +853,13 @@ void main() {
     await put('services/config', {
       'ai': {
         'activeProviderId': 'test',
+        'taskDefaults': {
+          'bookAgent': {'id': 'worker', 'model': 'worker', 'effort': 'low'},
+          'webAgent': {'id': 'worker', 'model': 'review', 'effort': 'high'},
+          'memory': {'id': 'worker', 'model': 'worker', 'effort': 'medium'},
+          'followUp': {'id': 'worker', 'model': 'review', 'effort': 'medium'},
+          'compression': {'id': 'worker', 'model': 'review', 'effort': 'low'},
+        },
         'providers': [
           for (final name in ['test', 'worker', 'disabled'])
             {
@@ -908,6 +915,14 @@ void main() {
     final turn =
         await saveTurn('book-worker', 'I prefer concise explanations.');
     final n = requests.length;
+    final staleDefault = await post('ai/chat/stream', {
+      ...turn,
+      'searchBook': true,
+      'bookAgent': '["worker","review"]',
+      'bookDefault': true,
+    });
+    expect(staleDefault.statusCode, 409);
+    expect(requests, hasLength(n));
     expect(
         (await post('ai/chat/stream', {...turn, 'bookAgent': 'worker'}))
             .statusCode,
@@ -944,14 +959,19 @@ void main() {
     final savedTurn = await post('ai/chat/stream', {
       ...turn,
       'searchBook': true,
-      'bookAgent': 'worker',
-      'memoryAgent': 'worker',
+      'bookAgent': '["worker","worker"]',
+      'bookDefault': true,
+      'memoryAgent': '["worker","worker"]',
+      'memoryDefault': true,
+      'memoryEffort': 'high',
       'roleId': 'role1'
     });
     expect(savedTurn.body, contains('event: memory'), reason: savedTurn.body);
     expect(savedTurn.body, contains('event: done'));
     final upstreamCalls = requests.skip(n).toList();
     expect(upstreamCalls, hasLength(4));
+    expect(upstreamCalls[1]['reasoning_effort'], 'low');
+    expect(upstreamCalls[3]['reasoning_effort'], 'medium');
     expect(jsonEncode(upstreamCalls.first), contains('private earlier turn'));
     expect(jsonEncode(upstreamCalls), isNot(contains('stale forged context')));
     expect(jsonEncode(upstreamCalls[1]), contains('quay'));
@@ -974,6 +994,29 @@ void main() {
     expect(jsonEncode(upstreamCalls[3]), isNot(contains('quay')));
     expect(jsonEncode(app.db.getReadingDataRecords('memories')),
         contains('I prefer concise explanations.'));
+    final stored = jsonDecode((await http.get(
+            Uri.parse('$baseUrl/api/ai/sessions'), headers: headers)).body)
+        ['sessions'].singleWhere((s) => s['id'] == 'book-worker');
+    final follow = {
+      'sessionId': stored['id'],
+      'messageId': stored['messages'].last['id'],
+      'revision': stored['revision'],
+      'followUpDefault': true,
+      'followUpEffort': 'high',
+      'followUpTarget': jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai']),
+    };
+    final unavailable = await post('ai/turn-assistance',
+        {...follow, 'followUp': '["worker","worker"]'});
+    expect(jsonDecode(unavailable.body)['unavailable'], ['followUp'],
+        reason: unavailable.body);
+    expect(requests, hasLength(n + 4));
+    replies.add(sse('["What next?"]'));
+    final suggested = await post('ai/turn-assistance',
+        {...follow, 'followUp': '["worker","review"]'});
+    expect(jsonDecode(suggested.body)['suggestions'], ['What next?'],
+        reason: suggested.body);
+    expect(requests.last['model'], 'review');
+    expect(requests.last['reasoning_effort'], 'medium');
     final extra = await saveTurn('book-additional', 'What is in another book?');
     final edition = {
       'bookKey': otherKey,
@@ -1059,7 +1102,13 @@ void main() {
     expect(requests, hasLength(beforeNotes + 2));
     final compact = await saveTurn('to-compact', 'protected new question');
     replies.add(sse('earlier conversation'));
-    final summary = await post('ai/compress', {...compact, 'tip': 2});
+    final summary = await post('ai/compress', {
+      ...compact,
+      'tip': 2,
+      'settings': {'route': 'default', 'effort': 'high'},
+    });
+    expect(requests.last['model'], 'review', reason: summary.body);
+    expect(requests.last['reasoning_effort'], 'low');
     expect(jsonDecode(summary.body)['throughId'], 'assistant1',
         reason: summary.body);
     expect(
@@ -1082,6 +1131,7 @@ void main() {
     final webGrant = {
       'webSearch': endpoint,
       'webAgent': worker,
+      'webDefault': true,
       'webTarget':
           jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai'])
     };
@@ -1187,6 +1237,7 @@ void main() {
     expect(requests[beforeWeb + 1],
         {'query': 'public bibliography', 'max_results': 5});
     expect(requests[beforeWeb + 2]['model'], 'review');
+    expect(requests[beforeWeb + 2]['reasoning_effort'], 'high');
     expect(requests[beforeWeb + 2].containsKey('tools'), false);
     expect(jsonEncode(requests[beforeWeb + 2]),
         isNot(contains('private earlier turn')));

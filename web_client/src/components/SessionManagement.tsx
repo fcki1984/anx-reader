@@ -1,3 +1,4 @@
+import { notify } from './Notifications';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { libraryStorageKey, requestJson } from '../api/client';
@@ -72,7 +73,7 @@ export function SessionManagement({
       });
       if (library !== libraryStorageKey('chat-maintenance')) return;
       onRemoved(targets.map((t) => t.id));
-      setStatus(`已清理 ${count} 条普通对话。`);
+      notify(`已清理 ${count} 条普通对话。`);
     } catch {
       setStatus('未确认清理结果，请刷新列表后重新核对。');
     } finally {
@@ -127,7 +128,7 @@ export function SessionManagement({
 }
 
 export function chatMarkdown(session: AiSession, path: AiChatMessage[], book?: Pick<CloudBook, 'title'> & {author?: string}) {
-  const title = session.customTitle || session.title || 'AI伴读对话';
+  const title = session.customTitle || session.title || 'AI 对话';
   const lines = [
     `# ${title}`,
     '',
@@ -135,7 +136,7 @@ export function chatMarkdown(session: AiSession, path: AiChatMessage[], book?: P
       ? `> 关联书籍：《${book.title}》${book.author ? ` — ${book.author}` : ''}`
       : session.bookKey
         ? '> 关联书籍暂不可用'
-        : '> 全局 AI 伴读',
+        : '> 全局 AI 对话',
   ];
   const tags = chatTags(session);
   if (tags.length) lines.push('> 标签：' + tags.join('、'));
@@ -143,7 +144,7 @@ export function chatMarkdown(session: AiSession, path: AiChatMessage[], book?: P
   lines.push('');
   for (const m of path) {
     if (m.internal || m.role === 'system') continue;
-    lines.push(m.role === 'user' ? '## 读者提问' : '## AI 伴读回答', '');
+    lines.push(m.role === 'user' ? '## 读者提问' : '## AI 回答', '');
     if (m.model) lines.push('> 模型：' + m.model, '');
     if (m.images?.length) lines.push(`*[附图 ${m.images.length} 张，未嵌入文件]*`, '');
     if (m.missingImage) lines.push('*[原图不可用]*', '');

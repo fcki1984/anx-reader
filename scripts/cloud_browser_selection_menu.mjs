@@ -236,7 +236,7 @@ export async function checkSelection({ page, ready, choose, click, shot, notes, 
   assert.equal(scope, expected);
   await page.getByPlaceholder('替换为，留空即移除').fill('浪花');
   await button('保存规则').click();
-  await button('关闭参考书正文替换').waitFor({ state: 'hidden' });
+  await button('关闭参考书替换规则').waitFor({ state: 'hidden' });
   await ready(1);
   await page.waitForFunction(() =>
     document
@@ -303,7 +303,7 @@ export async function disableActionLabels(page, readerUrl) {
     if (new URL(request.url()).pathname.startsWith('/api/preferences/') && request.method() !== 'GET')
       settingsWrites.push(request.url());
   });
-  await page.goto(new URL('/settings', readerUrl).href);
+  await page.goto(new URL('/settings?section=appearance', readerUrl).href);
   const labels = page.getByLabel('选文操作标签', { exact: true });
   assert(await labels.isChecked());
   await labels.uncheck();

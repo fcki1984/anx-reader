@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/compaction_options.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
@@ -153,6 +155,95 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
+  });
+
+  test(
+      'existing opt-ins follow edits, chat overrides stay pinned, stops never revive hints',
+      () async {
+    const main = AiRoute(providerId: 'echo', model: 'm');
+    const other = AiRoute(providerId: 'echo', model: 'other');
+    const tasks = [
+      'bookAgent',
+      'webAgent',
+      'followUp',
+      'memory',
+      'compression'
+    ];
+    final ai = config['ai'];
+    final provider = ai['providers'][0];
+    provider['modelProtocols']['other'] = 'responses';
+    Map<String, dynamic> selections(String model) => {
+          for (final name in tasks)
+            name: {'id': 'echo', 'model': model, 'effort': 'high'},
+        };
+    ai['optionalModels'] = selections('other');
+    await choose({'ai'});
+    for (final name in tasks) {
+      expect(cloudOptionalRoute(name), isNull);
+    }
+    expect(SearchAgent.book.provider, isNull);
+    expect(MemoryBackground.enabled, isFalse);
+    expect(CompactionOptions.read().enabled, isNot(true));
+    expect(getAiRoute(AiScenario.followUp), isNull);
+    await SearchAgent.book.select(main);
+    await SearchAgent.web.select(main);
+    await MemoryBackground.configure(main, enabled: true);
+    await setAiRoute(AiScenario.followUp, main);
+    await const CompactionOptions(enabled: true, route: main).save();
+    await SearchAgent.book.selectFor('one', main);
+    await SearchAgent.web.selectFor('one', null, off: true);
+
+    Future<void> refresh(Map<String, dynamic> defaults) async {
+      ai['taskDefaults'] = defaults;
+      config['revision']++;
+      await CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true);
+    }
+
+    await refresh(selections('other'));
+    expect(SearchAgent.book.route, other);
+    expect(SearchAgent.web.route, other);
+    expect(SearchAgent.book.provider?.reasoningEffort, AiReasoningEffort.high);
+    expect(SearchAgent.book.routeFor('one'), main);
+    expect(SearchAgent.web.routeFor('one'), isNull);
+    expect(SearchAgent.web.routeFor('two'), other);
+    expect(MemoryBackground.enabled, isTrue);
+    expect(MemoryBackground.route, other);
+    expect(MemoryBackground.target?.reasoningEffort, AiReasoningEffort.high);
+    expect(CompactionOptions.read().enabled, isTrue);
+    expect(CompactionOptions.read().model(null)?.model, 'other');
+    expect(getAiRoute(AiScenario.followUp), other);
+    expect(getScenarioEffort(AiScenario.followUp), AiReasoningEffort.high);
+    await refresh(selections('m'));
+    expect(SearchAgent.book.routeFor('two'), main);
+    expect(MemoryBackground.route, main);
+    expect(CompactionOptions.read().model(null)?.model, 'm');
+    expect(getAiRoute(AiScenario.followUp), main);
+    await SearchAgent.web.select(null);
+    await refresh(selections('other'));
+    expect(SearchAgent.web.providerFor('two'), isNull);
+    await SearchAgent.web.select(cloudOptionalRoute('webAgent'));
+    expect(SearchAgent.book.routeFor('one'), main);
+    await SessionTools('one').followGlobal();
+    expect(SearchAgent.book.routeFor('one'), other);
+    expect(SearchAgent.web.routeFor('one'), other);
+    expect(SessionTools('one').web, isFalse);
+    await SearchAgent.book.selectFor('one', main);
+    provider['modelProtocols']['m'] = 'gemini';
+    await refresh(selections('other'));
+    expect(SearchAgent.book.providerFor('one'), isNull);
+    expect(SearchAgent.book.providerFor('two')?.model, 'other');
+    await refresh({for (final name in tasks) name: null});
+    expect(SearchAgent.book.route, isNull);
+    expect(SearchAgent.web.route, isNull);
+    expect(MemoryBackground.enabled, isFalse);
+    expect(MemoryBackground.target, isNull);
+    expect(CompactionOptions.read().enabled, isFalse);
+    expect(getAiRoute(AiScenario.followUp), isNull);
+    await refresh(selections('other'));
+    expect(MemoryBackground.enabled, isFalse);
+    expect(CompactionOptions.read().enabled, isFalse);
+    expect(getAiRoute(AiScenario.followUp), isNull);
+    expect(calls.every((c) => c.path == '/api/services/config'), isTrue);
   });
 
   test('only affected extra requests lose permission after a catalog change',

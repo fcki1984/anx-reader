@@ -198,7 +198,15 @@ function Preview({ item, close }: { item: Reference; close: () => void }) {
   );
 }
 
-export function ChatReferences({ refs, disabled }: { refs: References; disabled: boolean }) {
+export function ChatReferences({
+  refs,
+  disabled,
+  add,
+}: {
+  refs: References;
+  disabled: boolean;
+  add?: (picker: React.ReactNode, attached: boolean) => React.ReactNode;
+}) {
   const [picker, setPicker] = useState<string>();
   const [excerpt, setExcerpt] = useState('');
   useEffect(() => {
@@ -213,59 +221,67 @@ export function ChatReferences({ refs, disabled }: { refs: References; disabled:
     return () => document.removeEventListener('selectionchange', update);
   }, []);
   const [preview, setPreview] = useState<Reference>();
+  const pickerButton = (
+    <button
+      type="button"
+      className="flex shrink-0 items-center gap-1 py-1.5 text-[var(--anx-primary)]"
+      disabled={disabled}
+      onClick={(event) => {
+        event.currentTarget.closest('details')?.removeAttribute('open');
+        setPicker(refs.scope);
+      }}
+    >
+      <Quote size={15} />
+      添加引用
+    </button>
+  );
   return (
-    <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-2 overflow-x-auto px-3 py-1 text-xs">
-      <button
-        type="button"
-        className="flex shrink-0 items-center gap-1 py-1.5 text-[var(--anx-primary)]"
-        disabled={disabled}
-        onClick={() => setPicker(refs.scope)}
-      >
-        <Quote size={15} />
-        添加引用
-      </button>
-      {excerpt && (
-        <button
-          type="button"
-          disabled={disabled}
-          className="shrink-0 text-[var(--anx-primary)]"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const item = { label: '会话', text: excerpt };
-            if (![...refs.saved, ...refs.items].some((x) => referenceBlock(x) === referenceBlock(item))) {
-              refs.choose([...refs.items, item]);
-            }
-            document.getSelection()?.removeAllRanges();
-          }}
-        >
-          引用选中文字
-        </button>
-      )}
-      {[...refs.saved, ...refs.items].map((item) => {
-        const saved = refs.saved.includes(item);
-        return (
-          <div
-            key={referenceBlock(item)}
-            className="flex shrink-0 items-center rounded-full bg-[var(--anx-primary-container)] px-2 text-[var(--anx-on-primary-container)]"
-          >
-            <button type="button" className="flex items-center gap-1 py-1" onClick={() => setPreview(item)}>
-              {item.pin && <Pin size={14} />}
-              <span className="max-w-36 truncate">{item.label}</span>
-            </button>
-            <button
-              type="button"
-              className="p-1.5"
-              aria-label={saved ? '取消固定' : '移除引用'}
-              disabled={disabled}
-              onClick={() =>
-                saved ? refs.unpin(item.pin!) : refs.choose(refs.items.filter((x) => x !== item))
+    <div className="flex min-w-0 items-center text-xs">
+      {add ? add(pickerButton, !!(refs.saved.length || refs.items.length)) : pickerButton}
+      <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+        {excerpt && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="shrink-0 text-[var(--anx-primary)]"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const item = { label: '会话', text: excerpt };
+              if (![...refs.saved, ...refs.items].some((x) => referenceBlock(x) === referenceBlock(item))) {
+                refs.choose([...refs.items, item]);
               }
+              document.getSelection()?.removeAllRanges();
+            }}
+          >
+            引用选中文字
+          </button>
+        )}
+        {[...refs.saved, ...refs.items].map((item) => {
+          const saved = refs.saved.includes(item);
+          return (
+            <div
+              key={referenceBlock(item)}
+              className="flex shrink-0 items-center rounded-full bg-[var(--anx-primary-container)] px-2 text-[var(--anx-on-primary-container)]"
             >
-              <X size={14} />
-            </button>
-          </div>
-        );
-      })}
+              <button type="button" className="flex items-center gap-1 py-1" onClick={() => setPreview(item)}>
+                {item.pin && <Pin size={14} />}
+                <span className="max-w-36 truncate">{item.label}</span>
+              </button>
+              <button
+                type="button"
+                className="p-1.5"
+                aria-label={saved ? '取消固定' : '移除引用'}
+                disabled={disabled}
+                onClick={() =>
+                  saved ? refs.unpin(item.pin!) : refs.choose(refs.items.filter((x) => x !== item))
+                }
+              >
+                <X size={14} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
       {picker === refs.scope && !disabled && <Picker refs={refs} close={() => setPicker(undefined)} />}
       {preview && <Preview item={preview} close={() => setPreview(undefined)} />}
     </div>

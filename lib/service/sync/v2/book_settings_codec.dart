@@ -151,7 +151,7 @@ abstract final class BookSettingsCodec {
       if (!switch (field) {
         'mode' => const {'ltr', 'rtl', 'strip'}.contains(value),
         'layout' => const {'single', 'split', 'pair'}.contains(value),
-        'width' => value is int && value >= 60 && value <= 100,
+        'width' => value is int && value >= 20 && value <= 100,
         'trim' => value is bool,
         _ => false,
       }) {

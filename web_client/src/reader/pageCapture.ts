@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { waitForPdf } from './pdfData';
 
 export type PageSnapshot = { url: string; description: string };
 export type CapturePage = (signal: AbortSignal) => Promise<PageSnapshot>;
@@ -28,7 +29,7 @@ export async function capturePdfPage(
   rotation: number,
   signal: AbortSignal,
 ): Promise<PageSnapshot> {
-  const page = await doc.getPage(pageNumber);
+  const page = await waitForPdf(doc, doc.getPage(pageNumber));
   signal.throwIfAborted();
   const turns = (rotation + page.rotate) % 360;
   const base = page.getViewport({ scale: 1, rotation: turns });
@@ -39,7 +40,7 @@ export async function capturePdfPage(
   const cancel = () => task.cancel();
   signal.addEventListener('abort', cancel);
   try {
-    await task.promise;
+    await waitForPdf(doc, task.promise);
     signal.throwIfAborted();
     return snapshot(canvas, `PDF 第 ${pageNumber} 页整页原图，含屏幕外的页边和正文，不含阅读批注。`);
   } finally {

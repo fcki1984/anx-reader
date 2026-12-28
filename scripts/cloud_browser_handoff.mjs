@@ -89,6 +89,12 @@ export async function handoff(a, waitFor, screenshot, network) {
       downloadThroughput: -1,
       uploadThroughput: -1,
     });
+  await a.run(`(() => {
+    window.syncNotices = [];
+    window.addEventListener('anx:notice', (event) => {
+      if (event.detail.label === '查看详情') window.syncNotices.push(event.detail.message);
+    });
+  })()`);
   await offline(true);
   await waitFor(() => a.run('!navigator.onLine'));
   await enter('网页离线想法');
@@ -114,17 +120,43 @@ export async function handoff(a, waitFor, screenshot, network) {
     .reduce((n, r) => n + r.body.deltaSeconds, 0);
   assert(seconds >= 5);
   console.log('PASS offline foreground reading saved', seconds, 'seconds before reload');
-  await waitFor(async () => (await a.text()).includes('条待同步'));
-  await waitFor(async () => (await a.text()).includes('3 条待同步'));
-  assert(
+  assert.doesNotMatch(await a.text(), /待同步|正在重新连接云端|查看详情|云端位置已更新/);
+  assert.deepEqual(await a.run('window.syncNotices'), []);
+  assert.equal(
     await a.run(
-      `document.querySelector('[aria-label="待同步修改"]').getBoundingClientRect().bottom <= document.querySelector('aside').getBoundingClientRect().top`,
+      `document.querySelectorAll('[aria-label="待同步修改"],dialog[aria-label="同步详情"]').length`,
     ),
+    0,
   );
+  assert.equal(await a.run('document.querySelector("form textarea").value'), '保留我的草稿');
   await screenshot(a, 'cloud-pending');
-  await button('3 条待同步');
+  await a.run(`document.querySelector('[aria-label="关闭想法面板"]').click()`);
+  await a.run(`document.querySelector('[aria-label="返回书架"]').click()`);
+  await waitFor(() => a.run(`!!document.querySelector('.anx-home [data-reading-alert="warning"]')`));
+  await waitFor(() => a.run(`document.querySelector('[role="status"]')?.innerText.includes('查看详情')`));
+  assert.doesNotMatch(await a.text(), /条待同步/);
+  await screenshot(a, 'cloud-offline-shelf');
+  const point = await a.run(`(() => {
+    const alert = document.querySelector('.anx-home [data-reading-alert="warning"]');
+    const rect = alert.getBoundingClientRect();
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    return alert.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+  })()`);
+  assert(point, 'the shelf alert must be visible and clickable');
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await a.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+  const detail = `document.querySelector('dialog[open][aria-label="同步详情"]')?.innerText`;
+  await waitFor(() => a.run(`${detail}?.includes("${pending.length} 条待同步")`));
+  const queued = await a.run(detail);
+  for (const label of ['网页离线想法', '进度', '时长']) assert(queued.includes(label));
   await screenshot(a, 'cloud-queue');
+  assert.deepEqual(await a.run('window.syncNotices'), ['正在重新连接云端']);
+  await a.run(`document.querySelector('[aria-label="关闭同步详情"]').click()`);
+  console.log('PASS offline reader stays clear, closing the book exposes the queue via the shelf alert');
   await offline(false);
+  await button('合成行记');
+  await waitFor(() => visible('网页新想法'));
   // Page.reload can acknowledge before the old reader iframe is detached.
   const previous = await a.run('performance.timeOrigin');
   await a.send('Page.reload', { ignoreCache: true });
@@ -142,6 +174,7 @@ export async function handoff(a, waitFor, screenshot, network) {
   await waitFor(() => api(`api.listBookNotes(${key}).then(x=>x.notes.length===1)`));
   await api('outbox.flush()');
   await waitFor(() => api('outbox.pending().length===0'));
+  assert.doesNotMatch(await a.text(), /待同步|正在重新连接云端|查看详情|云端位置已更新/);
   assert.equal((await api(`api.listBookNotes(${key})`)).notes.length, 1);
   assert.equal((await api(`api.getBook(${key})`)).totalReadingSeconds, seconds);
   await enter('网页第二条想法');

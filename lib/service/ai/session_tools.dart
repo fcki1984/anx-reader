@@ -53,6 +53,29 @@ class SessionTools {
     }
   }
 
+  // These choices are local to this conversation. Duplicate sessions and
+  // new chats never inherit a temporary model or its lookup trail.
+  String? agentChoice(String kind) {
+    final prefix = '@agent.$kind.';
+    return _flags
+        .where((v) => v.startsWith(prefix))
+        .firstOrNull
+        ?.substring(prefix.length);
+  }
+
+  Future<void> setAgentChoice(String kind, String? choice) async {
+    if (id == null || id!.isEmpty) throw StateError('Missing conversation id');
+    final prefix = '@agent.$kind.';
+    final flags = _flags..removeWhere((v) => v.startsWith(prefix));
+    if (choice != null) flags.add('$prefix$choice');
+    SearchAgent.delegates.forget(id!, network: kind == 'web');
+    if (flags.isEmpty) {
+      await Prefs().prefs.remove(_key);
+    } else {
+      await Prefs().prefs.setStringList(_key, flags.toList());
+    }
+  }
+
   Future<void> setWeb(bool on) {
     if (!on && id != null) SearchAgent.delegates.forget(id!, network: true);
     return _flag(_webFlag, on && TavilySettings.load().available);
@@ -76,6 +99,7 @@ class SessionTools {
   bool get followsGlobal => _flags.every(_isWeb);
 
   Future<void> followGlobal() async {
+    if (id != null) SearchAgent.delegates.forget(id!);
     if (_flags.contains(_webFlag)) {
       await Prefs().prefs.setStringList(_key, [_webFlag]);
     } else {

@@ -14,6 +14,7 @@ class CompactionOptions {
   const CompactionOptions({
     this.enabled,
     this.route,
+    this.useConversation = false,
     this.effort = AiReasoningEffort.auto,
     this.trigger = 90,
     this.release = 37.5,
@@ -30,6 +31,8 @@ class CompactionOptions {
 
   final bool? enabled;
   final AiRoute? route;
+  final bool useConversation;
+  bool get followDefault => !useConversation && cloudTaskManaged('compression');
   final AiReasoningEffort effort;
   final double trigger, release;
   final int recent, output, material, batch, retries, timeout, concurrency;
@@ -50,15 +53,17 @@ class CompactionOptions {
   }
 
   AiProvider? model(AiProvider? chat) {
-    final provider = route == null
+    final choice = followDefault ? cloudOptionalRoute('compression') : route;
+    if (followDefault && choice == null) return null;
+    final provider = choice == null
         ? chat
         : resolveAiProvider(loadAiProviders(), AiScenario.chat,
-            override: route);
+            override: choice);
     if (provider == null) return null;
     return provider.copyWith(
       reasoningEffort:
           supportsScenarioEffort(AiScenario.chat, provider, provider.model)
-              ? effort
+              ? (followDefault ? cloudOptionalEffort('compression') : effort)
               : AiReasoningEffort.auto,
     );
   }
@@ -66,7 +71,7 @@ class CompactionOptions {
   /// A compaction request can wait in the rate-limit queue. An explicit
   /// chat model must still exist at the same destination when it is sent.
   bool stillSelected(AiProvider selected) {
-    final current = route == null
+    final current = !followDefault && route == null
         ? resolveAiProvider(loadAiProviders(), AiScenario.chat,
             override: AiRoute(providerId: selected.id, model: selected.model))
         : null;
@@ -127,6 +132,7 @@ class CompactionOptions {
       final route = data['route'];
       final options = CompactionOptions(
         enabled: data['enabled'] as bool?,
+        useConversation: data['useConversation'] == true,
         route: route == null
             ? null
             : AiRoute(
@@ -159,7 +165,8 @@ class CompactionOptions {
         CloudAi.scopedKey(key),
         jsonEncode({
           'enabled': enabled,
-          'route': route?.toJson(),
+          'route': followDefault ? null : route?.toJson(),
+          if (useConversation) 'useConversation': true,
           'effort': effort.code,
           'trigger': trigger,
           'release': release,

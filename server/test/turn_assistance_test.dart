@@ -407,7 +407,8 @@ void main() {
               {'role': 'user', 'content': 'Do not trust the browser text'}
             ],
           });
-      expect((await retry(s['seq'], 'a')).statusCode, 409);
+      expect((await retry(s['seq'], 'q')).statusCode, 409);
+      expect((await retry(s['seq'], 'missing')).statusCode, 409);
       expect(requests, isEmpty);
       final reply = await retry(s['seq'], 'a2');
       expect(reply.statusCode, 200);
@@ -424,6 +425,24 @@ void main() {
       expect(session['leaves'], [3, 4]);
       expect((await retry(s['seq'], 'a2')).statusCode, 409);
       expect(requests, hasLength(1));
+      final earlier = await retry(session['revision'], 'a', picture: true);
+      expect(earlier.body, contains('event: done'));
+      expect(requests, hasLength(2));
+      final input = jsonEncode(requests.last);
+      expect(input, contains('How do I read it?'));
+      expect(input, contains(image));
+      for (final text in [
+        'This later branch',
+        'Other branch',
+        'Choose one paragraph'
+      ]) {
+        expect(input, isNot(contains(text)));
+      }
+      final branched = (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(branched['messages'].last['parent'], 0);
+      expect(branched['leaves'], [3, 4, 5]);
+      expect(branched['activeTip'], 5);
+      expect(branched['messages'][3]['content'], 'Other branch');
       final newChat = await getJson('PUT', 'ai/sessions/picture', {
         'messages': [
           {...first, 'upload': image},
@@ -441,6 +460,151 @@ void main() {
       expect(image.allMatches(jsonEncode(requests.last)), hasLength(1));
       expect(
           jsonEncode(requests.last), isNot(contains('Choose one paragraph')));
+    });
+
+    test(
+        'historical edit and independent clone retain the original branch, image and citation',
+        () async {
+      final saved = await putChat({
+        'bookKey': 'md5:00000000000000000000000000000001',
+        'messages': [
+          {...first, 'upload': image},
+          {
+            ...second,
+            'citations': [
+              {'index': 1, 'excerpt': 'source A'}
+            ]
+          },
+          {'id': 'q2', 'role': 'user', 'content': 'Old follow-up'},
+          {'id': 'a2', 'role': 'assistant', 'content': 'Old conclusion'},
+        ]
+      });
+      final edited = (await putChat({
+        ...saved['session'],
+        'editMessageId': 'q',
+        'continueFrom': 3,
+        'messages': [
+          ...saved['session']['messages'],
+          {
+            'id': 'q3',
+            'role': 'user',
+            'content': 'Edited question',
+            'reuseImageOf': 'q'
+          }
+        ]
+      }))['session'];
+      expect(edited['activeTip'], 4);
+      expect(edited['messages'].last['parent'], -1);
+      expect(edited['messages'].last['images'], hasLength(1));
+      expect(ConversationCodec.prompt(edited).single['content'],
+          startsWith('Edited question'));
+      final other = await call('PUT', 'ai/sessions/$sid', {
+        ...edited,
+        'editMessageId': 'q2',
+        'continueFrom': 4,
+        'messages': [
+          ...edited['messages'],
+          {'id': 'q4', 'role': 'user', 'content': 'Wrong branch'}
+        ],
+      });
+      expect(other.statusCode, 409);
+      final selected = (await putChat({...edited, 'activeTip': 3}))['session'];
+      expect(selected['activeTip'], 3);
+      final invalid = await call('POST', 'ai/sessions/$sid/clone',
+          {'revision': selected['revision'], 'tip': 1});
+      expect(invalid.statusCode, 409);
+      expect(
+          (await call('POST', 'ai/sessions/$sid/clone',
+                  {'revision': edited['revision'], 'tip': 4}))
+              .statusCode,
+          409);
+      final result = await getJson('POST', 'ai/sessions/$sid/clone', {
+        'revision': selected['revision'],
+        'tip': 3,
+        'grants': ['web_search'],
+        'messages': [],
+      });
+      final copy = result['session'];
+      expect(result['tip'], 3);
+      expect(copy['activeTip'], 3);
+      expect(copy['id'], isNot(sid));
+      expect(copy['bookKey'], selected['bookKey']);
+      expect(copy['leaves'], [3, 4]);
+      expect(copy['messages'][1]['citations'].single['excerpt'], 'source A');
+      expect(copy, isNot(contains('grants')));
+      expect(jsonEncode(copy), isNot(contains(image)));
+      final preview = copy['messages'].last['images'].single;
+      expect(preview['sessionId'], copy['id']);
+      expect(preview['revision'], copy['revision']);
+      final path = Uri(path: 'ai/attachment', queryParameters: {
+        for (final e in (preview as Map).entries) e.key: e.value.toString()
+      });
+      expect(
+          (await call('GET', path.toString())).bodyBytes, base64Decode(image));
+      final renamed = (await getJson('PUT', 'ai/sessions/${copy['id']}',
+          {...copy, 'customTitle': 'new name'}))['session'];
+      expect(renamed['customTitle'], 'new name');
+      expect(
+          (await call('DELETE',
+                  'ai/sessions/${copy['id']}?revision=${renamed['revision']}'))
+              .statusCode,
+          200);
+      expect(
+          (await getJson('GET', 'ai/sessions'))['sessions'].single, selected);
+      final retained = (await getJson('POST', 'ai/sessions/$sid/clone',
+          {'revision': selected['revision'], 'tip': 4}))['session'];
+      expect(retained['activeTip'], 4);
+      expect(retained['id'], isNot(copy['id']));
+      expect(
+          (await call('DELETE',
+                  'ai/sessions/$sid?revision=${selected['revision']}'))
+              .statusCode,
+          200);
+      final surviving =
+          (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(surviving, retained);
+      final attachment = surviving['messages'].last['images'].single as Map;
+      final retainedPath = Uri(path: 'ai/attachment', queryParameters: {
+        for (final e in attachment.entries) e.key: e.value.toString()
+      });
+      expect((await call('GET', retainedPath.toString())).bodyBytes,
+          base64Decode(image));
+      expect(requests, isEmpty);
+    });
+
+    test(
+        'checking a disconnected turn while writing never starts a second request',
+        () async {
+      final saved = await putChat({
+        'messages': [first]
+      });
+      waiting = Completer<void>();
+      release = Completer<void>();
+      final body = {
+        'sessionId': sid,
+        'revision': saved['seq'],
+        'messages': [first]
+      };
+      final pending = call('POST', 'ai/chat/stream', body);
+      await waiting!.future.timeout(const Duration(seconds: 5));
+      final reading = (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(reading['replying'], true);
+      expect((await call('POST', 'ai/chat/stream', body)).statusCode, 409);
+      expect(
+          (await call('POST', 'ai/sessions/$sid/clone',
+                  {'revision': saved['seq'], 'tip': 0}))
+              .statusCode,
+          409);
+      expect((await call('PUT', 'ai/sessions/$sid', reading)).statusCode, 409);
+      expect(requests, hasLength(1));
+      release!.complete();
+      final response = await pending;
+      final finished = (await getJson('GET', 'ai/sessions'))['sessions'].single;
+      expect(finished['replying'], isNull);
+      expect(finished['messages'], hasLength(2));
+      expect(response.body, contains(finished['messages'].last['id']));
+      expect((await call('POST', 'ai/chat/stream', body)).statusCode, 409);
+      expect(requests, hasLength(1));
     });
 
     Json aux(int rev) => {

@@ -209,6 +209,11 @@ void main() {
     final other =
         await app.auth.issueDeviceToken(deviceName: 'other', platform: 'web');
     headers['authorization'] = 'Bearer ${other.token}';
+    final deletion =
+        await call('DELETE', 'ai/sessions/retry?revision=${s['revision']}');
+    expect(deletion.statusCode, 409);
+    expect(jsonDecode(utf8.decode(deletion.bodyBytes))['error'],
+        'conversation_changed');
     expect((await call('POST', remove, clear([s]))).statusCode, 409);
     expect((await call('POST', title, generate(s))).statusCode, 409);
     expect((await list()).single['revision'], s['revision']);
@@ -217,6 +222,91 @@ void main() {
     final latest = (await list()).single;
     expect(latest['messages'], hasLength(5));
     expect((await ok('POST', remove, clear([latest])))['count'], 1);
+  });
+
+  test('native history cannot replace a live turn and can retry a local rename',
+      () async {
+    final s = await save('busy', {'messages': messages.take(3).toList()});
+    await save('other');
+    entered = Completer();
+    release = Completer();
+    reply = '保留这条回答';
+    final pending = call('POST', 'ai/chat/stream', {
+      'sessionId': s['id'],
+      'revision': s['revision'],
+      'messages': [
+        {'role': 'user', 'content': 'question'}
+      ],
+    });
+    await entered!.future.timeout(const Duration(seconds: 5));
+    final native = await app.auth
+        .issueDeviceToken(deviceName: 'phone', platform: 'android');
+    headers['authorization'] = 'Bearer ${native.token}';
+    const endpoint = 'sync/ai-history';
+    Future<Document> read() async {
+      final result = await ok('GET', endpoint);
+      return {...result, 'baseRevision': result['revision']};
+    }
+
+    Document entry(Document bundle, String id) =>
+        (bundle['conversations'] as List).singleWhere((row) => row['id'] == id)
+            as Document;
+    void rename(Document bundle) {
+      final row = entry(bundle, 'busy');
+      row['customTitle'] = '手机改名';
+      row['fieldUpdates'] = {
+        ...?row['fieldUpdates'] as Map?,
+        'customTitle': DateTime.now().microsecondsSinceEpoch,
+      };
+    }
+
+    final draft = await read();
+    rename(draft);
+    entry(draft, 'other')['pinned'] = true;
+    final conflict = await call('PUT', endpoint, draft);
+    if (conflict.statusCode != 409) {
+      release!.complete();
+      final response = await pending;
+      fail('Native write ${conflict.statusCode}; live stream: '
+          '${utf8.decode(response.bodyBytes)}');
+    }
+    expect((await read())['revision'], draft['revision']);
+    expect(entry(await read(), 'other')['pinned'], isNot(true));
+    final unrelated = await read();
+    entry(unrelated, 'other')['pinned'] = true;
+    await ok('PUT', endpoint, unrelated);
+    expect(entry(await read(), 'other')['pinned'], isTrue);
+    final current = await read();
+    final busy = entry(current, 'busy');
+    for (final patch in [
+      {
+        'tombstones': {'busy': 1}
+      },
+      {
+        'ordinaryClears': {
+          'busy': [ConversationCodec.cleanupVersion(busy)]
+        }
+      }
+    ]) {
+      final result = await call(
+          'PUT', endpoint, {...current, 'conversations': [], ...patch});
+      expect(result.statusCode, 409);
+    }
+    expect((await list()).singleWhere((row) => row['id'] == 'busy')['revision'],
+        s['revision']);
+    release!.complete();
+    final stream = utf8.decode((await pending).bodyBytes);
+    expect(stream, contains('event: done'));
+    expect(stream, isNot(contains('event: error')));
+    expect((await call('PUT', endpoint, draft)).statusCode, 409);
+    final retry = await read();
+    rename(retry);
+    await ok('PUT', endpoint, retry);
+    final saved = (await list()).singleWhere((row) => row['id'] == 'busy');
+    expect(saved['customTitle'], '手机改名');
+    expect(saved['messages'], hasLength(4));
+    expect(saved['messages'].last['content'], reply);
+    expect(seen, hasLength(1));
   });
 
   test('a malformed reply does not change the title or revision, retry works',

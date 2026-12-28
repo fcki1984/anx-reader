@@ -77,11 +77,12 @@ try {
   const notes = await review(phone, '笔记');
   await notes.getByText('使用版本 2').click();
   await notes.waitFor({ state: 'hidden' });
-  await desktop.getByRole('button', { name: '阅读', exact: true }).click();
+  await desktop.getByRole('button', { name: '高级', exact: true }).click();
+  await desktop.getByRole('button', { name: '替换规则', exact: true }).click();
   await desktop.getByText('核对规则版本', { exact: true }).click();
   await desktop.getByText('使用版本 1', { exact: true }).click();
   await desktop.getByText('核对规则版本', { exact: true }).waitFor({ state: 'hidden' });
-  console.log('PASS notes on a narrow screen and replacement rule from Reading settings');
+  console.log('PASS notes on a narrow screen and replacement rule from Advanced settings');
   await desktop.goto(origin + '/read/' + encodeURIComponent(book));
   await desktop.getByTitle('阅读设置', { exact: true }).click();
   const perBook = await review(desktop, '本书');
@@ -116,7 +117,7 @@ try {
   await side.getByRole('button', { name: '伴读角色', exact: true }).click();
   await pick('角色', '内容乙');
   await side.getByText('内容乙', { exact: true }).waitFor();
-  await side.getByRole('button', { name: '个人记忆', exact: true }).click();
+  await side.getByRole('button', { name: '记忆库', exact: true }).click();
   await pick('记忆', '已删除');
   assert.equal(await phone.getByText('阅读偏好甲').count(), 0);
   await phone.reload();

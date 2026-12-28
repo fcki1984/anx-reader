@@ -54,7 +54,7 @@ export const sceneOff = (scene: AiScene) =>
   '本浏览器已关闭' +
   (sceneLabels[scene].startsWith('AI') ? ' ' : '') +
   sceneLabels[scene] +
-  '，可在「设置 → AI」恢复。';
+  '，可在「设置 → AI 设置 → 按场景指定模型」恢复。';
 export function requireScene(scene: AiScene) {
   if (!sceneEnabled(scene)) throw new ApiError(403, 'scene_disabled', sceneOff(scene));
 }

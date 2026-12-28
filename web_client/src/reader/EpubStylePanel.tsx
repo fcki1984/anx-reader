@@ -1,3 +1,4 @@
+import { fontFormats } from '../theme/fonts';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReadingMarks, markColors } from './useReadingMarks';
 import { ReadingInfoSettings } from './ReadingInfo';
@@ -100,9 +101,13 @@ export function EpubStylePanel() {
 export function StyleControls({
   style,
   onClose,
+  fontLoadStatus = 'ready',
+  onRetryFont,
 }: {
   style: ReturnType<typeof useEpubStyle>;
   onClose?: () => void;
+  fontLoadStatus?: 'ready' | 'loading' | 'error';
+  onRetryFont?: () => void;
 }) {
   const { cfg, change, fontOptions, fontError, images, error, loaded, flush } = style;
   const { tokens, prefs } = useAnxTheme();
@@ -140,7 +145,7 @@ export function StyleControls({
         aria-label={kind === 'font' ? '上传字体' : '上传背景'}
         className="sr-only"
         type="file"
-        accept={kind === 'font' ? '.ttf,.otf,.woff,.woff2' : '.jpg,.jpeg,.png,.webp'}
+        accept={kind === 'font' ? fontFormats : '.jpg,.jpeg,.png,.webp'}
         onChange={async (e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
@@ -335,7 +340,19 @@ export function StyleControls({
             </select>
             {upload('font')}
           </div>
-          {fontError && <p>读取字体失败。</p>}
+          {fontLoadStatus === 'loading' && <p role="status">正在加载字体，正文暂用上次成功的字体。</p>}
+          {fontLoadStatus === 'error' && (
+            <div role="alert" className="flex items-center gap-2 text-sm">
+              <span>字体加载失败，正文继续使用上次成功的字体。</span>
+              <button type="button" className={action} onClick={onRetryFont}>重试</button>
+            </div>
+          )}
+          {fontError && (
+            <p role="alert">
+              字体列表读取失败。
+              <button type="button" className={action} onClick={style.reloadFonts}>重试</button>
+            </p>
+          )}
           <label className="flex items-center gap-2">
             <input
               type="checkbox"

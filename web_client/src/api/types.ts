@@ -113,6 +113,7 @@ export interface AuthMe {
 }
 
 export interface SyncChangeItem {
+  kind?: string;
   sessionId?: string;
   progressHlc?:string;
   sourceTab?: string;
@@ -197,6 +198,7 @@ export interface SearchHit {
   locator: string;
   snippet: SearchSnippet;
   fileSha256?: string | null;
+  coverSha256?: string | null;
   format?: string | null;
   preview?: string;
   sectionIndex: number;
@@ -332,7 +334,7 @@ export interface TtsServiceConfig {
 
 export type AiScene = 'chat' | 'inline' | 'translate' | 'ocr' | 'title';
 export type OptionalTask = 'bookAgent' | 'webAgent' | 'followUp' | 'memory' | 'compression';
-export type OptionalModels = Partial<Record<OptionalTask, { id: string; model: string; effort?: string }>>;
+export type OptionalModels = Partial<Record<OptionalTask, { id: string; model: string; effort?: string } | null>>;
 export type SceneRoutes = Partial<Record<AiScene, { id: string; model: string } | null>>;
 export interface CloudServicesConfig {
   revision?: number;
@@ -344,7 +346,9 @@ export interface CloudServicesConfig {
     rpm?: number;
     scenes?: SceneRoutes;
     routes?: SceneRoutes;
+    /** Historical picker hints are never a route or an authorization. */
     optionalModels?: OptionalModels;
+    taskDefaults?: OptionalModels;
     efforts?: Partial<Record<AiScene, string>>;
     providers: AiProviderConfig[];
   };
@@ -417,6 +421,9 @@ export interface AiSession {
   modelEndpoint?: string;
   leaves?: number[];
   continueFrom?: number;
+  activeTip?: number;
+  replying?: boolean;
+  editMessageId?: string;
   customTags?: string[];
   generatedTags?: string[];
   id: string;

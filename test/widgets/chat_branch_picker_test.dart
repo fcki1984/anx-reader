@@ -28,6 +28,13 @@ class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
   _History(AiChatHistoryEntry item) : super(AsyncData([item]));
   void sync(AiChatHistoryEntry item) => state = AsyncData([item]);
   @override
+  Future<bool> setActiveTip(String id, String version) async {
+    final entry = findById(id)!;
+    sync(entry.copyWith(activeTip: entry.messageVersions.indexOf(version)));
+    return true;
+  }
+
+  @override
   AiChatHistoryEntry? findById(String id) =>
       state.requireValue.where((entry) => entry.id == id).firstOrNull;
   @override
@@ -161,6 +168,20 @@ void main() {
     expect(find.byType(InputChip), findsOneWidget);
     expect(find.text('再谈谈岸上的人。'), findsOneWidget);
     await _save(t, 'branch-selected');
+    final earlier = find.byKey(const ValueKey('regenerate-answer-1'));
+    expect(earlier, findsOneWidget);
+    final edit = find.byKey(const ValueKey('edit-question-0'));
+    await t.ensureVisible(edit);
+    await t.tap(edit);
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text,
+        '渡口在这一章有什么含义？');
+    final editing = find.byKey(const ValueKey('chat-editing-question'));
+    t.widget<InputChip>(editing).onDeleted!();
+    await t.pumpAndSettle();
+    expect(editing, findsNothing);
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text,
+        '再谈谈岸上的人。');
     final reordered = entry.copyWith(messages: [
       entry.messages.first,
       entry.messages.last,

@@ -243,7 +243,8 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
     await act(async () => {
       target.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    const write = save.mock.calls[0][1];
+    expect(save.mock.calls[0][1]).toMatchObject({ revision: 42, activeTip: 2 });
+    const write = save.mock.calls[1][1];
     expect(write.continueFrom).toBe(2);
     expect(write.messages).toHaveLength(5);
     expect(stream.mock.calls[0][0].messages).toEqual([

@@ -206,7 +206,7 @@ try {
     },
     headers,
   );
-  await tab('AI');
+  await tab('AI 对话');
   const input = page.getByTestId('ai-chat-input');
   await input.fill('旧会话问题');
   await page.getByTestId('ai-chat-send-btn').click();
@@ -240,7 +240,8 @@ try {
     const { stagePassage, stagedPassages } = await import('/src/reader/noteReference.ts');
     stagePassage({ ...stagedPassages()[0], bookKey: 'other', bookTitle: '另一本书', content: '不同的选文' });
   });
-  await page.getByTitle('AI 伴读', { exact: true }).click();
+  await page.getByTitle('AI 对话', { exact: true }).click();
+  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
   await button('添加引用').click();
   const picker = page.getByRole('dialog', { name: '添加引用' });
   const choose = (text) => picker.locator('label').filter({ hasText: text }).locator('input').check();
@@ -260,6 +261,7 @@ try {
   await picker.getByLabel(/固定在本会话/).check();
   await snap('picker');
   await button('确认 · 4').click();
+  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
   await button('添加引用').click();
   await choose('不同的选文');
   assert.equal(await picker.getByLabel(/固定在本会话/).isChecked(), false);
@@ -303,6 +305,7 @@ try {
     });
   await button('引用选中文字').click();
   await button('移除引用').click();
+  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
   await button('添加引用').click();
   await button('会话').click();
   await picker.getByText('已固定到本会话').first().waitFor();
@@ -312,6 +315,7 @@ try {
   await send.click();
   await page.locator('[data-chat-answer]').getByText('合成答复第3次', { exact: true }).waitFor();
   assert.equal(hits[2].messages.at(-1).content, '下一轮');
+  await page.locator('summary[aria-label="会话菜单"]').click();
   await button('压缩上下文').click();
   await button('立即压缩').click();
   await page.getByText('已压缩当前分支的早期对话，历史原文已保留。').waitFor();

@@ -12,12 +12,11 @@ abstract final class PdfTools {
   static int _active = 0;
 
   static Future<Uint8List> _run(String command, List<String> args,
-      {int limit = 12 << 20, Uint8List? input}) async {
+      {int limit = 12 << 20}) async {
     if (_active >= 4) throw const PdfBusy();
     _active++;
     try {
-      final process = await Process.start(command, args,
-          environment: {'OMP_THREAD_LIMIT': '1'});
+      final process = await Process.start(command, args);
       final timer = Timer(const Duration(seconds: 45),
           () => process.kill(ProcessSignal.sigkill));
       final errors = process.stderr.drain<void>();
@@ -30,7 +29,6 @@ abstract final class PdfTools {
           }
           output.add(chunk);
         });
-        if (input != null) process.stdin.add(input);
         await Future.wait(
             [read, process.stdin.close().then<void>((_) {}), errors]);
         if (await process.exitCode != 0)
@@ -114,6 +112,9 @@ abstract final class PdfTools {
       String path, int page, List<double>? area,
       {Future<List<OcrLine>> Function(Uint8List)? external,
       Future<List<OcrLine>> Function(Uint8List)? localPpm}) async {
+    if ((external == null) == (localPpm == null)) {
+      throw ArgumentError('Choose exactly one OCR engine');
+    }
     // Crop before OCR. P6 is an uncompressed, row-major RGB raster from
     // pdftoppm. Never accept a client-supplied raster or tool arguments.
     final rgb = await _render(path, page, 1920);
@@ -142,57 +143,7 @@ abstract final class PdfTools {
     // It has no document metadata or hidden pixels outside the region.
     final raster = _Raster(input, x, y, width, height, w, h);
     if (localPpm != null) return raster.mapLines(await localPpm(input));
-    if (external != null) {
-      final result = await external(await raster.png());
-      return raster.mapLines(result);
-    }
-    final result = await _run(
-        'tesseract',
-        [
-          'stdin',
-          'stdout',
-          '-l',
-          'chi_sim+chi_tra+eng',
-          '--psm',
-          area == null ? '3' : '6',
-          'tsv'
-        ],
-        input: input,
-        limit: 2 << 20);
-    final lines = <Map<String, dynamic>>[];
-    Map<String, dynamic>? line;
-    for (final raw in const LineSplitter().convert(utf8.decode(result))) {
-      final fields = raw.split('\t');
-      if (fields.length < 12) continue;
-      if (fields[0] == '4') {
-        final left = int.parse(fields[6]), top = int.parse(fields[7]);
-        line = {
-          'text': '',
-          'box': [
-            left / width,
-            top / height,
-            (left + int.parse(fields[8])) / width,
-            (top + int.parse(fields[9])) / height
-          ]
-        };
-        lines.add(line);
-      } else if (fields[0] == '5' && line != null) {
-        final word = fields[11].trim();
-        if (word.isEmpty) continue;
-        final before = line['text'] as String;
-        final space = RegExp(r'[A-Za-z0-9]$').hasMatch(before) &&
-            RegExp(r'^[A-Za-z0-9]').hasMatch(word);
-        line['text'] = '$before${space ? ' ' : ''}$word';
-      }
-    }
-    return raster.mapLines([
-      for (final l in lines)
-        if (l['text'] != '')
-          OcrLine(
-              text: l['text'],
-              box: Rect.fromLTRB(
-                  l['box'][0], l['box'][1], l['box'][2], l['box'][3]))
-    ]);
+    return raster.mapLines(await external!(await raster.png()));
   }
 }
 

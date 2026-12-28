@@ -204,7 +204,7 @@ try {
   assert(epub.ok);
   const epubKey = (await epub.json()).bookKey;
   const open = async (id) => page.goto(url + 'read/' + encodeURIComponent(id));
-  await tab('AI');
+  await tab('AI 对话');
   await page.getByTestId('ai-chat-input').waitFor();
   assert.equal(await button('截取当前页').count(), 0);
   await open(epubKey);
@@ -213,6 +213,8 @@ try {
   const dialog = page.getByRole('dialog', { name: '当前页预览' });
   const selected = page.getByAltText('待发送的图片');
   const capture = async () => {
+    if (!await button('截取当前页').isVisible())
+      await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
     await button('截取当前页').click();
     const image = dialog.getByAltText('待确认的当前页');
     await image.waitFor();
@@ -222,7 +224,7 @@ try {
     return image.getAttribute('src');
   };
   const ai = async (pdf = false) => {
-    await page.getByTitle(pdf ? 'AI 伴读' : '书内 AI 伴读', { exact: true }).click();
+    await page.getByTitle(pdf ? 'AI 对话' : '书内 AI 对话', { exact: true }).click();
     await wait(() => inside.isEnabled());
     await delay(1900);
   };
@@ -453,7 +455,7 @@ try {
   await button('放弃').click();
   assert.equal(await selected.getAttribute('src'), page1);
   assert.equal(await capture(), page3);
-  await button('替换附图').click();
+  await dialog.getByRole('button', { name: '替换附图', exact: true }).click();
   assert.equal(await selected.getAttribute('src'), page3);
   assert.equal(hits.length, 1);
   await send(page3, '');

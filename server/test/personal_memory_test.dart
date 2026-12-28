@@ -342,6 +342,13 @@ void main() {
     test(
         'browser manages private records and sends only the selected automatic route',
         () async {
+      await ok('services/config', method: 'PUT', data: {
+        'ai': {
+          'taskDefaults': {
+            'memory': {'id': 'ci', 'model': 'memory', 'effort': 'low'}
+          }
+        }
+      });
       final result = await Process.run('node', [
         script
       ], environment: {

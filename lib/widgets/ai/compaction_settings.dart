@@ -27,7 +27,10 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
   late bool? _enabled = _initial.enabled;
   late bool _recall = _initial.recall;
   late AiReasoningEffort _effort = _initial.effort;
-  late AiRoute? _route = _initial.route;
+  late AiRoute? _route = _initial.followDefault
+      ? cloudOptionalRoute('compression')
+      : _initial.route;
+  late bool _useConversation = _initial.useConversation;
   final _template = TextEditingController();
   bool _initialized = false;
 
@@ -71,6 +74,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
     return CompactionOptions(
       enabled: _enabled,
       route: _route,
+      useConversation: _useConversation,
       effort: _effort,
       trigger: _percent(0),
       release: _percent(1),
@@ -139,7 +143,9 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
     final budget = model == null ? null : config.budgetFor(model);
     final hint = Theme.of(context).textTheme.bodySmall;
     const followChat = AiRoute(providerId: '', model: '');
-    final recommendation = cloudOptionalRoute('compression');
+    final shared = cloudTaskManaged('compression');
+    final defaultRoute = cloudOptionalRoute('compression');
+    const unavailable = AiRoute(providerId: '', model: 'missing');
     final models = cloudModelChoices(
         l,
         {
@@ -149,7 +155,8 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
               AiRoute(providerId: provider.id, model: model):
                   '${provider.title} · $model',
         },
-        recommendation);
+        defaultRoute,
+        managed: shared);
     if (_route != null && !models.containsKey(_route)) {
       models[_route!] = '${l.aiServiceNotConfigured} · ${_route!.model}';
     }
@@ -187,12 +194,20 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
               const SizedBox(height: 12),
               DropdownButtonFormField<AiRoute>(
                 isExpanded: true,
-                initialValue: _route ?? followChat,
+                initialValue: config.followDefault
+                    ? (defaultRoute ?? unavailable)
+                    : _route ?? followChat,
                 decoration: InputDecoration(labelText: l.compactModel),
                 itemHeight: null,
                 items: [
                   DropdownMenuItem(
                       value: followChat, child: Text(l.aiTitleDefault)),
+                  if (shared && defaultRoute == null)
+                    DropdownMenuItem(
+                        value: unavailable,
+                        enabled: false,
+                        child: Text(
+                            '${l.aiCloudTaskDefault} · ${l.aiServiceNotConfigured}')),
                   for (final entry in models.entries)
                     DropdownMenuItem(
                         value: entry.key,
@@ -200,37 +215,37 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                             maxLines: 3, overflow: TextOverflow.ellipsis)),
                 ],
                 onChanged: (value) => setState(() {
-                  if (value != null &&
-                      value != _route &&
-                      value == recommendation) {
-                    _effort = cloudOptionalEffort('compression');
-                  }
-                  _route = value == followChat ? null : value;
+                  _useConversation = value == followChat;
+                  _route = _useConversation ? null : value;
                 }),
               ),
-              DropdownButtonFormField<AiReasoningEffort>(
-                key: ValueKey(_route),
-                initialValue: _effort,
-                decoration: InputDecoration(
-                    labelText: l.settingsAiProviderReasoningEffort),
-                items: [
-                  for (final effort in AiReasoningEffort.values)
-                    DropdownMenuItem(
-                        value: effort,
-                        child: Text(switch (effort) {
-                          AiReasoningEffort.auto =>
-                            l.settingsAiProviderReasoningEffortAuto,
-                          AiReasoningEffort.low =>
-                            l.settingsAiProviderReasoningEffortLow,
-                          AiReasoningEffort.medium =>
-                            l.settingsAiProviderReasoningEffortMedium,
-                          AiReasoningEffort.high =>
-                            l.settingsAiProviderReasoningEffortHigh,
-                        })),
-                ],
-                onChanged: (value) => setState(() => _effort = value!),
-              ),
-              Text(l.aiEffortHint,
+              if (!config.followDefault)
+                DropdownButtonFormField<AiReasoningEffort>(
+                  key: ValueKey(_route),
+                  initialValue: _effort,
+                  decoration: InputDecoration(
+                      labelText: l.settingsAiProviderReasoningEffort),
+                  items: [
+                    for (final effort in AiReasoningEffort.values)
+                      DropdownMenuItem(
+                          value: effort,
+                          child: Text(switch (effort) {
+                            AiReasoningEffort.auto =>
+                              l.settingsAiProviderReasoningEffortAuto,
+                            AiReasoningEffort.low =>
+                              l.settingsAiProviderReasoningEffortLow,
+                            AiReasoningEffort.medium =>
+                              l.settingsAiProviderReasoningEffortMedium,
+                            AiReasoningEffort.high =>
+                              l.settingsAiProviderReasoningEffortHigh,
+                          })),
+                  ],
+                  onChanged: (value) => setState(() => _effort = value!),
+                ),
+              Text(
+                  config.followDefault
+                      ? l.cloudServicesManaged
+                      : l.aiEffortHint,
                   style: Theme.of(context).textTheme.bodySmall),
               for (var i = 0; i < 3; i++) _number(i, labels[i]),
               if (chat != null && window != null) ...[

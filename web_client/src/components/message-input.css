@@ -141,9 +141,7 @@
   max-width: min(420px, 100vw - 24px);
   border-radius: 12px;
   padding: 8px 12px;
-  font:
-    normal 13px/1.5 system-ui,
-    sans-serif;
+  font: normal 13px/1.5 var(--font-sans);
 }
 .anx-source-toggle {
   position: absolute;

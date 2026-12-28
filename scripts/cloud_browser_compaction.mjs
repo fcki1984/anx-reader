@@ -102,7 +102,7 @@ try {
   assert.equal(await recall.isChecked(), false);
   await enabled.check();
   await recall.check();
-  await page.getByLabel('压缩模型').selectOption({ label: 'fixture · compact' });
+  await page.getByLabel('压缩模型').selectOption({ label: '跟随默认 · fixture · compact' });
   await page.getByLabel('同时后台压缩的会话数').fill('2');
   await page.getByLabel('至少保留最近轮数').fill('1');
   await page.getByLabel('缩小批次重试次数').fill('0');
@@ -118,6 +118,8 @@ try {
     await page.getByText('archive4', { exact: true }).first().waitFor();
     const dialog = (tab) => tab.getByRole('dialog', { name: '会话压缩' });
     const open = async (tab) => {
+      if (!await tab.getByRole('button', { name: '压缩上下文', exact: true }).isVisible())
+        await tab.locator('summary[aria-label="会话菜单"]').click();
       await tab.getByRole('button', { name: '压缩上下文', exact: true }).click();
       const panel = dialog(tab);
       await panel.getByText('压缩模型 · fixture · compact', { exact: true }).waitFor();
@@ -261,9 +263,13 @@ try {
   }
   await page.goto(url + '?split');
   const branch = page.getByLabel('对话分支');
+  await page.locator('summary[aria-label="会话菜单"]').click();
   await branch.waitFor();
   assert.equal(await branch.inputValue(), '10');
-  const show = () => page.getByRole('button', { name: '压缩上下文', exact: true }).click();
+  const show = async () => {
+    if (!await branch.isVisible()) await page.locator('summary[aria-label="会话菜单"]').click();
+    await page.getByRole('button', { name: '压缩上下文', exact: true }).click();
+  };
   const panel = page.getByRole('dialog', { name: '会话压缩' });
   const choose = (name) => panel.getByRole('button', { name, exact: true }).click();
   await show();
@@ -271,6 +277,7 @@ try {
   assert.equal(await panel.getByText('split answer only', { exact: true }).count(), 0);
   assert.equal(await panel.getByRole('button', { name: '清除摘要' }).count(), 0);
   await choose('关闭');
+  if (!await branch.isVisible()) await page.locator('summary[aria-label="会话菜单"]').click();
   await branch.selectOption('9');
   const draft = page.getByTestId('ai-chat-input');
   await draft.fill('keep this branch draft');

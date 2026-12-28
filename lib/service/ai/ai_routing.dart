@@ -15,11 +15,16 @@ export 'cloud_ai.dart';
 
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
-// Cloud choices are suggestions in the picker. They never enable a background
-// request, a web grant, or an agent on behalf of this device.
+// Missing keys preserve existing installations. A null value is an explicit
+// stop and must not revive an old local choice. Legacy hints are ignored.
+bool cloudTaskManaged(String name) {
+  final defaults = CloudAi.selected?['taskDefaults'];
+  return defaults is Map && defaults.containsKey(name);
+}
+
 AiRoute? cloudOptionalRoute(String name) {
   if (!CloudAi.connected) return null;
-  final choices = CloudAi.selected?['optionalModels'];
+  final choices = CloudAi.selected?['taskDefaults'];
   if (choices is! Map) return null;
   if (choices[name] case {'id': String id, 'model': String model}) {
     final list = CloudAi.providers();
@@ -32,7 +37,7 @@ AiRoute? cloudOptionalRoute(String name) {
 }
 
 AiReasoningEffort cloudOptionalEffort(String name) {
-  final choices = CloudAi.selected?['optionalModels'];
+  final choices = CloudAi.selected?['taskDefaults'];
   return choices is Map && choices[name] is Map
       ? AiReasoningEffort.fromCode(choices[name]['effort'] as String?)
       : AiReasoningEffort.auto;
@@ -100,6 +105,11 @@ set automaticAiTitles(bool enabled) {
 }
 
 AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
+  if (scenario == AiScenario.followUp && cloudTaskManaged('followUp')) {
+    return getAiRoute(scenario) == null
+        ? null
+        : cloudOptionalEffort('followUp');
+  }
   final levels = CloudAi.selected?['efforts'];
   final raw = cloudManagedScene(scenario)
       ? (levels is Map ? levels[scenario.name] : null)
@@ -109,7 +119,10 @@ AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
 
 Future<void> setScenarioEffort(
     AiScenario scenario, AiReasoningEffort? effort) async {
-  if (cloudManagedScene(scenario)) return;
+  if (cloudManagedScene(scenario) ||
+      (scenario == AiScenario.followUp && cloudTaskManaged('followUp'))) {
+    return;
+  }
   await Prefs().prefs.setString(_effortKey(scenario), effort?.code ?? '');
   if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
@@ -142,11 +155,19 @@ AiRoute? getAiRoute(AiScenario scenario) {
     return AiRoute(providerId: legacyId, model: '');
   }
   if (raw == '') return null;
+  if (scenario == AiScenario.followUp && raw == 'default') {
+    return cloudOptionalRoute('followUp') ??
+        const AiRoute(providerId: '', model: '');
+  }
   if (raw is String) {
     try {
       final value = jsonDecode(raw);
       if (value case {'providerId': String id, 'model': String model}) {
         if (id.isNotEmpty && model.isNotEmpty) {
+          if (scenario == AiScenario.followUp && cloudTaskManaged('followUp')) {
+            return cloudOptionalRoute('followUp') ??
+                const AiRoute(providerId: '', model: '');
+          }
           return AiRoute(providerId: id, model: model);
         }
       }
@@ -161,7 +182,11 @@ Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
   if (cloudManagedScene(scenario)) return;
   await Prefs().prefs.setString(
         _key(scenario),
-        route == null ? '' : jsonEncode(route.toJson()),
+        route == null
+            ? ''
+            : scenario == AiScenario.followUp && cloudTaskManaged('followUp')
+                ? 'default'
+                : jsonEncode(route.toJson()),
       );
   if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }

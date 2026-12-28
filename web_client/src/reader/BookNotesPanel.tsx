@@ -1,3 +1,4 @@
+import { notify } from '../components/Notifications';
 import { Highlighter, MessageSquare, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -46,7 +47,7 @@ export function BookmarkDeleteButton({ note }: { note: CloudNote }) {
       await api.deleteNote(note.noteKey, note.serverSeq, [note]);
       void client.invalidateQueries({ queryKey: ['bookNotes', note.bookKey] });
     } catch {
-      window.alert('未能删除书签，请重试。');
+      notify('未能删除书签，请重试。');
     }
   }
   return (
@@ -73,7 +74,7 @@ export function BookNotesPanel({
   onDiscuss: (note: CloudNote) => void;
   pdf?: {
     pages: number;
-    remove: (note: CloudNote) => void;
+    remove: (note: CloudNote) => Promise<void>;
     recover: (note: CloudNote, fraction: number) => void;
   };
 }) {
@@ -314,7 +315,9 @@ export function BookNotesPanel({
                       className="p-2"
                       title="删除"
                       disabled={!!n.pendingId}
-                      onClick={() => pdf.remove(n)}
+                      onClick={() => void pdf.remove(n).catch((e) => {
+                        if (e?.message !== '已取消') notify('未能删除，请重试。');
+                      })}
                     >
                       <Trash2 size={15} />
                     </button>

@@ -293,13 +293,13 @@ class LangchainAiRegistry {
         'Use current_book_toc for chapter titles, count and order. Search hits are not a table of contents.'
       else if (sources?.bookId != null &&
           enabled.contains('book_content_search') &&
-          SearchAgent.book.provider != null)
+          SearchAgent.book.providerFor(sessionId) != null)
         'If the supplied evidence is insufficient, delegate verification to book_content_search. '
             'Resolve pronouns from history and keep exact names and negation. '
             'Never cite chapter numbers or previous turns as sources.',
       if (SessionTools(sessionId).web &&
           !SessionTools(sessionId).allOff &&
-          SearchAgent.web.provider != null &&
+          SearchAgent.web.providerFor(sessionId) != null &&
           !ToolSearch.forbidsWeb(readerQuery ?? ''))
         'Delegate to web_search when external information would help. Use public search terms only. Respect requests to stay offline.',
       if (sources?.bookId != null && enabled.contains('notes_search'))

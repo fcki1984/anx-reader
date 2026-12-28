@@ -1,12 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import { appearancePrefs, paletteSeed } from '../theme/ThemeContext';
-import { READER_PALETTES, resolveThemeTokens } from '../theme/readerPalette';
+import { applyThemeTokensToDom, READER_PALETTES, resolveThemeTokens } from '../theme/readerPalette';
 import { exactDuration } from '../components/ReadingTimeEditor';
 import { nearCompletion } from '../components/StatisticsDashboard';
 import type { CloudBook } from '../api/types';
 import { modelList } from '../components/ModelRoutes';
 
 describe('native display settings', () => {
+  it('distinguishes connection errors across light, dark and monochrome themes', () => {
+    const root = document.documentElement;
+    const attrs = ['style', 'data-theme', 'data-eink', 'data-reduce-motion'];
+    const previous = attrs.map((name) => root.getAttribute(name));
+    try {
+      const prefs = appearancePrefs({}, {}, {});
+      for (const [isDark, eInk, expected] of [
+        [false, false, '#BA1A1A'],
+        [true, false, '#FFB4AB'],
+        [true, true, '#000000'],
+      ] as const) {
+        const theme = resolveThemeTokens({ ...prefs, isDark, eInk });
+        applyThemeTokensToDom(theme, { eInk, reduceMotion: false });
+        expect(root.style.getPropertyValue('--anx-error')).toBe(expected);
+      }
+    } finally {
+      attrs.forEach((name, i) => {
+        const value = previous[i];
+        if (value === null) root.removeAttribute(name);
+        else root.setAttribute(name, value);
+      });
+    }
+  });
   it('keeps only the five near-finished books, respecting the comic last page', () => {
     const books = [60, 92, 93, 95, 98, 59.99, 97.99].map((n) => ({
       bookKey: String(n),

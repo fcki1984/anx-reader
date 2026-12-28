@@ -12,6 +12,7 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
+import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -103,11 +104,155 @@ void main() {
         sentAt: const {0: 7, 2: 9, 4: 11},
       );
 
-  Future<void> send(String text, {bool retry = false}) {
+  Future<void> send(String text, {bool retry = false, int? source}) {
     final stream = chat.sendMessageStream(text, ref, retry,
-        scenario: AiScenario.chat, route: route, allowCompaction: true);
+        scenario: AiScenario.chat,
+        route: route,
+        allowCompaction: true,
+        sourceQuestion: source);
     return chat.startReply(stream, route);
   }
+
+  test(
+      'the first regeneration and edit fork at the original turn and survive reopening',
+      () async {
+    final old = await open(example().copyWith(
+      messages: [
+        ChatMessage.humanText('Question A'),
+        ChatMessage.ai('Answer A'),
+        ChatMessage.humanText(ChatCitation.attach('Question B', [pin])),
+        ChatMessage.ai('Answer B'),
+      ],
+      messageParents: {},
+      sentAt: {0: 7, 2: 9},
+    ));
+    await ChatPins(old.id).update({pin.id});
+    await send('Question A', retry: true, source: 0);
+    final branch = history.findById(old.id)!;
+    expect(branch.messages.take(4), old.messages);
+    expect(branch.branchTips, [3, 4]);
+    expect(branch.messageParents, {4: 0});
+    expect(branch.activeTip, 4);
+    expect(branch.branchIds.keys, [4]);
+    expect(branch.usage[3]?.inputTokens, 77);
+    expect(calls.single, contains('Question A'));
+    for (final needle in ['Answer A', 'Question B', 'Answer B', pin.text]) {
+      expect(calls.single, isNot(contains(needle)));
+    }
+    expect(chat.selectBranch(branch, 3), isTrue);
+    final disk = (await AiHistoryStore.readHistory()).single;
+    expect(disk.activeTip, 3);
+    final reopened = _Ref();
+    addTearDown(reopened.container.dispose);
+    await reopened.read(aiChatProvider.future);
+    final other = reopened.read(aiChatProvider.notifier);
+    other.loadHistoryEntry(disk);
+    expect(other.branchTip, 3);
+    expect(other.branchMessages(disk, disk.messages), old.messages);
+
+    await send('Question B revised', source: 2);
+    final edit = history.findById(old.id)!;
+    expect(edit.messages.take(5), branch.messages);
+    expect(edit.messageParents, {4: 0, 5: 1});
+    expect(edit.activeTip, 6);
+    expect(edit.branchIds.keys, [4, 5]);
+    expect(edit.selectedPath, [0, 1, 5, 6]);
+    expect(calls.last, contains('Answer A'));
+    expect(calls.last, contains('Question B revised'));
+    for (final needle in ['Answer B', pin.text, 'Generated 1']) {
+      expect(calls.last, isNot(contains(needle)));
+    }
+    await send('Question A revised', source: 0);
+    final root = history.findById(old.id)!;
+    expect(root.messages.take(7), edit.messages);
+    expect(root.messageParents[7], -1);
+    expect(root.branchTips, [3, 4, 6, 8]);
+    expect(root.selectedPath, [7, 8]);
+    expect(calls.last, contains('Question A revised'));
+    expect(calls.last, isNot(contains('Answer A')));
+    await expectLater(send('Off-path edit', source: 2), throwsStateError);
+    expect(calls, hasLength(3));
+    expect((await AiHistoryStore.readHistory()).single.messageVersions,
+        root.messageVersions);
+  });
+
+  test(
+      'regenerating a single completed answer keeps it even if the second answer is identical',
+      () async {
+    final original = await open(example().copyWith(
+      messages: [ChatMessage.humanText('Q'), ChatMessage.ai('Generated 1')],
+      messageParents: {},
+      usage: {},
+      sentAt: {},
+    ));
+    await send('Q', retry: true);
+    final both = (await AiHistoryStore.readHistory()).single;
+    expect(both.messages.take(2), original.messages);
+    expect(both.messages[1], both.messages[2]);
+    expect(both.branchTips, [1, 2]);
+    expect(both.messageVersions.toSet(), hasLength(3));
+    expect(both.messageVersions.take(2), original.messageVersions);
+    expect(calls.single, isNot(contains('Generated 1')));
+  });
+
+  test(
+      'an imported internal tool chain locates its question without replaying the tool',
+      () async {
+    final old = await open(example().copyWith(
+      messages: [
+        ChatMessage.humanText('Question A'),
+        ChatMessage.ai('', toolCalls: const [
+          AIChatMessageToolCall(
+              id: 'call',
+              name: 'search_book',
+              argumentsRaw: 'private args',
+              arguments: {}),
+        ]),
+        ChatMessage.tool(toolCallId: 'call', content: 'private tool output'),
+        ChatMessage.ai('Answer A'),
+        ChatMessage.humanText('Question B'),
+        ChatMessage.ai('Answer B'),
+      ],
+      messageParents: {},
+      usage: {},
+      sentAt: {},
+    ));
+    expect(AiChat.questionBefore(old, 3), 0);
+    final visible = old.selectedMessages.toList();
+    expect(visible.map((m) => m.contentAsString),
+        ['Question A', 'Answer A', 'Question B', 'Answer B']);
+    expect(ConversationCompaction(old.id, model, visible).supported, isTrue);
+    expect(jsonDecode(ConversationTitle.prompt(old).last.contentAsString),
+        {'question': 'Question A', 'answer': 'Answer A'});
+    await send('Continue');
+    expect(calls.single, contains('Answer A'));
+    expect(calls.single, contains('Answer B'));
+    expect(calls.single, isNot(contains('private tool output')));
+    expect(calls.single, isNot(contains('private args')));
+    await send('Question A', retry: true, source: 0);
+    final latest = (await AiHistoryStore.readHistory()).single;
+    expect(latest.messages.take(6), old.messages);
+    expect(latest.messageParents[8], 0);
+    expect(calls.last, contains('Question A'));
+    expect(calls.last, isNot(contains('Answer B')));
+    expect(calls.last, isNot(contains('private tool output')));
+  });
+
+  test('sending immediately after selection advances its saved timestamp',
+      () async {
+    const future = 20000000000000000;
+    final entry = await open(example().copyWith(
+      activeTip: 2,
+      fieldUpdates: const {'activeTip': future},
+    ));
+    expect(chat.selectBranch(entry, 5), isTrue);
+    await send('Continue the new selection');
+    final saved = (await AiHistoryStore.readHistory()).single;
+    expect(saved.activeTip, 7);
+    expect(saved.fieldUpdates['activeTip'], greaterThan(future + 1));
+    expect(saved.selectedPath, [0, 3, 4, 5, 6, 7]);
+    expect(calls.single, isNot(contains('The first answer')));
+  });
 
   test('selected path survives disk, photo, sibling pins and regeneration',
       () async {

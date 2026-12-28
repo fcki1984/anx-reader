@@ -68,6 +68,74 @@ export function useChatDisplay() {
   return { values, update, failed };
 }
 
+function BookLayout({ display }: { display: ReturnType<typeof useChatDisplay> }) {
+  const { values: v, update } = display;
+  const slider = (field: 'width' | 'height', label: string, min: number, max: number) => (
+    <label className="block">
+      <span className="flex items-center justify-between">
+        {label}
+        <output>{v[field]} px</output>
+      </span>
+      <input
+        className="mt-2 w-full"
+        type="range"
+        min={min}
+        max={max}
+        step={10}
+        aria-label={label}
+        value={v[field]}
+        onChange={(e) => update({ [field]: Number(e.target.value) })}
+      />
+    </label>
+  );
+  return (
+    <>
+      <label className="block">
+        显示模式
+        <select
+          className="anx-field mt-1"
+          aria-label="书内对话显示模式"
+          value={v.mode}
+          onChange={(e) => update({ mode: e.target.value as Display['mode'] })}
+        >
+          <option value="adaptive">自适应</option>
+          <option value="popup">弹出</option>
+          <option value="split">分屏</option>
+        </select>
+      </label>
+      {v.mode !== 'popup' && (
+        <>
+          <label className="block">
+            面板位置
+            <select
+              className="anx-field mt-1"
+              aria-label="面板位置"
+              value={v.edge}
+              onChange={(e) => update({ edge: e.target.value as Display['edge'] })}
+            >
+              <option value="right">右侧</option>
+              <option value="bottom">底部</option>
+            </select>
+          </label>
+          {v.edge === 'bottom'
+            ? slider('height', '分屏高度', 320, 800)
+            : slider('width', '分屏宽度', 280, 800)}
+        </>
+      )}
+      <p>自适应模式在窄屏时弹出对话。分屏会按屏幕大小缩放，空间不足或同时打开参考书时自动改为弹出。</p>
+    </>
+  );
+}
+export function BookChatDisplaySettings() {
+  const display = useChatDisplay();
+  return (
+    <section className="anx-panel space-y-4 p-4 text-sm">
+      <p>仅应用于此浏览器当前云库的书内对话。</p>
+      <BookLayout display={display} />
+      {display.failed && <p role="alert">浏览器无法保存显示设置，仅本次生效。</p>}
+    </section>
+  );
+}
 export function ChatDisplay({
   display,
   book = false,
@@ -79,24 +147,6 @@ export function ChatDisplay({
 }) {
   const [open, setOpen] = useState(false);
   const { values: v, update } = display;
-  const slider = (field: 'font' | 'width' | 'height', label: string, min: number, max: number) => (
-    <label className="block">
-      <span className="flex items-center justify-between">
-        {label}
-        <output>{v[field]} px</output>
-      </span>
-      <input
-        className="mt-2 w-full"
-        type="range"
-        min={min}
-        max={max}
-        step={field === 'font' ? 1 : 10}
-        aria-label={label}
-        value={v[field]}
-        onChange={(e) => update({ [field]: Number(e.target.value) })}
-      />
-    </label>
-  );
   return (
     <>
       {latest && (
@@ -121,43 +171,23 @@ export function ChatDisplay({
       {open && (
         <ReferenceDialog title="对话显示设置" onClose={() => setOpen(false)}>
           <div className="space-y-4 overflow-auto px-1 pb-1">
-            {slider('font', '会话字号', 10, 24)}
+            <label className="block">
+              <span className="flex items-center justify-between">
+                会话字号<output>{v.font} px</output>
+              </span>
+              <input
+                className="mt-2 w-full"
+                type="range"
+                min={10}
+                max={24}
+                step={1}
+                aria-label="会话字号"
+                value={v.font}
+                onChange={(e) => update({ font: Number(e.target.value) })}
+              />
+            </label>
             {book ? (
-              <>
-                <label className="block">
-                  书内对话
-                  <select
-                    className="anx-field mt-1"
-                    aria-label="书内对话布局"
-                    value={v.mode}
-                    onChange={(e) => update({ mode: e.target.value as Display['mode'] })}
-                  >
-                    <option value="adaptive">自适应</option>
-                    <option value="popup">弹窗</option>
-                    <option value="split">分栏</option>
-                  </select>
-                </label>
-                {v.mode !== 'popup' && (
-                  <>
-                    <label className="block">
-                      分栏位置
-                      <select
-                        className="anx-field mt-1"
-                        aria-label="分栏位置"
-                        value={v.edge}
-                        onChange={(e) => update({ edge: e.target.value as Display['edge'] })}
-                      >
-                        <option value="right">右侧</option>
-                        <option value="bottom">底部</option>
-                      </select>
-                    </label>
-                    {v.edge === 'bottom'
-                      ? slider('height', '分栏高度', 320, 800)
-                      : slider('width', '分栏宽度', 280, 800)}
-                  </>
-                )}
-                <p>自适应在窄屏使用弹窗。分栏会按屏幕大小缩放，空间不足或同时打开参考书时使用弹窗。</p>
-              </>
+              <BookLayout display={display} />
             ) : (
               <>
                 <label className="block">

@@ -262,6 +262,7 @@ export function applyThemeTokensToDom(
 ) {
   const root = document.documentElement;
   root.style.setProperty('--anx-primary', tokens.primary);
+  root.style.setProperty('--anx-error', opts.eInk ? '#000000' : tokens.isDark ? '#FFB4AB' : '#BA1A1A');
   root.style.setProperty('--anx-on-primary', tokens.onPrimary);
   root.style.setProperty('--anx-primary-container', tokens.primaryContainer);
   root.style.setProperty('--anx-on-primary-container', tokens.onPrimaryContainer);

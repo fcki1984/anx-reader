@@ -44,10 +44,11 @@ class ChatWebPermissionHint extends StatelessWidget {
             MaterialPageRoute<void>(builder: (_) => const TavilySearchPage()));
         if (context.mounted) onChanged();
       };
-    } else if (SearchAgent.web.provider == null) {
+    } else if (SearchAgent.web.providerFor(tools.id) == null) {
       label = l.chatWebAgentNeeded;
       configure = () async {
-        await showSearchAgentSettings(context, SearchAgent.web);
+        await showSearchAgentSettings(context, SearchAgent.web,
+            sessionId: tools.id);
         if (context.mounted) onChanged();
       };
     } else {

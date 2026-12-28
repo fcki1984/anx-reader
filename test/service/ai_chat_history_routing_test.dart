@@ -155,8 +155,8 @@ void main() {
       assistantMessageFromDisplayContent(
           "<tool-step name='notes_search' output='private_note'/><reply text='It is a ferry.'/>")
     ]);
+    chat.loadHistoryEntry(oldTurn);
     for (final retry in [false, true]) {
-      chat.loadHistoryEntry(oldTurn);
       await chat
           .sendMessageStream('Where is it?', ref, retry,
               scenario: AiScenario.chat, route: second, allowCompaction: true)

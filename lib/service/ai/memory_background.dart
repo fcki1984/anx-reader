@@ -66,6 +66,7 @@ abstract final class MemoryBackground {
   }
 
   static AiRoute? get route {
+    if (cloudTaskManaged('memory')) return cloudOptionalRoute('memory');
     if (_read(_config) case {'providerId': String id, 'model': String model}) {
       if (id.isNotEmpty && model.isNotEmpty) {
         return AiRoute(providerId: id, model: model);
@@ -75,8 +76,9 @@ abstract final class MemoryBackground {
   }
 
   static bool get enabled => _read(_config)['enabled'] == true;
-  static AiReasoningEffort get effort =>
-      AiReasoningEffort.fromCode(_read(_config)['effort']?.toString());
+  static AiReasoningEffort get effort => cloudTaskManaged('memory')
+      ? cloudOptionalEffort('memory')
+      : AiReasoningEffort.fromCode(_read(_config)['effort']?.toString());
 
   static AiProvider? get target {
     final selection = route;
@@ -99,9 +101,9 @@ abstract final class MemoryBackground {
       {required bool enabled,
       AiReasoningEffort effort = AiReasoningEffort.auto}) async {
     await _saveConfig({
-      ...?selection?.toJson(),
+      if (!cloudTaskManaged('memory')) ...?selection?.toJson(),
       'enabled': selection != null && enabled,
-      'effort': effort.code,
+      if (!cloudTaskManaged('memory')) 'effort': effort.code,
       if (customRules != null) 'rules': customRules,
     });
   }

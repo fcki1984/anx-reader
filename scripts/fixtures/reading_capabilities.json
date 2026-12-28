@@ -29,7 +29,6 @@
     "comprehension", "critique", "literary", "syntopical"
   ],
   "ocr": { "local": "rapid", "mineru": "mineru", "vision": "vision" },
-  "additionalWebOcr": ["local"],
   "models": {
     "bge-small-zh-v1.5-75c43b06": {"dimensions": 512, "bytes": 24449967},
     "multilingual-e5-small-761b726d": {"dimensions": 384, "bytes": 135390915}

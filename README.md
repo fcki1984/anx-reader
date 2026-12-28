@@ -9,12 +9,14 @@
 
 A fork of [Anx Reader](https://github.com/Anxcye/anx-reader) for Android, Windows and the web.
 
-[Download Android and Windows](https://github.com/fcki1984/anx-reader/releases) · [Host Anx Cloud](deploy/cloud/README.md) · [2.1.0 checks](docs/reading-2.1-prebuild.md) · [2.1.1 development checks](docs/reading-2.1.1-verification.md)
+[Download Android and Windows](https://github.com/fcki1984/anx-reader/releases) · [Host Anx Cloud](deploy/cloud/README.md) · [2.1.0 checks](docs/reading-2.1-prebuild.md) · [2.1.1 development checks](docs/reading-2.1.1-verification.md) · [2.1.2 web changes](docs/reading-2.1-web-polish.md)
 
 1. **Read offline.** Install a release marked 2.1.x. Most Android devices use `arm64-v8a`. Choose `universal` if unsure. Windows has an installer and a portable ZIP. Neither requires an account.
 2. **Read across devices.** Set up a private, single-user Anx Cloud server with HTTPS. Open its site in a browser or go to **Settings → Sync → Connect to a cloud library** in the app. Enter the site address, password and device name. Preview the library, select it for the next launch, then restart the app. The web interface is in Simplified Chinese.
 
-**2.1.1 development builds** pick up services saved in the web settings (设置 → AI for models, 设置 → 服务 for other providers) on the next sync for each enabled group. The server forwards requests and keeps provider keys. You can keep a local service on any device under Settings → Sync → Cloud services. The web home page opens on books by default. Choose comics or all items under 设置 → 外观 → 书架外观.
+**2.1.2** lets you choose books or comics as your default shelf and pick an interface font under 设置 → 外观. If syncing needs attention while you read, open the alert next to search. You can now restore or permanently delete several books from the bin. To scan a folder for imports, [mount it read-only](deploy/cloud/README.md#从服务器扫描导入).
+
+Manage providers and models under 设置 → AI 设置 → AI 服务. Translation, speech and OCR have their own settings. Web search is under AI 设置 → AI 工具. Connected phones and computers pick up changes on the next sync for each enabled group. The server forwards requests and keeps provider keys. You can keep a local service on any device under Settings → Sync → Cloud services.
 
 ![](./docs/images/cloud-handoff.png)
 

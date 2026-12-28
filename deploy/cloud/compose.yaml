@@ -26,6 +26,7 @@ services:
     volumes:
       - anx_cloud_data:/data
       - anx_cloud_models:/models:ro
+      - ./import:/import:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8080/api/health"]
       interval: 30s

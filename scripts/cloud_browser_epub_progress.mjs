@@ -1,6 +1,8 @@
 // Disposable browser profiles + intercepted API. No library, account or model required.
 import assert from 'node:assert/strict';
 import { epub } from './cloud_browser_epub_fixture.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
@@ -13,16 +15,32 @@ const book = {
   format: 'epub',
   fileSha256: 'edition',
   filePath: 'test.epub',
-  progressHlc: 'test-hlc',
+  progressHlc: '000000000000000-0000-',
+  serverSeq: 0,
   hasFile: true,
   lastReadPosition: '',
   readingPercentage: 0,
   progressUpdateTimeIso: new Date(0).toISOString(),
 };
+function commit({ lastReadPosition, readingPercentage, readAt }, device = 'A') {
+  const now = Date.now();
+  const seq = book.serverSeq + 1;
+  const progressHlc = String(now).padStart(15, '0') + '-' + seq.toString(16).padStart(4, '0') + '-' + device;
+  Object.assign(book, {
+    lastReadPosition,
+    readingPercentage,
+    progressHlc,
+    serverSeq: seq,
+    progressUpdateTimeIso: readAt || new Date(now).toISOString(),
+  });
+  return { seq, progressHlc, lastReadPosition, readingPercentage };
+}
 const writes = [],
   errors = [];
+const cacheDir = await mkdtemp(resolve(tmpdir(), 'anx-epub-progress-'));
 const dev = await createServer({
   root: resolve('web_client'),
+  cacheDir,
   server: { host: '127.0.0.1', port: 0, hmr: false },
   logLevel: 'error',
 });
@@ -47,6 +65,7 @@ try {
         constructor() {
           super();
           window.source = this;
+          queueMicrotask(() => this.dispatchEvent(new Event('ready')));
         }
         close() {}
       };
@@ -66,7 +85,8 @@ try {
         writes.push({ id, ...data });
         console.log(id, data);
         if (data.lastReadPosition) {
-          Object.assign(book, data, { progressUpdateTimeIso: data.readAt });
+          const expected = data.resolveProgressHlc ?? data.baseProgressHlc;
+          if (expected === undefined || expected === book.progressHlc) commit(data, id);
           return route.fulfill({ json: book });
         }
       }
@@ -163,9 +183,11 @@ try {
   assert.equal(progress().length, 1);
   console.log('PASS open, resize, font size, conversion, pagehide, time and reload');
 
-  const remote = async (seq, loc) => {
-    Object.assign(book, loc);
-    await b.evaluate(
+  const warning = (page) => page.locator('[data-reading-alert="warning"]');
+  const remote = async (page, loc, loading = false) => {
+    const here = loading ? null : await position(page);
+    const { seq, ...receipt } = commit(loc);
+    await page.evaluate(
       ({ seq, loc }) => {
         const changes = [{ type: 'book.progress', bookKey: 'test', ...loc }];
         window.source.dispatchEvent(
@@ -174,18 +196,35 @@ try {
           }),
         );
       },
-      { seq, loc },
+      { seq, loc: receipt },
     );
-    await b.getByRole('button', { name: '跳转', exact: true }).waitFor();
+    await warning(page).waitFor();
+    const rows = (await pending(page)).filter((r) => r.kind === 'progress');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].conflict.serverSeq, seq);
+    assert.equal(rows[0].conflict.progressHlc, receipt.progressHlc);
+    if (here) assert.deepEqual(await position(page), here, 'a remote position must wait for a choice');
+    assert.equal(await page.getByText(/条待同步|立即跳转|保留当前位置|回到原位置|留在这里/).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '跳转', exact: true }).count(), 0);
+    return receipt.progressHlc;
+  };
+  const choose = async (page, side) => {
+    const detail = page.getByRole('dialog', { name: '同步详情' });
+    await warning(page).click();
+    await detail.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用本地位置/ }).click();
+    await detail.waitFor({ state: 'hidden' });
+    await warning(page).waitFor({ state: 'hidden' });
+    assert.equal((await pending(page)).filter((row) => row.kind === 'progress').length, 0);
   };
   const far = {
     lastReadPosition: original.lastReadPosition.replace('/6/2!', '/6/4!'),
     readingPercentage: 0.62,
   };
-  await remote(1, far);
+  assert.notEqual(far.lastReadPosition, original.lastReadPosition);
+  await remote(b, far);
   await b.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   assert.equal(progress().length, 1);
-  await b.getByRole('button', { name: '跳转', exact: true }).click();
+  await choose(b, 'cloud');
   await delay(1800);
   assert(await visible(b, far));
   assert.equal(progress().length, 1, 'accept remote update without echoing new page start');
@@ -193,15 +232,21 @@ try {
     assert.equal(row.lastReadPosition, loc.lastReadPosition);
     assert.equal(row.readingPercentage, loc.readingPercentage);
   };
-  await b.getByText('回到原位置').click();
-  await delay(500);
-  samePosition(progress()[1], original);
+  await remote(b, original);
+  await choose(b, 'cloud');
+  await delay(1800);
+  assert.equal(progress().length, 1, 'returning by cloud choice must not write progress either');
   assert(await visible(b, original));
-  await remote(2, far);
-  await b.getByLabel('保留当前位置').click();
+  const competingVersion = await remote(b, far);
+  await choose(b, 'local');
   await delay(300);
-  samePosition(progress()[2], original);
-  console.log('PASS SSE jump, undo, keep local original CFI and percentage');
+  assert.equal(progress().length, 2);
+  assert.equal(progress().at(-1).resolveProgressHlc, competingVersion);
+  samePosition(progress().at(-1), original);
+  samePosition(book, original);
+  console.log(
+    'PASS SSE waits for choice, cloud and return do not echo, local keeps exact CFI and percentage',
+  );
 
   await b.context().setOffline(true);
   await b.setViewportSize({ width: 693, height: 807 });
@@ -218,13 +263,14 @@ try {
   samePosition(local[0].body, turned);
   await b.context().setOffline(false);
   await delay(500);
-  samePosition(progress()[3], turned);
+  assert.equal(progress().length, 3);
+  samePosition(progress().at(-1), turned);
   assert.equal((await pending(b)).filter((row) => row.kind === 'progress').length, 0);
   console.log('PASS offline open, page turn, reflow before debounce, return and reconnect');
 
   // A newer position arrives on the server while the detail query is
   // still cached and the reader is unmounted. No simulated SSE this time.
-  Object.assign(book, original);
+  commit(original);
   await b.goBack();
   await ready(b);
   assert(await visible(b, original), 'reopen must fetch current progress before mounting');
@@ -232,22 +278,25 @@ try {
   await b.getByTitle('目录与书签').click();
   await b.locator('aside').getByText('Second', { exact: true }).click();
   await delay(1800);
-  assert(progress()[4].lastReadPosition.includes('/6/4!'));
+  assert.equal(progress().length, 4);
+  assert(progress().at(-1).lastReadPosition.includes('/6/4!'));
   await b.locator('aside').waitFor({ state: 'hidden' });
   await b.locator('footer input').press('Home');
   await delay(1800);
-  samePosition(progress()[5], await position(b));
-  assert(progress()[5].readingPercentage < 0.01);
+  assert.equal(progress().length, 5);
+  samePosition(progress().at(-1), await position(b));
+  assert(progress().at(-1).readingPercentage < 0.01);
   await b.goto(url + '?sha=edition&cfi=' + encodeURIComponent(original.lastReadPosition));
   await ready(b);
   await delay(1800);
-  assert.equal(progress()[6].lastReadPosition, original.lastReadPosition);
+  assert.equal(progress().length, 6);
+  assert.equal(progress().at(-1).lastReadPosition, original.lastReadPosition);
   console.log('PASS table of contents, progress slider, explicit CFI link');
   await b.getByTitle('排版与主题').click();
   await b.getByRole('button', { name: '滚动', exact: true }).click();
   await b.getByLabel('关闭排版').click();
   await delay(1800);
-  assert.equal(progress().length, 7, 'switching to scroll mode is not reading progress');
+  assert.equal(progress().length, 6, 'switching to scroll mode is not reading progress');
   const beforeScroll = await position(b);
   await b.mouse.move(260, 340);
   await b.mouse.wheel(0, 370);
@@ -256,20 +305,22 @@ try {
   await delay(2100);
   const scrolled = await position(b);
   assert.notEqual(beforeScroll.lastReadPosition, scrolled.lastReadPosition);
-  samePosition(progress()[7], scrolled);
+  assert.equal(progress().length, 7);
+  samePosition(progress().at(-1), scrolled);
   console.log('PASS scroll mode reflow, wheel');
-  await b.getByTitle('阅读聚焦模式').click();
+  await b.getByTitle('聚焦阅读').click();
   const focus = b.frameLocator('iframe').first().locator('#anx-reading-focus');
   await focus.locator('[data-action=sentence]').click();
   await focus.locator('[data-action=next]').click();
   await delay(1800);
-  samePosition(progress()[8], await position(b));
+  assert.equal(progress().length, 8);
+  samePosition(progress().at(-1), await position(b));
   console.log('PASS focus next sentence');
   await b.close();
 
   // The sync panel can resolve a conflict while the chapter is still loading.
-  // Pause only the synthetic file, then issue the real outbox event.
-  Object.assign(book, original);
+  // Hold the synthetic file until the real sync dialog resolves a cloud choice.
+  commit(original);
   const c = await open('C', 577, 721);
   let deliver;
   const paused = new Promise((resolve) => {
@@ -283,10 +334,9 @@ try {
   await c.reload({ waitUntil: 'domcontentloaded' });
   await requested;
   try {
-    await c.evaluate(async (loc) => {
-      const { resolvedProgressEvent } = await import('/src/api/readingOutbox.ts');
-      window.dispatchEvent(new CustomEvent(resolvedProgressEvent, { detail: { bookKey: 'test', ...loc } }));
-    }, far);
+    await remote(c, far, true);
+    await choose(c, 'cloud');
+    assert.equal(progress().length, 8);
   } finally {
     deliver();
   }
@@ -295,10 +345,11 @@ try {
   assert(await visible(c, far));
   await c.getByLabel('返回书架').click();
   await delay(300);
-  assert.equal(progress().length, 9);
+  assert.equal(progress().length, 8);
   console.log('PASS conflict selection during frame load without echo');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
   await dev.close();
+  await rm(cacheDir, { recursive: true, force: true });
 }

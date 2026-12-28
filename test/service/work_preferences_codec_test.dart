@@ -100,7 +100,7 @@ void main() {
     'comicDefaultMode': 'rtl',
     'comicDefaultLayout': 'pair',
     'comicDefaultTrim': true,
-    'comicDefaultWidth': 83,
+    'comicDefaultWidth': 20,
     'pdfConfig':
         const PdfConfig(viewMode: PdfViewMode.facingPages).toJsonString(),
     'aiReadingPersona': 'scholar',
@@ -284,7 +284,7 @@ void main() {
       'annotationColor': 'x',
       'excerptShareColorIndex': 6,
       'excerptShareBgimgIndex': 8,
-      'comicDefaultWidth': 59,
+      'comicDefaultWidth': 19,
       'comicDefaultLayout': 'rtl',
       'pdfConfig': '{"manualCropPercent":1.5}',
       'aiRoute_chat': '{"model":"bad"}',

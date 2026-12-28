@@ -358,7 +358,25 @@ class CloudSyncEngine {
         replacements[book.bookKey] = digest;
       }
     }
+    // A restore made against an old trash list and an intentional reimport
+    // both activate an existing row. Only the latter has already seen the
+    // permanent deletion and can present its matching local original.
+    final reimports = <String, HlcTimestamp>{};
+    for (final book in localState.books.values) {
+      final previous = prevBooks[book.bookKey];
+      if (book.isDeleted ||
+          previous?.permanentlyDeleted != true ||
+          (options.baseDirPath == null && resolveBasePath == null)) {
+        continue;
+      }
+      final path = syncFilePath(book.filePath, 'file');
+      final file = File(await _resolveLocalFile(path, options.baseDirPath));
+      if (await file.exists() && await matchesEditionDigest(book.fileMd5, file)) {
+        reimports[book.bookKey] = previous!.deleteHlc;
+      }
+    }
     final initialPush = _buildDeltaPush(
+      reimportAfter: reimports,
       bookCoverSha256s: replacements,
       deviceId: deviceId,
       localState: localState,
@@ -735,6 +753,7 @@ class CloudSyncEngine {
   }
 
   CloudPushRequest _buildDeltaPush({
+    required Map<String, HlcTimestamp> reimportAfter,
     required Map<String, String> bookCoverSha256s,
     required String deviceId,
     required DeviceStateSnapshot localState,
@@ -875,6 +894,7 @@ class CloudSyncEngine {
 
     return CloudPushRequest(
       idempotencyKey: 'push_${deviceId}_${_uuid.v4()}',
+      reimportAfter: reimportAfter,
       books: books,
       bookCoverSha256s: bookCoverSha256s,
       baseProgress: {

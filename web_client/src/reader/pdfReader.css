@@ -28,55 +28,145 @@
   pointer-events: none;
   z-index: 1;
 }
-.anx-pdf {
+.anx-pdf,
+.anx-pdf-book {
   container-type: inline-size;
 }
-@container (max-width: 720px) {
-  .anx-pdf > header {
-    gap: 4px;
-    padding: 4px 8px;
+
+/* The bar dimensions depend only on the space available to the book. A
+   delayed sync warning, jump history or long title must not add another row.
+   The book and its sidebar each own their controls, including split chat. */
+.anx-pdf-top,
+.anx-pdf-book > [data-speech-bar],
+.anx-pdf-viewport {
+  --pdf-bar-height: calc(56px + env(safe-area-inset-top));
+}
+.anx-pdf-toolbar {
+  display: grid;
+  grid-template-columns: minmax(36px, 1fr) max-content max-content;
+  grid-template-areas: 'title adjust actions';
+  height: var(--pdf-bar-height);
+  padding: env(safe-area-inset-top) 12px 0;
+  gap: 8px;
+}
+.anx-pdf-title {
+  grid-area: title;
+}
+.anx-pdf-actions {
+  grid-area: actions;
+}
+.anx-pdf-adjust {
+  grid-area: adjust;
+  white-space: nowrap;
+}
+.anx-pdf-adjust > button {
+  flex-shrink: 0;
+}
+.anx-pdf-footer {
+  height: calc(48px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.anx-pdf-viewport {
+  /* Allow the first and last lines to scroll clear of both overlays. These
+     values also apply to page links, text reflow and continuous scrolling. */
+  padding-block: calc(var(--pdf-bar-height) + 10px) calc(58px + env(safe-area-inset-bottom));
+  scroll-padding-block: calc(var(--pdf-bar-height) + 10px) calc(58px + env(safe-area-inset-bottom));
+}
+.anx-pdf-notices {
+  position: absolute;
+  inset: auto 0 calc(3.5rem + env(safe-area-inset-bottom));
+  z-index: 19;
+}
+.anx-pdf-notices > .anx-reader-drafts {
+  position: static;
+}
+.anx-pdf-book > [data-speech-bar] {
+  position: absolute;
+  max-width: min(94%, 42rem);
+  max-height: min(75dvh, calc(100% - var(--pdf-bar-height) - 74px));
+}
+.anx-pdf-book:is([inert], [data-region-mode]) > [data-speech-bar] {
+  display: none;
+}
+.anx-pdf-viewport[data-unlock] {
+  padding-block: 16px;
+  scroll-padding-block: 16px;
+}
+@container (max-width: 1039px) {
+  .anx-pdf-top,
+  .anx-pdf-book > [data-speech-bar],
+  .anx-pdf-viewport {
+    --pdf-bar-height: calc(84px + env(safe-area-inset-top));
   }
-  .anx-pdf > header > div:first-child {
-    flex: 0;
-    min-width: 36px;
+  .anx-pdf-toolbar {
+    grid-template-columns: minmax(36px, 1fr) max-content;
+    grid-template-areas:
+      'title actions'
+      'adjust adjust';
+    grid-template-rows: 36px 36px;
+    gap: 3px 6px;
+    padding: calc(4px + env(safe-area-inset-top)) 8px 3px;
   }
-  .anx-pdf > header > div:first-child > div {
+  .anx-pdf-adjust {
+    justify-content: safe center;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+@container (max-width: 569px) {
+  .anx-pdf-toolbar {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 3px 0;
+    padding-inline: 4px;
+  }
+  .anx-pdf-title > div {
     display: none;
   }
-  .anx-pdf > header > div:first-child > button {
-    width: 36px;
-  }
-  .anx-pdf > header > div:last-child {
-    flex: 1;
-    justify-content: space-between;
-  }
-  .anx-pdf > header > div:nth-child(2) > button:last-child {
-    padding-inline: 6px;
-  }
-  .anx-pdf > header > div:nth-child(2) {
-    order: 3;
-    width: 100%;
-    overflow-x: auto;
-    flex-wrap: nowrap;
-  }
-  .anx-pdf > header > div:nth-child(2) > button {
-    flex-shrink: 0;
-  }
-  .anx-pdf > header > div:last-child {
-    gap: 0;
-  }
-  .anx-pdf > header > div:last-child > button {
+  .anx-pdf-title > button {
     width: 32px;
   }
-  .anx-pdf aside {
+  .anx-pdf-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .anx-pdf-actions > button {
+    width: 100%;
+  }
+  .anx-pdf-adjust {
+    gap: 2px;
+    justify-content: space-evenly;
+  }
+  .anx-pdf-adjust > button {
+    justify-content: center;
+    padding-inline: 5px;
+  }
+  .anx-pdf-adjust > [role='group'] > button {
+    width: 30px;
+  }
+  .anx-pdf-footer {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}
+@container (max-width: 449px) {
+  .anx-pdf-tone-label,
+  .anx-pdf-adjust > div:not([role='group']) {
+    display: none;
+  }
+}
+@container (max-width: 379px) {
+  .anx-pdf-adjust:has([role='group']) .anx-pdf-region-label {
+    display: none;
+  }
+}
+@container (max-width: 720px) {
+  .anx-pdf-panel {
     position: absolute;
     inset: 0;
     width: 100%;
     z-index: 35;
-  }
-  .anx-pdf footer {
-    padding-inline: 6px;
-    gap: 4px;
   }
 }
 

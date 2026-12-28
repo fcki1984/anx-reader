@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import '../services/cloud_services_config.dart';
 import '../services/service_vault.dart';
@@ -32,11 +33,18 @@ class PdfRoutes {
     ..delete('/api/pdf/rapid', _updateModel)
     ..post('/api/pdf/<bookKey>/resolve/<page>', _resolve)
     ..get('/api/pdf/<bookKey>/corrections', _corrections)
+    ..get('/api/pdf/<bookKey>/block/<index>', _block)
     ..get('/api/pdf/<bookKey>/thumbnail/<page>', _thumbnail)
     ..post('/api/pdf/<bookKey>/ocr/<page>', _ocr);
 
   Future<Response> _engines(Request request) async {
-    final engines = [if (await _rapid.verified()) RapidOcr.description];
+    final engines = <Map<String, String>>[];
+    if (await _rapid.installed) {
+      final status = await _rapidStatus();
+      if (status['valid'] == true && status['available'] == true) {
+        engines.add(RapidOcr.description);
+      }
+    }
     try {
       for (final name in ['vision', 'mineru']) {
         final engine = PdfOcrEngine.read(configStore, name);
@@ -49,11 +57,11 @@ class PdfRoutes {
     return jsonOk({'engines': engines});
   }
 
-  Future<Response> _modelStatus(Request request) async {
-    final check =
-        _checking ??= _rapid.status().whenComplete(() => _checking = null);
-    return jsonOk(await check);
-  }
+  Future<Map<String, dynamic>> _rapidStatus() =>
+      _checking ??= _rapid.status().whenComplete(() => _checking = null);
+
+  Future<Response> _modelStatus(Request request) async =>
+      jsonOk(await _rapidStatus());
 
   Future<Response> _updateModel(Request request) async {
     if ((await readJsonBody(request))['confirm'] != true) {
@@ -151,22 +159,67 @@ class PdfRoutes {
     return blobStore.absolutePath(blob['rel_path'] as String);
   }
 
+  // A 206 response can be evicted or combined with a cancelled full GET.
+  // Expose each requested 64 KiB block as a complete, versioned resource.
+  Future<Response> _block(Request req, String raw, String number) async {
+    const size = 64 * 1024;
+    final book = _book(raw);
+    final sha = book?.fileSha256;
+    final length = book?.fileSizeBytes;
+    if (sha == null || length == null) {
+      return jsonError(404, 'missing_pdf', '未找到 PDF 原件。');
+    }
+    if (req.url.queryParameters['v'] != sha) {
+      return jsonError(409, 'source_changed', '原件已更新，请重新打开。');
+    }
+    final index = int.tryParse(number);
+    if (index == null || index < 0 || index >= (length + size - 1) ~/ size) {
+      return jsonError(416, 'invalid_block', '无效的 PDF 文件块。');
+    }
+    final path = _path(raw);
+    if (path == null || (await File(path).stat()).size != length) {
+      return jsonError(404, 'missing_pdf', 'PDF 原件不完整。');
+    }
+    final start = index * size;
+    final end = (start + size).clamp(0, length);
+    final headers = {
+      'etag': '"$sha-$start-$end"',
+      'cache-control': browserFileCache(req),
+    };
+    if (req.headers['if-none-match'] == headers['etag']) {
+      return Response.notModified(headers: headers);
+    }
+    return Response.ok(File(path).openRead(start, end), headers: {
+      ...headers,
+      'content-type': 'application/octet-stream',
+      'content-length': '${end - start}',
+    });
+  }
+
   Future<Response> _thumbnail(
       Request request, String raw, String number) async {
     final path = _path(raw), page = int.tryParse(number);
     if (path == null || page == null || page < 1 || page > 999999) {
       return jsonError(404, 'missing_page', '无法找到此页。');
     }
-    final sha = request.url.queryParameters['sha'];
-    bool changed() => sha != null && _book(raw)?.fileSha256 != sha;
+    final sha = request.url.queryParameters['sha'] ?? _book(raw)?.fileSha256;
+    bool changed() => sha == null || _book(raw)?.fileSha256 != sha;
     Response stale() => jsonError(409, 'source_changed', '原件已更新，请重新选择。');
     if (changed()) return stale();
+    final headers = {
+      'etag': '"$sha-p$page-preview768-v1"',
+      'cache-control': browserFileCache(request),
+    };
+    if (request.headers['if-none-match'] == headers['etag'] &&
+        await File(path).exists()) {
+      return Response.notModified(headers: headers);
+    }
     try {
       final image = await PdfTools.thumbnail(path, page);
       if (changed()) return stale();
       return Response.ok(image, headers: {
+        ...headers,
         'content-type': 'image/jpeg',
-        'cache-control': 'private, no-store',
       });
     } on PdfBusy {
       return jsonError(429, 'pdf_busy', '正在处理其他页面，请稍后重试。');
@@ -194,15 +247,20 @@ class PdfRoutes {
       if ((body['sha'] != null && sha != body['sha']) || changed())
         return stale();
       final box = body['area'];
-      final name = body['engine'] ?? 'local';
+      final name = body['engine'];
+      if (name is! String ||
+          !const ['rapid', 'vision', 'mineru'].contains(name)) {
+        return jsonError(
+            400, 'invalid_engine', '请选择 RapidOCR、AI 文字识别或 MinerU。');
+      }
       rapid = name == 'rapid';
       if (rapid) {
         if (body['scope'] != RapidOcr.description['scope'] ||
             !await _rapid.verified()) {
           return serviceChanged();
         }
-      } else if (name != 'local') {
-        engine = PdfOcrEngine.read(configStore, name as String);
+      } else {
+        engine = PdfOcrEngine.read(configStore, name);
         if (engine == null || body['scope'] != engine.scope) {
           return serviceChanged();
         }
@@ -270,10 +328,7 @@ class PdfRoutes {
     } on Object {
       if (rapid)
         return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
-      if (engine != null)
-        return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
-      return jsonError(
-          422, 'ocr_failed', '识别失败，请检查页面和自托管服务上的 Poppler、Tesseract 及中英文语言包。');
+      return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
     } finally {
       _recognizing = false;
     }

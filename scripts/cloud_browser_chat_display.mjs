@@ -53,7 +53,10 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
       .locator('[data-chat-answer] p')
       .first()
       .evaluate((el) => getComputedStyle(el).fontSize);
-  const settings = () => button('对话显示设置').click();
+  const settings = async () => {
+    if (!await button('对话显示设置').isVisible()) await page.locator('summary[aria-label="会话菜单"]').click();
+    await button('对话显示设置').click();
+  };
   const close = () => button('关闭对话显示设置').click();
   const panel = (layout) => page.locator('aside[data-chat-layout="' + layout + '"]');
   const start = url + '/ai?session=a1';
@@ -184,14 +187,14 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await panel('right').waitFor();
   await firstIs('a1-13');
   await settings();
-  await page.getByLabel('书内对话布局').selectOption('split');
-  await page.getByRole('slider', { name: '分栏宽度' }).press('ArrowRight');
+  await page.getByLabel('书内对话显示模式').selectOption('split');
+  await page.getByRole('slider', { name: '分屏宽度' }).press('ArrowRight');
   await close();
   assert.equal((await panel('right').boundingBox()).width, 330);
   await snap('epub-right');
   await settings();
-  await page.getByLabel('分栏位置').selectOption('bottom');
-  await page.getByRole('slider', { name: '分栏高度' }).press('ArrowRight');
+  await page.getByLabel('面板位置').selectOption('bottom');
+  await page.getByRole('slider', { name: '分屏高度' }).press('ArrowRight');
   await close();
   await firstIs('a1-13');
   assert.equal((await panel('bottom').boundingBox()).height, 410);
@@ -215,14 +218,14 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   Object.assign(books[1], { format: 'pdf', filePath: 'book.pdf' });
   await page.goto(url + '/read/b');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
-  await page.getByTitle('AI 伴读', { exact: true }).click();
+  await page.getByTitle('AI 对话', { exact: true }).click();
   await panel('bottom').waitFor();
   await picker.selectOption('b1');
   await atEnd('b1');
   await move('b1-9');
   await snap('pdf-bottom');
   await settings();
-  await page.getByLabel('书内对话布局').selectOption('popup');
+  await page.getByLabel('书内对话显示模式').selectOption('popup');
   await close();
   await page.setViewportSize({ width: 390, height: 844 });
   await panel('popup').waitFor();

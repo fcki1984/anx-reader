@@ -111,7 +111,7 @@ class ComicRoutes {
     if (version != null && version != book.fileSha256) {
       return jsonError(409, 'comic_changed', 'Comic file changed.');
     }
-    const cache = 'private, no-store';
+    final cache = browserFileCache(req);
     final etag = '"${book.fileSha256}-p$index-$variant"';
     if (req.headers[HttpHeaders.ifNoneMatchHeader] == etag) {
       return Response.notModified(headers: {

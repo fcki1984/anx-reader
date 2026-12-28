@@ -24,7 +24,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get -o Acquire::Retries=3 update \
     && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates curl \
        poppler-utils poppler-data fonts-noto-cjk libmobi-tools util-linux \
-       tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
        python3 python3-venv libgomp1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 65532 anx && useradd --no-create-home -u 65532 -g 65532 -s /usr/sbin/nologin anx \

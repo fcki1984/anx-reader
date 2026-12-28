@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:anx_sync_core/ai_request_queue.dart';
+import 'package:anx_sync_core/model_generation.dart';
 import 'package:anx_sync_core/pdf_mineru.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import '../db/cloud_database.dart';
@@ -377,6 +378,8 @@ class CloudServicesConfigStore {
         'rpm': ai['rpm'] ?? 0,
         if (ai['optionalModels'] case Map choices when choices.isNotEmpty)
           'optionalModels': choices,
+        if (ai['taskDefaults'] case Map choices when choices.isNotEmpty)
+          'taskDefaults': choices,
         'scenes': {for (final scene in scenes) scene: _sceneDisplay(scene)},
         'routes': {
           for (final scene in scenes)
@@ -545,43 +548,71 @@ class CloudServicesConfigStore {
       final rpm = inAi['rpm'] ?? exAi['rpm'] ?? 0;
       if (rpm is! int || rpm < 0 || rpm > 100000)
         throw const FormatException('Invalid RPM');
-      // These picks only populate model lists. They must never authorize a
-      // request, grant a tool, or become the fallback for a required scene.
-      final hints = inAi['optionalModels'] ?? exAi['optionalModels'] ?? const {};
-      if (hints is! Map ||
-          hints.keys.any((key) => !optionalTasks.contains(key))) {
-        throw const FormatException('Unknown optional task');
-      }
-      final optional = <String, dynamic>{};
-      for (final name in optionalTasks) {
-        final item = hints[name];
-        if (item == null) continue;
-        if (item is! Map ||
-            item['id'] is! String || item['model'] is! String ||
-            item.keys.any((key) => !const {'id', 'model', 'effort'}.contains(key)) ||
-            !efforts.contains(item['effort'] ?? '')) {
-          throw const FormatException('Invalid optional task model');
+      // Old clients may still edit optionalModels. Never promote one of
+      // those hints to an effective route, even on a full catalog update.
+      Map<String, dynamic> choices(String key) {
+        final items = inAi.containsKey(key) ? inAi[key] : exAi[key] ?? const {};
+        if (items is! Map ||
+            items.keys.any((name) => !optionalTasks.contains(name))) {
+          throw const FormatException('Unknown optional task');
         }
-        final model = item['model'] as String;
-        if (model.trim().isEmpty ||
-            !nextProviders.any((p) => p['id'] == item['id'] &&
-                (p['model'] == model || (p['models'] as List?)?.contains(model) == true))) {
-          // A client that edits a provider without sending optionalModels may
-          // have removed that model. Do not retain or silently replace it.
-          if (!inAi.containsKey('optionalModels')) continue;
-          throw const FormatException('Unknown optional task model');
+        final result = <String, dynamic>{};
+        for (final name in optionalTasks) {
+          final item = items[name];
+          if (item == null) {
+            // Remember an explicit stop. An older pinned device model must
+            // not quietly become effective again after a default is removed.
+            if (key == 'taskDefaults' &&
+                (items.containsKey(name) ||
+                    exAi[key] is Map && exAi[key].containsKey(name))) {
+              result[name] = null;
+            }
+            continue;
+          }
+          if (item is! Map ||
+              item['id'] is! String ||
+              item['model'] is! String ||
+              item.keys.any((field) =>
+                  !const {'id', 'model', 'effort'}.contains(field)) ||
+              !efforts.contains(item['effort'] ?? '')) {
+            throw const FormatException('Invalid optional task model');
+          }
+          final model = item['model'] as String;
+          final provider = nextProviders
+              .where((p) =>
+                  p['id'] == item['id'] &&
+                  (p['model'] == model ||
+                      (p['models'] as List?)?.contains(model) == true))
+              .firstOrNull;
+          if (model.trim().isEmpty || provider == null) {
+            if (!inAi.containsKey(key)) {
+              if (key == 'taskDefaults') result[name] = null;
+              continue;
+            }
+            throw const FormatException('Unknown optional task model');
+          }
+          final effortAllowed = key == 'taskDefaults'
+              ? supportsModelEffort(
+                  forModel(provider, model)['protocol'], model)
+              : name != 'bookAgent' && name != 'webAgent';
+          result[name] = {
+            'id': item['id'],
+            'model': model,
+            if (effortAllowed &&
+                const {'low', 'medium', 'high'}.contains(item['effort']))
+              'effort': item['effort'],
+          };
         }
-        optional[name] = {
-          'id': item['id'], 'model': model,
-          if (name != 'bookAgent' && name != 'webAgent' &&
-              const {'low', 'medium', 'high'}.contains(item['effort']))
-            'effort': item['effort'],
-        };
+        return result;
       }
+
+      final optional = choices('optionalModels');
+      final defaults = choices('taskDefaults');
       merged['ai'] = {
         'rpm': rpm,
         'activeProviderId': activeId,
         if (optional.isNotEmpty) 'optionalModels': optional,
+        if (defaults.isNotEmpty) 'taskDefaults': defaults,
         'providers': nextProviders,
       };
     }
@@ -807,6 +838,27 @@ class CloudServicesConfigStore {
     } on TypeError {
       return null;
     }
+  }
+
+  /// The calling route must have independently verified the reader's grant.
+  /// A removed or disabled task never resolves to the main conversation.
+  Map<String, dynamic>? forTask(String task, {String? expected}) {
+    if (!optionalTasks.contains(task)) return null;
+    final choices = loadRawConfig()['ai']['taskDefaults'];
+    if (choices is! Map || choices[task] is! Map) return null;
+    final choice = choices[task] as Map;
+    final id = jsonEncode([choice['id'], choice['model']]);
+    if (expected != null && id != expected) return null;
+    final provider = modelChoice(id);
+    if (provider == null || (provider['baseUrl'] ?? '').toString().isEmpty) {
+      return null;
+    }
+    return {
+      ...provider,
+      'effort': supportsModelEffort(provider['protocol'], provider['model'])
+          ? choice['effort'] ?? 'auto'
+          : 'auto',
+    };
   }
 
   Map<String, dynamic>? modelChoice(String encoded) {

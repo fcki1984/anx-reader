@@ -2,7 +2,8 @@ import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { libraryStorageKey, requestJson } from '../api/client';
 import { sceneEnabled } from '../api/scenePermissions';
-import type { AiChatMessage } from '../api/types';
+import type { AiChatMessage, CloudServicesConfig } from '../api/types';
+import { hasTaskDefault, taskDefault } from '../api/optionalModels';
 
 export function assistanceOptions() {
   let value;
@@ -27,13 +28,28 @@ type Answer = { messageId?: string; revision?: number; interruption?: string; su
 export function useTurnAssistance() {
   const [response, set] = useState<{ sessionId: string; messageId: string; result: Result }>();
   const request = useRef(0);
-  const turn = useRef<ReturnType<typeof assistanceOptions> | null>(null);
+  const client = useQueryClient();
+  const options = () => {
+    const current = assistanceOptions();
+    const config = client.getQueryData<CloudServicesConfig>(['servicesConfig']);
+    const followUpDefault =
+      !!current.followUp &&
+      current.followUp !== 'inline' &&
+      (current.followUp === 'default' || hasTaskDefault(config, 'followUp'));
+    if (followUpDefault) {
+      const model = taskDefault(config, 'followUp');
+      current.followUp = model?.id ?? '';
+      current.followUpTarget = model?.target ?? '';
+      current.followUpEffort = model?.effort ?? 'auto';
+    }
+    return { ...current, followUpDefault };
+  };
+  const turn = useRef<ReturnType<typeof options> | null>(null);
   const startTurn = () => {
-    turn.current = assistanceOptions();
+    turn.current = options();
     if (!sceneEnabled('title')) turn.current.title = '';
     return { sameTurnSuggestions: turn.current.followUp === 'inline' };
   };
-  const client = useQueryClient();
   const reset = () => {
     request.current++;
     turn.current = null;
@@ -49,7 +65,7 @@ export function useTurnAssistance() {
     const settings = turn.current;
     turn.current = null;
     if (!settings || !messageId || !revision || answer.interruption || !sceneEnabled('chat')) return;
-    const latest = assistanceOptions();
+    const latest = options();
     const title =
       first &&
       sceneEnabled('title') &&
@@ -57,7 +73,10 @@ export function useTurnAssistance() {
       latest.title === settings.title &&
       latest.titleTarget === settings.titleTarget;
     const followUp =
-      latest.followUp === settings.followUp && latest.followUpTarget === settings.followUpTarget
+      latest.followUp === settings.followUp &&
+      latest.followUpTarget === settings.followUpTarget &&
+      latest.followUpDefault === settings.followUpDefault &&
+      latest.followUpEffort === settings.followUpEffort
         ? settings.followUp
         : '';
     const inline = followUp === 'inline';
@@ -79,6 +98,7 @@ export function useTurnAssistance() {
             titleTarget: title ? settings.titleTarget : undefined,
             followUpTarget: separate ? settings.followUpTarget : undefined,
             followUp: separate || undefined,
+            followUpDefault: (separate && settings.followUpDefault) || undefined,
             followUpEffort: separate ? settings.followUpEffort : undefined,
           }),
         });

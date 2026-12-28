@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
+import { outbox } from '../api/client';
 import { readingOutbox, readingTab, resolvedProgressEvent } from '../api/readingOutbox';
 import { useSyncEvents } from '../api/useSyncEvents';
 import { useResolvedProgress } from '../reader/useResolvedProgress';
@@ -114,9 +115,9 @@ it('receives another tab’s progress with the same device id and ignores its ow
       close() {}
     },
   );
-  const receive = vi.fn();
+  const receive = vi.spyOn(outbox, 'observeProgress').mockImplementation(() => {});
   function Listener() {
-    useSyncEvents({ enabled: true, currentDeviceId: 'web', onRemoteEvent: receive });
+    useSyncEvents({ enabled: true, currentDeviceId: 'web' });
     return null;
   }
   const client = new QueryClient();
@@ -138,7 +139,7 @@ it('receives another tab’s progress with the same device id and ignores its ow
       stream.dispatchEvent(new MessageEvent('sync', { data }));
     }
     expect(receive).toHaveBeenCalledTimes(1);
-    expect(receive.mock.calls[0][0].changes[0].sourceTab).toBe('other');
+    expect(receive).toHaveBeenCalledWith('a', expect.objectContaining({ ...cloud, serverSeq: 12 }));
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -208,3 +209,118 @@ it('waits for the reader before applying a choice made while opening', async () 
     await act(async () => root.unmount());
   }
 });
+
+it.each(['local', 'cloud'] as const)(
+  'keeps 38% and 45% over a reload and uses only the chosen %s progress',
+  async (choice) => {
+    const local = { lastReadPosition: '38', readingPercentage: 0.38 };
+    const remote = { lastReadPosition: '45', readingPercentage: 0.45, progressHlc: 'remote', serverSeq: 3 };
+    const send = vi.fn(async (_url: string, _init: RequestInit) =>
+      choice === 'local' ? { ...local, progressHlc: 'ack', serverSeq: 4 } : remote,
+    );
+    const open = () => readingOutbox(() => 'session', send);
+    const queue = open();
+    const exit = queue.trackReading('a', {
+      title: '山海来信',
+      lastReadPosition: '32',
+      readingPercentage: 0.32,
+      progressHlc: 'start',
+      serverSeq: 2,
+    });
+    queue.observeProgress('other', remote);
+    expect(queue.pending()).toHaveLength(0);
+    queue.observeProgress('a', remote);
+    expect(queue.pending()[0].body?.readingPercentage).toBe(0.32);
+    queue.markPosition('a', local);
+    await queue.save({ kind: 'progress', key: 'a', body: local });
+    queue.observeProgress('a', { ...remote, progressHlc: 'late', serverSeq: 2 });
+    exit();
+    const after = open();
+    await after.flush();
+    expect(after.pending()).toHaveLength(1);
+    const [record] = after.pending();
+    expect(record).toMatchObject({ body: local, conflict: { ...remote, title: '山海来信' } });
+    expect(send).not.toHaveBeenCalled();
+    await after.resolveProgress(record, choice);
+    expect(send).toHaveBeenCalledOnce();
+    const request = send.mock.calls[0][1];
+    expect(request.method).toBe(choice === 'local' ? 'PATCH' : 'GET');
+    if (choice === 'local')
+      expect(JSON.parse(String(request.body))).toMatchObject({ ...local, resolveProgressHlc: 'remote' });
+    expect(after.pending()).toHaveLength(0);
+  },
+);
+
+it('ignores a page outside the open PDF and keeps the accepted server version for the next turn', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => ({
+    lastReadPosition: 'page:2',
+    readingPercentage: 0.5,
+    progressHlc: 'v3',
+    serverSeq: 3,
+  }));
+  const queue = readingOutbox(() => 'session', send);
+  const start = { lastReadPosition: 'page:1', readingPercentage: 0.25, progressHlc: 'v1', serverSeq: 1 };
+  queue.trackReading('a', start);
+  queue.markPosition('a', start, { first: true, accepts: (cfi) => /^page:[1-4]$/.test(cfi) });
+  queue.observeProgress('a', {
+    lastReadPosition: 'page:8',
+    readingPercentage: 0.9,
+    progressHlc: 'v2',
+    serverSeq: 2,
+  });
+  expect(queue.pending()).toHaveLength(0);
+  await queue.save({
+    kind: 'progress',
+    key: 'a',
+    body: { lastReadPosition: 'page:2', readingPercentage: 0.5 },
+  });
+  await queue.flush();
+  expect(JSON.parse(String(send.mock.calls[0][1].body)).baseProgressHlc).toBe('v2');
+  expect(queue.pending()).toHaveLength(0);
+});
+
+it('does not rebase a later write onto a conflict the browser failed to save', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => cloud);
+  const queue = readingOutbox(() => 'session', send);
+  queue.trackReading(progress.key, { ...progress.body, progressHlc: 'original' });
+  const put = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw Error('full');
+  });
+  queue.observeProgress(progress.key, cloud);
+  put.mockRestore();
+  await queue.save(progress);
+  await queue.flush();
+  expect(JSON.parse(String(send.mock.calls[0][1].body)).baseProgressHlc).toBe('original');
+  expect(queue.pending()[0].conflict).toMatchObject(cloud);
+});
+
+it.each(['first', 'write'] as const)(
+  'keeps remote changes while a new book loads until its first %s position',
+  async (when) => {
+    const send = vi.fn(async () => cloud);
+    const queue = readingOutbox(() => 'session', send);
+    queue.trackReading(progress.key, {
+      lastReadPosition: '',
+      readingPercentage: 0,
+      progressHlc: 'unread',
+      serverSeq: 1,
+    });
+    queue.observeProgress(progress.key, { ...cloud, serverSeq: 4 });
+    queue.observeProgress(progress.key, {
+      ...cloud,
+      serverSeq: 2,
+      progressHlc: 'outdated',
+      lastReadPosition: 'stale',
+    });
+    expect(queue.pending()).toHaveLength(0);
+    if (when === 'first') queue.markPosition(progress.key, progress.body, { first: true });
+    else await queue.save(progress);
+    await queue.flush();
+    expect(queue.pending()).toHaveLength(1);
+    expect(queue.pending()[0]).toMatchObject({
+      body: { lastReadPosition: 'local', readingPercentage: 0.4 },
+      conflict: { ...cloud, serverSeq: 4 },
+    });
+    expect(send).not.toHaveBeenCalled();
+  },
+);

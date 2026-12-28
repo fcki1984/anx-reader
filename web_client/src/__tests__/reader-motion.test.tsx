@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { threadRows } from '../api/threads';
 import { outbox } from '../api/client';
 import { outboxEvent, type Pending } from '../api/readingOutbox';
-import { ReadingSyncStatus } from '../components/ReadingSyncStatus';
+import { Notifications, notify } from '../components/Notifications';
+import { ReadingSyncStatus, ReadingAlert } from '../components/ReadingSyncStatus';
 import type { CloudNote } from '../api/types';
 import { MessageInput } from '../components/MessageInput';
 import { TocPanel } from '../pages/ReaderPage';
@@ -482,58 +483,260 @@ it('retains the outgoing dark paper until the returned shelf is ready', async ()
   }
 });
 
-it('keeps progress and time compact, with full warnings for conflicts, mixed queues and storage failures', async () => {
+function queueView() {
   vi.useFakeTimers();
   const { target, button, root } = mount();
   const client = new QueryClient();
-  const progress: Pending = { id: 'a', key: 'book', kind: 'progress', created: 1 };
-  const time: Pending = { ...progress, id: 'b', kind: 'reading-time' };
+  const progress: Pending = {
+    id: 'a',
+    key: 'md5:private-technical-id',
+    kind: 'progress',
+    created: 1,
+    body: { lastReadPosition: 'here', readingPercentage: 0.38 },
+  };
+  const time: Pending = { ...progress, id: 'b', kind: 'reading-time', body: { deltaSeconds: 30 } };
   const pending = vi.spyOn(outbox, 'pending').mockReturnValue([progress, time]);
   vi.spyOn(outbox, 'flush').mockResolvedValue(undefined);
   const retry = vi.spyOn(outbox, 'retry').mockResolvedValue(undefined);
   const invalidate = vi.spyOn(client, 'invalidateQueries');
+  const dialog = HTMLDialogElement.prototype;
+  const previous = [dialog.showModal, dialog.close];
+  dialog.showModal = dialog.close = vi.fn();
   const update = (kind: string) =>
     act(async () => {
       window.dispatchEvent(new CustomEvent(outboxEvent, { detail: kind }));
       vi.advanceTimersByTime(60);
     });
-  const compact = () => target.querySelector('[data-reading-pending]');
-  try {
-    await act(async () =>
+  const render = (reading: boolean, connected = true) =>
+    act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <ReadingSyncStatus />
+          <Notifications key={String(reading)} />
+          <ReadingSyncStatus reading={reading} connected={connected}>
+            <ReadingAlert home={!reading} />
+          </ReadingSyncStatus>
         </QueryClientProvider>,
       ),
     );
+  const close = async () => {
+    await act(async () => root.unmount());
+    [dialog.showModal, dialog.close] = previous;
+    client.clear();
+  };
+  const icon = () => target.querySelector<HTMLButtonElement>('[data-reading-alert]');
+  const tick = (ms: number) =>
+    act(async () => {
+      vi.advanceTimersByTime(ms);
+    });
+  return { target, button, progress, time, pending, retry, invalidate, render, icon, update, tick, close };
+}
+
+it('keeps the whole queue quiet while reading and lets the reader inspect a conflict on demand', async () => {
+  const { target, button, progress, time, pending, retry, invalidate, render, icon, update, close } =
+    queueView();
+  try {
+    await render(true);
     await update('reading-time');
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
       ['statistics'],
       ['book'],
       ['books'],
     ]);
-    expect(compact()?.textContent).toContain('2 条待同步');
-    await act(async () => button('2 条待同步').click());
-    await act(async () => button('立即重试').click());
-    expect(retry).toHaveBeenCalledOnce();
-    pending.mockReturnValue([
-      { ...progress, conflict: { lastReadPosition: 'x', readingPercentage: 0.3, progressHlc: 'new' } },
-    ]);
-    await update('progress');
-    expect(compact()).toBeNull();
-    expect(target.textContent).toContain('有修改需核对');
-    expect(target.textContent).toContain('使用本地位置');
-    expect(target.textContent).toContain('使用云端位置');
+    expect(icon()).toBeNull();
     pending.mockReturnValue([progress, time, { ...time, kind: 'notes', id: 'c' }]);
     await update('notes');
-    expect(compact()).toBeNull();
-    expect(target.textContent).toContain('3 条待同步');
-    pending.mockReturnValue([time]);
+    expect(target.textContent).toBe('');
+    pending.mockReturnValue([
+      {
+        ...progress,
+        conflict: { title: '山海来信', lastReadPosition: 'x', readingPercentage: 0.45, progressHlc: 'new' },
+      },
+    ]);
+    await update('progress');
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+    expect(target.textContent).toBe('');
+    await act(async () => icon()!.click());
+    expect(target.textContent).toContain('山海来信');
+    expect(target.textContent).not.toContain('md5:');
+    expect(target.textContent).toContain('使用本地位置（38%）');
+    expect(target.textContent).toContain('使用云端位置（45%）');
+    expect(target.textContent).not.toContain('立即重试');
+    pending.mockReturnValue([...outbox.pending(), time]);
     await update('reading-time');
-    expect(compact()).toBeTruthy();
+    await act(async () => button('立即重试').click());
+    expect(retry).toHaveBeenCalledOnce();
+    await act(async () => target.querySelector<HTMLButtonElement>('[aria-label="关闭同步详情"]')!.click());
+    expect(target.textContent).toBe('');
+  } finally {
+    await close();
+  }
+});
+
+it('only notifies once after leaving when disconnected, skips normal connection delays and recovered exits', async () => {
+  const { target, render, icon, tick, update, close } = queueView();
+  try {
+    await render(true, false);
+    await tick(4999);
+    expect(icon()).toBeNull();
+    await tick(1);
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+    expect(target.textContent).toBe('');
+    await render(false, true);
+    await tick(500);
+    expect(target.textContent).toBe('');
+    expect(icon()?.dataset.readingAlert).toBe('online');
+    await render(true, false);
+    await tick(5000);
+    await render(false, false);
+    await tick(349);
+    expect(target.textContent).toBe('');
+    await tick(1);
+    expect(target.textContent).toContain('正在重新连接云端');
+    expect(target.querySelectorAll('[role="status"]')).toHaveLength(1);
+    await tick(4000);
+    await update('progress');
+    expect(target.textContent).toBe('');
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+  } finally {
+    await close();
+  }
+});
+
+it('does not claim the cloud is connected just because the browser regained network access', async () => {
+  const { target, render, icon, tick, close } = queueView();
+  const network = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    await render(true, false);
+    await tick(5100);
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+    network.mockReturnValue(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await tick(250);
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+    expect(target.textContent).toBe('');
+    await render(true, true);
+    expect(icon()).toBeNull();
+    await render(false, true);
+    await tick(400);
+    expect(icon()?.dataset.readingAlert).toBe('online');
+    expect(target.textContent).toBe('');
+  } finally {
+    network.mockRestore();
+    await close();
+  }
+});
+
+it('keeps undo available while reading and distinguishes a storage error from an offline write', async () => {
+  const { target, button, progress, pending, render, icon, tick, update, close } = queueView();
+  const discard = vi.spyOn(outbox, 'discard').mockReturnValue(undefined);
+  try {
+    await render(true);
+    pending.mockReturnValue([{ ...progress, kind: 'delete', notBefore: Date.now() + 10000 }]);
+    await update('delete');
+    expect(target.textContent).toContain('想法已删除');
+    await act(async () => button('撤销 (10 秒)').click());
+    expect(discard).toHaveBeenCalledWith(progress.id);
+    pending.mockReturnValue([]);
     await update('storage');
-    expect(compact()).toBeNull();
-    expect(target.textContent).toContain('浏览器存储不可用');
+    expect(target.textContent).toBe('');
+    expect(icon()?.dataset.readingAlert).toBe('warning');
+    await render(false);
+    await tick(350);
+    expect(target.textContent).toContain('浏览器无法保存修改');
+    await act(async () => button('查看详情').click());
+    expect(target.textContent).toContain('修改可能未保存');
+    expect(target.textContent).not.toContain('已留在此浏览器');
+    await act(async () => button('已了解').click());
+    expect(icon()?.dataset.readingAlert).toBe('online');
+  } finally {
+    await close();
+  }
+});
+
+it('replaces a transient result without shifting focus or hiding the new message too early', async () => {
+  vi.useFakeTimers();
+  const { root, target } = mount();
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <textarea />
+          <Notifications />
+        </>,
+      ),
+    );
+    const input = target.querySelector('textarea')!;
+    input.focus();
+    await act(async () => {
+      notify('已导出笔记');
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    await act(async () => {
+      notify('已复制内容');
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1001);
+    });
+    expect(target.querySelectorAll('[role=status]')).toHaveLength(1);
+    expect(target.querySelector('[role=status]')?.textContent).toBe('已复制内容');
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      vi.advanceTimersByTime(2999);
+    });
+    expect(target.querySelector('[role=status]')).toBeNull();
+    expect(document.activeElement).toBe(input);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps thought actions recoverable in the reader when deleting or resolving fails', async () => {
+  const { root, button, target } = mount();
+  const client = new QueryClient();
+  const record = {
+    ...note('1'),
+    hasConflict: true,
+    serverSeq: 3,
+    conflictHeads: ['first', 'second'].map((nodeId, i) => ({
+      nodeId,
+      hlc: String(i),
+      wallTimeMs: i,
+      text: nodeId,
+    })),
+  };
+  const failed = async () => {
+    throw Error('offline');
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThoughtThreadPanel
+            bookKey="book"
+            version="v1"
+            anchorCfi="anchor"
+            anchorQuote="选文"
+            chapterTitle="第一章"
+            notes={[record]}
+            onClose={vi.fn()}
+            onJumpToCfi={vi.fn()}
+            onUpdateThought={failed}
+            onDeleteThought={failed}
+            onResolveConflict={failed}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => target.querySelector<HTMLButtonElement>('button[title="删除"]')!.click());
+    expect(target.textContent).toContain('未能删除想法');
+    await act(async () => button('采用此版').click());
+    expect(target.textContent).toContain('未能处理冲突');
+    expect(target.textContent).toContain('想法内容1');
+    expect(target.textContent).toContain('second');
   } finally {
     await act(async () => root.unmount());
     client.clear();

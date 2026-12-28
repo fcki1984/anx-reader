@@ -48,6 +48,9 @@ export function formatPages(pages: number[]) {
 export function loadJob(value: string, total: number): Job | undefined {
   try {
     const job = JSON.parse(value);
+    // Keep an older server-local job's exact pages and crop. Resume still
+    // requires an available local model and explicit confirmation.
+    if (job?.engine === 'local') job.engine = 'rapid';
     if (
       !engineNames.includes(job.engine) ||
       !Array.isArray(job.pages) ||
@@ -181,7 +184,7 @@ export function useOcrBatch(
     if (locked.current || !job.pages.length) return;
     const engine = engines.find((e) => e.name === job.engine);
     if (!engine) {
-      setStatus('上次的识别服务不可用，请检查服务设置。');
+      setStatus('上次的识别服务不可用，请到「设置 → 文字识别（OCR）」检查。');
       return;
     }
     locked.current = true;

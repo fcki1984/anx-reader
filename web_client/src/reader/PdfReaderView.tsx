@@ -1,3 +1,7 @@
+import { notify } from '../components/Notifications';
+import { useThoughtActions } from './useThoughtActions';
+import { outbox } from '../api/client';
+import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { SemanticBookSearch } from '../components/SemanticIndex';
 import { BookNotesPanel, useBookNotesView } from './BookNotesPanel';
@@ -56,8 +60,11 @@ import { useSearchParams } from 'react-router-dom';
 import { PdfSelectionMenu, type PdfTextSelectionPopup } from './PdfSelectionMenu';
 import { pageMargins, orderColumns, reflowPage, type ColumnOrder } from './pdfText';
 import { useAnxTheme } from '../theme/ThemeContext';
-import { api, bookFileUrl } from '../api/client';
-import type { CloudBook, CloudNote, CloudSyncEvent } from '../api/types';
+import { api } from '../api/client';
+import { openPdfFile } from './pdfBlocks';
+import { readPdfText, waitForPdf } from './pdfData';
+export { openPdfFile } from './pdfBlocks';
+import type { CloudBook, CloudNote } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { useReaderChatLayout } from '../components/ChatDisplay';
 import { InBookAiPanel } from './InBookAiPanel';
@@ -101,7 +108,6 @@ interface DraftRegionBox {
 interface PdfReaderViewProps {
   book: CloudBook;
   initialCfiParam: string | null;
-  latestRemoteEvent: CloudSyncEvent | null;
 }
 
 const PDF_PREFS_KEY = 'anx_web_pdf_prefs_v1';
@@ -270,19 +276,6 @@ async function parseOutlineTree(
   return out;
 }
 
-export const openPdfFile = (book: CloudBook) => pdfjsLib.getDocument({
-      url: bookFileUrl(book),
-      cMapUrl: '/pdfjs/cmaps/',
-      cMapPacked: true,
-      standardFontDataUrl: '/pdfjs/standard_fonts/',
-      wasmUrl: '/pdfjs/wasm/',
-      withCredentials: true,
-      disableAutoFetch: true,
-      disableStream: true,
-      disableRange: false,
-      rangeChunkSize: 65536,
-    });
-
 type PdfFind = { page: number; text: string; offset?: number };
 type PdfStop = { page: number; match: PdfFind | null };
 type PdfLink = { url?: string; dest?: unknown; left: number; top: number; width: number; height: number };
@@ -371,7 +364,7 @@ export function PdfPageCanvas({
 
     async function renderPage() {
       try {
-        const page = await doc.getPage(pageNumber);
+        const page = await waitForPdf(doc, doc.getPage(pageNumber));
         if (cancelled) return;
 
         const turns = (rotation + page.rotate) % 360;
@@ -381,7 +374,7 @@ export function PdfPageCanvas({
           scale = Math.max(0.01, Math.min(3, (containerWidth - 32) / baseVp.width / visibleWidth));
         } else if (fit === 'fit-page') {
           const sw = (containerWidth - 32) / baseVp.width;
-          const sh = (containerHeight - 32) / baseVp.height;
+          const sh = containerHeight / baseVp.height;
           scale = Math.max(0.01, Math.min(3, Math.min(sw, sh)));
         }
 
@@ -411,7 +404,7 @@ export function PdfPageCanvas({
           viewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         });
-        await renderTask.promise;
+        await waitForPdf(doc, renderTask.promise);
         if (cancelled) return;
 
         if (
@@ -450,7 +443,7 @@ export function PdfPageCanvas({
         if (textDiv) {
           textDiv.innerHTML = '';
           textDiv.style.setProperty('--total-scale-factor', String(viewport.scale * page.userUnit));
-          const textContent = await page.getTextContent();
+          const textContent = await waitForPdf(doc, page.getTextContent());
           if (cancelled) return;
 
           textLayer = new pdfjsLib.TextLayer({
@@ -819,7 +812,7 @@ export function PdfPageCanvas({
               setDragStart(null);
               setDragCurrent(null);
             }}
-            className="absolute inset-0 z-20 cursor-crosshair touch-none"
+            className="absolute inset-0 z-10 cursor-crosshair touch-none"
           >
             {dragStart && dragCurrent && (
               <div
@@ -869,7 +862,7 @@ function PdfThumbnailItem({
     let task: ReturnType<PDFPageProxy['render']> | null = null;
     void (async () => {
       try {
-        const page = await doc.getPage(pageNumber);
+        const page = await waitForPdf(doc, doc.getPage(pageNumber));
         if (cancelled) return;
         const base = page.getViewport({ scale: 1 });
         const scale = 120 / base.width;
@@ -879,7 +872,7 @@ function PdfThumbnailItem({
         canvas.width = Math.max(1, Math.floor(vp.width));
         canvas.height = Math.max(1, Math.floor(vp.height));
         task = page.render({ canvas, viewport: vp });
-        await task.promise;
+        await waitForPdf(doc, task.promise);
       } catch {
         // ignore thumbnail cancel
       }
@@ -910,7 +903,7 @@ function PdfThumbnailItem({
   );
 }
 
-export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfReaderViewProps) {
+export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const exit = useReaderExit();
   const [params] = useSearchParams();
   const { tokens, prefs: appearance } = useAnxTheme();
@@ -963,7 +956,10 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   const [requestedPanel, setSidePanel] = useState<PdfSidePanel>('none');
   const chatPanel = useReaderChatLayout(requestedPanel === 'ai');
   const overlay = useReaderOverlay(requestedPanel, 721, chatPanel.layout === 'popup', closePanel);
-  const { panel: sidePanel, blocked } = overlay;
+  const { panel: sidePanel } = overlay;
+  // The compact PDF tools also cover the page, including panels that don't
+  // use the shared animated drawer, such as OCR and the search form.
+  const covered = overlay.active || (innerWidth <= 720 && sidePanel !== 'none' && sidePanel !== 'ai');
   const noteView = useBookNotesView();
   const [outline, setOutline] = useState<PdfOutlineNode[]>();
 
@@ -982,6 +978,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     window.getSelection()?.removeAllRanges();
   };
   const [draftRegion, setDraftRegion] = useState<DraftRegionBox | null>(null);
+  const [failedRegion, setFailedRegion] = useState<DraftRegionBox>();
   const chapter = draftRegion ? `第 ${draftRegion.pageNumber} 页` : '';
   const [regionFields, changeRegion, clearRegionNote, hasRegionDraft] = useAnnotationDraft(
     bookKey,
@@ -1043,7 +1040,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   const nativeText = useCallback(
     async (page: number) => {
       if (!pdfDoc) return '';
-      return pdfText(await (await pdfDoc.getPage(page)).getTextContent());
+      return pdfText(await readPdfText(pdfDoc, page));
     },
     [pdfDoc],
   );
@@ -1065,8 +1062,8 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     setOriginal('');
     if (pdfDoc && (sidePanel === 'ocr' || reflow))
       void (async () => {
-        const page = await pdfDoc.getPage(currentPage);
-        const content = await page.getTextContent();
+        const page = await waitForPdf(pdfDoc, pdfDoc.getPage(currentPage));
+        const content = await waitForPdf(pdfDoc, page.getTextContent());
         const bounds = page.getViewport({ scale: 1, rotation: 0 });
         if (active)
           setOriginal(
@@ -1085,20 +1082,12 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
       .join('\n');
   }, [edits, machine, currentPage, original, prefs.columnOrder]);
 
-  // Remote SSE banner & undo
-  const [remoteBanner, setRemoteBanner] = useState<{
-    sourceName: string;
-    page: number;
-    cfi: string;
-    percentage: number;
-  } | null>(null);
-  const [undoPage, setUndoPage] = useState<number | null>(null);
-
   const notesQuery = useQuery({
     queryKey: ['bookNotes', bookKey],
     queryFn: () => api.listBookNotes(bookKey),
   });
   const notes = usePendingThoughts(notesQuery.data?.notes ?? [], bookKey);
+  const { onUpdateThought, onDeleteThought, onResolveConflict } = useThoughtActions(bookKey, notes);
 
   // Fit and zoom depend on this screen. The native PDF config stores the
   // complete set of portable overrides, not a copy of the browser cache.
@@ -1125,14 +1114,22 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const update = () => setViewportSize({ width: el.clientWidth, height: el.clientHeight });
+    const update = () => {
+      // The scroller has the same end margins with or without the floating
+      // controls. Fit-page uses its content box, so both edges are reachable.
+      const css = getComputedStyle(el);
+      setViewportSize({
+        width: el.clientWidth,
+        height: el.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom),
+      });
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
   }, [sidePanel]);
 
-  // Load PDF document via HTTP Range streaming
+  // Open the requested edition without prefetching unread pages.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -1198,18 +1195,15 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
   currentPageRef.current = currentPage;
   numPagesRef.current = numPages;
 
-  const lastEvent = useRef(latestRemoteEvent?.seq ?? 0);
-  const conflict = useResolvedProgress(bookKey, (cfi) => {
+  useResolvedProgress(bookKey, (cfi) => {
     const page = extractPdfPageNumber(cfi);
     if (!page || page > numPages) return;
     lastSavedPageRef.current = page;
-    setRemoteBanner(null);
     goToPage(page);
   }, !loading && numPages > 0);
 
   const flushProgress = useCallback(
     (page: number, total: number) => {
-      if (remoteBanner || conflict) return;
       if (!bookKey || total <= 0 || page < 1 || page === lastSavedPageRef.current) return;
       lastSavedPageRef.current = page;
       const cfi = encodePdfPageCfi(page);
@@ -1224,13 +1218,16 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
           lastSavedPageRef.current = 0;
         });
     },
-    [bookKey, remoteBanner, conflict],
+    [bookKey],
   );
 
   // Debounced progress save on page change
   useEffect(() => {
     if (numPages <= 0 || loading) return;
     setPageInput(String(currentPage));
+    outbox.markPosition(bookKey, {
+      lastReadPosition: encodePdfPageCfi(currentPage), readingPercentage: currentPage / numPages,
+    }, { accepts: (cfi) => (extractPdfPageNumber(cfi) ?? Infinity) <= numPages });
     if (!navigator.onLine) {
       flushProgress(currentPage, numPages);
       return;
@@ -1248,34 +1245,6 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     narrating,
   );
 
-  // Listen to SSE remote progress updates for this PDF
-  useEffect(() => {
-    if (!latestRemoteEvent || !bookKey || numPages <= 0 || latestRemoteEvent.seq <= lastEvent.current) return;
-    lastEvent.current = latestRemoteEvent.seq;
-    for (const ch of latestRemoteEvent.changes) {
-      if (ch.type === 'book.progress' && ch.bookKey === bookKey && ch.lastReadPosition) {
-        const remotePage = extractPdfPageNumber(ch.lastReadPosition);
-        if (!remotePage || remotePage > numPages) continue;
-        if (remotePage === currentPageRef.current) {
-          lastSavedPageRef.current = remotePage;
-          setRemoteBanner(null);
-        } else {
-          setRemoteBanner({
-            sourceName: latestRemoteEvent.sourceName || '其他设备',
-            page: remotePage,
-            cfi: ch.lastReadPosition,
-            percentage: ch.readingPercentage ?? remotePage / numPages,
-          });
-        }
-      }
-      if (ch.type?.startsWith('reading_data'))
-        void queryClient.invalidateQueries({ queryKey: ['pdf-corrections', bookKey] });
-      if (ch.type?.startsWith('note.') && ch.bookKey === bookKey) {
-        void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-      }
-    }
-  }, [latestRemoteEvent, bookKey, numPages, queryClient]);
-
   const goToPage = useCallback(
     (target: number) => {
       if (numPages <= 0) return;
@@ -1283,7 +1252,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
       setCurrentPage(clamped);
       if (viewportRef.current && prefs.layout !== 'scroll') viewportRef.current.scrollTo(0, 0);
       if (
-        (viewportRef.current?.parentElement?.clientWidth ?? 0) <= 720 &&
+        innerWidth <= 720 &&
         ['toc', 'thumbs', 'search', 'notes'].includes(sidePanel)
       )
         setSidePanel('none');
@@ -1356,16 +1325,16 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     textSelection && (() => {
       if (!selectionBack.current?.()) closeSelection();
     }),
-    showTts && (() => ttsBack.current?.()),
-    requestedPanel !== 'none' && closePanel,
     regionMode && (() => setRegionMode(false)),
+    requestedPanel !== 'none' && closePanel,
+    showTts && (() => ttsBack.current?.()),
     reflow && (() => setReflow(false)),
   );
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (blocked.current || source || document.querySelector('dialog[open]')) return;
+      if (covered || draftRegion || unlock || source || document.querySelector('dialog[open]')) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
@@ -1385,7 +1354,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stepPage, prefs.zoom, prefs.rtl, updatePrefs, source]);
+  }, [stepPage, prefs.zoom, prefs.rtl, updatePrefs, source, covered, draftRegion, unlock]);
 
   // The slot remains mounted when its canvas is released so a distant page
   // can be reached directly from a bookmark without loading every page.
@@ -1548,7 +1517,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         readerNote: draftRegionNote.trim() || undefined,
       });
     } catch {
-      window.alert('未能保存，批注留在输入框。');
+      setFailedRegion(draftRegion);
       return;
     }
     if (draftRegionColor) marks.rememberColor(draftRegionColor);
@@ -1577,7 +1546,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         if (!retry || !active()) throw error;
         fresh ??= openPdfFile(book);
         const doc = await fresh.promise;
-        return pdfText(await (await doc.getPage(page)).getTextContent());
+        return pdfText(await readPdfText(doc, page));
       }
     };
     const read = async (page: number) => {
@@ -1621,543 +1590,561 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
             target="_blank" onClick={() => setExternal(undefined)}>在新标签页打开</a>
         </ReferenceDialog>
       )}
-      {/* Top Toolbar */}
-      <header
-        inert={overlay.active}
-        onClickCapture={textSelection ? closeSelection : undefined}
-        hidden={hideBars}
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2"
-        style={{
-          backgroundColor: 'var(--anx-surface-container)',
-          borderColor: 'var(--anx-outline-variant)',
-        }}
+      <div
+        className={'anx-pdf-body relative flex min-h-0 flex-1 overflow-hidden' + (chatPanel.vertical ? ' flex-col' : '')}
+        inert={!!draftRegion}
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={exit.leave}
-            className="flex h-9 w-9 items-center justify-center rounded-xl hover:opacity-80"
-            title={exit.label}
-          >
-            <ArrowLeft size={19} />
-          </button>
-          <div className="min-w-0">
-            <div className="truncate font-semibold text-[15px]">{book.title}</div>
-            <div className="text-[11.5px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
-              PDF · 第 {currentPage} / {numPages || '…'} 页
-              {numPages > 0 ? ` (${Math.round((currentPage / numPages) * 100)}%)` : ''}
-            </div>
-          </div>
-        </div>
-
-        {/* Center Zoom & Layout Controls */}
-        <div className="flex flex-wrap items-center gap-1">
-          <HistoryButtons back={!!back.length} forward={!!forward.length} go={traverse} />
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({
-                fit: 'manual',
-                zoom: Math.max(0.5, Number((prefs.zoom - 0.15).toFixed(2))),
-              })
-            }
-            className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
-            title="缩小"
-          >
-            <ZoomOut size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({
-                fit: prefs.fit === 'fit-width' ? 'fit-page' : 'fit-width',
-              })
-            }
-            className="rounded-lg border px-2 py-1 text-[12px] font-medium"
-            style={{ borderColor: 'var(--anx-outline-variant)' }}
-            title="切换适宽/适页"
-          >
-            {prefs.fit === 'fit-width'
-              ? '适宽'
-              : prefs.fit === 'fit-page'
-                ? '适页'
-                : `${Math.round(prefs.zoom * 100)}%`}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({
-                fit: 'manual',
-                zoom: Math.min(3, Number((prefs.zoom + 0.15).toFixed(2))),
-              })
-            }
-            className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
-            title="放大"
-          >
-            <ZoomIn size={16} />
-          </button>
-
-          <div className="mx-1 h-5 w-px" style={{ backgroundColor: 'var(--anx-outline-variant)' }} />
-
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({
-                layout:
-                  prefs.layout === 'single' ? 'double' : prefs.layout === 'double' ? 'scroll' : 'single',
-              })
-            }
-            className="flex h-8 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium"
-            style={{ borderColor: 'var(--anx-outline-variant)' }}
-            title="切换单页/双页/连续滚动"
-          >
-            {prefs.layout === 'double' ? (
-              <Columns2 size={14} />
-            ) : prefs.layout === 'scroll' ? (
-              <BookOpen size={14} />
-            ) : (
-              <Square size={14} />
-            )}
-            {prefs.layout === 'single' ? '单页' : prefs.layout === 'double' ? '双页' : '滚动'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => updatePrefs({ rotation: (prefs.rotation + 90) % 360 })}
-            className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
-            title="顺时针旋转 90°"
-          >
-            <RotateCw size={16} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({
-                tone:
-                  prefs.tone === 'normal'
-                    ? 'sepia'
-                    : prefs.tone === 'sepia'
-                      ? 'dark'
-                      : prefs.tone === 'dark'
-                        ? 'theme'
-                        : 'normal',
-              })
-            }
-            className="flex h-8 items-center gap-1 rounded-lg border px-2 text-[12px]"
-            style={{ borderColor: 'var(--anx-outline-variant)' }}
-            title="切换护眼/深色滤镜"
-          >
-            <SunMoon size={14} />
-            {prefs.tone === 'normal'
-              ? '原色'
-              : prefs.tone === 'sepia'
-                ? '护眼'
-                : prefs.tone === 'theme'
-                  ? '随主题'
-                  : '深色'}
-          </button>
-
-          <button
-            type="button"
-            data-testid="pdf-region-mode-btn"
-            onClick={() => {
-              setReflow(false);
-              setRegionMode((v) => !v);
-              setTextSelection(null);
-            }}
-            className="flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
-            style={{
-              backgroundColor: regionMode ? 'var(--anx-primary)' : 'transparent',
-              color: regionMode ? 'var(--anx-on-primary)' : 'var(--anx-on-surface)',
-              borderColor: regionMode ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
-            }}
-            title="框选区域批注（适配扫描版 PDF，与设备端坐标互认）"
-          >
-            <Scan size={14} />
-            框选批注
-          </button>
-        </div>
-
-        {/* Right Panel Toggles */}
-        <div className="flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            disabled={loading || !pdfDoc || !numPages}
-            onClick={toggleBookmark}
-            className="flex h-9 w-9 items-center justify-center rounded-xl hover:opacity-80"
-            style={{
-              color: currentPageBookmark ? 'var(--anx-primary)' : 'inherit',
-            }}
-            title={currentPageBookmark ? '取消本页书签' : '添加本页书签'}
-          >
-            {currentPageBookmark ? <BookmarkCheck size={18} /> : <Bookmark size={18} />}
-          </button>
-          <button
-            type="button"
-            className="flex h-9 w-9 items-center justify-center"
-            title="朗读"
-            onClick={() => {
-              setShowTts(!showTts);
-              setSpeechStart(undefined);
-              setSpeech(null);
-            }}
-          >
-            <AudioLines size={18} />
-          </button>
-          {(
-            [
-              ['ocr', ScanText, '识别与校正'],
-              ['display', Settings2, '阅读设置'],
-              ['ai', Sparkles, 'AI 伴读'],
-              ['toc', List, '目录'],
-              ['thumbs', Grid, '缩略图'],
-              ['search', Search, '搜索'],
-              ['notes', Highlighter, '笔记与批注'],
-            ] as const
-          ).map(([id, Icon, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setAiQuote(null);
-                setSidePanel((p) => (p === id ? 'none' : id));
-              }}
-              className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors"
-              style={{
-                backgroundColor: sidePanel === id ? 'var(--anx-primary-container)' : 'transparent',
-                color: sidePanel === id ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface)',
-              }}
-              title={label}
-            >
-              <Icon size={18} />
-            </button>
-          ))}
-          {bookMenu.button}
-        </div>
-      </header>
-
-      {!draftRegion && sidePanel !== 'thought' && !loading && !loadError && (
-        <AnnotationDrafts
-          book={book}
-          onRegion={(cfi) => {
-            const region = decodePdfRegionAnchor(cfi, numPages);
-            if (!region) return;
-            setRegionMode(false);
-            setTextSelection(null);
-            setDraftRegion(region);
-          }}
-          onThought={(anchor) => {
-            setRegionMode(false);
-            setTextSelection(null);
-            setThoughtAnchor(anchor);
-            setSidePanel('thought');
-          }}
-        />
-      )}
-
-      {staged && (
-        <button type="button" className="shrink-0 p-1 text-xs" onClick={() => setStaged(false)}>
-          已暂存选文，可在对话中添加引用。刷新页面后清空。 ×
-        </button>
-      )}
-
-      {/* Main Reader Body + Optional Side Drawer */}
-      <div className={'relative flex min-h-0 flex-1 overflow-hidden' + (chatPanel.vertical ? ' flex-col' : '')}>
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 shadow-sm" aria-live="polite">
-          {/* Remote SSE Progress Banner / Undo Bar */}
-          {remoteBanner && !conflict && (
-            <div
-              className="pointer-events-auto flex items-center justify-between gap-3 px-4 py-2 text-[13px]"
-              style={{
-                backgroundColor: 'var(--anx-primary-container)',
-                color: 'var(--anx-on-primary-container)',
-              }}
-            >
-              <span>
-                收到来自 <strong>{remoteBanner.sourceName}</strong> 的最新阅读进度：第{' '}
-                <strong>{remoteBanner.page}</strong> 页（
-                {Math.round(remoteBanner.percentage * 100)}%）
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUndoPage(currentPage);
-                    lastSavedPageRef.current = remoteBanner.page;
-                    goToPage(remoteBanner.page);
-                    setRemoteBanner(null);
-                  }}
-                  className="rounded-lg px-3 py-1 font-medium"
-                  style={{
-                    backgroundColor: 'var(--anx-primary)',
-                    color: 'var(--anx-on-primary)',
-                  }}
-                >
-                  立即跳转
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    lastSavedPageRef.current = 0;
-                    setRemoteBanner(null);
-                  }}
-                  className="shrink-0 opacity-70 hover:opacity-100"
-                >
-                  留在这里
-                </button>
-              </div>
-            </div>
-          )}
-
-          {undoPage != null && (
-            <div
-              className="pointer-events-auto flex items-center justify-between px-4 py-1.5 text-[12.5px]"
-              style={{
-                backgroundColor: 'var(--anx-surface-container-high)',
-                borderBottom: '1px solid var(--anx-outline-variant)',
-              }}
-            >
-              <span>已同步跳转到远程进度</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    goToPage(undoPage);
-                    setUndoPage(null);
-                  }}
-                  className="flex items-center gap-1 font-medium"
-                  style={{ color: 'var(--anx-primary)' }}
-                >
-                  <Undo2 size={14} />
-                  撤销回到第 {undoPage} 页
-                </button>
-                <button type="button" onClick={() => setUndoPage(null)}>
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-        {hideBars && !tapMap(marks.values).includes(3) && (
-          <button type="button" className="absolute right-2 top-1 z-30 rounded bg-[var(--anx-surface)] p-2 text-xs" onClick={() => setHideBars(false)}>显示工具栏</button>
-        )}
         <div
-          ref={viewportRef}
-          inert={overlay.active}
-          onCopy={(e) => {
-            if (!allowCopy) e.preventDefault();
-          }}
-          onPointerDown={(e) => {
-            if (textSelection && e.target instanceof Element && !e.target.closest('button, [data-pdf-selection]'))
-              closeSelection();
-            started.current = !e.isPrimary || regionMode || textSelection || draftRegion || reflow ||
-              sidePanel !== 'none' || !(e.target instanceof Element) || !e.target.closest('[data-pdf-page]') ||
-              e.target.closest('button,a,input,textarea,select,[data-pdf-offset]') ||
-              !window.getSelection()?.isCollapsed ? null : {x:e.clientX,y:e.clientY};
-          }}
-          onPointerCancel={() => { started.current = null; }}
-          onClick={(e) => {
-            const start = started.current;
-            started.current = null;
-            if (!start || Math.hypot(start.x - e.clientX,start.y - e.clientY) > 5 || !window.getSelection()?.isCollapsed) return;
-            const r = e.currentTarget.getBoundingClientRect();
-            const action = pageTap(marks.values, (e.clientX-r.left)/r.width, (e.clientY-r.top)/r.height);
-            if (action === 1 || action === 2) stepPage(action === 1 ? 1 : -1);
-            if (action === 3) setHideBars(v => !v);
-          }}
-          className="relative flex-1 overflow-auto px-4 py-5"
-          style={{
-            backgroundColor: 'var(--anx-surface)',
-            overflowX: prefs.layout === 'scroll' && prefs.lock ? 'hidden' : 'auto',
-          }}
+          className="anx-pdf-book relative flex min-h-0 min-w-0 flex-1 flex-col"
+          data-region-mode={regionMode || undefined}
+          inert={covered}
         >
-          {unlock ? (
-            <form
-              className="anx-panel mx-auto max-w-sm p-5 space-y-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const input = e.currentTarget.elements.namedItem('password') as HTMLInputElement;
-                const value = input.value;
-                input.value = '';
-                setUnlock(undefined);
-                unlock.submit(value);
+          <div className="anx-pdf-top absolute inset-x-0 top-0 z-20" hidden={hideBars || !!unlock}>
+            <header
+              onClickCapture={textSelection ? closeSelection : undefined}
+              className="anx-pdf-toolbar items-center border-b"
+              style={{
+                backgroundColor: 'var(--anx-surface-container)',
+                borderColor: 'var(--anx-outline-variant)',
               }}
             >
-              <label className="block">
-                PDF 密码
-                <input
-                  className="mt-2 block w-full rounded border p-2"
-                  autoFocus
-                  autoComplete="off"
-                  name="password"
-                  type="password"
-                  required
-                />
-              </label>
-              {unlock.wrong && <p role="alert">密码不正确，请重试。</p>}
-              <p className="text-sm opacity-70">
-                密码仅用于本次在浏览器打开文件。服务器无法为加密页面生成预览或识别文字。
-              </p>
-              <div className="flex justify-end gap-3">
-                <button type="button" onClick={exit.leave}>
-                  取消
+              <div className="anx-pdf-title flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exit.leave}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl hover:opacity-80"
+                  title={exit.label}
+                >
+                  <ArrowLeft size={19} />
                 </button>
-                <button className="rounded border px-3 py-2" type="submit">
-                  打开 PDF
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-[15px]">{book.title}</div>
+                  <div className="truncate text-[11.5px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
+                    PDF · 第 {currentPage} / {numPages || '…'} 页
+                    {numPages > 0 ? ` (${Math.round((currentPage / numPages) * 100)}%)` : ''}
+                  </div>
+                </div>
+              </div>
+
+              {/* Center Zoom & Layout Controls */}
+              <div className="anx-pdf-adjust flex min-w-0 items-center gap-1">
+                <HistoryButtons back={!!back.length} forward={!!forward.length} go={traverse} />
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePrefs({
+                      fit: 'manual',
+                      zoom: Math.max(0.5, Number((prefs.zoom - 0.15).toFixed(2))),
+                    })
+                  }
+                  className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
+                  title="缩小"
+                >
+                  <ZoomOut size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePrefs({
+                      fit: prefs.fit === 'fit-width' ? 'fit-page' : 'fit-width',
+                    })
+                  }
+                  className="rounded-lg border px-2 py-1 text-[12px] font-medium"
+                  style={{ borderColor: 'var(--anx-outline-variant)' }}
+                  title="切换适宽/适页"
+                >
+                  {prefs.fit === 'fit-width'
+                    ? '适宽'
+                    : prefs.fit === 'fit-page'
+                      ? '适页'
+                      : `${Math.round(prefs.zoom * 100)}%`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePrefs({
+                      fit: 'manual',
+                      zoom: Math.min(3, Number((prefs.zoom + 0.15).toFixed(2))),
+                    })
+                  }
+                  className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
+                  title="放大"
+                >
+                  <ZoomIn size={16} />
+                </button>
+
+                <div className="mx-1 h-5 w-px" style={{ backgroundColor: 'var(--anx-outline-variant)' }} />
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePrefs({
+                      layout:
+                        prefs.layout === 'single' ? 'double' : prefs.layout === 'double' ? 'scroll' : 'single',
+                    })
+                  }
+                  className="flex h-8 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium"
+                  style={{ borderColor: 'var(--anx-outline-variant)' }}
+                  title="切换单页/双页/连续滚动"
+                >
+                  {prefs.layout === 'double' ? (
+                    <Columns2 size={14} />
+                  ) : prefs.layout === 'scroll' ? (
+                    <BookOpen size={14} />
+                  ) : (
+                    <Square size={14} />
+                  )}
+                  {prefs.layout === 'single' ? '单页' : prefs.layout === 'double' ? '双页' : '滚动'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => updatePrefs({ rotation: (prefs.rotation + 90) % 360 })}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80"
+                  title="顺时针旋转 90°"
+                >
+                  <RotateCw size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePrefs({
+                      tone:
+                        prefs.tone === 'normal'
+                          ? 'sepia'
+                          : prefs.tone === 'sepia'
+                            ? 'dark'
+                            : prefs.tone === 'dark'
+                              ? 'theme'
+                              : 'normal',
+                    })
+                  }
+                  className="flex h-8 items-center gap-1 rounded-lg border px-2 text-[12px]"
+                  style={{ borderColor: 'var(--anx-outline-variant)' }}
+                  title="切换护眼/深色滤镜"
+                >
+                  <SunMoon size={14} />
+                  <span className="anx-pdf-tone-label">
+                    {prefs.tone === 'normal' ? '原色' : prefs.tone === 'sepia' ? '护眼' : prefs.tone === 'theme' ? '随主题' : '深色'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="pdf-region-mode-btn"
+                  aria-pressed={regionMode}
+                  onClick={() => {
+                    setReflow(false);
+                    setRegionMode((v) => !v);
+                    setTextSelection(null);
+                  }}
+                  className="flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                  style={{
+                    backgroundColor: regionMode ? 'var(--anx-primary)' : 'transparent',
+                    color: regionMode ? 'var(--anx-on-primary)' : 'var(--anx-on-surface)',
+                    borderColor: regionMode ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
+                  }}
+                  title="框选区域批注（适配扫描版 PDF，与设备端坐标互认）"
+                >
+                  <Scan size={14} />
+                  <span className="anx-pdf-region-label">{regionMode ? '取消框选' : '框选批注'}</span>
                 </button>
               </div>
-            </form>
-          ) : loading ? (
-            <div className="flex h-full items-center justify-center text-[14px] opacity-70">
-              正在打开 PDF…
-            </div>
-          ) : loadError ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-              <div className="font-semibold text-red-600">PDF 加载失败</div>
-              <div className="max-w-md text-[13px] opacity-75">{loadError}</div>
-            </div>
-          ) : reflow ? (
-            <article className="mx-auto max-w-2xl space-y-3">
-              <button onClick={() => setReflow(false)} className="rounded border p-2 text-sm">
-                返回原页
-              </button>
-              <p
-                className="whitespace-pre-wrap break-words leading-loose"
-                style={{ fontSize: prefs.textSize }}
-              >
-                {reflowText || '此页暂无完整文字，请先识别整页。'}
-              </p>
-            </article>
-          ) : pdfDoc ? (
-            <div
-              className={
-                prefs.layout === 'double'
-                  ? 'mx-auto flex flex-wrap items-start justify-center gap-4'
-                  : 'mx-auto flex flex-col items-center gap-5'
-              }
-            >
-              {regionMode && (
-                <div
-                  className="sticky top-0 z-30 rounded-full px-3.5 py-1 text-[12px] font-medium shadow-sm"
+
+              {/* Right Panel Toggles */}
+              <div className="anx-pdf-actions flex min-w-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={loading || !pdfDoc || !numPages}
+                  onClick={toggleBookmark}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl hover:opacity-80"
                   style={{
-                    backgroundColor: 'var(--anx-primary)',
-                    color: 'var(--anx-on-primary)',
+                    color: currentPageBookmark ? 'var(--anx-primary)' : 'inherit',
+                  }}
+                  title={currentPageBookmark ? '取消本页书签' : '添加本页书签'}
+                >
+                  {currentPageBookmark ? <BookmarkCheck size={18} /> : <Bookmark size={18} />}
+                </button>
+                <button
+                  type="button"
+                  className="flex h-9 w-9 items-center justify-center"
+                  title="朗读"
+                  onClick={() => {
+                    setRegionMode(false);
+                    setShowTts(!showTts);
+                    setSpeechStart(undefined);
+                    setSpeech(null);
                   }}
                 >
-                  框选模式已开启：在页面任意区域拖拽画框，按 Esc 退出
-                </div>
+                  <AudioLines size={18} />
+                </button>
+                {(
+                  [
+                    ['ocr', ScanText, '识别与校正'],
+                    ['display', Settings2, '阅读设置'],
+                    ['ai', Sparkles, 'AI 对话'],
+                    ['toc', List, '目录'],
+                    ['thumbs', Grid, '缩略图'],
+                    ['search', Search, '搜索'],
+                    ['notes', Highlighter, '笔记与批注'],
+                  ] as const
+                ).map(([id, Icon, label]) => (
+                  <React.Fragment key={id}>
+                    <button
+                      type="button"
+                      aria-expanded={sidePanel === id}
+                      onClick={() => {
+                        setRegionMode(false);
+                        setAiQuote(null);
+                        setSidePanel((p) => (p === id ? 'none' : id));
+                      }}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors"
+                      style={{
+                        backgroundColor: sidePanel === id ? 'var(--anx-primary-container)' : 'transparent',
+                        color: sidePanel === id ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface)',
+                      }}
+                      title={label}
+                    >
+                      <Icon size={18} />
+                    </button>
+                    {id === 'search' && <ReadingAlert />}
+                  </React.Fragment>
+                ))}
+                {bookMenu.button}
+              </div>
+            </header>
+          </div>
+          {!hideBars && !regionMode && !draftRegion && sidePanel !== 'thought' && !loading && !loadError && (
+            <div className="anx-pdf-notices">
+              <AnnotationDrafts
+                book={book}
+                onRegion={(cfi) => {
+                  const region = decodePdfRegionAnchor(cfi, numPages);
+                  if (!region) return;
+                  setRegionMode(false);
+                  setTextSelection(null);
+                  setDraftRegion(region);
+                }}
+                onThought={(anchor) => {
+                  setRegionMode(false);
+                  setTextSelection(null);
+                  setThoughtAnchor(anchor);
+                  setSidePanel('thought');
+                }}
+              />
+              {staged && (
+                <button type="button" className="w-full bg-[var(--anx-surface)] p-1 text-xs" onClick={() => setStaged(false)}>
+                  已暂存选文，可在对话中添加引用。刷新页面后清空。 ×
+                </button>
               )}
-              {visiblePages.map((pNum) => {
-                const visible = prefs.layout !== 'scroll' || nearPages.has(pNum) || currentPage === pNum;
-                return (
-                  <div
-                    key={pNum}
-                    data-pdf-slot={pNum}
-                    className="shrink-0"
-                    style={
-                      visible
-                        ? undefined
-                        : {
-                            width: '100%',
-                            height: slotHeights.current.get(pNum) ?? Math.max(100, viewportSize.width * 1.35),
-                          }
-                    }
-                  >
-                    {visible && (
-                      <PdfPageCanvas
-                        key={`${pNum}-${prefs.rotation}`}
-                        doc={pdfDoc}
-                        pageNumber={pNum}
-                        containerWidth={pageWidthForLayout}
-                        containerHeight={viewportSize.height - 20}
-                        fit={prefs.fit}
-                        zoom={prefs.zoom}
-                        rotation={prefs.rotation}
-                        tone={prefs.tone === 'theme' ? (tokens.isDark ? 'dark' : 'normal') : prefs.tone}
-                        crop={prefs}
-                        ocr={edits.get(pNum)?.data ?? machine[pNum]}
-                        ocrSelection={textSelection?.cfi}
-                        parityMargins={parityMargins.current}
-                        regionMode={regionMode}
-                        pageRegionNotes={notesByPage.regions.get(pNum) ?? []}
-                        pageTextNotes={notesByPage.texts.get(pNum) ?? []}
-                        speech={speech}
-                        highlightedCfi={highlightedCfi}
-                        focusedMatch={find?.page === pNum ? find : undefined}
-                        onLink={async ({ dest, url }) => {
-                          if (url) return setExternal(url);
-                          const page = await resolveOutlineDestPage(pdfDoc, dest);
-                          if (page && currentPageRef.current === currentPage) jumpToPage(page);
-                        }}
-                        searchHighlightQuery={
-                          find?.page === pNum ? find.text : sidePanel === 'search' ? searchQuery : ''
-                        }
-                        onTextSelected={setTextSelection}
-                        onRegionDrawn={(box) => {
-                          setRegionMode(false);
-                          setDraftRegion(box);
-                        }}
-                        onRegionClick={(note) => {
-                          setHighlightedCfi(note.cfi);
-                          setThoughtAnchor({
-                            cfi: note.cfi,
-                            quote: note.content,
-                            chapter: note.chapter || `第 ${pNum} 页`,
-                          });
-                          setSidePanel('thought');
-                        }}
-                      />
-                    )}
-                  </div>
-                );
-              })}
             </div>
-          ) : null}
+          )}
+          {hideBars && !tapMap(marks.values).includes(3) && (
+            <button type="button" className="absolute right-2 top-1 z-30 rounded bg-[var(--anx-surface)] p-2 text-xs" onClick={() => setHideBars(false)}>显示工具栏</button>
+          )}
+          <div
+            ref={viewportRef}
+            data-pdf-viewport=""
+            data-unlock={unlock ? 'true' : undefined}
+            onCopy={(e) => {
+              if (!allowCopy) e.preventDefault();
+            }}
+            onPointerDown={(e) => {
+              if (textSelection && e.target instanceof Element && !e.target.closest('button, [data-pdf-selection]'))
+                closeSelection();
+              started.current = !e.isPrimary || !pdfDoc || regionMode || textSelection || draftRegion ||
+                reflow || sidePanel !== 'none' || !(e.target instanceof Element) ||
+                e.target.closest('button,a,input,textarea,select,[data-pdf-offset]') ||
+                !window.getSelection()?.isCollapsed ? null : { x: e.clientX, y: e.clientY };
+            }}
+            onPointerCancel={() => { started.current = null; }}
+            onClick={(e) => {
+              const start = started.current;
+              started.current = null;
+              if (!start || Math.hypot(start.x - e.clientX, start.y - e.clientY) > 5 || !window.getSelection()?.isCollapsed) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              const action = pageTap(marks.values, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+              // The center of a spread is often its gutter. Allow it to open
+              // the menu, but do not turn pages when tapping an outer margin.
+              if (action === 3) setHideBars((v) => !v);
+              if ((action === 1 || action === 2) && e.target instanceof Element && e.target.closest('[data-pdf-page]')) {
+                stepPage(action === 1 ? 1 : -1);
+              }
+            }}
+            className="anx-pdf-viewport relative min-h-0 min-w-0 flex-1 overflow-auto px-4"
+            style={{
+              backgroundColor: 'var(--anx-surface)',
+              overflowX: prefs.layout === 'scroll' && prefs.lock ? 'hidden' : 'auto',
+            }}
+          >
+            {unlock ? (
+              <form
+                className="anx-panel mx-auto max-w-sm p-5 space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const input = e.currentTarget.elements.namedItem('password') as HTMLInputElement;
+                  const value = input.value;
+                  input.value = '';
+                  setUnlock(undefined);
+                  unlock.submit(value);
+                }}
+              >
+                <label className="block">
+                  PDF 密码
+                  <input
+                    className="mt-2 block w-full rounded border p-2"
+                    autoFocus
+                    autoComplete="off"
+                    name="password"
+                    type="password"
+                    required
+                  />
+                </label>
+                {unlock.wrong && <p role="alert">密码不正确，请重试。</p>}
+                <p className="text-sm opacity-70">
+                  密码仅用于本次在浏览器打开文件。服务器无法为加密页面生成预览或识别文字。
+                </p>
+                <div className="flex justify-end gap-3">
+                  <button type="button" onClick={exit.leave}>
+                    取消
+                  </button>
+                  <button className="rounded border px-3 py-2" type="submit">
+                    打开 PDF
+                  </button>
+                </div>
+              </form>
+            ) : loading ? (
+              <div className="flex h-full items-center justify-center text-[14px] opacity-70">
+                正在打开 PDF…
+              </div>
+            ) : loadError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+                <div className="font-semibold text-red-600">PDF 加载失败</div>
+                <div className="max-w-md text-[13px] opacity-75">{loadError}</div>
+              </div>
+            ) : reflow ? (
+              <article className="mx-auto max-w-2xl space-y-3">
+                <button onClick={() => setReflow(false)} className="rounded border p-2 text-sm">
+                  返回原页
+                </button>
+                <p
+                  className="whitespace-pre-wrap break-words leading-loose"
+                  style={{ fontSize: prefs.textSize }}
+                >
+                  {reflowText || '此页暂无完整文字，请先识别整页。'}
+                </p>
+              </article>
+            ) : pdfDoc ? (
+              <div
+                className={
+                  prefs.layout === 'double'
+                    ? 'mx-auto flex w-max min-w-full items-start justify-center gap-4'
+                    : 'mx-auto flex w-max min-w-full flex-col items-center gap-5'
+                }
+              >
+                {visiblePages.map((pNum) => {
+                  const visible = prefs.layout !== 'scroll' || nearPages.has(pNum) || currentPage === pNum;
+                  return (
+                    <div
+                      key={pNum}
+                      data-pdf-slot={pNum}
+                      className="shrink-0"
+                      style={
+                        visible
+                          ? undefined
+                          : {
+                              width: '100%',
+                              height: slotHeights.current.get(pNum) ?? Math.max(100, viewportSize.width * 1.35),
+                            }
+                      }
+                    >
+                      {visible && (
+                        <PdfPageCanvas
+                          key={`${pNum}-${prefs.rotation}`}
+                          doc={pdfDoc}
+                          pageNumber={pNum}
+                          containerWidth={pageWidthForLayout}
+                          containerHeight={viewportSize.height}
+                          fit={prefs.fit}
+                          zoom={prefs.zoom}
+                          rotation={prefs.rotation}
+                          tone={prefs.tone === 'theme' ? (tokens.isDark ? 'dark' : 'normal') : prefs.tone}
+                          crop={prefs}
+                          ocr={edits.get(pNum)?.data ?? machine[pNum]}
+                          ocrSelection={textSelection?.cfi}
+                          parityMargins={parityMargins.current}
+                          regionMode={regionMode}
+                          pageRegionNotes={notesByPage.regions.get(pNum) ?? []}
+                          pageTextNotes={notesByPage.texts.get(pNum) ?? []}
+                          speech={speech}
+                          highlightedCfi={highlightedCfi}
+                          focusedMatch={find?.page === pNum ? find : undefined}
+                          onLink={async ({ dest, url }) => {
+                            if (url) return setExternal(url);
+                            const page = await resolveOutlineDestPage(pdfDoc, dest);
+                            if (page && currentPageRef.current === currentPage) jumpToPage(page);
+                          }}
+                          searchHighlightQuery={
+                            find?.page === pNum ? find.text : sidePanel === 'search' ? searchQuery : ''
+                          }
+                          onTextSelected={setTextSelection}
+                          onRegionDrawn={(box) => {
+                            setRegionMode(false);
+                            setDraftRegion(box);
+                          }}
+                          onRegionClick={(note) => {
+                            setHighlightedCfi(note.cfi);
+                            setThoughtAnchor({
+                              cfi: note.cfi,
+                              quote: note.content,
+                              chapter: note.chapter || `第 ${pNum} 页`,
+                            });
+                            setSidePanel('thought');
+                          }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
 
-          {textSelection && (
-            <PdfSelectionMenu
-              key={JSON.stringify([textSelection.cfi, textSelection.text])}
-              bookKey={bookKey}
-              selection={textSelection}
-              marks={marks}
-              labels={appearance.showActionLabels}
-              allowCopy={allowCopy}
-              backRef={selectionBack}
-              close={closeSelection}
-              mark={handleCreateTextHighlight}
-              thought={() => {
-                setThoughtAnchor({
-                  cfi: textSelection.cfi,
-                  quote: textSelection.text,
-                  chapter: `第 ${textSelection.pageNumber} 页`,
-                });
-                setSidePanel('thought');
-                closeSelection();
-              }}
-              ask={() => {
-                setAiQuote(textSelection);
-                setSidePanel('ai');
-                closeSelection();
-              }}
-              stage={() => {
-                stagePassage(notePassage(book, {
-                  cfi: textSelection.cfi,
-                  content: textSelection.text,
-                  chapter: `第 ${textSelection.pageNumber} 页`,
-                }));
-                setStaged(true);
-                closeSelection();
-              }}
-              narrate={(offset) => {
-                setSpeechStart(offset);
-                closeSelection();
-                goToPage(textSelection.pageNumber);
-                setShowTts(true);
-              }}
-              share={() => {
-                setShareQuote(textSelection);
-                closeSelection();
+            {textSelection && (
+              <PdfSelectionMenu
+                key={JSON.stringify([textSelection.cfi, textSelection.text])}
+                bookKey={bookKey}
+                selection={textSelection}
+                marks={marks}
+                labels={appearance.showActionLabels}
+                allowCopy={allowCopy}
+                backRef={selectionBack}
+                close={closeSelection}
+                mark={handleCreateTextHighlight}
+                thought={() => {
+                  setThoughtAnchor({
+                    cfi: textSelection.cfi,
+                    quote: textSelection.text,
+                    chapter: `第 ${textSelection.pageNumber} 页`,
+                  });
+                  setSidePanel('thought');
+                  closeSelection();
+                }}
+                ask={() => {
+                  setAiQuote(textSelection);
+                  setSidePanel('ai');
+                  closeSelection();
+                }}
+                stage={() => {
+                  stagePassage(notePassage(book, {
+                    cfi: textSelection.cfi,
+                    content: textSelection.text,
+                    chapter: `第 ${textSelection.pageNumber} 页`,
+                  }));
+                  setStaged(true);
+                  closeSelection();
+                }}
+                narrate={(offset) => {
+                  setSpeechStart(offset);
+                  closeSelection();
+                  goToPage(textSelection.pageNumber);
+                  setShowTts(true);
+                }}
+                share={() => {
+                  setShareQuote(textSelection);
+                  closeSelection();
+                }}
+              />
+            )}
+          </div>
+
+          {/* Bottom Page Navigation Bar */}
+          <footer
+            hidden={hideBars || !pdfDoc}
+            className="anx-pdf-footer absolute inset-x-0 bottom-0 z-20 flex items-center gap-3 border-t px-4"
+            style={{
+              backgroundColor: 'var(--anx-surface-container)',
+              borderColor: 'var(--anx-outline-variant)',
+            }}
+          >
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => stepPage(-1)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80 disabled:opacity-35"
+              title="上一页"
+            >
+              <ChevronLeft size={18} />
+            </button>
+
+            {regionMode ? (
+              <div className="flex min-w-0 flex-1 items-center justify-center gap-3 text-xs">
+                <span role="status">拖动框选批注区域</span>
+                <button className="rounded-lg border px-3 py-2" onClick={() => setRegionMode(false)}>
+                  取消框选
+                </button>
+              </div>
+            ) : (
+              <>
+                <input
+                  type="range"
+                  min={1}
+                  max={Math.max(1, numPages)}
+                  value={currentPage}
+                  onChange={(e) => goToPage(Number(e.target.value))}
+                  className="min-w-0 flex-1 accent-[var(--anx-primary)]"
+                  aria-label="PDF 页码进度条"
+                />
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = Number.parseInt(pageInput, 10);
+                    if (Number.isFinite(parsed)) jumpToPage(parsed);
+                  }}
+                  className="flex items-center gap-1 text-[13px]"
+                >
+                  <input
+                    value={pageInput}
+                    onChange={(e) => setPageInput(e.target.value)}
+                    className="w-12 rounded-lg border px-1.5 py-0.5 text-center text-[13px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--anx-surface)',
+                      borderColor: 'var(--anx-outline-variant)',
+                    }}
+                    aria-label="跳转页码"
+                    inputMode="numeric"
+                  />
+                  <span className="whitespace-nowrap opacity-70">/ {numPages || '…'}</span>
+                </form>
+              </>
+            )}
+
+            <button
+              type="button"
+              disabled={numPages <= 0 || currentPage >= numPages}
+              onClick={() => stepPage(1)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80 disabled:opacity-35"
+              title="下一页"
+            >
+              <ChevronRight size={18} />
+            </button>
+          </footer>
+          {renderSpeechBar && (
+            <PdfTtsControl
+              closing={!showTts}
+              key={speechStart ?? -1}
+              backRef={ttsBack}
+              narrating={narrating}
+              page={currentPage}
+              total={numPages}
+              goToPage={goToPage}
+              readPage={readPage}
+              onHighlight={setSpeech}
+              initialOffset={speechStart}
+              onClose={() => {
+                setShowTts(false);
+                setSpeech(null);
               }}
             />
           )}
@@ -2169,7 +2156,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
           <aside
             {...overlay.props}
             data-chat-layout={sidePanel === 'ai' ? chatPanel.layout : undefined}
-            className={sidePanel === 'ai' ? chatPanel.className : 'flex w-80 shrink-0 flex-col border-l sm:w-96'}
+            className={'anx-pdf-panel ' + (sidePanel === 'ai' ? chatPanel.className : 'flex min-h-0 min-w-0 w-80 shrink-0 flex-col overflow-hidden border-l sm:w-96')}
             style={{
               ...(sidePanel === 'ai' && !overlay.sheet ? chatPanel.style : {}),
               backgroundColor: 'var(--anx-surface-container)',
@@ -2229,41 +2216,14 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                   }
                 }}
                 onOpenReference={(book, passage) => setSource({ book, passage })}
-                onUpdateThought={async (noteKey, readerNote, serverSeq, referenceJson) => {
-                  const previous = notes.find((n) => n.noteKey === noteKey);
-                  await api.updateNote(
-                    noteKey,
-                    {
-                      bookKey,
-                      referenceJson,
-                      readerNote: (previous?.readerNote ?? '') === readerNote ? undefined : readerNote,
-                    },
-                    serverSeq,
-                    notes,
-                  );
-                  void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-                }}
-                onDeleteThought={async (noteKey, serverSeq) => {
-                  await api.deleteNote(noteKey, serverSeq, notes);
-                  void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-                }}
-                onResolveConflict={async (noteKey, text, serverSeq) => {
-                  try {
-                    await api.resolveNoteConflict(
-                      noteKey,
-                      text === null ? { delete: true, serverSeq } : { readerNote: text, serverSeq },
-                    );
-                  } catch {
-                    window.alert('未能处理冲突，请检查网络和最新回复。有跟帖时请先保留文字版本。');
-                  }
-                  void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-                  void queryClient.invalidateQueries({ queryKey: ['books'] });
-                }}
+                onUpdateThought={onUpdateThought}
+                onDeleteThought={onDeleteThought}
+                onResolveConflict={onResolveConflict}
               />
             ) : (
               <>
                 <div
-                  className="flex items-center justify-between border-b px-4 py-3"
+                  className="flex shrink-0 items-center justify-between border-b px-4 py-2"
                   style={{ borderColor: 'var(--anx-outline-variant)' }}
                 >
                   <span className="font-semibold text-[15px]">
@@ -2283,7 +2243,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                     type="button"
                     aria-label="关闭 PDF 面板"
                     onClick={() => setSidePanel('none')}
-                    className="rounded-lg p-1 opacity-70 hover:opacity-100"
+                    className="grid size-9 place-items-center rounded-lg opacity-70 hover:opacity-100"
                   >
                     <X size={17} />
                   </button>
@@ -2400,7 +2360,8 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                         onClick={async () => {
                           try {
                             await shared.save({ pdfConfig: prefsToCloud(shared.values.pdfConfig, prefs) });
-                            setPrefMessage('已设为默认');
+                            setPrefMessage('');
+                            notify('已设为默认');
                           } catch {
                             setPrefMessage('未能保存默认设置，请联网后重试。');
                           }
@@ -2417,7 +2378,8 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                           } catch {}
                           override.save(null);
                           setPrefs(prefsFromCloud(shared.values.pdfConfig, loadPdfPrefs(bookKey)));
-                          setPrefMessage('已恢复默认');
+                          setPrefMessage('');
+                          notify('已恢复默认');
                         }}
                       >
                         恢复默认
@@ -2645,7 +2607,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                             await api.updateNote(n.noteKey, { bookKey, color: String(recovered) }, n.serverSeq, notes);
                             void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
                           } catch {
-                            window.alert('暂时无法核对原件和页数，请重新打开本书。');
+                            notify('暂时无法核对原件和页数，请重新打开本书。');
                           }
                         },
                       }}
@@ -2658,86 +2620,6 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
         )}
       </div>
 
-      {renderSpeechBar && (
-        <PdfTtsControl
-          closing={!showTts}
-          key={speechStart ?? -1}
-          backRef={ttsBack}
-          narrating={narrating}
-          page={currentPage}
-          total={numPages}
-          goToPage={goToPage}
-          readPage={readPage}
-          onHighlight={setSpeech}
-          initialOffset={speechStart}
-          onClose={() => {
-            setShowTts(false);
-            setSpeech(null);
-          }}
-        />
-      )}
-      {/* Bottom Page Navigation Bar */}
-      <footer
-        inert={overlay.active}
-        hidden={hideBars}
-        className="flex shrink-0 items-center gap-3 border-t px-4 py-2"
-        style={{
-          backgroundColor: 'var(--anx-surface-container)',
-          borderColor: 'var(--anx-outline-variant)',
-        }}
-      >
-        <button
-          type="button"
-          disabled={currentPage <= 1}
-          onClick={() => stepPage(-1)}
-          className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80 disabled:opacity-35"
-          title="上一页"
-        >
-          <ChevronLeft size={18} />
-        </button>
-
-        <input
-          type="range"
-          min={1}
-          max={Math.max(1, numPages)}
-          value={currentPage}
-          onChange={(e) => goToPage(Number(e.target.value))}
-          className="min-w-0 flex-1 accent-[var(--anx-primary)]"
-          aria-label="PDF 页码进度条"
-        />
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const parsed = Number.parseInt(pageInput, 10);
-            if (Number.isFinite(parsed)) jumpToPage(parsed);
-          }}
-          className="flex items-center gap-1 text-[13px]"
-        >
-          <input
-            value={pageInput}
-            onChange={(e) => setPageInput(e.target.value)}
-            className="w-12 rounded-lg border px-1.5 py-0.5 text-center text-[13px] outline-none"
-            style={{
-              backgroundColor: 'var(--anx-surface)',
-              borderColor: 'var(--anx-outline-variant)',
-            }}
-            aria-label="跳转页码"
-          />
-          <span className="opacity-70">/ {numPages || '…'}</span>
-        </form>
-
-        <button
-          type="button"
-          disabled={numPages <= 0 || currentPage >= numPages}
-          onClick={() => stepPage(1)}
-          className="flex h-8 w-8 items-center justify-center rounded-lg hover:opacity-80 disabled:opacity-35"
-          title="下一页"
-        >
-          <ChevronRight size={18} />
-        </button>
-      </footer>
-
       {/* Draft Region Annotation Save Modal */}
       {draftRegion && (
         <div
@@ -2745,6 +2627,9 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
           onClick={() => setDraftRegion(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="保存 PDF 区域批注"
             className="anx-panel max-h-full w-full max-w-md space-y-3 overflow-auto p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -2752,7 +2637,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
               <div className="font-semibold text-[16px]">
                 保存 PDF 区域批注（第 {draftRegion.pageNumber} 页）
               </div>
-              <button type="button" aria-label="关闭区域批注" onClick={() => setDraftRegion(null)}>
+              <button type="button" autoFocus aria-label="关闭区域批注" onClick={() => setDraftRegion(null)}>
                 <X size={18} />
               </button>
             </div>
@@ -2794,6 +2679,7 @@ export function PdfReaderView({ book, initialCfiParam, latestRemoteEvent }: PdfR
                 borderColor: 'var(--anx-outline-variant)',
               }}
             />
+            {failedRegion === draftRegion && <p role="alert">未能保存，批注留在输入框。请重试。</p>}
             <PdfRegionThumbnail bookKey={bookKey} cfi={encodePdfRegionAnchor(draftRegion)} />
             <div className="flex flex-wrap justify-end gap-2">
               {corrections.data && (

@@ -15,13 +15,25 @@ const config = {
     activeProviderId: 'main',
     providers: [
       { id: 'main', name: '主模型', model: 'chat', baseUrl: 'https://main.invalid', protocol: 'openai' },
-      { id: 'child', name: '子代理', model: 'default', models: ['review'], modelProtocols: { review: 'responses' },
-        baseUrl: 'https://agent.invalid', protocol: 'openai' },
+      {
+        id: 'child',
+        name: '子代理',
+        model: 'default',
+        models: ['review'],
+        modelProtocols: { review: 'responses' },
+        baseUrl: 'https://agent.invalid',
+        protocol: 'openai',
+      },
     ],
   },
 } as CloudServicesConfig;
 const saved: AiSession = {
-  id: 'previous', bookKey: 'book', title: '旧对话', updatedAtMs: 1, revision: 12, scope: 'whole_book',
+  id: 'previous',
+  bookKey: 'book',
+  title: '旧对话',
+  updatedAtMs: 1,
+  revision: 12,
+  scope: 'whole_book',
   messages: [
     { id: 'q', role: 'user', content: '上一轮' },
     { id: 'a', role: 'assistant', content: '旧答复' },
@@ -54,38 +66,68 @@ async function chat(where: 'library' | 'reader', services = config) {
   const root = createRoot(target);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['servicesConfig'], services);
-  await act(async () => root.render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/ai?session=previous']}>
-        {where === 'library' ? <AiPage /> : (
-          <InBookAiPanel bookKey="book" bookTitle="合成书" chapterTitle="第一章" currentCfi="cfi"
-            getChapterText={async () => ''} onJumpToLocator={vi.fn()} onClose={vi.fn()} />
-        )}
-      </MemoryRouter>
-    </QueryClientProvider>
-  ));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/ai?session=previous']}>
+          {where === 'library' ? (
+            <AiPage />
+          ) : (
+            <InBookAiPanel
+              bookKey="book"
+              bookTitle="合成书"
+              chapterTitle="第一章"
+              currentCfi="cfi"
+              getChapterText={async () => ''}
+              onJumpToLocator={vi.fn()}
+              onClose={vi.fn()}
+            />
+          )}
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  );
   const input = target.querySelector('textarea')!;
   for (let i = 0; i < 40 && (!target.textContent?.includes('旧答复') || input.disabled); i++)
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
   expect(target.textContent).toContain('旧答复');
-  const label = (name: string) => [...target.querySelectorAll('label')].find((l) => l.textContent?.includes(name))!;
+  const label = (name: string) =>
+    [...target.querySelectorAll('label')].find((l) => l.textContent?.includes(name))!;
   const web = label('允许联网搜索').querySelector('input')!;
   const select = () => label('联网搜索子代理').querySelector('select')!;
-  const submit = async () => act(async () => {
-    input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  });
+  const submit = async () =>
+    act(async () => {
+      input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
   const toggle = async () => act(async () => web.click());
-  const choose = async () => act(async () => {
-    const pick = select();
-    pick.value = [...pick.options].find((o) => o.textContent === '子代理 · review')!.value;
-    pick.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  const choose = async () =>
+    act(async () => {
+      const pick = select();
+      pick.value = [...pick.options].find((o) => o.textContent === '子代理 · review')!.value;
+      pick.dispatchEvent(new Event('change', { bubbles: true }));
+    });
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '我的问题');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  return { target, input, web, select, toggle, choose, save, stream, submit, client,
-    close: async () => { await act(async () => root.unmount()); client.clear(); } };
+  return {
+    target,
+    input,
+    web,
+    select,
+    toggle,
+    choose,
+    save,
+    stream,
+    submit,
+    client,
+    close: async () => {
+      await act(async () => root.unmount());
+      client.clear();
+    },
+  };
 }
 
 for (const where of ['reader', 'library'] as const) {
@@ -95,7 +137,9 @@ for (const where of ['reader', 'library'] as const) {
       expect(c.web.checked).toBe(false);
       await c.toggle();
       expect(c.target.textContent).not.toContain('直接查网页');
-      const book = [...c.target.querySelectorAll('label')].find((l) => l.textContent?.includes('自行在这本书里查原文'))!;
+      const book = [...c.target.querySelectorAll('label')].find((l) =>
+        l.textContent?.includes('自行在这本书里查原文'),
+      )!;
       await act(async () => book.querySelector('input')!.click());
       expect(c.target.textContent).toContain('直接查原文');
       await c.submit();
@@ -109,13 +153,19 @@ for (const where of ['reader', 'library'] as const) {
       expect(c.target.textContent).not.toContain('请先选择联网搜索子代理模型');
       expect(c.stream).not.toHaveBeenCalled();
       await c.submit();
+      expect(c.save).not.toHaveBeenCalled();
+      expect(c.target.textContent).toContain('书内检索子代理未配置');
+      await pick(controls(c.target).book(), '直接查原文');
+      await c.submit();
       expect(c.stream).toHaveBeenCalledTimes(1);
       const turn = c.stream.mock.calls[0][0];
       expect(turn.webSearch).toBeUndefined();
       expect(turn.webAgent).toBeUndefined();
       expect(turn.searchBook).toBe(true);
       expect(turn.bookAgent).toBeUndefined();
-    } finally { await c.close(); }
+    } finally {
+      await c.close();
+    }
   });
 
   it(`${where} sends only the explicitly authorized endpoint and agent, independently of book lookup`, async () => {
@@ -126,11 +176,15 @@ for (const where of ['reader', 'library'] as const) {
       await c.submit();
       expect(c.stream).toHaveBeenCalledTimes(1);
       expect(c.stream.mock.calls[0][0]).toMatchObject({
-        sessionId: 'previous', revision: 13, webSearch: config.search!.baseUrl,
+        sessionId: 'previous',
+        revision: 13,
+        webSearch: config.search!.baseUrl,
         webAgent: JSON.stringify(['child', 'review']),
         webTarget: JSON.stringify(['https://agent.invalid', 'responses']),
       });
-    } finally { await c.close(); }
+    } finally {
+      await c.close();
+    }
   });
 }
 
@@ -142,7 +196,8 @@ it('stale service, address, protocol, model or availability cannot silently chan
     await c.toggle();
     const [main, agent] = config.ai.providers;
     const providers = (patch: Partial<typeof agent>) => ({
-      ...config, ai: { ...config.ai, providers: [main, { ...agent, ...patch }] },
+      ...config,
+      ai: { ...config.ai, providers: [main, { ...agent, ...patch }] },
     });
     for (const next of [
       { ...config, search: { baseUrl: 'https://other.invalid/query' } },
@@ -168,7 +223,9 @@ it('stale service, address, protocol, model or availability cannot silently chan
     expect(c.stream).toHaveBeenCalledTimes(1);
     expect(c.stream.mock.calls[0][0].webSearch).toBeUndefined();
     expect(c.stream.mock.calls[0][0].webAgent).toBeUndefined();
-  } finally { await c.close(); }
+  } finally {
+    await c.close();
+  }
 });
 
 it('changing conversations clears both the choice and the web grant', async () => {
@@ -184,14 +241,16 @@ it('changing conversations clears both the choice and the web grant', async () =
     expect(c.web.checked).toBe(false);
     expect(c.select().value).toBe('');
     expect(c.stream).not.toHaveBeenCalled();
-  } finally { await c.close(); }
+  } finally {
+    await c.close();
+  }
 });
 
-const recommended: CloudServicesConfig = {
+const defaults: CloudServicesConfig = {
   ...config,
   ai: {
     ...config.ai,
-    optionalModels: {
+    taskDefaults: {
       webAgent: { id: 'child', model: 'review' },
       bookAgent: { id: 'child', model: 'default' },
       memory: { id: 'child', model: 'review', effort: 'medium' },
@@ -200,7 +259,8 @@ const recommended: CloudServicesConfig = {
 };
 
 function controls(target: HTMLElement) {
-  const agent = (name: string) => target.querySelector<HTMLSelectElement>('select[aria-label="' + name + '"]')!;
+  const agent = (name: string) =>
+    target.querySelector<HTMLSelectElement>('select[aria-label="' + name + '"]')!;
   const label = (name: string) =>
     [...target.querySelectorAll('label')].find((item) => item.textContent?.includes(name))!;
   return {
@@ -222,8 +282,43 @@ async function pick(select: HTMLSelectElement, text: string) {
 }
 
 for (const where of ['reader', 'library'] as const) {
-  it(where + ' reuses a chosen model only after a new selection, separately from any tool grants', async () => {
-    const view = await chat(where, recommended);
+  it(where + ' uses a changed cloud default discovered just before saving the question', async () => {
+    const view = await chat(where, defaults);
+    const ui = controls(view.target);
+    try {
+      await act(async () => ui.allowBook().click());
+      await view.toggle();
+      vi.mocked(api.getServicesConfig).mockResolvedValue({
+        ...defaults,
+        ai: {
+          ...defaults.ai,
+          taskDefaults: {
+            webAgent: { id: 'child', model: 'default' },
+            bookAgent: { id: 'child', model: 'review' },
+            memory: null,
+            compression: null,
+          },
+        },
+      });
+      await view.submit();
+      expect(view.stream).toHaveBeenCalledOnce();
+      expect(view.stream.mock.calls[0][0]).toMatchObject({
+        webDefault: true,
+        webAgent: '["child","default"]',
+        webTarget: '["https://agent.invalid","openai"]',
+        bookDefault: true,
+        bookAgent: '["child","review"]',
+        bookTarget: '["https://agent.invalid","responses"]',
+        memoryDefaultRoute: null,
+        compressionDefault: false,
+      });
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(where + ' discards temporary model overrides when opening a different chat', async () => {
+    const view = await chat(where, defaults);
     const ui = controls(view.target);
     try {
       expect(ui.allowWeb().checked).toBe(false);
@@ -232,9 +327,9 @@ for (const where of ['reader', 'library'] as const) {
       expect(ui.memory().value).toBe('');
       await act(async () => ui.allowBook().click());
       expect(ui.book().value).toBe('');
-      await pick(ui.book(), '云端选择 · 子代理 · default');
+      await pick(ui.book(), '子代理 · review');
       await pick(ui.web(), '子代理 · default');
-      await pick(ui.memory(), '云端选择 · 子代理 · review');
+      await pick(ui.memory(), '本对话开启 · 跟随默认');
       expect(ui.allowWeb().checked).toBe(false);
       await view.toggle();
       expect(ui.allowWeb().checked).toBe(true);
@@ -251,56 +346,63 @@ for (const where of ['reader', 'library'] as const) {
       expect(ui.allowWeb().checked).toBe(false);
       expect(ui.web().value).toBe('');
       expect(ui.memory().value).toBe('');
-      expect(ui.web().options[1].textContent).toBe('子代理 · default（上次选择）');
-      expect(ui.web().options[2].textContent).toBe('云端选择 · 子代理 · review');
+      expect(ui.web().selectedOptions[0].textContent).toBe('跟随默认 · 子代理 · review');
+      expect(ui.web().textContent).not.toContain('上次选择');
       if (where === 'library') {
         const books = view.target.querySelector<HTMLSelectElement>('select[aria-label="关联书籍"]')!;
         expect(books.value).toBe('book');
         expect(ui.allowBook().checked).toBe(false);
         await pick(books, '全局自由对话');
         expect(ui.book()).toBeNull();
-        await pick(books, '合成书');
+        await pick(view.target.querySelector<HTMLSelectElement>('select[aria-label="关联书籍"]')!, '合成书');
       }
       expect(ui.allowBook().checked).toBe(false);
       expect(ui.book()).toBeNull();
       await act(async () => ui.allowBook().click());
       expect(ui.book().value).toBe('');
-      expect(ui.book().options[1].textContent).toContain('云端选择 · 子代理 · default（上次选择）');
-      await pick(ui.web(), '上次选择');
+      expect(ui.book().selectedOptions[0].textContent).toBe('跟随默认 · 子代理 · default');
+      await pick(ui.web(), '子代理 · default');
       expect(ui.allowWeb().checked).toBe(false);
       expect(ui.book().value).toBe('');
       expect(view.stream).not.toHaveBeenCalled();
       expect(view.save).not.toHaveBeenCalled();
       const entries = Object.entries(localStorage).filter(([k]) => k.includes('last-agent-model'));
-      expect(entries).toHaveLength(2);
-      for (const [, v] of entries)
-        expect(JSON.parse(v)).toEqual(['child', 'default', 'https://agent.invalid', 'openai']);
-    } finally { await view.close(); }
+      expect(entries).toHaveLength(0);
+    } finally {
+      await view.close();
+    }
   });
 
   it(where + ' sends the explicitly adopted destinations and uses separate search trails', async () => {
-    const view = await chat(where, recommended);
+    const view = await chat(where, defaults);
     const ui = controls(view.target);
     try {
       await act(async () => ui.allowBook().click());
-      await pick(ui.book(), '云端选择');
-      await pick(ui.web(), '云端选择');
-      await pick(ui.memory(), '云端选择');
+      expect(ui.book().selectedOptions[0].textContent).toContain('跟随默认');
+      expect(ui.web().selectedOptions[0].textContent).toContain('跟随默认');
+      await pick(ui.memory(), '本对话开启 · 跟随默认');
       await view.toggle();
       await view.submit();
       expect(view.stream).toHaveBeenCalledTimes(1);
       const request = view.stream.mock.calls[0][0];
       expect(request).toMatchObject({
-        bookAgent: '["child","default"]', bookTarget: '["https://agent.invalid","openai"]',
-        webAgent: '["child","review"]', webTarget: '["https://agent.invalid","responses"]',
-        webSearch: recommended.search!.baseUrl,
-        memoryAgent: '["child","review","https://agent.invalid","responses"]', memoryEffort: 'medium',
+        bookAgent: '["child","default"]',
+        bookTarget: '["https://agent.invalid","openai"]',
+        webAgent: '["child","review"]',
+        webTarget: '["https://agent.invalid","responses"]',
+        webSearch: defaults.search!.baseUrl,
+        memoryAgent: 'default',
+        memoryDefaultRoute: '["child","review","https://agent.invalid","responses"]',
+        webDefault: true,
+        bookDefault: true,
       });
       expect(request.bookTrail).toMatch(/^[a-f0-9]{32}$/);
       expect(request.webTrail).toMatch(/^[a-f0-9]{32}$/);
       expect(request.webTrail).not.toBe(request.bookTrail);
       expect(JSON.stringify(localStorage)).not.toContain(request.bookTrail);
       expect(JSON.stringify(localStorage)).not.toContain(request.webTrail);
-    } finally { await view.close(); }
+    } finally {
+      await view.close();
+    }
   });
 }

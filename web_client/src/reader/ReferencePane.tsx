@@ -1,7 +1,7 @@
 import { ChapterList } from './ChapterList';
 import { ReadingRulesPanel } from './ReadingRulesPanel';
 import { EpubSelectionMenu } from './EpubSelectionMenu';
-import { useEpubThoughtActions } from './useEpubThoughtActions';
+import { useThoughtActions } from './useThoughtActions';
 import { ThoughtThreadPanel } from './ThoughtThreadPanel';
 import { draftVersion } from './AnnotationDrafts';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
@@ -209,7 +209,7 @@ function ReferenceReader({
   });
   const allNotes = usePendingThoughts(bookNotes.data?.notes ?? [], book.bookKey);
   const notes = useMemo(() => allNotes.filter((n) => n.type !== 'bookmark'), [allNotes]);
-  const thoughtActions = useEpubThoughtActions(book.bookKey, notes);
+  const thoughtActions = useThoughtActions(book.bookKey, notes);
   const notesRef = useEpubAnnotations(bridge, ready, notes);
   const selected = notes.find((n) => n.noteKey === selectedId);
   const markType =
@@ -517,7 +517,7 @@ function ReferenceReader({
         </ReferenceDialog>
       )}
       {replacement && (
-        <ReferenceDialog title="参考书正文替换" onClose={() => setReplacement(undefined)}>
+        <ReferenceDialog title="参考书替换规则" onClose={() => setReplacement(undefined)}>
           <div className="overflow-auto">
             <ReadingRulesPanel
               replacementsOnly

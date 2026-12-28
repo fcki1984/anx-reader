@@ -24,7 +24,7 @@ const _models = [
   'memory',
   'compression'
 ];
-const _recommended = 'Cloud library recommendation · Shelf · ';
+const _default = 'Follow cloud default · Shelf · ';
 AiRoute _route(String model) => AiRoute(providerId: 'fixture', model: model);
 
 // Simulate the confirmed public profile only. No model or credential is needed.
@@ -48,7 +48,7 @@ Future<void> _profile({int revision = 1, String? missing}) async {
                 'baseUrl': 'http://127.0.0.1:1/inert',
               }
             ],
-            'optionalModels': {
+            'taskDefaults': {
               for (final name in _models.skip(1))
                 name: {
                   'id': 'fixture',
@@ -110,46 +110,33 @@ void main() {
   });
 
   testWidgets(
-      'book and web agents require separate choices; filter, manual and off still work',
+      'a cloud task can be stopped or followed without enabling other tasks',
       (tester) async {
     await _open(tester, const Scaffold(body: AISettings()));
     for (final agent in SearchAgent.values) {
       final tile = find.byKey(ValueKey('search-agent-${agent.name}'));
       await tester.scrollUntilVisible(tile, 260,
           scrollable: find.byType(Scrollable).first);
-      await _tap(tester, tile);
       final model = '${agent.name}Agent';
-      final pick = find.text('$_recommended$model');
-      expect(pick, findsOneWidget);
-      expect(find.text('Shelf · $model'), findsNothing);
-      expect(tester.getTopLeft(pick).dy,
-          lessThan(tester.getTopLeft(find.text('Shelf · main')).dy));
-      expect(agent.route, isNull);
-      await tester.enterText(find.byType(TextField), 'main');
-      await tester.pumpAndSettle();
-      expect(pick, findsNothing);
-      await _tap(tester, find.text('Shelf · main'));
-      expect(agent.route, _route('main'));
-      await _tap(tester, tile);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(agent.route, _route('main'));
-      await _tap(tester, tile);
-      await _tap(tester, pick);
       expect(agent.route, _route(model));
-      expect(agent.provider!.reasoningEffort, AiReasoningEffort.auto);
+      expect(agent.provider!.reasoningEffort, AiReasoningEffort.high);
       await _tap(tester, tile);
+      expect(find.text('Shelf · main'), findsNothing);
       await _tap(
           tester,
           find.descendant(
               of: find.byType(AlertDialog), matching: find.text('Off')));
       expect(agent.route, isNull);
+      await _tap(tester, tile);
+      await _tap(tester, find.text('$_default$model'));
+      expect(agent.route, _route(model));
     }
     expect(getAiRoute(AiScenario.followUp), isNull);
+    expect(MemoryBackground.enabled, isFalse);
   });
 
   testWidgets(
-      'choosing follow-up never toggles suggestions or resets a manual effort on reselect',
+      'a separate follow-up requires a local choice and never turns on suggestions',
       (tester) async {
     const scene = AiScenario.followUp;
     await setAiScenarioEnabled(scene, false);
@@ -158,14 +145,10 @@ void main() {
     await _tap(tester, tile);
     expect(getAiRoute(scene), isNull);
     expect(getScenarioEffort(scene), isNull);
-    await _tap(tester, find.text('${_recommended}followUp'));
+    await _tap(tester, find.text('${_default}followUp'));
     expect(getAiRoute(scene), _route('followUp'));
     expect(getScenarioEffort(scene), AiReasoningEffort.high);
     expect(isAiScenarioEnabled(scene), isFalse);
-    await setScenarioEffort(scene, AiReasoningEffort.low);
-    await _tap(tester, tile);
-    await _tap(tester, find.text('${_recommended}followUp'));
-    expect(getScenarioEffort(scene), AiReasoningEffort.low);
     await _tap(tester, tile);
     await _tap(
         tester,
@@ -182,9 +165,7 @@ void main() {
     await MemoryBackground.setRules('Synthetic rules');
     await _open(tester, const PersonalMemoryPage());
     await _tap(tester, find.text('Automatic memory').first);
-    await _tap(tester, find.text('Background model'));
-    expect(MemoryBackground.route, isNull);
-    await _tap(tester, find.text('${_recommended}memory'));
+    expect(find.text('${_default}memory'), findsOneWidget);
     expect(MemoryBackground.route, _route('memory'));
     expect(MemoryBackground.effort, AiReasoningEffort.high);
     expect(MemoryBackground.enabled, isFalse);
@@ -193,28 +174,25 @@ void main() {
   });
 
   testWidgets(
-      'compression suggestion changes the draft only until Save and preserves explicit off',
+      'manual compression follows the cloud model, preserving explicit off and conversation mode',
       (tester) async {
     await const CompactionOptions(enabled: false).save();
     await _open(tester, const CompactionSettingsPage());
-    await _tap(tester, find.text('Use the conversation model'));
-    await _tap(tester, find.text('${_recommended}compression').last);
-    expect(CompactionOptions.read().route, isNull);
-    final field = tester.state<FormFieldState<AiReasoningEffort>>(
-        find.byType(DropdownButtonFormField<AiReasoningEffort>));
-    expect(field.value, AiReasoningEffort.high);
+    expect(CompactionOptions.read().model(null)?.model, 'compression');
+    expect(CompactionOptions.read().model(null)?.reasoningEffort,
+        AiReasoningEffort.high);
+    await _tap(tester, find.text('${_default}compression'));
+    await _tap(tester, find.text('Use the conversation model').last);
     await _tap(tester, find.text('Save'));
-    final saved = CompactionOptions.read();
-    expect(saved.route, _route('compression'));
-    expect(saved.effort, AiReasoningEffort.high);
-    expect(saved.enabled, isFalse);
+    expect(CompactionOptions.read().useConversation, isTrue);
+    expect(CompactionOptions.read().enabled, isFalse);
   });
 
   testWidgets('a changed profile cannot receive the open compression draft',
       (tester) async {
     await _open(tester, const CompactionSettingsPage());
-    await _tap(tester, find.text('Use the conversation model'));
-    await _tap(tester, find.text('${_recommended}compression').last);
+    await _tap(tester, find.text('${_default}compression'));
+    await _tap(tester, find.text('Use the conversation model').last);
     await _profile(revision: 2);
     await _tap(tester, find.text('Save'));
     expect(CompactionOptions.raw, isNull);
@@ -222,16 +200,14 @@ void main() {
   });
 
   testWidgets(
-      'an unavailable recommendation is omitted; a picker cannot write across profile revisions',
+      'a missing default cannot redirect a follow-up to the main provider',
       (tester) async {
     await _profile(missing: 'followUp');
     await _open(
         tester, const AiScenarioSettingsPage(focus: AiScenario.followUp));
     await _tap(tester, find.byKey(const ValueKey(AiScenario.followUp)));
-    expect(find.textContaining(_recommended), findsNothing);
-    expect(find.text('Shelf · main'), findsOneWidget);
-    await _profile(revision: 2);
-    await _tap(tester, find.text('Shelf · main'));
+    expect(find.textContaining(_default), findsNothing);
+    expect(find.text('Shelf · main'), findsNothing);
     expect(getAiRoute(AiScenario.followUp), isNull);
     expect(getScenarioEffort(AiScenario.followUp), isNull);
   });

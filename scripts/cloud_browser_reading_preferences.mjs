@@ -26,10 +26,7 @@ let server, dev, browser, page;
 try {
   await mkdir(out, { recursive: true });
   const bookFile = join(root, 'sample.epub');
-  await writeFile(
-    bookFile,
-    makeEpub('Nora', '<h1>标记甲</h1><p>Nora 汉字</p><p>标记乙</p><p>雪花</p>'),
-  );
+  await writeFile(bookFile, makeEpub('Nora', '<h1>标记甲</h1><p>Nora 汉字</p><p>标记乙</p><p>雪花</p>'));
   dart('import-file', '--file', bookFile);
   dart('init-auth', '--password', password);
   const local = createServer();
@@ -173,8 +170,7 @@ try {
       const css = d.defaultView.getComputedStyle(d.querySelector('p'));
       return {
         ink: css.color,
-        background: getComputedStyle(document.querySelector('.anx-reader-header').parentElement.parentElement)
-          .backgroundColor,
+        background: getComputedStyle(document.querySelector('[data-epub-reader]')).backgroundColor,
         font: Array.from(d.fonts).find((f) => f.status === 'loaded')?.family || '',
         weight: css.fontWeight,
         family: css.fontFamily,
@@ -229,7 +225,7 @@ try {
   assert.deepEqual(writes, []);
   console.log('PASS local-only CSS consent, second profile retains original colors');
   await title('目录与书签').click();
-  await button('调整目录').click();
+  await button('分章设置').click();
   await page.getByLabel('目录来源').selectOption({ label: '合成分章' });
   await button('预览目录').click();
   await button('应用到本书').click();
@@ -239,14 +235,14 @@ try {
     .or(page.locator('aside').getByText('标记甲', { exact: true }))
     .first()
     .waitFor();
-  await button('正文替换').click();
+  await button('替换规则').click();
   await page.getByLabel('启用 Nora').check();
   await wait(page, { text: /诺拉|諾拉/ });
   await wait(peer, shared);
   await page.reload();
   await wait(page, { text: /诺拉|諾拉/, ink: 'rgb(48, 101, 9)' });
   await title('目录与书签').click();
-  await button('调整目录').click();
+  await button('分章设置').click();
   await page.getByText('当前目录 · 合成分章').waitFor();
   await shot('rules');
   await button('返回目录').click();
@@ -286,6 +282,77 @@ try {
   assert.deepEqual(errors, []);
   console.log(
     'PASS reconnect receives color, day image and font changes, changed CSS stays disabled and local replacement remains',
+  );
+  // Exercise the real asset endpoint and two authenticated profiles together.
+  // Selecting UI typography must never write the book's font or move its page.
+  const cursor = () =>
+    page.evaluate(() => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi);
+  const before = await cursor();
+  const uiReady = (p, custom) =>
+    p.waitForFunction((wanted) => {
+      const family = getComputedStyle(document.body).fontFamily.split(',')[0].replaceAll('"', '');
+      return wanted
+        ? family.startsWith('AnxUI') && document.fonts.check('16px ' + family)
+        : !family.startsWith('AnxUI');
+    }, custom);
+  await peer.goto(url + '/settings?section=appearance');
+  const picker = peer.getByLabel('界面字体', { exact: true });
+  await picker.waitFor();
+  assert.equal(await picker.inputValue(), 'system');
+  const name = 'UI-Test-Serif.otf';
+  const choose = peer.waitForEvent('filechooser');
+  await peer.getByRole('button', { name: '上传字体', exact: true }).click();
+  await (
+    await choose
+  ).setFiles({
+    name,
+    mimeType: 'font/otf',
+    buffer: await readFile('assets/fonts/SourceHanSerifSC-Bold.otf'),
+  });
+  const choice = picker.locator('option', { hasText: name });
+  await choice.waitFor({ state: 'attached' });
+  assert.equal(await picker.inputValue(), 'system');
+  const id = await choice.getAttribute('value');
+  assert.match(id, /^anxFont_[0-9a-f]{12}$/);
+  await picker.selectOption(id);
+  await Promise.all([uiReady(page, true), uiReady(peer, true)]);
+  const toolbar = page.getByTitle('排版与主题', { exact: true });
+  assert.match(await toolbar.evaluate((b) => getComputedStyle(b).fontFamily), /AnxUI/);
+  await wait(page, { family: /system-ui/ });
+  assert.equal(await cursor(), before);
+  await shot('shared-ui-font');
+  await peer.reload();
+  await uiReady(peer, true);
+  assert.equal(await picker.inputValue(), id);
+  await peer
+    .getByRole('navigation', { name: '设置分类' })
+    .getByRole('button', { name: '阅读', exact: true })
+    .click();
+  const asset = peer
+    .getByText(name + ' · ', { exact: false })
+    .filter({ visible: true })
+    .first();
+  await asset.waitFor();
+  peer.once('dialog', (dialog) => void dialog.accept());
+  await asset.locator('..').getByTitle('移除字体', { exact: true }).click();
+  await Promise.all([uiReady(page, false), uiReady(peer, false)]);
+  await peer
+    .getByRole('navigation', { name: '设置分类' })
+    .getByRole('button', { name: '外观', exact: true })
+    .click();
+  await peer.getByText('所选字体不可用，已暂用系统字体。', { exact: false }).first().waitFor();
+  const reset = peer.waitForResponse(
+    (r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/preferences/appearance',
+  );
+  await picker.selectOption('system');
+  assert.equal((await (await reset).json()).values.interfaceFont, 'system');
+  assert.equal(await picker.inputValue(), 'system');
+  assert.equal(await cursor(), before);
+  await wait(page, { family: /system-ui/ });
+  assert.deepEqual(writes.slice(1), [['interfaceFont'], ['interfaceFont']]);
+  assert.deepEqual(errors, []);
+  console.log(
+    'PASS custom interface font uploaded, applied to the other profile’s toolbar, persisted on reload and fell back after removal without changing the book font or location',
   );
 } finally {
   await browser?.close();

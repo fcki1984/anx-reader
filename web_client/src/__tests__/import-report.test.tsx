@@ -1,0 +1,175 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../api/client';
+import { ImportReportDialog } from '../components/ImportReport';
+import { Notifications } from '../components/Notifications';
+import { ScanImportPanel } from '../components/ScanImportPanel';
+import { useShelfImport } from '../components/ShelfImport';
+import { shelfError } from '../components/ShelfDialogs';
+
+function Shelf() {
+  const { button, panel, results } = useShelfImport('book', 'new', '新文件夹', [], false);
+  return (
+    <>
+      {button}
+      {panel}
+      {results}
+    </>
+  );
+}
+
+function setup() {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient();
+  const target = document.createElement('div');
+  const root = createRoot(target);
+  const dialog = Object.getPrototypeOf(document.createElement('dialog'));
+  const previous = [dialog.showModal, dialog.close];
+  dialog.showModal = dialog.close = vi.fn();
+  const render = async (page: 'shelf' | 'scan' | 'reader') => {
+    history.replaceState(null, '', page === 'reader' ? '/read/book' : page === 'scan' ? '/settings' : '/');
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <Notifications key={page === 'reader' ? 'reader' : 'home'} />
+          {page !== 'reader' && <ImportReportDialog />}
+          {page === 'shelf' && <Shelf />}
+          {page === 'scan' && <ScanImportPanel />}
+        </QueryClientProvider>,
+      );
+    });
+  };
+  const button = (label: string) =>
+    [...target.querySelectorAll('button')].find((b) => (b.ariaLabel || b.textContent) === label);
+  const click = async (label: string) => {
+    await act(async () => {
+      button(label)!.click();
+      // Flush the query cache notification scheduled by a report button.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  const upload = async () => {
+    const input = target.querySelector<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['fixture'], '书.epub')] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+  const cleanup = async () => {
+    await act(async () => root.unmount());
+    client.clear();
+    [dialog.showModal, dialog.close] = previous;
+  };
+  return { target, render, click, button, upload, cleanup };
+}
+
+afterEach(() => {
+  history.replaceState(null, '', '/');
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('keeps the correct import report after changing pages, and stays quiet while reading', async () => {
+  const { target, render, click, button, upload, cleanup } = setup();
+  type Result = Awaited<ReturnType<typeof api.importBookFile>>;
+  let finish!: (result: Partial<Result>) => void;
+  vi.spyOn(api, 'importBookFile').mockImplementation(
+    () => new Promise((resolve) => (finish = (result) => resolve(result as Result))),
+  );
+  try {
+    await render('shelf');
+    await upload();
+    await render('scan');
+    await act(async () => finish({ groupKey: 'old', repaired: true }));
+    expect(button('上次导入结果')).toBeUndefined();
+    await click('查看结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('书.epub · 书籍 · 保留原位置 · 已补齐原件');
+    await click('关闭');
+    await render('shelf');
+    await click('上次导入结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('已补齐 1 本原件');
+    await click('关闭');
+    await upload();
+    await render('reader');
+    await act(async () => finish({ groupKey: 'new' }));
+    expect(target.querySelector('[role=status],dialog')).toBeNull();
+    await render('shelf');
+    expect(target.querySelector('[role=status],dialog')).toBeNull();
+    await click('上次导入结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('书.epub · 书籍 / 新文件夹 · 已导入');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('distinguishes a vanished folder or book from a bad file and never retries a vanished target', async () => {
+  const { target, render, click, button, upload, cleanup } = setup();
+  vi.spyOn(api, 'importBookFile').mockRejectedValue(new ApiError(409, 'group_changed', ''));
+  try {
+    await render('shelf');
+    await upload();
+    expect(target.textContent).toContain('文件夹已变动，请在目标文件夹重新选择文件导入。');
+    expect(button('重试失败项')).toBeUndefined();
+    expect(button('重试 书.epub')).toBeUndefined();
+    await click('查看结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('文件夹已变动');
+    expect(shelfError(new ApiError(409, 'book_changed', ''))).toContain('返回书架或回收站核对');
+    expect(shelfError(new ApiError(400, 'invalid_book', ''))).toContain('损坏');
+    expect(shelfError(new ApiError(400, 'different_edition', ''))).toContain('相同版本');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('requires a new scan for changed files, retries network errors, and reports after leaving settings', async () => {
+  const { target, render, click, button, cleanup } = setup();
+  const submitted: string[] = [];
+  let version = 0;
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/import/scan') {
+      version++;
+      return Response.json({
+        items: ['a.cbz', 'b.cbz'].map((name) => ({ name, size: 2, status: 'ready', version: name + version })),
+      });
+    }
+    const body = JSON.parse(String(init.body));
+    submitted.push(body.version);
+    if (body.version === 'a.cbz1') return Response.json({ error: 'inbox_changed' }, { status: 409 });
+    if (submitted.length === 2) throw new Error('offline');
+    if (submitted.length === 4) return new Promise((resolve) => (finish = resolve));
+    return Response.json({ format: 'cbz' });
+  });
+  try {
+    await render('scan');
+    await click('扫描文件夹');
+    await click('全选可导入文件');
+    await click('导入所选 2 本');
+    expect(target.textContent).toContain('文件已变动，请重新扫描后选择。');
+    expect([...target.querySelectorAll<HTMLInputElement>('input')].map((e) => e.disabled)).toEqual([
+      true,
+      false,
+    ]);
+    await click('重试失败项');
+    expect(submitted).toEqual(['a.cbz1', 'b.cbz1', 'b.cbz1']);
+    expect(button('重试失败项')).toBeUndefined();
+    expect(button('重试')).toBeUndefined();
+    expect(button('全选可导入文件')).toBeUndefined();
+    await click('重新扫描');
+    await act(async () => target.querySelector<HTMLInputElement>('input')!.click());
+    await click('导入所选 1 本');
+    await render('shelf');
+    await act(async () => finish(Response.json({ format: 'cbz' })));
+    expect(submitted.at(-1)).toBe('a.cbz2');
+    await click('查看结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('a.cbz · 已导入「漫画」');
+    await click('关闭');
+    await render('scan');
+    await click('上次导入结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('a.cbz · 已导入「漫画」');
+  } finally {
+    await cleanup();
+  }
+});

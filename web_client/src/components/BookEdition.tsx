@@ -166,7 +166,7 @@ export function BookEdition({
           <p>文件与旧书相同，无需另存。{!book.hasFile && '请确认原件格式和文件扩展名。'}</p>
         )}
         {preview?.relation === 'duplicate' && (
-          <p>书库或最近删除中已有《{preview.otherTitle}》，不会重复导入或合并记录。</p>
+          <p>书库或回收站中已有《{preview.otherTitle}》，不会重复导入或合并记录。</p>
         )}
         {preview?.relation === 'repair' && (
           <>

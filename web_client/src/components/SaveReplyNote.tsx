@@ -1,3 +1,4 @@
+import { notify } from './Notifications';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, libraryStorageKey, outbox } from '../api/client';
@@ -38,20 +39,15 @@ export function SaveReplyNote({
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [status, setStatus] = useState('');
   if (!book || book.isDeleted || message.role !== 'assistant' || !message.content.trim() || message.internal)
     return null;
   return (
-    <div className="my-1 flex flex-wrap items-center justify-end gap-2 whitespace-normal text-xs">
-      {status && <span role="status">{status}</span>}
+    <div className={'my-1 flex flex-wrap items-center justify-end gap-2 whitespace-normal text-xs ' + (open ? '' : 'anx-message-actions')}>
       <button
         type="button"
         className="py-1 text-[var(--anx-primary)] disabled:opacity-50"
         disabled={disabled}
-        onClick={() => {
-          setOpen(true);
-          setStatus('');
-        }}
+        onClick={() => setOpen(true)}
       >
         存为笔记
       </button>
@@ -62,7 +58,7 @@ export function SaveReplyNote({
           book={book}
           disabled={disabled}
           close={(result) => {
-            setStatus(result ?? '');
+            if (result) notify(result);
             setOpen(false);
           }}
         />
@@ -158,15 +154,15 @@ function Editor({
       for (const key of ['notes', 'bookNotes', 'books']) void client.invalidateQueries({ queryKey: [key] });
       close(
         outbox.rejected.has(id)
-          ? '云端未接受修改，请在待同步记录中核对。'
+          ? '云端未接受修改，请在同步详情中核对。'
           : outbox.pending().some((w) => w.id === id)
-            ? '本机已保存，待同步'
+            ? '已保存到本机'
             : append
               ? '已追加到标注'
               : '已保存笔记',
       );
     } catch {
-      setError('未能确认保存，请先检查待同步记录。输入已保留。');
+      setError('未能确认保存，请查看同步详情。输入已保留。');
     } finally {
       setBusy(false);
     }

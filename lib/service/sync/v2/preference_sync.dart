@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'book_preference_review.dart';
 import 'book_settings_codec.dart';
 import 'hlc.dart';
 import 'preference_groups.dart';
@@ -27,7 +28,15 @@ typedef _Versions = Map<String, ThoughtVersions>;
 
 class PreferenceIssue {
   PreferenceIssue(this.group, this.field, this.options, this.resolve,
-      {this.failed = false});
+      {this.failed = false,
+      this.book,
+      this.details = const [],
+      this.localOptions = const {}});
+  final BookPreferenceReview? book;
+  final List<Map<String, Object>> details;
+  final Set<int> localOptions;
+  bool get waiting => book?.reason == BookReviewReason.waiting;
+  bool get conflict => options.isNotEmpty;
   final bool failed;
   final PreferenceGroup group;
   final String field;
@@ -261,6 +270,31 @@ class PreferenceSync {
     if (failure != null) throw failure;
   }
 
+  /// Complete only the settings deferred for a successful, explicit book
+  /// download. Do not fetch other modules, publish a subset, or treat other
+  /// books as deleted. A previous client may have saved only the missing keys.
+  Future<bool> applyDownloaded({
+    required CloudSyncClient client,
+    required Database database,
+    required Set<String> keys,
+    required void Function() checkSession,
+    required Future<void> Function(Set<String>, Future<void> Function()) apply,
+  }) async {
+    if (!access.enabled(_books) || keys.isEmpty) return false;
+    _check();
+    final state = await _state(_books);
+    final selected = (state['missing'] as List? ?? const [])
+        .whereType<String>()
+        .where(keys.contains)
+        .toSet();
+    if (selected.isEmpty) return false;
+    checkSession();
+    await _syncGroup(_books, client, await store.loadClock(),
+        await store.getOrCreateDeviceId(), database, () {}, () {}, apply,
+        downloaded: selected, checkSession: checkSession);
+    return true;
+  }
+
   Future<void> _syncGroup(
     PreferenceGroup g,
     CloudSyncClient client,
@@ -269,8 +303,10 @@ class PreferenceSync {
     Database db,
     void Function() uploaded,
     void Function() applied,
-    Future<void> Function(Set<String>, Future<void> Function()) apply,
-  ) async {
+    Future<void> Function(Set<String>, Future<void> Function()) apply, {
+    Set<String>? downloaded,
+    void Function()? checkSession,
+  }) async {
     final prev = await _state(g);
     final prior = prev['entries'] is Map
         ? _parse(g, prev['entries'] as Map)
@@ -285,8 +321,13 @@ class PreferenceSync {
       incoming[key] = _merge(g, key, incoming[key], other);
     }
 
-    final remoteResp = await client.getPreferenceGroup(_cloudGroupKey(g));
-    final remotePayload = remoteResp['payload'];
+    final deferred = Map<String, dynamic>.from(prev['deferred'] as Map? ?? {});
+    final remotePayload =
+        downloaded != null && downloaded.every(deferred.containsKey)
+            ? {
+                'entries': {for (final k in downloaded) k: deferred[k]}
+              }
+            : (await client.getPreferenceGroup(_cloudGroupKey(g)))['payload'];
     if (remotePayload is Map && remotePayload['entries'] is Map) {
       if (remotePayload['names'] is Map) {
         for (final e in (remotePayload['names'] as Map).entries) {
@@ -298,13 +339,15 @@ class PreferenceSync {
 
     final books = g == _books
         ? await BookSettingsCodec.verifiedBooks(db,
-            local: _local(), remoteBookKeys: {...prior.keys, ...incoming.keys})
+            local: downloaded == null ? _local() : const {},
+            remoteBookKeys: downloaded ?? {...prior.keys, ...incoming.keys})
         : <int, String>{};
     final localName = await store.getOrCreateDeviceName();
     final history = g == _credentials
         ? await ProviderSettingsSync.credentialHistory(store)
         : null;
     _check();
+    checkSession?.call();
     if (history != null) ProviderCredentialsCodec.migrateLocal();
 
     final local = _local();
@@ -322,8 +365,17 @@ class PreferenceSync {
     final result = <String, ThoughtVersions>{};
     final remote = <String, dynamic>{};
     final missing = <String>{};
+    if (downloaded == null) {
+      deferred.clear();
+    } else {
+      result.addAll(prior);
+      missing.addAll((prev['missing'] as List).cast<String>());
+      missing.removeAll(downloaded);
+      deferred.removeWhere((key, _) => downloaded.contains(key));
+    }
 
-    for (final key in {...prior.keys, ...current.keys, ...incoming.keys}) {
+    for (final key
+        in downloaded ?? {...prior.keys, ...current.keys, ...incoming.keys}) {
       if (_managed(g, key)) {
         // A dormant legacy register is never a source of truth. In particular
         // don't recreate a server-side deletion by echoing the previous pull.
@@ -333,7 +385,12 @@ class PreferenceSync {
       }
       if (g == _books && !books.containsValue(key)) {
         final inherited = incoming[key];
-        if (inherited != null && !inherited.deleted) missing.add(key);
+        if (inherited != null && !inherited.deleted) {
+          missing.add(key);
+          // Keep the sanitized register in this library only, separate from
+          // publishable entries until the on-demand original is verified.
+          deferred[key] = inherited.toJson();
+        }
         if (prior[key] != null) result[key] = prior[key]!;
         continue;
       }
@@ -402,6 +459,7 @@ class PreferenceSync {
     if (patch.isNotEmpty || connections.isNotEmpty) {
       await apply(patch.keys.toSet(), () async {
         _check();
+        checkSession?.call();
         if (!_mapEqualsByValue(before, _encode(g, books))) {
           throw StateError('Preference changed');
         }
@@ -430,13 +488,19 @@ class PreferenceSync {
           for (final k in result.keys) k: _hash(_text(redacted[k]) ?? 'null')
         },
       'observed': {
-        for (final k in result.keys) k: _hash(_text(after[k]) ?? 'null')
+        for (final k in result.keys)
+          k: g == _books && !books.containsValue(k)
+              ? last[k] ?? _hash('null')
+              : _hash(_text(after[k]) ?? 'null')
       },
       'missing': missing.toList(),
+      if (deferred.isNotEmpty) 'deferred': deferred,
       'names': mergedNames,
     };
+    checkSession?.call();
     await store.saveClock(clock);
     await store.setKv(_stateKey(g), jsonEncode(state));
+    if (downloaded != null) return;
     await history?.saveCredentialCounts(
       store,
       incoming: incoming,
@@ -499,8 +563,36 @@ class PreferenceSync {
             removedTranslations: Prefs().removedTranslationServices),
       };
 
+  // Display only fields that have passed their typed codec. Never send
+  // serialized preferences, private prompts, credentials or paths to the UI.
+  Map<String, Object> _details(PreferenceGroup g, String key, dynamic value) {
+    if (value == null) return const {'reset': true};
+    final result = <String, Object>{};
+    if (g == _books) {
+      for (final kind in ['comic', 'pdf', 'epub']) {
+        final fields = value[kind];
+        if (fields is Map) {
+          for (final field in fields.entries) {
+            result['$kind.${field.key}'] = field.value as Object;
+          }
+        }
+      }
+    } else if (key == 'readStyle' || key == 'pdfConfig') {
+      final fields = jsonDecode(value as String) as Map;
+      for (final field in fields.entries) {
+        if (key == 'pdfConfig' || field.value is num) {
+          result['${key == 'pdfConfig' ? 'pdf' : 'style'}.${field.key}'] =
+              field.value as Object;
+        }
+      }
+    } else if (key.startsWith('aiRoute_') && value != '') {
+      result['model'] = jsonDecode(value as String)['model'] as String;
+    }
+    return result;
+  }
+
   String _description(PreferenceGroup g, String key, dynamic value) {
-    if (value == null) return '∅';
+    if (value == null) return '';
     if (value is Map) {
       final uri =
           Uri.tryParse((value['url'] ?? value['api_url'] ?? '').toString());
@@ -523,6 +615,7 @@ class PreferenceSync {
       }
     }
     if (value is bool || value is num) return value.toString();
+    if (value is String && key.startsWith(aiDefaultModelPrefix)) return value;
     if (value is String &&
         const {
           'ttsService',
@@ -532,6 +625,14 @@ class PreferenceSync {
           'fullTextTranslateService',
           'pageTurnMode',
           'comicDefaultMode',
+          'comicDefaultLayout',
+          'writingMode',
+          'pageTurnStyle',
+          'textAlignment',
+          'notesViewSortField',
+          'notesViewSortDirection',
+          'notesExportSortField',
+          'notesExportSortDirection',
           'notesLayout',
           'sortField',
           'sortOrder'
@@ -557,13 +658,36 @@ class PreferenceSync {
       if (state.isEmpty || state['entries'] is! Map) continue;
       final names = (state['names'] as Map?) ?? const {};
       final entries = _parse(g, state['entries'] as Map);
-      for (final key in (state['missing'] as List? ?? const [])) {
-        if (_managed(g, key.toString())) continue;
-        issues.add(PreferenceIssue(g, key.toString(), const [], (_) async {}));
+      final missing =
+          (state['missing'] as List? ?? const []).whereType<String>().toSet();
+      final conflicts =
+          entries.keys.where((key) => entries[key]!.pending).toSet();
+      final keys = {...missing, ...conflicts};
+      if (keys.isEmpty) continue;
+      final device = await store.getKv('device_id');
+      final books = g == _books
+          ? await BookPreferenceReview.lookup(
+              await database(), store, keys, missing)
+          : const <String, BookPreferenceReview>{};
+      // A book may have been deleted or duplicated since the last sync.
+      // Keep its conflict intact but direct the user to the edition first.
+      missing.addAll(books.keys.where((key) => books[key]!.reason != null));
+      final deferred = g == _books && state['deferred'] is Map
+          ? _parse(g, state['deferred'] as Map)
+          : const <String, ThoughtVersions>{};
+      for (final key in missing) {
+        if (_managed(g, key)) continue;
+        final register = deferred[key] ?? entries[key];
+        issues.add(PreferenceIssue(g, key, const [], (_) async {},
+            book: books[key],
+            details: [
+              if (register != null && !register.pending)
+                _details(g, key, _value(register.visible)),
+            ]));
       }
       for (final MapEntry(:key, :value) in entries.entries) {
         if (_managed(g, key)) continue;
-        if (!value.pending) continue;
+        if (!value.pending || missing.contains(key)) continue;
         final stamps = value.ordered;
         final options = [
           for (final stamp in stamps)
@@ -619,10 +743,21 @@ class PreferenceSync {
             SyncDirtyTracker.instance
                 .markSettingsDirty(scheduleDebouncedSync: true);
           }),
+          book: books[key],
+          localOptions: {
+            for (final (i, stamp) in stamps.indexed)
+              if (stamp.nodeId == device) i,
+          },
+          details: [
+            for (final stamp in stamps)
+              _details(g, key, _value(value.heads[stamp])),
+          ],
         ));
       }
     }
-    if (access.scope != Prefs().syncAccountScope) return [];
+    if (access.scope != Prefs().syncAccountScope || !Prefs().cloudSyncEnabled) {
+      return [];
+    }
     return issues;
   }
 }

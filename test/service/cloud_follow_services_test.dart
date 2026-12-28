@@ -144,7 +144,7 @@ void main() {
             'ocr': {'id': 'study', 'model': 'recognize'}
           },
           'efforts': {'chat': 'medium'},
-          'optionalModels': {
+          'taskDefaults': {
             for (final task in [
               'compression',
               'followUp',
@@ -206,17 +206,17 @@ void main() {
     ]) {
       expect(cloudOptionalRoute(task),
           const AiRoute(providerId: 'study', model: 'recognize'));
-      expect(
-          cloudOptionalEffort(task),
-          task.endsWith('Agent')
-              ? AiReasoningEffort.auto
-              : AiReasoningEffort.low);
+      expect(cloudOptionalEffort(task), AiReasoningEffort.low);
     }
     expect(CompactionOptions.read().enabled, isNot(true));
     expect(getAiRoute(AiScenario.followUp), isNull);
     expect(MemoryBackground.enabled, isFalse);
-    expect(SearchAgent.book.route, isNull);
-    expect(SearchAgent.web.route, isNull);
+    expect(SearchAgent.book.provider?.model, 'recognize');
+    expect(SearchAgent.web.provider?.model, 'recognize');
+    expect(SearchAgent.book.provider?.reasoningEffort, AiReasoningEffort.low);
+    expect(SearchAgent.web.provider?.reasoningEffort, AiReasoningEffort.low);
+    expect(MemoryBackground.target?.model, 'recognize');
+    expect(CompactionOptions.read().model(null)?.model, 'recognize');
     expect(traffic, isEmpty);
     final providers = loadAiProviders();
     final current = resolveAiProvider(providers, AiScenario.chat)!;
@@ -273,7 +273,7 @@ void main() {
     await CloudServiceProfile.disable('ai');
     expect(CloudAi.active, isFalse);
     await put({
-      'ai': {...models('review'), 'optionalModels': {}}
+      'ai': {...models('review'), 'taskDefaults': {}}
     });
     expect(await sync(), isEmpty);
     expect(CloudServiceProfile.deviceOnly('ai'), isTrue);

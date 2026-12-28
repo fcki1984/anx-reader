@@ -1,3 +1,4 @@
+import { notify } from '../components/Notifications';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import type { ThreadRow } from '../api/threads';
 import { ReplyTarget } from '../reader/ReplyTarget';
@@ -67,7 +68,6 @@ export function NotesPage() {
     [selecting, setSelecting] = useState(false),
     [checked, setChecked] = useState(new Set<string>()),
     [excluded, setExcluded] = useState(new Set<string>()),
-    [status, setStatus] = useState(''),
     [limit, setLimit] = useState(saved?.limit ?? 40);
   const [draft, setDraft, clear] = useTextDraft(
     edit?.readerNote ?? '',
@@ -88,7 +88,7 @@ export function NotesPage() {
   const sort = newest ? 'updated' : String(values.notesViewSortField ?? 'createdTime');
   const desc = newest || values.notesViewSortDirection !== 'asc';
   const save = (patch: Record<string, unknown>) =>
-    void prefs.save(patch).catch(() => setStatus('未能保存笔记偏好，请检查连接。'));
+    void prefs.save(patch).catch(() => notify('未能保存笔记偏好，请检查连接。'));
   const notesQuery = useQuery({ queryKey: ['notes', 'all'], queryFn: () => api.listAllNotes({}) });
   const booksQuery = useQuery({ queryKey: ['books', 'lookup'], queryFn: () => api.listBooks({}) });
   const tagsQuery = useQuery({ queryKey: ['tags'], queryFn: () => api.listTags() });
@@ -175,7 +175,7 @@ export function NotesPage() {
   }
   function beginDeletion() {
     if (selection.some((n) => n.pendingId || n.hasConflict)) {
-      setStatus('请先同步所选笔记并核对冲突。');
+      notify('请先同步所选笔记并核对冲突。');
       return;
     }
     const ids = new Set(
@@ -186,7 +186,7 @@ export function NotesPage() {
         (n) => n.replyTo && ids.has(JSON.stringify([n.bookKey, n.cfi, n.replyTo])) && !checked.has(n.noteKey),
       )
     ) {
-      setStatus('选中楼层还有未选的回复。请展开筛选，核对并选中全部关联回复后再删除。');
+      notify('选中楼层还有未选的回复。请展开筛选，核对并选中全部关联回复后再删除。');
       return;
     }
     setDeleting(selection);
@@ -216,11 +216,6 @@ export function NotesPage() {
     lastLimitKey.current = limitKey;
     pendingReturn.current = undefined;
   }, [rows, limit, limitKey, notesQuery.data, booksQuery.data, prefs.ready]);
-  useEffect(() => {
-    if (!status) return;
-    const timer = window.setTimeout(() => setStatus(''), 4000);
-    return () => window.clearTimeout(timer);
-  }, [status]);
   function refresh() {
     for (const key of ['notes', 'bookNotes', 'books', 'statistics'])
       void client.invalidateQueries({ queryKey: [key] });
@@ -259,10 +254,10 @@ export function NotesPage() {
                 ? 'text/plain'
                 : 'text/markdown') + ';charset=utf-8',
         );
-      setStatus((fmt === 'copy' ? '已复制 ' : '已导出 ') + entries.length + ' 条笔记。');
+      notify((fmt === 'copy' ? '已复制 ' : '已导出 ') + entries.length + ' 条笔记。');
       setExporting(undefined);
     } catch {
-      setStatus('未能复制或下载，请检查浏览器权限。');
+      notify('未能复制或下载，请检查浏览器权限。');
       setExporting(undefined);
     }
   }
@@ -487,11 +482,6 @@ export function NotesPage() {
           </div>
         )}
         <PreferenceConflicts group="notes" fields={prefs.conflicts} />
-        {status && (
-          <button role="status" className={pill} onClick={() => setStatus('')}>
-            {status} ×
-          </button>
-        )}
         {failed && (
           <button
             className={pill}
@@ -602,7 +592,7 @@ export function NotesPage() {
                           className="p-2.5"
                           title="删除笔记"
                           onClick={() =>
-                            void remove(n.noteKey, n.serverSeq).catch((e) => setStatus(e.message))
+                            void remove(n.noteKey, n.serverSeq).catch((e) => notify(e.message))
                           }
                         >
                           <Trash2 size={15} />
@@ -693,7 +683,7 @@ export function NotesPage() {
                                 clearSource();
                                 setEdit(undefined);
                               })
-                              .catch((e) => setStatus(e.message))
+                              .catch((e) => notify(e.message))
                           }
                         >
                           保存修改
@@ -848,7 +838,7 @@ export function NotesPage() {
           }}
           complete={(message) => {
             setImporting(undefined);
-            setStatus(message);
+            notify(message);
             refresh();
           }}
         />
@@ -865,7 +855,7 @@ export function NotesPage() {
             setDeleting(undefined);
             setSelecting(false);
             setChecked(new Set());
-            setStatus(message);
+            notify(message);
             refresh();
           }}
         />

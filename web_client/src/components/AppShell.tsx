@@ -1,13 +1,15 @@
+import { ReadingAlert } from './ReadingSyncStatus';
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote, Wifi, WifiOff } from 'lucide-react';
+import { BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote } from 'lucide-react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { ReaderHelp } from './ReaderHelp';
 import { GlobalSearchModal } from './GlobalSearchModal';
+import { ImportReportDialog } from './ImportReport';
 
-export function AppShell({ sseConnected }: { sseConnected: boolean }) {
+export function AppShell() {
   const { prefs } = useAnxTheme();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
   const [hidden, setHidden] = useState(false);
   const previous = useRef(new WeakMap<HTMLElement, number>());
@@ -29,34 +31,38 @@ export function AppShell({ sseConnected }: { sseConnected: boolean }) {
     const resize = () => setHidden(false);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, [pathname, prefs.autoHideBottomBar]);
+  }, [pathname, search, prefs.autoHideBottomBar]);
 
   const items = [
     { to: '/', label: '书架', icon: BookOpen },
     ...(prefs.showStatisticsTab ? [{ to: '/statistics', label: '统计', icon: BarChart3 }] : []),
-    ...(prefs.showAiTab ? [{ to: '/ai', label: 'AI', icon: Sparkles }] : []),
+    ...(prefs.showAiTab ? [{ to: '/ai', label: 'AI 对话', icon: Sparkles }] : []),
     ...(prefs.showNotesTab ? [{ to: '/notes', label: '笔记', icon: StickyNote }] : []),
     { to: '/settings', label: '设置', icon: Settings },
   ];
 
-  const connection = sseConnected ? '云端已连接' : '正在重新连接云端';
-  const Indicator = sseConnected ? Wifi : WifiOff;
+  const autoHide = prefs.autoHideBottomBar && pathname !== '/ai';
   return (
-    <div className="anx-surface anx-home flex h-full w-full overflow-hidden">
+    <div
+      className="anx-surface anx-home relative flex h-full w-full overflow-hidden"
+      data-autohide={autoHide}
+    >
       <nav aria-label="主导航" className="anx-rail" data-hidden={hidden} onFocus={() => setHidden(false)}>
         <ReaderHelp logo />
-        <button
-          type="button"
-          data-testid="global-search-btn"
-          className="anx-search"
-          title={'全库搜索 (Ctrl+K) · ' + connection}
-          aria-label="全库搜索"
-          onClick={() => setSearchOpen(true)}
-        >
-          <Search size={22} />
-          <Indicator className="anx-connection" aria-label={connection} role="img" size={14} />
-          <span>搜索</span>
-        </button>
+        <div className="anx-search-group">
+          <button
+            type="button"
+            data-testid="global-search-btn"
+            className="anx-search"
+            title="全库搜索 (Ctrl+K)"
+            aria-label="全库搜索"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search size={22} />
+            <span>搜索</span>
+          </button>
+          <ReadingAlert home />
+        </div>
         {items.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end className="anx-nav-item">
             <span className="anx-nav-icon">
@@ -70,23 +76,29 @@ export function AppShell({ sseConnected }: { sseConnected: boolean }) {
         className="min-w-0 flex-1 overflow-hidden"
         data-page={pathname}
         onScrollCapture={(event) => {
-          if (!prefs.autoHideBottomBar || window.innerWidth > 600) return;
+          if (!autoHide || window.innerWidth > 600) return;
           const el = event.target;
           if (
             !(el instanceof HTMLElement) ||
-            el.scrollHeight - el.clientHeight <= 100 ||
+            !el.classList.contains('overflow-y-auto') ||
+            // Lists within a page (e.g. daily statistics) and dialogs do
+            // not own the main navigation, even when taller than half a phone.
+            el.parentElement?.closest('.overflow-y-auto, dialog, [role="dialog"]') ||
             el.clientHeight < event.currentTarget.clientHeight / 2
           )
             return;
           const last = previous.current.get(el) ?? 0;
-          previous.current.set(el, el.scrollTop);
-          if (el.scrollTop <= 24 || el.scrollTop < last) setHidden(false);
-          else if (el.scrollTop > last) setHidden(true);
+          const max = el.scrollHeight - el.clientHeight;
+          const top = Math.max(0, Math.min(el.scrollTop, max));
+          previous.current.set(el, top);
+          if (max <= 100 || top <= 24 || top < last) setHidden(false);
+          else if (top > last) setHidden(true);
         }}
       >
         <Outlet />
       </main>
       <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      <ImportReportDialog />
     </div>
   );
 }

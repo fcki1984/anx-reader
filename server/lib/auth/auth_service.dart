@@ -277,9 +277,13 @@ class AuthService {
     final rows = db.db.select(
       '''
       SELECT device_id, device_name, platform, created_at_ms, last_seen_ms, revoked_at_ms
-      FROM devices
-      ORDER BY revoked_at_ms IS NOT NULL ASC, last_seen_ms DESC
+      FROM devices d
+      WHERE revoked_at_ms IS NULL AND (platform <> 'web' OR d.device_id IN (
+        SELECT device_id FROM web_sessions WHERE expires_at_ms >= ?
+      ))
+      ORDER BY last_seen_ms DESC
       ''',
+      [DateTime.now().millisecondsSinceEpoch],
     );
     return [
       for (final r in rows)

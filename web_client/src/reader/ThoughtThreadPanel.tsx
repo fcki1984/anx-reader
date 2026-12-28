@@ -156,7 +156,7 @@ export function ThoughtThreadPanel({
       await outbox.flush();
       if (libraryStorageKey('thought') !== library) return;
       if (outbox.pending().some((item) => item.id === operationId)) {
-        setStatus('想法待同步。恢复连接后可回复此楼并再次 @AI，不会自动请求。');
+        setStatus('这次未能邀请 AI。恢复连接后可回复此楼再 @AI，不会自动请求。');
         return;
       }
       setStatus('AI 正在回复…');
@@ -301,9 +301,7 @@ export function ThoughtThreadPanel({
                   <span className="font-medium" style={{ color: 'var(--anx-on-surface-variant)' }}>
                     {child ? number : floor + ' 楼'} · {note.isAiThought ? 'AI 伴读' : '我的想法'}
                   </span>
-                  {note.pendingId ? (
-                    <span>待同步</span>
-                  ) : (
+                  {!note.pendingId && (
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -317,7 +315,9 @@ export function ThoughtThreadPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void onDeleteThought(note.noteKey, note.serverSeq).catch(() => {})}
+                        onClick={() => void onDeleteThought(note.noteKey, note.serverSeq).catch((error) => {
+                          if (error?.message !== '已取消') setStatus('未能删除想法，请重试。');
+                        })}
                         className="p-1 text-red-500 opacity-75 hover:opacity-100"
                         title="删除"
                       >
@@ -448,7 +448,12 @@ export function ThoughtThreadPanel({
                           </div>
                           <button
                             type="button"
-                            onClick={() => void onResolveConflict(note.noteKey, head.text, note.serverSeq)}
+                            onClick={() => {
+                              setStatus('');
+                              void onResolveConflict(note.noteKey, head.text, note.serverSeq).catch(() =>
+                                setStatus('未能处理冲突，请检查网络和最新回复。有跟帖时请先保留文字版本。'),
+                              );
+                            }}
                             className="shrink-0 rounded-lg px-2.5 py-1 text-[12px] font-medium"
                             style={{
                               backgroundColor: 'var(--anx-primary)',

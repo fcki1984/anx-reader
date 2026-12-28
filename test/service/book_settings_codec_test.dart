@@ -272,7 +272,7 @@ void main() {
     final local = {
       comicField('Mode'): 'rtl',
       comicField('Layout'): 'pair',
-      comicField('Width'): 79,
+      comicField('Width'): 20,
       comicField('Trim'): false,
       comicField('SecondHalf'): true,
       'comicDefaultMode': 'ltr',
@@ -280,7 +280,7 @@ void main() {
     final wire = BookSettingsCodec.encode(local, {1: comic});
     expect(wire, {
       comic: {
-        'comic': {'mode': 'rtl', 'layout': 'pair', 'width': 79, 'trim': false}
+        'comic': {'mode': 'rtl', 'layout': 'pair', 'width': 20, 'trim': false}
       }
     });
     final untouched = {
@@ -358,6 +358,9 @@ void main() {
       },
       {
         'comic': {'mode': 'file:/path'}
+      },
+      {
+        'comic': {'width': 19}
       },
       {
         'comic': {'width': 101}

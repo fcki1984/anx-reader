@@ -3,15 +3,15 @@ import type { CloudBook } from '../api/types';
 import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
 export const root = 'group:root';
-export const shelfViews = { book: '书籍', comic: '漫画', all: '全部' } as const;
+export const shelfViews = { book: '书籍', comic: '漫画' } as const;
 export type ShelfView = keyof typeof shelfViews;
 
 export function shelfHome(value: unknown): ShelfView {
-  return value === 'comic' || value === 'all' ? value : 'book';
+  return value === 'comic' ? value : 'book';
 }
 
 export function inShelf(book: CloudBook, view: ShelfView) {
-  return view === 'all' || (book.format.toLowerCase() === 'cbz') === (view === 'comic');
+  return (book.format.toLowerCase() === 'cbz') === (view === 'comic');
 }
 
 export function readable(book: CloudBook) {
@@ -89,4 +89,35 @@ export function pageLabel(book: CloudBook) {
   }
   const chapter = shelfChapter(book);
   return chapter ? chapter + ' · ' : '';
+}
+
+export const shelfAccept = {
+  book: '.epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt',
+  comic: '.cbz',
+} as const;
+
+export function repairAccept(book: CloudBook) {
+  if (book.convertedFromTxt) return '.txt';
+  if (book.format === 'fb2') return '.fb2,.fb2.zip';
+  // A missing TXT conversion may not yet have a registered source.
+  if (book.format === 'epub') return '.epub,.txt';
+  return '.' + book.format.toLowerCase();
+}
+
+export function importError(name: string, view: ShelfView, repair?: CloudBook) {
+  const lower = name.toLowerCase();
+  const matches = (extensions: string) => extensions.split(',').some((ext) => lower.endsWith(ext));
+  if (repair && !matches(repairAccept(repair))) return '请选择与原书相同格式和版本的原件。';
+  if (matches(shelfAccept[view])) return '';
+  const other = view === 'book' ? 'comic' : 'book';
+  return matches(shelfAccept[other])
+    ? '请切换到「' + shelfViews[other] + '」书架导入。'
+    : '文件格式不受支持。';
+}
+
+// A filtered edit only replaces its own slots, including in mixed folders.
+export function reorderSlots(all: CloudBook[], keys: string[]) {
+  const chosen = new Set(keys);
+  let i = 0;
+  return all.map((b) => (chosen.has(b.bookKey) ? keys[i++] : b.bookKey));
 }

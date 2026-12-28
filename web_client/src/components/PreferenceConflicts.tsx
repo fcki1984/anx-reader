@@ -13,7 +13,7 @@ type Review = {
 };
 const groups: Record<Group, string> = {
   shelf: '书架', reading: '阅读排版', notes: '笔记', comicPdf: '漫画与 PDF',
-  appearance: '外观', translation: '翻译', ai: '伴读', narration: '朗读', books: '本书',
+  appearance: '外观', translation: '翻译', ai: 'AI', narration: '朗读', books: '本书',
 };
 const labels: Record<string, string> = {
   sortField: '排序依据', sortOrder: '排序方向', bookshelfListView: '书架列表视图',
@@ -21,7 +21,7 @@ const labels: Record<string, string> = {
   bottomNavigatorShowNote: '显示笔记', autoHideBottomBar: '自动隐藏底栏',
   bookshelfFolderStyle: '分组样式', useOriginalCoverRatio: '原封面比例',
   showBookTitleOnDefaultCover: '默认封面显示书名', showAuthorOnDefaultCover: '默认封面显示作者',
-  openBookAnimation: '开书动效', statisticsDashboardTiles: '统计卡片', webShelfHome: '书架首页',
+  openBookAnimation: '开书动效', statisticsDashboardTiles: '统计卡片', webShelfHome: '默认书架',
   readStyle: '正文样式', readTheme: '阅读主题', font: '字体', bgimg: '背景图',
   bgimgFit: '背景适配', pageTurnStyle: '翻页动效', pageTurnMode: '翻页方式',
   pageTurningType: '翻页方向', swapPageTurnArea: '交换翻页区域',
@@ -36,14 +36,14 @@ const labels: Record<string, string> = {
   excerptShareColorIndex: '摘录颜色', excerptShareBgimgIndex: '摘录背景',
   comicDefaultMode: '漫画阅读方向', comicDefaultLayout: '漫画版式',
   comicDefaultTrim: '漫画裁边', comicDefaultWidth: '漫画宽度', pdfConfig: 'PDF 阅读设置',
-  aiReadingPersona: '伴读角色', aiCustomSystemPrompt: '伴读指令',
+  aiReadingPersona: '伴读角色', aiCustomSystemPrompt: '自定义全局系统指令',
   'localReadingSkill.selectedRole': '自定义角色', ttsRate: '语速', ttsPitch: '音调',
-  translationRequirements: '翻译要求', translateFrom: '划词原文语言', translateTo: '划词译文语言',
+  translationRequirements: '翻译要求', translateFrom: '选文翻译源语言', translateTo: '选文翻译目标语言',
   fullTextTranslateFrom: '全文原文语言', fullTextTranslateTo: '全文译文语言',
 };
 
 const values: Record<string, string> = {
-  book: '书架（仅书籍）', comic: '漫画', all: '全部',
+  book: '书籍', comic: '漫画',
   title: '书名', author: '作者', lastReadTime: '上次阅读时间', progress: '阅读进度',
   importTime: '导入时间', ascending: '升序', descending: '降序', asc: '升序', desc: '降序',
   createdTime: '创建时间', cfi: '书中位置', stacked: '堆叠', grid2x2: '四宫格',
@@ -55,7 +55,8 @@ function display(field: string, value: unknown): string {
   if (value == null) return '恢复默认设置';
   if (typeof value === 'boolean') return value ? '开启' : '关闭';
   if (typeof value === 'string') {
-    if (['webShelfHome', 'sortField', 'sortOrder', 'bookshelfFolderStyle', 'notesLayout',
+    if (field === 'webShelfHome') return value === 'comic' ? '漫画' : '书籍';
+    if (['sortField', 'sortOrder', 'bookshelfFolderStyle', 'notesLayout',
       'notesViewSortField', 'notesExportSortField', 'notesViewSortDirection', 'notesExportSortDirection',
       'comicDefaultLayout', 'comicDefaultMode', 'pageTurnStyle'].includes(field) && Object.hasOwn(values, value))
       return values[value];
