@@ -230,8 +230,26 @@ class Reader:
 
     def sync_settings(self):
         self.click("Settings")
-        self.element("Appearance")
-        self.click("Sync")
+        appearance = self.element("Appearance")
+        if self.find("Sync"):
+            self.click("Sync")
+            return
+        # The nested detail navigator may be the only route exported to
+        # UI Automation. Click the visible fourth row in the adjacent pane
+        # on this fixed-scale hosted desktop. Require the real sync page.
+        from pywinauto import mouse
+        self.foreground()
+        origin = win32gui.ClientToScreen(self.window.handle, (0, 0))
+        left = appearance.rectangle().left - origin[0]
+        require(350 < left < 420, "Expected the wide desktop settings page")
+        point = (origin[0] + left - 136, origin[1] + 56 + 4 + 56 * 3 + 28)
+        require(win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) == self.window.handle,
+                "Sync category is not in this window")
+        print("Desktop target Sync from the adjacent detail header", point, flush=True)
+        mouse.click(coords=point)
+        time.sleep(0.6)
+        if not (self.find("Using this device’s library") or self.find("Using the cloud library")):
+            self.refresh()
 
     def login(self, info, password, again=False):
         self.sync_settings()
