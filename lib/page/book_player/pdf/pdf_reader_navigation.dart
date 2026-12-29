@@ -1,5 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:flutter/material.dart';
+import 'pdf_page_source.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -146,7 +148,21 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
     super.contextLength,
     super.useCompactText,
     super.onNavigateToMatch,
+    this.loadOcrPage,
   });
+
+  final Future<OcrPage?> Function(int pageNumber)? loadOcrPage;
+  final _ocrOffsets = <int, ({bool full, int? crop})>{};
+
+  /// Offset of the OCR part in search results. For a crop, preceding text
+  /// belongs to the native layer and still uses ordinary selection anchors.
+  int? ocrStart(int pageNumber, int start) {
+    final offsets = _ocrOffsets[pageNumber];
+    if (offsets == null) return null;
+    final crop = offsets.crop;
+    if (crop != null && start >= crop) return crop;
+    return offsets.full ? 0 : null;
+  }
 
   int _observedSessionId = -1;
   final Set<int> _observedPages = {};
@@ -160,6 +176,7 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
   void _syncObservationSession() {
     if (_observedSessionId != searchSession) {
       _observedSessionId = searchSession;
+      _ocrOffsets.clear();
       _observedPages.clear();
       _pagesWithText.clear();
       _pagesWithoutText.clear();
@@ -183,14 +200,17 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
     _pagesWithoutText.clear();
     _observedNonEmptyText = false;
     _observedSessionId = -1;
+    _ocrOffsets.clear();
     super.resetTextSearch();
   }
 
   @override
   Future<String?> loadSearchText({required int pageNumber}) async {
     final sessionAtStart = searchSession;
-    final text = await super.loadSearchText(pageNumber: pageNumber);
-    if (text != null && searchSession == sessionAtStart) {
+    final native = await super.loadSearchText(pageNumber: pageNumber);
+    if (native == null || searchSession != sessionAtStart) return null;
+    final text = pdfSearchText(native, await loadOcrPage?.call(pageNumber));
+    if (searchSession == sessionAtStart) {
       _syncObservationSession();
       _observedPages.add(pageNumber);
       if (text.trim().isNotEmpty) {
@@ -208,9 +228,24 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
   @override
   Future<PdfPageText?> loadText({required int pageNumber}) async {
     final sessionAtStart = searchSession;
-    final pageText = await super.loadText(pageNumber: pageNumber);
-    if (pageText != null && searchSession == sessionAtStart) {
+    final native = await super.loadText(pageNumber: pageNumber);
+    if (native == null || searchSession != sessionAtStart) return null;
+    final source = await loadOcrPage?.call(pageNumber);
+    final document = controller?.document;
+    if (document == null || searchSession != sessionAtStart) return null;
+    final pageText =
+        pdfSearchPage(native, source, document.pages[pageNumber - 1]);
+    if (searchSession == sessionAtStart) {
       _syncObservationSession();
+      if (!identical(pageText, native)) {
+        final crop = source!.crop;
+        _ocrOffsets[pageNumber] = (
+          full: source.replaces(native.fullText),
+          crop: crop == null || crop.text.trim().isEmpty
+              ? null
+              : pageText.fullText.length - crop.text.length,
+        );
+      }
       _observedPages.add(pageNumber);
       if (pageText.fullText.trim().isNotEmpty) {
         _observedNonEmptyText = true;

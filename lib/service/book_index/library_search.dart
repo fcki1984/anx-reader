@@ -19,6 +19,23 @@ class LibraryExcerpt {
   final String query;
   final BookPassage passage;
 
+  /// A related passage need not contain the query. Preview the actual
+  /// indexed text and only highlight a literal occurrence when it exists.
+  BookCitation get citation {
+    final match =
+        RegExp(RegExp.escape(query), caseSensitive: false, unicode: true)
+            .firstMatch(passage.text);
+    return BookCitation(
+      number: 1,
+      source: (fingerprint: key.split(':').last, title: book.title),
+      locator: passage.locator,
+      digest: BookCitation.hash(passage),
+      chapter: passage.chapter,
+      start: match?.start ?? 0,
+      end: match?.end ?? passage.text.length,
+    );
+  }
+
   Future<Book?> currentBook() async {
     try {
       final current = await bookDao.selectBookById(book.id);

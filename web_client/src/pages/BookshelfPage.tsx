@@ -1,3 +1,5 @@
+import { useMedia } from '../theme/useMedia';
+import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -45,7 +47,10 @@ import {
 import {
   hasTags,
   inShelf,
-  manualKeys,
+  folderKeys,
+  lastReadTime,
+  shelfCells,
+  shelfFolders,
   orderedBooks,
   reorderSlots,
   readable,
@@ -71,6 +76,7 @@ const fields: Record<string, string> = {
   importTime: '导入时间',
 };
 export function BookshelfPage() {
+  const narrow = useMedia('(max-width: 600px)');
   const { prefs: theme, reduceMotion } = useAnxTheme();
   const navigate = useNavigate(),
     client = useQueryClient();
@@ -94,8 +100,8 @@ export function BookshelfPage() {
   const [orderDraft, setOrderDraft] = useState<{
     folder: CloudGroup;
     books: CloudBook[];
-    all: CloudBook[];
-    defaults: string[];
+    view: ShelfView;
+    manual: boolean;
   }>();
   const [menu, setMenu] = useState<CloudBook>();
   const [manageTags, setManageTags] = useState(false);
@@ -126,58 +132,49 @@ export function BookshelfPage() {
     list = prefs.values.bookshelfListView === true;
   const savePrefs = (patch: Record<string, unknown>) =>
     void prefs.save(patch).catch(() => notify('未能保存书架偏好，请检查连接。'));
-  const groups = (groupsQuery.data?.groups ?? []).filter((g) => g.groupKey !== root);
   const allTags = tagsQuery.data?.tags ?? [];
   const books = booksQuery.data?.books ?? empty;
+  const sorted = useMemo(() => orderedBooks(books.filter((b) => inShelf(b, format)), sort, asc),
+    [books, format, sort, asc]);
+  const { visible: groups, unassigned } = useMemo(() =>
+    shelfFolders(groupsQuery.data?.groups ?? [], books, format), [groupsQuery.data, books, format]);
   const folder = groups.find((g) => g.groupKey === group);
   const active = folder?.groupKey ?? '';
   useEffect(() => {
-    if (group && !folder && groupsQuery.isSuccess && !groupsQuery.isFetching) setGroup('');
-  }, [group, folder, groupsQuery.isSuccess, groupsQuery.isFetching]);
+    if (group && !folder && groupsQuery.isSuccess && !groupsQuery.isFetching && booksQuery.isSuccess && !booksQuery.isFetching) setGroup('');
+  }, [group, folder, groupsQuery.isSuccess, groupsQuery.isFetching, booksQuery.isSuccess, booksQuery.isFetching]);
   const imports = useShelfImport(
     format,
     active || root,
     folder?.name ?? '根目录',
     books,
-    busy || trash || (!!group && !folder) || groupsQuery.isError || groupsQuery.isLoading,
+    busy || trash || (!!group && !folder) || groupsQuery.isError || groupsQuery.isLoading || booksQuery.isLoading || booksQuery.isError,
+    folder?.createTimeIso,
   );
-  const manual = manualKeys(folder?.manualOrder);
   const chosen = tags.filter((k) => k === 'none' || allTags.some((t) => t.tagKey === k));
   const filtered = !!(status || chosen.length || query.trim());
-  const sorted = useMemo(() => orderedBooks(books, sort, asc), [books, sort, asc]);
   const live = new Set(allTags.map((t) => t.tagKey));
-  const matches = sorted.filter(
+  const members = useMemo(() => {
+    const byFolder = new Map<string, CloudBook[]>();
+    for (const book of sorted) {
+      if (book.groupKey === root || book.isDeleted) continue;
+      const items = byFolder.get(book.groupKey) ?? [];
+      items.push(book);
+      byFolder.set(book.groupKey, items);
+    }
+    return byFolder;
+  }, [sorted]);
+  const defaultOrder = members.get(active) ?? empty;
+  const manual = folder ? folderKeys(folder, format, defaultOrder) : [];
+  const shelfOrder = manual.length ? orderedBooks(defaultOrder, sort, asc, manual) : defaultOrder;
+  const shown = (active ? shelfOrder : sorted).filter(
     (b) =>
-      inShelf(b, format) &&
       (!status || (status === '缺原件' ? !b.hasFile : shelfStatus(b) === status)) &&
       hasTags(b, chosen, live) &&
       (b.title + ' ' + b.author).toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const members = new Map<string, CloudBook[]>();
-  for (const b of matches) {
-    const groupBooks = members.get(b.groupKey) ?? [];
-    groupBooks.push(b);
-    members.set(b.groupKey, groupBooks);
-  }
-  const visibleFolders =
-    !active && !trash && !filtered && !selection ? groups.filter((g) => members.has(g.groupKey)) : [];
-  const folderKeys = new Set(groups.map((g) => g.groupKey));
-  const inGroup = active
-    ? (members.get(active) ?? empty)
-    : trash || filtered || selection
-      ? matches
-      : matches.filter((b) => !folderKeys.has(b.groupKey));
-  const shown = manual.length ? orderedBooks(inGroup, sort, asc, manual) : inGroup;
-  const shelfCounts = new Map<string, number>();
-  if (more && !trash) {
-    for (const book of books)
-      if (inShelf(book, format)) shelfCounts.set(book.groupKey, (shelfCounts.get(book.groupKey) ?? 0) + 1);
-  }
-  const defaultOrder = folder ? sorted.filter((b) => b.groupKey === folder.groupKey) : [];
-  const fullOrder = manual.length ? orderedBooks(defaultOrder, sort, asc, manual) : defaultOrder;
-  const shelfOrder = fullOrder.filter((b) => inShelf(b, format));
-  const defaultKeys = defaultOrder.filter((b) => inShelf(b, format)).map((b) => b.bookKey);
-  const resetOrder = defaultKeys.length === fullOrder.length ? [] : reorderSlots(fullOrder, defaultKeys);
+  const folded = !active && !trash && !filtered && !selection;
+  const cells = folded ? shelfCells(shown, groups) : shown;
   const selected = new Set(selection?.map((b) => b.bookKey));
   const allSelected = shown.length > 0 && shown.every((b) => selected.has(b.bookKey));
   const resume =
@@ -193,10 +190,8 @@ export function BookshelfPage() {
       ? sorted.find(
           (b) =>
             readable(b) &&
-            (b.format === 'cbz'
-              ? shelfStatus(b) === '在读'
-              : shelfStatus(b) !== '已读完' && !!(b.lastReadPosition || b.readingPercentage > 0)) &&
-            inShelf(b, format),
+            lastReadTime(b) !== null &&
+            shelfStatus(b) !== '已读完',
         )
       : undefined;
   const waiting =
@@ -377,7 +372,13 @@ export function BookshelfPage() {
   }
   function move(keys: string[], to: string) {
     const selectedKeys = new Set(keys);
-    const selected = books.filter((b) => selectedKeys.has(b.bookKey));
+    const selected = sorted.filter((b) => selectedKeys.has(b.bookKey));
+    if (selected.length !== selectedKeys.size ||
+        (to !== root && !groups.some((g) => g.groupKey === to) && !allTags.some((t) => t.tagKey === to))) {
+      notify('选择的书或文件夹已变动，请重新选择。');
+      refresh();
+      return;
+    }
     void run(async () => {
       const failed: string[] = [];
       for (const book of selected) {
@@ -398,8 +399,8 @@ export function BookshelfPage() {
   }
   function order(folder: CloudGroup, keys: string[]) {
     void run(async () => {
-      await saveOrder(folder, keys);
-      return keys.length && keys !== resetOrder ? '已保存文件夹顺序。' : '已恢复书架排序。';
+      await saveOrder(folder, format, keys);
+      return keys.length ? '已保存文件夹顺序。' : '已恢复书架排序。';
     });
   }
   function reorder(from: string, to: string) {
@@ -410,15 +411,15 @@ export function BookshelfPage() {
     if (a < 0 || b < 0) return;
     keys.splice(a, 1);
     keys.splice(b, 0, from);
-    order(folder, reorderSlots(fullOrder, keys));
+    order(folder, reorderSlots(shelfOrder, keys));
   }
   function dropFolder(target: EventTarget) {
     const key = target instanceof Element ? target.closest<HTMLElement>('[data-folder]')?.dataset.folder : null;
-    return key ? visibleFolders.find((g) => g.groupKey === key) : folder;
+    return key && folded ? groups.find((g) => g.groupKey === key) : folder;
   }
   function folderCard(item: CloudGroup) {
     const items = members.get(item.groupKey) ?? [];
-    const sequence = manualKeys(item.manualOrder);
+    const sequence = folderKeys(item, format, items);
     const preview = sequence.length ? orderedBooks(items, sort, asc, sequence) : items;
     return (
       <button
@@ -437,7 +438,7 @@ export function BookshelfPage() {
         }}
         onDrop={(e) => {
           const from = e.dataTransfer.getData(dragType);
-          if (from && shown.some((book) => book.bookKey === from)) {
+          if (from && !busy && shown.some((book) => book.bookKey === from && book.groupKey !== item.groupKey)) {
             e.preventDefault();
             e.stopPropagation();
             move([from], item.groupKey);
@@ -482,7 +483,10 @@ export function BookshelfPage() {
       }}
     >
       <header className="flex flex-wrap items-center justify-between gap-2 py-4">
-        <h1 className="text-2xl font-semibold">{trash ? '回收站' : '书架'}</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold">{trash ? '回收站' : '书架'}</h1>
+          {narrow && <div className="anx-shelf-connection"><ReadingAlert home /></div>}
+        </div>
         <div className="flex items-center gap-2">
           <button
             className={pill}
@@ -643,7 +647,7 @@ export function BookshelfPage() {
                 </button>
                 {imports.results}
               </div>
-              {!!groups.length && (
+              {(groups.length > 0 || unassigned.length > 0) && booksQuery.isSuccess && (
                 <details>
                   <summary className="cursor-pointer py-2">管理文件夹（含空文件夹）</summary>
                   <div className="max-h-60 overflow-y-auto">
@@ -653,13 +657,29 @@ export function BookshelfPage() {
                           className="min-w-0 flex-1 truncate py-2 text-left"
                           onClick={() => enterFolder(g)}
                         >
-                          {g.name} · 本架 {shelfCounts.get(g.groupKey) ?? 0} 本
+                          {g.name} · 本架 {members.get(g.groupKey)?.length ?? 0} 本
+                          {g.shelf === 'mixed' && ' · 两架共用'}
                         </button>
                         <button className={pill} onClick={() => setEditor({ kind: 'groups', item: g })}>
                           编辑
                         </button>
                       </div>
                     ))}
+                    {unassigned.length > 0 && (
+                      <>
+                        <h3 className="mt-2 font-semibold">未归类空文件夹</h3>
+                        <p className="text-xs opacity-70">归类后，只能在所选书架管理和移入。</p>
+                        {unassigned.map((g) => (
+                          <div key={g.groupKey} className="flex flex-wrap items-center gap-2 py-1">
+                            <span className="min-w-0 flex-1 truncate">{g.name}</span>
+                            <button className={pill} disabled={busy} onClick={() => void run(async () => {
+                              await api.assignGroup(g, format);
+                              return '已将「' + g.name + '」归入' + shelfViews[format] + '架。';
+                            })}>归入{shelfViews[format]}架</button>
+                          </div>
+                        ))}
+                      </>
+                    )}
                   </div>
                 </details>
               )}
@@ -746,12 +766,12 @@ export function BookshelfPage() {
           <button
             className={pill}
             disabled={busy || !shelfOrder.length}
-            onClick={() => setOrderDraft({ folder, books: shelfOrder, all: fullOrder, defaults: resetOrder })}
+            onClick={() => setOrderDraft({ folder, books: shelfOrder, view: format, manual: !!manual.length })}
           >
             手动排序
           </button>
           {manual.length > 0 && (
-            <button className={pill} onClick={() => order(folder, resetOrder)}>
+            <button className={pill} disabled={busy} onClick={() => order(folder, [])}>
               恢复书架排序
             </button>
           )}
@@ -787,7 +807,7 @@ export function BookshelfPage() {
       )}
       {waiting ? (
         <p>正在读取书架…</p>
-      ) : !shown.length && !visibleFolders.length && !booksQuery.isError ? (
+      ) : !cells.length && !booksQuery.isError ? (
         <div className="anx-panel p-8 text-center">
           {filtered || active
             ? '没有符合条件的书。'
@@ -806,8 +826,7 @@ export function BookshelfPage() {
               : { gridTemplateColumns: `repeat(auto-fill,minmax(min(100%,max(6rem,${coverWidth()}px)),1fr))` }
           }
         >
-          {visibleFolders.map(folderCard)}
-          {shown.slice(0, limit).map((b, i) => (
+          {cells.slice(0, limit).map((b, i) => 'bookKey' in b ? (
             <div
               key={b.bookKey}
               onDragOver={(e) => {
@@ -859,12 +878,12 @@ export function BookshelfPage() {
                 </div>
               )}
             </div>
-          ))}
+          ) : folderCard(b))}
         </div>
       )}
-      {shown.length > limit && (
+      {cells.length > limit && (
         <button className={pill + ' mt-4 w-full'} onClick={() => setLimit(limit + 72)}>
-          显示更多（还有 {shown.length - limit} 本）
+          显示更多（还有 {cells.length - limit} 项）
         </button>
       )}
       {drag && (
@@ -949,8 +968,9 @@ export function BookshelfPage() {
       {editor && (
         <TaxonEditor
           target={editor}
+          view={format}
           choices={
-            editor.kind === 'groups' && !editor.item ? sorted.filter((b) => inShelf(b, format)) : undefined
+            editor.kind === 'groups' && !editor.item ? sorted : undefined
           }
           close={() => setEditor(null)}
           done={(msg) => {

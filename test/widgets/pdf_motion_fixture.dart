@@ -50,6 +50,10 @@ class PdfMotionFixture {
       SharedPreferences.setMockInitialValues({});
       await Prefs().initPrefs();
       root = await Directory.systemTemp.createTemp('reader-pdf-motion');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              const MethodChannel('plugins.flutter.io/path_provider'),
+              (_) async => root.path);
       testDocumentsPathOverride = root.path;
       testCacheDirOverride = root;
       await Directory('${root.path}/databases').create();

@@ -1,7 +1,8 @@
 import { ApiError, bookFileUrl } from '../api/client';
 import type { CloudBook } from '../api/types';
 
-const foliate = (name: string) => import(/* @vite-ignore */ '/foliate-js/src/' + name + '.js');
+const engine = import.meta.env.ANX_ENGINE_URL ?? '/foliate-js/src/';
+const foliate = (name: string) => import(/* @vite-ignore */ engine + name + '.js');
 
 // The server handles EPUB/PDF/CBZ in place. The other formats use the same
 // local parsers as the reader, without opening a reader or starting its timer.

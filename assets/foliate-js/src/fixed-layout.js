@@ -133,8 +133,7 @@ export class FixedLayout extends HTMLElement {
             overflow: 'hidden',
         })
         // This sandbox also covers inline handlers and scripts outside the manifest.
-        iframe.setAttribute('sandbox', this.book?.allowScript === true
-          ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
+        iframe.setAttribute('sandbox', 'allow-same-origin')
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         parent.append(element)

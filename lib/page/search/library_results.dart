@@ -1,7 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book.dart';
-import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/widgets/common/refresh_overlay.dart';
@@ -49,8 +48,7 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
       }
       await BookEvidenceView.preview(
         context,
-        BookCitation.match(1, hit.passage, hit.query,
-            source: (fingerprint: hit.key, title: hit.book.title)),
+        hit.citation,
         book: () async => await hit.currentBook(),
         onOpen: (passage) async {
           final verified = await hit.currentBook();

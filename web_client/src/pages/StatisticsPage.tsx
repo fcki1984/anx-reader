@@ -8,7 +8,7 @@ import { BarChart3, ChevronLeft, ChevronRight, Edit3, Plus, Trash2 } from 'lucid
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useNavigate } from 'react-router-dom';
 import { BookDetail } from '../components/ShelfDialogs';
-import { api, ApiError, requestJson, bookCoverUrl } from '../api/client';
+import { api, ApiError, requestJson, bookCoverUrl, readingCache } from '../api/client';
 import type { CloudBook, ReadingTimeEntry } from '../api/types';
 import { formatDuration } from '../components/BookCard';
 import { formatLocalDateIso } from '../reader/locators';
@@ -82,7 +82,7 @@ export function StatisticsPage() {
   const [detail, setDetail] = useState<CloudBook | null>(null);
   const groups = useQuery({ queryKey: ['groups'], queryFn: api.listGroups, enabled: !!detail });
   const tags = useQuery({ queryKey: ['tags'], queryFn: api.listTags, enabled: !!detail });
-  type Receipt = { seq: number; removed: Record<string, number> };
+  type Receipt = { seq: number; removed: Record<string, number>; totalReadingSeconds?: number };
   type Change = {
     bookKey: string;
     label: string;
@@ -94,6 +94,7 @@ export function StatisticsPage() {
   };
   const [deleted, setDeleted] = useState<Change[]>([]);
   const deleteTimeMut = useMutation({
+    onMutate: readingCache.scope,
     mutationFn: ({ bookKey, from, to, expectedSeconds, observedSeq, receipt }: Change) =>
       requestJson<Receipt>('/api/reading-time/period', {
         method: 'POST',
@@ -107,19 +108,16 @@ export function StatisticsPage() {
           undo: receipt?.removed,
         }),
       }),
-    onSuccess: (receipt, change) => {
+    onSuccess: (receipt, change, scope) => {
+      if (scope !== readingCache.scope()) return;
       setDeleted((list) =>
         change.receipt
           ? list.filter((i) => i.receipt?.seq !== change.receipt?.seq)
           : [{ ...change, receipt }, ...list],
       );
     },
-    onSettled: async (_, __, change) => {
-      await Promise.all(
-        [['book', change.bookKey], ['statistics'], ['books']].map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
-        ),
-      );
+    onSettled: (receipt, _, change, scope) => {
+      if (scope === readingCache.scope()) return readingCache.settleTime(queryClient, change.bookKey, receipt);
     },
   });
   const remove = (book: CloudBook | undefined, seconds: number, day?: string) => {

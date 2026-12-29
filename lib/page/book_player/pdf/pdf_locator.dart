@@ -185,6 +185,31 @@ class PdfLocator {
     );
   }
 
+  /// OCR offsets refer to the stored lines, never to the native text layer.
+  /// Clients without OCR support can still open the physical page.
+  static String encodeOcrAnchor(int page, int start, int end,
+          {required bool partial}) =>
+      '${encodeDestHref(page)}&ocr=$start,$end&partial=${partial ? 1 : 0}';
+
+  static ({int page, int start, int end, bool partial})? decodeOcrAnchor(
+      String raw,
+      {int? maxPage}) {
+    final match = _ocr.firstMatch(raw);
+    if (match == null) return null;
+    final page = int.tryParse(match[1]!);
+    final start = int.tryParse(match[2]!);
+    final end = int.tryParse(match[3]!);
+    if (page == null ||
+        start == null ||
+        end == null ||
+        start >= end ||
+        (maxPage != null && page > maxPage)) return null;
+    return (page: page, start: start, end: end, partial: match[4] == '1');
+  }
+
+  static final _ocr =
+      RegExp(r'^pdf-dest:p=([1-9]\d*)&ocr=(\d+),(\d+)&partial=([01])$');
+
   /// Encodes a structured-text selection anchor for persistent annotations or search hits.
   static String encodeSelectionAnchor({
     required int startPage,

@@ -293,11 +293,11 @@ sys.stdout.buffer.write(buf.getvalue())
   await choose('local');
   await delay(400);
   console.log('delayed GET count', delayed, 'pending after keep', await pending());
-  assert(delayed > 0);
+  assert.equal(delayed, 0, 'complete reading deltas require no extra book GET');
   assert.deepEqual(await pending(), []);
   await eventually(async () => (await remote()).lastReadPosition === initial);
   slowBook = false;
-  console.log('PASS keep during slow book GET');
+  console.log('PASS keep without a redundant book GET');
   await open(book);
   await context.setOffline(true);
   for (const stream of streams) stream.destroy();

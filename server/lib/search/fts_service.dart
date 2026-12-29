@@ -325,7 +325,8 @@ class FtsSearchService {
     if (compact.isEmpty) return (pre: '', match: '', post: '');
 
     final lower = compact.toLowerCase();
-    final qClean = rawQuery.trim().toLowerCase();
+    final qClean =
+        rawQuery.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
     var idx = qClean.isEmpty ? -1 : lower.indexOf(qClean);
     var matchLen = qClean.length;
 
@@ -362,7 +363,27 @@ class FtsSearchService {
   // Initialize once, keeping the pending list across restarts and hot backups.
   void _initialize() {
     final version = db.getMeta('fts_sources_version');
-    if (version == '4') return;
+    if (version == '5') return;
+    if (version == '3' || version == '4') {
+      // Only editions with saved crops can contain the old concatenation
+      // of native text and a partial correction. Leave other rows in place.
+      final affected = db.db.select(r'''
+        SELECT x.id FROM fts_sources x
+        WHERE x.kind='passage' AND x.format='pdf' AND EXISTS (
+          SELECT 1 FROM reading_data_items i WHERE i.kind='corrections'
+            AND i.item_key>=x.ocr_id||'/' AND i.item_key<x.ocr_id||'0'
+            AND instr(i.payload_json, '\"partial\"')>0)
+      ''');
+      for (final row in affected) {
+        final key = row['id'] as String;
+        db.db.execute('DELETE FROM fts_book_status WHERE book_key=?', [key]);
+        semantics.discardDeletedBook(key);
+      }
+      if (version == '4') {
+        db.setMeta('fts_sources_version', '5');
+        return;
+      }
+    }
     if (version == '3' || version == '1' || version == '2') {
       // FB2 was formerly excluded. Retry any empty status left by an older
       // indexer once without rescheduling valid EPUB and PDF indexes.
@@ -372,7 +393,7 @@ class FtsSearchService {
         )
       """);
       if (version == '3') {
-        db.setMeta('fts_sources_version', '4');
+        db.setMeta('fts_sources_version', '5');
         return;
       }
     }
@@ -394,7 +415,7 @@ class FtsSearchService {
         )
       ''');
       }
-      db.setMeta('fts_sources_version', '4');
+      db.setMeta('fts_sources_version', '5');
       return;
     }
     db.db.execute('BEGIN IMMEDIATE');
@@ -405,7 +426,7 @@ class FtsSearchService {
         DELETE FROM fts_sources;
       ''');
       _queueAllMetadata();
-      db.setMeta('fts_sources_version', '4');
+      db.setMeta('fts_sources_version', '5');
       db.db.execute('COMMIT');
     } catch (_) {
       db.db.execute('ROLLBACK');
@@ -862,6 +883,7 @@ class FtsSearchService {
           {required String query,
           required String scope,
           String? bookKey,
+          bool exact = false,
           required int offset,
           required int limit}) =>
       Isolate.run(() {
@@ -871,6 +893,7 @@ class FtsSearchService {
               query: query,
               scope: scope,
               bookKey: bookKey,
+              exact: exact,
               offset: offset,
               limit: limit + 1);
         } finally {
@@ -890,24 +913,59 @@ class FtsSearchService {
     String? bookKey,
     double? maxProgressRatio,
     bool relaxed = false,
+    bool exact = false,
     int limit = 40,
     int offset = 0,
   }) {
-    final ftsExpr = buildFtsMatchQuery(query, relaxed: relaxed);
-    if (ftsExpr.isEmpty) return const [];
+    // unicode61 indexes Latin words at token boundaries. An exact literal
+    // may begin inside one (or consist entirely of punctuation). Only the
+    // ideographs explicitly separated at indexing time are safe prefilters.
+    final literal = exact && scope == 'passages';
+    final candidates = literal
+        ? RegExp(r'[\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]+')
+            .allMatches(query)
+            .map((m) => m[0]!)
+            .join(' ')
+        : query;
+    final ftsExpr = buildFtsMatchQuery(candidates, relaxed: relaxed);
+    final useFts = ftsExpr.isNotEmpty;
+    if (!useFts && !literal) return const [];
 
     final where = <String>[
-      'fts_passages MATCH ?',
+      if (useFts) 'fts_passages MATCH ?',
       "(b.is_deleted=0 OR (entity_type='ai_session' AND p.book_key=''))",
       "CASE WHEN entity_type='passage' THEN EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=p.book_key AND p.rowid BETWEEN s.first_row AND s.last_row) ELSE NOT EXISTS (SELECT 1 FROM fts_dirty d WHERE d.kind=p.entity_type AND d.id=p.entity_key) END"
     ];
-    final params = <Object?>[ftsExpr];
+    final params = <Object?>[if (useFts) ftsExpr];
 
     final normalizedScope = scope.toLowerCase().trim();
     if (normalizedScope == 'books') {
       where.add("entity_type = 'book'");
     } else if (normalizedScope == 'passages') {
       where.add("entity_type = 'passage'");
+      if (exact) {
+        // FTS can match a prefix or words in a different order. Check the
+        // actual phrase before pagination, on the read-only search isolate.
+        final spaces = RegExp(r'\s+');
+        final needle = query.trim().replaceAll(spaces, ' ').toLowerCase();
+        final compact = needle.contains(' ');
+        if (!compact && needle.toUpperCase() == needle) {
+          where.add('instr(p.body_raw, ?)>0');
+          params.add(needle);
+        } else {
+          connection.createFunction(
+            functionName: 'anx_contains_phrase',
+            argumentCount: const AllowedArgumentCount(1),
+            deterministic: true,
+            function: (args) {
+              final body = args.first as String;
+              final text = compact ? body.replaceAll(spaces, ' ') : body;
+              return text.toLowerCase().contains(needle) ? 1 : 0;
+            },
+          );
+          where.add('anx_contains_phrase(p.body_raw)');
+        }
+      }
     } else if (normalizedScope == 'annotations') {
       // Filter before ranking. A discussion with many matching replies must
       // not displace a permitted annotation, or reveal a private match.
@@ -932,7 +990,8 @@ class FtsSearchService {
     final fetchLimit = maxProgressRatio != null ? safeLimit * 3 : safeLimit;
     params.addAll([fetchLimit, offset]);
 
-    const score = 'bm25(fts_passages,0,0,0,0,0,0,0,0,0,2.0,1.0)';
+    final score =
+        useFts ? 'bm25(fts_passages,0,0,0,0,0,0,0,0,0,2.0,1.0)' : '0.0';
     const fields = """
       entity_type, entity_key, p.book_key,
       CASE WHEN EXISTS (SELECT 1 FROM blobs bl WHERE bl.sha256=b.file_sha256)
@@ -973,7 +1032,7 @@ class FtsSearchService {
       FROM fts_passages p
       LEFT JOIN books b ON p.book_key=b.book_key
       WHERE ${where.join(' AND ')}
-      ORDER BY score ASC,p.rowid
+      ORDER BY ${useFts ? 'score ASC,' : ''}p.rowid
       LIMIT ? OFFSET ?
     ''', params);
 

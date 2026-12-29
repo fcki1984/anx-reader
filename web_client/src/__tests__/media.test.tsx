@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import { TtsControlBar } from '../reader/TtsControlBar';
-import { pdfNarration, splitPdfSentences } from '../reader/PdfTtsControl';
+import { PdfTtsControl, pdfNarration, splitPdfSentences } from '../reader/PdfTtsControl';
 import { comicMargins } from '../reader/comicImage';
 
 afterEach(() => {
@@ -112,6 +112,40 @@ async function player() {
   const close = () => act(async () => root.unmount());
   return { bridge, local, host, click, close, render };
 }
+
+it('a changed PDF correction drops pending speech before replaying the revised page', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [] });
+  const synth = vi.spyOn(api, 'synthesizeTts').mockImplementation(() => new Promise(() => {}));
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(['servicesConfig'], {
+    tts: { engine: 'openai', model: 'test', speed: 1, voice: 'sage', baseUrl: 'https://synthetic.invalid/v1' },
+  });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const render = (textRevision: string, text: string) => act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <PdfTtsControl page={1} total={1} textRevision={textRevision} goToPage={vi.fn()} onClose={vi.fn()}
+        readPage={async () => ({ text, native: false })} />
+    </QueryClientProvider>,
+  ));
+  const play = () => act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid=tts-play-btn]')!.click());
+  try {
+    await render('a', '江上云影。');
+    await play();
+    expect(synth.mock.calls[0][0].text).toBe('江上云影。');
+    expect(synth.mock.calls[0][1]!.aborted).toBe(false);
+    await render('b', '江上新月。');
+    expect(synth.mock.calls[0][1]!.aborted).toBe(true);
+    expect(synth).toHaveBeenCalledOnce();
+    await play();
+    expect(synth.mock.calls[1][0].text).toBe('江上新月。');
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
 
 it('aborts pending speech at the start of visual exit and stays stopped when reopened', async () => {
   const synth = vi.spyOn(api, 'synthesizeTts').mockImplementation(() => new Promise(() => {}));

@@ -1,3 +1,7 @@
+import 'package:anx_reader/service/ai/chat_turn.dart';
+import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/widgets/ai/chat_turn_dialog.dart';
 import 'package:anx_reader/widgets/ai/chat_loading.dart';
 import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/widgets/ai/chat_web_permission_hint.dart';
@@ -110,6 +114,7 @@ typedef _ChatDraft = ({
   Uint8List? image,
   AiReadingQuoteContext? quote,
   Set<String> memories,
+  ChatTurnSelection? selection,
   ChatSelection references,
 });
 
@@ -141,6 +146,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         image: _pendingImageBytes,
         quote: _quoteContext,
         memories: _memories,
+        selection: _turnSelection,
         references: _references,
       );
 
@@ -149,6 +155,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _pendingImageBytes = draft.image;
     _quoteContext = draft.quote;
     _memories = draft.memories;
+    _turnSelection = draft.selection;
     _references = draft.references;
   }
 
@@ -175,6 +182,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       widget.bookTitle ?? widget.initialQuoteContext?.bookTitle;
   bool _opening = false;
   Set<String> _memories = {};
+  ChatTurnSelection? _turnSelection;
   static const ChatSelection _emptyReferences = (items: [], pinned: {});
   ChatSelection _references = _emptyReferences;
 
@@ -325,6 +333,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         if (entry == null) {
           chat.clear();
           _memories = {};
+          _turnSelection = null;
         } else {
           final hydrated = entry.messages.any(hasChatMessageImages)
               ? await AiHistoryStore.hydrateEntry(entry)
@@ -335,6 +344,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           chat.loadHistoryEntry(hydrated);
           _rememberTopic(entry.id);
           _memories = {};
+          _turnSelection = null;
         }
       }
     } catch (_) {
@@ -522,6 +532,25 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   // ==================== Sending & Contextual Actions ====================
 
+  // The memory preview and the request must use the same question. Citation
+  // blocks are attached afterwards and cannot influence matching.
+  String _turnMessage(String input,
+      {required AiReadingQuoteContext? quote,
+      required ChatSelection references,
+      required bool image}) {
+    final l = L10n.of(context);
+    if (quote != null && !quote.isEmpty) {
+      return quote.buildPromptEnvelope(input.isNotEmpty
+          ? input
+          : quote.hasImage
+              ? l.aiAttachedImage
+              : l.aiActionExplainInContext);
+    }
+    if (input.isNotEmpty) return input;
+    if (references.items.isNotEmpty) return l.chatCiteQuestion;
+    return image ? l.aiAttachedImage : '';
+  }
+
   Future<void> _sendMessage({
     int? regenerateQuestion,
     Uint8List? regenerateImage,
@@ -569,6 +598,23 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               : l.chatBranchReadOnly)));
       return;
     }
+    final settings = SessionTools(chat.currentSessionId);
+    if (!settings.allOff &&
+        settings.web &&
+        SearchAgent.web.providerFor(settings.id) == null) {
+      // The inline hint opens the agent picker. A rejected first send must
+      // retain the draft and must not silently route to the main model.
+      final l = L10n.of(context);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(l.chatWebAgentNeeded),
+          action: SnackBarAction(
+              label: l.searchAgentOff,
+              onPressed: () async {
+                await settings.setWeb(false);
+                if (mounted) setState(() {});
+              })));
+      return;
+    }
     const effectiveScenario = AiScenario.chat;
     final providers = ref.read(aiProvidersProvider);
     final provider = resolveAiProvider(providers, effectiveScenario,
@@ -584,9 +630,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
     // Keep the displayed model, history and request in sync even if settings
     // change while the initial history entry is being saved.
-    final route = AiRoute(providerId: provider.id, model: provider.model);
+    final route = AiRoute(
+        providerId: provider.id,
+        model: provider.model,
+        endpoint: modelEndpoint(provider, provider.model));
     final draft = inputController.sourceValue;
     final selectedMemories = _memories;
+    final selectedTurn = _turnSelection;
     if (pendingImage != null && pendingImage.isNotEmpty) {
       final target = ChatImageTarget(provider);
       final l = L10n.of(context);
@@ -636,21 +686,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         unawaited(target.allow());
       }
     }
-    String message;
-    if (applyQuoteEnvelope && activeQuote != null && !activeQuote.isEmpty) {
-      final instruction = rawInput.isNotEmpty
-          ? rawInput
-          : (activeQuote.hasImage
-              ? L10n.of(context).aiAttachedImage
-              : L10n.of(context).aiActionExplainInContext);
-      message = activeQuote.buildPromptEnvelope(instruction);
-    } else {
-      message = rawInput.isNotEmpty
-          ? rawInput
-          : references.items.isNotEmpty
-              ? L10n.of(context).chatCiteQuestion
-              : L10n.of(context).aiAttachedImage;
-    }
+    var message = _turnMessage(rawInput,
+        quote: applyQuoteEnvelope ? activeQuote : null,
+        references: references,
+        image: pendingImage?.isNotEmpty == true);
     if (references.items.isNotEmpty) {
       message = ChatCitation.attach(message, references.items);
       if (references.pinned.isNotEmpty) {
@@ -686,6 +725,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       allowCompaction: true,
       memoryBook: widget.readerBook ?? linkedBook,
       selectedMemories: isRegenerate ? const {} : _memories,
+      turnSelection: selectedTurn,
       route: route,
       imageBytes: pendingImage,
       bookId: effectiveBookId,
@@ -693,6 +733,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
 
     setState(() {
+      _turnSelection = null;
       if (!isRegenerate) {
         _memories = {};
         _references = _emptyReferences;
@@ -726,6 +767,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           _pendingImageBytes = pendingImage;
           _quoteContext = activeQuote;
           _memories = selectedMemories;
+          _turnSelection = selectedTurn;
           _references = references;
         });
       }
@@ -798,6 +840,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     inputController.clear();
     _showScrollToBottom.value = false;
     _memories = {};
+    _turnSelection = null;
     _pendingImageBytes = null;
     _quoteContext = null;
   }
@@ -834,6 +877,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       _editingQuestion = entry.messageVersions[index];
       _quoteContext = null;
       _memories = {};
+      _turnSelection = null;
       _references = _emptyReferences;
       inputController.text = chatMessageDisplayContent(message);
       inputController.selection = TextSelection.collapsed(
@@ -1050,7 +1094,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   identical(_activeHistory, entry)));
     } else if (action == 'role') {
       final roles = {
-        '': '${l.aiSessionDefaultRole} · ${CompanionCatalog.roleLabel(l)}',
+        '': l.aiSessionDefaultRole,
         for (final preset in AiReadingPersona.values)
           preset.code: preset.label(l),
         for (final item in CompanionCatalog.items(skill: false))
@@ -1085,6 +1129,77 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
   }
 
+  Widget _turnScopeButton(AiChat chat) {
+    final l = L10n.of(context);
+    final entry = _activeHistory;
+    final book = widget.readerBook ??
+        (entry == null
+            ? null
+            : ref.read(conversationBooksProvider).valueOrNull?.resolve(entry));
+    final id = _quoteContext?.bookId ?? _scopeBookId ?? book?.id;
+    final image = (_pendingImageBytes ?? _quoteContext?.imageBytes) != null;
+    return ValueListenableBuilder<int>(
+      valueListenable: PersonalMemory.changes,
+      builder: (_, __, ___) {
+        final saved = image ? const <PersonalMemory>[] : PersonalMemory.all();
+        return ListenableBuilder(
+            listenable: inputController,
+            builder: (_, __) {
+              final message = _turnMessage(inputController.text.trim(),
+                  quote: _quoteContext, references: _references, image: image);
+              final matching = PersonalMemory.relevant(
+                  ChatCitation.instruction(message), book,
+                  entries: saved);
+              final count = matching
+                  .where(
+                      (m) => _turnSelection?.memoryIds?.contains(m.id) != false)
+                  .length;
+              final label = [
+                l.aiTurnScope,
+                if (matching.isNotEmpty) '${l.aiPersonalMemory} $count',
+              ].join(' · ');
+              return Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: InkWell(
+                  key: const ValueKey('chat-turn-scope'),
+                  onTap: _isStreaming
+                      ? null
+                      : () async {
+                          final revision = chat.revision;
+                          final choice = await showChatTurnDialog(context, ref,
+                              session: SessionTools(chat.ensureSessionId()),
+                              query: message,
+                              book: book?.id == id ? book : null,
+                              bookId: id,
+                              matching: matching,
+                              selection: _turnSelection);
+                          if (mounted &&
+                              choice != null &&
+                              revision == chat.revision) {
+                            setState(() => _turnSelection = choice);
+                          }
+                        },
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(
+                            _turnSelection == null
+                                ? Icons.tune
+                                : Icons.check_circle_outline,
+                            size: 14),
+                        const SizedBox(width: 4),
+                        Flexible(
+                            child: Text(label,
+                                style: Theme.of(context).textTheme.bodySmall)),
+                      ])),
+                ),
+              );
+            });
+      },
+    );
+  }
+
   Future<void> _showTools() async {
     final chat = ref.read(aiChatProvider.notifier);
     final entry = _activeHistory;
@@ -1095,6 +1210,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         sessionId: chat.ensureSessionId(),
         bookId: _quoteContext?.bookId ?? _scopeBookId ?? linkedBook?.id,
         query: inputController.text,
+        turnSelection: _turnSelection,
         memoryBook: widget.readerBook ?? linkedBook);
     if (mounted) setState(() {});
   }
@@ -1235,7 +1351,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ? (sessionRoute == null
             ? l10n.aiSessionModelUnavailable
             : '${sessionRoute.model} · ${l10n.aiSessionModelUnavailable}')
-        : '${provider?.title ?? sending!.providerId} · ${sending?.model ?? provider!.model}';
+        : provider == null
+            ? sending!.model
+            : aiModelLabel(
+                allProviders, provider, sending?.model ?? provider.model);
 
     final aiService = Tooltip(
         message: l10n.aiSessionModel,
@@ -1395,11 +1514,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 ),
               ],
             ),
-            ChatWebPermissionHint(
-                tools: turnTools,
-                onChanged: () => setState(() {}),
-                onEditTools: _showTools,
-                enabled: !_isStreaming),
+            Row(children: [
+              Flexible(child: _turnScopeButton(chat)),
+              Expanded(
+                  child: ChatWebPermissionHint(
+                      tools: turnTools,
+                      onChanged: () => setState(() {}),
+                      onEditTools: _showTools,
+                      enabled: !_isStreaming)),
+            ]),
           ],
         ),
       ),

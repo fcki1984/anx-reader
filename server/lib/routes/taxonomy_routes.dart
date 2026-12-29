@@ -65,6 +65,10 @@ class TaxonomyRoutes {
             .toList(),
       });
 
+  static Response _duplicate(SyncGroupRecord group) => jsonError(
+      409, 'duplicate_folder_${group.shelf ?? "unassigned"}',
+      'A folder with this name already exists.');
+
   Future<Response> _createGroup(Request req) async {
     final principal = requirePrincipal(req);
     final body = await readJsonBody(req);
@@ -89,18 +93,26 @@ class TaxonomyRoutes {
           .where((g) => g.groupKey == groupKey)
           .firstOrNull;
       if (prior != null && !prior.isDeleted) {
-        return selected == null
-            ? jsonOk(prior.toJson(), status: 201)
-            : jsonError(409, 'duplicate', 'Folder already exists.');
+        return _duplicate(prior);
+      }
+      String? owner = body['shelf']?.toString();
+      if (owner != null && !FolderOrder.shelves.contains(owner)) {
+        return jsonError(400, 'invalid_shelf', 'Choose book or comic.');
       }
       final members = <SyncBookRecord>[];
       if (selected is Map) {
         for (final entry in selected.entries) {
-          final book = db.getBook(entry.key as String)?.record;
+          final row = db.getBook(entry.key as String);
+          final book = row?.record;
           if (book == null ||
               book.isDeleted ||
               book.metaHlc.encode() != entry.value) {
             return jsonError(409, 'book_changed', 'Book changed.');
+          }
+          final shelf = FolderOrder.shelfOf(row!.format);
+          owner ??= shelf;
+          if (owner != shelf) {
+            return jsonError(409, 'wrong_shelf', 'Choose books on one shelf.');
           }
           members.add(book);
         }
@@ -111,6 +123,7 @@ class TaxonomyRoutes {
         groupKey: groupKey,
         name: name,
         parentKey: parentKey,
+        shelf: owner,
         manualOrder: body['manualOrder']?.toString(),
         isDeleted: false,
         createTimeIso: nowIso,
@@ -165,20 +178,47 @@ class TaxonomyRoutes {
         (body['hlc'] != null && body['hlc'] != current.hlc.encode())) {
       return jsonError(409, 'group_changed', 'Folder changed. Reload first.');
     }
-    // A book can leave or enter the folder without changing the folder HLC.
-    // The Web editor always submits the full membership, even while filtered.
-    if (body['checkMembers'] == true) {
-      final keys = jsonDecode(body['manualOrder'] as String);
-      final members = db.db
-          .select(
-              'SELECT book_key FROM books WHERE group_key=? AND is_deleted=0',
-              [key])
-          .map((row) => row['book_key'])
-          .toSet();
-      if (keys is! List ||
-          keys.length != members.length ||
-          !keys.toSet().containsAll(members)) {
+    final claim = body['shelf']?.toString();
+    if (claim == null && current.shelf == null) {
+      return jsonError(409, 'wrong_shelf', 'Assign this empty folder first.');
+    }
+    if (claim != null &&
+        (current.shelf != null || !FolderOrder.shelves.contains(claim) ||
+            body['hlc'] == null || remove ||
+            body.keys.any((key) => key != 'shelf' && key != 'hlc'))) {
+      return jsonError(409, 'group_changed', 'Folder already assigned.');
+    }
+    final orderShelf = body['orderShelf']?.toString();
+    var manual = current.manualOrder;
+    var orders = current.shelfOrders;
+    final stamp = db.nextServerHlc(nodeId: device, observe: current.hlc);
+    if (body.containsKey('manualOrder') || orderShelf != null) {
+      final keys = FolderOrder.parseKeys(body['manualOrder']);
+      if (keys == null || body['hlc'] == null && orderShelf != null) {
+        return jsonError(400, 'invalid_order', 'Invalid folder order.');
+      }
+      // Membership can change without advancing the folder HLC. A reset
+      // clears this shelf's override. It must not pin today's default order.
+      if (orderShelf != null && !FolderOrder.accepts(current.shelf, orderShelf) ||
+          orderShelf == null && (current.shelf == 'mixed' || orders != null)) {
+        return jsonError(409, 'wrong_shelf', 'Update this folder one shelf at a time.');
+      }
+      final members = <String>{
+        for (final row in db.db.select(
+            'SELECT book_key, format FROM books WHERE group_key=? AND is_deleted=0',
+            [key]))
+          if (orderShelf == null || FolderOrder.shelfOf(row['format'] as String) == orderShelf)
+            row['book_key'] as String,
+      };
+      if (keys.isNotEmpty &&
+          (keys.length != members.length || !members.containsAll(keys))) {
         return jsonError(409, 'group_changed', 'Folder contents changed.');
+      }
+      if (orderShelf == null) {
+        manual = jsonEncode(keys);
+      } else {
+        manual = FolderOrder.project(manual, members, keys);
+        orders = FolderOrder.edit(orders, orderShelf, keys, stamp);
       }
     }
     final name = body['name']?.toString().trim() ?? current.name;
@@ -196,9 +236,8 @@ class TaxonomyRoutes {
       if (groups.any((g) => !g.isDeleted && g.parentKey == key)) {
         return jsonError(409, 'has_children', 'Move child folders first.');
       }
-      if (!remove && groups.any((g) => !g.isDeleted && g.groupKey == target)) {
-        return jsonError(409, 'duplicate', 'Folder already exists.');
-      }
+      final conflict = groups.where((g) => !g.isDeleted && g.groupKey == target).firstOrNull;
+      if (!remove && conflict != null) return _duplicate(conflict);
       for (final deleted in [false, true]) {
         for (final book
             in db.listBooks(groupKey: key, includeDeleted: deleted)) {
@@ -223,11 +262,13 @@ class TaxonomyRoutes {
         groupKey: target,
         name: name,
         parentKey: parent,
-        manualOrder: body['manualOrder']?.toString() ?? current.manualOrder,
+        shelf: claim ?? current.shelf,
+        manualOrder: manual,
+        shelfOrders: orders,
         isDeleted: false,
         createTimeIso: current.createTimeIso,
         updateTimeIso: now,
-        hlc: db.nextServerHlc(nodeId: device, observe: prior?.hlc));
+        hlc: target == key ? stamp : db.nextServerHlc(nodeId: device, observe: prior?.hlc));
     final (saved, _, _) =
         db.upsertMergedGroupInTxn(record, sourceDevice: device);
     return jsonOk(saved.toJson());
@@ -689,8 +730,13 @@ class TaxonomyRoutes {
     if (seq == null)
       return jsonError(
           409, 'reading_time_changed', 'Reading time has changed.');
-    _emit(principal, seq, 'reading_time.updated', key);
-    return jsonOk({'seq': seq, if (undo == null) 'removed': removed});
+    final total = db.bookReadingTotals({key})[key] ?? 0;
+    _emit(principal, seq, 'reading_time.updated', key, totalReadingSeconds: total);
+    return jsonOk({
+      'seq': seq,
+      'totalReadingSeconds': total,
+      if (undo == null) 'removed': removed,
+    });
   }
 
   Future<Response> _patchReadingTime(Request req) async {
@@ -731,6 +777,7 @@ class TaxonomyRoutes {
       return jsonError(409, 'reading_time_changed', 'Reading time has changed.');
     }
     final (seq, changed, finalSeconds) = result;
+    final total = db.bookReadingTotals({bookKey})[bookKey] ?? 0;
     if (changed) {
       eventBus.publish(
         CloudSyncEvent(
@@ -743,6 +790,7 @@ class TaxonomyRoutes {
               'bookKey': bookKey,
               'date': date,
               'seconds': finalSeconds,
+              'totalReadingSeconds': total,
             },
           ],
           timestampMs: DateTime.now().millisecondsSinceEpoch,
@@ -755,6 +803,7 @@ class TaxonomyRoutes {
       'bookKey': bookKey,
       'date': date,
       'seconds': finalSeconds,
+      'totalReadingSeconds': total,
     });
   }
 
@@ -789,6 +838,7 @@ class TaxonomyRoutes {
         sourceDevice: principal.deviceId,
       );
     });
+    final total = db.bookReadingTotals({bookKey})[bookKey] ?? 0;
     if (changed) {
       eventBus.publish(
         CloudSyncEvent(
@@ -801,6 +851,7 @@ class TaxonomyRoutes {
               'bookKey': bookKey,
               'date': date,
               'seconds': 0,
+              'totalReadingSeconds': total,
             },
           ],
           timestampMs: DateTime.now().millisecondsSinceEpoch,
@@ -813,17 +864,26 @@ class TaxonomyRoutes {
       'bookKey': bookKey,
       'date': date,
       'seconds': 0,
+      'totalReadingSeconds': total,
     });
   }
 
-  void _emit(dynamic principal, int seq, String type, String key) {
+  void _emit(dynamic principal, int seq, String type, String key,
+      {int? totalReadingSeconds}) {
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
         sourceDevice: principal.deviceId as String,
         sourceName: principal.deviceName as String,
         changes: [
-          {'type': type, 'key': key},
+          {
+            'type': type,
+            'key': key,
+            if (totalReadingSeconds != null) ...{
+              'bookKey': key,
+              'totalReadingSeconds': totalReadingSeconds,
+            },
+          },
         ],
         timestampMs: DateTime.now().millisecondsSinceEpoch,
       ),

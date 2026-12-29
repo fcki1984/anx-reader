@@ -1,9 +1,11 @@
+import 'package:anx_reader/widgets/ai/chat_turn_dialog.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/chat_turn.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
@@ -33,7 +35,9 @@ Future<bool> confirmToolReset(BuildContext context,
         def.displayName(l),
     if (!digest && (session == null || SessionTools(null).allowNotesDigest))
       l.toolWholeNotes,
-    if (session?.allOff == true && prefs.useReadingSkills) l.aiSkills,
+    if ((session?.allOff == true || session?.skillIds != null) &&
+        prefs.useReadingSkills)
+      l.aiSkills,
     if (session?.allOff == true && session!.web) l.tavilyTitle,
   ];
   final closes = before.difference(after);
@@ -80,6 +84,7 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
     {required String sessionId,
     required int? bookId,
     required String query,
+    ChatTurnSelection? turnSelection,
     Book? memoryBook}) async {
   final settings = SessionTools(sessionId);
   final l = L10n.of(context);
@@ -100,21 +105,28 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
     builder: (_) => StatefulBuilder(builder: (ctx, refresh) {
       final global = Prefs().enabledAiToolIds.toSet();
       final enabled = settings.enabled.toSet();
-      final tools = AiToolRegistry.buildTools(toolContext, enabled.toList(),
+      final thisTurn = ChatTurnScope.enabledFor(settings, turnSelection);
+      final excluded = l.aiTurnExcluded;
+      final candidates = LoadReadingSkill.candidates(settings);
+      final tools = AiToolRegistry.buildTools(toolContext, thisTurn.toList(),
           allowWeb: settings.web);
       final skill = switch (true) {
         _ when !Prefs().useReadingSkills => l.toolDisabledGlobally,
         _ when settings.allOff => l.toolDisabledHere,
-        _ when bookId == null => l.toolNoBook,
-        _ when skillBook == null => l.toolSkillMissing,
         _ when CompanionCatalog.methods.isEmpty => l.toolNoSkills,
+        _ when candidates.isEmpty => l.toolDisabledHere,
+        _
+            when candidates.keys.every(
+                (id) => turnSelection?.skillIds?.contains(id) == false) =>
+          excluded,
         _ => null,
       };
-      if (skill == null) tools.add(LoadReadingSkill().tool);
+      if (skill == null) tools.add(LoadReadingSkill(sessionId: sessionId).tool);
       final available = tools.expand(ScopedQuery.scopes).toSet();
-      final statusOnly =
-          toolAvailabilityForTurn(query, tools, sessionId) != null;
-      final date = !statusOnly && turnLocalDate(query, enabled) != null;
+      final statusOnly = toolAvailabilityForTurn(query, tools, sessionId,
+              allowedIds: thisTurn) !=
+          null;
+      final date = !statusOnly && turnLocalDate(query, thisTurn) != null;
       final hasQuery = toolIntent(query).isNotEmpty;
       final selection = hasQuery && !statusOnly
           ? selectTurnTools(tools, query,
@@ -137,6 +149,7 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
             } else if (id != LoadReadingSkill.id) {
               if (!global.contains(id)) return l.toolDisabledGlobally;
               if (!enabled.contains(id)) return l.toolDisabledHere;
+              if (!thisTurn.contains(id)) return excluded;
               if (!available.contains(id)) {
                 if (id == 'book_content_search')
                   return l.toolSearchModelMissing;
@@ -187,8 +200,25 @@ Future<void> showSessionToolDialog(BuildContext context, WidgetRef ref,
                   }),
               const Divider(),
               ListTile(
-                  title: Text(l.aiCallReadingSkill),
-                  subtitle: Text(status(LoadReadingSkill.id))),
+                  key: const ValueKey('chat-skill-candidates'),
+                  title: Text(l.aiSessionSkills),
+                  subtitle: Text([
+                    status(LoadReadingSkill.id),
+                    if (skill == null && settings.skillIds != null)
+                      '${candidates.length} / ${CompanionCatalog.methods.length}',
+                  ].join(' · ')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: settings.allOff || !Prefs().useReadingSkills
+                      ? null
+                      : () async {
+                          final choice = await chooseChatSkills(ctx,
+                              session: settings,
+                              turn: false,
+                              initial: settings.skillIds);
+                          if (choice == null || !ctx.mounted) return;
+                          await settings.setSkillIds(choice.ids);
+                          update();
+                        }),
               ListTile(
                   title: Text(l.tavilyTitle),
                   subtitle: Text(status(TavilySearchTool.id))),

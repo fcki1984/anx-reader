@@ -74,6 +74,9 @@ bool _localOnly(String key) =>
     key == 'cloudSyncEnabled' ||
     _isLocalCertificatePreference(key) ||
     key == 'enableJsForEpub' ||
+    // Only the typed reading group can share this opt-in. A ZIP backup or
+    // legacy settings snapshot never authorizes executable book content.
+    key == 'epubIsolatedExercises' ||
     key == 'lastAppVersion' ||
     key == 'customStoragePath' ||
     key == 'pendingStorageMove' ||
@@ -1657,6 +1660,13 @@ class Prefs extends ChangeNotifier {
 
   bool get onlySyncWhenWifi {
     return prefs.getBool('onlySyncWhenWifi') ?? false;
+  }
+
+  bool get epubIsolatedExercises => prefs.get('epubIsolatedExercises') == true;
+
+  set epubIsolatedExercises(bool enabled) {
+    prefs.setBool('epubIsolatedExercises', enabled);
+    notifyListeners();
   }
 
   set useBookStyles(bool status) {

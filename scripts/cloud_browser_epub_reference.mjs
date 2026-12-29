@@ -64,6 +64,7 @@ try {
     if (pdf) books.push({ ...books[0], bookKey: 'pdf', format: 'pdf', title: '引文图册',
       filePath: 'cited.pdf', fileSha256: 'test-pdf' });
     const notes = [];
+    const opened = [];
     const testPrefs = process.env.READER_PREFS ? await import('./cloud_browser_reading_prefs.mjs') : null;
     const values = testPrefs?.nativeSettings() ?? {};
     const patches = [];
@@ -123,6 +124,10 @@ try {
       for (const book of books) {
         const base = '/api/books/' + book.bookKey;
         if (path === base) return route.fulfill({ json: book });
+        if (path === base + '/opened') {
+          opened.push(book.bookKey);
+          return route.fulfill({ json: { lastReadAtIso: req.postDataJSON().readAt } });
+        }
         if (path === base + '/notes') {
           if (req.method() === 'GET')
             return route.fulfill({ json: { notes: notes.filter((n) => n.bookKey === book.bookKey) } });
@@ -216,6 +221,7 @@ try {
       if (ruleCheck) {
         console.log(width, 'isolated Vite', origin);
         await ruleCheck.checkRuleRefresh({ page, ready, choose, click, shot, writes, width, cfi, turn, visible });
+        assert.deepEqual(opened, ['main'], 'Rule reloads and references must not start additional visits');
         assert.deepEqual(errors, []);
         console.log(width, 'PASS');
         continue;

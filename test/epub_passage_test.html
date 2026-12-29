@@ -3,13 +3,52 @@
 <style>foliate-view { display: block; width: 640px; height: 480px }</style>
 <body>LOADING</body>
 <script type="module">
-// Open with Chromium --allow-file-access-from-files and wait 7 seconds for PASS.
+// Open with Chromium --allow-file-access-from-files and wait for PASS.
 import { EPUB } from '../assets/foliate-js/src/epub.js'
 import { View } from '../assets/foliate-js/src/view.js'
 import { Overlayer } from '../assets/foliate-js/src/overlayer.js'
 
 const check = (condition, message) => {
   if (!condition) throw new Error(message)
+}
+
+async function checkRestore(book, flow) {
+  const view = new View()
+  document.body.append(view)
+  await view.open(book)
+  if (flow) view.renderer.setAttribute('flow', flow)
+  const pushed = [], positions = []
+  view.history.addEventListener('pushstate', event => pushed.push(event.detail))
+  view.addEventListener('relocate', event => positions.push(event.detail.cfi))
+  const unavailable = async lastLocation => {
+    let code
+    try { await view.init({ lastLocation }) }
+    catch (error) { code = error.code }
+    check(code === 'ANX_POSITION_UNAVAILABLE', 'invalid restore was successful: ' + lastLocation)
+    check(!pushed.length, 'obsolete CFI entered history')
+  }
+  await unavailable('epubcfi(/6/4!/4/9000/1:1)')
+  await unavailable('epubcfi(/6/4!/4,/2/1:0,/9000/1:1)')
+  await unavailable('epubcfi(/6/999999)')
+  if (!view.isFixedLayout) {
+    check(!positions.length && !view.renderer.getContents().length,
+      'invalid first node activated a fallback page')
+    // A renderer returning success without any usable relocation is still
+    // pending. It must not push the requested position to the history.
+    const original = view.renderer.goTo
+    view.renderer.goTo = async () => true
+    await unavailable('epubcfi(/6/4!/4/2/1:0)')
+    view.renderer.goTo = original
+  }
+  // Recover by the ID assertion even when the element changed indices.
+  const surviving = 'epubcfi(/6/4!/4/9000[survivor])'
+  const recovered = await view.init({ lastLocation: surviving })
+  check(recovered.resolved && pushed.length === 1 && pushed[0] === surviving &&
+    view.resolveCFI(recovered.cfi).index === 1, 'recoverable CFI was rejected')
+  check((await view.init({ lastLocation: 'epubcfi(/6/2)' })).resolved,
+    'section-only CFI lost its valid first page')
+  view.close()
+  view.remove()
 }
 
 async function exercise(fixed) {
@@ -24,13 +63,15 @@ async function exercise(fixed) {
       <spine><itemref idref="a"/><itemref idref="b"/></spine>
     </package>`,
     'a.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>First</p></body></html>',
-    'b.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>甲😀乙</p><p hidden="">excluded</p><p>丙丁</p></body></html>',
+    'b.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>甲😀乙</p><p hidden="">excluded</p><p id="survivor">丙丁</p></body></html>',
   }
   const book = await new EPUB({
     loadText: async path => resources[path],
     getSize: path => resources[path]?.length,
     loadBlob: async path => new Blob([resources[path]]),
   }).init()
+  await checkRestore(book, fixed ? null : 'paginated')
+  if (!fixed) await checkRestore(book, 'scrolled')
   const view = new View()
   document.body.append(view)
   await view.open(book)

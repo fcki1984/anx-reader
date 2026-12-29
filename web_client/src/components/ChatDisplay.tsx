@@ -1,7 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { ArrowDown, Type } from 'lucide-react';
 import { libraryStorageKey } from '../api/client';
-import { ReferenceDialog } from '../reader/ReferenceDialog';
 
 type Display = {
   font: number;
@@ -136,81 +134,44 @@ export function BookChatDisplaySettings() {
     </section>
   );
 }
-export function ChatDisplay({
-  display,
-  book = false,
-  latest,
-}: {
-  display: ReturnType<typeof useChatDisplay>;
-  book?: boolean;
-  latest?: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const { values: v, update } = display;
+export function ChatDisplaySettings() {
+  const { values: v, update, failed } = useChatDisplay();
   return (
     <>
-      {latest && (
-        <button
-          type="button"
-          className="grid size-8 shrink-0 place-items-center rounded-lg border"
-          title="回到最新消息"
-          onClick={latest}
-        >
-          <ArrowDown size={16} />
-        </button>
-      )}
-      <button
-        type="button"
-        className="grid size-8 shrink-0 place-items-center rounded-lg border"
-        aria-label="对话显示设置"
-        title="对话显示设置"
-        onClick={() => setOpen(true)}
-      >
-        <Type size={16} />
-      </button>
-      {open && (
-        <ReferenceDialog title="对话显示设置" onClose={() => setOpen(false)}>
-          <div className="space-y-4 overflow-auto px-1 pb-1">
-            <label className="block">
-              <span className="flex items-center justify-between">
-                会话字号<output>{v.font} px</output>
-              </span>
-              <input
-                className="mt-2 w-full"
-                type="range"
-                min={10}
-                max={24}
-                step={1}
-                aria-label="会话字号"
-                value={v.font}
-                onChange={(e) => update({ font: Number(e.target.value) })}
-              />
-            </label>
-            {book ? (
-              <BookLayout display={display} />
-            ) : (
-              <>
-                <label className="block">
-                  会话列表
-                  <select
-                    className="anx-field mt-1"
-                    aria-label="会话列表布局"
-                    value={v.sessions}
-                    onChange={(e) => update({ sessions: e.target.value as Display['sessions'] })}
-                  >
-                    <option value="adaptive">自适应</option>
-                    <option value="side">并排显示</option>
-                    <option value="single">按需展开</option>
-                  </select>
-                </label>
-                <p>自适应在宽屏并排显示。空间不足时可用「会话列表」切换对话。</p>
-              </>
-            )}
-            <p className="text-xs opacity-70">字号在全局和书内共用。显示设置只保存在本浏览器的当前云库。</p>
-            {display.failed && <p role="alert">浏览器无法保存显示设置，仅本次生效。</p>}
-          </div>
-        </ReferenceDialog>
-      )}
+      <section className="anx-panel space-y-4 p-4 text-sm">
+        <label className="block">
+          <span className="flex items-center justify-between">
+            会话字号<output>{v.font} px</output>
+          </span>
+          <input
+            className="mt-2 w-full"
+            type="range"
+            min={10}
+            max={24}
+            step={1}
+            aria-label="会话字号"
+            value={v.font}
+            onChange={(e) => update({ font: Number(e.target.value) })}
+          />
+        </label>
+        <label className="block">
+          会话列表
+          <select
+            className="anx-field mt-1"
+            aria-label="会话列表布局"
+            value={v.sessions}
+            onChange={(e) => update({ sessions: e.target.value as Display['sessions'] })}
+          >
+            <option value="adaptive">自适应</option>
+            <option value="side">并排显示</option>
+            <option value="single">按需展开</option>
+          </select>
+        </label>
+        <p>自适应在宽屏并排显示。空间不足时可用「会话列表」切换对话。</p>
+        <p>字号在全局和书内共用。显示设置只保存在本浏览器的当前云库。</p>
+        {failed && <p role="alert">浏览器无法保存显示设置，仅本次生效。</p>}
+      </section>
+      <BookChatDisplaySettings />
     </>
   );
 }

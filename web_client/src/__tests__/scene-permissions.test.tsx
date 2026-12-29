@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     calls.push({ url, data: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (url === '/api/auth/me') return Response.json({ libraryId: 'a', generation });
+    if (url === '/api/auth/me') return Response.json({ deviceId: 'web', libraryId: 'a', generation });
     if (url === '/api/ai/chat/stream') return new Response('event: done\ndata: {"text":"saved"}\n\n');
     if (url.startsWith('/api/translate/profile')) {
       return Response.json({ provider: 'ai', scope: 'v1', available: true, destination });

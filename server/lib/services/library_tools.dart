@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:anx_sync_core/book_passage.dart';
+import 'package:anx_sync_core/anx_sync_core.dart' show FolderOrder;
 import 'package:anx_sync_core/epub_extractor.dart';
 
 import '../db/cloud_database.dart';
@@ -47,7 +48,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
   if (grants.contains('bookshelf_lookup')) {
     add(
         'bookshelf_lookup',
-        'List active books by title or author substring and/or exact groupKey. Omit filters to list recent books. Set foldersOnly=true to list active folders, including empty folders. Use exact returned book keys, never guess an edition.',
+        'List active books by title or author substring and/or exact groupKey. Omit filters to list recent books. Set foldersOnly=true to list assigned folders including empty ones, optionally filtered by format. Only use matching shelves or mixed folders. Use exact returned book keys, never guess an edition.',
         {
           'query': _string,
           'groupKey': _string,
@@ -313,16 +314,24 @@ class _Library {
 
   Future<Json> shelf(Json args) async {
     if (args['foldersOnly'] == true) {
-      if (args.containsKey('groupKey') || args.containsKey('format')) {
+      if (args.containsKey('groupKey')) {
         throw const FormatException('Choose folders or books.');
       }
+      final format = (bookKey == null ? null : db.getBook(bookKey!)?.format) ??
+          args['format'] as String?;
+      final shelf = format == null
+          ? null
+          : (format == 'comic' ? 'comic' : FolderOrder.shelfOf(format));
       final q = (args['query'] as String? ?? '').toLowerCase();
       return _pageOf([
         for (final group in db.listGroups())
           if (group.groupKey != 'group:root' &&
+              group.shelf != null &&
+              (shelf == null || FolderOrder.accepts(group.shelf, shelf)) &&
               group.name.toLowerCase().contains(q))
             {
               'groupKey': group.groupKey,
+              'shelf': group.shelf,
               'name': group.name,
               'parentKey': group.parentKey
             },

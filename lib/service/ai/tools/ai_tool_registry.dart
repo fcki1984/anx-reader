@@ -42,11 +42,13 @@ class AiToolContext {
   AiToolContext(
       {required this.ref,
       this.sources,
+      this.memoryIds,
       this.readerQuery,
       this.isCurrent,
       this.discussion = false,
       this.sessionId});
   final String? sessionId;
+  final Set<String>? memoryIds;
   final bool Function()? isCurrent;
   final String? readerQuery;
   final bool discussion;

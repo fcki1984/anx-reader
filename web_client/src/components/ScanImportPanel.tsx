@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ApiError, libraryStorageKey, requestJson } from '../api/client';
+import { ApiError, currentDeviceId, requestJson } from '../api/client';
+import { uploadScope } from '../api/uploadTasks';
 import type { CloudBook } from '../api/types';
 import { toggleKey } from '../utils/shelf';
 import { useImportReport } from './ImportReport';
@@ -33,6 +34,8 @@ export function ScanImportPanel() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const report = useImportReport('scan');
+  const device = currentDeviceId();
+  const headers = device ? { 'X-Anx-Device': device } : undefined;
   const ready =
     items?.filter(
       (item) => item.version && (!outcomes.has(item.name) || outcomes.get(item.name)?.retryable),
@@ -45,7 +48,7 @@ export function ScanImportPanel() {
     setItems(undefined);
     setOutcomes(new Map());
     try {
-      const result = await requestJson<{ items: Item[] }>('/api/import/scan', { method: 'POST' });
+      const result = await requestJson<{ items: Item[] }>('/api/import/scan', { method: 'POST', headers });
       setItems(result.items.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans', { numeric: true })));
     } catch (e) {
       setError(
@@ -58,19 +61,19 @@ export function ScanImportPanel() {
     }
   }
   async function submit(rows: Item[]) {
-    const library = libraryStorageKey('scan');
+    const library = uploadScope();
     let ok = 0,
       skipped = 0,
       failures = 0;
     const updated = new Map(outcomes);
     for (const [i, item] of rows.entries()) {
-      if (library !== libraryStorageKey('scan')) return;
+      if (library !== uploadScope()) return;
       setBusy('正在导入 ' + (i + 1) + ' / ' + rows.length + ' · ' + item.name);
       try {
         const book = await requestJson<CloudBook & { alreadyExists?: boolean; repaired?: boolean }>(
           '/api/import/selected',
           {
-            method: 'POST',
+            method: 'POST', headers,
             body: JSON.stringify({ name: item.name, version: item.version }),
           },
         );
@@ -85,6 +88,11 @@ export function ScanImportPanel() {
               : '已导入「' + (book.format === 'cbz' ? '漫画' : '书籍') + '」';
         updated.set(item.name, { label });
       } catch (e) {
+        if (e instanceof ApiError && ['unauthorized', 'device_changed', 'library_changed'].includes(e.code)) {
+          setBusy('');
+          setError(shelfError(e));
+          return;
+        }
         failures++;
         const changed = e instanceof ApiError && e.code === 'inbox_changed';
         updated.set(item.name, {
@@ -98,7 +106,7 @@ export function ScanImportPanel() {
     setBusy('');
     for (const key of ['books', 'book', 'statistics', 'cloudStorage'])
       void client.invalidateQueries({ queryKey: [key] });
-    if (library !== libraryStorageKey('scan')) return;
+    if (library !== uploadScope()) return;
     report.finish(
       '已导入 ' + ok + ' 本，跳过 ' + skipped + ' 本，失败 ' + failures + ' 本',
       rows.map((item) => item.name + ' · ' + updated.get(item.name)!.label),

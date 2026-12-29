@@ -1,14 +1,20 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { Routes, useLocation } from 'react-router-dom';
+import { Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
+import { ReadingPausedContext } from './useReadingClock';
 
 // Keep the outgoing reader in place until the browser has captured it.
 // Both the in-app button and history navigation follow the same path.
-export function ReaderRoutes({ children }: { children: ReactNode }) {
+export function ReaderRoutes({ children, chatSettings }: { children: ReactNode; chatSettings?: ReactNode }) {
   const { reduceMotion, prefs, tokens } = useAnxTheme();
   const destination = useLocation();
   const [shown, show] = useState(destination);
+  const configure =
+    !!chatSettings &&
+    destination.pathname === '/settings' &&
+    destination.state?.chatReturn === shown.key &&
+    (shown.pathname === '/ai' || shown.pathname.startsWith('/read/'));
   const host = useRef<HTMLDivElement>(null);
   const returning =
     shown.pathname.startsWith('/read/') &&
@@ -19,6 +25,7 @@ export function ReaderRoutes({ children }: { children: ReactNode }) {
     prefs.openBookAnimation;
 
   useLayoutEffect(() => {
+    if (configure) return;
     const node = host.current!;
     const paper = returning
       ? node.querySelector<HTMLElement>('[data-reader-paper]')?.dataset.readerPaper
@@ -60,12 +67,42 @@ export function ReaderRoutes({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       clear();
     };
-  }, [destination]);
+  }, [destination, configure]);
 
   return (
     <div ref={host} className="relative min-h-0 flex-1">
-      <Routes location={returning ? shown : destination}>{children}</Routes>
+      <ReadingPausedContext.Provider value={configure}>
+        <Routes location={returning || configure ? shown : destination}>{children}</Routes>
+      </ReadingPausedContext.Provider>
+      {configure && <ChatSettingsDialog>{chatSettings}</ChatSettingsDialog>}
     </div>
+  );
+}
+
+// Keep the same mounted composer, branch and reader while the user
+// configures a missing service. Browser Back and the settings arrow agree.
+function ChatSettingsDialog({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="对话所需设置"
+      className="anx-surface fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden p-0"
+      onKeyDown={(event) => event.stopPropagation()}
+      onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        navigate(-1);
+      }}
+    >
+      {children}
+    </dialog>
   );
 }
 

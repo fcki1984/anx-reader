@@ -1,4 +1,3 @@
-import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/ai/tools/input/book_records_input.dart';
 import 'package:anx_reader/service/ai/tools/input/reading_history_input.dart';
@@ -28,8 +27,7 @@ class ReadingHistoryTool extends RepositoryTool<ReadingHistoryInput, JsonMap> {
   @override
   Future<JsonMap> run(ReadingHistoryInput input) async {
     void check() {
-      if (context != null &&
-          !SessionTools(context?.sessionId).enabled.contains(name)) {
+      if (context?.permits(name) == false) {
         throw StateError('Reading history disabled.');
       }
     }

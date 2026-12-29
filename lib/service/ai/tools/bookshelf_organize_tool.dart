@@ -1,3 +1,5 @@
+import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'dart:async';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -17,7 +19,7 @@ class BookshelfOrganizeTool
       : super(
           name: 'bookshelf_organize',
           description:
-              'Draft a re-organization plan for the user\'s bookshelf without mutating data yourself. Use this after you have discussed a grouping strategy and want to present concrete moves. Supply the desired groups and book IDs to relocate; the tool responds with a human-readable plan that still needs the user to click Apply inside the app.',
+              'Draft a re-organization plan for the user\'s bookshelf without mutating data yourself. Use this after you have discussed a grouping strategy and want to present concrete moves. Keep books and comics on their own shelves and use unique names across both. Supply the desired groups and book IDs to relocate; the tool responds with a human-readable plan that still needs the user to click Apply inside the app.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -164,6 +166,10 @@ class BookshelfOrganizeTool
       final targetName = group.renameTo ?? group.name ?? existing?.name;
       groupsPlan.add({
         'groupId': group.groupId,
+        if (!createNew &&
+            await FolderScope.owner(await DBHelper().database, group.groupId) ==
+                'mixed')
+          'sharedFolder': true,
         'createNew': createNew,
         'currentName': existing?.name,
         'proposedName': targetName,
@@ -194,6 +200,11 @@ class BookshelfOrganizeTool
       'groups': groupsPlan,
       'ungroupedBooks': ungrouped,
       'cleanupGroupIds': cleanupGroupIds,
+      'sharedCleanupIds': [
+        for (final id in cleanupGroupIds)
+          if (await FolderScope.owner(await DBHelper().database, id) == 'mixed')
+            id,
+      ],
       'stats': {
         'groups': groupsPlan.length,
         'movedBooks': groupsPlan.fold<int>(

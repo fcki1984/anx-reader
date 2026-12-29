@@ -812,7 +812,8 @@ export function NotesPage() {
               noteKey,
               top: card?.getBoundingClientRect().top ?? 0,
               scrollTop: list.current!.scrollTop,
-              passage: { bookKey: book, cfi, content },
+              // A page bookmark stores nearby text, not an exact quotation.
+              passage: { bookKey: book, cfi, content: preview.note.type === 'bookmark' ? '' : content },
             });
           }}
         />

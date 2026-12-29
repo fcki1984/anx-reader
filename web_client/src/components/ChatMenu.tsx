@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, MoreHorizontal, Plus } from 'lucide-react';
 import './chat-menu.css';
 
@@ -33,15 +33,44 @@ export function ChatMenu({
     });
     const position = () => {
       const bounds = summary.getBoundingClientRect();
-      const width = Math.min(352, window.innerWidth - 24);
-      const above = up ? bounds.top > 180 : bounds.bottom + 180 > window.innerHeight;
-      const space = above ? bounds.top : window.innerHeight - bounds.bottom;
+      const row = element.closest('[data-chat-row]');
+      const bubble = row?.querySelector('[data-chat-bubble]')?.getBoundingClientRect();
+      const width = Math.min(bubble ? 216 : 352, window.innerWidth - 24);
+      const left = Math.max(12, Math.min(window.innerWidth - width - 12, bounds.left));
+      if (bubble) {
+        // Prefer the empty side of a short message. On a narrow screen,
+        // align to the bubble edge rather than covering its final line.
+        const rightSide = bounds.right + width + 18 <= window.innerWidth && bounds.left >= bubble.right;
+        const leftSide = bounds.left >= width + 18 && bounds.right <= bubble.left;
+        if (rightSide || leftSide) {
+          const top = Math.max(12, Math.min(window.innerHeight - 360, bounds.top));
+          Object.assign(panel.style, {
+            width: width + 'px',
+            left: (rightSide ? bounds.right + 6 : bounds.left - width - 6) + 'px',
+            top: top + 'px',
+            bottom: 'auto',
+            maxHeight: window.innerHeight - top - 12 + 'px',
+          });
+          return;
+        }
+      }
+      // A long reply can extend beyond the scrollport. Only its visible
+      // intersection needs protecting when choosing above or below.
+      const scroll = row?.closest('[data-chat-scroll]')?.getBoundingClientRect();
+      const top = bubble && scroll ? Math.max(bubble.top, scroll.top) : bounds.top;
+      const bottom = bubble && scroll ? Math.min(bubble.bottom, scroll.bottom) : bounds.bottom;
+      const above = bubble
+        ? top > window.innerHeight - bottom
+        : up
+          ? top > 180
+          : bottom + 180 > window.innerHeight;
+      const space = above ? top : window.innerHeight - bottom;
       Object.assign(panel.style, {
         width: width + 'px',
-        left: Math.max(12, Math.min(window.innerWidth - width - 12, bounds.left)) + 'px',
-        top: above ? 'auto' : bounds.bottom + 6 + 'px',
-        bottom: above ? window.innerHeight - bounds.top + 6 + 'px' : 'auto',
-        maxHeight: Math.max(80, space - 18) + 'px',
+        left: left + 'px',
+        top: above ? 'auto' : bottom + 6 + 'px',
+        bottom: above ? window.innerHeight - top + 6 + 'px' : 'auto',
+        maxHeight: Math.max(48, space - 18) + 'px',
       });
     };
     position();
@@ -112,22 +141,6 @@ export function ChatAdd({ children, attached }: { children: ReactNode; attached:
       {children}
     </ChatMenu>
   );
-}
-
-export function toggleMessageActions(event: PointerEvent<HTMLElement>) {
-  if (
-    event.pointerType === 'mouse' ||
-    (event.target as Element).closest('button, input, select, a, summary, dialog')
-  )
-    return;
-  if (window.getSelection()?.toString()) return;
-  const row = event.currentTarget;
-  const visible = row.dataset.showActions === 'true';
-  row
-    .closest('[data-chat-scroll]')
-    ?.querySelectorAll('[data-show-actions]')
-    .forEach((el) => el.removeAttribute('data-show-actions'));
-  if (!visible) row.dataset.showActions = 'true';
 }
 
 export function LatestMessage({ latest }: { latest?: () => void }) {

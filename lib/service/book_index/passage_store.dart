@@ -18,7 +18,7 @@ class PassageStore {
   PassageStore(String dbPath) : _db = sqlite3.open(dbPath) {
     try {
       _db.execute('PRAGMA busy_timeout = 10000; PRAGMA foreign_keys = ON;');
-      if (_db.userVersion < 2) _write(_initialize);
+      if (_db.userVersion < 3) _write(_initialize);
       _hasFts = _db
           .select(
             "SELECT 1 FROM sqlite_master WHERE name = 'passage_fts'",
@@ -48,7 +48,16 @@ class PassageStore {
 
   void _initialize() {
     // Another isolate may have initialized the database while we waited.
-    if (_db.userVersion >= 2) return;
+    if (_db.userVersion >= 3) return;
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS pdf_sources (
+        book_key TEXT PRIMARY KEY, revisions TEXT NOT NULL
+      ) WITHOUT ROWID
+    ''');
+    if (_db.userVersion == 2) {
+      _db.userVersion = 3;
+      return;
+    }
     if (_db.userVersion == 1) {
       // Old EPUB titles alone cannot disambiguate repeated headings.
       // Leave their IDs null until the book is next opened and re-extracted.
@@ -56,7 +65,7 @@ class PassageStore {
         ALTER TABLE passages ADD COLUMN chapter_id TEXT;
         UPDATE passages SET chapter_id = section WHERE locator LIKE 'pdf-%';
       ''');
-      _db.userVersion = 2;
+      _db.userVersion = 3;
       return;
     }
     _db.execute('''
@@ -90,7 +99,7 @@ class PassageStore {
         rethrow;
       }
     }
-    _db.userVersion = 2;
+    _db.userVersion = 3;
   }
 
   bool hasBook(String key) => _db.select(
@@ -169,41 +178,151 @@ class PassageStore {
       ''', [pattern]);
     }
     _db.execute('DELETE FROM passages WHERE book_key GLOB ?', [pattern]);
+    _db.execute('DELETE FROM pdf_sources WHERE book_key GLOB ?', [pattern]);
   }
 
-  void replace(String key, List<BookPassage> passages) {
+  void replace(String key, List<BookPassage> passages,
+      {Map<int, String>? pdfSources}) {
     _write(() {
-      if (_upgradeChapters(key, passages)) return;
-      // All fingerprints for this book share the same numeric prefix.
-      final id = int.parse(key.split(':').first);
-      _remove('$id:*');
-      final insert = _db.prepare('''
+      _replace(key, passages);
+      if (pdfSources != null) _savePdfSources(key, pdfSources);
+    });
+  }
+
+  /// null requires fresh extraction. Legacy caches only contain native text.
+  Map<int, String>? pdfSources(String key) {
+    if (!hasBook(key)) return null;
+    final row = _db.select('SELECT revisions FROM pdf_sources WHERE book_key=?',
+        [key]).firstOrNull;
+    if (row == null) return const {};
+    final revisions = jsonDecode(row['revisions'] as String) as Map;
+    return {
+      for (final e in revisions.entries) int.parse(e.key): e.value as String
+    };
+  }
+
+  void _savePdfSources(String key, Map<int, String> revisions) {
+    _db.execute('INSERT OR REPLACE INTO pdf_sources VALUES (?, ?)', [
+      key,
+      jsonEncode({for (final e in revisions.entries) e.key.toString(): e.value})
+    ]);
+  }
+
+  /// Correcting a line normally preserves the page's number of chunks. In
+  /// that case keep every other row, FTS entry and embedding in place. If a
+  /// page gains or loses chunks, rebuild row order from existing local text
+  /// without asking PDFium to extract unaffected pages again.
+  bool updatePdf(String key, Set<int> pages, List<BookPassage> changes,
+      Map<int, String> sources) {
+    _write(() {
+      final next = <String, List<BookPassage>>{
+        for (final page in pages) '/6/${page * 2}': []
+      };
+      for (final p in changes) {
+        next[_section(p.locator)]!.add(p);
+      }
+      final replacements = <(Row, BookPassage)>[];
+      for (final entry in next.entries) {
+        final rows = _db.select(
+            'SELECT * FROM passages WHERE book_key=? AND section=? ORDER BY id',
+            [key, entry.key]);
+        if (rows.length != entry.value.length) {
+          final all = _db
+              .select(
+                  'SELECT * FROM passages WHERE book_key=? ORDER BY id', [key])
+              .where((r) => !next.containsKey(r['section']))
+              .map(_passage)
+              .toList();
+          all.addAll(changes);
+          all.sort((a, b) {
+            final page = PdfLocator.extractPageNumber(a.locator)!
+                .compareTo(PdfLocator.extractPageNumber(b.locator)!);
+            if (page != 0) return page;
+            int order(BookPassage p) {
+              final ocr = PdfLocator.decodeOcrAnchor(p.locator);
+              if (ocr != null) return (ocr.partial ? 1 << 40 : 0) + ocr.start;
+              return PdfLocator.decodeSelectionAnchor(p.locator)!.startOffset;
+            }
+
+            return order(a).compareTo(order(b));
+          });
+          // Keep the old rows in this transaction until the new ordered
+          // rows exist. Reuse an embedding only for identical text at the
+          // same locator, even when a crop added a chunk to an earlier page.
+          final prior = 'previous:$key';
+          _db.execute(
+              'UPDATE passages SET book_key=? WHERE book_key=?', [prior, key]);
+          _replace(key, all);
+          _db.execute('''
+            INSERT INTO vectors(passage_id, model, embedding)
+            SELECT n.id, v.model, v.embedding FROM passages o
+            JOIN vectors v ON v.passage_id=o.id
+            JOIN passages n ON n.book_key=? AND n.section=o.section
+              AND n.locator=o.locator AND n.body=o.body
+            WHERE o.book_key=?
+          ''', [key, prior]);
+          _remove(prior);
+          _savePdfSources(key, sources);
+          return;
+        }
+        for (final (i, row) in rows.indexed) {
+          final p = entry.value[i];
+          if (p.text != row['body'] || p.locator != row['locator']) {
+            replacements.add((row, p));
+          }
+        }
+      }
+      for (final (old, p) in replacements) {
+        final id = old['id'];
+        if (_hasFts) {
+          _db.execute(
+              "INSERT INTO passage_fts(passage_fts,rowid,body) VALUES('delete',?,?)",
+              [id, old['body']]);
+        }
+        _db.execute('DELETE FROM vectors WHERE passage_id=?', [id]);
+        _db.execute('UPDATE passages SET locator=?,body=? WHERE id=?',
+            [p.locator, p.text, id]);
+        if (_hasFts) {
+          _db.execute(
+              'INSERT INTO passage_fts(rowid,body) VALUES(?,?)', [id, p.text]);
+        }
+      }
+      _savePdfSources(key, sources);
+    });
+    return hasBook(key);
+  }
+
+  void _replace(String key, List<BookPassage> passages) {
+    if (_upgradeChapters(key, passages)) return;
+    // All fingerprints for this book share the same numeric prefix.
+    final id = int.parse(key.split(':').first);
+    _remove('$id:*');
+    final insert = _db.prepare('''
         INSERT INTO passages(book_key, section, chapter_id, chapter, locator, body)
         VALUES (?, ?, ?, ?, ?, ?)
       ''');
-      try {
-        for (final p in passages) {
-          if (p.text.trim().isEmpty) continue;
-          final section = _section(p.locator);
-          insert.execute([
-            key,
-            section,
-            p.chapterId ?? section,
-            p.chapter,
-            p.locator,
-            p.text,
-          ]);
-        }
-      } finally {
-        insert.dispose();
+    try {
+      for (final p in passages) {
+        if (p.text.trim().isEmpty) continue;
+        final section = _section(p.locator);
+        insert.execute([
+          key,
+          section,
+          p.chapterId ?? section,
+          p.chapter,
+          p.locator,
+          p.text,
+        ]);
       }
-      if (_hasFts) {
-        _db.execute('''
+    } finally {
+      insert.dispose();
+    }
+    if (_hasFts) {
+      _db.execute('''
           INSERT INTO passage_fts(rowid, body)
           SELECT id, body FROM passages WHERE book_key = ? ORDER BY id
         ''', [key]);
-      }
-    });
+    }
   }
 
   // Keep the existing FTS rows and model embeddings when only chapter
@@ -246,7 +365,8 @@ class PassageStore {
   /// Web search can clip both ends and span native chunk boundaries. Scan
   /// only this edition, retaining at most one excerpt's worth of context.
   /// The returned locator always comes from a real native passage.
-  BookPassage? uniqueExcerpt(String key, String excerpt) {
+  BookPassage? uniqueExcerpt(String key, String excerpt,
+      {int? pdfPage, String? focus}) {
     final spaces = RegExp(r'\s+');
     final needle = excerpt
         .replaceAll(spaces, ' ')
@@ -254,14 +374,20 @@ class PassageStore {
         .replaceAll(RegExp(r'^…|…$'), '')
         .trim();
     if (needle.isEmpty || needle.contains('\x00')) return null;
-    final rows =
-        _db.prepare('SELECT * FROM passages WHERE book_key=? ORDER BY id');
+    final target = focus?.replaceAll(spaces, ' ').trim().toLowerCase();
+    final offsetInNeedle =
+        target == null ? 0 : needle.toLowerCase().indexOf(target);
+    if (offsetInNeedle < 0) return null;
+    final rows = _db.prepare(pdfPage == null
+        ? 'SELECT * FROM passages WHERE book_key=? ORDER BY id'
+        : 'SELECT * FROM passages WHERE book_key=? AND section=? ORDER BY id');
     final window = Queue<({int end, BookPassage passage})>();
     String? section;
     var tail = '', offset = 0;
     BookPassage? found;
     try {
-      final cursor = rows.selectCursor([key]);
+      final cursor =
+          rows.selectCursor([key, if (pdfPage != null) '/6/${pdfPage * 2}']);
       while (cursor.moveNext()) {
         final row = cursor.current;
         if (section != row['section']) {
@@ -274,22 +400,16 @@ class PassageStore {
         final body = p.text.replaceAll(spaces, ' ').trim();
         if (body.isEmpty) continue;
         var gap = '';
-        if (previous != null &&
-            p.locator.startsWith(PdfLocator.selectionPrefix)) {
-          // PDF chunks retain spaces in their raw text. Only a gap in
-          // offsets or actual whitespace separates adjacent runs.
-          final left = PdfLocator.decodeSelectionAnchor(previous.locator);
-          final right = PdfLocator.decodeSelectionAnchor(p.locator);
-          if (left == null ||
-              right == null ||
-              left.endOffset != right.startOffset ||
+        if (previous != null) {
+          final joined = _bridge(previous, p);
+          if (p.locator.startsWith('pdf-') && joined == null) {
+            // A crop and a native passage on the same page are independent.
+            tail = '';
+            window.clear();
+          } else if (joined?.text.length !=
+                  previous.text.length + p.text.length ||
               previous.text.trimRight() != previous.text ||
               p.text.trimLeft() != p.text) {
-            gap = ' ';
-          }
-        } else if (previous != null) {
-          final joined = _bridge(previous, p);
-          if (joined?.text.length != previous.text.length + p.text.length) {
             gap = ' ';
           }
         }
@@ -300,7 +420,12 @@ class PassageStore {
         final i = text.indexOf(needle);
         if (i >= 0) {
           if (found != null || text.indexOf(needle, i + 1) >= 0) return null;
-          found = window.firstWhere((r) => r.end > start + i).passage;
+          final at = start + i + offsetInNeedle;
+          final hit = window.firstWhere((r) => r.end > at);
+          found = target != null && at + target.length > hit.end
+              ? _withNext(key, hit.passage)
+              : hit.passage;
+          if (found == null) return null;
         }
         tail = text.substring(math.max(0, text.length - needle.length + 1));
         while (window.isNotEmpty && window.first.end <= offset - tail.length) {
@@ -340,11 +465,15 @@ class PassageStore {
     // Search-only ranges can span two existing index rows. Verify both
     // endpoints and the exact combined text before restoring such a citation.
     final bounds = _epubRange.firstMatch(locator);
-    if (row.isEmpty && bounds != null) {
-      final prefix = 'epubcfi(${bounds[1]}${bounds[2]}/';
-      final candidates = _db.select(
-          "SELECT * FROM passages WHERE book_key=? AND section=? AND instr(replace(locator, ',', ''),?)=1",
-          [key, _section(locator), prefix]);
+    final pdf = PdfLocator.decodeSelectionAnchor(locator) != null ||
+        PdfLocator.decodeOcrAnchor(locator) != null;
+    if (row.isEmpty && (bounds != null || pdf)) {
+      final candidates = bounds == null
+          ? _db.select('SELECT * FROM passages WHERE book_key=? AND section=?',
+              [key, _section(locator)])
+          : _db.select(
+              "SELECT * FROM passages WHERE book_key=? AND section=? AND instr(replace(locator, ',', ''),?)=1",
+              [key, _section(locator), 'epubcfi(${bounds[1]}${bounds[2]}/']);
       for (final item in candidates) {
         if (eligible != null && !eligible.contains(item['id'])) continue;
         final hit = _withNext(key, _passage(item), eligible: eligible);
@@ -587,7 +716,7 @@ class PassageStore {
       // Never attach a late response to a different book or a rebuilt index.
       final save = _db.prepare('''
         INSERT OR REPLACE INTO vectors(passage_id, model, embedding)
-        SELECT id, ?, ? FROM passages WHERE id = ? AND book_key = ?
+        SELECT id, ?, ? FROM passages WHERE id = ? AND book_key = ? AND locator = ? AND body = ?
       ''');
       try {
         for (var i = 0; i < passages.length; i++) {
@@ -595,8 +724,14 @@ class PassageStore {
           if (values == null || values.length != vectors.first.length) {
             throw ArgumentError('Invalid embedding');
           }
-          save.execute(
-              [model, values.buffer.asUint8List(), passages[i].id, key]);
+          save.execute([
+            model,
+            values.buffer.asUint8List(),
+            passages[i].id,
+            key,
+            passages[i].locator,
+            passages[i].text
+          ]);
         }
       } finally {
         save.dispose();
@@ -620,6 +755,42 @@ class PassageStore {
 
   static BookPassage? _bridge(BookPassage left, BookPassage right) {
     if (left.chapterId != right.chapterId) return null;
+    if (left.locator.startsWith('pdf-')) {
+      // A PDF hit may cross a chunk boundary, never a page or text layer.
+      final source = PdfLocator.decodeSelectionAnchor(left.locator);
+      final ocr = PdfLocator.decodeOcrAnchor(left.locator);
+      final String locator;
+      if (source != null) {
+        final next = PdfLocator.decodeSelectionAnchor(right.locator);
+        if (next == null ||
+            !source.isSinglePage ||
+            !next.isSinglePage ||
+            source.endPage != next.startPage ||
+            source.endOffset != next.startOffset) {
+          return null;
+        }
+        locator = PdfLocator.encodeSelectionAnchor(
+            startPage: source.startPage,
+            startOffset: source.startOffset,
+            endOffset: next.endOffset);
+      } else if (ocr != null) {
+        final next = PdfLocator.decodeOcrAnchor(right.locator);
+        if (next == null ||
+            ocr.page != next.page ||
+            ocr.partial != next.partial ||
+            ocr.end != next.start) return null;
+        locator = PdfLocator.encodeOcrAnchor(ocr.page, ocr.start, next.end,
+            partial: ocr.partial);
+      } else {
+        return null;
+      }
+      return BookPassage(
+          id: left.id,
+          chapterId: left.chapterId,
+          chapter: left.chapter,
+          text: left.text + right.text,
+          locator: locator);
+    }
     final a = _epubRange.firstMatch(left.locator);
     final b = _epubRange.firstMatch(right.locator);
     if (a == null || b == null) return null;
@@ -668,7 +839,7 @@ class PassageStore {
              substr(b.body, 1, ?) AS next_body, b.locator AS next_locator
       FROM passages a JOIN passages b ON b.id=a.id+1
       WHERE a.book_key=? AND b.book_key=a.book_key
-        AND a.locator LIKE 'epubcfi(%' AND a.chapter_id IS b.chapter_id
+        AND a.chapter_id IS b.chapter_id AND a.section=b.section
         AND instr(?, substr(a.body,-1))>0 AND instr(?, substr(b.body,1,1))>0
     ''', [edge, edge, key, chars, chars]);
     for (final row in rows) {

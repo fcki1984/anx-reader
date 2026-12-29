@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { compressionOptions, compressionTurn, requestCompression, saveCompression } from '../api/compaction';
-import { modelTargets, optionalChoices, taskDefault, supportsTaskEffort } from '../api/optionalModels';
+import { defaultLabel, modelTargets, optionalChoices, taskDefault, supportsTaskEffort } from '../api/optionalModels';
 import { memoryRequest, memorySettings, saveMemorySettings } from '../api/personalMemory';
 import type { AiProviderConfig, CloudServicesConfig, OptionalModels } from '../api/types';
 import { dependentUses, ModelRoutes, remainingModels } from '../components/ModelRoutes';
@@ -101,6 +101,18 @@ it('matches both model and provider, excludes invalid routes, and never derives 
     expect(optionalChoices(changed, 'webAgent')[0].label).not.toContain('上次选择');
     expect(conversationTools({ ...inactive, searchBook: true }, changed)).toContain('请重新选择');
   }
+});
+
+it('uses provider names only for ambiguous aliases and distinguishes unavailable and disabled defaults', () => {
+  const alternate = { ...agent, id: 'alternate', models: ['chat'] };
+  const labels = modelTargets([agent, alternate]).map((option) => option.label);
+  expect(labels).toEqual(['可选服务 (aux) · chat', 'analysis', '可选服务 (alternate) · chat']);
+  const describe = (taskDefaults: OptionalModels) =>
+    defaultLabel({ ...config, ai: { ...config.ai, taskDefaults } }, 'bookAgent');
+  expect(describe({})).toBe('未配置');
+  expect(describe({ bookAgent: null })).toBe('已停用');
+  expect(describe({ bookAgent: { ...route, id: 'retired' } })).toBe('模型不可用');
+  expect(describe({ bookAgent: route })).toBe('可选服务 · analysis');
 });
 
 it('keeps additional-book routing separate and requires an authorized text edition', () => {
@@ -259,7 +271,9 @@ it('uses no recent choice as a grant and keeps direct lookup explicit', async ()
   try {
     await act(async () => root.render(<Panel />));
     const input = document.querySelector('select')!;
-    expect(input.selectedOptions[0].textContent).toBe('跟随默认 · 可选服务 · analysis');
+    expect(input.selectedOptions[0].textContent).toBe('跟随默认');
+    expect(input.parentElement?.querySelector('[data-resolved-choice]')?.textContent).toBe('可选服务 · analysis');
+    expect([...input.options].filter((o) => o.textContent === '可选服务 · analysis')).toHaveLength(1);
     await choose(input, '同名模型 · chat');
     expect(input.value).toContain('https://other.invalid');
     await choose(input, '跟随默认');
@@ -340,7 +354,8 @@ it('all five saved routes share the same model editor and stop explicitly on rem
     for (const name of ['书内检索子代理', '联网搜索子代理', '智能追问', '自动记忆', '会话压缩']) {
       const field = (suffix: string) =>
         document.querySelector<HTMLSelectElement>('select[aria-label="' + name + suffix + '"]')!;
-      await choose(field('默认模型'), '可选服务 · analysis');
+      expect(field('默认模型').selectedOptions[0].textContent).toBe('未配置');
+      await choose(field('默认模型'), 'analysis');
       await choose(field('推理强度'), '高');
     }
     expect(Object.values(values)).toHaveLength(5);

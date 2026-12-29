@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
@@ -27,6 +28,14 @@ Future<void> applyBookshelfProposal(ToolProposal proposal) async {
   await bookDao.writeTransaction((txn) async {
     await proposal.check(txn);
     final now = DateTime.now().toIso8601String();
+    final previous = {
+      for (final g in plan.groups)
+        for (final b in g.books) b.previousGroupId,
+      for (final b in plan.ungroupedBooks) b.previousGroupId,
+    };
+    for (final id in previous.whereType<int>().where((id) => id > 0)) {
+      await FolderScope.remember(txn, id);
+    }
     Future<void> move(int book, int group) async {
       final count = await txn.update(BookDao.table, {'group_id': group},
           where: 'id = ? AND is_deleted = 0 AND deleted_at_ms IS NULL',
@@ -38,14 +47,15 @@ Future<void> applyBookshelfProposal(ToolProposal proposal) async {
       final name =
           (group.proposedName ?? group.currentName ?? 'New group').trim();
       if (group.createNew) {
-        await txn.insert('tb_groups', {
-          'id': group.groupId,
-          'name': name,
-          'parent_id': 0,
-          'is_deleted': 0,
-          'create_time': now,
-          'update_time': now
-        });
+        final row = (await txn.query('tb_books',
+                columns: ['file_path'],
+                where: 'id=?',
+                whereArgs: [group.books.first.bookId]))
+            .single;
+        final comic =
+            (row['file_path'] as String).toLowerCase().endsWith('.cbz');
+        await FolderScope.create(txn, name, comic ? 'comic' : 'book',
+            id: group.groupId);
       } else if (group.willRename && name.isNotEmpty) {
         await txn.update('tb_groups', {'name': name, 'update_time': now},
             where: 'id = ?', whereArgs: [group.groupId]);

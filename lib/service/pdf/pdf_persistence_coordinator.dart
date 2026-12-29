@@ -346,6 +346,7 @@ class PdfPersistenceCoordinator {
           entry.book.lastReadPosition = entry.lastReadPosition;
           entry.book.readingPercentage = entry.readingPercentage;
           entry.book.updateTime = entry.updateTime;
+          entry.book.lastReadAt = entry.updateTime;
           try {
             entry.onCommitted?.call();
           } catch (_) {}

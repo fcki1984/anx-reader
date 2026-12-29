@@ -7,7 +7,7 @@
 
 本分支基于 [Anx Reader](https://github.com/Anxcye/anx-reader)，支持 Android、Windows 和浏览器。
 
-[下载 Android 和 Windows 版](https://github.com/fcki1984/anx-reader/releases) · [部署和恢复云书库](deploy/cloud/README.md) · [2.1.0 验收记录](docs/reading-2.1-prebuild.md) · [2.1.1 开发核对](docs/reading-2.1.1-verification.md) · [2.1.2 网页体验核对](docs/reading-2.1-web-polish.md)
+[下载 Android 和 Windows 版](https://github.com/fcki1984/anx-reader/releases) · [部署和恢复云书库](deploy/cloud/README.md) · [2.1.0 验收记录](docs/reading-2.1-prebuild.md) · [2.1.1 开发核对](docs/reading-2.1.1-verification.md) · [2.1.2 网页体验核对](docs/reading-2.1-web-polish.md) · [2.1.3 开发与验收记录](docs/reading-2.1.3-verification.md)
 
 1. **单机阅读**　选择版本号为 2.1.x 的安装包。多数 Android 手机用 `arm64-v8a`，不确定时用 `universal`。Windows 提供 EXE 安装包和 ZIP 便携版。本机书库无需账号。
 2. **跨端续读**　部署带密码的单用户 Anx Cloud，浏览器打开自建站点。客户端进入「设置 → 同步 → 连接云书库」，输入 HTTPS 站点地址、密码和设备名，点「查看云书库」。核对后选「下次启动打开云书库」，完全退出并重开。首版网页使用简体中文，客户端可切换界面语言。

@@ -94,7 +94,7 @@ it('never sends the archive or local sources, skips ineligible turns, and blocks
 it('separates permissions, provenance and usage between libraries and restore generations', async () => {
   let libraryId = 'a',
     generation = 'one';
-  vi.stubGlobal('fetch', async () => Response.json({ libraryId, generation }));
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation }));
   await api.me();
   saveMemorySettings(enabled);
   reportMemory('s', { ids: ['11'], usage: { inputTokens: 3, outputTokens: 4 } });

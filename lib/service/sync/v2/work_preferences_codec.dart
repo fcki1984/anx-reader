@@ -69,6 +69,7 @@ abstract final class WorkPreferencesCodec {
     'writingMode',
     'textAlignment',
     'useBookStyles',
+    'epubIsolatedExercises',
     'readingInfo',
     'readingRules',
     'codeHighlightTheme',

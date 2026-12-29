@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Archive, Copy, Download, Pin, Search, Trash2 } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { Copy, Download, Pin, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { aiTabChoice, rememberAiTab } from '../api/sessionChoice';
+import { deleteChatDrafts } from '../api/useChatDraft';
+import { forgetToolPermissions } from './ToolPermissions';
 import { api, libraryStorageKey } from '../api/client';
 import { visibleMessages } from '../api/context';
 import type { AiChatMessage, AiSession, CloudBook, CloudServicesConfig } from '../api/types';
@@ -77,11 +81,41 @@ function chapters(session: AiSession) {
   ];
 }
 
+export function ChatSessionSettings() {
+  const navigate = useNavigate();
+  const history = useQuery({
+    queryKey: ['aiSessions'],
+    queryFn: () => api.listAiSessions({ archived: true }),
+  });
+  const books = useQuery({ queryKey: ['books'], queryFn: () => api.listBooks() });
+  const config = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
+  return (
+    <section className="anx-panel flex min-h-0 flex-col pt-3">
+      <ChatSessionList
+        history={history}
+        books={books.data?.books ?? []}
+        management
+        activeSessionId=""
+        config={config.data}
+        busy={false}
+        onSelect={(session) => navigate('/ai?session=' + encodeURIComponent(session.id))}
+        onRemoved={(ids) => {
+          deleteChatDrafts(ids);
+          forgetToolPermissions(ids);
+          const last = aiTabChoice();
+          if (ids.includes(last.id)) rememberAiTab('', last.bookKey);
+        }}
+      />
+    </section>
+  );
+}
+
 export function ChatSessionList({
   history,
   books,
   scopedBookKey,
   activeSessionId,
+  management = false,
   activeRevision,
   tip,
   pinnedLabels,
@@ -95,6 +129,7 @@ export function ChatSessionList({
   books: BookLabel[];
   scopedBookKey?: string;
   activeSessionId: string;
+  management?: boolean;
   activeRevision?: number;
   tip?: number;
   pinnedLabels?: string[];
@@ -235,7 +270,7 @@ export function ChatSessionList({
           sessions={matchingSessions}
           filter={tagFilter}
           onFilter={setTagFilter}
-          allowClear={!scopedBook && filter === 'all' && !tagFilter && !searchText.trim()}
+          allowClear={management && !scopedBook && filter === 'all' && !tagFilter && !searchText.trim()}
           busy={busy || history.isFetching || history.isError || mutating}
           onRemoved={onRemoved}
         />
@@ -259,7 +294,7 @@ export function ChatSessionList({
           '正在读取对话…'
         ) : filteredSessions.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12.5px] opacity-60">
-            暂无匹配对话，点击「新对话」开始提问
+            暂无匹配对话{!management && !scopedBook && '，点击「新对话」开始提问'}
           </div>
         ) : (
           filteredSessions.map((s) => {
@@ -283,7 +318,7 @@ export function ChatSessionList({
                   borderColor: active ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
                 }}
               >
-                <div className="flex items-start justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-1.5">
                   <button
                     type="button"
                     aria-current={active}
@@ -292,54 +327,19 @@ export function ChatSessionList({
                     {s.pinned && <Pin size={11} className="mr-1 inline" />}
                     {title}
                   </button>
-                  {scopedBook ? (
-                    <button
-                      type="button"
-                      className="shrink-0 rounded px-2 text-xs underline"
-                      aria-label={'管理会话 ' + title}
-                      aria-expanded={expanded === s.id}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setStatus('');
-                        setExpanded(expanded === s.id ? '' : s.id);
-                      }}
-                    >
-                      {expanded === s.id ? '收起' : '更多'}
-                    </button>
-                  ) : (
-                    <div
-                      onClick={(event) => event.stopPropagation()}
-                      className="flex shrink-0 items-center gap-0.5 md:opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-                    >
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        title={pin}
-                        onClick={() => save.mutate({ ...s, pinned: !s.pinned })}
-                        className="rounded p-1 hover:bg-black/10"
-                      >
-                        <Pin size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        title={s.archived ? '取消归档' : '归档'}
-                        onClick={() => save.mutate({ ...s, archived: !s.archived })}
-                        className="rounded p-1 hover:bg-black/10"
-                      >
-                        <Archive size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        title="删除"
-                        onClick={removeSession}
-                        className="rounded p-1 text-red-500 hover:bg-red-500/10"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    className="min-h-8 shrink-0 rounded px-2 text-xs underline"
+                    aria-label={'管理会话 ' + title}
+                    aria-expanded={expanded === s.id}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setStatus('');
+                      setExpanded(expanded === s.id ? '' : s.id);
+                    }}
+                  >
+                    {expanded === s.id ? '收起' : '更多'}
+                  </button>
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-[11px] opacity-70">
                   <span className="truncate">
@@ -354,9 +354,9 @@ export function ChatSessionList({
                     {chatTags(s).join(' · ') || s.messages.filter((m) => !m.internal).length + ' 条'}
                   </span>
                 </div>
-                {scopedBook && expanded === s.id && (
+                {expanded === s.id && (
                   <div
-                    className="mt-2 flex cursor-default flex-wrap items-center gap-x-3 gap-y-2 text-sm"
+                    className="mt-2 flex cursor-default flex-wrap items-center gap-x-3 gap-y-2 text-sm [&>button]:min-h-9"
                     onClick={(event) => event.stopPropagation()}
                   >
                     {stale && <small role="alert">会话已更新，请点击标题重新打开。</small>}
@@ -367,15 +367,26 @@ export function ChatSessionList({
                     >
                       {pin}
                     </button>
-                    <SessionDetails
-                      session={s}
-                      config={config}
-                      tip={active ? tip ?? s.activeTip : s.activeTip}
-                      pinnedLabels={active ? (pinnedLabels ?? []) : []}
-                      disabled={busy || stale || mutating}
-                      onSave={(next) => save.mutateAsync(next)}
-                      onRevision={(seq) => onUpdated?.(s, seq)}
-                    />
+                    {!scopedBook && (
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => save.mutate({ ...s, archived: !s.archived })}
+                      >
+                        {s.archived ? '取消归档' : '归档'}
+                      </button>
+                    )}
+                    {(scopedBook || management) && (
+                      <SessionDetails
+                        session={s}
+                        config={config}
+                        tip={active ? (tip ?? s.activeTip) : s.activeTip}
+                        pinnedLabels={active ? (pinnedLabels ?? []) : []}
+                        disabled={busy || stale || mutating}
+                        onSave={(next) => save.mutateAsync(next)}
+                        onRevision={(seq) => onUpdated?.(s, seq)}
+                      />
+                    )}
                     <button
                       type="button"
                       disabled={disabled}
@@ -384,13 +395,15 @@ export function ChatSessionList({
                     >
                       删除
                     </button>
-                    <SessionExports
-                      session={s}
-                      book={book}
-                      path={visibleMessages(s.messages, active ? tip : s.activeTip)}
-                      disabled={stale || busy}
-                      onStatus={setStatus}
-                    />
+                    {(scopedBook || management) && (
+                      <SessionExports
+                        session={s}
+                        book={book}
+                        path={visibleMessages(s.messages, active ? tip : s.activeTip)}
+                        disabled={stale || busy}
+                        onStatus={setStatus}
+                      />
+                    )}
                   </div>
                 )}
               </div>

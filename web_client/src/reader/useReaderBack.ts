@@ -18,6 +18,12 @@ export function useReaderBack(...layers: Layer[]) {
       if (dialog.requestClose) dialog.requestClose();
       else dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
     } else {
+      const menu = document.querySelector<HTMLDetailsElement>('details.anx-chat-menu[open]');
+      if (menu) {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+        return;
+      }
       const field = document.activeElement;
       if (field instanceof HTMLTextAreaElement &&
           field.closest(':is([data-reader-overlay="sheet"], [data-reader-discussion])[data-keyboard="true"]')) {
@@ -28,7 +34,9 @@ export function useReaderBack(...layers: Layer[]) {
 
   useLayoutEffect(() => {
     close.current = layers.find((layer) => typeof layer === 'function');
-    if (leaving.current) return;
+    // A settings link overlays the existing reader without unmounting it.
+    // The router owns that entry until the user gets back to this book.
+    if (leaving.current || history.state?.usr?.chatReturn) return;
     if (close.current && !history.state?.anxReaderLayer) {
       history.pushState({ ...history.state, anxReaderLayer: true }, '');
     } else if (!close.current && history.state?.anxReaderLayer) {
@@ -41,7 +49,7 @@ export function useReaderBack(...layers: Layer[]) {
   useLayoutEffect(() => {
     const pop = (event: PopStateEvent) => {
       if (leaving.current) leaving.current = false;
-      else if (!event.state?.anxReaderLayer && close.current) dismiss();
+      else if (!event.state?.anxReaderLayer && !event.state?.usr?.chatReturn && close.current) dismiss();
       refresh();
     };
     const escape = (event: KeyboardEvent) => {

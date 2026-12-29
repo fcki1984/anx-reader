@@ -46,13 +46,8 @@ export function TurnActions({
   const missing = (question?.images?.length ?? 0) > 1 || !!question?.missingImage;
   const retry = picture ? '连同原图重新生成' : canEdit ? '重新发送' : '重新生成';
   const retryable = canEdit && last && retryQuestion === message.id;
-  const showActions = retryable || !!message.interruption || editing || warning;
   return (
-    <div
-      className={
-        'flex flex-wrap items-center justify-end gap-2 text-xs ' + (showActions ? '' : 'anx-message-actions')
-      }
-    >
+    <>
       {message.content && (
         <button
           type="button"
@@ -94,7 +89,7 @@ export function TurnActions({
       {canEdit && (
         <button
           type="button"
-          className="grid size-8 place-items-center"
+          className="flex items-center gap-1"
           aria-label="编辑并重发"
           title="编辑并重发"
           disabled={disabled}
@@ -104,6 +99,7 @@ export function TurnActions({
           }}
         >
           <Pencil size={15} />
+          编辑并重发
         </button>
       )}
       {editing && (
@@ -170,6 +166,6 @@ export function TurnActions({
           </div>
         </ReferenceDialog>
       )}
-    </div>
+    </>
   );
 }

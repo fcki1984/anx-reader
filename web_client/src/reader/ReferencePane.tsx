@@ -9,18 +9,20 @@ import { MarkSwatches } from './MarkSwatches';
 import { useReadingMarks } from './useReadingMarks';
 import { pageTap } from './readingPreferences';
 import { ReadingInfoBars } from './ReadingInfo';
-import { useImperativeHandle, type Ref, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, type Ref, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronRight, List, Search, X } from 'lucide-react';
 import { api, bookFileUrl, libraryStorageKey } from '../api/client';
-import type { CloudBook, ReadingDataItem } from '../api/types';
+import type { CloudBook } from '../api/types';
 import { usePendingThoughts } from './usePendingThoughts';
 import { toFoliateAnnotations, useEpubAnnotations } from './useEpubAnnotations';
 import { ReferenceDialog } from './ReferenceDialog';
 import { ThoughtReference, type OpenReference } from './ThoughtReference';
 import { parseReference, notePassage, stagePassage, type NoteReference } from './noteReference';
 import { useAnxTheme } from '../theme/ThemeContext';
-import { displayEdits } from './displayRules';
+import { useReaderRules } from './useReaderRules';
+import { useKnownBookFile } from './bookFile';
+import { frameStarted, OpeningStatus } from './OpeningStatus';
 import { outlineTree, type Outline } from './epubOutline';
 import { useEpubLocation } from './useEpubLocation';
 import {
@@ -31,7 +33,6 @@ import {
 } from './foliateBridge';
 import { buildReaderFrameUrl, toFoliateStylePayload, type ReaderStyleConfig } from './readerStyle';
 import { availableEpub, referencePosition, sameEdition } from './referencePosition';
-import type { DisplayRule } from './replaceNodes';
 
 const control = 'grid size-10 shrink-0 place-items-center rounded-full hover:bg-black/5 disabled:opacity-40';
 const row = 'w-full rounded-xl p-3 text-left hover:bg-black/5 disabled:opacity-60';
@@ -130,12 +131,9 @@ type ReferenceProps = {
   fallback: string;
   cfg: ReaderStyleConfig;
   fontUrl: string;
-  rules: () => Promise<ReadingDataItem<DisplayRule>[]>;
   // Same edition: null explicitly restores the publisher's table of contents.
   // Other books and standalone previews read their own saved outline.
   sharedOutline?: Outline | null;
-  ruleRevision?: number;
-  onRefresh?: (target: string | null) => void;
   onActivity?: () => void;
   onChange: () => void;
   onBack: () => void;
@@ -149,19 +147,30 @@ export function ReferencePane(props: ReferenceProps) {
   // The pane is keyed by edition and source. Keep its own deliberate location
   // across rule reloads even if the browser cannot store a reference cursor.
   const anchor = useRef('');
+  const replacements = useReaderRules(props.book.bookKey);
+  const retry = () => setRevision((v) => v + 1);
+  const [started, setStarted] = useState(replacements.ready);
+  useLayoutEffect(() => { if (replacements.ready) setStarted(true); }, [replacements.ready]);
+  if (!started) return (
+    <section className="relative min-h-0 min-w-0 flex-1">
+      <OpeningStatus stage="正在读取参考书替换规则…" retry={() => void replacements.retry()}
+        exit={{ label: '关闭参考书', leave: props.onClose }} />
+    </section>
+  );
   return (
     <ReferenceReader
-      key={props.ruleRevision ?? revision}
+      key={JSON.stringify([replacements.signature, revision])}
       {...props}
       anchor={anchor}
-      onRefresh={props.onRefresh ?? (() => setRevision((value) => value + 1))}
+      replacements={replacements}
+      retry={retry}
     />
   );
 }
 
 function ReferenceReader({
   anchor,
-  onRefresh,
+  retry,
   sharedOutline,
   inert,
   book,
@@ -170,14 +179,23 @@ function ReferenceReader({
   fallback,
   cfg,
   fontUrl,
-  rules,
+  replacements,
   onActivity,
   onChange,
   onBack,
   backRef,
   onClose,
   onContinue,
-}: ReferenceProps & { anchor: RefObject<string> }) {
+}: ReferenceProps & {
+  anchor: RefObject<string>;
+  replacements: ReturnType<typeof useReaderRules>;
+  retry: () => void;
+}) {
+  const opening = useKnownBookFile(book);
+  const { rules } = replacements;
+  const openingFont = useRef({ fontName: cfg.fontName, fontPath: fontUrl });
+  openingFont.current = { fontName: cfg.fontName, fontPath: fontUrl };
+  const [stage, setStage] = useState('正在打开参考书…');
   const [passage] = useState(() => (anchor.current ? undefined : initialPassage));
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<FoliateBridge | null>(null);
@@ -238,6 +256,8 @@ function ReferenceReader({
     const initialCfi = passage?.cfi || anchor.current || cursor.read(fallback);
     const url = buildReaderFrameUrl({
       bookUrl: bookFileUrl(book),
+      hostFile: true,
+      replaceText: replacements.replaceText,
       initialCfi,
       frameToken: token,
       stylePayload: { ...style, customCSS: '', fontPath: '' },
@@ -248,8 +268,10 @@ function ReferenceReader({
   const outline = sharedOutline === undefined ? source.outline : sharedOutline ?? undefined;
   const [location, relocate] = useEpubLocation(bridge, ready, outline, setError);
   const checkingPassage = useRef(!!passage);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, source.token, {
+      onOpenBookFile: () => opening.take(book, () => openingFont.current),
+      onOpeningStage: setStage,
       onLoadEnd: ({ initialTarget }) => {
         if (passage) {
           // Keep the quote out of request URLs. Reject a stale range even when
@@ -274,7 +296,7 @@ function ReferenceReader({
         }
         setReady(true);
       },
-      onFrameError: () => setError('无法打开参考书，请换一本书或稍后再试。'),
+      onFrameError: ({ message }) => { opening.drop(); setError(message); },
       onRelocated: (loc) => {
         // A passive relocation is not proof of a quoted passage. A failed
         // verification must still be checked after a rule reload.
@@ -313,7 +335,7 @@ function ReferenceReader({
       onFootnote: (open) => {
         footnote.current = open;
       },
-      onReplaceChapterText: async (input) => displayEdits(input, await rules(), book.bookKey),
+      onReplaceChapterText: replacements.edit,
       onClick: ({ x, y }) => {
         if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
         const action = pageTap(tapConfig.current, x, y);
@@ -337,7 +359,7 @@ function ReferenceReader({
       bridge.current = null;
       reader.dispose();
     };
-  }, [source, rules, book.bookKey, onBack, notesRef, passage, onActivity, anchor, relocate]);
+  }, [source, opening, book.bookKey, onBack, notesRef, passage, onActivity, anchor, relocate]);
 
   useEffect(() => {
     if (!ready) return;
@@ -422,16 +444,23 @@ function ReferenceReader({
           <X size={19} />
         </button>
       </div>
-      {(error || marks.error) && (
+      {ready && (error || marks.error) && (
         <div role="alert" className="p-2 text-sm">
           {error || marks.error}
         </div>
       )}
-      {!ready && !error && <span className="absolute inset-x-0 top-1/2 text-center">正在打开参考书…</span>}
       <div className="relative min-h-0 flex-1" style={{ color: String(style.fontColor) }}>
+        {!ready && <OpeningStatus stage={stage} error={error} retry={retry}
+          exit={{ label: '关闭参考书', leave: onClose }} />}
         <iframe
           ref={frame}
           src={source.url}
+          onLoad={(event) => {
+            if (!frameStarted(event.currentTarget)) {
+              opening.drop();
+              setError('未能加载阅读器，请检查连接后重试。');
+            }
+          }}
           title={'参考 · ' + book.title}
           className="h-full w-full border-0"
         />
@@ -524,7 +553,6 @@ function ReferenceReader({
               bookKey={book.bookKey}
               bridge={bridge.current}
               selection={replacement}
-              onRefresh={onRefresh}
             />
           </div>
         </ReferenceDialog>

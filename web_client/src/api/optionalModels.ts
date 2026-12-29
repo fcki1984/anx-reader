@@ -14,14 +14,40 @@ function usableProvider(provider: AiProviderConfig) {
   }
 }
 
+// A provider is useful only when the same model name is available from
+// more than one place. Equal display names still need a distinct identifier.
+export function describeModels(providers: AiProviderConfig[]) {
+  const names = new Map<string, Set<string>>();
+  const ids = new Map<string, Set<string>>();
+  for (const p of providers) {
+    for (const model of [p.model, ...(p.models ?? [])]) {
+      if (!model?.trim()) continue;
+      if (!names.has(model)) names.set(model, new Set());
+      names.get(model)!.add(p.id);
+      const key = JSON.stringify([p.name, model]);
+      if (!ids.has(key)) ids.set(key, new Set());
+      ids.get(key)!.add(p.id);
+    }
+  }
+  return (provider: AiProviderConfig, model: string) => {
+    if ((names.get(model)?.size ?? 0) <= 1) return model;
+    const duplicate = (ids.get(JSON.stringify([provider.name, model]))?.size ?? 0) > 1;
+    return (
+      (duplicate ? provider.name + ' (' + provider.id + ')' : provider.name || provider.id) + ' · ' + model
+    );
+  };
+}
+
 export function modelTargets(providers: AiProviderConfig[]) {
-  return providers.filter(usableProvider).flatMap((p) =>
+  const available = providers.filter(usableProvider);
+  const describe = describeModels(available);
+  return available.flatMap((p) =>
     [...new Set([p.model, ...(p.models ?? [])])]
       .filter((model) => model?.trim())
       .map((model) => {
         const protocol = p.modelProtocols?.[model] ?? p.protocol;
         return {
-          label: p.name + ' · ' + model,
+          label: describe(p, model),
           id: JSON.stringify([p.id, model]),
           target: JSON.stringify([p.baseUrl, protocol]),
           route: JSON.stringify([p.id, model, p.baseUrl, protocol]),
@@ -71,5 +97,8 @@ export function taskDefault(config: CloudServicesConfig | undefined, task: Optio
 
 export function defaultLabel(config: CloudServicesConfig | undefined, task: OptionalTask) {
   const model = taskDefault(config, task);
-  return model?.label ?? (config?.ai?.taskDefaults?.[task] ? '模型不可用' : '未指定');
+  return (
+    model?.label ??
+    (config?.ai?.taskDefaults?.[task] ? '模型不可用' : hasTaskDefault(config, task) ? '已停用' : '未配置')
+  );
 }

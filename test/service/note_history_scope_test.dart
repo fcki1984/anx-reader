@@ -133,7 +133,7 @@ void main() {
       'registered tools respect book_id and legacy bookId for identical titles and terms',
       () async {
     expect(a, isNot(b));
-    final ctx = context(null);
+    final ctx = context(null, query: '查找 #$a 的同词');
     final lookup = notesSearchToolDefinition.build(ctx);
     final times = readingHistoryToolDefinition.build(ctx);
     for (final key in ['book_id', 'bookId']) {
@@ -147,6 +147,68 @@ void main() {
       expect(historyResponse['data']['records'].single['bookId'], a);
       expect(historyResponse['data']['totalSeconds'], 60);
     }
+  });
+
+  test('a model cannot invent an unattached book for notes or reading history',
+      () async {
+    for (final request in [
+      '查找同词',
+      '查找“#$a”',
+      '只查书号 $b',
+      '查找“《同名》 #$a”',
+      '查找同名的笔记'
+    ]) {
+      final ctx = context(null, query: request);
+      final n = notes(ctx), h = history(ctx);
+      await expectLater(n.run(n.parseInput({'book_id': a})), throwsStateError,
+          reason: request);
+      await expectLater(h.run(h.parseInput({'book_id': a})), throwsStateError,
+          reason: request);
+    }
+    final ctx = context(null, query: '查找書號 $a 的同词');
+    final n = notes(ctx), h = history(ctx);
+    expect(
+        (await n.run(n.parseInput({'book_id': a})))['total'], greaterThan(0));
+    expect((await h.run(h.parseInput({'book_id': a})))['totalSeconds'], 122);
+  });
+
+  test('a denied library search cannot be retried with a different book ID',
+      () async {
+    for (final request in [
+      '不要查全库，只查《甲》的笔记和时长',
+      '不要查 #$a，只查 #$b',
+      '不要查 #777，#$a，只查 #$b',
+      'Do not search #777, #$a or #888. Only search #$b.',
+      '排除《甲》，《同名》，只查《乙》',
+      '之前查全库，这次只查 #$b',
+      '查全库，但排除 #$a',
+      '查全库，但排除《同名》',
+      '不要查《同名》，只查《另一册》',
+      '不要查全库，只查 #$b',
+      'Do not search #$a, just #$b',
+      '不要查全部书，只查书号 $b 的笔记',
+      '別查全部書，只看 #$b',
+      'Do not search my whole library, just #$b',
+      'Not all my books. Only #$b',
+      "Don't look across books, just #$b",
+    ]) {
+      final ctx = context(null, query: request);
+      final n = notes(ctx), h = history(ctx);
+      for (final args in [
+        {'book_id': a},
+        {'scope': 'library'}
+      ]) {
+        await expectLater(n.run(n.parseInput(args)), throwsStateError,
+            reason: request);
+        await expectLater(h.run(h.parseInput(args)), throwsStateError,
+            reason: request);
+      }
+    }
+    final ctx = context(null, query: '不要查全库，只看书号 $b');
+    final n = notes(ctx), h = history(ctx);
+    expect(
+        (await n.run(n.parseInput({'book_id': b})))['total'], greaterThan(0));
+    expect((await h.run(h.parseInput({'book_id': b})))['totalSeconds'], 60);
   });
 
   test('empty, conflicting or unknown targets never widen a query', () async {
@@ -522,7 +584,7 @@ void main() {
             page['results'][c.number - 1]['bookId']);
       }
     }
-    final outside = notes(context(null));
+    final outside = notes(context(null, query: '查找 #$b 的笔记'));
     final result = await outside
         .run(outside.parseInput({'book_id': b, 'keyword': '同一句相同原文'}));
     expect(result['results'].single['citation'], 1);
@@ -548,7 +610,8 @@ void main() {
         .copyWith(id: -1, title: '可移植的书', filePath: 'portable.epub'));
     final original = await copy();
     final own = await post(original, '设备间不应附带正文');
-    final n = notes(context(null), confirm: (_) async => true);
+    final n =
+        notes(context(null, query: '查找可移植的书的想法'), confirm: (_) async => true);
     final raw =
         await n.run(n.parseInput({'book_id': original, 'kind': 'thoughts'}));
     expect(raw['results'].single['citation'], 1);
@@ -566,7 +629,8 @@ void main() {
     expect(c.matchesNote(onDevice), true);
     await path.delete();
     expect(await resolveNoteSource(c.source!), isNull);
-    final missing = notes(context(null), confirm: (_) async => true);
+    final missing = notes(context(null, query: '查找书号 $duplicate 的想法'),
+        confirm: (_) async => true);
     final unnumbered = await missing
         .run(missing.parseInput({'kind': 'thoughts', 'book_id': duplicate}));
     expect(unnumbered['uncited'], 1);

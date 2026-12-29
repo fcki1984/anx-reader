@@ -256,7 +256,13 @@ class ReadingDataStore {
           } else {
             final v = jsonDecode(e.value!);
             final tags = List<String>.from(v['tags']);
-            await (old?.copyWith(text: v['text'], tags: tags) ??
+            // Permission is local to the reviewed text and its matching
+            // rules. A replay is harmless. A remote edit needs fresh consent.
+            if (old != null &&
+                _memory(old) == jsonEncode({'text': v['text'], 'tags': tags})) {
+              continue;
+            }
+            await (old?.copyWith(text: v['text'], tags: tags, enabled: false) ??
                     PersonalMemory(e.key, v['text'], tags, false, null))
                 .save();
           }

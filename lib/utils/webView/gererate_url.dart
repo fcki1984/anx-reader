@@ -20,7 +20,6 @@ String generateUrl(
   bool? importing,
   bool isDarkMode = false,
   bool replaceText = false,
-  bool allowBookScripts = false,
   bool reduceMotion = false,
   double navigationInset = 0,
 }) {
@@ -101,7 +100,7 @@ String generateUrl(
     'bgimgBlur': Prefs().bgimg.blur,
     'bgimgOpacity': Prefs().bgimg.opacity,
     'bgimgFit': Prefs().bgimgFit.code,
-    'allowScript': allowBookScripts && importing != true,
+    'allowScript': false,
     'customCSS': Prefs().customCSS,
     'customCSSEnabled': Prefs().customCSSEnabled,
     'useBookStyles': Prefs().useBookStyles,

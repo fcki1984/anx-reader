@@ -6,6 +6,7 @@ RUN pnpm install --frozen-lockfile
 COPY assets/images/bgimg /src/assets/images/bgimg
 COPY assets/images/book_share /src/assets/images/book_share
 COPY assets/fonts/SourceHanSerifSC-Regular.otf /src/assets/fonts/SourceHanSerifSC-Regular.otf
+COPY assets/foliate-js/src /src/assets/foliate-js/src
 COPY web_client/ ./
 RUN pnpm build
 

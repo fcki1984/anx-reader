@@ -66,7 +66,7 @@ async function chat(session: AiSession = saved, services = config('vision')) {
   client.setQueryData(['servicesConfig'], services);
   const picture = () => target.querySelector<HTMLImageElement>('img[alt="待发送的图片"]');
   const input = () => target.querySelector<HTMLTextAreaElement>('textarea')!;
-  const visibleModel = () => picker().selectedOptions[0]?.textContent;
+  const visibleModel = () => picker().parentElement?.querySelector('[data-resolved-choice]')?.textContent;
   const send = () => target.querySelector<HTMLButtonElement>('button[data-testid$="-send-btn"]')!;
   async function until(ready: () => boolean) {
     for (let n = 0; n < 60 && !ready(); n++)
@@ -559,9 +559,12 @@ for (const where of ['reader', 'library'] as const) {
     try {
       await view.open(where);
       expect(view.picker().value).toBe('');
-      expect(view.visibleModel()).toContain('current-scene');
+      expect(view.visibleModel()).toBe('current-scene');
+      expect([...view.picker().options].map((o) => o.textContent)).toEqual([
+        '跟随默认', 'provider-default', 'picked', 'current-scene',
+      ]);
       await view.choose('["site","picked"]');
-      expect(view.visibleModel()).toBe('合成服务 · picked');
+      expect(view.visibleModel()).toBe('picked');
       await view.choose('');
       await view.type('跟随场景');
       await view.submit();
@@ -599,6 +602,25 @@ for (const where of ['reader', 'library'] as const) {
       expect(view.stream.mock.calls[0][0].chatTarget).toBe(
         '["site","vision","https://changed.invalid","openai"]',
       );
+    } finally {
+      await view.close();
+    }
+  });
+
+  it(`${where} checks a recorded endpoint before inferring an old exact scene match`, async () => {
+    const services = config('vision');
+    services.ai.providers[0] = { ...services.ai.providers[0], endpointTag: 'new' };
+    const view = await chat({ ...saved, serviceId: 'site', model: 'vision', modelEndpoint: 'old:openai' }, services);
+    try {
+      await view.open(where);
+      expect(view.picker().value).toBe('unavailable');
+      await view.type('保留输入');
+      expect(view.send().disabled).toBe(true);
+      await view.choose('');
+      expect(view.picker().value).toBe('');
+      expect(view.input().value).toBe('保留输入');
+      expect(view.save).not.toHaveBeenCalled();
+      expect(view.stream).not.toHaveBeenCalled();
     } finally {
       await view.close();
     }
@@ -663,6 +685,7 @@ for (const where of ['reader', 'library'] as const) {
         await view.open(where);
         await view.type('保留输入');
         expect(view.picker().value).toBe('unavailable');
+        expect(view.visibleModel()).toContain('服务地址或协议已变化');
         expect(view.send().disabled).toBe(true);
         expect(view.save).not.toHaveBeenCalled();
         await view.choose('["site","vision"]');
@@ -672,6 +695,38 @@ for (const where of ['reader', 'library'] as const) {
       } finally {
         await view.close();
       }
+    }
+  });
+
+  it(`${where} can remove an unsupported first-turn attachment without losing the text`, async () => {
+    const view = await chat(saved, config('gpt-4'));
+    try {
+      await view.open(where);
+      await act(async () => {
+        if (where === 'library') view.target.querySelector<HTMLButtonElement>('[data-testid="ai-new-session-btn"]')!.click();
+        else {
+          const picker = view.target.querySelector<HTMLSelectElement>('[aria-label="本书对话"]')!;
+          picker.value = '';
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      await view.type('首轮正文');
+      await view.pick();
+      await view.submit();
+      const alert = view.target.querySelector('div[role="alert"]')!;
+      expect(alert.closest('details')).toBeNull();
+      expect(alert.textContent).toContain('当前模型无法处理图片');
+      expect(alert.querySelector('a')?.getAttribute('href')).toBe('/settings?section=ai&item=models');
+      expect(view.save).not.toHaveBeenCalled();
+      expect(view.stream).not.toHaveBeenCalled();
+      expect(view.target.querySelector('[data-chat-row]')).toBeNull();
+      await act(async () => alert.querySelector('button')!.click());
+      expect(view.picture()).toBeNull();
+      expect(view.input().value).toBe('首轮正文');
+      expect(alert.isConnected).toBe(false);
+      expect(view.save).not.toHaveBeenCalled();
+    } finally {
+      await view.close();
     }
   });
 

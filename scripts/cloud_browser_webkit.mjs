@@ -107,6 +107,36 @@ try {
     executablePath: useChrome ? process.env.CHROME : process.env.WEBKIT,
   });
   console.log(useChrome ? 'Chromium' : 'WebKit', browser.version(), process.platform, 'AOT loopback');
+  // This fallback lives outside the JS and CSS it protects. Exercise the
+  // actual hashed entry files, including a failed stylesheet with working JS.
+  for (const blocked of [['js'], ['css'], ['js', 'css']]) {
+    const startup = await browser.newContext({ baseURL: base, serviceWorkers: 'block' });
+    const aborted = new Set();
+    let recover = false;
+    let checks = 0;
+    await startup.route('**/*', (route) => {
+      const { origin, pathname } = new URL(route.request().url());
+      if (origin !== base) return route.abort();
+      const ext = pathname.match(/^\/assets\/index-[^/]+\.(js|css)$/)?.[1];
+      if (!recover && blocked.includes(ext)) {
+        aborted.add(ext);
+        return route.abort('connectionreset');
+      }
+      if (pathname === '/api/auth/me') checks++;
+      return route.continue();
+    });
+    const entry = await startup.newPage();
+    await entry.goto('/');
+    await entry.locator('#anx-boot-failed').waitFor();
+    assert.deepEqual(aborted, new Set(blocked));
+    assert.equal(checks, 0, 'Unstyled or broken entry must not query private data');
+    recover = true;
+    await entry.getByRole('button', { name: '重新加载', exact: true }).click();
+    await entry.locator('#cloud-password').waitFor();
+    assert.equal(checks, 1);
+    await startup.close();
+  }
+  console.log('PASS broken entry JS, CSS and both show a working reload button');
   const book = '/api/books/' + key;
   const read = '/read/' + key;
   let headers, prefix;
@@ -136,7 +166,7 @@ try {
     page = await context.newPage();
     await page.goto('/');
     await page
-      .locator('input[type=password]')
+      .locator('#cloud-password')
       .fill(password)
       .catch(() => {
         throw Error('Temporary login failed');
@@ -283,6 +313,21 @@ try {
   await page.waitForFunction(comicVisible, [2, 400]);
   await shot('05-comic');
   console.log('PASS CBZ decoded, paged, saved and restored');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/settings');
+  const logout = page.getByRole('button', { name: '退出登录', exact: true });
+  await logout.waitFor();
+  offline = true;
+  await logout.click();
+  await page.getByRole('alert').filter({ hasText: '未能确认退出' }).waitFor();
+  assert((await get('/api/auth/me')).libraryId, 'Failed logout must leave the session usable');
+  await shot('06-logout-offline');
+  offline = false;
+  await logout.click();
+  await page.locator('#cloud-password').waitFor();
+  authenticated = false;
+  assert.equal((await page.request.get('/api/auth/me', { headers })).status(), 401);
+  console.log('PASS narrow settings exposes a failed logout and recovers on explicit retry');
 } catch (error) {
   if (authenticated && !page?.isClosed()) await shot('failure').catch(() => {});
   throw error;

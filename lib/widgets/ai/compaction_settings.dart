@@ -153,7 +153,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
               in _providers.where((p) => p.enabled && CloudAi.available(p)))
             for (final model in provider.availableModels)
               AiRoute(providerId: provider.id, model: model):
-                  '${provider.title} · $model',
+                  aiModelLabel(_providers, provider, model),
         },
         defaultRoute,
         managed: shared);
@@ -197,7 +197,14 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                 initialValue: config.followDefault
                     ? (defaultRoute ?? unavailable)
                     : _route ?? followChat,
-                decoration: InputDecoration(labelText: l.compactModel),
+                decoration: InputDecoration(
+                    labelText: l.compactModel,
+                    errorText: _route?.endpoint != null &&
+                            model == null &&
+                            models.containsKey(_route)
+                        ? l.aiSessionTargetChanged
+                        : null,
+                    errorMaxLines: 3),
                 itemHeight: null,
                 items: [
                   DropdownMenuItem(
@@ -216,7 +223,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                 ],
                 onChanged: (value) => setState(() {
                   _useConversation = value == followChat;
-                  _route = _useConversation ? null : value;
+                  _route = _useConversation ? null : value?.bind(_providers);
                 }),
               ),
               if (!config.followDefault)

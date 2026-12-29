@@ -334,9 +334,9 @@ it('shows the scene or explicit compression model and the separate conversation 
       ],
     },
   };
-  expect(compressionRoute(config, {}, settings)).toEqual({ model: 'P · scene', budget: 4096 });
+  expect(compressionRoute(config, {}, settings)).toEqual({ model: 'scene', budget: 4096 });
   const select = { ...settings, route: '["p","manual"]', target: '["http://127.0.0.1:8137","responses"]' };
-  expect(compressionRoute(config, {}, select)).toEqual({ model: 'P · manual', budget: 4096 });
+  expect(compressionRoute(config, {}, select)).toEqual({ model: 'manual', budget: 4096 });
   expect(compressionRoute(config, { providerId: 'p', model: 'default' }, select).budget).toBe(8000);
   expect(compressionRoute(config, { providerId: 'missing' }, select).model).toBeUndefined();
   expect(compressionRoute(config, {}, { ...select, target: '["other","openai"]' }).model).toBeUndefined();

@@ -912,7 +912,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                     style: textStyle,
                   ),
                   Text(
-                    '${L10n.of(context).bookDetailLastReadDate}${widget.book.updateTime.toString().substring(0, 10)}',
+                    '${L10n.of(context).bookDetailLastReadDate}${shelfLastRead(widget.book)?.toLocal().toString().substring(0, 10) ?? '—'}',
                     style: textStyle,
                   ),
                   const Divider(),

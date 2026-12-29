@@ -81,11 +81,11 @@ void main() {
     expect(SearchAgent.book.provider, isNull);
     expect(SearchAgent.web.provider, isNull);
     await tap(tester, book);
-    await tap(tester, find.text('First · other'));
+    await tap(tester, find.text('other'));
     expect(SearchAgent.book.provider!.protocol, AiProtocol.responses);
     expect(SearchAgent.web.provider, isNull);
     await tap(tester, web);
-    await tap(tester, find.text('First · images'));
+    await tap(tester, find.text('images'));
     expect(SearchAgent.web.provider!.protocol, AiProtocol.claude);
     expect(SearchAgent.book.provider!.model, 'other');
     expect(getAiRoute(AiScenario.chat), isNull);
@@ -145,14 +145,15 @@ void main() {
     await tap(tester, tile(AiScenario.inline));
     await tester.enterText(find.byType(TextField), 'OTHER');
     await tester.pumpAndSettle();
-    expect(find.text('First · main'), findsNothing);
+    expect(find.text('main'), findsNothing);
     expect(find.text('Off · other'), findsNothing);
     await tap(
         tester,
         find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.text('First · other')));
+            of: find.byType(AlertDialog), matching: find.text('other')));
     expect(getAiRoute(AiScenario.inline), route);
+    expect(getAiRoute(AiScenario.inline)?.endpoint,
+        modelEndpoint(provider, 'other'));
     expect(getAiRoute(AiScenario.chat), isNull);
     await tap(tester, tile(AiScenario.inline));
     await tap(tester, find.text('Cancel'));
@@ -183,8 +184,7 @@ void main() {
     Prefs().aiTranslateProviderId = 'one';
     await open(tester);
     final translation = tile(AiScenario.translate);
-    expect(
-        find.descendant(of: translation, matching: find.text('First · main')),
+    expect(find.descendant(of: translation, matching: find.text('main')),
         findsOneWidget);
     await tap(tester, translation);
     await tap(tester, find.text('Use global model'));
@@ -229,8 +229,7 @@ void main() {
     await tap(
         tester,
         find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.text('First · other')));
+            of: find.byType(AlertDialog), matching: find.text('other')));
     expect(getAiRoute(AiScenario.followUp), route);
     await tap(tester, find.byKey(const ValueKey('scene-followUp')));
     expect(Prefs().aiShowFollowUpSuggestions, isFalse);
@@ -245,10 +244,9 @@ void main() {
     await setAiRoute(AiScenario.chat, route);
     await open(tester);
     final l = L10n.of(tester.element(find.byType(AiScenarioSettingsPage)));
-    expect(find.textContaining('${l.aiNewChatDefault} · First · other'),
-        findsNWidgets(2));
-    expect(find.textContaining('${l.aiSceneGlobal} · First · main'),
-        findsNWidgets(3));
+    expect(
+        find.textContaining('${l.aiNewChatDefault} · other'), findsNWidgets(2));
+    expect(find.textContaining('${l.aiSceneGlobal} · main'), findsNWidgets(3));
     expect(find.text(l.aiTitleExcerpt), findsOneWidget);
     expect(find.text(l.aiFollowTogether), findsOneWidget);
     final auto = find.byKey(const ValueKey('scene-title-auto'));
@@ -266,8 +264,7 @@ void main() {
     await tap(
         tester,
         find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.text('First · images')));
+            of: find.byType(AlertDialog), matching: find.text('images')));
     expect(find.text(l.aiFollowExtra), findsOneWidget);
     expect(find.text(l.aiFollowTogether), findsNothing);
     expect(getAiRoute(AiScenario.chat), route);

@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="frame-src blob: about:">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Anx Reader</title>
 <style>
@@ -55,6 +56,15 @@
 </script>
 <script>
   (function () {
+    // Only the native primary reader calls this after onLoadEnd. A style
+    // payload or a restored URL can never authorize executable content.
+    let exercises;
+    window.__anxEnableExercises = () => {
+      if (new URLSearchParams(location.search).get('importing') === 'true') return;
+      if (!exercises) exercises = import('./src/book-interactions.js')
+        .then(({ enableExercises }) => enableExercises(window.reader.view))
+        .catch(() => console.warn('Unable to load isolated EPUB exercises.'));
+    };
     const ua = navigator.userAgent || '';
     const platform = navigator.platform || '';
     console.log('AnxUA', ua);

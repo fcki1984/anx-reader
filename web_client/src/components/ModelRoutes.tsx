@@ -1,6 +1,7 @@
 import type { AiProviderConfig, CloudServicesConfig, OptionalModels, OptionalTask } from '../api/types';
 
-import { supportsTaskEffort } from '../api/optionalModels';
+import { ResolvedSelect } from './ResolvedSelect';
+import { describeModels, supportsTaskEffort } from '../api/optionalModels';
 
 const scenes = { chat: '对话', inline: '想法', translate: '翻译', ocr: '文字识别', title: '会话标题' };
 const optionalLabels: Record<OptionalTask, string> = {
@@ -82,12 +83,15 @@ export function ModelRoutes({
   optional: OptionalModels;
   onOptional: (choices: OptionalModels) => void;
 }) {
-  const options = providers
-    .filter((p) => p.enabled !== false && p.available !== false)
-    .flatMap((p) => modelList(p).map((model) => ({ id: p.id, model })));
-  const selected = providers.find((p) => p.id === active && p.enabled !== false && p.available !== false);
-  const describe = (c: Choice) => (providers.find((p) => p.id === c.id)?.name ?? c.id) + ' · ' + c.model;
-  const defaultLabel = selected ? selected.name + ' · ' + selected.model : '待配置';
+  const available = providers.filter((p) => p.enabled !== false && p.available !== false);
+  const labelFor = describeModels(available);
+  const options = available.flatMap((p) => modelList(p).map((model) => ({ id: p.id, model })));
+  const selected = available.find((p) => p.id === active && p.model?.trim());
+  const describe = (c: Choice) => {
+    const provider = available.find((p) => p.id === c.id);
+    return provider ? labelFor(provider, c.model) : c.id + ' · ' + c.model;
+  };
+  const defaultLabel = selected ? labelFor(selected, selected.model) : '未配置';
   return (
     <section className="mt-4 space-y-3">
       <p className="text-sm">
@@ -100,13 +104,13 @@ export function ModelRoutes({
             ? options.findIndex((o) => o.id === choice.id && o.model === choice.model)
             : -1;
           const label = scenes[scene];
-          const destination = initial.scenes?.[scene];
           return (
             <div key={scene} className="grid gap-2 text-sm sm:grid-cols-[1fr_8rem]">
               <label>
-                {label} · 已保存的去向 {destination ? describe(destination) : '待配置'}
-                <select
-                  className="anx-field"
+                {label}
+                <ResolvedSelect
+                  display={choice ? (index < 0 ? '不可用 · ' : '') + describe(choice) : defaultLabel}
+                  className="mt-1 min-h-12"
                   data-model-scene={scene}
                   aria-label={label + '模型'}
                   value={choice ? String(index) : ''}
@@ -117,7 +121,7 @@ export function ModelRoutes({
                     })
                   }
                 >
-                  <option value="">跟随默认 · {defaultLabel}</option>
+                  <option value="">跟随默认{!selected && '（未配置）'}</option>
                   {choice && index < 0 && (
                     <option value="-1" disabled>
                       不可用 · {describe(choice)}
@@ -128,7 +132,7 @@ export function ModelRoutes({
                       {describe(option)}
                     </option>
                   ))}
-                </select>
+                </ResolvedSelect>
               </label>
               <label>
                 推理强度
@@ -165,7 +169,7 @@ export function ModelRoutes({
                 <select
                   aria-label={label + '默认模型'}
                   className="anx-field"
-                  value={choice ? String(index) : ''}
+                  value={choice ? String(index) : Object.hasOwn(optional, task) ? '' : 'unconfigured'}
                   onChange={(e) => {
                     const next = { ...optional };
                     if (e.target.value === '') next[task] = null;
@@ -173,7 +177,12 @@ export function ModelRoutes({
                     onOptional(next);
                   }}
                 >
-                  <option value="">{Object.hasOwn(optional, task) ? '停用默认模型' : '未指定'}</option>
+                  {!Object.hasOwn(optional, task) && (
+                    <option value="unconfigured" disabled>
+                      未配置
+                    </option>
+                  )}
+                  <option value="">停用默认模型</option>
                   {choice && index < 0 && (
                     <option value="-1" disabled>
                       不可用 · {describe(choice)}

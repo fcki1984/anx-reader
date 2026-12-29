@@ -344,41 +344,18 @@ class _OtherSettingsState extends State<OtherSettings> {
           ),
           autoMarkSelection(),
           screenTimeout(),
-          if (reader != null &&
+          if ((AnxPlatform.isAndroid || AnxPlatform.isWindows) &&
+              reader != null &&
+              !reader.widget.reference &&
               reader.book.filePath.toLowerCase().endsWith('.epub'))
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(l.epubScriptsSession),
-              value: reader.bookScripts,
-              onChanged: !reader.ready
-                  ? null
-                  : (allow) async {
-                      if (allow) {
-                        final confirmed = await showDialog<bool>(
-                          context: context,
-                          builder: (context) => AlertDialog(
-                            title: Text(l.settingsAdvancedJavascript),
-                            content:
-                                Text(l.epubScriptsWarning(reader.book.title)),
-                            actions: [
-                              TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(context, false),
-                                  child: Text(l.commonCancel)),
-                              FilledButton(
-                                  onPressed: () => Navigator.pop(context, true),
-                                  child: Text(l.epubScriptsAllow)),
-                            ],
-                          ),
-                        );
-                        if (confirmed != true) return;
-                      }
-                      if (!context.mounted ||
-                          !reader.mounted ||
-                          epubPlayerKey.currentState != reader) return;
-                      reader.setBookScripts(allow);
-                      Navigator.pop(context);
-                    },
+              subtitle: Text(l.epubScriptsHint),
+              value: Prefs().epubIsolatedExercises,
+              onChanged: (value) => setState(() {
+                Prefs().epubIsolatedExercises = value;
+              }),
             ),
           pageTurningControl(),
         ],

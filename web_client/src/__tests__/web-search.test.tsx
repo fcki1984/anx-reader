@@ -42,6 +42,7 @@ const saved: AiSession = {
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -105,7 +106,7 @@ async function chat(where: 'library' | 'reader', services = config) {
   const choose = async () =>
     act(async () => {
       const pick = select();
-      pick.value = [...pick.options].find((o) => o.textContent === '子代理 · review')!.value;
+      pick.value = [...pick.options].find((o) => o.textContent === 'review')!.value;
       pick.dispatchEvent(new Event('change', { bubbles: true }));
     });
   await act(async () => {
@@ -131,6 +132,49 @@ async function chat(where: 'library' | 'reader', services = config) {
 }
 
 for (const where of ['reader', 'library'] as const) {
+  it(`${where} shows an actionable first-turn error outside the closed web menu`, async () => {
+    const view = await chat(where);
+    try {
+      await act(async () => {
+        if (where === 'library')
+          view.target.querySelector<HTMLButtonElement>('[data-testid="ai-new-session-btn"]')!.click();
+        else {
+          const picker = view.target.querySelector<HTMLSelectElement>('[aria-label="本书对话"]')!;
+          picker.value = '';
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      const input = view.target.querySelector('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '我的草稿');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const search = view.target.querySelector<HTMLInputElement>(
+        'summary[aria-label="联网搜索"] + div input',
+      )!;
+      await act(async () => search.click());
+      await act(async () => {
+        input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      const link = view.target.querySelector<HTMLAnchorElement>('[role="alert"] a[href$="item=webAgent"]')!;
+      expect(link.textContent).toBe('去设置');
+      expect(link.closest('details')).toBeNull();
+      const alert = link.closest('[role="alert"]')!;
+      expect(alert.textContent).toContain('请先选择联网搜索子代理模型');
+      expect(alert.textContent).toContain('关闭本会话联网');
+      expect(view.target.querySelector('[data-chat-row]')).toBeNull();
+      expect(view.save).not.toHaveBeenCalled();
+      expect(view.stream).not.toHaveBeenCalled();
+      await act(async () => alert.querySelector('button')!.click());
+      expect(search.checked).toBe(false);
+      expect(alert.isConnected).toBe(false);
+      expect(input.value).toBe('我的草稿');
+      expect(view.stream).not.toHaveBeenCalled();
+    } finally {
+      await view.close();
+    }
+  });
+
   it(`${where} requires an agent before saving a web turn and keeps the draft for offline chat`, async () => {
     const c = await chat(where);
     try {
@@ -327,8 +371,8 @@ for (const where of ['reader', 'library'] as const) {
       expect(ui.memory().value).toBe('');
       await act(async () => ui.allowBook().click());
       expect(ui.book().value).toBe('');
-      await pick(ui.book(), '子代理 · review');
-      await pick(ui.web(), '子代理 · default');
+      await pick(ui.book(), 'review');
+      await pick(ui.web(), 'default');
       await pick(ui.memory(), '本对话开启 · 跟随默认');
       expect(ui.allowWeb().checked).toBe(false);
       await view.toggle();
@@ -346,7 +390,8 @@ for (const where of ['reader', 'library'] as const) {
       expect(ui.allowWeb().checked).toBe(false);
       expect(ui.web().value).toBe('');
       expect(ui.memory().value).toBe('');
-      expect(ui.web().selectedOptions[0].textContent).toBe('跟随默认 · 子代理 · review');
+      expect(ui.web().selectedOptions[0].textContent).toBe('跟随默认');
+      expect(ui.web().parentElement?.querySelector('[data-resolved-choice]')?.textContent).toBe('review');
       expect(ui.web().textContent).not.toContain('上次选择');
       if (where === 'library') {
         const books = view.target.querySelector<HTMLSelectElement>('select[aria-label="关联书籍"]')!;
@@ -360,8 +405,9 @@ for (const where of ['reader', 'library'] as const) {
       expect(ui.book()).toBeNull();
       await act(async () => ui.allowBook().click());
       expect(ui.book().value).toBe('');
-      expect(ui.book().selectedOptions[0].textContent).toBe('跟随默认 · 子代理 · default');
-      await pick(ui.web(), '子代理 · default');
+      expect(ui.book().selectedOptions[0].textContent).toBe('跟随默认');
+      expect(ui.book().parentElement?.querySelector('[data-resolved-choice]')?.textContent).toBe('default');
+      await pick(ui.web(), 'default');
       expect(ui.allowWeb().checked).toBe(false);
       expect(ui.book().value).toBe('');
       expect(view.stream).not.toHaveBeenCalled();

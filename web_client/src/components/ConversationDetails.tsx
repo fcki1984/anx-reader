@@ -165,7 +165,6 @@ export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boole
 export function MessageExtras({ message: m, live, imagePreview }: {
   message: AiChatMessage; live?: boolean; imagePreview?: string;
 }) {
-  const u = m.usage;
   return (
     <>
       {m.role === 'assistant' && <ToolSteps steps={m.toolSteps} live={live} />}
@@ -177,23 +176,6 @@ export function MessageExtras({ message: m, live, imagePreview }: {
         return <Attachment key={src} src={src} />;
       })}
       {m.missingImage && <small>此附图未上传，请在原设备查看。</small>}
-      {u && Object.values(u).some((v) => typeof v === 'number') && (
-        <details aria-label="模型用量" className="anx-message-actions mt-1 text-xs" style={{ color: 'var(--anx-on-surface-variant)' }}>
-          <summary className="cursor-pointer">用量</summary>
-          <div className="flex flex-wrap gap-3 py-1">
-            {u.inputTokens != null && <span>输入 {u.inputTokens}</span>}
-            {u.outputTokens != null && <span>输出 {u.outputTokens}</span>}
-            {u.cacheReadTokens != null && (
-              <span>
-                缓存命中 {u.cacheReadTokens}
-                {u.inputTokens && u.inputTokens >= u.cacheReadTokens
-                  ? '（' + ((100 * u.cacheReadTokens) / u.inputTokens).toFixed(1) + '%）'
-                  : ''}
-              </span>
-            )}
-          </div>
-        </details>
-      )}
     </>
   );
 }

@@ -122,7 +122,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
 it('pins the authenticated library and separates local preferences across restores', async () => {
   let generation = 'A';
   const fetcher = vi.fn(
-    async () => new Response(JSON.stringify({ libraryId: 'same', generation }), { status: 200 }),
+    async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId: 'same', generation }),
   );
   vi.stubGlobal('fetch', fetcher);
   await api.me();
@@ -137,7 +137,7 @@ it('pins the authenticated library and separates local preferences across restor
 });
 
 it('binds media and events to the tab and distinguishes a chat conflict from a different library', async () => {
-  const request = vi.fn(async () => Response.json({ libraryId: 'library-A', generation: 'backup-1' }));
+  const request = vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId: 'library-A', generation: 'backup-1' }));
   vi.stubGlobal('fetch', request);
   const changed = vi.fn();
   window.addEventListener(libraryChangeEvent, changed);

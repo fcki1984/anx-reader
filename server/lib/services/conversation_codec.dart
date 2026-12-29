@@ -125,6 +125,46 @@ abstract final class ConversationCodec {
     };
   }
 
+  // Exchange only a validated model choice. Web-only receipts and metadata
+  // stay on the server. Legacy rows contain just the last actual model.
+  static Document? _modelChoice(Document data) {
+    final messages = _messages(data);
+    final extra = data['_webMeta'] as List? ?? const [];
+    final id = data['serviceId'], model = data['model'];
+    if (id is! String || id.isEmpty || model is! String || model.isEmpty) {
+      return null;
+    }
+    for (var i = messages.length - 1; i >= 0; --i) {
+      final message = messages[i];
+      if (message['type'] != 'ai' ||
+          (message['toolCalls'] as List?)?.isNotEmpty == true &&
+              publicText(message) == '') {
+        continue;
+      }
+      final meta = i < extra.length ? extra[i] : null;
+      final route = meta is Map ? meta['_route'] : null;
+      final choice = route is Map
+          ? {...route, 'model': meta['model']}
+          : data['modelChoice'];
+      if (choice is! Map || choice['id'] != id || choice['model'] != model) {
+        return null;
+      }
+      final mode = choice['mode'], endpoint = choice['endpoint'];
+      if (mode != 'scene' &&
+          !(mode == 'explicit' &&
+              endpoint is String &&
+              RegExp(r'^[a-f0-9]{64}:(openai|responses|anthropic|gemini)$')
+                  .hasMatch(endpoint))) return null;
+      return {
+        'id': id,
+        'model': model,
+        'mode': mode,
+        if (mode == 'explicit') 'endpoint': endpoint,
+      };
+    }
+    return null;
+  }
+
   // The web excerpt is a snapshot, not an offset in a native index. Never
   // substitute a similarly titled book or a native index locator for it.
   static Document forClient(Document row) {
@@ -185,7 +225,13 @@ abstract final class ConversationCodec {
           'citations': citations
         };
     }
-    return {...data, if (evidence.isNotEmpty) 'evidence': evidence};
+    final choice = _modelChoice(data);
+    return {
+      for (final entry in data.entries)
+        if (entry.key != 'modelChoice') entry.key: entry.value,
+      if (choice != null) 'modelChoice': choice,
+      if (evidence.isNotEmpty) 'evidence': evidence,
+    };
   }
 
   // The text is resolved lazily from the matching edition. Never use an
@@ -350,7 +396,7 @@ abstract final class ConversationCodec {
         if (meta is Map && meta['id'] is String) meta['id']
     };
     final displayed = <Document>[];
-    String? modelSelection, modelEndpoint;
+    final modelChoice = _modelChoice(data);
     for (var i = 0; i < messages.length; i++) {
       final m = messages[i] as Map;
       final human = m['type'] == 'human';
@@ -367,20 +413,7 @@ abstract final class ConversationCodec {
       final meta = i < extra.length && extra[i] is Map
           ? Document.from(extra[i] as Map)
           : <String, dynamic>{};
-      // Tie the mode to the actual answer. A later native turn may use a
-      // different destination, or have no record of how it was selected.
-      final route = meta.remove('_route');
-      if (m['type'] == 'ai' && !toolStep) {
-        modelSelection = route is Map &&
-                route['id'] == data['serviceId'] &&
-                meta['model'] == data['model'] &&
-                const ['explicit', 'scene'].contains(route['mode'])
-            ? route['mode'] as String
-            : null;
-        modelEndpoint = modelSelection == 'explicit' && route['endpoint'] is String
-            ? route['endpoint'] as String
-            : null;
-      }
+      meta.remove('_route');
       final savedSteps = meta.remove('toolSteps');
       final steps = messageToolReceipts(m, savedSteps,
           allowLegacy: i >= extra.length || extra[i] == null);
@@ -459,8 +492,9 @@ abstract final class ConversationCodec {
       if (messages.isNotEmpty) ...{
         if (data['serviceId'] is String) 'serviceId': data['serviceId'],
         if (data['model'] is String) 'model': data['model'],
-        if (modelSelection != null) 'modelSelection': modelSelection,
-        if (modelEndpoint != null) 'modelEndpoint': modelEndpoint,
+        if (modelChoice != null) 'modelSelection': modelChoice['mode'],
+        if (modelChoice?['endpoint'] != null)
+          'modelEndpoint': modelChoice!['endpoint'],
       },
       'title': data['generatedTitle'] ?? data['title'],
       'createdAtMs': data['createdAt'],
@@ -550,6 +584,7 @@ abstract final class ConversationCodec {
         'scope',
         'contextSummary',
         'model',
+        'modelChoice',
         'serviceId'
       ])
         if (data[key] != null) key: data[key],
@@ -838,7 +873,11 @@ abstract final class ConversationCodec {
             : null;
     return {
       for (final entry in base.entries)
-        if (entry.key != 'interruption') entry.key: entry.value,
+        if (entry.key != 'interruption' &&
+            !(entry.key == 'modelChoice' &&
+                added &&
+                combined.last['role'] == 'assistant'))
+          entry.key: entry.value,
       ...normalized,
       // Session metadata updates must not turn a hand-written title into
       // the generated title, or erase the latter on partial updates.
@@ -1081,6 +1120,15 @@ abstract final class ConversationCodec {
             e.value is Map &&
             e.value['id'] == summary['throughId'] &&
             after[e.key]['type'] == 'ai');
+    // A rename or an older client echoing the same transcript cannot
+    // change the original model pin. A native continuation supplies its own.
+    final sameTurn = before.length == after.length &&
+        used.length == before.length &&
+        old['serviceId'] == incoming['serviceId'] &&
+        old['model'] == incoming['model'];
+    final nativeChoice = sameTurn
+        ? old['modelChoice']
+        : _modelChoice(Document.of(incoming)..remove('_webMeta'));
     return {
       if (old['scope'] != null) 'scope': old['scope'],
       if (incoming['roleId'] is String)
@@ -1093,9 +1141,16 @@ abstract final class ConversationCodec {
         '_webMeta':
             prefix ? extra : [for (var j = 0; j < to.length; j++) aligned[j]],
       for (final entry in incoming.entries)
-        if (!{'scope', 'roleId', '_webMeta', 'contextSummary', 'skillId'}
-            .contains(entry.key))
+        if (!{
+          'scope',
+          'roleId',
+          '_webMeta',
+          'contextSummary',
+          'skillId',
+          'modelChoice'
+        }.contains(entry.key))
           entry.key: entry.value,
+      if (nativeChoice != null) 'modelChoice': nativeChoice,
       if (branches.isNotEmpty) 'branchIds': branches,
       if (selected != null &&
           incoming['activeTip'] == null &&

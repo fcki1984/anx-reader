@@ -1,3 +1,5 @@
+import { ResolvedSelect } from './ResolvedSelect';
+import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, libraryStorageKey } from '../api/client';
@@ -16,6 +18,7 @@ export function useSessionRole(
   conflict?: (before: AiSession) => void,
 ) {
   const client = useQueryClient();
+  const preferences = useSharedPreferences('ai');
   const roles = useQuery({
     queryKey: ['readingData', 'roles'],
     queryFn: () => api.listReadingData<Role['data']>('roles'),
@@ -29,6 +32,19 @@ export function useSessionRole(
   const [failure, setFailure] = useState<{ id: string; text: string }>();
   const id = session ? (session.roleId ?? '') : draft;
   const items = (roles.data?.items ?? []).filter((r) => custom(r.id));
+  const defaultId = preferences.values['localReadingSkill.selectedRole'];
+  const persona = String(preferences.values.aiReadingPersona ?? 'companion');
+  const builtinName = (key: string) =>
+    Object.hasOwn(builtinRoles, key) ? builtinRoles[key as keyof typeof builtinRoles] : undefined;
+  const defaultName = preferences.ready
+    ? items.find((r) => r.id === defaultId && usable(r))?.data.name ||
+      builtinName(persona) ||
+      builtinRoles.companion
+    : '跟随默认';
+  const choice = saving && saving.id === session?.id ? saving.value : id;
+  const display = choice
+    ? (builtinName(choice) ?? items.find((r) => r.id === choice && usable(r))?.data.name ?? '原角色待核对')
+    : defaultName;
   const missing = custom(id) && !items.some((r) => r.id === id && usable(r));
   const issue =
     custom(id) && roles.isError
@@ -100,19 +116,15 @@ export function useSessionRole(
     },
     verify,
     refresh: () => void roles.refetch(),
-    picker: (disabled: boolean, book = false) => (
+    picker: (disabled: boolean) => (
       <>
-        <select
+        <ResolvedSelect
+          display={issue || display}
           aria-label="伴读角色"
           disabled={disabled || pending || (!!session && (!session.revision || session.readOnly))}
-          value={saving && saving.id === session?.id ? saving.value : id}
+          value={choice}
           onChange={(e) => void choose(e.target.value)}
-          className={
-            book
-              ? 'rounded-lg border px-2 py-1 text-[11.5px] outline-none'
-              : 'h-8 max-w-[140px] rounded-xl border px-2 text-[12px] outline-none'
-          }
-          style={{ backgroundColor: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
+          className="min-h-10 text-sm"
         >
           {missing && (
             <option value={id} disabled>
@@ -129,11 +141,10 @@ export function useSessionRole(
             .filter((r) => !missing || r.id !== id)
             .map((r) => (
               <option key={r.id} disabled={!usable(r)} value={r.id}>
-                {book ? '' : '角色：'}
                 {r.data?.name || r.id}
               </option>
             ))}
-        </select>
+        </ResolvedSelect>
         {saving && saving.id === session?.id ? (
           <small role="status">正在保存角色…</small>
         ) : issue ? (

@@ -44,7 +44,7 @@ it('keeps target cover width local to the authenticated library and generation',
   localStorage.setItem(JSON.stringify(['bookCoverWidth', 'A', 'old']), '260');
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ libraryId: 'A', generation: 'now' })),
+    vi.fn(async () => Response.json({ deviceId: 'web', libraryId: 'A', generation: 'now' })),
   );
   await api.me();
   expect(coverWidth()).toBe(120);
@@ -81,7 +81,7 @@ it('displays the local chapter only for the exact saved position and edition', a
   vi.stubGlobal(
     'fetch',
     vi.fn(async () =>
-      Response.json({ ...saved, progressHlc: '123', serverSeq: 1, libraryId: 'A', generation: 'now' }),
+      Response.json({ ...saved, deviceId: 'web', progressHlc: '123', serverSeq: 1, libraryId: 'A', generation: 'now' }),
     ),
   );
   await api.me();

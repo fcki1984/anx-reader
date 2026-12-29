@@ -3,7 +3,7 @@ import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReaderExit } from './readerReturn';
 import { stripBookmark, useComicGestures, type StripFocus } from './useComicGestures';
 import { useReaderBack } from './useReaderBack';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Settings2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, comicPageUrl, libraryStorageKey, outbox } from '../api/client';
@@ -11,6 +11,7 @@ import type { CloudBook } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
 import { ComicSettings, comicPrefs, type ComicPrefs } from './ComicSettings';
+import { ComicPageImage } from './ComicPageImage';
 import { scanSize, type Scan } from './comicImage';
 import { encodeComicProgress, parseComicProgress } from './locators';
 import { useResolvedProgress } from './useResolvedProgress';
@@ -121,13 +122,15 @@ function Comic({
     };
   });
   const { page, fraction, second } = loc;
+  const [solo, setSolo] = useState<number>();
   const [whole, setWhole] = useState(false);
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chrome = toolbar !== 'hidden';
   const [drawer, setDrawer] = useState<'settings' | 'thumb' | null>(null);
   const [slider, setSlider] = useState<number | null>(null);
   const [jump, setJump] = useState('');
-  const [scans, setScans] = useState<Map<number, Scan | null>>(() => new Map());
+  const [scans, setScans] = useState<Map<number, Scan>>(() => new Map());
+  const failedPreloads = useRef(new Set<number>());
   const [size, setSize] = useState({ w: 1, h: 1 });
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -139,6 +142,7 @@ function Comic({
   useResolvedProgress(bookKey, (cfi) => {
     const saved = parseComicProgress(cfi);
     if (!saved.total || saved.page > count) return;
+    readable.current = null;
     lastSaved.current = encodeComicProgress(saved.page, count, saved.fraction);
     visit(saved.page, saved.fraction);
   });
@@ -170,7 +174,7 @@ function Comic({
   function spread(n: number, back: boolean, full: boolean) {
     const start = n - (n % 2);
     const partner = n === start ? start + 1 : start;
-    const maybePair = !strip && layout === 'pair' && n > 1 && partner <= count;
+    const maybePair = n !== solo && !strip && layout === 'pair' && n > 1 && partner <= count;
     const first = scans.get(n),
       other = scans.get(partner);
     const paired = !!(
@@ -193,23 +197,12 @@ function Comic({
   }
   const visible = spread(page, second, whole);
   const { start, partner, maybePair, paired, side, pages } = visible;
-  // A pair keeps the same layout when anchored at either page. At the end,
-  // use the last page as the bookmark, but only after both *visible* images
-  // have loaded. Dimensions in scans can come from a preload or a drag preview.
   const finalPair = paired && partner === count;
-  useLayoutEffect(() => {
-    if (!finalPair) return;
-    const images = Array.from(stage.current!.querySelectorAll<HTMLImageElement>('[data-comic-page] img'));
-    const finish = () => {
-      if (images.length === 2 && images.every((img) => img.complete && img.naturalWidth > 0)) {
-        setLoc({ page: count, fraction: 0, second: false });
-      }
-    };
-    images.forEach((img) => img.addEventListener('load', finish));
-    finish();
-    return () => images.forEach((img) => img.removeEventListener('load', finish));
-  }, [finalPair, count, trim]);
-
+  // A preload, thumbnail or drag preview can supply a size but never proves
+  // that a displayed page loaded. Track the last readable position separately
+  // so leaving on a broken page can still flush a pending strip position.
+  const readable = useRef<Location | null>(null);
+  const [paint, imageLoaded] = useReducer((version) => version + 1, 0);
   function pageUrl(n: number, variant = 'display') {
     return (
       comicPageUrl(bookKey, n - 1) +
@@ -253,13 +246,15 @@ function Comic({
       zoomFocus.current = undefined;
       setMagnification({ width, zoom: 1 });
     }
+    setSolo(undefined);
     setWhole(false);
   }
   useEffect(() => { setScans(new Map()); }, [trim]);
-  function visit(next: number, offset = 0, back = false) {
+  function visit(next: number, offset = 0, back = false, skipPair = false) {
     if (next < 1 || next > count) return;
     zoomFocus.current = undefined;
     setSlider(null);
+    setSolo(skipPair ? next : undefined);
     setWhole(false);
     setLoc({ page: next, fraction: offset, second: back });
     setDrawer(null);
@@ -389,7 +384,8 @@ function Comic({
     }
   }
   function flush() {
-    if (!scan || finalPair) return;
+    if (!readable.current) return;
+    const { page, fraction } = readable.current;
     const cfi = encodeComicProgress(page, count, fraction);
     if (lastSaved.current === cfi) return;
     lastSaved.current = cfi;
@@ -406,20 +402,29 @@ function Comic({
   // Wait for the selected page, not a hidden preload. Once the first
   // image is ready, ordinary page turns must not restart the session.
   const [started, setStarted] = useState(false);
-  useEffect(() => {
-    if (!scan || started) return;
-    outbox.markPosition(bookKey, {
-      lastReadPosition: encodeComicProgress(page, count, fraction),
-      readingPercentage: page / count,
-    }, { first: true, accepts: (cfi) => {
-      const cursor = parseComicProgress(cfi);
-      return cursor.total === count && cursor.page <= count;
-    } });
-    setStarted(true);
-  }, [scan, started, page, count, fraction, bookKey]);
   useReadingClock(bookKey, started, flush);
-  useEffect(() => {
-    if (!scan) return;
+  useLayoutEffect(() => {
+    if (!scan || !stage.current) return;
+    const displayed = (n: number) => {
+      const image = stage.current?.querySelector<HTMLImageElement>(`[data-comic-page="${n}"] img`);
+      return image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0;
+    };
+    if (!displayed(page) || (paired && !displayed(partner))) return;
+    if (finalPair) {
+      setLoc({ page: count, fraction: 0, second: false });
+      return;
+    }
+    readable.current = loc;
+    if (!started) {
+      outbox.markPosition(bookKey, {
+        lastReadPosition: encodeComicProgress(page, count, fraction),
+        readingPercentage: page / count,
+      }, { first: true, accepts: (cfi) => {
+        const cursor = parseComicProgress(cfi);
+        return cursor.total === count && cursor.page <= count;
+      } });
+      setStarted(true);
+    }
     if (split || read(key + '.second') !== page) write(key + '.second', split && second ? page : null);
     if (!strip || !navigator.onLine) {
       flush();
@@ -427,11 +432,12 @@ function Comic({
     }
     const timer = window.setTimeout(flush, 250);
     return () => window.clearTimeout(timer);
-  }, [loc, scan, split, strip, finalPair]);
+  }, [loc, scan, split, strip, paired, partner, finalPair, paint]);
 
-  function loaded(n: number, img: HTMLImageElement | null) {
-    if (scans.has(n) && !!img === !!scans.get(n)) return;
-    const info = img ? scanSize(img, trim) : null;
+  function loaded(n: number, img: HTMLImageElement) {
+    failedPreloads.current.delete(n);
+    if (scans.has(n)) return;
+    const info = scanSize(img, trim);
     setScans((prev) => new Map(prev).set(n, info));
   }
   function tile(n: number, view = visible) {
@@ -469,49 +475,26 @@ function Comic({
         className="relative shrink-0 overflow-hidden"
         style={{ width: widthPx, height: heightPx }}
       >
-        {info === null ? (
-          <div
-            className="sticky top-0 flex min-h-40 flex-wrap items-center justify-center gap-3 text-sm"
-            onClick={(e) => e.stopPropagation()}
-          >
-            第 {n} 页加载失败
-            <button
-              className="underline"
-              onClick={() =>
-                setScans((prev) => {
-                  const next = new Map(prev);
-                  next.delete(n);
-                  return next;
-                })
-              }
-            >
-              重试
-            </button>
-            {n < count && (
-              <button className="underline" onClick={() => visit(n + 1)}>
-                跳过此页
-              </button>
-            )}
-          </div>
-        ) : (
-          <img
-            src={pageUrl(n)}
-            draggable={false}
-            alt={'第 ' + n + ' 页'}
-            onLoad={(e) => loaded(n, e.currentTarget)}
-            onError={() => {
-              if (view === visible) loaded(n, null);
-            }}
-            className="absolute max-w-none select-none"
-            style={{
-              width: (original.width / w) * 100 + '%',
-              height: (original.height / h) * 100 + '%',
-              left: (-left / w) * 100 + '%',
-              top: (-original.top / h) * 100 + '%',
-              visibility: info ? 'visible' : 'hidden',
-            }}
-          />
-        )}
+        <ComicPageImage
+          url={pageUrl(n)}
+          page={n}
+          active={view === visible && (!strip || n === page)}
+          preview={view !== visible}
+          failed={() => failedPreloads.current.add(n)}
+          strip={strip}
+          loaded={(img) => {
+            loaded(n, img);
+            if (view === visible && (n === page || paired)) imageLoaded();
+          }}
+          skip={n < count ? () => visit(n + 1, 0, false, paired && n === start) : undefined}
+          style={{
+            width: (original.width / w) * 100 + '%',
+            height: (original.height / h) * 100 + '%',
+            left: (-left / w) * 100 + '%',
+            top: (-original.top / h) * 100 + '%',
+            visibility: info ? 'visible' : 'hidden',
+          }}
+        />
       </div>
     );
   }
@@ -633,7 +616,7 @@ function Comic({
         )}
         {!strip &&
           Array.from(preload)
-            .filter((n) => n > 0 && n <= count && !pages.includes(n) && !scans.has(n))
+            .filter((n) => n > 0 && n <= count && !pages.includes(n) && !scans.has(n) && !failedPreloads.current.has(n))
             .map((n) => (
               <img
                 key={n + ':' + trim}
@@ -643,7 +626,7 @@ function Comic({
                 fetchPriority="low"
                 onLoad={(e) => loaded(n, e.currentTarget)}
                 onError={() => {
-                  /* Retry when the reader reaches this page. */
+                  failedPreloads.current.add(n);
                 }}
               />
             ))}
@@ -789,6 +772,7 @@ function Comic({
                     <img
                       className="mb-1 h-24 w-full rounded-md object-contain"
                       src={pageUrl(n, 'thumb')}
+                      fetchPriority="low"
                       alt=""
                     />
                     {n}

@@ -54,8 +54,8 @@ export function BookReadingHistory({ book, books }: { book: CloudBook; books: Cl
         <span>导入日期 {localDay(book.createTimeIso)}</span>
         <span>
           上次阅读{' '}
-          {book.lastReadPosition || book.readingPercentage > 0
-            ? localDay(book.progressUpdateTimeIso)
+          {book.lastReadAtIso || book.lastReadPosition || book.readingPercentage > 0
+            ? localDay(book.lastReadAtIso || book.progressUpdateTimeIso)
             : (rows[0]?.[0] ?? '—')}
         </span>
       </div>

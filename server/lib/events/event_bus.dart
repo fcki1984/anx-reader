@@ -31,7 +31,7 @@ class CloudSyncEvent {
 /// Fan-out broadcaster for real-time SSE notifications across connected
 /// Web tabs and native Android/Windows clients.
 class CloudEventBus {
-  final Set<StreamController<String>> _clients = {};
+  final Map<StreamController<String>, String?> _clients = {};
   Timer? _keepaliveTimer;
 
   int get activeSubscriberCount => _clients.length;
@@ -39,7 +39,7 @@ class CloudEventBus {
   void startKeepalive({Duration interval = const Duration(seconds: 25)}) {
     _keepaliveTimer?.cancel();
     _keepaliveTimer = Timer.periodic(interval, (_) {
-      for (final c in _clients.toList()) {
+      for (final c in _clients.keys.toList()) {
         if (!c.isClosed) {
           c.add(': keepalive ${DateTime.now().millisecondsSinceEpoch}\n\n');
         }
@@ -51,6 +51,7 @@ class CloudEventBus {
     List<CloudSyncEvent> replayEvents = const [],
     required int currentSeq,
     int? resumeFrom,
+    String? ignoreDevice,
   }) {
     late StreamController<String> controller;
     controller = StreamController<String>(
@@ -61,7 +62,7 @@ class CloudEventBus {
         }
       },
     );
-    _clients.add(controller);
+    _clients[controller] = ignoreDevice;
 
     // Give EventSource a resume cursor even if the network drops before
     // the first write. Do not acknowledge any queued replay in advance.
@@ -74,7 +75,7 @@ class CloudEventBus {
           })}\n\n',
     );
     for (final ev in replayEvents) {
-      controller.add(ev.toSseFrame());
+      if (ev.sourceDevice != ignoreDevice) controller.add(ev.toSseFrame());
     }
     return controller.stream.map(utf8.encode);
   }
@@ -82,19 +83,19 @@ class CloudEventBus {
   void publish(CloudSyncEvent event) {
     if (_clients.isEmpty) return;
     final frame = event.toSseFrame();
-    for (final c in _clients.toList()) {
+    for (final c in _clients.keys.toList()) {
       if (c.isClosed) {
         _clients.remove(c);
         continue;
       }
-      c.add(frame);
+      if (event.sourceDevice != _clients[c]) c.add(frame);
     }
   }
 
   Future<void> close() async {
     _keepaliveTimer?.cancel();
     _keepaliveTimer = null;
-    for (final c in _clients.toList()) {
+    for (final c in _clients.keys.toList()) {
       if (!c.isClosed) await c.close();
     }
     _clients.clear();

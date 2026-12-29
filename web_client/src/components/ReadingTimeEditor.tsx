@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, readingCache } from '../api/client';
 import type { CloudBook, ReadingTimeEntry } from '../api/types';
 
 export function exactDuration(seconds: number) {
@@ -41,14 +41,11 @@ export function ReadingTimeEditor({
     return () => dialog.close();
   }, []);
   const save = useMutation({
-    mutationFn: () =>
-      api.setReadingTime({ bookKey, date, seconds: target, observedSeq: snapshot.observedSeq }),
-    onSettled: async (_, error) => {
-      await Promise.all(
-        [['statistics'], ['books'], ['book', bookKey]].map((queryKey) =>
-          client.invalidateQueries({ queryKey }),
-        ),
-      );
+    mutationFn: api.setReadingTime,
+    onMutate: readingCache.scope,
+    onSettled: async (receipt, error, submitted, scope) => {
+      if (scope !== readingCache.scope()) return;
+      await readingCache.settleTime(client, submitted.bookKey, receipt);
       if (!error) close();
     },
   });
@@ -74,13 +71,19 @@ export function ReadingTimeEditor({
             )
           )
             return;
-          save.mutate();
+          save.mutate({ bookKey, date, seconds: target, observedSeq: snapshot.observedSeq });
         }}
       >
         <h2 className="text-lg font-semibold">设置单日阅读时长</h2>
         <label className="block">
           书籍
-          <select required className="anx-field" value={bookKey} onChange={(e) => setBook(e.target.value)}>
+          <select
+            required
+            className="anx-field"
+            disabled={save.isPending}
+            value={bookKey}
+            onChange={(e) => setBook(e.target.value)}
+          >
             {books.map((b) => (
               <option key={b.bookKey} value={b.bookKey}>
                 {b.title}
@@ -94,6 +97,7 @@ export function ReadingTimeEditor({
           <input
             required
             type="date"
+            disabled={save.isPending}
             className="anx-field"
             value={date}
             max={today}
@@ -109,6 +113,7 @@ export function ReadingTimeEditor({
               type="number"
               min={0}
               max={1440}
+              disabled={save.isPending}
               value={minutes}
               className="anx-field"
               onChange={(e) => setMinutes(e.target.value)}
@@ -121,6 +126,7 @@ export function ReadingTimeEditor({
               type="number"
               min={0}
               max={59}
+              disabled={save.isPending}
               value={seconds}
               className="anx-field"
               onChange={(e) => setSeconds(e.target.value)}

@@ -1,3 +1,4 @@
+import { useMedia } from '../theme/useMedia';
 import { ReadingAlert } from './ReadingSyncStatus';
 import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote } from 'lucide-react';
@@ -8,6 +9,7 @@ import { GlobalSearchModal } from './GlobalSearchModal';
 import { ImportReportDialog } from './ImportReport';
 
 export function AppShell() {
+  const narrow = useMedia('(max-width: 600px)');
   const { prefs } = useAnxTheme();
   const { pathname, search } = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -41,6 +43,22 @@ export function AppShell() {
     { to: '/settings', label: '设置', icon: Settings },
   ];
 
+  const searchButton = (
+    <div key="search" className="anx-search-group">
+      <button
+        type="button"
+        data-testid="global-search-btn"
+        className="anx-search"
+        title="全库搜索 (Ctrl+K)"
+        aria-label="全库搜索"
+        onClick={() => setSearchOpen(true)}
+      >
+        <Search size={22} />
+        <span>搜索</span>
+      </button>
+      {!narrow && <ReadingAlert home />}
+    </div>
+  );
   const autoHide = prefs.autoHideBottomBar && pathname !== '/ai';
   return (
     <div
@@ -49,27 +67,22 @@ export function AppShell() {
     >
       <nav aria-label="主导航" className="anx-rail" data-hidden={hidden} onFocus={() => setHidden(false)}>
         <ReaderHelp logo />
-        <div className="anx-search-group">
-          <button
-            type="button"
-            data-testid="global-search-btn"
-            className="anx-search"
-            title="全库搜索 (Ctrl+K)"
-            aria-label="全库搜索"
-            onClick={() => setSearchOpen(true)}
-          >
-            <Search size={22} />
-            <span>搜索</span>
-          </button>
-          <ReadingAlert home />
-        </div>
+        {!narrow && searchButton}
         {items.map(({ to, label, icon: Icon }) => (
-          <NavLink key={to} to={to} end className="anx-nav-item">
-            <span className="anx-nav-icon">
-              <Icon size={22} />
-            </span>
-            {label}
-          </NavLink>
+          <React.Fragment key={to}>
+            {narrow && to === '/settings' && (
+              <>
+                {pathname !== '/' && <ReadingAlert />}
+                {searchButton}
+              </>
+            )}
+            <NavLink to={to} end className="anx-nav-item">
+              <span className="anx-nav-icon">
+                <Icon size={22} />
+              </span>
+              {label}
+            </NavLink>
+          </React.Fragment>
         ))}
       </nav>
       <main

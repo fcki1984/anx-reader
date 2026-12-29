@@ -12,6 +12,7 @@ import 'package:anx_reader/service/initialization_check.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:anx_reader/utils/app_version.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_route.dart';
@@ -152,16 +153,21 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               ),
           ],
         ),
-        SettingsSection(
-          title: Text(L10n.of(context).settingsAdvancedJavascript),
-          tiles: [
-            SettingsTile(
-              title: Text(L10n.of(context).epubScriptsSession),
-              description: Text(L10n.of(context).epubScriptsHint),
-              leading: const Icon(Icons.code),
-            ),
-          ],
-        ),
+        if (AnxPlatform.isAndroid || AnxPlatform.isWindows)
+          SettingsSection(
+            title: Text(L10n.of(context).settingsAdvancedJavascript),
+            tiles: [
+              SettingsTile.switchTile(
+                title: Text(L10n.of(context).epubScriptsSession),
+                description: Text(L10n.of(context).epubScriptsHint),
+                leading: const Icon(Icons.code),
+                initialValue: Prefs().epubIsolatedExercises,
+                onToggle: (value) => setState(() {
+                  Prefs().epubIsolatedExercises = value;
+                }),
+              ),
+            ],
+          ),
         SettingsSection(
           title: Text(L10n.of(context).settingsAdvancedNetwork),
           tiles: [

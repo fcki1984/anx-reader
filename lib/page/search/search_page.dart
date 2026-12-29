@@ -9,6 +9,10 @@ import 'package:anx_reader/models/search_result_data.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
+import 'package:anx_reader/service/book_index/cloud_library_search.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'cloud_library_results.dart';
 import 'library_results.dart';
 import 'package:anx_reader/widgets/book_notes/note_source.dart';
 import 'package:anx_reader/widgets/common/refresh_overlay.dart';
@@ -39,11 +43,17 @@ class _SearchPageState extends ConsumerState<SearchPage>
   bool _fullText = false;
   bool _semantic = false;
   LibrarySearch? _job;
+  bool _cloud =
+      LibraryWorkspace.cloud && SyncClientFactory.isCurrentClientReady;
+  bool _cloudSemantic = false;
+  CloudLibrarySearch? _cloudJob;
 
   void _cancelSearch() {
     _debounce?.cancel();
     _job?.stop();
     _job = null;
+    _cloudJob?.stop();
+    _cloudJob = null;
   }
 
   void _submit() {
@@ -54,6 +64,15 @@ class _SearchPageState extends ConsumerState<SearchPage>
       return;
     }
     if (_controller.text.trim().isEmpty) return;
+    if (_cloud) {
+      final job =
+          CloudLibrarySearch(_controller.text.trim(), semantic: _cloudSemantic);
+      setState(() => _cloudJob = job);
+      job.run(() {
+        if (mounted && _cloudJob == job) setState(() {});
+      });
+      return;
+    }
     final job = LibrarySearch(_controller.text, semantic: _semantic);
     setState(() => _job = job);
     job.run(() {
@@ -83,6 +102,8 @@ class _SearchPageState extends ConsumerState<SearchPage>
     if (_fullText == (tab == 1)) return;
     _debounce?.cancel();
     _job?.stop();
+    _cloudJob?.stop();
+    _cloudJob = null;
     setState(() => _fullText = tab == 1);
     if (!_fullText) {
       ref.read(searchQueryProvider.notifier).state = _controller.text;
@@ -113,7 +134,7 @@ class _SearchPageState extends ConsumerState<SearchPage>
 
   void _onQueryChanged(String value) {
     _canSubmit.value = value.trim().isNotEmpty;
-    final hadResults = _job != null;
+    final hadResults = _job != null || _cloudJob != null;
     _cancelSearch();
     if (hadResults) setState(() {});
     if (_fullText) return;
@@ -291,16 +312,49 @@ class _SearchPageState extends ConsumerState<SearchPage>
                 metadata,
                 ValueListenableBuilder(
                   valueListenable: _canSubmit,
-                  builder: (context, enabled, _) => LibraryResults(
-                    job: _job,
-                    semantic: _semantic,
-                    onSemantic: (value) => setState(() {
-                      _cancelSearch();
-                      _semantic = value;
-                    }),
-                    onSubmit: enabled ? _submit : null,
-                    onStop: () => setState(() => _job?.stop()),
-                  ),
+                  builder: (context, enabled, _) => Column(children: [
+                    if (LibraryWorkspace.cloud)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                        child: Wrap(spacing: 8, children: [
+                          for (final cloud in [true, false])
+                            ChoiceChip(
+                                label: Text(cloud
+                                    ? l.libraryCloudScope
+                                    : l.libraryDeviceScope),
+                                selected: _cloud == cloud,
+                                onSelected: (_) {
+                                  if (cloud == _cloud) return;
+                                  setState(() {
+                                    _cancelSearch();
+                                    _cloud = cloud;
+                                  });
+                                }),
+                        ]),
+                      ),
+                    Expanded(
+                        child: _cloud
+                            ? CloudLibraryResults(
+                                job: _cloudJob,
+                                semantic: _cloudSemantic,
+                                onSemantic: (value) => setState(() {
+                                  _cancelSearch();
+                                  _cloudSemantic = value;
+                                }),
+                                onSubmit: enabled ? _submit : null,
+                                onStop: () => setState(_cancelSearch),
+                              )
+                            : LibraryResults(
+                                job: _job,
+                                semantic: _semantic,
+                                onSemantic: (value) => setState(() {
+                                  _cancelSearch();
+                                  _semantic = value;
+                                }),
+                                onSubmit: enabled ? _submit : null,
+                                onStop: () => setState(() => _job?.stop()),
+                              )),
+                  ]),
                 ),
               ],
             ),

@@ -1,4 +1,6 @@
-import { startPageCurl } from './page-curl.js'
+import { startPageCurl, startChapterSlide } from './page-curl.js'
+
+const foldDuration = 340
 
 // Only the current motion is allowed to write frames. Interrupting one also
 // resolves its promise, even if the WebView stops delivering animation frames.
@@ -231,7 +233,10 @@ const boundInlineLayout = doc => {
 }
 
 class View {
-  #observer = new ResizeObserver(() => this.expand())
+  #observer = new ResizeObserver(() => this.scheduleExpand())
+  #expandFrame
+  #endLoad
+  #viewport = document.createElement('div')
   #destroyed = false
   #element = document.createElement('div')
   #iframe = document.createElement('iframe')
@@ -243,8 +248,13 @@ class View {
   #column = true
   #size
   #layout = {}
-  constructor({ container, onExpand }) {
-    this.container = container
+  constructor({ onExpand }) {
+    // A prepared chapter has its own clipped viewport. Switching it to
+    // display:contents keeps the live iframe (and all Range objects) intact.
+    this.#viewport.className = 'prepared'
+    this.#viewport.inert = true
+    this.#viewport.setAttribute('aria-hidden', 'true')
+    this.#viewport.append(this.#element)
     this.onExpand = onExpand
     this.#iframe.setAttribute('part', 'filter')
     this.#element.append(this.#iframe)
@@ -267,9 +277,31 @@ class View {
       width: '100%', height: '100%',
     })
     // This sandbox also covers inline handlers and scripts outside the manifest.
-    this.#iframe.setAttribute('sandbox', container.allowBookScripts
-      ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
+    this.#iframe.setAttribute('sandbox', 'allow-same-origin')
     this.#iframe.setAttribute('scrolling', 'no')
+  }
+  mount(container) {
+    container.append(this.#viewport)
+  }
+  activate() {
+    this.#viewport.className = 'active'
+    this.#viewport.inert = false
+    this.#viewport.removeAttribute('aria-hidden')
+    this.#viewport.removeAttribute('dir')
+    this.#viewport.style.visibility = ''
+  }
+  preview(dir) {
+    const viewport = this.#viewport
+    viewport.dir = this.#rtl ? 'rtl' : 'ltr'
+    const extent = this.#vertical ? this.#element.offsetHeight : this.#element.offsetWidth
+    const page = dir > 0 ? 1 : Math.round(extent / this.#size) - 2
+    if (this.#vertical) viewport.scrollTop = page * this.#size
+    else viewport.scrollLeft = (this.#rtl ? -1 : 1) * page * this.#size
+    viewport.style.visibility = 'visible'
+    return {
+      element: viewport,
+      hide: () => { viewport.style.visibility = '' },
+    }
   }
   get element() {
     return this.#element
@@ -277,13 +309,15 @@ class View {
   get document() {
     return this.#iframe.contentDocument
   }
-  async load(src, afterLoad, beforeRender) {
+  async load(src) {
     if (typeof src !== 'string') throw new Error(`${src} is not string`)
     await new Promise((resolve, reject) => {
+      this.#endLoad = resolve
       this.#iframe.addEventListener('load', resolve, { once: true })
       this.#iframe.addEventListener('error', reject, { once: true })
       this.#iframe.src = src
     })
+    this.#endLoad = null
     if (this.#destroyed) return
     const doc = this.document
     if (!doc?.body) throw new Error('No readable chapter document')
@@ -292,17 +326,30 @@ class View {
       try { await window.replaceChapterText(doc) }
       catch { console.warn('Using unmodified chapter text') }
     }
-    if (this.#destroyed || !afterLoad(doc)) return
+    if (!this.#destroyed) return doc
+  }
+  layout(beforeRender, prepareChapter) {
+    const doc = this.document
     boundInlineLayout(doc)
 
     // Firefox needs a visible iframe to read the writing direction.
     this.#iframe.style.display = 'block'
-    const { vertical, rtl } = this.refreshDirection()
-    this.#contentRange.selectNodeContents(doc.body)
-    this.render(beforeRender({ vertical, rtl }))
+    const direction = this.refreshDirection()
+    prepareChapter?.(doc, direction.writingMode)
+    this.render(beforeRender(direction))
     this.#observer.observe(doc.body)
-    // ResizeObserver alone doesn't account for font loading on Firefox.
-    doc.fonts.ready.then(() => this.expand())
+    // Font metrics can change without resizing the body in Firefox.
+    if (doc.fonts.status === 'loading') doc.fonts.ready.then(() => this.scheduleExpand())
+  }
+  get direction() {
+    return { vertical: this.#vertical, rtl: this.#rtl }
+  }
+  scheduleExpand() {
+    if (this.#destroyed || this.#expandFrame) return
+    this.#expandFrame = requestAnimationFrame(() => {
+      this.#expandFrame = null
+      this.expand()
+    })
   }
   refreshDirection() {
     const direction = getDirection(this.document)
@@ -351,8 +398,10 @@ class View {
       'column-width': `${Math.trunc(columnWidth)}px`,
       'column-gap': `${gap}px`,
       'column-fill': 'auto',
-      'width': vertical ? `${width}px` : 'auto',
-      'height': vertical ? 'auto' : `${height}px`,
+      // Keep the column grid at one viewport before measuring the chapter.
+      // Letting it follow the expanded iframe reflows every column twice.
+      'width': `${width}px`,
+      'height': `${height}px`,
       'padding': vertical ? verticlePadding : horizontalPadding,
       'overflow': 'hidden',
       // force wrap long words
@@ -377,16 +426,19 @@ class View {
     const vertical = this.#vertical
     const doc = this.document
     for (const el of doc.body.querySelectorAll('img, svg, video')) {
-      // preserve max size if they are already set
-      const { maxHeight, maxWidth, width: imageWidth, height: imageHeight } =
-        doc.defaultView.getComputedStyle(el)
-      // Cap max-width to the column width to prevent images from overflowing
-      // into the next page when the EPUB embeds a large inline max-width value.
+      // Horizontal pages cap both dimensions explicitly. Avoid alternating
+      // style writes and layout reads for each illustration in a long book.
+      const computed = this.#column && !vertical && columnWidth
+        ? null : doc.defaultView.getComputedStyle(el)
+      const imageWidth = !this.#column && computed.width
+      const imageHeight = !this.#column && computed.height
+      const maxHeight = vertical && this.#column && computed.maxHeight
+      const maxWidth = !columnWidth && computed?.maxWidth
       const effectiveMaxWidth = vertical
         ? `${width - margin * 2}px`
         : columnWidth
           ? `${columnWidth}px`
-          : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%')
+          : (maxWidth && maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%')
       const sizeStyles = this.#column ? {
         'max-height': vertical
           ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
@@ -415,7 +467,7 @@ class View {
     }
   }
   expand() {
-    if (this.#destroyed) return
+    if (this.#destroyed || !this.document?.body) return
     const { documentElement } = this.document
     if (this.#column) {
       const side = this.#vertical ? 'height' : 'width'
@@ -435,14 +487,6 @@ class View {
       this.#element.style[side] = `${expandedSize + this.#size * 2}px`
       this.#iframe.style[otherSide] = '100%'
       this.#element.style[otherSide] = '100%'
-      documentElement.style[side] = `${this.#size}px`
-      if (this.#overlayer) {
-        this.#overlayer.element.style.margin = '0'
-        this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
-        this.#overlayer.element.style.top = this.#vertical ? `${this.#size}px` : '0'
-        this.#overlayer.element.style[side] = `${expandedSize}px`
-        this.#overlayer.redraw()
-      }
     } else {
       const side = this.#vertical ? 'width' : 'height'
       const otherSide = this.#vertical ? 'height' : 'width'
@@ -455,19 +499,25 @@ class View {
       this.#element.style[side] = `${expandedSize}px`
       this.#iframe.style[otherSide] = '100%'
       this.#element.style[otherSide] = '100%'
-      if (this.#overlayer) {
-        this.#overlayer.element.style.margin = padding
-        this.#overlayer.element.style.left = '0'
-        this.#overlayer.element.style.top = '0'
-        this.#overlayer.element.style[side] = `${expandedSize}px`
-        this.#overlayer.redraw()
-      }
     }
+    this.#alignOverlay()
     this.onExpand()
+  }
+  #alignOverlay() {
+    if (!this.#overlayer) return
+    const { width, height } = this.#iframe.style
+    Object.assign(this.#overlayer.element.style, {
+      width, height, margin: this.#element.style.padding,
+      left: this.#column && !this.#vertical ? `${this.#size}px` : '0',
+      top: this.#column && this.#vertical ? `${this.#size}px` : '0',
+    })
+    this.#overlayer.redraw()
   }
   set overlayer(overlayer) {
     this.#overlayer = overlayer
     this.#element.append(overlayer.element)
+    // A prepared chapter may have received its last resize while hidden.
+    this.#alignOverlay()
   }
   get overlayer() {
     return this.#overlayer
@@ -477,8 +527,10 @@ class View {
   }
   destroy() {
     this.#destroyed = true
-    // The iframe may have been detached before the parent view is closed.
+    this.#endLoad?.()
+    cancelAnimationFrame(this.#expandFrame)
     this.#observer.disconnect()
+    this.#viewport.remove()
   }
 }
 
@@ -490,7 +542,12 @@ export class Paginator extends HTMLElement {
     'bgimg-blur', 'bgimg-opacity', 'bgimg-fit',
   ]
   #root = this.attachShadow({ mode: 'open' })
-  #observer = new ResizeObserver(() => this.render())
+  #viewportWidth
+  #viewportHeight
+  #observer = new ResizeObserver(() => {
+    const { width, height } = this.readingBounds
+    if (width !== this.#viewportWidth || height !== this.#viewportHeight) this.render()
+  })
   #top
   #background
   #container
@@ -505,9 +562,18 @@ export class Paginator extends HTMLElement {
   #anchorScrollOffset = null
   #motion
   #loading
+  #navigation = 0
+  #prepared
+  #prepareTimer
+  #idle
+  #sources = new Map()
+  #language
+  #lastPage
+  #approach = 0
   #batch = false
   #needsRender = false
   #styles
+  #font
   #styleMap = new WeakMap()
   #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
   #mediaQueryListener
@@ -517,6 +583,7 @@ export class Paginator extends HTMLElement {
   #touchState
   #destroyed = false
   #curl
+  #curlUnavailable = false
   // During a View Transition Chromium redirects real taps to <html>, even
   // with pointer-events disabled on the snapshot. Only forward root hits
   // inside this reader and keep following a drag that crosses the fold.
@@ -618,6 +685,15 @@ export class Paginator extends HTMLElement {
             -ms-overflow-style: none;  /* Internet Explorer 10+ */
             scrollbar-width: none;  /* Firefox */
         }
+        #container > .active { display: contents }
+        #container > .prepared {
+            position: absolute;
+            inset: 0 0 var(--navigation-inset, 0px);
+            contain: strict;
+            overflow: hidden;
+            visibility: hidden;
+            pointer-events: none;
+        }
         #container::-webkit-scrollbar {
             display: none;  /* Safari and Chrome */
         }
@@ -668,7 +744,7 @@ export class Paginator extends HTMLElement {
 
     this.#observer.observe(this.#container)
     this.#container.addEventListener('scroll', () => {
-      if (this.#motion) return
+      if (this.#motion || this.#loading) return
       // WebView can also auto-pan the scroll container while a selection
       // handle is dragged. Keep the last settled page until the drag ends.
       if (!this.scrolled && this.#pageOffset != null &&
@@ -719,6 +795,7 @@ export class Paginator extends HTMLElement {
         if (value == null && this.#motion) this.#motion.finish?.()
         break
       case 'curl':
+        this.#motion?.finish?.()
         this.#clearCurl()
         break
       case 'flow':
@@ -746,8 +823,8 @@ export class Paginator extends HTMLElement {
         break
     }
   }
-  open(book) {
-    this.allowBookScripts = book.allowScript === true
+  open(book, language) {
+    this.#language = language
     this.bookDir = book.dir
     this.sections = book.sections
   }
@@ -773,16 +850,19 @@ export class Paginator extends HTMLElement {
     if (this.#batch) this.#needsRender = true
     else this.render()
   }
-  #beforeRender({ vertical, rtl }) {
-    this.#vertical = vertical
-    this.#rtl = rtl
-    this.#top.classList.toggle('vertical', vertical)
-
-    // set background to `doc` background
-    // this is needed because the iframe does not fill the whole element
-    this.#applyBackground()
+  #beforeRender({ vertical, rtl }, active = true) {
+    if (active) {
+      this.#vertical = vertical
+      this.#rtl = rtl
+      this.#top.classList.toggle('vertical', vertical)
+      this.#applyBackground()
+    }
 
     const { width, height } = this.#container.getBoundingClientRect()
+    if (active) {
+      this.#viewportWidth = width
+      this.#viewportHeight = height
+    }
     const size = vertical ? height : width
 
     const style = getComputedStyle(this.#top)
@@ -790,7 +870,7 @@ export class Paginator extends HTMLElement {
     const maxColumnCount = this.hasAttribute('parallel') ? 1 :
       parseInt(style.getPropertyValue('--_max-column-count'))
     const margin = parseFloat(style.getPropertyValue('--_top-margin'))
-    this.#margin = margin
+    if (active) this.#margin = margin
 
     const g = parseFloat(style.getPropertyValue('--_gap')) / 100
     // The gap will be a percentage of the #container, not the whole view.
@@ -819,7 +899,10 @@ export class Paginator extends HTMLElement {
     const divisor = maxColumnCount == 0
       ? Math.min(2, Math.ceil(size / maxInlineSize))
       : maxColumnCount
-    const spread = flow !== 'scrolled' && !vertical && width > height && divisor === 2
+    const spread = flow !== 'scrolled' && !vertical && divisor === 2
+    const columnWidth = flow === 'scrolled' ? maxInlineSize : (size / divisor) - gap
+    const layout = { flow, height, width, margin, gap, columnWidth, topMargin, bottomMargin }
+    if (!active) return layout
     this.#top.classList.toggle('spread', spread)
     if (spread) this.#top.style.setProperty('--spine-width', Math.min(56, Math.max(0, gap)) + 'px')
     // Paginated drags and settling share one position. Native momentum would
@@ -829,17 +912,15 @@ export class Paginator extends HTMLElement {
       // FIXME: vertical-rl only, not -lr
       this.setAttribute('dir', vertical ? 'rtl' : 'ltr')
       this.#top.style.padding = '0'
-      const columnWidth = maxInlineSize
 
       this.heads = null
       this.feet = null
       // this.#header.replaceChildren()
       // this.#footer.replaceChildren()
 
-      return { flow, margin, gap, columnWidth, topMargin, bottomMargin }
+      return layout
     }
 
-    const columnWidth = (size / divisor) - gap
     this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
 
     const marginalDivisor = vertical
@@ -859,7 +940,7 @@ export class Paginator extends HTMLElement {
     // this.#header.replaceChildren(...heads)
     // this.#footer.replaceChildren(...feet)
 
-    return { height, width, margin, gap, columnWidth, topMargin, bottomMargin }
+    return layout
   }
   refreshDirection() {
     if (!this.#view?.document?.body) return
@@ -871,6 +952,7 @@ export class Paginator extends HTMLElement {
   render() {
     this.#stopMotion()
     this.#clearCurl()
+    this.invalidatePreparedSection()
     // ResizeObserver can fire between replacing an iframe and its load event.
     if (!this.#view?.document?.body) return
     this.#view.render(this.#beforeRender({
@@ -926,18 +1008,35 @@ export class Paginator extends HTMLElement {
     return this.#rtl && !this.#vertical ? -1 : 1
   }
   get #useCurl() {
-    return this.hasAttribute('curl') && !this.scrolled && !this.#vertical
+    return this.hasAttribute('curl') && this.hasAttribute('animated') && !this.#curlUnavailable && !this.scrolled && !this.#vertical
       && !!document.startViewTransition && CSS.supports('view-transition-name', 'foliate-fold')
   }
   #clearCurl() {
     this.#curl?.destroy()
     this.#curl = null
   }
-  #beginCurl(dir, fromTop) {
-    if (this.#curl?.dir === dir) return
+  #neighborPreview(dir) {
+    const stage = this.#prepared
+    if (!stage?.ready || !stage.laidOut || stage.index !== this.#adjacentIndex(dir) ||
+        stage.view.direction.vertical !== this.#vertical ||
+        stage.view.document.fonts.status === 'loading' ||
+        stage.view.element.getBoundingClientRect()[this.sideProp] <= 2 * this.size) return
+    return stage
+  }
+  #beginPreview(dir, fromTop, stage, slide = false) {
+    if (this.#curl?.dir === dir && this.#curl.stage === stage) return
     this.#clearCurl()
-    const effect = startPageCurl(this.#top, this.#view.element, this.#sign * dir, fromTop)
-    this.#curl = { ...effect, dir, progress: 0 }
+    const preview = stage ? () => stage.view.preview(dir) : null
+    const direction = this.#sign * dir
+    let effect
+    if (!slide && this.#useCurl) {
+      effect = startPageCurl(this.#top, this.#view.element, direction, fromTop,
+        this.#top.classList.contains('spread'), preview)
+      if (!effect) this.#curlUnavailable = true
+    }
+    if (!effect && stage)
+      effect = startChapterSlide(this.#view.element, direction, preview, this.#vertical)
+    if (effect) this.#curl = { ...effect, stage, dir, progress: 0 }
   }
   #stopMotion() {
     this.#motion?.cancel?.()
@@ -946,14 +1045,18 @@ export class Paginator extends HTMLElement {
   #preview(origin, delta, fromTop) {
     const dir = Math.sign(delta)
     const page = origin + dir
-    // Padding columns never contain a readable preview.
-    if (page < 1 || page > this.pages - 2 || !dir) {
+    const crossing = page < 1 || page > this.pages - 2
+    const stage = crossing && this.hasAttribute('animated') ? this.#neighborPreview(dir) : null
+    // Never drag the old document into a blank padding column. The hidden
+    // viewport can show only a measured, readable endpoint of its own.
+    if (!dir || (crossing && !stage)) {
       this.#clearCurl()
       this.#container[this.scrollProp] = this.#sign * origin * this.size
       return
     }
-    if (this.#useCurl) {
-      this.#beginCurl(dir, fromTop)
+    if (this.#useCurl || stage) this.#beginPreview(dir, fromTop, stage)
+    else this.#clearCurl()
+    if (this.#curl) {
       this.#curl.progress = Math.abs(delta)
       this.#curl.paint(this.#curl.progress)
     } else {
@@ -991,21 +1094,30 @@ export class Paginator extends HTMLElement {
     const { origin, dir } = motion
     const target = origin + dir
     const crossing = target < 1 || target > this.pages - 2
-    if (crossing) {
+    const index = crossing ? this.#adjacentIndex(dir) : null
+    const stage = crossing ? this.#neighborPreview(dir) : null
+    if (crossing && !stage) {
       this.#preview(origin, 0)
-      const index = this.#adjacentIndex(dir)
       this.#motion = null
       if (index == null) return
-      return this.#goTo({ index, anchor: dir < 0 ? 1 : 0, queued: motion.queued })
+      // Only carry an animation budget into a cold turn. The same turn,
+      // when already previewed, must install the stage without a second fold.
+      const foldUntil = this.#useCurl && !motion.queued
+        ? performance.now() + Math.min(foldDuration, this.size / (speed || 1)) : 0
+      return this.#goTo({ index, dir, anchor: dir < 0 ? 1 : 0, queued: motion.queued, foldUntil })
     }
     const start = this.#position() - origin
     const distance = Math.abs(dir - start)
     if (distance && !motion.queued && this.hasAttribute('animated')) {
-      if (this.#useCurl && !this.#curl && dir) this.#beginCurl(dir)
+      if ((this.#useCurl || stage) && !this.#curl && dir) this.#beginPreview(dir, false, stage)
       const ready = !this.#curl || await this.#curl.ready
       if (this.#motion !== motion) return
-      if (ready && !motion.queued && this.hasAttribute('animated')) {
-        const duration = Math.max(32, Math.min(this.#curl ? 340 : 250,
+      if (!ready) {
+        this.#clearCurl()
+        if (stage) this.#beginPreview(dir, false, stage, true)
+      }
+      if (!motion.queued && this.hasAttribute('animated')) {
+        const duration = Math.max(32, Math.min(this.#curl && !this.#curl.slide ? foldDuration : 250,
           this.size / (speed || 1)) * distance)
         const done = await animate(motion, start, dir, duration, delta => {
           if (this.#curl) {
@@ -1018,6 +1130,8 @@ export class Paginator extends HTMLElement {
     }
     this.#motion = null
     this.#clearCurl()
+    if (crossing)
+      return this.#goTo({ index, dir, anchor: dir < 0 ? 1 : 0, queued: motion.queued })
     if (dir) this.#scrollToPage(target, reason)
     else this.#container[this.scrollProp] = this.#sign * origin * this.size
     if (motion.queued) return this.#settle(target, Math.sign(motion.queued), reason,
@@ -1293,71 +1407,215 @@ export class Paginator extends HTMLElement {
     }
 
     this.dispatchEvent(new CustomEvent('relocate', { detail }))
+    this.#scheduleNeighbor()
   }
   #canGoToIndex(index) {
     return Number.isInteger(index) && index >= 0 && index < this.sections.length
   }
+  // A canceled zip read may still finish after a second request for the
+  // same section. Share it until it settles and release the URL exactly once.
+  #retain(index) {
+    let source = this.#sources.get(index)
+    if (!source) {
+      const section = this.sections[index]
+      const promise = Promise.resolve().then(() => section.load())
+      this.#sources.set(index, source = { promise, count: 0 })
+      const settled = src => {
+        source.settled = true
+        source.src = src
+        if (!source.count) this.#unload(index, source)
+      }
+      promise.then(settled, () => settled(null))
+    }
+    source.count++
+    return source.promise
+  }
+  #unload(index, source) {
+    this.#sources.delete(index)
+    if (source.src) this.sections[index].unload?.()
+  }
+  #release(index) {
+    const source = this.#sources.get(index)
+    if (source && !--source.count && source.settled) this.#unload(index, source)
+  }
+  #cancelIdle() {
+    clearTimeout(this.#prepareTimer)
+    if (this.#idle != null) window.cancelIdleCallback?.(this.#idle)
+    this.#idle = null
+  }
+  #discardPrepared() {
+    this.#cancelIdle()
+    const stage = this.#prepared
+    if (!stage) return
+    if (this.#curl?.stage === stage) {
+      this.#motion?.finish?.()
+      this.#clearCurl()
+    }
+    this.#prepared = null
+    stage.resume?.()
+    stage.view?.destroy()
+    this.#release(stage.index)
+  }
+  invalidatePreparedSection() {
+    // A requested chapter still loading will use the latest settings when
+    // its document arrives. Never cancel the user's navigation on resize.
+    if (!this.#loading) this.#discardPrepared()
+  }
+  #scheduleNeighbor() {
+    if (this.#destroyed || this.scrolled || this.#loading || !this.#view) return
+    const { page, pages } = this
+    if (!Number.isFinite(pages) || pages <= 2) return
+    if (this.#lastPage != null && page !== this.#lastPage)
+      this.#approach = Math.sign(page - this.#lastPage)
+    this.#lastPage = page
+    // One adjacent chapter at most. Do not warm the previous one just
+    // because a regular forward turn landed on a chapter's first page.
+    const dir = this.#approach < 0 && page <= 2 ? -1
+      : this.#approach >= 0 && page >= pages - 3 ? 1 : 0
+    const index = this.#adjacentIndex(dir)
+    this.#cancelIdle()
+    if (index != null && this.#prepared?.index === index) return
+    this.#discardPrepared()
+    if (index == null || !this.sections[index].canPrepare) return
+    const start = () => {
+      this.#idle = null
+      if (!this.#destroyed && !this.#loading && !this.#motion && !this.#touchState &&
+          index === this.#adjacentIndex(dir))
+        this.#prepare(index)
+    }
+    // Let the visible page paint and rapid commands settle first.
+    this.#prepareTimer = setTimeout(() => {
+      if (window.requestIdleCallback) this.#idle = window.requestIdleCallback(start, { timeout: 500 })
+      else start()
+    }, 100)
+  }
+  #prepare(index) {
+    this.#cancelIdle()
+    if (this.#prepared?.index === index) return this.#prepared
+    this.#discardPrepared()
+    const stage = { index }
+    this.#prepared = stage
+    stage.pending = this.#loadStage(stage).catch(error => {
+      if (this.#prepared === stage) {
+        if (this.#loading) console.warn('Failed to load section', index, error)
+        this.#discardPrepared()
+      }
+      return false
+    })
+    return stage
+  }
+  async #loadStage(stage) {
+    const src = await this.#retain(stage.index)
+    if (this.#prepared !== stage) return false
+    if (!src) throw new Error('Missing chapter source')
+    // Unpacking an EPUB is local. Creating the browsing context can request
+    // external images, styles or fonts. Wait for a real turn in that case.
+    if (!this.#loading && !this.sections[stage.index].canPrepare?.(src)) {
+      await new Promise(resolve => { stage.resume = resolve })
+      if (this.#prepared !== stage) return false
+    }
+    const view = stage.view = new View({
+      onExpand: () => {
+        if (this.#view === view && !this.#loading && !this.#motion && !this.#touchState)
+          this.scrollToAnchor(this.#anchor)
+      },
+    })
+    view.mount(this.#container)
+    const doc = await view.load(src)
+    if (this.#prepared !== stage || !doc) return false
+    if (this.#language) {
+      doc.documentElement.lang ||= this.#language.canonical ?? ''
+      if (!this.#language.isCJK) doc.documentElement.dir ||= this.#language.direction ?? ''
+    }
+    if (doc.head) {
+      const before = doc.createElement('style'), after = doc.createElement('style')
+      doc.head.prepend(before)
+      doc.head.append(after)
+      this.#styleMap.set(doc, [before, after])
+      this.#styleDocument(doc, this.#styles)
+    }
+    // A scrolled footnote extracts a fragment in its load handler, before
+    // any measurements. It is never prepared speculatively.
+    if (!this.scrolled || this.prepareChapter) {
+      view.layout(direction => this.#beforeRender(direction, false), this.prepareChapter)
+      stage.laidOut = true
+    }
+    stage.ready = true
+    return true
+  }
+  #install(stage) {
+    const { view, index } = stage
+    const doc = view.document
+    this.#prepared = null
+    this.#view?.destroy()
+    this.#release(this.#index)
+    this.#view = view
+    this.#index = index
+    this.#loading.installed = true
+    view.activate()
+    if (stage.laidOut) this.#beforeRender(view.direction)
+    // Only the active document can start narration, scripts, translation,
+    // progress tracking, link handlers or annotation overlays.
+    this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
+    if (!stage.laidOut) view.layout(direction => this.#beforeRender(direction))
+    this.dispatchEvent(new CustomEvent('create-overlayer', {
+      detail: { doc, index, attach: overlayer => view.overlayer = overlayer },
+    }))
+  }
   #goTo(target) {
-    const request = { queued: target.queued ?? 0 }
+    const request = { queued: target.queued ?? 0, dir: target.dir }
     request.promise = this.#display(target, request)
     return request.promise
   }
-  async #display({ index, anchor, select }, request) {
-    if (!this.#canGoToIndex(index) || this.#destroyed) return false
+  #interruptNavigation() {
     clearTimeout(this.#scrollEndTimer)
     cancelAnimationFrame(this.#pendingScrollFrame)
+    const origin = this.#motion?.origin ?? this.#touchState?.startPage
     this.#stopMotion()
     this.#clearCurl()
     this.#touchState = null
-    this.#anchorScrollOffset = null
+    if (!this.scrolled && origin != null)
+      this.#container[this.scrollProp] = this.#sign * origin * this.size
+    this.#anchorScrollOffset = this.#container[this.scrollProp]
+    this.#loading?.cancel?.()
+    this.#loading = null
+    this.#cancelIdle()
+  }
+  async #display({ index, anchor, select, foldUntil = 0 }, request) {
+    if (!this.#canGoToIndex(index) || this.#destroyed) return false
+    this.#interruptNavigation()
     this.#loading = request
-    let view
     try {
       if (index !== this.#index) {
-        const src = await this.sections[index].load()
-        if (!src || this.#loading !== request || this.#destroyed) {
-          if (src) this.sections[index].unload?.()
-          return false
-        }
-        // Keep the readable page and its location until the new iframe has
-        // loaded and finished text replacements. Never reparent a live iframe.
-        view = new View({
-          container: this,
-          onExpand: () => {
-            if (this.#view === view && !this.#loading && !this.#motion && !this.#touchState)
-              this.scrollToAnchor(this.#anchor)
-          },
-        })
-        Object.assign(view.element.style, { position: 'absolute', visibility: 'hidden' })
-        this.#container.append(view.element)
-        await view.load(src, doc => {
-          if (request !== this.#loading || this.#destroyed) return
-          this.#view?.destroy()
-          this.#view?.element.remove()
-          this.sections[this.#index]?.unload?.()
-          this.#view = view
-          request.installed = true
-          this.#index = index
-          Object.assign(view.element.style, { position: 'relative', visibility: '' })
-          if (doc.head) {
-            const before = doc.createElement('style'), after = doc.createElement('style')
-            doc.head.prepend(before)
-            doc.head.append(after)
-            this.#styleMap.set(doc, [before, after])
+        const stage = this.#prepare(index)
+        stage.resume?.()
+        const canceled = new Promise(resolve => { request.cancel = () => resolve(false) })
+        if (!await Promise.race([stage.pending, canceled]) || this.#loading !== request ||
+            this.#prepared !== stage || this.#destroyed) return false
+        // At an immediate reversal the previous document has already been
+        // released. Use the newly measured page if it arrived quickly enough.
+        // Never keep a third document or queue a full animation after a wait.
+        if (foldUntil && !request.queued && !this.#touchState && !this.#inputBlocked &&
+            this.#useCurl && this.#neighborPreview(request.dir) === stage) {
+          const remaining = foldUntil - performance.now()
+          if (remaining > 100) {
+            this.#loading = null
+            return this.#settle(this.page, request.dir, 'page', this.size / remaining)
           }
-          this.setStyles(this.#styles)
-          this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
-          return true
-        }, direction => this.#beforeRender(direction))
-        if (request !== this.#loading || this.#destroyed) return false
-        this.dispatchEvent(new CustomEvent('create-overlayer', {
-          detail: { doc: view.document, index, attach: overlayer => view.overlayer = overlayer },
-        }))
-      }
+        }
+        // Resolve the CFI before activation, including the very first chapter.
+        // A missing node must not expose the padding column as a valid page.
+        if (typeof anchor === 'function') anchor = anchor(stage.view.document)
+        this.#install(stage)
+        if (this.#loading !== request || this.#destroyed) return false
+      } else this.#discardPrepared()
       await this.scrollToAnchor((typeof anchor === 'function'
         ? anchor(this.#view.document) : anchor) ?? 0, select)
       if (request !== this.#loading || this.#destroyed) return false
       this.#loading = null
+      this.#approach = request.dir ?? 0
+      this.#lastPage = null
+      this.#scheduleNeighbor()
       if (request.queued) {
         const dir = Math.sign(request.queued)
         if (this.scrolled) await this.#turnPage(dir)
@@ -1365,19 +1623,22 @@ export class Paginator extends HTMLElement {
       }
       return true
     } catch (error) {
+      if (this.#loading === request && !request.installed) this.#discardPrepared()
       console.warn('Failed to load section', index, error)
       return false
     } finally {
       if (this.#loading === request) this.#loading = null
-      if (view && !request.installed) {
-        view.destroy()
-        view.element.remove()
-        this.sections[index].unload?.()
-      }
     }
   }
   async goTo(target) {
-    return this.#goTo(await target)
+    const navigation = ++this.#navigation
+    if (target?.then) {
+      this.#interruptNavigation()
+      this.#discardPrepared()
+      target = await target
+    }
+    if (this.#destroyed || navigation !== this.#navigation || !target) return false
+    return this.#goTo(target)
   }
   get atStart() {
     return this.#adjacentIndex(-1) == null && this.page <= 1
@@ -1392,17 +1653,27 @@ export class Paginator extends HTMLElement {
   }
   async #turnPage(dir, distance) {
     if (this.#destroyed) return
+    ++this.#navigation
     if (this.#touchState && !this.scrolled) this.#onTouchCancel()
     if (this.#loading) {
+      if (this.#loading.dir === -dir && !this.#loading.queued && !this.#loading.installed) {
+        this.#loading.cancel?.()
+        this.#loading = null
+        this.#discardPrepared()
+        return true
+      }
       this.#loading.queued += dir
       return this.#loading.promise
     }
     if (!this.#view) return this.#goTo({ index: this.#adjacentIndex(dir) })
+    this.#cancelIdle()
+    if (this.#prepared && this.#prepared.index !== this.#adjacentIndex(dir) && !this.#motion)
+      this.#discardPrepared()
     if (this.scrolled) {
       const remaining = dir < 0 ? this.start : this.viewSize - this.end
       if (remaining > 2)
         return this.#scrollTo(this.start + dir * Math.min(remaining, distance ?? this.size), 'page', true)
-      return this.#goTo({ index: this.#adjacentIndex(dir), anchor: dir < 0 ? 1 : 0 })
+      return this.#goTo({ index: this.#adjacentIndex(dir), dir, anchor: dir < 0 ? 1 : 0 })
     }
     const motion = this.#motion
     if (motion) {
@@ -1412,7 +1683,11 @@ export class Paginator extends HTMLElement {
         if (motion.queued) motion.finish?.()
         return motion.promise
       }
-      return this.#settle(motion.origin, motion.dir + dir, 'page')
+      const reverse = this.#settle(motion.origin, motion.dir + dir, 'page')
+      if (this.#curl?.stage) return reverse.finally(() => {
+        if (!this.#loading && !this.#motion) this.#discardPrepared()
+      })
+      return reverse
     }
     return this.#settle(this.page, dir, 'page')
   }
@@ -1447,24 +1722,55 @@ export class Paginator extends HTMLElement {
     }]
     return []
   }
-  setStyles(styles) {
+  #styleDocument(doc, styles) {
+    const pair = this.#styleMap.get(doc)
+    if (!pair) return false
+    const [before, after] = pair
+    // A script-created face can belong to multiple FontFaceSets. Reuse its
+    // decoded glyph metrics on the very first layout of the next chapter.
+    // Leave the CSS declaration in place on older WebViews.
+    if (this.#font && typeof styles === 'string') {
+      try {
+        doc.fonts.add(this.#font.face)
+        styles = styles.replace(this.#font.css, '')
+      } catch {}
+    }
+    const [first, last] = Array.isArray(styles) ? styles : ['', styles ?? '']
+    if (before.textContent === first && after.textContent === last) return false
+    before.textContent = first
+    after.textContent = last
+    return true
+  }
+  setStyles(styles, font) {
+    const changedFont = font?.css !== this.#font?.css
+    if (changedFont) {
+      if (this.#font) this.#view?.document?.fonts.delete(this.#font.face)
+      this.#font = null
+      if (font && window.FontFace) {
+        try {
+          const face = new FontFace(font.family, font.source, { weight: '100 900', display: 'swap' })
+          this.#font = { css: font.css, face }
+          // WebKit can transiently report 'error' while the promise is still
+          // pending. Use the actual rejection to restore the CSS fallback.
+          face.load().catch(() => {
+            if (this.#destroyed || this.#font?.face !== face) return
+            this.#font = null
+            for (const view of [this.#view, this.#prepared?.view]) {
+              if (!view?.document?.body) continue
+              view.document.fonts.delete(face)
+              if (this.#styleDocument(view.document, this.#styles)) view.scheduleExpand()
+            }
+          })
+        } catch {}
+      }
+    }
     this.#styles = styles
-    const $$styles = this.#styleMap.get(this.#view?.document)
-    if (!$$styles) return
-    const [$beforeStyle, $style] = $$styles
-    if (Array.isArray(styles)) {
-      const [beforeStyle, style] = styles
-      if ($beforeStyle.textContent === beforeStyle && $style.textContent === style) return
-      $beforeStyle.textContent = beforeStyle
-      $style.textContent = style
-    } else if ($style.textContent === styles) return
-    else $style.textContent = styles
-
-    this.#applyBackground()
-
-    // needed because the resize observer doesn't work in Firefox
     const view = this.#view
-    view?.document?.fonts?.ready?.then(() => view.expand())
+    if (!view || (!this.#styleDocument(view.document, styles) && !changedFont)) return
+    this.invalidatePreparedSection()
+    this.#applyBackground()
+    view.scheduleExpand()
+    view.document.fonts.ready.then(() => view.scheduleExpand())
   }
   get writingMode() {
     return this.#view?.writingMode
@@ -1475,8 +1781,11 @@ export class Paginator extends HTMLElement {
     this.#stopMotion()
     this.#clearCurl()
     this.#observer.disconnect()
+    this.#loading?.cancel?.()
+    this.#loading = null
+    this.#discardPrepared()
     this.#view?.destroy()
-    this.sections[this.#index]?.unload?.()
+    this.#release(this.#index)
     this.#view = null
     for (const type of this.#rootEvents) document.removeEventListener(type, this.#rootInput)
     this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)

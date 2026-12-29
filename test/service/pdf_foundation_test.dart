@@ -293,6 +293,7 @@ trailer
       );
       final displayPage = guard.onDocumentReady(100);
       expect(displayPage, 1);
+      expect(guard.canRecordVisit, isTrue);
       expect(guard.initialPositionWasFallback, isTrue);
       // Automatic viewer settle callback on fallback page must NOT unlock saving.
       guard.onPageChanged(1);
@@ -333,12 +334,14 @@ trailer
       );
       expect(guard.isTargetedOpen, isTrue);
       expect(guard.onDocumentReady(120), 80);
+      expect(guard.canRecordVisit, isFalse);
       guard.onPageChanged(85, explicitUserAction: true);
       expect(guard.shouldPersistProgress, isFalse);
 
       guard.promoteTarget(explicitlyRequested: false);
       expect(guard.shouldPersistProgress, isFalse);
       guard.promoteTarget(explicitlyRequested: true);
+      expect(guard.canRecordVisit, isTrue);
       expect(guard.shouldPersistProgress, isTrue);
       expect(guard.currentPage, 85);
     });
@@ -350,6 +353,7 @@ trailer
       );
       expect(guard.onDocumentReady(80), 12);
       expect(guard.shouldPersistProgress, isTrue);
+      expect(guard.needsPersistence, isFalse, reason: 'restoring the saved page is only an open');
       guard.onPageChanged(15);
       guard.markSaveFailed();
       expect(guard.hasPendingRetry, isTrue);
@@ -360,6 +364,7 @@ trailer
       expect(guard.needsPersistence, isFalse);
 
       guard.onPasswordCancelled();
+      expect(guard.canRecordVisit, isFalse);
       expect(guard.shouldPersistProgress, isFalse);
     });
   });

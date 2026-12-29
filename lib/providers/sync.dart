@@ -26,6 +26,7 @@ import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/recently_deleted.dart';
 import 'package:anx_reader/service/sync/book_files.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_service_profile.dart';
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/cloud/cloud_progress.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
@@ -486,6 +487,7 @@ class Sync extends _$Sync {
       total: 0,
     ));
 
+    FolderNameTaken? folderConflict;
     final shouldToast =
         trigger == SyncTrigger.manual && Prefs().syncCompletedToast;
     if (shouldToast && navigatorKey.currentContext != null) {
@@ -563,6 +565,7 @@ class Sync extends _$Sync {
 
       progressOnly = result.progressOnly;
       _lastCloudResult = result;
+      folderConflict = result.folderConflict;
       _lastSyncError = result.errorMessage;
       booksMerged = result.booksMerged;
       notesMerged = result.notesMerged;
@@ -875,8 +878,9 @@ class Sync extends _$Sync {
 
         if (shouldToast && navigatorKey.currentContext != null) {
           final l10n = L10n.of(navigatorKey.currentContext!);
-          AnxToast.show(
-              report.success ? l10n.webdavSyncComplete : l10n.syncV2Failed);
+          AnxToast.show(report.success
+              ? l10n.webdavSyncComplete
+              : folderConflict?.message(l10n) ?? l10n.syncV2Failed);
         }
       }
 

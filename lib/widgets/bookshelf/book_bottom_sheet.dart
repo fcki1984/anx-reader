@@ -304,12 +304,13 @@ class BookBottomSheet extends ConsumerWidget {
 
     final local = File(book.fileFullPath).existsSync();
     final actions = [
-      if (book.isComic)
-        {
-          "icon": Icons.folder_outlined,
-          "text": L10n.of(context).shelfComicFolder,
-          "onTap": () => showComicGroups(context, ref, book),
-        },
+      {
+        "icon": Icons.folder_outlined,
+        "text": book.isComic
+            ? L10n.of(context).shelfComicFolder
+            : L10n.of(context).shelfMoveToFolder,
+        "onTap": () => showShelfGroups(context, ref, book),
+      },
       if (local)
         {
           "icon": Icons.ios_share,

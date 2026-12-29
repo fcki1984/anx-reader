@@ -1,6 +1,10 @@
 import 'dart:io';
 
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:flutter/material.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -14,18 +18,66 @@ import '../tools/ai_tool_registry.dart';
 import '../tools/base_tool.dart';
 import '../tools/book_content_search_tool.dart';
 import '../tools/input/book_content_search_input.dart';
+import '../tools/input/book_records_input.dart';
 import '../tools/repository/book_content_search_repository.dart';
 import '../tools/tavily_search_tool.dart';
 import 'search_delegate.dart';
 import 'search_report.dart';
 import 'search_settings.dart';
 
+/// A skill name or a book ID produced by a model is not reader consent.
+/// Each tool instance lasts for one turn, including lookup retries.
+class BookSearchConsent {
+  BookSearchConsent({this.confirm = _confirm});
+  final Future<bool> Function(Book) confirm;
+  final _approved = <(int, String, String?), Future<bool>>{};
+
+  Future<bool> allows(Book book, String? readerQuery, {bool attached = false}) {
+    final books = readerBookSelection(readerQuery);
+    if (books.excludedIds.contains('${book.id}') ||
+        books.excludedTitles.any(book.title.contains) ||
+        (books.limited &&
+            books.titles.isNotEmpty &&
+            !books.titles.any(book.title.contains))) {
+      return Future.value(false);
+    }
+    if (books.ids.isNotEmpty) {
+      return Future.value(books.ids.contains('${book.id}'));
+    }
+    if (attached) return Future.value(true);
+    return _approved
+        .putIfAbsent((book.id, book.filePath, book.md5), () => confirm(book));
+  }
+
+  static Future<bool> _confirm(Book book) async {
+    final host = navigatorKey.currentState?.overlay?.context;
+    if (host == null || !host.mounted) return false;
+    final l = L10n.of(host);
+    return await showDialog<bool>(
+          context: host,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text(l.aiConfirmSearchBook),
+            content: Text('${book.title} · ${book.author} (#${book.id})'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text(l.commonCancel)),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(l.commonConfirm)),
+            ],
+          ),
+        ) ==
+        true;
+  }
+}
+
 /// The parent can delegate a question. Only the host can execute a lookup.
 /// There is no tool registry, memory, history or compression in the child.
 class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
   DelegatedSearchTool(this.context, this.agent)
-      : _searchScope =
-            agent == SearchAgent.web ? TavilySettings.load().cloudScope : null,
+      : _search = agent == SearchAgent.web ? TavilySettings.load() : null,
         route = agent.routeFor(context.sessionId)!,
         provider = agent.providerFor(context.sessionId)!,
         super(
@@ -65,10 +117,11 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
           },
         );
 
+  final _consent = BookSearchConsent();
   final AiToolContext context;
   final SearchAgent agent;
   final AiRoute route;
-  final String? _searchScope;
+  final TavilySettings? _search;
   final AiProvider provider;
 
   SearchIssue? get _blocked {
@@ -77,12 +130,12 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
         session.id!.isEmpty ||
         session.allOff ||
         (agent == SearchAgent.web
-            ? !session.web || TavilySettings.load().cloudScope != _searchScope
+            ? !session.web || _search?.isCurrent != true
             : !session.enabled.contains(name))) {
       return SearchIssue.permission;
     }
     if (agent.routeFor(context.sessionId) != route ||
-        agent.providerFor(context.sessionId) != provider) {
+        !sameAiDestination(agent.providerFor(context.sessionId), provider)) {
       return SearchIssue.model;
     }
     return null;
@@ -170,6 +223,12 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
       final book = (await books.fetchByIds([id]))[id];
       if (book == null || book.isDeleted) throw SearchFailure(SearchIssue.book);
       if (!BookIndex.supports(book)) throw SearchFailure(SearchIssue.source);
+      if (!current() ||
+          !await _consent.allows(book, context.readerQuery,
+              attached: context.sources!.bookId != null) ||
+          !current()) {
+        throw SearchFailure(SearchIssue.permission);
+      }
       final index = BookIndex.instance;
       final key = await index.fileKey(book);
       Future<void> checkEdition() async {

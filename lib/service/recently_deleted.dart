@@ -4,10 +4,11 @@ import 'dart:io';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/sync/book_files.dart';
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
-import 'package:anx_sync_core/anx_sync_core.dart' show SyncBookRecord;
+import 'package:anx_sync_core/anx_sync_core.dart' show SyncBookRecord, FolderOrder;
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -132,6 +133,7 @@ class RecentlyDeleted {
     try {
       await db.transaction((txn) async {
         final book = await _current(txn, expected);
+        if (book.groupId > 0) await FolderScope.remember(txn, book.groupId);
         await _stage(txn, book, stamp);
         await txn.update('tb_books', {'is_deleted': 1, 'deleted_at_ms': stamp},
             where: 'id=?', whereArgs: [book.id]);
@@ -216,6 +218,14 @@ class RecentlyDeleted {
   Future<void> _recover(Transaction txn, Book book, Directory dir,
       {Map<File, File>? moved}) async {
     final changes = <String, Object?>{'is_deleted': 0, 'deleted_at_ms': null};
+    if (book.isDeleted && book.groupId > 0) {
+      final rows = await txn.query('tb_groups',
+          where: 'id=? AND is_deleted=0', whereArgs: [book.groupId]);
+      if (rows.isEmpty || !FolderOrder.accepts(
+          await FolderScope.owner(txn, book.groupId), FolderScope.of(book))) {
+        changes['group_id'] = 0;
+      }
+    }
     for (final folder in _folders) {
       final saved = File(p.join(dir.path, folder));
       var target = _live(book, folder);

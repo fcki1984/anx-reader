@@ -236,16 +236,19 @@ abstract final class CompanionCatalog {
       items(skill: true).where((e) => e.id == id).firstOrNull?.name ??
       l.aiSkills;
 
-  static String get skillNames => jsonEncode({
-        for (final skill in ReadingSkill.values) skill.name: skill.applies,
+  static Map<String, CatalogDraft> get activeSkills => {
+        for (final skill in ReadingSkill.values)
+          skill.name: (name: skill.applies, body: skill.procedure),
         for (final item in items(skill: true))
-          if (item.enabled) item.id: item.name,
+          if (item.enabled) item.id: item.current,
+      };
+
+  static String get skillNames => jsonEncode({
+        for (final e in activeSkills.entries) e.key: e.value.name,
       });
 
   static Map<String, String> get methods => {
-        for (final skill in ReadingSkill.values) skill.name: skill.procedure,
-        for (final item in items(skill: true))
-          if (item.enabled) item.id: item.body,
+        for (final e in activeSkills.entries) e.key: e.value.body,
       };
 }
 

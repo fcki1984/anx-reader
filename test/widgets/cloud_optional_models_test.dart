@@ -24,7 +24,7 @@ const _models = [
   'memory',
   'compression'
 ];
-const _default = 'Follow cloud default · Shelf · ';
+const _default = 'Follow cloud default · ';
 AiRoute _route(String model) => AiRoute(providerId: 'fixture', model: model);
 
 // Simulate the confirmed public profile only. No model or credential is needed.
@@ -121,7 +121,7 @@ void main() {
       expect(agent.route, _route(model));
       expect(agent.provider!.reasoningEffort, AiReasoningEffort.high);
       await _tap(tester, tile);
-      expect(find.text('Shelf · main'), findsNothing);
+      expect(find.text('main'), findsNothing);
       await _tap(
           tester,
           find.descendant(
@@ -207,7 +207,7 @@ void main() {
         tester, const AiScenarioSettingsPage(focus: AiScenario.followUp));
     await _tap(tester, find.byKey(const ValueKey(AiScenario.followUp)));
     expect(find.textContaining(_default), findsNothing);
-    expect(find.text('Shelf · main'), findsNothing);
+    expect(find.text('main'), findsNothing);
     expect(getAiRoute(AiScenario.followUp), isNull);
     expect(getScenarioEffort(AiScenario.followUp), isNull);
   });

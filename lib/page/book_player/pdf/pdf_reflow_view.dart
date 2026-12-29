@@ -363,6 +363,7 @@ class PdfReflowSheet extends StatefulWidget {
   const PdfReflowSheet({
     super.key,
     required this.initialPage,
+    this.textRevision = 0,
     required this.totalPages,
     required this.colorMode,
     required this.initialFontSize,
@@ -378,6 +379,7 @@ class PdfReflowSheet extends StatefulWidget {
   });
 
   final int initialPage;
+  final int textRevision;
   final int totalPages;
   final PdfColorMode colorMode;
   final double initialFontSize;
@@ -418,7 +420,8 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
         widget.initialPage != _page) {
       _page = widget.initialPage;
       _loadCurrentPage();
-    } else if (oldWidget.columnOrder != widget.columnOrder) {
+    } else if (oldWidget.columnOrder != widget.columnOrder ||
+        oldWidget.textRevision != widget.textRevision) {
       _loadCurrentPage();
     }
   }

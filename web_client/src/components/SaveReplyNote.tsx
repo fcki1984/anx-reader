@@ -42,7 +42,7 @@ export function SaveReplyNote({
   if (!book || book.isDeleted || message.role !== 'assistant' || !message.content.trim() || message.internal)
     return null;
   return (
-    <div className={'my-1 flex flex-wrap items-center justify-end gap-2 whitespace-normal text-xs ' + (open ? '' : 'anx-message-actions')}>
+    <>
       <button
         type="button"
         className="py-1 text-[var(--anx-primary)] disabled:opacity-50"
@@ -63,7 +63,7 @@ export function SaveReplyNote({
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 

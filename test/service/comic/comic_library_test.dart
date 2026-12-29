@@ -111,8 +111,14 @@ void main() {
     final reopened = ComicSession(restored);
     expect(reopened.initial.page, 2);
     expect(reopened.initial.fraction, .563);
+    final previous = restored.updateTime;
+    final beforeVisit = restored.lastReadAt!;
     reopened.onProgress(2, 3, .563);
-    expect(await reopened.finish(), false);
+    expect(await reopened.finish(), true);
+    final afterVisit = await bookDao.selectBookById(restored.id);
+    expect(afterVisit.lastReadAt!.isAfter(beforeVisit), true);
+    expect(afterVisit.updateTime, previous);
+    expect(afterVisit.lastReadPosition, restored.lastReadPosition);
     expect(Prefs().syncComicFiles, false);
   });
 }

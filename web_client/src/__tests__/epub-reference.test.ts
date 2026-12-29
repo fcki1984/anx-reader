@@ -41,7 +41,7 @@ it('limits the reference picker to available EPUBs and rechecks the exact editio
 it('keeps reference positions local to a single file, library and generation, including late messages', async () => {
   let libraryId = 'a',
     generation = '1';
-  vi.stubGlobal('fetch', async () => Response.json({ libraryId, generation }));
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation }));
   await api.me();
   const first = referencePosition(book);
   first.save(cfi);

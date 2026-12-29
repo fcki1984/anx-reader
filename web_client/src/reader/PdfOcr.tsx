@@ -14,7 +14,8 @@ type OcrLine = { text: string; box: Box; charBoxes?: Box[] };
 export type OcrPage = { lines: OcrLine[]; partial?: boolean };
 type Correction = ReadingDataItem<OcrPage> & { versions?: (OcrPage | null)[] };
 type Corrections = { id: string; items: Correction[] };
-export const ocrText = (page?: OcrPage) => page?.lines.map((line) => line.text).join('\n') ?? '';
+import { ocrText } from './pdfSearch';
+export { ocrText };
 
 export function usePdfCorrections(bookKey: string, sha?: string | null) {
   return useQuery({
@@ -182,7 +183,7 @@ export function PdfOcr({
         {source?.partial ? '（局部）' : ''}
       </strong>
       <p className="text-xs opacity-75">
-        识别结果只缓存在本浏览器，保存校正后同步。完整结果可用于搜索、朗读和重排。
+        识别结果只缓存在本浏览器，保存校正后同步。整页校正优先用于搜索、朗读和重排。框选内容可单独搜索。
       </p>
       {source?.partial && <p className="text-xs">局部识别只补充框选区域，不会代替整页朗读或重排。</p>}
       {!saved && machine?.lines.length === 0 && (

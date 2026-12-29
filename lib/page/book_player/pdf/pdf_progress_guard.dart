@@ -80,17 +80,18 @@ class PdfProgressSaveGuard {
   bool get initialPositionWasFallback =>
       !_isTargetedOpen && (_initialParseFailed || _initialOutOfBounds);
 
+  /// A readable fallback page counts as a visit without replacing the old
+  /// locator. Targeted reference views only count after explicit promotion.
+  bool get canRecordVisit =>
+      _documentReady &&
+      !_isTargetedOpen &&
+      !_passwordCancelled &&
+      _currentPage >= 1 &&
+      _currentPage <= _totalPages;
+
   /// Whether the current page is eligible to be persisted to `tb_books`.
-  bool get shouldPersistProgress {
-    if (!_documentReady || _isTargetedOpen || _passwordCancelled) return false;
-    if (_totalPages <= 0 || _currentPage < 1 || _currentPage > _totalPages) {
-      return false;
-    }
-    if (initialPositionWasFallback && !_hasUserNavigated) {
-      return false;
-    }
-    return true;
-  }
+  bool get shouldPersistProgress =>
+      canRecordVisit && (!initialPositionWasFallback || _hasUserNavigated);
 
   /// Whether there is an unsaved or failed-to-save progress update pending.
   bool get needsPersistence =>
@@ -118,6 +119,13 @@ class PdfProgressSaveGuard {
 
     _initialDisplayPage = _initialPageNumber.clamp(1, totalPages);
     _currentPage = _initialDisplayPage;
+    // A verified, previously saved page is already durable. Reopening or
+    // changing fit/zoom must not turn its locator into a new page-only CFI.
+    if (!_isTargetedOpen &&
+        !initialPositionWasFallback &&
+        parsedInitialPage != null) {
+      _lastSavedPage = _initialDisplayPage;
+    }
     return _initialDisplayPage;
   }
 

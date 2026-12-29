@@ -84,12 +84,12 @@ try {
   await field('模型密钥').fill(process.env.ANX_SYNTHETIC_KEY);
   await save();
   await ai('models');
-  await field('文字识别模型').selectOption({ label: '云库 · 试读 · recognize' });
+  await field('文字识别模型').selectOption({ label: 'recognize' });
   await field('对话推理强度').selectOption('medium');
   const tasks = ['书内检索子代理', '联网搜索子代理', '智能追问', '自动记忆', '会话压缩'];
   const efforts = ['low', 'medium', 'high', 'medium', 'low'];
   for (const [i, task] of tasks.entries()) {
-    await field(task + '默认模型').selectOption({ label: '云库 · 试读 · ' + models[i] });
+    await field(task + '默认模型').selectOption({ label: models[i] });
     await field(task + '推理强度').selectOption(efforts[i]);
   }
   await save();
@@ -103,7 +103,7 @@ try {
       await field(task + '默认模型')
         .locator('option:checked')
         .innerText(),
-      '云库 · 试读 · ' + models[i],
+      models[i],
     );
     assert.equal(await field(task + '推理强度').inputValue(), efforts[i]);
   }

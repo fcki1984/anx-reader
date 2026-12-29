@@ -10,7 +10,9 @@ import {
 import { BookScriptSetting } from '../reader/BookScriptSetting';
 import { ScanImportPanel } from '../components/ScanImportPanel';
 import { ToolDefaults } from '../components/ToolPermissions';
-import { BookChatDisplaySettings } from '../components/ChatDisplay';
+import { CompanionCatalog } from '../components/CompanionCatalog';
+import { ChatSessionSettings } from '../components/ChatSessionList';
+import { ChatDisplaySettings } from '../components/ChatDisplay';
 import { ArrowLeft } from 'lucide-react';
 import { SemanticIndex } from '../components/SemanticIndex';
 import { CustomPalette } from '../components/CustomPalette';
@@ -18,7 +20,8 @@ import { ReaderHelp } from '../components/ReaderHelp';
 import { CloudStoragePanel } from '../components/CloudStoragePanel';
 import { SharedTranslationSettings } from '../components/SharedTranslationSettings';
 import { ProviderDetails, clearKeys, testDraft } from '../components/ProviderDetails';
-import { AutomaticMemory } from '../components/PersonalMemory';
+import { aiTabChoice } from '../api/sessionChoice';
+import { PersonalMemory, AutomaticMemory } from '../components/PersonalMemory';
 import { ShelfAppearance } from '../components/ShelfAppearance';
 import { MessageInputSetting } from '../components/MessageInput';
 import { TranslationServiceEditor } from '../components/TranslationServiceEditor';
@@ -347,14 +350,17 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     void queryClient.invalidateQueries({ queryKey: ['assets', 'font'] });
   };
 
-  const handleLogout = async () => {
-    try {
-      await api.logout();
-      onLoggedOut();
-    } catch {
-      setServiceNotice('退出失败，请联网后重试。');
-    }
-  };
+  const logout = useMutation({
+    mutationFn: api.logout,
+    networkMode: 'always',
+    retry: false,
+    onSuccess: onLoggedOut,
+    onError: () => {
+      // The server might already have revoked this device before the response
+      // was interrupted. Only recheck the session, never replay the logout.
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'], exact: true });
+    },
+  });
 
   const providerImpact = (id: string) => {
     const memory = memorySettings();
@@ -401,16 +407,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     field?.scrollIntoView({ block: 'center' });
     field?.focus({ preventScroll: true });
   }, [route.scene, route.entry, scroller, modelsReady]);
-  const manager =
-    item === 'sessions'
-      ? (['sessions', 'AI 会话管理'] as const)
-      : item === 'manageSkills'
-        ? (['skills', '技能管理'] as const)
-        : item === 'roles'
-          ? (['roles', '管理伴读角色'] as const)
-          : item === 'memory'
-            ? (['memories', '管理个人记忆'] as const)
-            : null;
   const aiLink = (target: AiItem, label: string, scene?: 'translate' | 'title') => (
     <button
       className="text-sm font-medium text-[var(--anx-primary)] underline"
@@ -429,7 +425,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         </div>
         <button
           type="button"
-          onClick={() => void handleLogout()}
+          disabled={logout.isPending}
+          onClick={() => logout.mutate()}
           className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 py-2 text-[13.5px] font-medium"
           style={{
             borderColor: 'var(--anx-outline-variant)',
@@ -437,9 +434,23 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
           }}
         >
           <LogOut size={15} />
-          退出登录
+          {logout.isPending ? '正在退出…' : '退出登录'}
         </button>
       </header>
+      {logout.isError && (
+        <div
+          role="alert"
+          className="mx-3 mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-4 text-sm sm:mx-5"
+          style={{
+            color: 'var(--anx-on-surface)',
+            background: 'var(--anx-surface-container)',
+            borderColor: 'var(--anx-outline-variant)',
+          }}
+        >
+          <span>未能确认退出，请检查网络后重试。</span>
+          <button type="button" className="shrink-0 py-3" onClick={() => logout.reset()}>关闭</button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1">
         <SettingsDirectory
@@ -701,7 +712,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   <div className="mt-2 text-[13px] text-[var(--anx-on-surface-variant)]" role="status">
                     {interfaceFont.status === 'failed' ? (
                       <>
-                        所选字体不可用，已暂用系统字体。
+                        {interfaceFont.usingPrevious ? '所选字体不可用，继续使用上次可用的字体。' : '所选字体不可用，已暂用系统字体。'}
                         <button className="underline" type="button" onClick={interfaceFont.retry}>
                           重试
                         </button>
@@ -809,22 +820,28 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {section === 'ai' && !item && <AiDirectory route={route} config={basis?.ai} />}
             {item === 'enter' && <MessageInputSetting />}
             {item === 'models' && <ScenePermissions />}
-            {item === 'display' && <BookChatDisplaySettings />}
+            {item === 'display' && <ChatDisplaySettings />}
             {(item === 'skills' || item === 'tools') && (
               <section className="anx-panel p-4">
                 <ToolDefaults skills={item === 'skills'} />
               </section>
             )}
-            {manager && (
-              <button type="button" className="anx-save" onClick={() => route.manage(manager[0])}>
-                {manager[1]}
-              </button>
-            )}
+            {item === 'sessions' && <ChatSessionSettings />}
+            {item === 'manageSkills' && <CompanionCatalog knowledgeTab="skills" />}
             {(item === 'titles' || item === 'followup' || item === 'roles' || item === 'instruction') && (
               <CompanionSettings key={item} item={item} />
             )}
             {item === 'titles' && aiLink('models', '按场景指定模型', 'title')}
-            {item === 'memory' && <AutomaticMemory expanded />}
+            {item === 'roles' && <CompanionCatalog knowledgeTab="roles" />}
+            {item === 'memory' && (
+              <>
+                <section className="anx-panel space-y-3 p-4 text-sm" aria-label="管理个人记忆">
+                  <h3 className="font-semibold">管理个人记忆</h3>
+                  <PersonalMemory sessionId={aiTabChoice().id} />
+                </section>
+                <AutomaticMemory expanded />
+              </>
+            )}
             {item === 'compression' && <CompressionSettings expanded />}
             {otherAiDraft && (
               <section className="anx-panel space-y-3 p-4 text-sm">

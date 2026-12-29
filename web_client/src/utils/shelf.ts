@@ -1,5 +1,5 @@
 import { shelfChapter } from '../api/client';
-import type { CloudBook } from '../api/types';
+import type { CloudBook, CloudGroup } from '../api/types';
 import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 
 export const root = 'group:root';
@@ -47,15 +47,80 @@ export function manualKeys(raw?: string | null): string[] {
   return [];
 }
 
+// Infer only from the complete live library. Filtering and pagination never
+// change either the available destinations or a folder's ownership.
+export function shelfFolders(groups: CloudGroup[], books: CloudBook[], view: ShelfView) {
+  const owners = new Map<string, ShelfView | 'mixed'>();
+  for (const book of books) {
+    if (book.isDeleted || book.groupKey === root) continue;
+    const shelf = inShelf(book, 'comic') ? 'comic' : 'book';
+    const old = owners.get(book.groupKey);
+    owners.set(book.groupKey, old && old !== shelf ? 'mixed' : shelf);
+  }
+  const visible: CloudGroup[] = [], unassigned: CloudGroup[] = [];
+  for (const group of groups) {
+    if (group.groupKey === root || group.isDeleted) continue;
+    const shelf = group.shelf ?? owners.get(group.groupKey);
+    if (!shelf) unassigned.push(group);
+    else if (shelf === 'mixed' || shelf === view)
+      visible.push(group.shelf === shelf ? group : { ...group, shelf });
+  }
+  return { visible, unassigned };
+}
+
+export function folderKeys(group: CloudGroup, view: ShelfView, books: CloudBook[]) {
+  let keys = manualKeys(group.manualOrder);
+  if (group.shelfOrders) {
+    try {
+      const scoped = JSON.parse(group.shelfOrders)?.[view]?.keys;
+      if (Array.isArray(scoped) && scoped.every((k) => typeof k === 'string'))
+        keys = [...new Set<string>(scoped)];
+    } catch {
+      // Invalid extensions fall back to the old list.
+    }
+  }
+  const live = new Set(books.map((b) => b.bookKey));
+  return keys.filter((key) => live.has(key));
+}
+
+// One cell at the first matching member. Manual order is applied only to the
+// contents/preview, never to the position of a folder on the shelf.
+export function shelfCells(books: CloudBook[], folders: CloudGroup[]) {
+  const byKey = new Map(folders.map((g) => [g.groupKey, g]));
+  const seen = new Set<string>();
+  const cells: (CloudGroup | CloudBook)[] = [];
+  for (const book of books) {
+    const folder = byKey.get(book.groupKey);
+    if (!folder) cells.push(book);
+    else if (!seen.has(folder.groupKey)) {
+      seen.add(folder.groupKey);
+      cells.push(folder);
+    }
+  }
+  return cells;
+}
+
+export function lastReadTime(book: CloudBook) {
+  const stamp = book.lastReadAtIso ||
+    (book.lastReadPosition || book.readingPercentage > 0 ? book.progressUpdateTimeIso : '');
+  const value = Date.parse(stamp);
+  return Number.isFinite(value) ? value : null;
+}
+
+function compareKey(a: CloudBook, b: CloudBook) {
+  return a.bookKey < b.bookKey ? -1 : a.bookKey > b.bookKey ? 1 : 0;
+}
+
+const collator = new Intl.Collator('zh-Hans', { numeric: true });
+
 export function orderedBooks(books: CloudBook[], field: string, asc: boolean, manual: string[] = []) {
   const rank = new Map(manual.map((k, i) => [k, i]));
-  const collator = new Intl.Collator('zh-Hans', { numeric: true });
   return [...books].sort((a, b) => {
     if (rank.size)
       return (
         (rank.get(a.bookKey) ?? rank.size) - (rank.get(b.bookKey) ?? rank.size) ||
         Date.parse(a.createTimeIso) - Date.parse(b.createTimeIso) ||
-        a.bookKey.localeCompare(b.bookKey)
+        compareKey(a, b)
       );
     const diff =
       field === 'progress'
@@ -64,8 +129,8 @@ export function orderedBooks(books: CloudBook[], field: string, asc: boolean, ma
           ? collator.compare(a[field], b[field])
           : field === 'importTime'
             ? Date.parse(a.createTimeIso) - Date.parse(b.createTimeIso)
-            : Date.parse(a.progressUpdateTimeIso) - Date.parse(b.progressUpdateTimeIso);
-    return asc ? diff : -diff;
+            : (lastReadTime(a) ?? -Infinity) - (lastReadTime(b) ?? -Infinity);
+    return (asc ? diff : -diff) || compareKey(a, b);
   });
 }
 

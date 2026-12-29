@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { threadRows } from '../api/threads';
-import { outbox } from '../api/client';
+import { api, outbox } from '../api/client';
 import { outboxEvent, type Pending } from '../api/readingOutbox';
 import { Notifications, notify } from '../components/Notifications';
 import { ReadingSyncStatus, ReadingAlert } from '../components/ReadingSyncStatus';
@@ -15,7 +15,8 @@ import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
 import { useReaderBack } from '../reader/useReaderBack';
 import { useReaderOverlay, useSpeechBar } from '../reader/useReaderOverlay';
 import { ReaderRoutes } from '../reader/ReaderRoutes';
-import { MemoryRouter, Route, useNavigate } from 'react-router-dom';
+import { useReadingClock } from '../reader/useReadingClock';
+import { MemoryRouter, Route, useLocation, useNavigate } from 'react-router-dom';
 
 vi.mock('../theme/ThemeContext', () => ({
   useAnxTheme: () => ({ reduceMotion: false, prefs: { openBookAnimation: true }, tokens: { isDark: false } }),
@@ -483,6 +484,63 @@ it('retains the outgoing dark paper until the returned shelf is ready', async ()
   }
 });
 
+it('pauses the mounted reader while configuring a service, then resumes without a second visit', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 2, 1, 12));
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const { root, button, target } = mount();
+  const dialog = HTMLDialogElement.prototype;
+  const previous = [dialog.showModal, dialog.close];
+  dialog.showModal = dialog.close = vi.fn();
+  const time = vi.spyOn(api, 'addReadingTime').mockResolvedValue(undefined);
+  const open = vi.spyOn(api, 'recordReadingOpen').mockResolvedValue(undefined);
+  const flush = vi.fn();
+  const narration = { current: true };
+  let turn!: () => void;
+  function Reader() {
+    const navigate = useNavigate();
+    const location = useLocation();
+    turn = useReadingClock('book', true, flush, narration);
+    return <button onClick={() => navigate('/settings', { state: { chatReturn: location.key } })}>去设置</button>;
+  }
+  function Settings() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate(-1)}>返回阅读</button>;
+  }
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/read/book']}>
+        <ReaderRoutes chatSettings={<Settings />}>
+          <Route path="/read/:id" element={<Reader />} />
+        </ReaderRoutes>
+      </MemoryRouter>,
+    ));
+    vi.advanceTimersByTime(6200);
+    const original = button('去设置');
+    await act(async () => original.click());
+    expect(target.querySelector('dialog')).toBeTruthy();
+    expect(flush).toHaveBeenCalledOnce();
+    expect(time.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([6]);
+    for (let i = 0; i < 6; i++) {
+      for (const name of ['pointerdown', 'wheel', 'keydown', 'focus', 'pageshow'])
+        window.dispatchEvent(new Event(name));
+      turn();
+      vi.advanceTimersByTime(40000);
+    }
+    expect(time).toHaveBeenCalledOnce();
+    await act(async () => button('返回阅读').click());
+    expect(button('去设置')).toBe(original);
+    expect(open).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(5300);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(time.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([6, 5]);
+    expect(flush).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    [dialog.showModal, dialog.close] = previous;
+  }
+});
+
 function queueView() {
   vi.useFakeTimers();
   const { target, button, root } = mount();
@@ -537,11 +595,9 @@ it('keeps the whole queue quiet while reading and lets the reader inspect a conf
   try {
     await render(true);
     await update('reading-time');
-    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
-      ['statistics'],
-      ['book'],
-      ['books'],
-    ]);
+    // A queue change is not a time receipt. Only a confirmed total should
+    // refresh statistics. It patches the matching cached book in place.
+    expect(invalidate).not.toHaveBeenCalled();
     expect(icon()).toBeNull();
     pending.mockReturnValue([progress, time, { ...time, kind: 'notes', id: 'c' }]);
     await update('notes');

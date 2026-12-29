@@ -252,6 +252,10 @@ class _OrganizeBookshelfStepTileState
             title ?? L10n.of(context).groupWithId(group.groupId),
             style: theme.textTheme.titleSmall,
           ),
+          if (group.willRename &&
+              (_proposal?.plan['groups'] as List? ?? const []).any((g) =>
+                  g['groupId'] == group.groupId && g['sharedFolder'] == true))
+            Text(L10n.of(context).shelfSharedWarning),
           if (chips.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4.0),
@@ -331,6 +335,9 @@ class _OrganizeBookshelfStepTileState
           Text(L10n.of(context).groupsToRemove,
               style: theme.textTheme.titleSmall),
           const SizedBox(height: 4),
+          if ((_proposal?.plan['sharedCleanupIds'] as List? ?? const [])
+              .isNotEmpty)
+            Text(L10n.of(context).shelfSharedWarning),
           ..._plan!.cleanupGroupIds.map((id) {
             final name = lookup[id];
             return Text(

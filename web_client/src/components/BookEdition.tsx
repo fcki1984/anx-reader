@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, checkUploadSize, requestJson } from '../api/client';
+import { ApiError, checkUploadSize } from '../api/client';
+import { availableUploads, UploadTask, type Transfer } from '../api/uploadTasks';
 import type { CloudBook } from '../api/types';
 import { shelfPercent } from '../utils/shelf';
 import { pill, primary, ShelfDialog, shelfError } from './ShelfDialogs';
@@ -8,7 +9,7 @@ import { pill, primary, ShelfDialog, shelfError } from './ShelfDialogs';
 type Preview =
   | { relation: 'same' | 'repair' }
   | { relation: 'duplicate'; otherTitle: string }
-  | { relation: 'new'; token: string; compatible: boolean; annotationCount: number; noteCount: number };
+  | { relation: 'new'; compatible: boolean; annotationCount: number; noteCount: number };
 
 function size(bytes?: number | null) {
   return bytes == null ? '大小未知' : bytes.toLocaleString() + ' 字节';
@@ -21,15 +22,6 @@ function format(name: string) {
   return lower.split('.').pop()?.toUpperCase();
 }
 
-function cancel(path: string, token?: string) {
-  if (token)
-    void requestJson(path, { method: 'DELETE', body: JSON.stringify({ token }), keepalive: true }).catch(
-      () => {
-        // When the tab goes offline, the server also expires its preview.
-      },
-    );
-}
-
 export function BookEdition({
   book,
   close,
@@ -39,9 +31,11 @@ export function BookEdition({
   close: () => void;
   done: (message: string) => void;
 }) {
-  const path = '/api/books/' + encodeURIComponent(book.bookKey) + '/edition';
   const client = useQueryClient();
-  const token = useRef<string | undefined>(undefined);
+  const task = useRef<UploadTask | undefined>(undefined);
+  const [transfer, setTransfer] = useState<Transfer>();
+  const [paused, setPaused] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<Preview>();
   const [copyProgress, setProgress] = useState(false);
@@ -56,84 +50,173 @@ export function BookEdition({
     return () => {
       active.current = false;
       upload.current?.abort();
-      cancel(path, token.current);
+      void task.current?.discard();
     };
-  }, [path]);
+  }, [book.bookKey]);
 
   function failed(e: unknown) {
     if (e instanceof ApiError && e.code === 'invalid_edition')
       setError('无法读取新版，请检查文件是否完整、格式是否受支持。');
-    else if (e instanceof ApiError && e.code === 'expired_edition') setError('预览已失效，请重新选择文件。');
+    else if (e instanceof ApiError && (e.code === 'expired_edition' || e.code === 'upload_not_found'))
+      setError('预览已失效，请重新选择文件。');
+    else if (e instanceof ApiError && ['chunk_conflict', 'upload_in_use'].includes(e.code))
+      setError(shelfError(e));
     else if (e instanceof ApiError && e.status === 409)
       setError('书籍、笔记或目标版本已变化，请关闭详情后重新核对。');
     else setError(shelfError(e));
     for (const key of ['books', 'book', 'notes']) void client.invalidateQueries({ queryKey: [key] });
   }
 
-  async function inspect(selected: File) {
-    cancel(path, token.current);
-    token.current = undefined;
+  async function inspect(selected: File, resume = false) {
+    if (upload.current) return;
+    const controller = new AbortController();
+    upload.current = controller;
     setFile(selected);
     setPreview(undefined);
     setProgress(false);
     setNotes(false);
     setBusy(true);
+    setPaused(false);
+    setConfirming(false);
     setError('');
     try {
       checkUploadSize(selected);
-      upload.current = new AbortController();
-      const result = await requestJson<Preview>(path + '/preview', {
-        method: 'POST',
-        headers: {
-          'X-Filename': encodeURIComponent(selected.name),
-          'X-Anx-File-Size': String(selected.size),
-          'X-Anx-Book-Version': String(book.serverSeq),
-          'Content-Type': 'application/octet-stream',
-        },
-        signal: upload.current.signal,
-        body: selected,
-      });
-      if (result.relation === 'new') {
-        if (!active.current) return cancel(path, result.token);
-        token.current = result.token;
+      const previous = task.current;
+      const sameUpload =
+        previous &&
+        !previous.expired &&
+        !preview &&
+        previous.record.fileName === selected.name &&
+        previous.record.sizeBytes === selected.size &&
+        previous.record.target.purpose === 'edition' &&
+        previous.record.target.bookVersion === book.serverSeq;
+      if ((!resume && !sameUpload) || !task.current || task.current.expired) {
+        void task.current?.discard();
+        const saved = (await availableUploads()).find(
+          (r) =>
+            r.fileName === selected.name &&
+            r.sizeBytes === selected.size &&
+            r.target.purpose === 'edition' &&
+            r.target.bookKey === book.bookKey &&
+            r.target.bookVersion === book.serverSeq,
+        );
+        if (!active.current || controller.signal.aborted) return;
+        task.current = new UploadTask(
+          selected,
+          {
+            purpose: 'edition',
+            bookKey: book.bookKey,
+            bookVersion: book.serverSeq,
+          },
+          undefined,
+          saved,
+        );
       }
-      setPreview(result);
+      const result = await task.current.send(selected, controller.signal, setTransfer);
+      if (!active.current || controller.signal.aborted) return;
+      if (result.state === 'completed') {
+        task.current = undefined;
+        done('上次确认的操作已完成，请在书架核对。');
+      } else {
+        setPreview(result.result as Preview);
+      }
     } catch (e) {
-      if (active.current) failed(e);
+      if (active.current && !controller.signal.aborted) {
+        if (e instanceof ApiError && e.code === 'chunk_conflict') {
+          void task.current?.discard();
+          task.current = undefined;
+          setError('所选文件与已接收的内容不同。请重新选择要预览的文件。');
+        } else failed(e);
+      }
+    } finally {
+      if (upload.current === controller) {
+        upload.current = undefined;
+        setBusy(false);
+      }
+    }
+  }
+
+  async function save() {
+    if (
+      !task.current ||
+      !preview ||
+      busy ||
+      upload.current ||
+      (preview.relation !== 'new' && preview.relation !== 'repair')
+    )
+      return;
+    const controller = new AbortController();
+    upload.current = controller;
+    setBusy(true);
+    setConfirming(true);
+    setError('');
+    try {
+      await task.current.confirm(
+        preview.relation === 'repair' ? { relation: 'repair' } : { relation: 'new', copyProgress, copyNotes },
+        controller.signal,
+      );
+      task.current = undefined;
+      if (active.current)
+        done(
+          preview.relation === 'repair'
+            ? '已补齐原件，保留原进度和笔记。'
+            : '新版已另存，旧书及其记录均已保留。',
+        );
+    } catch (e) {
+      if (active.current && !controller.signal.aborted) {
+        if (task.current?.expired || (e instanceof ApiError && [400, 404, 409].includes(e.status))) {
+          setPreview(undefined);
+          setConfirming(false);
+          failed(e);
+        } else if (e instanceof ApiError && e.status === 507) {
+          setError('服务器暂时无法保存。请检查存储空间和写入权限后重试，无需重新上传。');
+        } else {
+          setError('暂时无法确认保存结果，请重试核对。');
+        }
+      }
     } finally {
       upload.current = undefined;
       setBusy(false);
     }
   }
 
-  async function save() {
-    if (!file || !preview || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      if (preview.relation === 'repair') {
-        await api.importBookFile(file, undefined, book.bookKey);
-        done('已补齐原件，保留原进度和笔记。');
-      } else if (preview.relation === 'new') {
-        await requestJson(path, {
-          method: 'POST',
-          body: JSON.stringify({ token: preview.token, copyProgress, copyNotes }),
-        });
-        token.current = undefined;
-        done('新版已另存，旧书及其记录均已保留。');
-      }
-    } catch (e) {
-      cancel(path, token.current);
-      token.current = undefined;
-      setPreview(undefined);
-      failed(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <ShelfDialog title="另存新版" close={close} busy={busy && !!preview}>
+      {!preview && file && transfer && (busy || paused) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {transfer.phase === 'checking' && (
+            <span className="text-xs">
+              正在核对原件 {Math.floor(((transfer.checked ?? 0) / file.size) * 100)}%
+            </span>
+          )}
+          <progress
+            aria-label="新版上传进度"
+            value={transfer.received}
+            max={file.size}
+            className="min-w-0 flex-1 accent-[var(--anx-primary)]"
+          />
+          {paused ? (
+            <button className={pill} disabled={busy} onClick={() => void inspect(file, true)}>
+              继续上传
+            </button>
+          ) : (
+            transfer.phase !== 'processing' && (
+              <button
+                className={pill}
+                onClick={() => {
+                  setPaused(true);
+                  upload.current?.abort();
+                }}
+              >
+                暂停
+              </button>
+            )
+          )}
+          <button className={pill} onClick={close}>
+            取消
+          </button>
+        </div>
+      )}
       <fieldset disabled={busy} className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
         <p>
           旧书《{book.title}》 ·{' '}
@@ -147,6 +230,7 @@ export function BookEdition({
             type="file"
             className="sr-only"
             aria-label="选择新版文件"
+            disabled={confirming}
             accept=".epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt"
             onChange={(e) => {
               const selected = e.target.files?.[0];
@@ -160,8 +244,22 @@ export function BookEdition({
             所选文件《{file.name}》 · {format(file.name)} · {size(file.size)}
           </p>
         )}
-        {busy && <p role="status">{preview ? '正在保存…' : '正在上传并核对文件…'}</p>}
+        {busy && (
+          <p role="status">
+            {preview
+              ? '正在保存…'
+              : transfer?.phase === 'processing'
+                ? '已接收，正在准备预览…'
+                : '正在上传并核对文件…'}
+          </p>
+        )}
+        {paused && <p role="status">已暂停，关闭预览会取消这次上传。</p>}
         {error && <p role="alert">{error}</p>}
+        {error && file && !preview && task.current && !task.current.expired && (
+          <button className={pill} onClick={() => void inspect(file, true)}>
+            重试上传
+          </button>
+        )}
         {preview?.relation === 'same' && (
           <p>文件与旧书相同，无需另存。{!book.hasFile && '请确认原件格式和文件扩展名。'}</p>
         )}
@@ -172,7 +270,7 @@ export function BookEdition({
           <>
             <p>文件与缺失的原件相同，可直接补回，保留进度和笔记。</p>
             <button className={primary} onClick={save}>
-              补回原件
+              {confirming && !busy ? '重试核对' : '补回原件'}
             </button>
           </>
         )}
@@ -194,6 +292,7 @@ export function BookEdition({
                 <label className="flex min-h-10 items-center gap-2">
                   <input
                     type="checkbox"
+                    disabled={confirming}
                     checked={copyProgress}
                     onChange={(e) => setProgress(e.target.checked)}
                   />
@@ -202,7 +301,7 @@ export function BookEdition({
                 <label className="flex min-h-10 items-center gap-2">
                   <input
                     type="checkbox"
-                    disabled={!preview.noteCount}
+                    disabled={confirming || !preview.noteCount}
                     checked={copyNotes}
                     onChange={(e) => setNotes(e.target.checked)}
                   />
@@ -213,7 +312,7 @@ export function BookEdition({
               <p>格式或分章方式改变，新版从头阅读，进度和笔记只保留在旧书。</p>
             )}
             <button className={primary} onClick={save}>
-              保留旧书并另存新版
+              {confirming && !busy ? '重试核对' : '保留旧书并另存新版'}
             </button>
           </>
         )}

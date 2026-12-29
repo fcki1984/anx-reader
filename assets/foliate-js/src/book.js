@@ -674,6 +674,7 @@ const _fontFormatHint = (fontPath) => {
   return ''
 }
 
+const fontSource = path => `url("${_escapeCssString(path)}")${_fontFormatHint(path)}`
 const getFontFaceCSS = ({ fontName, fontPath }) => {
   const hasCustomFont =
     Boolean(fontName) &&
@@ -684,13 +685,12 @@ const getFontFaceCSS = ({ fontName, fontPath }) => {
     fontPath !== 'system'
 
   const escapedFontName = _escapeCssString(fontName)
-  const escapedFontPath = _escapeCssString(fontPath)
 
   return hasCustomFont
     ? `
     @font-face {
       font-family: "${escapedFontName}";
-      src: url("${escapedFontPath}")${_fontFormatHint(fontPath)};
+      src: ${fontSource(fontPath)};
       font-weight: 100 900;
       font-style: normal;
       font-display: swap;
@@ -995,9 +995,10 @@ const convertChineseHandler = (mode, doc) => {
 
   const convertTextNode = (node, from, to) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      node.textContent = node.textContent.replace(/[\u4e00-\u9fa5]/g, (match) => {
+      const text = node.textContent.replace(/[\u4e00-\u9fa5]/g, (match) => {
         return to[from.indexOf(match)] ?? match
       });
+      if (text !== node.textContent) node.textContent = text
     } else {
       node.childNodes.forEach(child => convertTextNode(child, from, to));
     }
@@ -1015,7 +1016,7 @@ const bionicReadingHandler = (doc) => {
 };
 
 
-const readingFeaturesDocHandler = (doc) => {
+const readingFeaturesDocHandler = (doc, writingMode = reader.view.renderer.writingMode) => {
   if (readingRules.convertChineseMode !== 'none') {
     convertChineseHandler(readingRules.convertChineseMode, doc)
   }
@@ -1035,14 +1036,15 @@ const readingFeaturesDocHandler = (doc) => {
   }
 
   // handle vertical writing mode, replace “”‘’ with 『』「」
-  if (style.writingMode.startsWith('vertical') || reader.view.renderer.writingMode.startsWith('vertical')) {
+  if (style.writingMode.startsWith('vertical') || writingMode?.startsWith('vertical')) {
     const replaceQuotes = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
-        node.textContent = node.textContent
+        const text = node.textContent
           .replace(/“/g, '『')
           .replace(/”/g, '』')
           .replace(/‘/g, '「')
           .replace(/’/g, '」');
+        if (text !== node.textContent) node.textContent = text
       } else {
         node.childNodes.forEach(child => replaceQuotes(child));
       }
@@ -1117,6 +1119,7 @@ class Reader {
   #doc
   #index
   #originalContent
+  #preparedOriginals = new WeakMap()
   #removeBookmarkTimer
   #resetPullTimer
   #upTriggered = false
@@ -1153,8 +1156,8 @@ class Reader {
 
     if (importing) return
 
+    this.view.renderer.prepareChapter = this.#prepareChapter
     this.view.addEventListener('load', this.#onLoad.bind(this))
-    this.view.addEventListener('relocate', this.#onRelocate.bind(this))
     this.view.addEventListener('reading-focus-close', () => callFlutter('onReadingFocusClosed'))
     this.view.addEventListener('click-view', this.#onClickView.bind(this))
     this.view.addEventListener('doctouchstart', this.#onTouchStart.bind(this))
@@ -1162,6 +1165,7 @@ class Reader {
     this.view.addEventListener('doctouchend', this.#onTouchEnd.bind(this))
     this.view.addEventListener('doctouchcancel', () => this.#resetPull())
 
+    openingStage('正在排版正文…', '正文排版失败，未能显示这一章。')
     setStyle()
     this.setView(this.view)
     const targetResolved = await this.view.init({ lastLocation: cfi, expectedText })
@@ -1383,16 +1387,10 @@ class Reader {
     this.#index = index
     setSelectionHandler(this.view, doc, index)
 
-    // if (!this.#originalContent) {
-    // console.log('Saving original content', doc);
-    // this.#originalContent = doc.cloneNode(true)
-    // console.log('Original content saved', this.#originalContent);
-    // }
+    if (!this.#preparedOriginals.has(doc)) this.#prepareChapter(doc)
+    this.#originalContent = this.#preparedOriginals.get(doc)
+    this.#preparedOriginals.delete(doc)
 
-    this.#saveOriginalContent()
-
-    this.readingFeatures(readingRules)
-    
     // Apply code highlighting to newly loaded content
     if (style && style.codeHighlightTheme && style.codeHighlightTheme !== 'off') {
       // console.log('Applying code highlighting to loaded document, theme:', style.codeHighlightTheme)
@@ -1400,11 +1398,18 @@ class Reader {
     }
   }
 
-  #onRelocate({ detail }) {
-    this.reportLocation(detail)
+  #reporting = false
+
+  startReporting() {
+    // A renderer can emit provisional relocations while restoring the first
+    // chapter. Publish only the validated location, never a failed fallback.
+    this.#reporting = true
+    this.view.addEventListener('relocate', ({ detail }) => this.reportLocation(detail))
+    this.reportLocation()
   }
 
   reportLocation(detail = this.view.lastLocation) {
+    if (!this.#reporting) return
     const { cfi, fraction, location, tocItem, pageItem, chapterLocation } = detail
     const loc = pageItem
       ? `Page ${pageItem.label}`
@@ -1452,20 +1457,14 @@ class Reader {
     return this.#index
   }
 
-  #saveOriginalContent = () => {
-    // this.#originalContent = this.#doc.cloneNode(true)
-
-    // save original content
-    this.#originalContent = [];
-    const walker = document.createTreeWalker(
-      this.#doc.body,
-      NodeFilter.SHOW_TEXT,
-      null,
-      false
-    );
-    while (walker.nextNode()) {
-      this.#originalContent.push(walker.currentNode.textContent);
-    }
+  // Prepare display-only edits in the hidden document. Keep the active
+  // chapter's source and selection untouched until its replacement is shown.
+  #prepareChapter = (doc, writingMode) => {
+    const original = []
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) original.push(walker.currentNode.textContent)
+    this.#preparedOriginals.set(doc, original)
+    readingFeaturesDocHandler(doc, writingMode)
   }
 
   #restoreOriginalContent = () => {
@@ -1480,11 +1479,13 @@ class Reader {
     let node;
     let index = 0;
     while (node = walker.nextNode()) {
-      node.textContent = this.#originalContent[index++];
+      const original = this.#originalContent[index++]
+      if (original != null && node.textContent !== original) node.textContent = original
     }
   }
 
   readingFeatures = () => {
+    this.view.renderer.invalidatePreparedSection?.()
     this.#restoreOriginalContent()
     readingFeaturesDocHandler(this.#doc)
   }
@@ -1694,6 +1695,10 @@ const open = async (file, cfi, expectedText) => {
   const reader = new Reader()
   globalThis.reader = reader
   const targetResolved = await reader.open(file, cfi, expectedText)
+  // A stale quote may have navigated to a readable fallback page. Do not
+  // promote it to the requested passage or to a new reading position.
+  if (!importing && cfi && expectedText && !targetResolved?.resolved)
+    throw Object.assign(new Error('Cannot verify passage'), { code: 'ANX_POSITION_UNAVAILABLE' })
   
   // Initialize code highlighting if theme is set
   if (style.codeHighlightTheme && style.codeHighlightTheme !== 'off') {
@@ -1705,6 +1710,11 @@ const open = async (file, cfi, expectedText) => {
     // Let the first laid-out chapter reach a paint opportunity before
     // Flutter removes the cover. No second next() while init() is loading.
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const location = reader.view.lastLocation
+    if (!renderer.getContents().some(page => page.doc?.body)
+      || !location?.cfi || !Number.isFinite(location.fraction))
+      throw new Error('No readable first chapter')
+    reader.startReporting()
     callFlutter('onLoadEnd', {
       initialTarget: cfi ? targetResolved : null,
       fixedLayout: reader.view.isFixedLayout,
@@ -1805,7 +1815,11 @@ const applyStyle = oldStyle => {
     if (face) document.head.append(overlayFont)
     else overlayFont.remove()
   }
-  reader.view.renderer.setStyles?.(getCSS(newStyle))
+  renderer.setStyles?.(getCSS(newStyle), face ? {
+    css: face,
+    family: style.fontName,
+    source: fontSource(style.fontPath),
+  } : null)
 
   // Actively trigger font loading on active chapter documents so switching
   // to a local imported font paints immediately without waiting for relayout.
@@ -2222,7 +2236,7 @@ const CodeHighlighter = (() => {
   let prismLoading = null // Promise for loading, to avoid duplicate loads
   const LOAD_TIMEOUT = 10000 // 10 seconds timeout
   const MAX_RETRIES = 2
-  const PRISM_BASE_PATH = '/foliate-js/src/vendor/prism'
+  const PRISM_BASE_PATH = (window.__anxEngineBase || '/foliate-js/src/') + 'vendor/prism'
   
   // Track which documents have been processed to avoid duplicate work
   const processedDocs = new WeakSet()
@@ -2589,7 +2603,44 @@ if (readingRules?.replaceText) {
 }
 window.cleanupSample = () => originalTexts(reader.view.renderer.getContents()[0]?.doc)
 
-fetch(url)
-  .then(res => res.blob())
-  .then(blob => open(new File([blob], new URL(url, window.location.origin).pathname), initialCfi, initialTargetText))
-  .catch(e => console.error(e))
+let openingFailure
+const openingStage = (message, failure) => {
+  openingFailure = failure
+  window.__anxOpeningStage?.(message)
+}
+
+async function loadBook() {
+  openingStage('正在读取书籍原件…', '未能读取书籍原件，请检查连接后重试。')
+  let blob
+  if (window.__anxReadFile) {
+    const result = await window.__anxReadFile()
+    if (!result?.file) {
+      if (result?.error) openingFailure = result.error
+      throw new Error('Book file unavailable')
+    }
+    blob = result.file
+    if (result.expectedText) initialTargetText = result.expectedText
+    if (result.font?.fontPath?.startsWith('blob:')) {
+      style.fontName = result.font.fontName
+      style.fontPath = result.font.fontPath
+    }
+  } else {
+    const response = await fetch(url)
+    if (!response.ok && response.status) throw new Error('Book file unavailable')
+    blob = await response.blob()
+  }
+  openingStage('正在解析书籍…', '未能解析书籍，请检查原件格式或文件是否完整。')
+  await open(new File([blob], new URL(url, window.location.origin).pathname), initialCfi, initialTargetText)
+}
+
+loadBook().catch(error => {
+  const position = error?.code === 'ANX_POSITION_UNAVAILABLE'
+  if (window.__anxOpeningError) {
+    window.__anxOpeningError(position ? '未能定位到指定位置，原阅读进度已保留。' : openingFailure,
+      position ? error.code : undefined)
+  } else {
+    console.error(error)
+    if (!importing && window.flutter_inappwebview?.callHandler)
+      callFlutter('onOpeningError', { code: position ? error.code : 'ANX_OPEN_FAILED' })
+  }
+})

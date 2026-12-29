@@ -392,6 +392,7 @@ void main() {
     final fields = {
       'pageTurnStyle': 'slide',
       'pageCurlEnabled': true,
+      'epubIsolatedExercises': true,
       'pageTurnMode': 'custom',
       'pageTurningType': 4,
       'swapPageTurnArea': true,
@@ -424,6 +425,10 @@ void main() {
       {'pageTurningType': 5},
       {'pageTurnMode': 'remote'},
       {'swapPageTurnArea': 1},
+      {'epubIsolatedExercises': 'true'},
+      {'epubIsolatedExercises': 1},
+      {'allowScript': true},
+      {'enableJsForEpub': true},
       {'customPageTurnConfig': '1,2,3'},
       {'customPageTurnConfig': '0,1,2,3,0,1,2,3,4'},
       {'annotationColor': '#FF1122'},

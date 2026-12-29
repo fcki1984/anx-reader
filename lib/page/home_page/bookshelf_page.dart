@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/bookshelf/folder_manager.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:math';
 
@@ -126,6 +127,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
         tooltip: l10n.bookshelfSort,
         onSelected: (choice) {
           resetScroll();
+          if (choice == 'folders') {
+            manageFolders(context, comic: comics);
+            return;
+          }
           if (choice is SortFieldEnum) prefs.sortField = choice;
           if (choice is SortOrderEnum) prefs.sortOrder = choice;
           ref.read(bookListProvider.notifier).refresh();
@@ -142,6 +147,8 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                 value: order,
                 checked: prefs.sortOrder == order,
                 child: Text(order.getL10n(context))),
+          const PopupMenuDivider(),
+          PopupMenuItem(value: 'folders', child: Text(l10n.shelfManageFolders)),
         ],
         icon: label ? null : const Icon(Icons.sort),
         child: !label
@@ -434,9 +441,16 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     }
 
     Widget buildShelf(List<List<Book>> allGroups) {
-      final groups = comicCount == 0
+      final scoped = comicCount == 0
           ? allGroups
           : allGroups.where((group) => group.first.isComic == comics).toList();
+      final groups = filtered
+          ? ref
+              .read(bookListProvider.notifier)
+              .sortBooks(scoped.expand((g) => g).toList())
+              .map((b) => [b])
+              .toList()
+          : scoped;
       final showResume = !list &&
           !filtered &&
           prefs.sortField == SortFieldEnum.lastReadTime &&
@@ -445,15 +459,11 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       // latest one when a fresh import is in the same folder.
       final recent = showResume
           ? groups.expand((group) => group).fold<Book?>(null, (latest, book) {
-              if (book.isComic
-                  ? shelfStatus(book) != ReadingStatusFilter.reading
-                  : shelfStatus(book) == ReadingStatusFilter.finished ||
-                      (book.lastReadPosition.isEmpty &&
-                          book.readingPercentage <= 0)) {
+              final read = shelfLastRead(book);
+              if (read == null ||
+                  shelfStatus(book) == ReadingStatusFilter.finished)
                 return latest;
-              }
-              return latest == null ||
-                      book.updateTime.isAfter(latest.updateTime)
+              return latest == null || read.isAfter(shelfLastRead(latest)!)
                   ? book
                   : latest;
             })
@@ -476,6 +486,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
         return BookFolder(
           key: ValueKey(group.first.id),
           books: group,
+          showBook: filtered,
           layout: list ? BookLayout.list : BookLayout.cover,
         );
       }
@@ -505,6 +516,11 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                   ),
                 ),
               ),
+            if (!list && visible.isEmpty && recent != null)
+              SliverToBoxAdapter(
+                  child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: sortMenu())),
             if (!list && (visible.isNotEmpty || filtered))
               SliverPadding(
                 padding: EdgeInsets.symmetric(horizontal: margin),
@@ -577,6 +593,11 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                         onPressed: _importBook,
                         icon: const Icon(Icons.add),
                         label: Text(l10n.bookshelfAddBooks)),
+                    if (!list)
+                      TextButton(
+                          onPressed: () =>
+                              manageFolders(context, comic: comics),
+                          child: Text(l10n.shelfManageFolders)),
                   ],
                 ])),
               ),

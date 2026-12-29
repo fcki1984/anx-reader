@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchFont } from '../theme/fonts';
+import { acquireFont, type FontLease } from '../theme/fontResource';
 
 export type ReaderFontOption = { name: string; url: string };
 export type ReaderFontStatus = 'ready' | 'loading' | 'error';
@@ -14,96 +14,64 @@ export function useReaderFont(
   optionsLoading: boolean,
   reloadOptions: () => void,
 ) {
-  const option = path ? options.find((font) => font.name === name) : undefined;
-  const request = option?.url ?? '';
+  const request = path ? options.find((font) => font.name === name)?.url : undefined;
   const [applied, setApplied] = useState<AppliedFont>({ name: 'system', path: '', url: '' });
   const [status, setStatus] = useState<ReaderFontStatus>('ready');
   const [attempt, setAttempt] = useState(0);
-  const urls = useRef(new Set<string>());
-  const releaseTimers = useRef(new Map<string, number>());
-  const appliedRef = useRef<AppliedFont>({ name: 'system', path: '', url: '' });
+  const active = useRef<FontLease | undefined>(undefined);
+  const releasing = useRef(new Map<FontLease, number>());
 
-  const releaseUrl = (url: string) => {
-    if (!url || !urls.current.delete(url)) return;
-    const timer = releaseTimers.current.get(url);
-    if (timer !== undefined) window.clearTimeout(timer);
-    releaseTimers.current.delete(url);
-    URL.revokeObjectURL(url);
-  };
-
-  const setAppliedFont = (next: AppliedFont) => {
-    const previous = appliedRef.current;
-    appliedRef.current = next;
+  const apply = (next: AppliedFont, lease?: FontLease) => {
+    const previous = active.current;
+    active.current = lease;
     setApplied(next);
-    if (!previous.url || previous.url === next.url) return;
-    // The main reader and a reference pane receive the same blob URL through
-    // separate postMessage calls. Let both apply their new style before
-    // invalidating a URL they may still be reading.
-    const oldTimer = releaseTimers.current.get(previous.url);
-    if (oldTimer !== undefined) window.clearTimeout(oldTimer);
-    releaseTimers.current.set(previous.url, window.setTimeout(() => releaseUrl(previous.url), 2000));
+    if (!previous) return;
+    // Main and reference frames receive separate style messages.
+    releasing.current.set(previous, window.setTimeout(() => {
+      releasing.current.delete(previous);
+      previous.release();
+    }, 2000));
   };
 
   useEffect(() => () => {
-    for (const timer of releaseTimers.current.values()) window.clearTimeout(timer);
-    releaseTimers.current.clear();
-    for (const url of urls.current) URL.revokeObjectURL(url);
-    urls.current.clear();
+    for (const [lease, timer] of releasing.current) {
+      window.clearTimeout(timer);
+      lease.release();
+    }
+    releasing.current.clear();
+    active.current?.release(true);
+    active.current = undefined;
   }, []);
 
   useEffect(() => {
     if (!path) {
-      setAppliedFont({ name, path: '', url: '' });
+      apply({ name, path: '', url: '' });
       setStatus('ready');
       return;
     }
     if (!request) {
-      if (optionsLoading) {
-        setStatus('loading');
-        return;
-      }
-      setStatus('error');
-      // A selected file that disappeared cannot remain active. A failed new
-      // selection keeps the previous successfully decoded face in place.
-      if (appliedRef.current.name === name) setAppliedFont({ name: 'system', path: '', url: '' });
+      setStatus(optionsLoading ? 'loading' : 'error');
+      if (!optionsLoading && applied.name === name) apply({ name: 'system', path: '', url: '' });
       return;
     }
 
-    const controller = new AbortController();
-    let candidate = '';
+    const lease = acquireFont(request);
+    let live = true;
     let committed = false;
     setStatus('loading');
-    void fetchFont(request, controller.signal)
-      .then(async (response) => {
-        if (!response.ok) throw new Error('font request failed');
-        const data = await response.blob();
-        if (controller.signal.aborted) return;
-        candidate = URL.createObjectURL(data);
-        // FontFace.load forces the browser to parse and decode the bytes before
-        // the reader is told to use this URL.
-        const face = new FontFace('AnxReaderFontCheck', `url(${JSON.stringify(candidate)})`);
-        await face.load();
-        if (controller.signal.aborted) return;
-        urls.current.add(candidate);
-        committed = true;
-        setAppliedFont({ name, path, url: candidate });
-        setStatus('ready');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus('error');
-        if (candidate && !committed) {
-          URL.revokeObjectURL(candidate);
-          candidate = '';
-        }
-      })
-      .finally(() => {
-        if (controller.signal.aborted && candidate && !committed) {
-          URL.revokeObjectURL(candidate);
-          candidate = '';
-        }
-      });
+    void lease.loaded.then(({ url }) => {
+      if (!live) return;
+      if (!url) throw Error('Font URL unavailable');
+      committed = true;
+      apply({ name, path, url }, lease);
+      setStatus('ready');
+    }).catch(() => {
+      lease.release();
+      if (live) setStatus('error');
+    });
     return () => {
-      controller.abort();
+      live = false;
+      if (!committed) lease.release();
     };
   }, [name, path, request, optionsLoading, attempt]);
 
@@ -112,11 +80,5 @@ export function useReaderFont(
     setAttempt((value) => value + 1);
   };
 
-  return {
-    name: applied.name,
-    path: applied.path,
-    url: applied.url,
-    status,
-    retry,
-  };
+  return { ...applied, status, retry };
 }

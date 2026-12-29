@@ -1,3 +1,5 @@
+import type { BookFileResult } from './bookFile';
+
 export interface TocItem {
   label: string;
   href: string;
@@ -87,7 +89,9 @@ export interface FoliateEventHandlers {
   onFootnote?: (open: boolean) => void;
   onReadingFocusClosed?: () => void;
   onExternalLink?: (url: string) => void;
-  onFrameError?: (data: { message: string }) => void;
+  onOpenBookFile?: () => Promise<BookFileResult>;
+  onOpeningStage?: (stage: string) => void;
+  onFrameError?: (data: { message: string; code?: string }) => void;
   onReplaceChapterText?: (input: unknown) => Promise<unknown> | unknown;
   onTranslateText?: (text: string, sentences?: string[]) => Promise<unknown> | unknown;
   onTranslateParallel?: (texts: string[]) => Promise<Array<string | null>> | Array<string | null>;
@@ -136,7 +140,15 @@ export class FoliateBridge {
             window.location.origin,
           );
         };
-        if (name === 'replaceChapterText' && this.handlers.onReplaceChapterText) {
+        if (name === 'openBookFile' && this.handlers.onOpenBookFile) {
+          // Blob structured cloning shares immutable bytes. Never serialize
+          // book data as JSON or allow the frame to choose an arbitrary URL.
+          const target = this.getIframeWindow();
+          if (!target || target !== ev.source) return;
+          this.handlers.onOpenBookFile()
+            .then((result) => { if (this.getIframeWindow() === target) respond(result); })
+            .catch(() => respond({ error: '未能读取书籍原件，请重试。' }));
+        } else if (name === 'replaceChapterText' && this.handlers.onReplaceChapterText) {
           Promise.resolve(this.handlers.onReplaceChapterText(msg.data))
             .then(respond)
             .catch(() => respond(null));
@@ -233,8 +245,11 @@ export class FoliateBridge {
       case 'onKeyDown':
         this.handlers.onKeyDown?.(data as { key: string; code: string });
         break;
+      case 'onOpeningStage':
+        this.handlers.onOpeningStage?.(String(data));
+        break;
       case 'onFrameError':
-        this.handlers.onFrameError?.(data as { message: string });
+        this.handlers.onFrameError?.(data as { message: string; code?: string });
         break;
       case 'parallelMenu':
         this.handlers.onParallelMenu?.();

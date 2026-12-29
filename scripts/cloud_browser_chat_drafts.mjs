@@ -23,10 +23,16 @@ try {
   browser = process.env.WEBKIT
     ? await webkit.launch({ executablePath: process.env.WEBKIT })
     : await chromium.launch({ executablePath: process.env.CHROME, args: ['--disable-gpu', '--no-sandbox'] });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: !!process.env.CHECK_CHAT_TOUCH });
   console.log(process.env.WEBKIT ? 'WebKit' : 'Chromium', browser.version());
   context.setDefaultTimeout(12500);
   context.on('page', (p) => p.on('pageerror', (err) => errors.push(err.message)));
+  if (process.env.DETAIL) {
+    context.on('requestfailed', (r) => console.log(r.resourceType(), r.failure()?.errorText, new URL(r.url()).pathname));
+    context.on('response', (r) => {
+      if (r.status() >= 400) console.log(r.status(), new URL(r.url()).pathname);
+    });
+  }
   await context.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       constructor() {
@@ -75,6 +81,9 @@ try {
     if (path === '/api/services/config')
       return route.fulfill({
         json: {
+          translate: { provider: 'ai', baseUrl: '', sourceLang: 'auto', targetLang: 'zh', defaultMode: 'off', stackedMobile: true },
+          tts: { engine: 'browser', baseUrl: '', model: '', voice: '', speed: 1 },
+          ...(process.env.CHECK_CHAT_UI && { search: { baseUrl: url + '/never-search' } }),
           ai: {
             activeProviderId: 'local',
             providers: [{
@@ -204,7 +213,14 @@ try {
       });
   };
   page = await context.newPage();
-  if (process.env.CHECK_DISPLAY) {
+  if (process.env.CHECK_CHAT_UI) {
+    const { checkChatUi } = await import('./cloud_browser_chat_ui.mjs');
+    await checkChatUi({ page, sessions, button, snap, url, blank, expectText, touch: !!process.env.CHECK_CHAT_TOUCH });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(streams, []);
+    console.log('PASS checks stayed on loopback with no writes or model requests');
+  } else if (process.env.CHECK_DISPLAY) {
     const { checkDisplay } = await import('./cloud_browser_chat_display.mjs');
     await checkDisplay({ page, sessions, books, button, snap, url, root, changeGeneration: () => { generation = '2'; } });
     assert.deepEqual(errors, []);

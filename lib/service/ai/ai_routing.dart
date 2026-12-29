@@ -8,6 +8,7 @@ import 'package:anx_reader/service/ai/ai_key_rotator.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_sync_core/model_generation.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
 import 'cloud_ai.dart';
@@ -52,12 +53,34 @@ String defaultAiModel(AiProvider provider) {
 }
 
 class AiRoute {
-  const AiRoute({required this.providerId, required this.model});
+  const AiRoute({required this.providerId, required this.model, this.endpoint});
 
   final String providerId;
   final String model;
 
+  // A chat pin must stay on the same endpoint and resolved protocol. The
+  // catalog still identifies its rows by (providerId, model), so a moved
+  // provider can be selected again explicitly.
+  final String? endpoint;
+
+  AiRoute bind(List<AiProvider> providers) {
+    final provider = providers.where((p) => p.id == providerId).firstOrNull;
+    if (provider == null || !provider.availableModels.contains(model)) {
+      return this;
+    }
+    return AiRoute(
+        providerId: providerId,
+        model: model,
+        endpoint: modelEndpoint(provider, model));
+  }
+
   Map<String, String> toJson() => {'providerId': providerId, 'model': model};
+
+  Map<String, String> localSelection(List<AiProvider> providers) => {
+        ...toJson(),
+        if ((endpoint ?? bind(providers).endpoint) case final tag?)
+          'endpoint': tag,
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -69,11 +92,52 @@ class AiRoute {
   int get hashCode => Object.hash(providerId, model);
 }
 
+/// Same opaque tag as Anx Cloud. A revision of an unrelated task may
+/// change the virtual URL, but it does not change this model's destination.
+String? modelEndpoint(AiProvider provider, String model) {
+  Object? address = provider.url;
+  if (CloudAi.isVirtual(provider)) {
+    final rows = CloudAi.selected?['providers'];
+    if (rows is! List) return null;
+    address = rows
+        .whereType<Map>()
+        .where((row) => row['id'] == provider.id)
+        .firstOrNull?['baseUrl'];
+  }
+  if (address is! String || address.isEmpty) return null;
+  final tag = sha256.convert(utf8.encode(jsonEncode([provider.id, address])));
+  return '$tag:${CloudAi.wireProtocol(provider.protocolFor(model))}';
+}
+
+/// Include the service only when a model name is ambiguous. Equal service
+/// names need the host, or finally the service ID when hosts also coincide.
+String aiModelLabel(
+    Iterable<AiProvider> providers, AiProvider provider, String model) {
+  final sameModel = providers.where((p) =>
+      p.enabled && p.id != provider.id && p.availableModels.contains(model));
+  if (sameModel.isEmpty) return model;
+  var label = provider.title;
+  final sameTitle = sameModel.where((p) => p.title == provider.title);
+  if (sameTitle.isNotEmpty) {
+    final host = Uri.tryParse(provider.url)?.host;
+    final distinct = host != null &&
+        host.isNotEmpty &&
+        sameTitle.every((p) => Uri.tryParse(p.url)?.host != host);
+    label = '$label · ${distinct ? host : provider.id}';
+  }
+  return '$label · $model';
+}
+
 // A separate follow-up model sends a second request after each reply.
 // Selecting that destination is a per-device decision.
 String _key(AiScenario scenario) => scenario == AiScenario.followUp
     ? CloudAi.scopedKey('localChatScene.followUpRoute')
     : 'aiRoute_${scenario.name}';
+
+// Keep the synced route shape compatible with older clients. A destination
+// confirmed on this device is valid only for this exact scene and model.
+String _confirmedTarget(AiScenario scenario) =>
+    CloudAi.scopedKey('localChatScene.${scenario.name}.target');
 
 String _enabledKey(AiScenario scenario) => scenario == AiScenario.followUp
     ? 'aiShowFollowUpSuggestions'
@@ -168,6 +232,17 @@ AiRoute? getAiRoute(AiScenario scenario) {
             return cloudOptionalRoute('followUp') ??
                 const AiRoute(providerId: '', model: '');
           }
+          final saved = Prefs().prefs.get(_confirmedTarget(scenario));
+          if (saved is String) {
+            if (jsonDecode(saved)
+                case {
+                  'providerId': String service,
+                  'model': String name,
+                  'endpoint': String endpoint
+                } when service == id && name == model) {
+              return AiRoute(providerId: id, model: model, endpoint: endpoint);
+            }
+          }
           return AiRoute(providerId: id, model: model);
         }
       }
@@ -180,14 +255,28 @@ AiRoute? getAiRoute(AiScenario scenario) {
 
 Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
   if (cloudManagedScene(scenario)) return;
-  await Prefs().prefs.setString(
-        _key(scenario),
-        route == null
-            ? ''
-            : scenario == AiScenario.followUp && cloudTaskManaged('followUp')
-                ? 'default'
-                : jsonEncode(route.toJson()),
-      );
+  final prefs = Prefs().prefs;
+  final shared =
+      scenario == AiScenario.followUp && cloudTaskManaged('followUp');
+  await Future.wait([
+    if (!shared && route?.endpoint != null)
+      prefs.setString(
+          _confirmedTarget(scenario),
+          jsonEncode({
+            ...route!.toJson(),
+            'endpoint': route.endpoint,
+          }))
+    else
+      prefs.remove(_confirmedTarget(scenario)),
+    prefs.setString(
+      _key(scenario),
+      route == null
+          ? ''
+          : shared
+              ? 'default'
+              : jsonEncode(route.toJson()),
+    ),
+  ]);
   if (!CloudAi.active) SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
@@ -248,6 +337,7 @@ AiRoute aiDestination(List<AiProvider> providers, AiScenario scenario,
   }
   return AiRoute(
       providerId: provider?.id ?? id,
+      endpoint: choice?.endpoint,
       model: choice != null && choice.model.isNotEmpty
           ? choice.model.trim()
           : provider == null
@@ -293,7 +383,12 @@ String? aiScenarioIssue(L10n l, List<AiProvider> providers, AiScenario scenario,
   final selected = aiDestination(providers, scenario, route: route);
   final provider =
       providers.where((p) => p.id == selected.providerId).firstOrNull;
-  final issue = aiModelIssue(l, provider, selected.model);
+  final issue = selected.endpoint != null &&
+          provider != null &&
+          provider.availableModels.contains(selected.model) &&
+          modelEndpoint(provider, selected.model) != selected.endpoint
+      ? l.aiSessionTargetChanged
+      : aiModelIssue(l, provider, selected.model);
   if (issue == null) return null;
   final noSelection = route == null &&
       getAiRoute(scenario) == null &&
@@ -320,6 +415,10 @@ AiProvider? resolveAiProvider(
   if (CloudAi.isVirtual(provider) != CloudAi.active) return null;
   final model = target.model;
   if (!provider.availableModels.contains(model)) return null;
+  if (target.endpoint != null &&
+      modelEndpoint(provider, model) != target.endpoint) {
+    return null;
+  }
   final protocol = provider.protocolFor(model);
   final supportsEffort = supportsScenarioEffort(scenario, provider, model);
   return provider.copyWith(

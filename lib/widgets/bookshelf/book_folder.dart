@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/bookshelf/folder_manager.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -14,24 +15,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:provider/provider.dart';
 
-// A named comic series remains accessible even when it contains one volume.
+// A named folder remains accessible even when it contains one item.
 bool isShelfFolder(List<Book> group) =>
-    group.length > 1 || (group.first.isComic && group.first.groupId != 0);
+    group.length > 1 || group.first.groupId != 0;
 
 class BookFolder extends ConsumerWidget {
   const BookFolder({
     super.key,
     required this.books,
     this.layout = BookLayout.cover,
+    this.showBook = false,
   });
 
   final List<Book> books;
+  final bool showBook;
   final BookLayout layout;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final first = books.first;
-    final single = !isShelfFolder(books);
+    final single = showBook || !isShelfFolder(books);
     final colors = Theme.of(context).colorScheme;
 
     Future<void> onAcceptBook(DragTargetDetails<Book> details) async {
@@ -44,9 +47,9 @@ class BookFolder extends ConsumerWidget {
           } else {
             await shelf.groupComics([details.data], target: first.groupId);
           }
-        } catch (_) {
+        } catch (e) {
           if (context.mounted) {
-            AnxToast.show(L10n.of(context).shelfComicGroupFailed);
+            AnxToast.show(folderError(L10n.of(context), e));
           }
         }
         return;
@@ -56,9 +59,9 @@ class BookFolder extends ConsumerWidget {
           [details.data, if (first.groupId == 0) first],
           target: first.groupId == 0 ? null : first.groupId,
         );
-      } catch (_) {
+      } catch (e) {
         if (context.mounted) {
-          AnxToast.show(L10n.of(context).commonFailed);
+          AnxToast.show(folderError(L10n.of(context), e));
         }
       }
     }
@@ -70,6 +73,7 @@ class BookFolder extends ConsumerWidget {
     return DragTarget<Book>(
       onAcceptWithDetails: onAcceptBook,
       onWillAcceptWithDetails: (details) =>
+          !showBook &&
           details.data.isComic == first.isComic &&
           !books.any((book) => book.id == details.data.id),
       builder: (context, candidates, rejected) => DecoratedBox(

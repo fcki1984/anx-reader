@@ -27,13 +27,13 @@ function restoredModel(session: AiSession | null | undefined, models: ReturnType
   if (!session?.messages.length || session.modelSelection === 'scene') return null;
   if (!session.serviceId && !session.model && !session.modelSelection) return null;
   const id = pair(session.serviceId, session.model);
-  if (!session.modelSelection && id === models.scene?.id) return null;
   if (session.modelEndpoint) {
     const provider = models.providers?.find((p) => p.id === session.serviceId);
     const protocol = provider?.modelProtocols?.[session.model ?? ''] ?? provider?.protocol;
     if (!provider?.endpointTag || session.modelEndpoint !== provider.endpointTag + ':' + protocol)
       return { id };
   }
+  if (!session.modelSelection && id === models.scene?.id) return null;
   return { id, route: models.choices.find((model) => model.id === id)?.route };
 }
 
@@ -66,7 +66,9 @@ export function useChatModel(
       ? '正在核对对话模型…'
       : !actual
         ? choice
-          ? '请重新选择对话模型（原模型不可用）'
+          ? models.choices.some((model) => model.id === choice.id)
+            ? '请重新选择对话模型（服务地址或协议已变化）'
+            : '请重新选择对话模型（原模型不可用）'
           : '对话场景不可用，请重新选择对话模型或检查设置'
         : '';
   return {

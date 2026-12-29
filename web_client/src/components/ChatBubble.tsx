@@ -1,0 +1,133 @@
+import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
+import type { AiChatMessage, AiCitation } from '../api/types';
+import { ChatMenu } from './ChatMenu';
+import { MessageExtras } from './ConversationDetails';
+import { InteractiveReply } from './InteractiveReply';
+import { ReadingMarkdown } from './ReadingMarkdown';
+
+function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
+  if (!model && !usage) return null;
+  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached } = usage ?? {};
+  return (
+    <details aria-label="模型用量" className="text-sm">
+      <summary className="cursor-pointer rounded-lg px-3 py-2">用量</summary>
+      <div className="grid gap-1 px-3 py-1 text-[var(--anx-on-surface-variant)]">
+        {model && <span>模型 · {model}</span>}
+        {input != null && <span>输入 {input} tokens</span>}
+        {output != null && <span>输出 {output} tokens</span>}
+        {cached != null && (
+          <span>
+            缓存命中 {cached} tokens
+            {input && input >= cached ? '（' + ((100 * cached) / input).toFixed(1) + '%）' : ''}
+          </span>
+        )}
+        {input == null && output == null && cached == null && <span>服务未返回用量</span>}
+      </div>
+    </details>
+  );
+}
+
+// The disclosure sits beside the bubble. No hidden toolbar or usage row
+// contributes to the text's height, even in a narrow reader panel.
+export function ChatBubble({
+  message,
+  imagePreview,
+  extra,
+  actions,
+  versions,
+  onJumpCitation,
+  onPick,
+  book = false,
+  retryable = false,
+}: {
+  message: AiChatMessage;
+  imagePreview?: string;
+  extra?: React.ReactNode;
+  actions?: React.ReactNode;
+  versions?: React.ReactNode;
+  onJumpCitation: (citation: AiCitation) => void;
+  onPick?: (text: string) => void;
+  book?: boolean;
+  retryable?: boolean;
+}) {
+  const isUser = message.role === 'user';
+  const streaming = message.id === 'streaming';
+  return (
+    <div
+      data-chat-row={message.id}
+      data-chat-role={message.role}
+      className={'flex min-w-0 items-stretch gap-1 ' + (isUser ? 'flex-row-reverse' : '')}
+    >
+      <div
+        data-chat-bubble=""
+        className="min-w-0 max-w-[calc(100%-2.5rem)] rounded-2xl border px-3 py-2 leading-relaxed [overflow-wrap:anywhere]"
+        style={{
+          backgroundColor: isUser ? 'var(--anx-primary-container)' : 'var(--anx-surface-container)',
+          color: isUser ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface)',
+          borderColor: isUser ? 'transparent' : 'var(--anx-outline-variant)',
+        }}
+      >
+        <div data-chat-answer={(!isUser && !streaming) || undefined}>
+          {streaming ? (
+            <ReadingMarkdown text={message.content} />
+          ) : (
+            <InteractiveReply message={message} onPick={onPick} onCite={onJumpCitation} />
+          )}
+        </div>
+        <MessageExtras message={message} live={streaming} imagePreview={imagePreview} />
+        {extra}
+        {message.interruption && (
+          <small className="block">
+            {message.interruption === 'stopped' ? '已停止' : '生成中断'}
+            {message.content.trim() && ' · 已保留部分回复'}
+          </small>
+        )}
+        {!isUser && !!message.citations?.length && (
+          <div
+            className="mt-2 space-y-1.5 border-t pt-2"
+            style={{ borderColor: 'var(--anx-outline-variant)' }}
+          >
+            {!book && <div className="text-xs font-medium opacity-70">出处 · 点击预览</div>}
+            <div className="flex flex-wrap gap-1.5">
+              {message.citations.map((c) => (
+                <button
+                  key={c.index + '-' + c.locator}
+                  type="button"
+                  data-testid={(book ? 'inbook-' : '') + 'ai-citation-' + c.index}
+                  onClick={() => onJumpCitation(c)}
+                  className="flex max-w-full items-center gap-1 rounded-xl border px-2 py-1 text-left text-xs"
+                  style={{
+                    backgroundColor: 'var(--anx-surface)',
+                    borderColor: 'var(--anx-outline-variant)',
+                  }}
+                  title={c.excerpt}
+                >
+                  <BookOpen size={12} className="shrink-0 text-[var(--anx-primary)]" />
+                  <span>[{c.index}]</span>
+                  <span className="truncate">
+                    {c.bookTitle && !book ? '《' + c.bookTitle + '》· ' : ''}
+                    {c.chapter || '定位'}
+                  </span>
+                  <ExternalLink size={11} className="shrink-0 opacity-60" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {versions && <div className="flex justify-end">{versions}</div>}
+      </div>
+      {!streaming && actions && (
+        <div className="flex w-9 shrink-0 items-end">
+          <ChatMenu
+            className={'anx-message-actions' + (message.interruption || retryable ? ' anx-retry' : '')}
+            label={isUser ? '问题操作' : '回答操作'}
+            icon={<MoreHorizontal size={19} />}
+          >
+            {actions}
+            <Usage message={message} />
+          </ChatMenu>
+        </div>
+      )}
+    </div>
+  );
+}

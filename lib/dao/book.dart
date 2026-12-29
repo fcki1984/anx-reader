@@ -27,6 +27,7 @@ class BookDao extends BaseDao {
     // Metadata edits and cover repair must not change the last-read sort key.
     // Reader progress writes update_time through updateReadingProgress.
     values.remove('update_time');
+    values.remove('last_read_at');
     if (reimport && !book.isDeleted) values['deleted_at_ms'] = null;
     final count = await update(
       table,
@@ -40,22 +41,20 @@ class BookDao extends BaseDao {
     if (count != 1) throw StateError('Book changed or no longer available');
   }
 
-  /// Keep the shelf's recent book current without dirtying progress. Another
-  /// device may already have moved the book while the WebView was loading.
+  /// Opening a readable edition changes only its activity time. Preserve a
+  /// different device's position even if it arrived during viewer startup.
   Future<bool> recordReadingOpen(Book book, DateTime now) async {
-    final db = await database;
-    return await db.update(table, {'update_time': now.toIso8601String()},
-            where:
-                "id=? AND is_deleted=0 AND file_path=? AND COALESCE(file_md5,'')=? "
-                'AND last_read_position=? AND reading_percentage=?',
-            whereArgs: [
-              book.id,
-              book.filePath,
-              book.md5 ?? '',
-              book.lastReadPosition,
-              book.readingPercentage
-            ]) ==
-        1;
+    final stamp = now.toUtc().toIso8601String();
+    final count = await update(table, {'last_read_at': stamp},
+        changedBookId: book.id,
+        where:
+            "id=? AND is_deleted=0 AND file_path=? AND COALESCE(file_md5,'')=? "
+            'AND last_read_position=? AND reading_percentage=? '
+            'AND (last_read_at IS NULL OR julianday(last_read_at)<julianday(?))',
+        whereArgs: [book.id, book.filePath, book.md5 ?? '',
+          book.lastReadPosition, book.readingPercentage, stamp]);
+    if (count == 1) book.lastReadAt = now;
+    return count == 1;
   }
 
   /// Updates ONLY reading-progress columns (`last_read_position`,
@@ -91,7 +90,8 @@ class BookDao extends BaseDao {
       {
         'last_read_position': lastReadPosition,
         'reading_percentage': readingPercentage,
-        'update_time': updateTime.toIso8601String(),
+        'update_time': updateTime.toUtc().toIso8601String(),
+        'last_read_at': updateTime.toUtc().toIso8601String(),
       },
       changedBookId: bookId,
       where: whereParts.join(' AND '),
@@ -105,7 +105,9 @@ class BookDao extends BaseDao {
       table,
       mapper: Book.fromDb,
       where: includeDeleted ? null : 'is_deleted = 0',
-      orderBy: 'update_time DESC',
+      orderBy: """julianday(COALESCE(last_read_at,
+          CASE WHEN last_read_position <> '' OR reading_percentage > 0
+            THEN update_time END)) DESC, create_time DESC""",
     );
   }
 
@@ -148,6 +150,19 @@ class BookDao extends BaseDao {
       where: 'file_md5 = ?',
       whereArgs: [md5],
     );
+  }
+
+  /// A cloud result identifies the file, but cannot distinguish two local
+  /// records for the same file. Leave an ambiguous hit in preview.
+  Future<Book?> uniqueActiveBookByMd5(String digest) async {
+    final rows = await queryList(
+      table,
+      mapper: Book.fromDb,
+      where: 'is_deleted = 0 AND file_md5 = ? COLLATE NOCASE',
+      whereArgs: [digest],
+      limit: 2,
+    );
+    return rows.length == 1 ? rows.single : null;
   }
 
   Future<List<Book>> searchBooks(String keyword,

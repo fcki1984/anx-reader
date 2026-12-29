@@ -271,6 +271,7 @@ String preferenceFieldLabel(String id, L10n t) {
       '${t.readingPageConvertChinese} · ${t.readingPageBionicReading}',
     'textAlignment' => t.textAlignment,
     'useBookStyles' => t.useBookStyles,
+    'epubIsolatedExercises' => t.epubScriptsSession,
     'readingInfo' => t.readingPageReadingInfo,
     'codeHighlightTheme' => t.codeHighlightTheme,
     'customCSS' => 'CSS',

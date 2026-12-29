@@ -66,6 +66,7 @@ void main() {
     'writingMode': 'vertical-rl',
     'textAlignment': 'justify',
     'useBookStyles': false,
+    'epubIsolatedExercises': true,
     'readingInfo': jsonEncode(const ReadingInfoModel().toJson()),
     'readingRules': '{"bionicReading":true,"convertChineseMode":"s2t"}',
     'codeHighlightTheme': 'dracula',

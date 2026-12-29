@@ -11,6 +11,12 @@ const playwright = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const { chromium } = playwright.default ?? playwright;
 const book = {
   title: 'Progress',
+  author: 'Reader',
+  groupKey: 'group:root',
+  tagKeys: [],
+  totalReadingSeconds: 0,
+  isDeleted: false,
+  createTimeIso: '2025-01-02T00:00:00Z',
   bookKey: 'test',
   format: 'epub',
   fileSha256: 'edition',
@@ -35,6 +41,16 @@ function commit({ lastReadPosition, readingPercentage, readAt }, device = 'A') {
   });
   return { seq, progressHlc, lastReadPosition, readingPercentage };
 }
+const visits = [];
+let releaseVisit,
+  releaseTurn,
+  shelfRequests = 0;
+const holdTurn = new Promise((resolve) => {
+  releaseTurn = resolve;
+});
+const holdVisit = new Promise((resolve) => {
+  releaseVisit = resolve;
+});
 const writes = [],
   errors = [];
 const cacheDir = await mkdtemp(resolve(tmpdir(), 'anx-epub-progress-'));
@@ -79,9 +95,44 @@ try {
         return route.fulfill({ contentType: 'application/epub+zip', body: epub });
       if (pathname === '/api/auth/me')
         return route.fulfill({ json: { deviceId: id, libraryId: 'demo', generation: '1' } });
+      if (id === 'recent' && pathname === '/api/books') {
+        shelfRequests++;
+        const previous = {
+          ...book,
+          bookKey: 'previous',
+          title: 'Previous',
+          readingPercentage: 0.4,
+          lastReadAtIso: '2025-01-03T00:00:00Z',
+        };
+        return route.fulfill({ json: { latestSeq: book.serverSeq, books: [previous, book] } });
+      }
       if (pathname === '/api/books/test') return route.fulfill({ json: book });
+      if (pathname === '/api/books/test/opened') {
+        const payload = req.postDataJSON();
+        assert.equal(payload.fileSha256, 'edition');
+        assert.equal(payload.lastReadPosition, undefined);
+        assert(payload.readAt.endsWith('Z'));
+        visits.push({ id, ...payload });
+        if (id === 'recent')
+          return holdVisit.then(() => route.fulfill({ json: { lastReadAtIso: payload.readAt } }));
+        book.lastReadAtIso = payload.readAt;
+        return route.fulfill({ json: { lastReadAtIso: payload.readAt } });
+      }
       if (pathname.endsWith('/progress') || pathname.endsWith('/reading-time')) {
         const data = req.postDataJSON();
+        if (id === 'recent' && data.lastReadPosition)
+          return holdTurn.then(() =>
+            route.fulfill({
+              json: {
+                ...book,
+                ...data,
+                serverSeq: 1,
+                progressHlc: 'moved',
+                progressUpdateTimeIso: data.readAt,
+                lastReadAtIso: data.readAt,
+              },
+            }),
+          );
         writes.push({ id, ...data });
         console.log(id, data);
         if (data.lastReadPosition) {
@@ -104,7 +155,11 @@ try {
         },
       });
     });
-    await page.goto(url);
+    if (id === 'recent') {
+      await page.goto(new URL(url).origin);
+      await page.getByRole('heading', { name: 'Previous', exact: true }).waitFor();
+      await page.getByLabel('打开Progress', { exact: true }).click();
+    } else await page.goto(url);
     await ready(page);
     return page;
   }
@@ -135,10 +190,53 @@ try {
     return position(page);
   };
   const progress = () => writes.filter((row) => row.lastReadPosition);
+  const recent = await open('recent', 1080, 758);
+  const oldVersion = book.progressHlc;
+  await recent.getByLabel('返回书架').click();
+  await recent.getByRole('heading', { name: 'Progress', exact: true }).waitFor();
+  assert.equal(await recent.locator('[data-book]').first().getAttribute('data-book'), 'test');
+  assert.equal((await pending(recent)).filter((row) => row.kind === 'opened').length, 1);
+  assert.equal(progress().length, 0);
+  assert.equal(book.progressHlc, oldVersion);
+  releaseVisit();
+  await recent.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
+  assert.equal((await pending(recent)).length, 0);
+  assert.equal(shelfRequests, 1, 'opening and closing does not refetch the whole bookshelf');
+  assert.equal(visits.filter((v) => v.id === 'recent').length, 1);
+  console.log(
+    'PASS warm shelf and resume card update before the visit receipt, no extra list or position write',
+  );
+  await recent.getByRole('button', { name: '立即续读' }).click();
+  await ready(recent);
+  const warmTurn = await next(recent);
+  const pct = Math.round(warmTurn.readingPercentage * 100) + '%';
+  await recent.getByLabel('返回书架').click();
+  const heading = recent.getByRole('heading', { name: 'Progress', exact: true });
+  await heading.waitFor();
+  await heading
+    .locator('..')
+    .getByText('已读 ' + pct, { exact: false })
+    .waitFor();
+  await recent.locator('[data-book="test"]').getByText(pct, { exact: false }).waitFor();
+  assert.equal(
+    (await pending(recent)).find((row) => row.kind === 'progress')?.body.lastReadPosition,
+    warmTurn.lastReadPosition,
+  );
+  releaseTurn();
+  await recent.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
+  assert.equal((await pending(recent)).length, 0);
+  assert.equal(shelfRequests, 1, 'a page turn receipt does not refetch the whole bookshelf');
+  assert.equal(visits.filter((v) => v.id === 'recent').length, 2);
+  await recent.close();
+  console.log(
+    'PASS exact pending location and percentage immediately after a turn, delayed receipt, one list total',
+  );
+
   const a = await open('A', 1080, 758);
   await next(a);
   const original = await next(a);
   await delay(1800);
+  assert.equal(visits.filter((v) => v.id === 'A').length, 1, 'one visit across repeated turns');
   assert.equal(book.lastReadPosition, original.lastReadPosition);
   assert.equal(book.readingPercentage, original.readingPercentage);
   await a.close();
@@ -176,6 +274,11 @@ try {
   assert(
     writes.some((row) => row.id === 'B' && row.deltaSeconds >= 5),
     'read time still recorded',
+  );
+  assert.equal(
+    visits.filter((v) => v.id === 'B').length,
+    1,
+    'restoring and resizing does not repeat the visit',
   );
   await b.reload();
   await ready(b);

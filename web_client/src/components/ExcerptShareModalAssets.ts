@@ -1,5 +1,6 @@
 import { api } from '../api/client';
-import { cloudFontUrl, fetchFont, fontId } from '../theme/fonts';
+import { acquireFont } from '../theme/fontResource';
+import { cloudFontUrl, fontId } from '../theme/fonts';
 
 // Served by readerPaperPlugin from the same assets as the native sheet.
 const sourceHan = '/excerpt-card/SourceHanSerifSC-Regular.otf';
@@ -52,12 +53,19 @@ export async function cardImage(index: number) {
   return image;
 }
 
-let nextFamily = 0;
-// Use a unique face per sheet, even for equal filenames in different libraries.
-// The caller removes it on selection change or close.
 export async function cardFont(url: string, signal: AbortSignal) {
   if (!url) return;
-  const response = await fetchFont(url, signal);
-  if (!response.ok) throw Error();
-  return new FontFace('AnxExcerpt' + ++nextFamily, await response.arrayBuffer()).load();
+  signal.throwIfAborted();
+  const lease = acquireFont(url);
+  const release = () => lease.release();
+  signal.addEventListener('abort', release, { once: true });
+  try {
+    const { face } = await lease.loaded;
+    signal.throwIfAborted();
+    lease.install();
+    return face;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }

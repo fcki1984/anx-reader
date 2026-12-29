@@ -607,31 +607,84 @@ class Resources {
         }
         const idref = $itemref?.getAttribute('idref')
         const index = this.spine.findIndex(item => item.idref === idref)
-        const anchor = doc => CFI.toRange(doc, parts)
+        // Section-only CFIs are valid page targets with no node to resolve.
+        const anchor = parts.length === 0 ? undefined : doc => CFI.toRange(doc, parts)
         return { index, anchor }
     }
 }
 
+// Apply only to the copy about to become a browsing context. Keep the
+// element order used by CFI, including otherwise invisible script elements.
+// section.createDocument() still parses the original, in an inert document.
+const makeChapterPassive = (doc, source) => {
+    // Avoid visiting every paragraph in a text-only chapter. URL values
+    // are inspected after parsing so entity escapes cannot conceal a scheme.
+    const all = /(?:<([\w-]+:)?script\b|\bon[a-z]+\s*=|srcdoc|http-equiv)/i.test(source)
+    const selector = all ? '*' : '[*|href],[src],[action],[formaction],[data]'
+    let exercises = false
+    for (const node of doc.querySelectorAll(selector)) {
+        const name = node.localName.toLowerCase()
+        if (name === 'script') {
+            exercises = true
+            node.textContent = ''
+            node.setAttribute('type', 'application/x-anx-inert')
+        }
+        if (!node.hasAttributes()) continue
+        for (const attr of Array.from(node.attributes)) {
+            const key = attr.localName.toLowerCase()
+            if (/^on[a-z]+$/.test(key)) {
+                exercises = true
+                node.removeAttributeNode(attr)
+            } else if (key === 'srcdoc'
+                || (name === 'script' && (key === 'href' || key === 'src'))
+                || (name === 'meta' && key === 'http-equiv' && attr.value.trim().toLowerCase() === 'refresh')
+                || (['href', 'src', 'action', 'formaction', 'data'].includes(key)
+                    && /^[\x00-\x20]*javascript:/i.test(attr.value.replace(/[\t\n\r]/g, ''))))
+                node.removeAttributeNode(attr)
+        }
+    }
+    if (exercises) doc.documentElement.setAttribute('data-anx-exercises', '')
+}
+
+// Only render a hidden page when the rewritten document and its styles can
+// use the archive alone. Leave complex or unknown references for a real turn.
+const localStyles = css => !/\\|@import|(?:url|image-set|image|src)\s*\(/i
+    .test(css.replace(/url\("blob:[^"]*"\)/gi, ''))
+
+const localChapter = (doc, local) => {
+    if (Array.from(doc.childNodes).some(node => node.nodeType === 7)
+        || doc.querySelector('base,iframe,frame,object,embed,applet,video,audio,source,track,svg,math,'
+            + 'meta[http-equiv],[srcset],[imagesrcset],[poster],[background],[manifest]')) return false
+    for (const el of doc.querySelectorAll('style,[style],link,[src],[*|href]')) {
+        const name = el.localName
+        if (name === 'style' && !localStyles(el.textContent)) return false
+        if (el.hasAttribute('style') && !localStyles(el.getAttribute('style'))) return false
+        if (el.hasAttribute('src') && (name !== 'img' || !el.getAttribute('src').startsWith('blob:')))
+            return false
+        if (name === 'link') {
+            if (el.getAttribute('rel') !== 'stylesheet' || !local.has(el.getAttribute('href')))
+                return false
+        } else if (name !== 'a' && el.matches('[*|href]')) return false
+    }
+    return true
+}
+
 class Loader {
     #cache = new Map()
+    #local = new Set()
     #children = new Map()
     #refCount = new Map()
     eventTarget = new EventTarget()
-    allowScript = false
     constructor({ loadText, loadBlob, resources }) {
         this.loadText = loadText
         this.loadBlob = loadBlob
         this.manifest = resources.manifest
         this.assets = resources.manifest
-
-        var urlParams = new URLSearchParams(window.location.search)
-        this.allowScript = urlParams.get('importing') !== 'true' &&
-            JSON.parse(urlParams.get('style'))?.allowScript === true
-
-        // needed only when replacing in (X)HTML w/o parsing (see below)
-        //.filter(({ mediaType }) => ![MIME.XHTML, MIME.HTML].includes(mediaType))
     }
-    async createURL(href, data, type, parent) {
+    canPrepare(url) {
+        return this.#local.has(url)
+    }
+    async createURL(href, data, type, parent, local = false) {
         if (!data) return ''
         const detail = { name: href, data, type }
         this.eventTarget.dispatchEvent(new CustomEvent('data', { detail }))
@@ -644,6 +697,7 @@ class Loader {
         detail.data = blob
         const url = URL.createObjectURL(blob)
         this.#cache.set(href, url)
+        if (local && data === resolvedData && type === resolvedType) this.#local.add(url)
         this.#refCount.set(href, 1)
         if (parent) {
             const childList = this.#children.get(parent)
@@ -668,6 +722,7 @@ class Loader {
         //console.log(`unreferencing ${href}, now ${count}`)
         if (count < 1) {
             //console.log(`unloading ${href}`)
+            this.#local.delete(this.#cache.get(href))
             URL.revokeObjectURL(this.#cache.get(href))
             this.#cache.delete(href)
             this.#refCount.delete(href)
@@ -682,21 +737,18 @@ class Loader {
         if (!item) return null
         const { href } = item
         let mediaType = item.mediaType
-        let isScript = MIME.JS.test(mediaType)
-        let allow = !(isScript && !this.allowScript)
-        const detail = { name: href, type: mediaType, isScript, allow }
+        const isScript = MIME.JS.test(mediaType)
+        const detail = { name: href, type: mediaType, isScript, allow: !isScript }
         this.eventTarget.dispatchEvent(new CustomEvent('load', { detail }))
         mediaType = detail.type ?? mediaType
-        isScript = detail.isScript ?? MIME.JS.test(mediaType)
-        allow = detail.allow ?? allow
-        if (!allow) return null
+        if (!detail.allow || isScript || detail.isScript || MIME.JS.test(mediaType)) return null
 
         const parent = parents[parents.length - 1]
         if (this.#cache.has(href)) return this.ref(href, parent)
 
         const targetItem = mediaType === item.mediaType ? item : { ...item, mediaType }
         const shouldReplace =
-            (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType))
+            [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType)
             // prevent circular references
             && parents.every(p => p !== href)
         if (shouldReplace) return this.loadReplaced(targetItem, parents)
@@ -759,6 +811,7 @@ class Loader {
                 item.mediaType = MIME.HTML
                 doc = new DOMParser().parseFromString(str, item.mediaType)
             }
+            makeChapterPassive(doc, str)
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
             if ([MIME.XHTML, MIME.SVG].includes(item.mediaType)) {
@@ -793,15 +846,17 @@ class Loader {
             for (const el of doc.querySelectorAll('[style]'))
                 el.setAttribute('style',
                     await this.replaceCSS(el.getAttribute('style'), href, parents))
-            // TODO: replace inline scripts? probably not worth the trouble
             const result = new XMLSerializer().serializeToString(doc)
-            return this.createURL(href, result, item.mediaType, parent)
+            const local = item.mediaType === MIME.XHTML
+                && !item.properties?.includes('remote-resources') && localChapter(doc, this.#local)
+            return this.createURL(href, result, item.mediaType, parent, local)
         }
 
         const result = mediaType === MIME.CSS
             ? await this.replaceCSS(str, href, parents)
             : await this.replaceString(str, href, parents)
-        return this.createURL(href, result, mediaType, parent)
+        return this.createURL(href, result, mediaType, parent,
+            mediaType === MIME.CSS && localStyles(result))
     }
     async replaceCSS(str, href, parents = []) {
         const replacedUrls = await replaceSeries(str,
@@ -924,7 +979,6 @@ ${doc.querySelector('parsererror').innerText}`)
                 .then(this.#encryption.getDecoder(uri)),
             resources: this.resources,
         })
-        this.allowScript = this.#loader.allowScript
         this.transformTarget = this.#loader.eventTarget
         this.sections = this.resources.spine.map((spineItem, index) => {
             const { idref, linear, properties = [] } = spineItem
@@ -936,6 +990,7 @@ ${doc.querySelector('parsererror').innerText}`)
             return {
                 id: item.href,
                 load: () => this.#loader.loadItem(item),
+                canPrepare: url => this.#loader.canPrepare(url),
                 unload: () => this.#loader.unloadItem(item),
                 createDocument: () => this.loadDocument(item),
                 size: this.getSize(item.href),

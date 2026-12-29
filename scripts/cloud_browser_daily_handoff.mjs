@@ -81,8 +81,10 @@ async function select(action) {
 }
 async function answered(text) {
   await page.locator('[data-chat-answer]').filter({ hasText: text }).waitFor();
-  await button('重新生成').last().waitFor();
-  await wait(async () => await button('重新生成').last().isEnabled(), 'committed assistant reply');
+  await wait(
+    async () => await page.locator('button[title="保留原回答，再生成一份"]').last().isEnabled(),
+    'committed assistant reply',
+  );
 }
 async function ask(question, answer) {
   await page.getByTestId('inbook-ai-input').fill(question);
@@ -224,7 +226,7 @@ try {
     await ask('灯光为何还在？', '第一种解释');
     await preview();
     await ask('能再说说吗？', '第二种解释');
-    await button('重新生成').last().focus();
+    await page.locator('summary[aria-label=回答操作]').last().press('Enter');
     await button('重新生成').last().click();
     await answered('另一条分支');
     await wait(async () => (await state()).sessions[0]?.messages.length === 5, 'second branch');

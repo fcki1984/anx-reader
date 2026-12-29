@@ -95,7 +95,7 @@ export async function checkReadingTools({
     await page.getByText('内置技能 · 8', { exact: true }).waitFor();
     await page.getByText('试用技能', { exact: true }).waitFor();
     assert.equal(calls.length, 0);
-    await button('关闭伴读设置').click();
+    await button('返回AI 设置').click();
     await button('工具默认权限').click();
     console.log('PASS AI settings opens the skills editor and restores its menu without calling a model');
     await page.getByLabel('计算器默认权限').selectOption('on');
@@ -104,12 +104,11 @@ export async function checkReadingTools({
     await tab('AI 对话');
     const ai = page.getByTestId('ai-chat-input');
     const tools = page.locator('summary[aria-label^="工具"]').first();
-    const catalogs = page.getByTestId('ai-knowledge-btn');
     const enabled = page.getByLabel('在此浏览器启用技能 核对原文');
     const editor = page.getByPlaceholder('详细指令…');
-    await page.locator('summary[aria-label="会话菜单"]').click();
-    await catalogs.click();
-    await button('技能').click();
+    await tab('设置');
+    await button('AI 设置').click();
+    await button('技能管理').click();
     await page.getByPlaceholder('名称 / 标题').fill('核对原文');
     await editor.fill('只按样例检查论点。');
     await page.getByText('试用技能', { exact: true }).click();
@@ -131,7 +130,7 @@ export async function checkReadingTools({
     assert(!(await enabled.isChecked()));
     await enabled.check();
     const edit = page
-      .locator('aside')
+      .locator('section[aria-label=技能管理]')
       .filter({ has: enabled })
       .getByRole('button', { name: '编辑', exact: true });
     await edit.click();
@@ -147,7 +146,7 @@ export async function checkReadingTools({
     skillId = row.id;
     await button('取消编辑').click();
     await enabled.check();
-    await page.getByLabel('关闭伴读设置').click();
+    await tab('AI 对话');
     assert.equal(calls.length, 1);
     console.log(
       'PASS 390px isolated sample trial, save, revision invalidates trust, restore into draft without write, re-enable',
@@ -263,9 +262,9 @@ export async function checkReadingTools({
     await snap('review-change');
     await confirm.click();
     await wait(async () => (await read('reading-data/skills')).items[0].data.body === '复核提议的指令。');
-    await page.locator('summary[aria-label="会话菜单"]').click();
-    await catalogs.click();
-    await button('技能').click();
+    await tab('设置');
+    await button('AI 设置').click();
+    await button('技能管理').click();
     await enabled.waitFor();
     assert(!(await enabled.isChecked()));
     console.log(

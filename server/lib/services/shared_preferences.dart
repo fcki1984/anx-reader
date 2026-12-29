@@ -80,6 +80,7 @@ class SharedPreferences {
       'textAlignment',
       'codeHighlightTheme',
       'useBookStyles',
+      'epubIsolatedExercises',
       'customCSS',
       'readingRules',
       'autoAdjustReadingTheme',

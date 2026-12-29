@@ -47,10 +47,10 @@ function epub(dir, fixed = false) {
 }
 
 const bundle = new URLSearchParams(location.search).has('bundle')
-async function load(url, initialCfi = '', pageTurnStyle = 'slide', fixed = false) {
+async function load(url, initialCfi = '', pageTurnStyle = 'slide', fixed = false, failure = null, initialTargetText = null) {
   const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
   const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle,maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
-  const params = {importing:false,url,initialCfi,style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
+  const params = {importing:false,url,initialCfi,initialTargetText,style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
   const query = new URLSearchParams(Object.entries(params).map(([k,v])=>[k,JSON.stringify(v)]))
   let html = await fetch(readerUrl).then(r => r.text())
   if (bundle) html = html.replace('./src/book.js', './dist/bundle.js')
@@ -64,7 +64,17 @@ async function load(url, initialCfi = '', pageTurnStyle = 'slide', fixed = false
   win.flutter_inappwebview = { callHandler: async (name, data) => events.push({name, data}) }
   win.document.write(html)
   win.document.close()
-  await until(() => events.some(e => e.name === 'onLoadEnd'), 'reader startup')
+  await until(() => events.some(e => e.name === 'onLoadEnd' || e.name === 'onOpeningError'), 'reader startup')
+  const error = events.find(e => e.name === 'onOpeningError')
+  if (failure) {
+    await wait(50)
+    check(error?.data?.code === failure, 'wrong opening error')
+    check(!events.some(e => ['onLoadEnd', 'onRelocated', 'onReadingPosition'].includes(e.name)),
+      'failed target leaked a fallback location')
+    frame.remove()
+    return
+  }
+  check(!error, 'unexpected opening error: ' + error?.data?.code)
   const view = win.reader.view, r = view.renderer
   if (fixed) check(view.isFixedLayout, 'expected fixed pages')
   else check(view.lastLocation?.cfi && r.pages > 6, 'missing initial readable page')
@@ -344,6 +354,30 @@ async function chapters({ win, view, r, events }) {
   check(r.getContents()[0].index === 1 && r.page === 1, 'chapter retry')
   await r.prev()
   check(r.getContents()[0].index === 0 && view.lastLocation.cfi === cfi, 'reverse chapter CFI')
+  // Re-enter the end through a location, then wait for the real reader to
+  // prepare the next document. A prepared page must retain its live ranges.
+  await r.goTo({ index: 0, anchor: 1 })
+  const stage = () => r.shadowRoot.querySelector('.prepared iframe')
+  await until(() => stage()?.offsetWidth > r.size, 'real EPUB neighbor was not paginated')
+  const prepared = stage().contentDocument
+  check(view.lastLocation.cfi === cfi && r.getContents()[0].index === 0,
+    'preparation changed the current CFI')
+  await r.next()
+  check(r.getContents()[0].doc === prepared, 'warm EPUB reloaded its iframe')
+  const range = prepared.createRange()
+  const text = prepared.querySelector('p').firstChild
+  range.setStart(text, 0)
+  range.setEnd(text, 6)
+  const value = view.getCFI(1, range)
+  win.addAnnotation({ id: 901, type: 'highlight', value, color: '#ffcc44' })
+  const mark = () => r.getContents()[0].overlayer.element.querySelector('rect')
+  await until(mark, 'highlight missing on prepared chapter')
+  const glyph = range.getBoundingClientRect(), box = mark().getBoundingClientRect()
+  check(Math.abs(glyph.left + prepared.defaultView.frameElement.getBoundingClientRect().left - box.left) < 2,
+    'highlight moved after activating prepared chapter')
+  win.removeAnnotation(value)
+  await r.prev()
+  check(view.lastLocation.cfi === cfi, 'prepared chapter return changed original CFI')
   const relocated = () => events.filter(e => e.name === 'onRelocated').pop().data
   const seek = win.goToPercent
   check((await Promise.all([seek(.1, 1), seek(.7, 2), seek(.82, 3)])).join() === 'false,false,true',
@@ -358,7 +392,16 @@ async function chapters({ win, view, r, events }) {
 try {
   for (const rtl of [false, true]) {
     const url = epub(rtl ? 'rtl' : 'ltr')
-    if (!rtl) await scrollReturn(url)
+    if (!rtl) {
+      await load(url, 'epubcfi(/6/4!/4/9000/1:1)', 'slide', false, 'ANX_POSITION_UNAVAILABLE')
+      const target = 'epubcfi(/6/4!/4/2,/1:0,/1:6)'
+      await load(url, target, 'slide', false, 'ANX_POSITION_UNAVAILABLE', 'wrong text')
+      const citation = await load(url, target, 'slide', false, null, 'Second')
+      check(citation.events.find(e => e.name === 'onLoadEnd').data.initialTarget?.resolved,
+        'matching citation failed to open')
+      citation.frame.remove()
+      await scrollReturn(url)
+    }
     const ctx = await load(url)
     const origin = await turns(ctx, rtl)
     await navigationInset(ctx)

@@ -55,7 +55,7 @@ const aiGroups = [
       ['followup', '智能追问建议', '随回答生成或单独生成'],
     ],
   ],
-  ['AI 对话显示', [['display', '显示模式', '书内对话的显示模式和面板位置']]],
+  ['AI 对话显示', [['display', '对话显示', '会话字号、列表布局与书内面板位置']]],
   [
     '系统提示词',
     [
@@ -92,7 +92,7 @@ export const taskForItem: Partial<Record<AiItem, OptionalTask>> = {
   webAgent: 'webAgent',
 };
 
-// Position belongs to a history entry, including after opening a manager on /ai.
+// Position belongs to a history entry, including after opening a child page.
 // Save only pixel offsets, never form fields or library data.
 const positions = new Map<string, [number, number]>();
 export function useSettingsRoute() {
@@ -134,15 +134,17 @@ export function useSettingsRoute() {
     if (detail) next.set('item', detail);
     if (scene) next.set('scene', scene);
     navigate('/settings?' + next, {
-      state: { settingsChild: !!detail || !requested, parentTitle: requested ? heading : '设置' },
+      state: {
+        chatReturn: location.state?.chatReturn,
+        settingsChild: !!location.state?.chatReturn || !!detail || !requested,
+        parentTitle: requested ? heading : '设置',
+      },
     });
   };
   const back = () => {
     if (location.state?.settingsChild) navigate(-1);
     else navigate(item || mineru ? '/settings?section=' + section : '/settings', { replace: true });
   };
-  const manage = (kind: 'skills' | 'roles' | 'sessions' | 'memories') =>
-    navigate('/ai?manage=' + kind + '&from=settings');
   return {
     section,
     title,
@@ -154,9 +156,8 @@ export function useSettingsRoute() {
     directory,
     open,
     back,
-    manage,
     showContent: !!requested,
-    child: !!item || mineru,
+    child: !!item || mineru || !!location.state?.chatReturn,
     entry: location.key,
     backLabel:
       '返回' +
@@ -220,13 +221,7 @@ export function AiDirectory({ route, config }: { route: Route; config?: CloudSer
                 key={id}
                 className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[var(--anx-surface)]"
                 aria-label={label}
-                onClick={() =>
-                  id === 'sessions'
-                    ? route.manage('sessions')
-                    : id === 'manageSkills'
-                      ? route.manage('skills')
-                      : route.open('ai', id)
-                }
+                onClick={() => route.open('ai', id)}
               >
                 <span className="min-w-0 flex-1 text-[15px] font-medium">
                   {label}

@@ -29,7 +29,7 @@ beforeEach(async () => {
   vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
   vi.stubGlobal(
     'fetch',
-    vi.fn().mockResolvedValueOnce(Response.json({ libraryId: 'notes', generation: '1' })),
+    vi.fn().mockResolvedValueOnce(Response.json({ deviceId: 'web', libraryId: 'notes', generation: '1' })),
   );
   await api.me();
 });

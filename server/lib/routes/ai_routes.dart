@@ -909,15 +909,7 @@ class AiAndServicesRoutes {
         sourceDevice: principal.deviceId,
       );
     });
-    eventBus.publish(CloudSyncEvent(
-      seq: seq,
-      sourceDevice: principal.deviceId,
-      sourceName: principal.deviceName,
-      changes: [
-        {'type': 'reading_data.updated', 'kind': kind, 'itemKey': itemKey},
-      ],
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
-    ));
+    _notifyReadingItem(principal, seq, kind, itemKey);
     return jsonOk({'ok': true, 'seq': seq});
   }
 
@@ -967,17 +959,7 @@ class AiAndServicesRoutes {
         sourceDevice: principal.deviceId,
       );
     });
-    eventBus.publish(
-      CloudSyncEvent(
-        seq: seq,
-        sourceDevice: principal.deviceId,
-        sourceName: principal.deviceName,
-        changes: [
-          {'type': 'reading_data.updated', 'kind': kind, 'itemKey': itemKey},
-        ],
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
+    _notifyReadingItem(principal, seq, kind, itemKey);
     return jsonOk(
         {'ok': true, 'seq': seq, 'kind': kind, 'id': itemKey, 'data': dataObj,
           'revision': revision});
@@ -1009,7 +991,21 @@ class AiAndServicesRoutes {
         sourceDevice: principal.deviceId,
       );
     });
+    _notifyReadingItem(principal, seq, kind, itemKey);
     return jsonOk({'ok': true, 'seq': seq, 'kind': kind, 'id': itemKey});
+  }
+
+  void _notifyReadingItem(
+      AuthPrincipal principal, int seq, String kind, String itemKey) {
+    eventBus.publish(CloudSyncEvent(
+      seq: seq,
+      sourceDevice: principal.deviceId,
+      sourceName: principal.deviceName,
+      changes: [
+        {'type': 'reading_data.updated', 'kind': kind, 'itemKey': itemKey},
+      ],
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+    ));
   }
 
   ThoughtVersions? _loadReadingVersions(String kind, String itemKey) {

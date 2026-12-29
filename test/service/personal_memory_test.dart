@@ -357,7 +357,7 @@ void main() {
     expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged,
         isNull);
     await tap(find.text('Background model'));
-    await tap(find.text('Local · background'));
+    await tap(find.text('background'));
     expect(MemoryBackground.enabled, isFalse);
     expect(find.textContaining('extra paid request'), findsOneWidget);
     expect(

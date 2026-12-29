@@ -13,7 +13,7 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
     generation = 'v1';
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ libraryId, generation })),
+    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation })),
   );
   try {
     await api.me();

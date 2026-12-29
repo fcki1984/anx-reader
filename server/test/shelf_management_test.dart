@@ -155,7 +155,7 @@ void main() {
     final key = comicKey(1);
     final original = app.db.getBook(key)!.record;
     final destination =
-        data(await post('groups', {'name': '新文件夹'}))['groupKey'] as String;
+        data(await post('groups', {'name': '新文件夹', 'shelf': 'comic'}))['groupKey'] as String;
     expect(destination, isNot(original.groupKey));
     Future<Map> upload() async {
       final response = await http.post(

@@ -28,8 +28,11 @@ async function check(browser, bundle) {
   await page.evaluate('(()=>{'+fixture + '\nwindow.url = epub(); {const dark=false, reopen=false, ink="#252525ff"; ' + style + '\nwindow.style=style}})()')
   await page.addInitScript(() => {
     window.moves = []
+    window.progressReports = 0
     window.flutter_inappwebview = { callHandler: async (name, data) => {
       if (name === 'onRelocated') window.moves.push(data.cfi)
+      if (name === 'onReadingPosition') window.progressReports++
+      if (name === 'onOpeningError') window.openingError = data.code
       if (name === 'onLoadEnd') { window.target = data.initialTarget; window.ready = true }
     }}
   })
@@ -134,7 +137,7 @@ async function check(browser, bundle) {
     report.maxFrameGap=ms(report.maxFrameGap)
     console.log(JSON.stringify({label,...report}))
     assert.equal(report.packaged,bundle)
-    assert.equal(report.script,action==='allow'?'ran':'off')
+    assert.equal(report.script, 'off', 'even a legacy allowScript URL must leave the visible chapter inert')
     assert.equal(report.border,'2px')
     if(action==='layout') {
       assert.equal(report.sliderRenders,0)
@@ -166,14 +169,24 @@ async function check(browser, bundle) {
       for (let n=0; n<300 && !win.reader?.view?.renderer; n++) await frame()
       for (let n=0; n<20; n++) await frame()
       el.style.cssText=''
-      for (let n=0; n<300 && !win.ready; n++) await frame()
-      if (!win.ready || !win.target) throw Error('Missing citation result')
-      return win.target
+      for (let n=0; n<300 && !win.ready && !win.openingError; n++) await frame()
+      if (!win.ready && !win.openingError) throw Error('Missing citation result')
+      await frame(); await frame()
+      return {ready: !!win.ready, error: win.openingError, citation: win.target,
+        moves: win.moves.length, saved: win.progressReports}
     }, match)
-    assert.equal(target.resolved, match, 'deferred citation must match the text and have a layout')
     if (match) {
-      assert.match(target.cfi, /^epubcfi\(\/6\/4/)
-      assert.ok(Number.isFinite(target.fraction))
+      assert.equal(target.error, undefined)
+      assert.ok(target.ready && target.citation?.resolved, 'matched text needs a valid layout')
+      assert.match(target.citation.cfi, /^epubcfi\(\/6\/4/)
+      assert.ok(Number.isFinite(target.citation.fraction))
+    } else {
+      // Resolving a stale citation to an unrelated page must never cause a
+      // successful open or a progress write, even when the frame starts hidden.
+      assert.equal(target.error, 'ANX_POSITION_UNAVAILABLE')
+      assert.equal(target.ready, false)
+      assert.equal(target.moves, 0)
+      assert.equal(target.saved, 0)
     }
   }
   assert.deepEqual(errors,[])

@@ -132,3 +132,27 @@ it('tracks an unread first image after it loads without publishing a page turn',
     await close();
   }
 });
+
+it('skips a broken left scan without demanding it again to save its readable mate', async () => {
+  const { host, image, load, save, close } = await reader(3, 7);
+  try {
+    // Preload metadata can pair page 4 even if the display request fails.
+    await load(image(4, true));
+    await act(async () => { host.querySelector<HTMLButtonElement>('[title="下一页"]')!.click(); });
+    await load(image(5, true));
+    await load(image(5));
+    await load(image(4), 0);
+    expect(save).not.toHaveBeenCalled();
+    const skip = [...host.querySelectorAll('button')].find((b) => b.textContent === '跳过此页');
+    expect(skip).toBeTruthy();
+    await act(async () => { skip!.click(); });
+    expect(host.querySelector('[data-comic-page="4"]')).toBeNull();
+    if (!image(5)?.complete) await load(image(5));
+    expect(save.mock.calls.at(-1)?.[1].lastReadPosition).toBe('cbz:1:5:7:0');
+    await act(async () => { host.querySelector<HTMLButtonElement>('[title="下一页"]')!.click(); });
+    await load(image(6));
+    await load(image(7, true));
+    await load(image(7));
+    expect(save.mock.calls.at(-1)?.[1].lastReadPosition).toBe('cbz:1:7:7:0');
+  } finally { await close(); }
+});

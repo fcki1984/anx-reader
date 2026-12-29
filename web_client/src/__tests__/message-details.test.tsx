@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AiCitation, CloudNote } from '../api/types';
+import { ChatBubble } from '../components/ChatBubble';
 import { ToolSteps } from '../components/ConversationDetails';
 import { quotedMark } from '../components/SaveReplyNote';
 import { isIndependentNote } from '../reader/locators';
@@ -81,4 +82,37 @@ it('read-only summaries distinguish partial coverage, failed and unfinished rece
   ])
     expect(html).toContain(part);
   expect(html).not.toContain('<button');
+});
+
+it('keeps usage and actions outside the bubble, versions visible, and the stream free of controls', () => {
+  const view = document.createElement('main');
+  const render = (id: string) =>
+    renderToStaticMarkup(
+      <ChatBubble
+        message={{
+          id,
+          role: 'assistant',
+          content: '正文',
+          model: 'Astra',
+          usage: { inputTokens: 40, outputTokens: 25, cacheReadTokens: 10 },
+        }}
+        actions={<button>操作</button>}
+        versions={id === 'streaming' ? undefined : <span>2 / 3</span>}
+        onJumpCitation={() => {}}
+      />,
+    );
+  view.innerHTML = render('a');
+  const bubble = view.querySelector('[data-chat-bubble]')!;
+  expect(bubble.textContent).toBe('正文2 / 3');
+  expect(bubble.querySelector('details')).toBeNull();
+  const menu = view.querySelector<HTMLDetailsElement>('.anx-message-actions')!;
+  expect(menu.open).toBe(false);
+  expect(menu.querySelector('summary')?.getAttribute('aria-label')).toBe('回答操作');
+  const details = menu.querySelector<HTMLDetailsElement>('[aria-label="模型用量"]')!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain('缓存命中 10 tokens（25.0%）');
+  expect(details.textContent).toContain('模型 · Astra');
+  view.innerHTML = render('streaming');
+  expect(view.textContent).toBe('正文');
+  expect(view.querySelector('button, details')).toBeNull();
 });

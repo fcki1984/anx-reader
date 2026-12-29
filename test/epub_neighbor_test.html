@@ -1,0 +1,389 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { margin: 0 } foliate-paginator { width: 900px; height: 460px }</style>
+<body></body>
+<script type="module">
+import { Paginator } from '../assets/foliate-js/src/paginator.js'
+
+const check = (condition, message) => { if (!condition) throw Error(message) }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(test, message) {
+  for (let i = 0; i < 280; i++) {
+    if (test()) return
+    await pause(20)
+  }
+  throw Error(message)
+}
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+const fold = () => document.querySelector('canvas[data-fold]')
+
+async function book(columns, dir = 'ltr') {
+  const renderer = new Paginator()
+  if (columns === 1) renderer.style.cssText = 'width:390px;height:720px'
+  for (const [name, value] of Object.entries({
+    flow: 'paginated', animated: '', curl: '', 'top-margin': '20px',
+    'bottom-margin': '20px', gap: '6%', 'max-column-count': columns,
+    'background-color': '#f6edd9',
+  })) renderer.setAttribute(name, value)
+  document.body.append(renderer)
+  const loads = [], releases = [], events = []
+  const sections = [9, 2, 10, 7].map((length, chapter) => {
+    const html = `<!doctype html><html dir="${dir}"><head><style>
+      p { font: 24px/1.5 serif; margin:0; color:#382918 }
+      p+p { break-before:column } b { display:block; font-size:48px }
+      </style></head><body data-chapter="${chapter}">${Array.from({ length }, (_, i) =>
+        `<p><b>${chapter}·${i + 1}</b>${'Over the hills and across the bridge. '.repeat(5)}</p>`).join('')}</body></html>`
+    const src = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+    return {
+      src, canPrepare: () => true, linear: chapter === 1 ? 'no' : 'yes',
+      load: () => { loads.push(chapter); return src },
+      unload: () => releases.push(chapter),
+    }
+  })
+  for (const name of ['load', 'create-overlayer', 'relocate'])
+    renderer.addEventListener(name, e => events.push([name, e.detail.index]))
+  renderer.addEventListener('create-overlayer', ({ detail }) => {
+    const element = document.createElement('div')
+    element.style.position = 'absolute'
+    detail.attach({ element, redraw() {} })
+  })
+  renderer.open({ sections, dir })
+  await renderer.goTo({ index: 0 })
+  const current = () => renderer.getContents()[0]
+  const stage = () => renderer.shadowRoot.querySelector('.prepared iframe')
+  const warm = async () => {
+    const extent = renderer.vertical ? 'offsetHeight' : 'offsetWidth'
+    await until(() => stage()?.[extent] > renderer.size && stage().contentDocument?.body,
+      'neighbor not paginated')
+    await frame()
+    await frame()
+    check(stage().sandbox.value === 'allow-same-origin', 'preview could run book scripts')
+    return stage().contentDocument
+  }
+  const visible = (doc = current().doc) => {
+    const x = doc.defaultView.frameElement.getBoundingClientRect().left
+    return Array.from(doc.querySelectorAll('b')).filter(el => {
+      const { left, right } = el.getBoundingClientRect()
+      const center = x + (left + right) / 2
+      return center > 0 && center < renderer.size
+    }).map(el => el.textContent)
+  }
+  const close = async () => {
+    renderer.destroy()
+    renderer.remove()
+    await pause(30)
+    for (const section of sections) URL.revokeObjectURL(section.src)
+    check(!stage() && !fold(), 'stale preview after close')
+    check(loads.slice().sort().join() === releases.slice().sort().join(),
+      'unbalanced sources ' + JSON.stringify({ loads, releases }))
+  }
+  return { r: renderer, sections, loads, events, current, stage, warm, visible, close }
+}
+
+async function paging(columns, dir) {
+  const { r, loads, events, current, stage, warm, visible, close } = await book(columns, dir)
+  const curl = !!document.startViewTransition && CSS.supports('view-transition-name', 'foliate-fold')
+  const seen = []
+  check(r.pages === Math.ceil(9 / columns) + 2, 'wrong spread count ' + r.pages)
+  await pause(200)
+  check(loads.join() === '0', 'opened a distant chapter')
+  r.removeAttribute('animated')
+  for (let i = 1; i <= r.pages - 2; i++) {
+    check(r.page === i, 'page turn skipped a spread')
+    seen.push(...visible())
+    if (i < r.pages - 2) await r.next()
+  }
+  check(seen.join() === Array.from({ length: 9 }, (_, i) => '0·' + (i + 1)).join(),
+    'duplicate or missing page ' + seen)
+  r.setAttribute('animated', '')
+  const last = current().doc, before = events.length
+  const next = await warm()
+  check(stage().closest('[inert]') && getComputedStyle(stage()).visibility === 'hidden',
+    'staging is focusable or visible')
+  check(current().doc === last && r.getContents().length === 1 && events.length === before,
+    'warming emitted reading events')
+  check(loads.join() === '0,2', 'did not skip nonlinear spine item')
+  const turn = r.next()
+  if (curl) {
+    await until(fold, 'missing fold on the ready chapter')
+    await frame()
+    check(fold().dataset.fold === (columns === 2 ? 'leaf' : 'page'), 'incorrect fold geometry')
+    check(current().doc === last && events.length === before, 'preview committed location early')
+    check(visible(next).join() === (columns === 2 ? '2·1,2·2' : '2·1'),
+      'wrong preview endpoint ' + visible(next))
+  }
+  await turn
+  check(current().doc === next && r.page === 1 && loads.join() === '0,2', 'reloaded ready chapter')
+  const overlay = current().overlayer.element.getBoundingClientRect()
+  const frameBox = next.defaultView.frameElement.getBoundingClientRect()
+  check(Math.abs(overlay.left - frameBox.left) < 1 && Math.abs(overlay.width - frameBox.width) < 1,
+    'prepared chapter highlight layer shifted off the text')
+  check(events.filter(([name, index]) => index === 2 && name === 'load').length === 1,
+    'new chapter activated multiple times')
+  // Reverse at the boundary without moving into the chapter and without
+  // artificially waiting for any idle work. Only one staging frame may exist.
+  for (const step of [-1, 1]) {
+    const origin = current().doc
+    const landed = step === 1 ? 2 : 0
+    const moving = step === 1 ? r.next() : r.prev()
+    if (curl) {
+      await until(() => fold() || current().doc !== origin, 'immediate return stalled')
+      check(fold() && current().doc === origin, 'lost the fold on an immediate chapter return')
+      check(r.shadowRoot.querySelectorAll('.prepared').length === 1, 'kept more than one prepared chapter')
+    }
+    await moving
+    check(current().index === landed && r.page === (step === 1 ? 1 : r.pages - 2),
+      'immediate return landed on a different spread')
+  }
+  await r.next()
+  await r.prev()
+  const back = await warm()
+  const reverse = r.prev()
+  if (curl) {
+    await until(fold, 'missing reverse fold')
+    await frame()
+    check(visible(back).join() === '0·9', 'reverse preview did not start at the last page ' + visible(back))
+  }
+  await reverse
+  check(current().doc === back && r.page === r.pages - 2 && visible().join() === '0·9',
+    'wrong reverse landing page')
+  await close()
+}
+
+async function coldTurns() {
+  const { r, current, sections, close } = await book(2)
+  await r.goTo({ index: 2 })
+  // If the book makes us wait longer than a normal turn, keep the old page
+  // readable and do not play an extra fold. A burst skips queued previews.
+  const read = sections[0].load
+  sections[0].load = async () => { await pause(380); return read() }
+  let folds = 0
+  const observer = new MutationObserver(list => {
+    for (const entry of list)
+      for (const added of entry.addedNodes) if (added.nodeName === 'CANVAS') folds++
+  })
+  observer.observe(document.body, { childList: true })
+  try {
+    const slow = r.prev()
+    await pause(70)
+    check(current().index === 2 && !fold(), 'slow chapter turned into blank padding')
+    await slow
+    check(current().index === 0 && r.page === r.pages - 2 && folds === 0,
+      'delayed chapter added a second animation wait')
+    const into = r.next()
+    const another = r.next()
+    await Promise.all([into, another])
+    check(current().index === 2 && r.page === 2, 'queued cold turn missed its target')
+  } finally {
+    observer.disconnect()
+    await close()
+  }
+}
+
+async function cancellation() {
+  const { r, sections, loads, events, current, stage, warm, close } = await book(2)
+  await r.goTo({ index: 0, anchor: 1 })
+  const last = current().doc
+  const original = sections[2].load
+  let release
+  sections[2].load = () => new Promise(resolve => { release = () => resolve(original()) })
+  await until(() => release, 'deferred preparation did not start')
+  const pending = r.next()
+  await pause(20)
+  check(current().doc === last && last.defaultView.frameElement.isConnected, 'lost readable page')
+  await r.prev()
+  check(await pending === false, 'reverse did not cancel the pending turn')
+  release()
+  await pause(100)
+  check(current().doc === last && r.page === r.pages - 2 && !stage(), 'late read replaced page')
+  sections[2].load = original
+  await r.goTo({ index: 0, anchor: 1 })
+  await warm()
+  await r.prev()
+  check(!stage(), 'reverse kept a stale preview')
+  await r.goTo({ index: 0, anchor: 1 })
+  await warm()
+  const first = r.next()
+  await pause(90)
+  const jump = r.goTo({ index: 3, anchor: .5 })
+  await Promise.all([first, jump])
+  check(current().index === 3 && !fold() && !events.some(([, i]) => i === 2),
+    'directory jump allowed a stale chapter to activate')
+  let resolveTarget
+  const oldJump = r.goTo(new Promise(resolve => { resolveTarget = resolve }))
+  await r.goTo({ index: 0, anchor: 1 })
+  resolveTarget({ index: 2 })
+  check(await oldJump === false && current().index === 0, 'late directory lookup won')
+  await warm()
+  const invalid = await r.goTo({ index: 2, anchor: () => { throw Error('fixture invalid target') } })
+  check(invalid === false && current().index === 0 && r.page === r.pages - 2 && !stage(),
+    'invalid anchor retired the old page')
+  await r.goTo({ index: 0, anchor: 1 })
+  await warm()
+  r.setStyles('p{color:navy}')
+  await warm()
+  check(loads.filter(i => i === 2).length >= 4, 'style change reused stale layout')
+  await Promise.all([r.next(), r.next(), r.next()])
+  check(current().index === 2 && r.page === 3, 'fast turn lost a spread across chapters')
+  await close()
+}
+
+async function gestures() {
+  const { r, current, events, warm, close } = await book(2)
+  const fire = (type, x) => {
+    const doc = current().doc
+    const point = { target: doc.body, identifier: 1, screenX: x, screenY: 400 }
+    const init = touch => ({ bubbles: true, cancelable: true,
+      touches: type === 'start' || type === 'move' ? [touch] : [], changedTouches: [touch] })
+    let event
+    try { event = new TouchEvent('touch' + type, init(new Touch(point))) }
+    catch {
+      // Desktop WebKit exposes Touch but refuses its constructor.
+      const { touches, changedTouches } = init(point)
+      event = Object.assign(new Event('touch' + type, init(point)), { touches, changedTouches })
+    }
+    doc.body.dispatchEvent(event)
+  }
+  await r.goTo({ index: 0, anchor: 1 })
+  await warm()
+  const before = events.length
+  fire('start', 845)
+  fire('move', 245)
+  await pause(120)
+  check(events.length === before && current().index === 0, 'swipe preview committed a chapter')
+  fire('cancel', 245)
+  await frame()
+  check(!fold() && current().index === 0 && r.page === r.pages - 2, 'cancel lost the old page')
+  fire('start', 845)
+  fire('move', 220)
+  fire('end', 220)
+  await until(() => current().index === 2, 'ready swipe did not cross')
+  check(r.page === 1, 'swipe skipped the first spread')
+  await r.next()
+  await r.prev()
+  await warm()
+  // The host can expose the API but reject a transition, for example when
+  // a tab changes visibility. The fallback still uses the two real pages.
+  const original = Object.getOwnPropertyDescriptor(document, 'startViewTransition')
+  try {
+    for (const implementation of [undefined, () => ({
+      ready: Promise.reject(new Error('No snapshot available')), skipTransition() {},
+    })]) {
+      Object.defineProperty(document, 'startViewTransition', { value: implementation, configurable: true })
+      const turn = r.prev()
+      await pause(80)
+      const pending = r.shadowRoot.querySelector('.prepared')
+      check(!fold() && pending?.style.transform.includes('translateX') && current().index === 2,
+        'fallback did not slide the prepared chapter')
+      await turn
+      check(current().index === 0 && r.page === r.pages - 2, 'fallback missed the last spread')
+      await r.goTo({ index: 2 })
+      await r.next()
+      await r.prev()
+      await warm()
+    }
+  } finally {
+    if (original) Object.defineProperty(document, 'startViewTransition', original)
+    else delete document.startViewTransition
+  }
+  r.removeAttribute('curl')
+  r.removeAttribute('animated')
+  await r.prev()
+  check(!fold() && current().index === 0 && r.page === r.pages - 2, 'reduced motion crossed incorrectly')
+  await close()
+}
+
+async function replacementAndClose() {
+  const { r, current, stage, events, close } = await book(1)
+  let release
+  window.replaceChapterText = doc => doc.body.dataset.chapter === '2'
+    ? new Promise(resolve => { release = resolve }) : null
+  try {
+    await r.goTo({ index: 0, anchor: 1 })
+    await until(() => release, 'replacement was not started')
+    const waiting = r.next()
+    const old = current().doc
+    await pause(60)
+    check(old.defaultView.frameElement.isConnected && !fold(), 'blank fold during replacement')
+    await r.goTo({ index: 3 })
+    check(await waiting === false && !stage(), 'obsolete iframe remained attached')
+    release()
+    await frame()
+    check(current().index === 3 && !events.some(([, i]) => i === 2), 'late replacement won')
+    release = null
+    await r.goTo({ index: 0, anchor: 1 })
+    await until(() => release, 'second replacement was not started')
+    const pending = r.next()
+    await close()
+    release()
+    check(await pending === false && !r.getContents().length, 'close activated a pending chapter')
+  } finally {
+    delete window.replaceChapterText
+  }
+}
+
+async function vertical() {
+  const { r, current, warm, close } = await book(1)
+  r.setStyles('html,body{writing-mode:vertical-rl!important}')
+  r.refreshDirection()
+  await r.goTo({ index: 0, anchor: 1 })
+  check(r.vertical, 'vertical fixture did not switch direction')
+  const next = await warm()
+  const turn = r.next()
+  await pause(80)
+  check(!fold() && r.shadowRoot.querySelector('.prepared')?.style.transform.includes('translateY'),
+    'vertical chapter did not use a vertical slide')
+  await turn
+  check(current().doc === next && r.page === 1, 'vertical chapter missed first page')
+  await close()
+}
+
+async function longChapter() {
+  const { r, current, sections, loads, warm, close } = await book(1)
+  r.removeAttribute('curl')
+  r.removeAttribute('animated')
+  const family = 'Anx Warm.otf'
+  const source = `url("${new URL('../assets/fonts/SourceHanSerifSC-Regular.otf', location.href)}")`
+  const css = `@font-face{font-family:"${family}";src:${source};font-display:swap}`
+  const font = `20px "${family}"`
+  r.setStyles(css + `body {font:${font}} p {font:inherit!important}`, { css, family, source })
+  const [firstFace] = await current().doc.fonts.load(font)
+  check(firstFace?.status === 'loaded', 'reader font not installed')
+  const html = '<!doctype html><meta charset="utf-8"><body>' +
+    Array.from({ length: 1000 }, (_, i) => `<p>${i}. ${'沿着河岸向前走，桥边的灯渐渐亮了起来。'.repeat(7)}</p>`).join('')
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+  sections[2].load = () => { loads.push(2); return url }
+  try {
+    await r.goTo({ index: 0, anchor: 1 })
+    const doc = await warm()
+    const [secondFace] = await doc.fonts.load(font)
+    check(secondFace === firstFace, 'decoded font was not reused in this book')
+    const width = doc.defaultView.frameElement.offsetWidth
+    await r.next()
+    check(current().doc === doc && r.page === 1 && r.pages > 100, 'long chapter did not open at its start')
+    check(doc.defaultView.frameElement.offsetWidth === width, 'layout changed when activating long chapter')
+    await r.scrollToAnchor(1)
+    const boxes = doc.querySelector('p:last-child').getClientRects()
+    check(r.page === r.pages - 2 && r.pageForRect(boxes[boxes.length - 1]) === r.page - 1,
+      'long chapter lost the last paragraph')
+  } finally {
+    URL.revokeObjectURL(url)
+    await close()
+  }
+}
+
+try {
+  for (const dir of ['ltr', 'rtl']) {
+    await paging(2, dir)
+    await paging(1, dir)
+  }
+  await coldTurns()
+  await cancellation()
+  await gestures()
+  await replacementAndClose()
+  await vertical()
+  await longChapter()
+  document.body.innerText = 'PASS neighboring chapter preparation, real endpoints, spreads and cancellation'
+} catch (error) { document.body.innerText = 'FAIL ' + error.message + '\n' + error.stack }
+</script>

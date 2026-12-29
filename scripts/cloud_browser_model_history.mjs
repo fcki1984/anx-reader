@@ -46,7 +46,7 @@ export async function checkModelHistory({
   const chat = url + 'ai?session=' + id;
   const stored = async () => (await read('ai/sessions')).sessions.find((s) => s.id === id);
   const model = (p) => p.getByLabel('本次对话模型', { exact: true });
-  const label = (p) => model(p).evaluate((element) => element.selectedOptions[0].textContent);
+  const label = (p) => model(p).evaluate((element) => element.parentElement.querySelector('[data-resolved-choice]').textContent);
   const choose = (value) => model(page).selectOption(value);
   const selected = JSON.stringify(['alternate', 'picked']);
   const globalInput = page.getByTestId('ai-chat-input');
@@ -72,7 +72,7 @@ export async function checkModelHistory({
   await page.goto(chat);
   await wait(async () => (await globalInput.isEnabled()) && (await label(page)).includes('dialog'));
   await choose(selected);
-  assert.equal(await label(page), '手选服务 · picked');
+  assert.equal(await label(page), 'picked');
   await snap('model-selected');
   const initial = await send(false, '手选 B 的问题', 'picked');
   assert.equal(initial.providerId, 'alternate');
@@ -107,7 +107,7 @@ export async function checkModelHistory({
     await secondPage.goto(chat);
     await wait(async () => (await label(secondPage)).includes('picked'));
     assert.equal(await model(secondPage).inputValue(), selected);
-    assert.equal(await label(secondPage), '手选服务 · picked');
+    assert.equal(await label(secondPage), 'picked');
     assert.deepEqual(errors, []);
     assert.equal(hits.length, prior + 1);
     console.log('PASS a new login in a clean browser profile restores B without generating a response');
@@ -128,7 +128,7 @@ export async function checkModelHistory({
   assert((await label(page)).includes('dialog'));
   await picker.selectOption(id);
   assert.equal(await model(page).inputValue(), selected);
-  assert.equal(await label(page), '手选服务 · picked');
+  assert.equal(await label(page), 'picked');
   await snap('model-restored');
   const next = await send(true, '回到原会话', 'picked');
   assert.equal(next.providerId, 'alternate');

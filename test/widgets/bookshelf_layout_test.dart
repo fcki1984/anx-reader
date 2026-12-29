@@ -1,6 +1,7 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/sort_field.dart';
+import 'package:anx_reader/enums/sort_order.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/current_reading_state.dart';
@@ -18,6 +19,7 @@ import 'package:anx_reader/providers/tags.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
 import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
@@ -294,6 +296,78 @@ void main() {
     expect(restore, findsOneWidget);
     expect(tester.takeException(), isNull);
     expect(tester.getRect(restore).right, lessThan(320));
+  });
+
+  testWidgets(
+      'shelf follows opens without a position but skips untouched and completed books',
+      (tester) async {
+    final active =
+        _book(4, progress: 0).copyWith(lastReadAt: DateTime(2026, 3));
+    final untouched =
+        _book(1, progress: 0).copyWith(updateTime: DateTime(2026, 5));
+    final finished =
+        _book(2, progress: 1).copyWith(lastReadAt: DateTime(2026, 4));
+    final legacy = _book(3, progress: .005);
+    final shelf = await _open(tester, [untouched, finished, legacy, active]);
+    expect(shelfLastRead(untouched), isNull);
+    expect(shelfLastRead(legacy), legacy.updateTime);
+    expect(shelf.sortBooks([...shelf.books]).map((b) => b.id), [2, 4, 3, 1]);
+    expect(
+        tester
+            .widget<ContinueReadingCard>(find.byType(ContinueReadingCard))
+            .title,
+        active.title);
+  });
+
+  test('folder management uses the numeric title and author order of the shelf',
+      () {
+    final shelf = BookList();
+    final rows = [
+      for (final n in [10, 2, 1])
+        _book(n).copyWith(title: '游记第${n}卷', author: 'Writer $n'),
+    ];
+    for (final field in [SortFieldEnum.title, SortFieldEnum.author]) {
+      Prefs().sortField = field;
+      Prefs().sortOrder = SortOrderEnum.ascending;
+      expect(shelf.sortBooks([...rows]).map((b) => b.id), [1, 2, 10]);
+      Prefs().sortOrder = SortOrderEnum.descending;
+      expect(shelf.sortBooks([...rows]).map((b) => b.id), [10, 2, 1]);
+    }
+  });
+
+  testWidgets('shelf sync conflict names the remote folder and owning shelf',
+      (tester) async {
+    await _open(tester, [_book(1)]);
+    final l = L10n.of(tester.element(find.byType(BookshelfPage)));
+    expect(FolderNameTaken.fromResponse({'error': 'library_changed'}), isNull);
+    final conflict = FolderNameTaken.fromResponse(
+        {'error': 'duplicate_folder_comic', 'name': 'Atlas'});
+    expect(conflict!.message(l), contains('Atlas'));
+    expect(conflict.message(l), contains('Comics'));
+  });
+
+  testWidgets(
+      'folder management uses the unfiltered shelf and warns before shared edits',
+      (tester) async {
+    await _open(
+        tester, [_book(1, group: 5), _book(2, group: 5), _comic(3, group: 5)],
+        width: 340);
+    await tester.tap(find.byTooltip('Sort'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage folders'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    Finder inDialog(Finder matching) =>
+        find.descendant(of: dialog, matching: matching);
+    expect(inDialog(find.textContaining('Books · 2')), findsOneWidget);
+    await tester.tap(inDialog(find.text('Comics')));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.textContaining('Comics · 1')), findsOneWidget);
+    await tester.tap(inDialog(find.text('Fiction')));
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('affects both Books and Comics'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the first comic reveals tabs, each with its own resume card',

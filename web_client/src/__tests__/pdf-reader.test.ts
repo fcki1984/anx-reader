@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { pdfPageLayers } from '../reader/pdfSearch';
 import { correctPage, mergeArea, type OcrPage } from '../reader/PdfOcr';
 import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
 import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
@@ -99,4 +100,20 @@ it('uses provider character boxes and counts Unicode scalars for rotated selecti
   expect(text.map((g) => g.text)).toEqual(['A', '🙂', '直', '书']);
   expect(text[1].box.left).toBe(0.2);
   expect(text[3].box.top).toBeCloseTo(0.5);
+});
+
+it('uses one whole page for reading and adds a crop only to the searchable layer', () => {
+  const machine = correctPage('机器识别');
+  const fixed = correctPage('江上云影清晰可见');
+  const crop = { ...fixed, partial: true };
+  expect(pdfPageLayers('原文', fixed, machine)).toMatchObject({ text: '江上云影清晰可见', search: '江上云影清晰可见' });
+  expect(pdfPageLayers('原文', undefined, machine)).toMatchObject({ text: '原文', search: '原文' });
+  expect(pdfPageLayers('原文', crop, machine)).toMatchObject({ text: '原文', search: '原文\n江上云影清晰可见' });
+  expect(pdfPageLayers('', undefined, machine).text).toBe('机器识别');
+  expect(pdfPageLayers('', crop, machine)).toMatchObject({
+    text: '机器识别', search: '机器识别\n江上云影清晰可见', crop, full: machine,
+  });
+  expect(pdfPageLayers('', crop).text).toBe('');
+  expect(pdfPageLayers('', crop).search).toContain('江上云影');
+  expect(pdfPageLayers('原文', correctPage(' '), machine).text).toBe('原文');
 });

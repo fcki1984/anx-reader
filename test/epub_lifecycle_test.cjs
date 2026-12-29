@@ -17,6 +17,8 @@ async function main() {
   try {
     const page = await browser.newPage();
     const pageErrors = [];
+    const probes = [];
+    await page.exposeFunction("countProbes", () => probes.length);
     page.on("pageerror", (error) => pageErrors.push(error.message));
     page.on("console", (message) => {
       if (message.type() === "error") pageErrors.push(message.text());
@@ -25,7 +27,18 @@ async function main() {
       const url = route.request().url();
       if (url.startsWith("blob:") || url.startsWith("data:"))
         return route.continue();
-      const name = new URL(url).pathname.split("/").pop();
+      const { hostname, pathname } = new URL(url);
+      if (hostname === "probe.invalid") {
+        probes.push(pathname);
+        return pathname.endsWith(".css")
+          ? route.fulfill({ contentType: "text/css", body: "p { color: navy }" })
+          : route.fulfill({
+              contentType: "image/gif",
+              body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"),
+            });
+      }
+      if (hostname !== "audit.local") return route.abort();
+      const name = pathname.split("/").pop();
       if (!name) {
         return route.fulfill({
           contentType: "text/html",
@@ -37,6 +50,65 @@ async function main() {
       return route.fulfill({ contentType: "text/javascript", body });
     });
     await page.goto("http://audit.local/");
+
+    // A one-page first chapter starts the actual idle preparation path.
+    // Intercept all external traffic, including requests from nested frames.
+    const previews = await page.evaluate(async () => {
+      const { EPUB } = await import("./epub.js");
+      const { Paginator } = await import("./paginator.js");
+      const chapter = (head, body) =>
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head>${head}</head><body><p>Text</p>${body}</body></html>`;
+      const link = '<link rel="stylesheet" href="book.css"/>';
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const results = [];
+      for (const [label, head, body, css] of [
+        ["image", "", '<img src="https&#58;//probe.invalid/image.gif"/>'],
+        ["stylesheet", '<link rel="stylesheet" href="https://probe.invalid/style.css"/>', ""],
+        ["inline", '<style>p{background:url("https://probe.invalid/inline.gif")}</style>', ""],
+        ["srcset", "", '<img srcset="https://probe.invalid/srcset.gif 1x"/>'],
+        ["archive-css", link, "", 'p{background:url("https://probe.invalid/nested.gif")}'],
+        ["import", link, "", '@import "https://probe.invalid/import.css";'],
+        ["local", link, '<a href="https://probe.invalid/link">Link</a>', "p{color:navy}"],
+      ]) {
+        const files = {
+          "META-INF/container.xml": '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+          "book.opf": '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="c" href="book.css" media-type="text/css"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+          "a.xhtml": chapter("", ""),
+          "b.xhtml": chapter(head, body),
+          "book.css": css,
+        };
+        const book = await new EPUB({
+          loadText: async (name) => files[name],
+          loadBlob: async (name) => files[name] && new Blob([files[name]]),
+          getSize: (name) => files[name]?.length,
+        }).init();
+        const canPrepare = book.sections[1].canPrepare;
+        let allowed;
+        book.sections[1].canPrepare = (src) => (allowed = canPrepare(src));
+        const count = await window.countProbes();
+        const renderer = new Paginator();
+        renderer.style.cssText = "width:500px;height:420px";
+        document.body.append(renderer);
+        renderer.open(book);
+        await renderer.goTo({ index: 0 });
+        for (let n = 0; n < 100 && allowed == null; n++) await wait(20);
+        await wait(80);
+        const stage = renderer.shadowRoot.querySelector(".prepared iframe");
+        const local = label === "local";
+        if (allowed !== local || !!stage !== local || await window.countProbes() !== count)
+          throw new Error(`unrequested resource during ${label} preparation, allowed=${allowed}`);
+        await renderer.next();
+        for (let n = 0; n < 100 && !local && await window.countProbes() === count; n++)
+          await wait(20);
+        const requests = (await window.countProbes()) - count;
+        if (renderer.getContents()[0]?.index !== 1 || (local ? requests !== 0 : requests < 1))
+          throw new Error(`incorrect real chapter turn for ${label}, requests=${requests}`);
+        results.push({ label, allowed, requestsOnTurn: requests });
+        renderer.destroy();
+        renderer.remove();
+      }
+      return results;
+    });
 
     const footnotes = await page.evaluate(async () => {
       history.replaceState(null, "", "?style=%7B%22allowScript%22%3Afalse%7D");
@@ -607,7 +679,7 @@ async function main() {
     );
     check(pageErrors.length === 0, `browser errors: ${pageErrors.join("; ")}`);
     console.log(
-      JSON.stringify({ footnotes, clicks, fixedLayout, mediaOverlay }, null, 2),
+      JSON.stringify({ previews, footnotes, clicks, fixedLayout, mediaOverlay }, null, 2),
     );
   } finally {
     await browser.close();

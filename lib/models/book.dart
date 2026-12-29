@@ -16,6 +16,7 @@ class Book {
   String? md5;
   DateTime createTime;
   DateTime updateTime;
+  DateTime? lastReadAt;
 
   Book(
       {required this.id,
@@ -32,6 +33,7 @@ class Book {
       this.groupId = 0,
       this.md5,
       required this.createTime,
+      this.lastReadAt,
       required this.updateTime});
 
   factory Book.mock() {
@@ -76,6 +78,8 @@ class Book {
       'file_md5': md5,
       'create_time': createTime.toIso8601String(),
       'update_time': updateTime.toIso8601String(),
+      if (lastReadAt != null)
+        'last_read_at': lastReadAt!.toUtc().toIso8601String(),
     };
   }
 
@@ -94,6 +98,7 @@ class Book {
     String? md5,
     DateTime? createTime,
     DateTime? updateTime,
+    DateTime? lastReadAt,
   }) {
     return Book(
       id: id ?? this.id,
@@ -111,6 +116,7 @@ class Book {
       md5: md5 ?? this.md5,
       createTime: createTime ?? this.createTime,
       updateTime: updateTime ?? this.updateTime,
+      lastReadAt: lastReadAt ?? this.lastReadAt,
     );
   }
 
@@ -131,6 +137,7 @@ class Book {
       md5: map['file_md5'] as String?,
       createTime: DateTime.parse(map['create_time'] as String),
       updateTime: DateTime.parse(map['update_time'] as String),
+      lastReadAt: DateTime.tryParse(map['last_read_at'] as String? ?? ''),
     );
   }
 }

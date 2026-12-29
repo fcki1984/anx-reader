@@ -28,6 +28,23 @@ final List<String> cloudSchemaStatements = [
   )
   ''',
   '''
+  CREATE TABLE IF NOT EXISTS uploads (
+    task           TEXT PRIMARY KEY,
+    owner          TEXT NOT NULL,
+    device_id      TEXT NOT NULL,
+    via_cookie     INTEGER NOT NULL,
+    upload_id      TEXT NOT NULL,
+    metadata       TEXT NOT NULL,
+    received       TEXT NOT NULL DEFAULT '{}',
+    state          TEXT NOT NULL DEFAULT 'uploading',
+    outcome        TEXT,
+    confirmation   TEXT,
+    expires_at_ms  INTEGER NOT NULL,
+    UNIQUE (owner, upload_id)
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_uploads_expiry ON uploads(expires_at_ms)',
+  '''
   CREATE TABLE IF NOT EXISTS blobs (
     sha256        TEXT PRIMARY KEY,
     md5           TEXT NOT NULL,
@@ -66,6 +83,7 @@ final List<String> cloudSchemaStatements = [
     meta_hlc                 TEXT NOT NULL,
     last_read_position       TEXT NOT NULL DEFAULT '',
     reading_percentage       REAL NOT NULL DEFAULT 0.0,
+    last_read_at_iso         TEXT,
     progress_update_time_iso TEXT NOT NULL,
     progress_hlc             TEXT NOT NULL,
     is_deleted               INTEGER NOT NULL DEFAULT 0,
@@ -108,6 +126,8 @@ final List<String> cloudSchemaStatements = [
     name            TEXT NOT NULL,
     parent_key      TEXT,
     manual_order    TEXT,
+    shelf           TEXT,
+    shelf_orders    TEXT,
     create_time_iso TEXT,
     update_time_iso TEXT,
     is_deleted      INTEGER NOT NULL DEFAULT 0,

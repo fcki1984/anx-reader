@@ -7,6 +7,8 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/search/search_page.dart';
 import 'package:anx_reader/page/search/library_results.dart';
 import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/dao/search_repository.dart';
@@ -128,6 +130,84 @@ void main() {
     expect(job.skipped, isEmpty);
     expect(job.results.map((group) => group.book.id),
         unorderedEquals([a.id, b.id]));
+  });
+
+  test('shelf folders keep ownership when empty and legacy claims are one-time',
+      () async {
+    final db = await bookDao.database;
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(bookListProvider, (_, __) {});
+    container.listen(groupDaoProvider, (_, __) {});
+    await container.read(bookListProvider.future);
+    final shelf = container.read(bookListProvider.notifier);
+    final folders = container.read(groupDaoProvider.notifier);
+    await folders.createEmpty('Series', 'comic');
+    final group = (await container.read(groupDaoProvider.future))
+        .singleWhere((g) => g.name == 'Series');
+    await expectLater(
+        folders.createEmpty('  Series  ', 'book'),
+        throwsA(
+            isA<FolderNameTaken>().having((e) => e.shelf, 'owner', 'comic')));
+    await expectLater(
+        shelf.createBookGroup([a], target: group.id), throwsStateError);
+    expect((await bookDao.selectBookById(a.id)).groupId, 0);
+    final id = await db.insert('tb_groups', {
+      'name': 'Legacy',
+      'parent_id': 0,
+      'is_deleted': 0,
+    });
+    final unassigned = (await folders.getGroup(id))!;
+    await expectLater(shelf.createBookGroup([a], target: id), throwsStateError);
+    await folders.assignEmpty(unassigned, 'book');
+    await expectLater(
+        folders.assignEmpty(unassigned, 'comic'), throwsStateError);
+    await shelf.createBookGroup([a], target: id);
+    final member = await bookDao.selectBookById(a.id);
+    await shelf.createBookGroup([member], target: 0);
+    expect(shelf.folderShelf(id), 'book');
+    expect(shelf.folderShelf(group.id), 'comic');
+    expect(await FolderScope.owner(db, id), 'book');
+    expect(await FolderScope.owner(db, group.id), 'comic');
+  });
+
+  test(
+      'legacy mixed folder resets one order without fixing or erasing the other',
+      () async {
+    final db = await bookDao.database;
+    final id = await db.insert('tb_groups', {
+      'name': 'Legacy',
+      'parent_id': 0,
+      'is_deleted': 0,
+    });
+    await db.update('tb_books', {'group_id': id});
+    final books = [a.copyWith(groupId: id), b.copyWith(groupId: id)];
+    final comics = <Book>[];
+    for (final n in [1, 2]) {
+      final bookId = await bookDao.save(Book.mock().copyWith(
+          id: -1, title: 'Volume $n', filePath: 'vol$n.cbz', groupId: id));
+      comics.add(await bookDao.selectBookById(bookId));
+    }
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(bookListProvider, (_, __) {});
+    await container.read(bookListProvider.future);
+    final shelf = container.read(bookListProvider.notifier);
+    expect(shelf.folderShelf(id), 'mixed');
+    await shelf.saveFolderOrder(books.reversed.toList());
+    await shelf.saveFolderOrder(comics.reversed.toList());
+    expect(shelf.orderedFolder(books).first.id, b.id);
+    expect(shelf.orderedFolder(comics).first.id, comics.last.id);
+    await expectLater(shelf.saveFolderOrder([books.first]), throwsStateError);
+    await shelf.saveFolderOrder(books, reset: true);
+    expect(shelf.isManual(id, comic: false), isFalse);
+    expect(shelf.isManual(id, comic: true), isTrue);
+    expect(shelf.orderedFolder(books).first.id, a.id);
+    expect(shelf.orderedFolder(books.reversed.toList()).first.id, b.id);
+    expect(shelf.orderedFolder(comics).first.id, comics.last.id);
+    await shelf.createBookGroup(books, target: 0);
+    await shelf.groupComics(comics, target: 0);
+    expect(await FolderScope.owner(db, id), 'mixed');
   });
 
   test('shelf search limits matches to the selected field', () async {

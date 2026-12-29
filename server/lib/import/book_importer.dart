@@ -159,15 +159,26 @@ class BookImporter {
           ? !old.record.trashExpired(DateTime.now().millisecondsSinceEpoch)
           : old.fileSha256 != null);
 
+  // The key is derived from the parent and name, so it can be reused after
+  // a rename or deletion. Empty string denotes a legacy folder with no date.
+  static String? folderCreatedAt(CloudDatabase db, String key) {
+    final row = db.db.select(
+        'SELECT create_time_iso FROM groups WHERE group_key=? AND is_deleted=0',
+        [key]).firstOrNull;
+    return row == null ? null : (row['create_time_iso'] as String? ?? '');
+  }
+
   // Check before promoting the upload and again when registering it. A repair
   // must never turn a concurrent deletion into a successful duplicate result.
-  void _checkTarget(CloudBookRow? old, String? repairKey, String groupKey) {
+  void _checkTarget(CloudBookRow? old, String? repairKey, String groupKey,
+      String format, String? groupCreatedAt) {
     if (repairKey != null && (old == null || old.record.isDeleted)) {
       throw const ImportTargetChanged.book();
     }
     if (groupKey != 'group:root' &&
         (old == null || old.record.isDeleted) &&
-        !db.listGroups().any((g) => g.groupKey == groupKey)) {
+        (folderCreatedAt(db, groupKey) != groupCreatedAt ||
+            !db.acceptsGroup(groupKey, format))) {
       throw const ImportTargetChanged.folder();
     }
   }
@@ -186,7 +197,14 @@ class BookImporter {
     String? repairKey,
     bool hardlink = false,
     String groupKey = 'group:root',
+    String? groupCreatedAt,
+    void Function(CloudBookRow? previous, CloudBookRow saved, bool repaired)?
+        onCommitted,
   }) async {
+    if (groupKey != 'group:root') {
+      groupCreatedAt ??= folderCreatedAt(db, groupKey);
+      if (groupCreatedAt == null) throw const ImportTargetChanged.folder();
+    }
     final name = p.posix.basename(fileName.replaceAll('\\', '/'));
     if (!supported(name)) {
       throw const FormatException('Unsupported book format');
@@ -223,7 +241,7 @@ class BookImporter {
         await earlier;
         final previous = db.getBook(SyncKeyBuilder.bookKey(
             fileMd5: identity, filePath: name, title: name));
-        _checkTarget(previous, repairKey, groupKey);
+        _checkTarget(previous, repairKey, groupKey, format, groupCreatedAt);
         if (_keep(previous))
           return (book: previous!, added: false, repaired: false);
         final epub = await _convert(text, name, store.tmpRoot);
@@ -231,8 +249,8 @@ class BookImporter {
           final originalText = await store.putBytes(text,
               kind: 'source', originalFileName: name);
           final blob = await store.ingestLocalFile(epub, kind: 'book');
-          return await _register(
-              blob, name, format, device, repairKey, groupKey, originalText);
+          return await _register(blob, name, format, device, repairKey,
+              groupKey, groupCreatedAt, originalText, onCommitted);
         } finally {
           if (await epub.exists()) await epub.delete();
         }
@@ -247,7 +265,7 @@ class BookImporter {
       // Already registered originals may predate these probes. A matching
       // repair is governed by its existing edition and the MD5 check above.
       final previous = db.getBook('md5:$digest');
-      _checkTarget(previous, repairKey, groupKey);
+      _checkTarget(previous, repairKey, groupKey, format, groupCreatedAt);
       if (repair != null || previous?.format == format) return;
       await validateDocument(file, ext);
     }
@@ -264,7 +282,8 @@ class BookImporter {
                 kind: 'book', originalFileName: name, beforePromote: validate)
             : await store.ingestLocalFile(source,
                 kind: 'book', hardlink: hardlink);
-    return _register(blob, name, format, device, repairKey, groupKey, null);
+    return _register(blob, name, format, device, repairKey, groupKey,
+        groupCreatedAt, null, onCommitted);
   }
 
   Future<({CloudBookRow book, bool added, bool repaired})> _register(
@@ -274,14 +293,17 @@ class BookImporter {
       String device,
       String? repairKey,
       String groupKey,
-      StoredBlob? originalText) async {
+      String? groupCreatedAt,
+      StoredBlob? originalText,
+      void Function(CloudBookRow? previous, CloudBookRow saved, bool repaired)?
+          onCommitted) async {
     final fileMd5 = originalText?.md5 ?? blob.md5;
     final path = 'file/${blob.sha256}${blob.ext}';
     final key = SyncKeyBuilder.bookKey(fileMd5: fileMd5, filePath: path);
     if (repairKey != null && key != repairKey)
       throw const FormatException('Different edition');
     final previous = db.getBook(key);
-    _checkTarget(previous, repairKey, groupKey);
+    _checkTarget(previous, repairKey, groupKey, format, groupCreatedAt);
     if (_keep(previous))
       return (book: previous!, added: false, repaired: false);
     var title = name.toLowerCase().endsWith('.fb2.zip')
@@ -326,7 +348,7 @@ class BookImporter {
       // Recheck after the file I/O. A retry must not reset newer metadata,
       // move progress, or silently restore a book left in Recently Deleted.
       final old = db.getBook(key);
-      _checkTarget(old, repairKey, groupKey);
+      _checkTarget(old, repairKey, groupKey, format, groupCreatedAt);
       if (_keep(old)) {
         return (book: old!, added: false, repaired: false);
       }
@@ -377,12 +399,12 @@ class BookImporter {
           fileSha256: blob.sha256,
           coverSha256: newCover?.sha256,
           formatOverride: format);
-      return (
-        book: db.getBook(key)!,
-        added: true,
-        repaired:
-            old != null && !old.record.isDeleted && old.fileSha256 == null,
-      );
+      final saved = db.getBook(key)!;
+      final repaired =
+          old != null && !old.record.isDeleted && old.fileSha256 == null;
+      // The upload receipt and the library change must survive a crash together.
+      onCommitted?.call(old, saved, repaired);
+      return (book: saved, added: true, repaired: repaired);
     });
   }
 }

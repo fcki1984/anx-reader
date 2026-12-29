@@ -91,7 +91,8 @@ final _taskRequest = RegExp(
 );
 
 String? toolAvailabilityForTurn(
-    String query, List<Tool> granted, String? sessionId) {
+    String query, List<Tool> granted, String? sessionId,
+    {Set<String>? allowedIds}) {
   final intent = toolIntent(query);
   if (!_toolQuestion.hasMatch(intent) || _taskRequest.hasMatch(intent)) {
     return null;
@@ -100,6 +101,8 @@ String? toolAvailabilityForTurn(
   final settings = SessionTools(sessionId);
   final global = Prefs().enabledAiToolIds.toSet();
   final enabled = settings.enabled.toSet();
+  final excluded =
+      allowedIds == null ? <String>{} : enabled.difference(allowedIds);
   final available = granted.expand(ScopedQuery.scopes).toSet();
   final state = {
     'available': available.toList(),
@@ -108,7 +111,9 @@ String? toolAvailabilityForTurn(
         if (ScopedQuery.values.any((q) => q.id == t.name))
           t.name: ScopedQuery.scopes(t).toList()
     },
-    'enabledButContextMissing': enabled.difference(available).toList(),
+    'enabledButContextMissing':
+        enabled.difference(available).difference(excluded).toList(),
+    if (excluded.isNotEmpty) 'disabledThisTurn': excluded.toList(),
     'disabledInChat': global.difference(enabled).toList(),
     'disabledGlobally': [
       for (final def in AiToolRegistry.definitions)
@@ -131,9 +136,7 @@ String? toolAvailabilityForTurn(
 Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
     {bool bookAttached = false, bool offerWeb = false}) async {
   final available = {for (final tool in granted) tool.name: tool};
-  final hasBook = bookAttached ||
-      available.containsKey('load_reading_skill') ||
-      available.containsKey('current_book_toc');
+  final hasBook = bookAttached || available.containsKey('current_book_toc');
   final intent = toolIntent(query);
   if (ToolSearch.forbidsWeb(intent)) available.remove('web_search');
   if (turnLocalDate(intent, available.keys) != null)

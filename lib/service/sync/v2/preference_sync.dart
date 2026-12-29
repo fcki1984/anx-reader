@@ -443,7 +443,14 @@ class PreferenceSync {
       if (other != null) v = _merge(g, key, v, other);
       if (v == null) continue;
       result[key] = v;
-      if (!v.pending) remote[key] = _value(v.visible);
+      if (!v.pending) {
+        remote[key] = _value(v.visible);
+      } else if (g == PreferenceGroup.reading &&
+          key == 'epubIsolatedExercises') {
+        // Keep both versions for review. A conflict cannot keep a local grant
+        // active after a different device has revoked it.
+        remote[key] = false;
+      }
     }
 
     final changes = Map<String, dynamic>.of(remote)

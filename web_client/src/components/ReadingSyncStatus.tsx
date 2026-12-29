@@ -12,12 +12,14 @@ import { CircleAlert, Wifi } from 'lucide-react';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { notify } from './Notifications';
 import { useQueryClient } from '@tanstack/react-query';
-import { outbox } from '../api/client';
+import { libraryStorageKey, outbox, readingCache } from '../api/client';
+import { readingUpdateEvent, type ReadingUpdate } from '../api/readingState';
 import type { CloudNote } from '../api/types';
 import { inspectProgressEvent, noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
 
 const labels = {
   progress: '进度',
+  opened: '最近阅读',
   'reading-time': '时长',
   notes: '新增笔记',
   edit: '修改笔记',
@@ -41,11 +43,7 @@ export function ReadingAlert({ home = false }: { home?: boolean }) {
       data-reading-alert={problem ? 'warning' : 'online'}
       onClick={show}
     >
-      <Icon
-        aria-hidden
-        size={home ? 17 : 19}
-        color={problem ? 'var(--anx-error)' : 'var(--anx-primary)'}
-      />
+      <Icon aria-hidden size={home ? 17 : 19} color={problem ? 'var(--anx-error)' : 'var(--anx-primary)'} />
     </button>
   );
 }
@@ -124,17 +122,21 @@ export function ReadingSyncStatus({
     const update = (e?: Event) => {
       const kind = (e as CustomEvent | undefined)?.detail;
       if (kind === 'storage') setFailed(true);
-      if (
-        (kind && kind !== 'storage') ||
-        (e?.type === 'storage' && (e as StorageEvent).key?.includes('reading.outbox.v1'))
-      ) {
-        const keys =
-          kind === 'progress'
-            ? ['books', 'book']
-            : kind === 'reading-time'
-              ? ['statistics', 'book', 'books']
-              : ['bookNotes', 'notes', 'books', 'book', 'statistics'];
-        for (const key of keys) void qc.invalidateQueries({ queryKey: [key] });
+      let operation = kind;
+      if (e?.type === 'storage') {
+        const event = e as StorageEvent;
+        if (!event.key?.startsWith(libraryStorageKey('reading.outbox.v1') + ':')) return;
+        try {
+          const row = JSON.parse(event.newValue ?? event.oldValue ?? 'null') as Pending | null;
+          operation = row?.kind;
+          if (row && (operation === 'progress' || operation === 'opened')) readingCache.notify(row.key);
+        } catch {
+          /* The outbox will report a malformed entry. */
+        }
+      }
+      if (operation === 'notes' || operation === 'edit' || operation === 'delete') {
+        for (const key of ['bookNotes', 'notes', 'books', 'book', 'statistics'])
+          void qc.invalidateQueries({ queryKey: [key] });
       }
       clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -155,6 +157,9 @@ export function ReadingSyncStatus({
     update();
     retry();
     const tick = window.setInterval(retry, 30000);
+    const readingUpdate = (event: Event) =>
+      readingCache.patchQueries(qc, (event as CustomEvent<ReadingUpdate>).detail);
+    window.addEventListener(readingUpdateEvent, readingUpdate);
     window.addEventListener(noteReceiptEvent, receipt);
     window.addEventListener('online', retry);
     document.addEventListener('visibilitychange', retry);
@@ -163,6 +168,7 @@ export function ReadingSyncStatus({
     return () => {
       clearTimeout(timer);
       clearInterval(tick);
+      window.removeEventListener(readingUpdateEvent, readingUpdate);
       window.removeEventListener(noteReceiptEvent, receipt);
       window.removeEventListener('online', retry);
       document.removeEventListener('visibilitychange', retry);
@@ -333,8 +339,13 @@ export function ReadingSyncStatus({
                     <button
                       className="mt-1 underline"
                       onClick={() => {
-                        if (window.confirm('只移除此条未提交的本地修改？此操作无法撤销。'))
-                          outbox.discard(r.id);
+                        if (!window.confirm('只移除此条未提交的本地修改？此操作无法撤销。')) return;
+                        outbox.discard(r.id);
+                        if (r.kind === 'opened' || r.kind === 'progress') {
+                          // Explicit discard removes the optimistic projection.
+                          void qc.invalidateQueries({ queryKey: ['book', r.key] });
+                          void qc.invalidateQueries({ queryKey: ['books'] });
+                        }
                       }}
                     >
                       放弃此条修改

@@ -171,7 +171,7 @@ it('compares pending progress against cloud time when the browser clock is slow'
   const serverTimeMs = Date.parse('2026-01-01T12:00:00Z');
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ libraryId: 'test', generation: '1', serverTimeMs }))
+    .mockResolvedValueOnce(Response.json({ deviceId: 'web', libraryId: 'test', generation: '1', serverTimeMs }))
     .mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValueOnce(
       Response.json({ progressUpdateTimeIso: '2026-01-01T11:59:00Z', lastReadPosition: 'first' }),
@@ -226,7 +226,7 @@ it('saving and deleting from the notes page while offline reaches the durable qu
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal(
     'fetch',
-    vi.fn().mockResolvedValueOnce(Response.json({ libraryId: 'test', generation: '1' })),
+    vi.fn().mockResolvedValueOnce(Response.json({ deviceId: 'web', libraryId: 'test', generation: '1' })),
   );
   await api.me();
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);

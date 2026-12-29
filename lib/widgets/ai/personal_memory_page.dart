@@ -325,11 +325,13 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     final l = L10n.of(context);
     final scope = CloudAi.scope;
     if (cloudTaskManaged('memory')) return;
+    final providers = loadAiProviders();
     final choices = {
-      for (final p in loadAiProviders())
+      for (final p in providers)
         if (p.enabled && CloudAi.available(p) && p.url.trim().isNotEmpty)
           for (final model in p.availableModels)
-            AiRoute(providerId: p.id, model: model): '${p.title} · $model',
+            AiRoute(providerId: p.id, model: model):
+                aiModelLabel(providers, p, model),
     };
     final route = await showDialog<AiRoute>(
       context: context,
@@ -350,7 +352,7 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     );
     if (route == null ||
         scope != CloudAi.scope ||
-        route == MemoryBackground.route) {
+        (route == MemoryBackground.route && MemoryBackground.target != null)) {
       return;
     }
     await MemoryBackground.configure(route, enabled: false);
@@ -417,6 +419,9 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     final l = L10n.of(context);
     final target = MemoryBackground.target;
     final route = MemoryBackground.route;
+    final label = target == null
+        ? null
+        : aiModelLabel(loadAiProviders(), target, target.model);
     final usage = MemoryBackground.usage;
     final shared = cloudTaskManaged('memory');
     return ExpansionTile(
@@ -426,16 +431,13 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
           ? l.aiMemoryNotConfigured
           : target == null
               ? l.aiSessionModelUnavailable
-              : '${target.model} · ${MemoryBackground.enabled ? l.settingsAiProviderEnabled : l.aiMemoryPaused}'),
+              : '$label · ${MemoryBackground.enabled ? l.settingsAiProviderEnabled : l.aiMemoryPaused}'),
       children: [
         ListTile(
             title: Text(l.aiMemoryModel),
             subtitle: Text([
               if (shared) l.aiCloudTaskDefault,
-              if (target == null)
-                l.aiMemoryNotConfigured
-              else
-                '${target.title} · ${target.model}',
+              if (target == null) l.aiMemoryNotConfigured else label!,
               if (shared && target == null) l.cloudServicesManaged,
             ].join(' · ')),
             trailing: shared ? null : const Icon(Icons.chevron_right),

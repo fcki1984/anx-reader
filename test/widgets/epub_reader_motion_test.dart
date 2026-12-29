@@ -161,14 +161,15 @@ void main() {
   }
 
   Future<void> mount(WidgetTester t, {bool ready = true, String? initial = 'preview',
-      bool resume = false, bool emptyChat = false, Size? size}) async {
+      bool resume = false, bool emptyChat = false, Size? size, String? targetText}) async {
     await mountShelf(t, emptyChat: emptyChat);
     if (size != null) {
       t.view.physicalSize = size;
       await t.pump();
     }
     route = ReaderRoute<void>(cover: null, paper: Colors.white,
-      builder: (_) => ReadingPage(key: readingPageKey, book: book, cfi: initial, resumeAtCfi: resume, initialThemes: const []));
+      builder: (_) => ReadingPage(key: readingPageKey, book: book, cfi: initial,
+          resumeAtCfi: resume, targetText: targetText, initialThemes: const []));
     navigatorKey.currentState!.push(route);
     await t.pump();
     await t.pump(const Duration(milliseconds: 100));
@@ -270,6 +271,101 @@ void main() {
     await t.tap(find.text(L10n.of(t.element(retry)).commonRetry));
     await t.pumpAndSettle();
     expect(retry, findsNothing);
+  }
+
+  testWidgets('failed EPUB position keeps the old progress and retry target',
+      (t) async {
+    const saved = 'epubcfi(/6/4!/4/9000/1:1)';
+    book = book.copyWith(
+        filePath: 'file/sample.epub',
+        lastReadPosition: saved,
+        readingPercentage: .42);
+    await t.runAsync(() async {
+      final db = await DBHelper().database;
+      await db.insert('tb_books', {...book.toMap(), 'id': book.id});
+    });
+    await mount(t, ready: false, initial: null);
+    final old = web;
+    await old.handlers['onOpeningError']!([
+      {'code': 'ANX_POSITION_UNAVAILABLE'}
+    ]);
+    await t.pumpAndSettle();
+    expect(epubPlayerKey.currentState!.ready, isFalse);
+    final strings = L10n.of(t.element(find.byType(WebViewInterrupted)));
+    expect(find.text(strings.readerPositionUnavailable), findsOneWidget);
+    await old.handlers['onLoadEnd']!([]);
+    await old.handlers['onReadingPosition']!([
+      {'cfi': 'wrong-first-page', 'percentage': 0}
+    ]);
+    await stored(t, saved, .42);
+    await retryPage(t);
+    expect(Uri.parse(page(t).url).queryParameters['initialCfi'],
+        jsonEncode(saved));
+    web = _Web();
+    await page(t).onWebViewCreated(web);
+    await web.handlers['onOpeningError']!([
+      {'code': 'ANX_OPEN_FAILED'}
+    ]);
+    await t.pumpAndSettle();
+    expect(find.text(strings.readerOpenFailed), findsOneWidget);
+    expect(find.text(strings.readerOpenFromStart), findsNothing);
+    final back = MaterialLocalizations.of(
+            t.element(find.byType(WebViewInterrupted)))
+        .backButtonTooltip;
+    await t.tap(find.text(back));
+    await t.pumpAndSettle();
+    expect(find.text('shelf'), findsOneWidget);
+    await stored(t, saved, .42);
+  }, skip: !Platform.isLinux);
+
+  for (final reference in [false, true]) {
+    testWidgets('EPUB recovery after invalid ${reference ? 'citation' : 'saved position'} waits for a deliberate turn',
+        (t) async {
+      const bad = 'epubcfi(/6/4!/4/9000/1:1)';
+      final saved = reference ? 'epubcfi(/6/2!/4/2/1:4)' : bad;
+      book = book.copyWith(
+          filePath: 'file/sample.epub',
+          lastReadPosition: saved,
+          readingPercentage: .42);
+      await t.runAsync(() async {
+        final db = await DBHelper().database;
+        await db.insert('tb_books', {...book.toMap(), 'id': book.id});
+      });
+      await mount(t, ready: false, initial: reference ? bad : null,
+          resume: reference, targetText: reference ? 'obsolete text' : null);
+      await web.handlers['onOpeningError']!([
+        {'code': 'ANX_POSITION_UNAVAILABLE'}
+      ]);
+      await t.pumpAndSettle();
+      final strings = L10n.of(t.element(find.byType(WebViewInterrupted)));
+      expect(find.text(strings.readerRecoveryNotice), findsOneWidget);
+      await t.tap(find.text(reference
+          ? strings.readerReturnToSaved
+          : strings.readerOpenFromStart));
+      await t.pumpAndSettle();
+      final params = Uri.parse(page(t).url).queryParameters;
+      expect(params['initialCfi'], jsonEncode(reference ? saved : ''));
+      expect(params['initialTargetText'], 'null');
+      web = _Web();
+      await page(t).onWebViewCreated(web);
+      await t.runAsync(() async {
+        web.relocate(0, .04);
+        await web.handlers['onLoadEnd']!([
+          {'initialTarget': reference
+              ? {'resolved': true, 'cfi': 'other-layout', 'fraction': .04}
+              : null}
+        ]);
+        web.relocate(0, .07);
+        await epubPlayerKey.currentState!.saveReadingProgress();
+      });
+      await t.pumpAndSettle();
+      await stored(t, saved, .42);
+      await move(t, .14);
+      await stored(t, 'point-0.14', .14);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      await stored(t, 'point-0.14', .14);
+    }, skip: !Platform.isLinux);
   }
 
   testWidgets('a failed first frame reveals retry and preserves the preview',

@@ -128,7 +128,7 @@ it('library change during a first write does not copy a follow-up or a pin to th
   let libraryId = 'a';
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ libraryId, generation: 'gen' })),
+    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation: 'gen' })),
   );
   await api.me();
   const app = mount();
@@ -413,7 +413,7 @@ it('drops private draft parts if the authenticated web identity changes within o
   let deviceId = 'account-a';
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ libraryId: 'bookcase', generation: 'same', deviceId })),
+    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { libraryId: 'bookcase', generation: 'same', deviceId })),
   );
   await api.me();
   const app = mount();

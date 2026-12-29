@@ -45,7 +45,7 @@ class SyncRoutes {
     r.post('/api/blobs/check', _checkBlobs);
     r.add('HEAD', '/api/blobs/<sha256>', _headBlob);
     r.get('/api/blobs/<sha256>', _getBlob);
-    r.put('/api/blobs/<sha256>', _putBlob);
+    r.put('/api/blobs/<sha256>', putBlob);
     return r;
   }
 
@@ -80,7 +80,12 @@ class SyncRoutes {
     final fraction = body['readingPercentage'];
     final base = body['base'];
     final readAt = body['progressUpdateTimeIso'];
+    final recent =
+        SyncBookRecord.absoluteTime(body['lastReadAtIso']?.toString());
+    final visitKey = body['visitBookKey'];
+    final visitAt = SyncBookRecord.absoluteTime(body['visitAt']?.toString());
     if (since is! int ||
+        visitKey != null && (visitKey is! String || visitKey.isEmpty || visitAt == null) ||
         key != null &&
             (key is! String ||
                 key.isEmpty ||
@@ -94,9 +99,9 @@ class SyncRoutes {
                 DateTime.tryParse(readAt) == null)) {
       return jsonError(400, 'invalid_progress', 'Invalid progress update.');
     }
-    SyncBookRecord? changed;
+    final changes = <Map<String, dynamic>>[];
     final reply = await db.writeTxn(() {
-      final records = db.progressSinceInTxn(since, key as String?);
+      final records = db.progressSinceInTxn(since, key as String?, visitKey: visitKey as String?);
       if (records == null) return {'retry': true};
       if (key != null) {
         final current = records[key]!;
@@ -114,8 +119,9 @@ class SyncRoutes {
           // the normal HLC merge instead of stamping an old page as new.
           return {'retry': true};
         }
+        var next = current;
         if (matches && differs) {
-          final next = current.copyWith(
+          next = current.copyWith(
             lastReadPosition: position as String,
             readingPercentage: (fraction as num).toDouble(),
             progressUpdateTimeIso: readAt as String,
@@ -124,16 +130,35 @@ class SyncRoutes {
               observe: current.progressHlc,
             ),
           );
-          final (saved, _, _) =
-              db.upsertMergedBookInTxn(next, sourceDevice: principal.deviceId);
+        }
+        // Merge a visit independently even when the location was overtaken.
+        // Never allow a delayed open to re-submit the location it restored.
+        if (recent != null) {
+          next = next.copyWith(
+              lastReadAtIso: SyncBookRecord.latestReadAt(
+                  current.lastReadAtIso, recent.toIso8601String()));
+        }
+        if (!next.contentEquals(current)) {
+          final (saved, _, _) = db.upsertMergedBookInTxn(next,
+              sourceDevice: principal.deviceId,
+              onChange: changes.add);
           records[saved.bookKey] = saved;
-          changed = saved;
+        }
+      }
+      if (visitKey != null) {
+        final current = records[visitKey]!;
+        final when = SyncBookRecord.latestReadAt(current.lastReadAtIso, visitAt!.toIso8601String());
+        if (when != current.lastReadAtIso) {
+          final (saved, _, _) = db.upsertMergedBookInTxn(
+              current.copyWith(lastReadAtIso: when),
+              sourceDevice: principal.deviceId, onChange: changes.add);
+          records[saved.bookKey] = saved;
         }
       }
       return {
         'libraryId': db.libraryId,
         'seq': db.latestSeq,
-        'pushed': changed != null,
+        'pushed': changes.isNotEmpty,
         'progress': [
           for (final b in records.values)
             {
@@ -141,25 +166,18 @@ class SyncRoutes {
               'lastReadPosition': b.lastReadPosition,
               'readingPercentage': b.readingPercentage,
               'progressUpdateTimeIso': b.progressUpdateTimeIso,
+              if (b.lastReadAtIso != null) 'lastReadAtIso': b.lastReadAtIso,
               'progressHlc': b.progressHlc.encode(),
             }
         ]
       };
     });
-    if (changed case final book?) {
+    if (changes.isNotEmpty) {
       eventBus.publish(CloudSyncEvent(
         seq: reply['seq'] as int,
         sourceDevice: principal.deviceId,
         sourceName: principal.deviceName,
-        changes: [
-          {
-            'type': 'book.progress',
-            'progressHlc': book.progressHlc.encode(),
-            'bookKey': book.bookKey,
-            'lastReadPosition': book.lastReadPosition,
-            'readingPercentage': book.readingPercentage,
-          }
-        ],
+        changes: changes,
         timestampMs: DateTime.now().millisecondsSinceEpoch,
       ));
     }
@@ -256,6 +274,193 @@ class SyncRoutes {
     return jsonOk({'copied': seq != null}, status: seq == null ? 200 : 201);
   }
 
+  // Check a native delta as a unit. A folder and its first books may all be
+  // new. An existing name on a different shelf must never capture those books.
+  Response? _folderConflict(
+    Map<String, dynamic> body,
+    Map<String, SyncGroupRecord> retained,
+    Map<String, String> staleMoves,
+  ) {
+    final groups = body['groups'] as List? ?? const [];
+    final books = body['books'] as List? ?? const [];
+    late final existing = {
+      for (final g in db.listGroups(includeDeleted: true)) g.groupKey: g,
+    };
+    final incoming = <String, SyncGroupRecord>{};
+    final replacing = <String>{};
+    final mustLeave = <String>{};
+    final staleSources = <String>{};
+    for (final raw in groups.whereType<Map>()) {
+      final g = SyncGroupRecord.fromJson(Map<String, dynamic>.from(raw));
+      if (g.groupKey == 'group:root') continue;
+      if (incoming.containsKey(g.groupKey)) {
+        return jsonError(409, 'duplicate_folder', 'Duplicate folder keys.');
+      }
+      incoming[g.groupKey] = g;
+      final old = existing[g.groupKey];
+      if (old == null) continue;
+      final different = old.differentCreation(g.createTimeIso);
+      if (g.isDeleted) {
+        // A rename also sends a deletion of the original name. Resolve a
+        // stale source before moving any books, including moves to the root.
+        if (!old.isDeleted &&
+            (different ||
+                old.differentCreation(raw['baseGroupCreated']?.toString()))) {
+          retained[g.groupKey] = old;
+          staleSources.add(g.groupKey);
+        }
+        continue;
+      }
+      final basedOnOldFolder = raw['baseGroupHlc'] != null &&
+          raw['baseGroupCreated'] == g.createTimeIso;
+      if (basedOnOldFolder && (old.isDeleted || different)) {
+        // A late edit to a removed folder cannot rename, reorder or revive
+        // another folder which has since acquired the same key.
+        retained[g.groupKey] = old;
+        continue;
+      }
+      if (old.isDeleted) continue;
+      final replacesKnownFolder = different &&
+          g.hlc > old.hlc &&
+          FolderOrder.shelves.contains(g.shelf) &&
+          raw['baseGroupHlc'] == old.hlc.encode() &&
+          raw['baseGroupCreated'] == old.createTimeIso &&
+          raw['baseShelf'] == old.shelf &&
+          _knowsMembers(g, raw['baseGroupMembers'], mustLeave);
+      if (replacesKnownFolder) replacing.add(g.groupKey);
+      if ((raw['newGroup'] == true && old.createTimeIso != g.createTimeIso) ||
+          (different && !replacesKnownFolder) ||
+          (!different &&
+              old.shelf != null &&
+              g.shelf != null &&
+              old.shelf != g.shelf)) {
+        return jsonOk({
+          'error': 'duplicate_folder_${old.shelf ?? "unassigned"}',
+          'message': 'Folder name conflict. Review the local folder.',
+          'name': old.name,
+        }, status: 409);
+      }
+      if (!different &&
+          (old.shelf == 'mixed' || old.shelfOrders != null) &&
+          g.shelfOrders == null &&
+          g.manualOrder != null &&
+          old.manualOrder != g.manualOrder) {
+        return jsonError(409, 'wrong_shelf', 'Check folder membership.');
+      }
+    }
+    for (final raw in books.whereType<Map>()) {
+      final to = raw['groupKey']?.toString() ?? 'group:root';
+      final key = raw['bookKey'] as String;
+      if (staleSources.isEmpty &&
+          !mustLeave.contains(key) &&
+          (to == 'group:root' ||
+              (raw['isDeleted'] == true && !replacing.contains(to)))) {
+        continue;
+      }
+      final row = db.db.select(
+          'SELECT group_key, format, meta_hlc FROM books WHERE book_key=?',
+          [key]).firstOrNull;
+      if (row != null &&
+          (row['group_key'] == to ||
+              HlcTimestamp.parse(raw['metaHlc']?.toString()) <=
+                  HlcTimestamp.parse(row['meta_hlc'] as String))) {
+        continue;
+      }
+      if (row != null && staleSources.contains(row['group_key'])) {
+        staleMoves[key] = row['group_key'] as String;
+        continue;
+      }
+      if (to == 'group:root') {
+        mustLeave.remove(key);
+        continue;
+      }
+      if (raw['isDeleted'] == true &&
+          !mustLeave.contains(key) &&
+          !replacing.contains(to)) {
+        continue;
+      }
+      final next = incoming[to], current = existing[to];
+      final old = current?.isDeleted == true ? null : current;
+      if (current != null &&
+          (retained.containsKey(to) ||
+              (next == null &&
+                  raw['groupCreateTimeIso'] != null &&
+                  (current.isDeleted ||
+                      current.differentCreation(
+                          raw['groupCreateTimeIso']?.toString()))))) {
+        // Keep a book's last confirmed placement, or use the root for a new
+        // local book, rather than adding it to a different generation.
+        staleMoves[key] = row?['group_key'] as String? ?? 'group:root';
+        retained[to] = current;
+        continue;
+      }
+      mustLeave.remove(key);
+      // A legacy full snapshot may legitimately contain a mixed group.
+      if (next != null &&
+          !next.isDeleted &&
+          old == null &&
+          next.shelf == null) {
+        continue;
+      }
+      final owner =
+          replacing.contains(to) ? next?.shelf : old?.shelf ?? next?.shelf;
+      final format = row?['format'] as String? ??
+          CloudDatabase.inferFormat(raw['filePath']?.toString() ?? '');
+      if (next?.isDeleted == true ||
+          !FolderOrder.accepts(owner, FolderOrder.shelfOf(format))) {
+        return jsonError(409, 'wrong_shelf', 'Check folder membership.');
+      }
+    }
+    if (mustLeave.isNotEmpty) {
+      return jsonError(409, 'group_changed', 'Check folder membership.');
+    }
+    return null;
+  }
+
+  // The same key can be reused for a different shelf only if the caller
+  // knew every member and all incompatible members actually move away.
+  bool _knowsMembers(
+      SyncGroupRecord next, Object? base, Set<String> mustLeave) {
+    if (base is! List) return false;
+    final known = base.toSet();
+    for (final row in db.db.select(
+        'SELECT book_key, format FROM books WHERE group_key=?',
+        [next.groupKey])) {
+      final key = row['book_key'] as String;
+      if (!known.contains(key)) return false;
+      if (!FolderOrder.accepts(
+          next.shelf, FolderOrder.shelfOf(row['format'] as String))) {
+        mustLeave.add(key);
+      }
+    }
+    return true;
+  }
+
+  // The key is derived from the name, so a deletion can refer to a
+  // different folder or a failed local claim. Even an unchanged group HLC
+  // does not imply the folder is empty: a peer may have moved a book into it.
+  bool _retainFolder(SyncGroupRecord current, SyncGroupRecord deleted, Map raw) {
+    if (raw.containsKey('baseGroupHlc')) {
+      final base = raw['baseGroupHlc'];
+      if (base == null ||
+          (base != current.hlc.encode() && raw['baseShelf'] != current.shelf)) {
+        return true;
+      }
+    }
+    if (current.hlc >= deleted.hlc ||
+        current.differentCreation(deleted.createTimeIso) ||
+        (current.shelf != null &&
+            deleted.shelf != null &&
+            current.shelf != deleted.shelf)) {
+      return true;
+    }
+    return db.db.select('''
+      SELECT 1 FROM books WHERE group_key=?
+      UNION ALL SELECT 1 FROM groups WHERE parent_key=? AND is_deleted=0
+      LIMIT 1
+    ''', [current.groupKey, current.groupKey]).isNotEmpty;
+  }
+
   Future<Response> _push(Request req) async {
     final principal = requirePrincipal(req);
     final Map<String, dynamic> body;
@@ -290,6 +495,7 @@ class SyncRoutes {
       }
     }
     final idempotencyKey = body['idempotencyKey']?.toString().trim();
+    Response? folderConflict;
 
     final outcome = await db.writeTxn(() {
       if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
@@ -305,6 +511,12 @@ class SyncRoutes {
         }
       }
 
+      final retainedGroups = <String, SyncGroupRecord>{};
+      final staleMoves = <String, String>{};
+      folderConflict = _folderConflict(body, retainedGroups, staleMoves);
+      if (folderConflict != null) {
+        return (cachedJson: null as String?, outcome: null as SyncPushOutcome?);
+      }
       // Check the whole reviewed batch before any mutation in this transaction.
       for (final raw in body['books'] as List? ?? const []) {
         if (raw is! Map || !raw.containsKey('baseDeleteHlc')) continue;
@@ -325,6 +537,7 @@ class SyncRoutes {
       var changedOthers = 0;
       final mergedBooks = <SyncBookRecord>[];
       final mergedNotes = <SyncNoteRecord>[];
+      final groupDeletes = <(SyncGroupRecord, Map)>[];
       final events = <Map<String, dynamic>>[];
 
       for (final raw in (body['groups'] as List? ?? const [])) {
@@ -332,6 +545,11 @@ class SyncRoutes {
         final rec = SyncGroupRecord.fromJson(
           raw.map((k, v) => MapEntry(k.toString(), v)),
         );
+        if (retainedGroups.containsKey(rec.groupKey)) continue;
+        if (rec.isDeleted) {
+          if (rec.groupKey != 'group:root') groupDeletes.add((rec, raw));
+          continue;
+        }
         final (_, changed, _) = db.upsertMergedGroupInTxn(
           rec,
           sourceDevice: principal.deviceId,
@@ -367,8 +585,13 @@ class SyncRoutes {
         if (raw is! Map) continue;
         final map = raw.map((k, v) => MapEntry(k.toString(), v));
         final rec = SyncBookRecord.fromJson(map);
+        final previousGroup = staleMoves[rec.bookKey];
         final (merged, changed, _) = db.upsertMergedBookInTxn(
-          rec,
+          previousGroup == null
+              ? rec
+              : rec.copyWith(
+                  groupKey: previousGroup,
+                  metaHlc: db.nextServerHlc(observe: rec.metaHlc)),
           sourceDevice: principal.deviceId,
           fileSha256: map['fileSha256']?.toString(),
           coverSha256: map['coverSha256']?.toString(),
@@ -381,6 +604,24 @@ class SyncRoutes {
           mergedBooks.add(merged);
         }
         if (changed) changedBooks++;
+      }
+
+      if (groupDeletes.isNotEmpty) {
+        final active = {for (final g in db.listGroups()) g.groupKey: g};
+        for (final (deleted, raw) in groupDeletes) {
+          final current = active[deleted.groupKey];
+          // Don't create an orphan tombstone for a folder abandoned offline.
+          if (current == null && raw.containsKey('baseGroupHlc')) continue;
+          if (current != null && _retainFolder(current, deleted, raw)) {
+            retainedGroups[current.groupKey] = current;
+            continue;
+          }
+          final (_, changed, _) = db.upsertMergedGroupInTxn(
+            deleted,
+            sourceDevice: principal.deviceId,
+          );
+          if (changed) changedOthers++;
+        }
       }
 
       for (final raw in (body['bookTags'] as List? ?? const [])) {
@@ -419,6 +660,8 @@ class SyncRoutes {
         }
       }
 
+      final otherEntitiesChanged = changedOthers > 0;
+      final timeBooks = <String>{};
       for (final raw in (body['readingTimeCounters'] as List? ?? const [])) {
         if (raw is! Map) continue;
         final rec = ReadingTimeCounterRecord.fromJson(
@@ -428,7 +671,10 @@ class SyncRoutes {
           rec,
           sourceDevice: principal.deviceId,
         );
-        if (changed) changedOthers++;
+        if (changed) {
+          changedOthers++;
+          timeBooks.add(rec.bookKey);
+        }
       }
 
       for (final raw in (body['readingTimeCleared'] as List? ?? const [])) {
@@ -440,10 +686,21 @@ class SyncRoutes {
           rec,
           sourceDevice: principal.deviceId,
         );
-        if (changed) changedOthers++;
+        if (changed) {
+          changedOthers++;
+          timeBooks.add(rec.bookKey);
+        }
       }
 
-      if (changedOthers > 0) events.add({'type': 'sync.updated'});
+      if (otherEntitiesChanged) events.add({'type': 'sync.updated'});
+      final timeTotals = db.bookReadingTotals(timeBooks);
+      for (final key in timeBooks) {
+        events.add({
+          'type': 'reading_time.updated',
+          'bookKey': key,
+          'totalReadingSeconds': timeTotals[key] ?? 0,
+        });
+      }
       final result = SyncPushOutcome(
         prevSeq: prevSeq,
         appliedSeq: db.latestSeq,
@@ -453,6 +710,7 @@ class SyncRoutes {
         changedOthers: changedOthers,
         mergedBooks: mergedBooks,
         mergedNotes: mergedNotes,
+        retainedGroups: retainedGroups.values.toList(),
         events: events,
       );
 
@@ -484,6 +742,7 @@ class SyncRoutes {
       );
     }
 
+    if (folderConflict != null) return folderConflict!;
     if (outcome.outcome == null) {
       return jsonError(409, 'deletion_changed', 'Review the latest deletion.');
     }
@@ -580,7 +839,8 @@ class SyncRoutes {
     return actual == expected || matchesTextSource(file, expected);
   }
 
-  Future<Response> _putBlob(Request req, String rawSha) async {
+  Future<Response> putBlob(Request req, String rawSha,
+      {void Function(Map<String, dynamic>)? onCommitted}) async {
     final expectedSha = decodePathParam(rawSha).toLowerCase();
     if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha)) {
       return jsonError(400, 'invalid_sha256', 'Expected 64-char hex SHA-256.');
@@ -636,6 +896,16 @@ class SyncRoutes {
 
     final principal = requirePrincipal(req);
     int? boundSeq, prevSeq;
+    Map<String, dynamic> receipt() => {
+          'sha256': stored.sha256,
+          'md5': stored.md5,
+          'sizeBytes': stored.sizeBytes,
+          'mimeType': stored.mimeType,
+          if (boundSeq != null) ...{
+            'prevSeq': prevSeq,
+            'appliedSeq': boundSeq,
+          },
+        };
     UploadFailure? changed;
     await db.writeTxn(() {
       prevSeq = db.latestSeq;
@@ -652,6 +922,7 @@ class SyncRoutes {
           sourceDevice: principal.deviceId,
         );
       }
+      onCommitted?.call(receipt());
     });
 
     if (changed != null) return changed!.response();
@@ -674,19 +945,7 @@ class SyncRoutes {
       );
     }
 
-    return jsonOk(
-      {
-        'sha256': stored.sha256,
-        'md5': stored.md5,
-        'sizeBytes': stored.sizeBytes,
-        'mimeType': stored.mimeType,
-        if (boundSeq != null) ...{
-          'prevSeq': prevSeq,
-          'appliedSeq': boundSeq,
-        },
-      },
-      status: 201,
-    );
+    return jsonOk(receipt(), status: 201);
   }
 
   Response _getAiHistory(Request req) => jsonOk(db.getAiHistoryBundle());

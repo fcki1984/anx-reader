@@ -1,7 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/tag.dart';
@@ -12,10 +11,13 @@ import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/tags.dart'
     show kNoTagFilterId, tagSelectionProvider;
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/service/recently_deleted.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:collection/collection.dart' show compareNatural;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lpinyin/lpinyin.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -26,6 +28,12 @@ part 'book_list.g.dart';
 final comicsShelfProvider = StateProvider<bool?>((ref) => null);
 
 const _finishedPercent = 98;
+
+DateTime? shelfLastRead(Book book) =>
+    book.lastReadAt ??
+    (book.lastReadPosition.isNotEmpty || book.readingPercentage > 0
+        ? book.updateTime
+        : null);
 
 /// A rounded percentage must not move an unfinished book over its finish line.
 int shelfPercent(Book book) {
@@ -69,56 +77,49 @@ class BookList extends _$BookList {
   }
 
   List<List<Book>> groupBooks(List<Book> books) {
-    var groupedBooks = <List<Book>>[];
-    for (var book in books) {
+    final groupedBooks = <List<Book>>[];
+    final folders = <(int, bool), List<Book>>{};
+    for (final book in books) {
       if (book.groupId == 0) {
         groupedBooks.add([book]);
       } else {
-        var existingGroup = groupedBooks.firstWhere(
-          (group) =>
-              group.first.groupId == book.groupId &&
-              group.first.isComic == book.isComic,
-          orElse: () => [],
-        );
-        if (existingGroup.isEmpty) {
-          groupedBooks.add([book]);
-        } else {
-          existingGroup.add(book);
-        }
+        final members = folders.putIfAbsent((book.groupId, book.isComic), () {
+          final group = <Book>[];
+          groupedBooks.add(group);
+          return group;
+        });
+        members.add(book);
       }
     }
     return groupedBooks;
   }
 
-  int getChineseCompareResult(String a, String b) {
-    String pinyina = '';
-    String pinyinb = '';
-    try {
-      pinyina = PinyinHelper.getPinyin(a, format: PinyinFormat.WITHOUT_TONE);
-    } catch (e) {
-      pinyina = a;
-    }
-    try {
-      pinyinb = PinyinHelper.getPinyin(b, format: PinyinFormat.WITHOUT_TONE);
-    } catch (e) {
-      pinyinb = b;
-    }
-
-    return pinyina.compareTo(pinyinb);
-  }
-
   List<Book> sortBooks(List<Book> books) {
+    final field = Prefs().sortField;
+    final ascending = Prefs().sortOrder == SortOrderEnum.ascending;
+    final pinyin = <String, String>{};
+    String textKey(String text) => pinyin.putIfAbsent(text, () {
+          try {
+            // The default separator also splits each digit of a volume number.
+            return PinyinHelper.getPinyin(text, separator: '').toLowerCase();
+          } catch (_) {
+            return text.toLowerCase();
+          }
+        });
     books.sort((a, b) {
       int compareResult;
-      switch (Prefs().sortField) {
+      switch (field) {
         case SortFieldEnum.title:
-          compareResult = getChineseCompareResult(a.title, b.title);
+          compareResult = compareNatural(textKey(a.title), textKey(b.title));
           break;
         case SortFieldEnum.author:
-          compareResult = getChineseCompareResult(a.author, b.author);
+          compareResult = compareNatural(textKey(a.author), textKey(b.author));
           break;
         case SortFieldEnum.lastReadTime:
-          compareResult = a.updateTime.compareTo(b.updateTime);
+          final left = shelfLastRead(a), right = shelfLastRead(b);
+          compareResult = left == null
+              ? (right == null ? 0 : -1)
+              : (right == null ? 1 : left.compareTo(right));
           break;
         case SortFieldEnum.progress:
           compareResult = a.readingPercentage.compareTo(b.readingPercentage);
@@ -127,14 +128,23 @@ class BookList extends _$BookList {
           compareResult = a.createTime.compareTo(b.createTime);
           break;
       }
-      return Prefs().sortOrder == SortOrderEnum.ascending
-          ? compareResult
-          : -compareResult;
+      if (compareResult == 0) return _key(a).compareTo(_key(b));
+      return ascending ? compareResult : -compareResult;
     });
     return books;
   }
 
-  final _manual = <int, Map<String, int>>{};
+  final _manual = <(int, bool), Map<String, int>>{};
+  final _owners = <int, String?>{};
+  String? folderShelf(int id) {
+    final owner = _owners[id];
+    if (_owners.containsKey(id)) return owner;
+    final shelves = library
+        .where((b) => b.groupId == id && !b.isDeleted)
+        .map(FolderScope.of)
+        .toSet();
+    return shelves.length > 1 ? 'mixed' : shelves.firstOrNull;
+  }
 
   String _key(Book book) => SyncKeyBuilder.bookKey(
       fileMd5: book.md5, filePath: book.filePath, title: book.title);
@@ -142,7 +152,7 @@ class BookList extends _$BookList {
   List<Book> orderedFolder(List<Book> books) {
     final group = [...books];
     if (group.isEmpty) return group;
-    final order = _manual[group.first.groupId];
+    final order = _manual[(group.first.groupId, group.first.isComic)];
     if (order == null) return group;
     group.sort((a, b) {
       final i = order[_key(a)] ?? order.length;
@@ -154,24 +164,45 @@ class BookList extends _$BookList {
     return group;
   }
 
-  bool isManual(int id) => _manual.containsKey(id);
+  bool isManual(int id, {bool? comic}) => comic == null
+      ? _manual.containsKey((id, true)) || _manual.containsKey((id, false))
+      : _manual.containsKey((id, comic));
 
   Future<void> saveFolderOrder(List<Book> books, {bool reset = false}) async {
-    final id = books.first.groupId;
-    if (id <= 0 || books.any((b) => b.groupId != id)) {
+    final id = books.first.groupId, shelf = FolderScope.of(books.first);
+    if (id <= 0 ||
+        books.any((b) => b.groupId != id || FolderScope.of(b) != shelf)) {
       throw StateError('Invalid folder');
     }
     final db = await bookDao.database;
-    final keys = reset ? <String>[] : books.map(_key).toSet().toList();
-    final count = await db.update(
-        'tb_groups',
-        {
-          'manual_order': jsonEncode(keys),
-          'update_time': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ? AND is_deleted = 0',
-        whereArgs: [id]);
-    if (count != 1) throw StateError('Folder unavailable');
+    await db.transaction((txn) async {
+      await FolderScope.checkMove(txn, id, shelf);
+      final group =
+          (await txn.query('tb_groups', where: 'id=?', whereArgs: [id])).single;
+      final rows = await txn.query('tb_books',
+          where: 'group_id=? AND is_deleted=0', whereArgs: [id]);
+      final members = rows
+          .map(Book.fromDb)
+          .where((b) => FolderScope.of(b) == shelf)
+          .map(_key)
+          .toSet();
+      final keys = books.map(_key).toList();
+      if (keys.length != members.length || !keys.toSet().containsAll(members)) {
+        throw StateError('Folder contents changed');
+      }
+      final order = reset ? <String>[] : keys;
+      await txn.update(
+          'tb_groups',
+          {
+            'manual_order': FolderOrder.project(
+                group['manual_order'] as String?, members, order),
+            'shelf_orders': FolderOrder.edit(
+                group['shelf_orders'] as String?, shelf, order),
+            'update_time': DateTime.now().toIso8601String(),
+          },
+          where: 'id=?',
+          whereArgs: [id]);
+    });
     SyncDirtyTracker.instance.markCoreDirty(bookIds: books.map((b) => b.id));
     await refresh();
   }
@@ -227,29 +258,41 @@ class BookList extends _$BookList {
     _library = books;
     final sortedBooks = sortBooks(filteredByTags);
     final groups = groupBooks(sortedBooks);
-    if (groups.any((g) => g.first.groupId > 0)) {
-      final db = await bookDao.database;
-      final records = await db.query('tb_groups',
-          columns: ['id', 'manual_order'],
-          where: 'manual_order IS NOT NULL AND is_deleted = 0');
-      _manual.clear();
-      for (final record in records) {
-        try {
-          final keys = jsonDecode(record['manual_order'] as String);
-          if (keys is List &&
-              keys.isNotEmpty &&
-              keys.every((k) => k is String)) {
-            _manual[record['id'] as int] = {
-              for (final (i, k) in keys.indexed) k as String: i
-            };
-          }
-        } on FormatException {
-          // Keep the shelf usable if a remote order is malformed.
+    final db = await bookDao.database;
+    final records = await db.query('tb_groups',
+        columns: ['id', 'manual_order', 'shelf', 'shelf_orders'],
+        where: 'id!=0 AND is_deleted=0');
+    _manual.clear();
+    _owners.clear();
+    final members = <(int, bool), List<String>>{};
+    for (final book in books) {
+      if (book.groupId > 0) {
+        (members[(book.groupId, book.isComic)] ??= []).add(_key(book));
+      }
+    }
+    for (final record in records) {
+      final id = record['id'] as int;
+      final hasBooks = members.containsKey((id, false));
+      final hasComics = members.containsKey((id, true));
+      _owners[id] = record['shelf'] as String? ??
+          (hasBooks
+              ? (hasComics ? 'mixed' : 'book')
+              : (hasComics ? 'comic' : null));
+
+      for (final comic in [false, true]) {
+        final matching = members[(id, comic)];
+        if (matching == null) continue;
+        final keys = FolderOrder.keys(
+            record['shelf_orders'] as String?,
+            record['manual_order'] as String?,
+            comic ? 'comic' : 'book',
+            matching);
+        if (keys.isNotEmpty) {
+          _manual[(id, comic)] = {for (final (i, k) in keys.indexed) k: i};
         }
       }
-      return groups.map(orderedFolder).toList();
     }
-    return groups;
+    return groups.map(orderedFolder).toList();
   }
 
   Timer? _progressRefresh;
@@ -296,31 +339,15 @@ class BookList extends _$BookList {
     await db.transaction((txn) async {
       var id = target;
       if (id == null) {
-        final now = DateTime.now();
-        final rows = await txn
-            .rawQuery('SELECT COALESCE(MAX(id), 0) + 1 AS id FROM tb_groups');
-        id = (rows.single['id'] as num).toInt();
-        await txn.insert('tb_groups', {
-          'id': id,
-          'name': name?.trim().isNotEmpty == true
-              ? name!.trim()
-              : books.first.title,
-          'parent_id': 0,
-          'is_deleted': 0,
-          'create_time': now.toIso8601String(),
-          'update_time': now.toIso8601String(),
-        });
-      } else if (id != 0) {
-        final members = await txn.rawQuery(
-            'SELECT b.file_path FROM tb_books b JOIN tb_groups g ON g.id = b.group_id '
-            'WHERE b.group_id = ? AND b.is_deleted = 0 AND g.is_deleted = 0',
-            [id]);
-        if (members.isEmpty ||
-            members.any((row) =>
-                (row['file_path'] as String).toLowerCase().endsWith('.cbz') !=
-                books.first.isComic)) {
-          throw StateError('Group no longer available');
-        }
+        id = await FolderScope.create(
+            txn,
+            name?.trim().isNotEmpty == true ? name!.trim() : books.first.title,
+            FolderScope.of(books.first));
+      } else {
+        await FolderScope.checkMove(txn, id, FolderScope.of(books.first));
+      }
+      for (final old in books.map((b) => b.groupId).toSet()) {
+        if (old != id) await FolderScope.remember(txn, old);
       }
       for (final book in books) {
         final count = await txn.update('tb_books', {'group_id': id},
@@ -329,19 +356,14 @@ class BookList extends _$BookList {
             whereArgs: [book.id, book.filePath, book.groupId]);
         if (count != 1) throw StateError('Book changed');
       }
-      for (final old in books.map((b) => b.groupId).toSet()) {
-        if (old == 0 || old == id) continue;
-        await txn.delete('tb_groups',
-            where:
-                'id = ? AND NOT EXISTS (SELECT 1 FROM tb_books WHERE group_id = ? AND is_deleted = 0) '
-                'AND NOT EXISTS (SELECT 1 FROM tb_groups WHERE parent_id = ?)',
-            whereArgs: [old, old, old]);
-      }
     });
     SyncDirtyTracker.instance.markCoreDirty(bookIds: books.map((b) => b.id));
     ref.invalidate(groupDaoProvider);
     await refresh();
   }
+
+  Future<void> createNamedFolder(Book book, String name) =>
+      _assignGroup([book], name: name);
 
   void reorder(List<List<Book>> books) {
     state = AsyncData(books);
@@ -349,7 +371,7 @@ class BookList extends _$BookList {
 
   void moveBookToTop(int bookId) {
     var groups = state.value!.map((group) {
-      if (!isManual(group.first.groupId) &&
+      if (!isManual(group.first.groupId, comic: group.first.isComic) &&
           group.any((book) => book.id == bookId)) {
         return [
           group.firstWhere((book) => book.id == bookId),

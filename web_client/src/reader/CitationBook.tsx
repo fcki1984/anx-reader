@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, bookFileUrl, libraryStorageKey } from '../api/client';
 import type { AiCitation, CloudBook } from '../api/types';
 import { FoliateBridge } from './foliateBridge';
+import { useKnownBookFile } from './bookFile';
+import { frameStarted } from './OpeningStatus';
 import { encodePdfPageCfi, extractPdfPageNumber } from './locators';
 import { notePassage } from './noteReference';
 import { buildReaderFrameUrl, DEFAULT_READER_STYLE, toFoliateStylePayload } from './readerStyle';
@@ -121,6 +123,7 @@ function EpubCitation({
   onTarget: (cfi: string) => void;
   onError: (message: string) => void;
 }) {
+  const opening = useKnownBookFile(book);
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<FoliateBridge | null>(null);
   const [ready, setReady] = useState(false);
@@ -139,6 +142,7 @@ function EpubCitation({
     buildReaderFrameUrl({
       frameToken: token,
       bookUrl: bookFileUrl(book),
+      hostFile: true,
       initialCfi: locator,
       stylePayload: toFoliateStylePayload(
         { ...DEFAULT_READER_STYLE, maxColumnCount: 1 },
@@ -146,9 +150,10 @@ function EpubCitation({
       ),
     }),
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     let verified = false;
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, token, {
+      onOpenBookFile: () => opening.take(book),
       onLoadEnd: ({ initialTarget }) => {
         if (!initialTarget?.resolved || !initialTarget.cfi) {
           onError('未能打开引文章节，请核对原件版本。');
@@ -175,10 +180,11 @@ function EpubCitation({
       reader.dispose();
       bridge.current = null;
     };
-  }, [locator, onError, onTarget, token, turn]);
+  }, [opening, locator, onError, onTarget, token, turn]);
   return (
     <>
-      <iframe ref={frame} src={url} title="引文原书" className="h-[44dvh] w-full border-0" />
+      <iframe ref={frame} src={url} title="引文原书" className="h-[44dvh] w-full border-0"
+        onLoad={(event) => { if (!frameStarted(event.currentTarget)) onError(missing); }} />
       <div className="flex items-center justify-between text-sm">
         <button type="button" className="shrink-0 p-2" disabled={!ready} onClick={() => turn(false)}>
           上一页

@@ -102,7 +102,7 @@ try {
   assert.equal(await recall.isChecked(), false);
   await enabled.check();
   await recall.check();
-  await page.getByLabel('压缩模型').selectOption({ label: '跟随默认 · fixture · compact' });
+  await page.getByLabel('压缩模型').selectOption({ label: '跟随默认 · compact' });
   await page.getByLabel('同时后台压缩的会话数').fill('2');
   await page.getByLabel('至少保留最近轮数').fill('1');
   await page.getByLabel('缩小批次重试次数').fill('0');
@@ -122,7 +122,7 @@ try {
         await tab.locator('summary[aria-label="会话菜单"]').click();
       await tab.getByRole('button', { name: '压缩上下文', exact: true }).click();
       const panel = dialog(tab);
-      await panel.getByText('压缩模型 · fixture · compact', { exact: true }).waitFor();
+      await panel.getByText('压缩模型 · compact', { exact: true }).waitFor();
       await panel.getByText('会话预算 · 4096 tokens', { exact: true }).waitFor();
       return panel;
     };

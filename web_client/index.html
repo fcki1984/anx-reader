@@ -6,8 +6,52 @@
     <meta name="theme-color" content="#FAF9F5" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>Anx Reader</title>
+    <!-- These few lines must work even when neither the entry chunk nor its
+         stylesheet reaches the browser. Do not retry POSTs or reload in a loop. -->
+    <style>
+      #anx-boot { position: fixed; inset: 0; display: grid; place-content: center; padding: 1.5rem; color: #23352e; background: #faf9f5; font: 16px/1.6 system-ui, sans-serif }
+      #anx-boot strong { font-size: 1.25rem }
+      #anx-boot p { margin: .5rem 0 1rem; max-width: 24em }
+      #anx-boot button { background: #14674f; border: 0; border-radius: .75rem; color: white; padding: .65rem 1.5rem; font: inherit; cursor: pointer; justify-self: start }
+      #anx-boot-failed, #anx-boot-slow, #anx-boot button { display: none }
+      html[data-boot] #anx-boot button, html[data-boot="failed"] #anx-boot-failed, html[data-boot="slow"] #anx-boot-slow { display: block }
+      html[data-boot] #anx-boot-loading { display: none }
+      @media (prefers-color-scheme: dark) { #anx-boot { background: #161d1a; color: #ebf4ef } }
+    </style>
+    <script>
+      (() => {
+        const html = document.documentElement;
+        const fail = ({ target }) => {
+          if ((target instanceof HTMLScriptElement && target.type === 'module') ||
+              (target instanceof HTMLLinkElement && target.rel === 'stylesheet')) {
+            html.dataset.boot = 'failed';
+          }
+        };
+        window.addEventListener('error', fail, true);
+        const timer = setTimeout(() => { html.dataset.boot ||= 'slow'; }, 12000);
+        const reload = (e) => {
+          if (e.target.id === 'anx-reload') location.reload();
+        };
+        document.addEventListener('click', reload);
+        window.addEventListener('anx:mounted', () => {
+          window.removeEventListener('error', fail, true);
+          document.removeEventListener('click', reload);
+          clearTimeout(timer);
+          delete html.dataset.boot;
+          document.getElementById('anx-boot')?.remove();
+        }, { once: true });
+      })();
+    </script>
   </head>
   <body>
+    <div id="anx-boot" role="status">
+      <strong>Anx Reader</strong>
+      <p id="anx-boot-loading">正在打开书库…</p>
+      <p id="anx-boot-failed">网页资源加载失败。请检查网络连接，重新加载此页。</p>
+      <p id="anx-boot-slow">网页加载时间较长。你可以继续等待，或重新加载。</p>
+      <button type="button" id="anx-reload">重新加载</button>
+      <noscript>请允许浏览器运行本站的 JavaScript，然后刷新页面。</noscript>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

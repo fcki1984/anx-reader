@@ -469,12 +469,17 @@ void main() {
     ];
     await chat.setEnabled('current_time', false);
     final dialog = showSessionToolDialog(host, ref,
-        sessionId: 'old', bookId: null, query: '2 + 5');
+        sessionId: 'old',
+        bookId: null,
+        query: '2 + 5',
+        turnSelection: (skillIds: {}, memoryIds: null, sources: {}));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining(l.toolNoBook), findsWidgets);
     expect(find.textContaining(l.toolDisabledGlobally), findsWidgets);
     expect(find.textContaining(l.toolMatched), findsOneWidget);
+    expect(find.text(l.aiTurnExcluded), findsOneWidget);
+    expect(chat.skillIds, isNull);
     expect(find.textContaining(l.toolDisabledHere), findsWidgets);
     Navigator.pop(host);
     await tester.pumpAndSettle();

@@ -50,13 +50,13 @@ import { PdfTtsControl } from './PdfTtsControl';
 import { PdfRegionThumbnail } from './PdfRegionThumbnail';
 import { endpoint, pdfText, locateQuote, rotateBox, type PdfSpeechRange } from './pdfText';
 import { PdfOcr, usePdfCorrections, ocrText, type OcrPage } from './PdfOcr';
-import { scanPdf, emptySearch, pdfMatches } from './pdfSearch';
+import { scanPdf, emptySearch, pdfMatches, pdfPageLayers } from './pdfSearch';
 import { formatPages, useOcrBatch } from './pdfOcrBatch';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { PdfSelectionMenu, type PdfTextSelectionPopup } from './PdfSelectionMenu';
 import { pageMargins, orderColumns, reflowPage, type ColumnOrder } from './pdfText';
 import { useAnxTheme } from '../theme/ThemeContext';
@@ -281,6 +281,7 @@ type PdfStop = { page: number; match: PdfFind | null };
 type PdfLink = { url?: string; dest?: unknown; left: number; top: number; width: number; height: number };
 
 interface PdfPageCanvasProps {
+  onPaint?: (page: number, ready: boolean) => void;
   doc: PDFDocumentProxy;
   pageNumber: number;
   containerWidth: number;
@@ -292,6 +293,8 @@ interface PdfPageCanvasProps {
   crop: Pick<PdfPrefs, 'crop' | 'oddEven' | 'left' | 'right'>;
   preview?: NoteReference;
   ocr?: OcrPage;
+  corrected?: boolean;
+  cachedOcr?: OcrPage;
   ocrSelection?: string;
   parityMargins: Map<string, number[]>;
   regionMode: boolean;
@@ -308,6 +311,7 @@ interface PdfPageCanvasProps {
 }
 
 export function PdfPageCanvas({
+  onPaint,
   preview,
   doc,
   pageNumber,
@@ -319,6 +323,8 @@ export function PdfPageCanvas({
   tone,
   crop,
   ocr,
+  corrected,
+  cachedOcr,
   ocrSelection,
   parityMargins,
   regionMode,
@@ -406,6 +412,7 @@ export function PdfPageCanvas({
         });
         await waitForPdf(doc, renderTask.promise);
         if (cancelled) return;
+        onPaint?.(pageNumber, true);
 
         if (
           crop.crop === 'auto' &&
@@ -469,6 +476,7 @@ export function PdfPageCanvas({
 
     return () => {
       cancelled = true;
+      onPaint?.(pageNumber, false);
       try {
         renderTask?.cancel();
       } catch {
@@ -554,31 +562,34 @@ export function PdfPageCanvas({
       if (found) paint(loc.start, loc.end, '#facc1570', true);
     }
     const query = searchHighlightQuery.trim();
-    const offset = focusedMatch?.offset;
+    const layers = pdfPageLayers(full, corrected ? ocr : undefined, corrected ? cachedOcr : ocr);
+    // Cloud results carry a quote and a physical page, without trusting
+    // offsets from another PDF engine. Locate it again in the chosen layer.
+    const offset = focusedMatch?.offset ?? (focusedMatch
+      ? pdfMatches(layers.search, query).next().value : undefined);
     let count = 0;
-    for (const pos of pdfMatches(full, query)) {
+    for (const pos of pdfMatches(layers.full ? '' : full, query)) {
       paint(pos, pos + query.length, '#facc1570');
       if (++count >= 200) break;
     }
     if (focusedMatch && offset != null && query) {
       // Use exactly the same source and UTF-16 offsets as scanPdf. Partial
       // OCR follows native text and one newline. A correction replaces it.
-      const edited = ocrText(ocr);
-      const base = ocr?.partial ? full.length + 1 : 0;
-      const useOcr = ocr && edited.trim() && offset >= base;
-      const source = useOcr ? edited : full;
-      const start = useOcr ? offset - base : offset;
+      const crop = layers.crop && offset > layers.text.length;
+      const chosen = crop ? layers.crop : layers.full;
+      const source = chosen ? ocrText(chosen) : full;
+      const start = crop ? offset - layers.text.length - 1 : offset;
       const end = start + focusedMatch.text.length;
       const first = layer.childElementCount;
       if (pdfMatches(source.slice(start, end), query).next().value === 0) {
-        if (ocr && useOcr) {
+        if (chosen) {
           const lines: number[] = [];
           let length = 0;
-          for (const { text } of ocr.lines) {
+          for (const { text } of chosen.lines) {
             lines.push(length);
             length += text.length + 1;
           }
-          for (const glyph of glyphs(pageNumber, ocr)) {
+          for (const glyph of glyphs(pageNumber, chosen)) {
             const before = lines[glyph.line];
             const pos = lines[glyph.line] += glyph.text.length;
             if (before >= end) break;
@@ -607,7 +618,7 @@ export function PdfPageCanvas({
       if (!preview) setMissingQuote(false);
     }
     if (speech?.page === pageNumber) paint(speech.start, speech.end, '#60a5fa77', true);
-  }, [pageText, pageNumber, pageTextNotes, highlightedCfi, searchHighlightQuery, speech, preview, focusedMatch, ocr, rotation]);
+  }, [pageText, pageNumber, pageTextNotes, highlightedCfi, searchHighlightQuery, speech, preview, focusedMatch, ocr, corrected, cachedOcr, rotation]);
 
   const selectionStart = useRef<number | undefined>(undefined);
   const beginSelection = (event: React.MouseEvent | React.TouchEvent) => {
@@ -910,11 +921,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const [aiQuote, setAiQuote] = useState<PdfTextSelectionPopup | null>(null);
   const selectionBack = useRef<() => boolean>(null);
   const [reflow, setReflow] = useState(false);
-  const [find, setFind] = useState<PdfFind | null>(() =>
-    params.get('quote') && initialCfiParam
-      ? { page: extractPdfPageNumber(initialCfiParam) ?? 1, text: params.get('quote')! }
-      : null,
-  );
+  const routeQuote = useLocation().state?.pdfSearchQuote;
+  const [find, setFind] = useState<PdfFind | null>(() => {
+    const quote = params.get('quote') || (typeof routeQuote === 'string' ? routeQuote.slice(0, 100) : '');
+    return quote && initialCfiParam
+      ? { page: extractPdfPageNumber(initialCfiParam) ?? 1, text: quote }
+      : null;
+  });
   const queryClient = useQueryClient();
   const bookKey = book.bookKey;
 
@@ -1021,10 +1034,20 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     () => new Map(corrections.data?.items.map((item) => [Number(item.id.split('/')[1]), item])),
     [corrections.data],
   );
+  useEffect(() => {
+    // Drop offsets and previews from a superseded correction, including a
+    // deletion received from another device. Keep the query for a retry.
+    searchAbortRef.current++;
+    setPreviewHit(undefined);
+    setSearch(emptySearch);
+    setSearching(false);
+    setFind((old) => old?.offset == null ? old : null);
+  }, [edits]);
   const batch = useOcrBatch(book, numPages, currentPage, edits, sidePanel === 'ocr');
   const { machine, read: readOcr } = batch;
   const parityMargins = useRef(new Map<string, number[]>());
-  const [original, setOriginal] = useState('');
+  const [pageText, setPageText] = useState<{ page: number; text: string }>();
+  const original = pageText?.page === currentPage ? pageText.text : '';
   const ttsBack = useRef<() => void>(null);
   const narrating = useRef(false);
   const [showTts, setShowTts] = useState(false);
@@ -1052,31 +1075,32 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
       if (edit && !edit.partial && ocrText(edit).trim()) return { text: ocrText(edit), native: false };
       const text = await nativeText(page);
       if (text.trim()) return { text, native: true };
-      const source = await readOcr(page);
-      return { text: source?.partial ? '' : ocrText(source), native: false };
+      const layers = pdfPageLayers(text, edit, await readOcr(page));
+      return { text: layers.text, native: false };
     },
     [nativeText, edits, readOcr, corrections.isPending, corrections.refetch],
   );
   useEffect(() => {
     let active = true;
-    setOriginal('');
+    setPageText(undefined);
     if (pdfDoc && (sidePanel === 'ocr' || reflow))
       void (async () => {
         const page = await waitForPdf(pdfDoc, pdfDoc.getPage(currentPage));
         const content = await waitForPdf(pdfDoc, page.getTextContent());
         const bounds = page.getViewport({ scale: 1, rotation: 0 });
         if (active)
-          setOriginal(
-            reflow ? reflowPage(content, bounds.width, bounds.height, prefs.columnOrder) : pdfText(content),
-          );
+          setPageText({
+            page: currentPage,
+            text: reflow ? reflowPage(content, bounds.width, bounds.height, prefs.columnOrder) : pdfText(content),
+          });
       })().catch(() => {});
     return () => {
       active = false;
     };
   }, [currentPage, pdfDoc, prefs.columnOrder, sidePanel, reflow]);
   const reflowText = useMemo(() => {
-    const source = edits.get(currentPage)?.data ?? machine[currentPage];
-    if (!source || source.partial || !ocrText(source).trim()) return original;
+    const { full: source } = pdfPageLayers(original, edits.get(currentPage)?.data, machine[currentPage]);
+    if (!source) return original;
     return orderColumns(source.lines, prefs.columnOrder)
       .map((line) => line.text)
       .join('\n');
@@ -1188,7 +1212,21 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     };
   }, [book.bookKey, book.fileSha256]);
 
-  // Progress & reading-time persistence
+  // Only a primary canvas can report a painted page. In scroll mode a
+  // nearby canvas may finish first, or disappear before it becomes current.
+  const [painted, setPainted] = useState<Set<number>>(() => new Set());
+  const onPaint = useCallback((page: number, ready: boolean) => {
+    setPainted((old) => {
+      if (old.has(page) === ready) return old;
+      const next = new Set(old);
+      if (ready) next.add(page);
+      else next.delete(page);
+      return next;
+    });
+  }, []);
+  const [readingStarted, setReadingStarted] = useState(false);
+  const readablePage = !loading && numPages > 0 && (reflow ? !!reflowText : painted.has(currentPage));
+  const lastReadable = useRef(0);
   const lastSavedPageRef = useRef<number>(0);
   const currentPageRef = useRef<number>(1);
   const numPagesRef = useRef<number>(0);
@@ -1198,6 +1236,9 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   useResolvedProgress(bookKey, (cfi) => {
     const page = extractPdfPageNumber(cfi);
     if (!page || page > numPages) return;
+    // A pagehide can land between choosing the cloud location and PDF.js
+    // finishing its paint. The old canvas no longer represents a pending edit.
+    lastReadable.current = 0;
     lastSavedPageRef.current = page;
     goToPage(page);
   }, !loading && numPages > 0);
@@ -1215,7 +1256,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
           chapterTitle: `第 ${page} 页`,
         })
         .catch(() => {
-          lastSavedPageRef.current = 0;
+          if (lastSavedPageRef.current === page) lastSavedPageRef.current = 0;
         });
     },
     [bookKey],
@@ -1225,6 +1266,9 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   useEffect(() => {
     if (numPages <= 0 || loading) return;
     setPageInput(String(currentPage));
+    if (!readablePage) return;
+    lastReadable.current = currentPage;
+    setReadingStarted(true);
     outbox.markPosition(bookKey, {
       lastReadPosition: encodePdfPageCfi(currentPage), readingPercentage: currentPage / numPages,
     }, { accepts: (cfi) => (extractPdfPageNumber(cfi) ?? Infinity) <= numPages });
@@ -1236,12 +1280,12 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
       flushProgress(currentPage, numPages);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [currentPage, numPages, loading, flushProgress]);
+  }, [currentPage, numPages, loading, readablePage, flushProgress]);
 
   const recordActivity = useReadingClock(
     bookKey,
-    !loading && numPages > 0,
-    () => flushProgress(currentPageRef.current, numPagesRef.current),
+    readingStarted,
+    () => flushProgress(lastReadable.current, numPagesRef.current),
     narrating,
   );
 
@@ -1550,9 +1594,10 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
       }
     };
     const read = async (page: number) => {
-      const edit = edits.get(page)?.data ?? (await readOcr(page));
-      if (edit?.partial) return (await sourceText(page)) + '\n' + ocrText(edit);
-      return edit && ocrText(edit).trim() ? ocrText(edit) : sourceText(page);
+      const edit = edits.get(page)?.data;
+      if (edit && !edit.partial && ocrText(edit).trim()) return ocrText(edit);
+      const native = await sourceText(page);
+      return pdfPageLayers(native, edit, await readOcr(page)).search;
     };
     try {
       await scanPdf(q, pdfDoc.numPages, read, active, setSearch, retry ? search : undefined);
@@ -1961,6 +2006,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                     >
                       {visible && (
                         <PdfPageCanvas
+                          onPaint={onPaint}
                           key={`${pNum}-${prefs.rotation}`}
                           doc={pdfDoc}
                           pageNumber={pNum}
@@ -1972,6 +2018,8 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                           tone={prefs.tone === 'theme' ? (tokens.isDark ? 'dark' : 'normal') : prefs.tone}
                           crop={prefs}
                           ocr={edits.get(pNum)?.data ?? machine[pNum]}
+                          corrected={edits.has(pNum)}
+                          cachedOcr={machine[pNum]}
                           ocrSelection={textSelection?.cfi}
                           parityMargins={parityMargins.current}
                           regionMode={regionMode}
@@ -2142,6 +2190,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
               readPage={readPage}
               onHighlight={setSpeech}
               initialOffset={speechStart}
+              textRevision={corrections.isPending ? undefined : (edits.get(currentPage)?.revision ?? '')}
               onClose={() => {
                 setShowTts(false);
                 setSpeech(null);

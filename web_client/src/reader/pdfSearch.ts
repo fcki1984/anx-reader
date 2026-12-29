@@ -1,3 +1,18 @@
+import type { OcrPage } from './PdfOcr';
+
+export const ocrText = (page?: OcrPage) => page?.lines.map((line) => line.text).join('\n') ?? '';
+
+/** Only a nonempty whole-page edit can supersede usable native text.
+ * Keep crop offsets separate from the page read aloud or shown in reflow. */
+export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage) {
+  const full = edit && !edit.partial && ocrText(edit).trim()
+    ? edit
+    : !native.trim() && machine && !machine.partial && ocrText(machine).trim() ? machine : undefined;
+  const crop = edit?.partial ? edit : !edit && machine?.partial ? machine : undefined;
+  const text = full ? ocrText(full) : native;
+  return { text, full, crop, search: crop && ocrText(crop).trim() ? text + '\n' + ocrText(crop) : text };
+}
+
 type Hit = { pageNumber: number; snippet: string; snippetOffset: number; matchIndex: number };
 export type PdfSearch = { hits: Hit[]; failed: number[]; attempted: number };
 export const emptySearch: PdfSearch = { hits: [], failed: [], attempted: 0 };

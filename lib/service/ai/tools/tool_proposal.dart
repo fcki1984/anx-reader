@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
+import 'package:anx_sync_core/anx_sync_core.dart' show FolderOrder;
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -113,7 +115,7 @@ class ToolProposal {
   Future<String> _snapshot(Transaction txn,
       {List<String>? targets, void Function(String)? note}) async {
     final rows = <Object>[];
-    Future<void> book(Map b) async {
+    Future<String> book(Map b) async {
       final result = await txn.query(BookDao.table,
           columns: [
             'id',
@@ -139,6 +141,9 @@ class ToolProposal {
       targets?.add(
           "${row['title']} · ${row['author']} (#${row['id']})\n${row['file_path']}");
       rows.add(row);
+      return (row['file_path'] as String).toLowerCase().endsWith('.cbz')
+          ? 'comic'
+          : 'book';
     }
 
     switch (name) {
@@ -156,6 +161,7 @@ class ToolProposal {
         }
         targets?.add("${plan['chapter']} · ${plan['cfi']}");
       case 'bookshelf_organize':
+        final names = <String>{};
         for (final g in plan['groups']) {
           final current = await txn
               .query('tb_groups', where: 'id = ?', whereArgs: [g['groupId']]);
@@ -168,10 +174,33 @@ class ToolProposal {
           }
           targets?.add(
               "${g['currentName'] ?? ''} → ${g['proposedName'] ?? g['currentName'] ?? 'New group'} (#${g['groupId']})");
+          final name =
+              (g['proposedName'] ?? g['currentName'] ?? 'New group') as String;
+          if (!names.add(name.toLowerCase().trim()))
+            throw StateError('Duplicate group.');
+          await FolderScope.checkName(txn, name,
+              except: g['groupId'] as int,
+              parent: current.firstOrNull?['parent_id'] as int?);
           rows.add(current);
-          for (final b in g['books']) {
-            await book(b);
+          final owner = g['createNew'] == true
+              ? null
+              : await FolderScope.owner(txn, g['groupId'] as int);
+          if (owner == null && g['createNew'] != true)
+            throw StateError('Unassigned folder.');
+          if (owner == 'mixed' && name.trim() != g['currentName']) {
+            if (g['sharedFolder'] != true)
+              throw StateError('Shared folder changed.');
           }
+          final shelves = <String>{};
+          for (final b in g['books']) {
+            final shelf = await book(b);
+            shelves.add(shelf);
+            if (owner != null && !FolderOrder.accepts(owner, shelf))
+              throw StateError('Wrong shelf.');
+          }
+          if (g['createNew'] == true && shelves.length != 1)
+            throw StateError('Choose one shelf.');
+          rows.add([owner ?? shelves.single]);
         }
         for (final b in plan['ungroupedBooks']) {
           await book(b);
@@ -179,7 +208,13 @@ class ToolProposal {
         for (final id in plan['cleanupGroupIds']) {
           final group =
               await txn.query('tb_groups', where: 'id = ?', whereArgs: [id]);
-          if (group.isEmpty) throw StateError('Missing group.');
+          final owner = await FolderScope.owner(txn, id as int);
+          if (group.isEmpty || owner == null)
+            throw StateError('Missing group.');
+          if (owner == 'mixed' &&
+              !(plan['sharedCleanupIds'] as List? ?? const []).contains(id)) {
+            throw StateError('Shared folder changed.');
+          }
           targets?.add("− ${group.single['name']} (#$id)");
           rows.add(group);
           rows.add(await txn.query(BookDao.table,

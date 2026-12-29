@@ -1,5 +1,5 @@
 import { notify } from '../components/Notifications';
-import { allowBookScripts } from '../reader/BookScriptSetting';
+import { useBookExercises } from '../reader/BookScriptSetting';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { SemanticBookSearch } from '../components/SemanticIndex';
@@ -18,7 +18,9 @@ import { toFoliateAnnotations, useEpubAnnotations } from '../reader/useEpubAnnot
 import { notePassage, stagePassage, type NoteReference } from '../reader/noteReference';
 import { usePendingThoughts } from '../reader/usePendingThoughts';
 import { displayEdits } from '../reader/displayRules';
-import type { DisplayRule } from '../reader/replaceNodes';
+import { useReaderRules } from '../reader/useReaderRules';
+import { BookOpening, rememberOpenedBook } from '../reader/bookFile';
+import { frameStarted, OpeningStatus } from '../reader/OpeningStatus';
 import { useResolvedProgress } from '../reader/useResolvedProgress';
 import { useReadingClock } from '../reader/useReadingClock';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -56,7 +58,7 @@ import { ReferencePane, ReferencePicker } from '../reader/ReferencePane';
 import { availableEpub, sameEdition } from '../reader/referencePosition';
 import { useEpubLocation } from '../reader/useEpubLocation';
 import { outlineTree, type Outline } from '../reader/epubOutline';
-import { api, bookFileUrl, libraryStorageKey, outbox } from '../api/client';
+import { ApiError, api, bookFileUrl, libraryStorageKey, outbox } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { ComicReaderView } from '../reader/ComicReaderView';
@@ -84,6 +86,8 @@ type SidePanel = 'none' | 'toc' | 'notes' | 'search' | 'style' | 'thought' | 'ai
 
 const PdfReaderView = onDemand(() => import('../reader/PdfReaderView').then((m) => m.PdfReaderView), 'PDF 阅读器');
 
+type RetryTarget = { version?: string | null; cfi?: string; recovery?: 'start' | 'saved' };
+
 export function ReaderPage() {
   const { bookKey: rawKey } = useParams();
   const [searchParams] = useSearchParams();
@@ -91,6 +95,24 @@ export function ReaderPage() {
   const initialCfiParam = searchParams.get('cfi');
   const exit = useReaderExit();
 
+  // Remount the opening attempt on retry, including fresh metadata. Keep
+  // a deliberate in-session anchor only while retrying the same edition.
+  const [retry, setRetry] = useState<RetryTarget & { attempt: number; key: string }>();
+  const again = (target?: RetryTarget) =>
+    setRetry((old) => ({ ...target, attempt: (old?.attempt ?? 0) + 1, key: bookKey }));
+  return <ReaderAttempt key={JSON.stringify([bookKey, retry?.attempt])} bookKey={bookKey}
+    initialCfiParam={initialCfiParam} expectedVersion={searchParams.get('sha')} exit={exit}
+    again={again} retry={retry?.key === bookKey ? retry : undefined} />;
+}
+
+function ReaderAttempt({ bookKey, initialCfiParam, expectedVersion, exit, again, retry }: {
+  bookKey: string;
+  initialCfiParam: string | null;
+  expectedVersion: string | null;
+  exit: ReturnType<typeof useReaderExit>;
+  again: (target?: RetryTarget) => void;
+  retry?: RetryTarget;
+}) {
   const bookQuery = useQuery({
     queryKey: ['book', bookKey],
     queryFn: () => api.getBook(bookKey),
@@ -99,55 +121,51 @@ export function ReaderPage() {
     refetchOnMount: 'always',
   });
 
-  const loading = bookQuery.isLoading || (!bookQuery.isFetchedAfterMount && bookQuery.isFetching);
-  const book = bookQuery.data;
-  const expectedVersion = searchParams.get('sha');
+  const opening = useMemo(() => new BookOpening(bookKey, expectedVersion), [bookKey, expectedVersion]);
+  React.useLayoutEffect(opening.mount, [opening]);
+  const confirmed = useRef(false);
+  const error = bookQuery.error;
+  // A transient gateway page cannot revoke an already confirmed reader.
+  // A cold open still waits for a successful, current metadata response.
+  const denied = error instanceof ApiError && (
+    (error.status === 401 && error.code === 'unauthorized') ||
+    (error.status === 403 && ['denied', 'forbidden'].includes(error.code)) ||
+    (error.status === 404 && error.code === 'book_not_found') ||
+    (error.status === 409 && ['library_changed', 'device_changed', 'source_changed', 'book_changed'].includes(error.code))
+  );
+  const loading = !confirmed.current && bookQuery.isFetching;
+  const book = !denied && (confirmed.current || (bookQuery.isFetchedAfterMount && bookQuery.isSuccess))
+    && bookQuery.data?.bookKey === bookKey ? bookQuery.data : undefined;
   const readable = !loading && !!book?.hasFile && !book.isDeleted &&
     (!expectedVersion || expectedVersion === book.fileSha256);
+  React.useLayoutEffect(() => {
+    if (loading) return;
+    if (book) confirmed.current = true;
+    if (readable && book) opening.prepare(book);
+    else opening.drop();
+  }, [opening, loading, readable, book?.fileSha256, book?.filePath, book?.format, book?.fileSizeBytes]);
   React.useLayoutEffect(() => {
     if (readable && book) return outbox.trackReading(bookKey, book);
     // Keep the original cursor over background refreshes of the same edition.
   }, [bookKey, readable, book?.fileSha256]);
-  if (loading) {
-    return (
-      <div className="anx-surface flex h-full items-center justify-center text-[14px] opacity-70">
-        正在加载书籍信息…
-      </div>
-    );
-  }
-
-  if (!book) {
-    return (
-      <div className="anx-surface flex h-full flex-col items-center justify-center gap-3">
-        <div className="font-semibold text-[16px]">未找到该书籍</div>
-        <button
-          type="button"
-          onClick={exit.leave}
-          className="rounded-xl px-4 py-2 text-[13.5px] font-medium"
-          style={{
-            backgroundColor: 'var(--anx-primary)',
-            color: 'var(--anx-on-primary)',
-          }}
-        >
-          {exit.label}
-        </button>
-      </div>
-    );
+  if (loading || !book) {
+    const failure = denied ? '未找到书籍或已失去访问权限，请核对当前书库。' :
+      '未能获取最新书籍信息，请检查连接后重试。';
+    return <div className="anx-surface relative h-full">
+      <OpeningStatus stage="正在加载书籍信息…" error={loading ? null : failure}
+        retry={() => again(retry)} exit={exit} />
+    </div>;
   }
 
   if ((expectedVersion && expectedVersion !== book.fileSha256) || !book.hasFile || book.isDeleted) {
-    return (
-      <div role="alert" className="anx-surface grid h-full place-content-center gap-4 p-5 text-center">
-        {book.isDeleted
-          ? '这本书已移至回收站。'
-          : !book.hasFile
-            ? '云库中缺少这本书的原件。'
-            : '原件版本已变化，无法按原引文定位。'}
-        <button className="rounded-xl bg-[var(--anx-primary-container)] p-3" onClick={exit.leave}>
-          {exit.label}
-        </button>
-      </div>
-    );
+    const failure = book.isDeleted
+      ? '这本书已移至回收站。'
+      : !book.hasFile
+        ? '云库中缺少这本书的原件。'
+        : '原件版本已变化，无法按原引文定位。';
+    return <div className="anx-surface relative h-full">
+      <OpeningStatus stage="" error={failure} retry={() => again(retry)} exit={exit} />
+    </div>;
   }
   const fmt = book.format.toLowerCase();
   if (fmt === 'pdf') {
@@ -169,20 +187,30 @@ export function ReaderPage() {
       />
     );
   }
+  const target = retry?.version === book.fileSha256 ? retry : undefined;
   return (
     <EpubReaderView
-      key={bookKey + ':' + book.fileSha256}
+      key={JSON.stringify([bookKey, book.filePath, book.fileSha256])}
       book={book}
-      initialCfiParam={initialCfiParam}
+      opening={opening}
+      retry={again}
+      initialCfiParam={target?.recovery ? null : target?.cfi || initialCfiParam}
+      recovery={target?.recovery}
     />
   );
 }
 
 function EpubReaderView({
   book,
+  opening,
+  retry,
+  recovery,
   initialCfiParam,
 }: {
   book: CloudBook;
+  opening: BookOpening;
+  retry: (target: RetryTarget) => void;
+  recovery?: RetryTarget['recovery'];
   initialCfiParam: string | null;
 }) {
   const bookKey = book.bookKey;
@@ -224,7 +252,7 @@ function EpubReaderView({
   const [ruleTarget, setRuleTarget] = useState<string>();
   const [ruleParams, setRuleParams] = useSearchParams();
   const [reload, setReload] = useState(0);
-  const [referenceReload, setReferenceReload] = useState(0);
+  const [stage, setStage] = useState('正在加载阅读器…');
   // A reply to a previous frame's replacement request must not satisfy a
   // request with the same sequence number in its newly loaded chapter.
   const frameToken = frameTokenRef.current + ':' + reload;
@@ -255,6 +283,12 @@ function EpubReaderView({
   const noteView = useBookNotesView();
   const [toc, setToc] = useState<TocItem[]>([]);
   const [pageReady, setPageReady] = useState(false);
+  const exercises = useBookExercises();
+  useEffect(() => {
+    if (!pageReady || !exercises || book.format.toLowerCase() !== 'epub') return;
+    void bridgeRef.current?.call('__anxEnableExercises')
+      .catch(() => setNotice('未能加载本书互动内容，仍可阅读原文。'));
+  }, [pageReady, exercises, book.format]);
   const [location, relocate] = useEpubLocation(bridgeRef, pageReady, outline, setNotice);
   // A reviewed proposal opens a saved rule. No activation or jump is implied.
   useEffect(() => {
@@ -270,7 +304,8 @@ function EpubReaderView({
     next.delete('rule');
     setRuleParams(next, { replace: true });
   }, [pageReady, ruleParams, setRuleParams, book.fileSha256]);
-  const [frameError, setFrameError] = useState<string | null>(null);
+  const [frameError, setFrameError] = useState<{ message: string; code?: string } | null>(null);
+  const returnToSaved = !!initialCfiParam && !!book.lastReadPosition && !reload;
   const [selection, setSelection] = useState<SelectionPayload | null>(null);
   const hasSelection = useRef(false);
   hasSelection.current = !!selection;
@@ -351,20 +386,8 @@ function EpubReaderView({
     enabled: Boolean(bookKey),
   });
 
-  const rules = useCallback(async () => {
-    try {
-      return (
-        await queryClient.fetchQuery({
-          queryKey: ['readingData', 'replacements'],
-          queryFn: () => api.listReadingData<DisplayRule>('replacements'),
-          staleTime: 60000,
-          retry: false,
-        })
-      ).items;
-    } catch {
-      return [];
-    }
-  }, [queryClient]);
+  const replacements = useReaderRules(bookKey);
+  const { rules } = replacements;
   const translate = useCallback(
     async (texts: string[]) => {
       const active = translationRef.current;
@@ -402,7 +425,8 @@ function EpubReaderView({
   // Keep the original reading anchor (including the other device's percentage)
   // separate from the range that fits this screen after each layout.
   const readingPosition = useRef<RelocatedPayload | null>(
-    book.lastReadPosition ? { cfi: book.lastReadPosition, percentage: book.readingPercentage } : null,
+    recovery !== 'start' && book.lastReadPosition
+      ? { cfi: book.lastReadPosition, percentage: book.readingPercentage } : null,
   );
   const lastSavedCfiRef = useRef(book.lastReadPosition);
   const restoring = useRef(false);
@@ -427,7 +451,8 @@ function EpubReaderView({
     [bookKey],
   );
 
-  const recordActivity = useReadingClock(bookKey, pageReady, flushProgress, narrating);
+  const readyToRead = pageReady && !frameError && !!location?.cfi;
+  const recordActivity = useReadingClock(bookKey, readyToRead, flushProgress, narrating);
   const rememberPosition = useCallback((loc: RelocatedPayload) => {
     if (restoring.current || !loc.cfi) return;
     recordActivity();
@@ -493,6 +518,8 @@ function EpubReaderView({
   }, [styleCfg.convertChineseMode, pageReady]);
 
   const fontUrl = readerFont.url;
+  const openingFont = useRef({ fontName: readerFont.name, fontPath: fontUrl });
+  openingFont.current = { fontName: readerFont.name, fontPath: fontUrl };
 
   // Keep foliate style synchronized without reloading iframe
   useEffect(() => {
@@ -508,9 +535,23 @@ function EpubReaderView({
     void bridgeRef.current.changeStyle(payload).catch(() => {});
   }, [readerStyleCfg, fontUrl, tokens.paper, tokens.ink, reduceMotion, tokens.isDark, prefs.eInk, pageReady]);
 
+  const [mountedRules, setMountedRules] = useState<string>();
+  React.useLayoutEffect(() => {
+    if (!replacements.ready || replacements.signature === mountedRules) return;
+    setMountedRules(replacements.signature);
+    if (mountedRules === undefined) return;
+    setPageReady(false);
+    setFrameError(null);
+    setStage('正在重新排版正文…');
+    setSelection(null);
+    setReadingFocus(false);
+    setShowTtsBar(false);
+    setReload((v) => v + 1);
+  }, [replacements.ready, replacements.signature, mountedRules]);
+
   // Compute initial reader-frame URL ONCE when book first loads (subsequent style changes use changeStyle)
   const initialFrameUrl = useMemo(() => {
-    if (!book || !book.hasFile) return null;
+    if (!book || !book.hasFile || mountedRules === undefined) return null;
     const initialStyle = toFoliateStylePayload(readerStyleCfg, {
       paper: tokens.paper,
       ink: tokens.ink,
@@ -520,34 +561,42 @@ function EpubReaderView({
     });
     return buildReaderFrameUrl({
       bookUrl: bookFileUrl(book),
+      hostFile: true,
+      replaceText: replacements.replaceText,
       initialCfi:
         (reload && (readingPosition.current ?? latestLocationRef.current)?.cfi) ||
-        (initialCfiParam?.startsWith('epubcfi(') ? initialCfiParam : book.lastReadPosition || ''),
+        (recovery === 'start' ? '' : initialCfiParam?.startsWith('epubcfi(') ? initialCfiParam : book.lastReadPosition || ''),
       frameToken,
       // CSS is sent after the frame is ready. Keep user text out of URL logs.
       stylePayload: { ...initialStyle, customCSS: '' },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book?.bookKey, book?.fileSha256, initialCfiParam, reload]);
+  }, [book?.bookKey, book?.fileSha256, initialCfiParam, recovery, reload, mountedRules]);
 
   const seekId = useRef(0);
   const seekSequence = useRef(0);
-  // Mount FoliateBridge
-  useEffect(() => {
+  // Attach before a warm iframe can ask for its validated file.
+  React.useLayoutEffect(() => {
     if (!initialFrameUrl) return;
     setFootnote(false);
     seekId.current = 0;
+    let loaded = false;
     const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameToken, {
-      onLoadEnd: ({ initialTarget }) => {
-        setPageReady(true);
-        if (book.format.toLowerCase() === 'epub' && allowBookScripts()) {
-          void bridge.call('__anxEnableExercises')
-            .catch(() => setNotice('未能加载本书互动内容，仍可阅读原文。'));
-        }
+      onOpenBookFile: async () => {
+        const result = await opening.take(book, () => openingFont.current);
         const passage = exit.passage;
-        if (!reload && initialTarget?.resolved && passage?.bookKey === bookKey &&
-            passage.cfi === initialCfiParam && passage.content)
-          void bridge.call('showBookPassage', passage.cfi, passage.content).catch(() => {});
+        // Verify a quoted range before accepting it. Keep the text out of
+        // request URLs and leave point bookmarks on their locator-only path.
+        if (result.file && !reload && passage?.bookKey === bookKey &&
+            passage.cfi === initialCfiParam && passage.cfi.includes(',') && passage.content)
+          return { ...result, expectedText: passage.content };
+        return result;
+      },
+      onOpeningStage: setStage,
+      onLoadEnd: ({ initialTarget }) => {
+        loaded = true;
+        rememberOpenedBook(book);
+        setPageReady(true);
         if (!reload && initialCfiParam?.startsWith('epubcfi(') && initialTarget?.resolved && latestLocationRef.current)
           rememberPosition({ ...latestLocationRef.current, cfi: initialCfiParam });
         if (
@@ -556,13 +605,13 @@ function EpubReaderView({
           !initialCfiParam.startsWith('epubcfi(') &&
           !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(initialCfiParam)
         )
-          void bridge.goToHref(initialCfiParam).catch(() => setFrameError('未能打开引文章节'));
+          void bridge.goToHref(initialCfiParam).catch(() => setFrameError({ message: '未能打开引文章节' }));
         setFrameError(null);
       },
       onBookHistory: setHistory,
       onSetToc: (items) => setToc(items),
       onReadingPosition: (loc) => {
-        if ((loc.seekId ?? 0) >= seekId.current) rememberPosition(loc);
+        if (loaded && (loc.seekId ?? 0) >= seekId.current) rememberPosition(loc);
       },
       onRelocated: (loc) => {
         if ((loc.seekId ?? 0) < seekId.current) return;
@@ -659,7 +708,11 @@ function EpubReaderView({
         else if (key === 'ArrowLeft') void bridge.prevPage();
         else if (key === 'Escape') closeLayer();
       },
-      onFrameError: ({ message }) => setFrameError(message),
+      onFrameError: (failure) => {
+        loaded = false;
+        opening.drop();
+        setFrameError(failure);
+      },
       onTranslateParallel: async (texts) => {
         if (!texts.length) return [];
         try {
@@ -688,7 +741,7 @@ function EpubReaderView({
       onParallelReturnTap: () => {
         setStacked(false);
       },
-      onReplaceChapterText: async (input) => displayEdits(input, await rules(), bookKey),
+      onReplaceChapterText: replacements.edit,
     });
     bridgeRef.current = bridge;
     return () => {
@@ -697,6 +750,8 @@ function EpubReaderView({
     };
   }, [
     initialFrameUrl,
+    opening,
+    mountedRules,
     frameToken,
     relocate,
     closeLayer,
@@ -742,18 +797,6 @@ function EpubReaderView({
     marks.rememberColor(hexColor);
     if (!automatic) closeSelection();
     void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-  };
-
-  const refreshRules = (target: string | null) => {
-    if (target === null || target === bookKey) {
-      setPageReady(false);
-      setSelection(null);
-      setReadingFocus(false);
-      setShowTtsBar(false);
-      setReload((v) => v + 1);
-    }
-    if (reference && (target === null || target === reference.bookKey))
-      setReferenceReload((v) => v + 1);
   };
 
   const openNoteReference = (target: CloudBook, passage: NoteReference) => {
@@ -1138,33 +1181,26 @@ function EpubReaderView({
         </div>
         {/* Foliate-js Same-Origin Iframe */}
         <div className="relative flex-1 overflow-hidden">
-          {!pageReady && !frameError && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-[14px] opacity-65">
-              正在排版打开书籍…
-            </div>
-          )}
-          {!pageReady && frameError && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="font-semibold text-[16px]">无法渲染此书籍</div>
-              <div className="text-[13px] opacity-75">{frameError}</div>
-              <button
-                type="button"
-                onClick={exit.leave}
-                className="rounded-xl px-4 py-2 text-[14px]"
-                style={{
-                  backgroundColor: 'var(--anx-primary)',
-                  color: 'var(--anx-on-primary)',
-                }}
-              >
-                {exit.label}
-              </button>
-            </div>
+          {!pageReady && (
+            <OpeningStatus key={frameToken} stage={initialFrameUrl ? stage : '正在读取替换规则…'} error={frameError?.message}
+              retry={() => retry({ version: book.fileSha256, recovery, cfi: reload ? readingPosition.current?.cfi : undefined })}
+              recovery={frameError?.code === 'ANX_POSITION_UNAVAILABLE' ? {
+                label: returnToSaved ? '返回原进度' : '从头打开',
+                open: () => retry({ version: book.fileSha256, recovery: returnToSaved ? 'saved' : 'start' }),
+              } : undefined}
+              exit={exit} />
           )}
           {initialFrameUrl && (
             <iframe
               ref={iframeRef}
               key={reload}
               src={initialFrameUrl}
+              onLoad={(event) => {
+                if (!frameStarted(event.currentTarget)) {
+                  opening.drop();
+                  setFrameError({ message: '未能加载阅读器，请检查连接后重试。' });
+                }
+              }}
               title={book?.title ?? 'Anx Reader'}
               className="h-full w-full border-0"
             />
@@ -1276,8 +1312,6 @@ function EpubReaderView({
             reference.fileSha256,
             source?.revision,
           ])}
-          ruleRevision={referenceReload}
-          onRefresh={refreshRules}
           sharedOutline={sameEdition(book, reference) ? (outline ?? null) : undefined}
           passage={source?.passage}
           onOpenReference={openNoteReference}
@@ -1289,7 +1323,6 @@ function EpubReaderView({
           }
           cfg={readerStyleCfg}
           fontUrl={fontUrl}
-          rules={rules}
           backRef={referenceBack}
           onActivity={recordActivity}
           onBack={closeLayer}
@@ -1526,7 +1559,6 @@ function EpubReaderView({
                   setOutline(next);
                   setSidePanel('toc');
                 }}
-                onRefresh={refreshRules}
               />
             </div>
           )}

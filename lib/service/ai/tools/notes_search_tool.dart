@@ -92,7 +92,7 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
     final query = readerIntent(context?.readerQuery);
     void check() {
       if (context == null) return;
-      if (!session.enabled.contains(name)) {
+      if (!context!.permits(name)) {
         throw StateError('Note access disabled.');
       }
       if (!session.allowNotesDigest &&

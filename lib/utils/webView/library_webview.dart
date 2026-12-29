@@ -186,9 +186,13 @@ bool webPageExited(ProcessFailedDetail failure) =>
     failure.kind == ProcessFailedKind.RENDER_PROCESS_EXITED;
 
 class WebViewInterrupted extends StatelessWidget {
-  const WebViewInterrupted({super.key, required this.onRetry});
+  const WebViewInterrupted(
+      {super.key, required this.onRetry, this.message, this.onBack, this.recovery});
 
   final VoidCallback onRetry;
+  final String? message;
+  final VoidCallback? onBack;
+  final Widget? recovery;
 
   @override
   Widget build(BuildContext context) {
@@ -197,13 +201,19 @@ class WebViewInterrupted extends StatelessWidget {
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(l.webPageInterrupted, textAlign: TextAlign.center),
+          Text(message ?? l.webPageInterrupted, textAlign: TextAlign.center),
           const SizedBox(height: 8),
           FilledButton.tonalIcon(
             onPressed: onRetry,
             icon: const Icon(Icons.refresh),
             label: Text(l.commonRetry),
           ),
+          if (recovery != null) recovery!,
+          if (onBack != null)
+            TextButton(
+              onPressed: onBack,
+              child: Text(MaterialLocalizations.of(context).backButtonTooltip),
+            ),
         ]),
       ),
     );

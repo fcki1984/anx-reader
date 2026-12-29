@@ -76,6 +76,13 @@ it('opens the six AI sections from settings and restores the list on return', as
     await click('返回');
     expect(scroller.scrollTop).toBe(320);
     expect(el.querySelector('h2')?.textContent).toBe('AI 设置');
+    for (const title of ['AI 会话管理', '伴读角色（系统提示词）', '记忆库', '技能管理', '对话显示']) {
+      await click(title);
+      expect(el.querySelector('h2')?.textContent).toBe(title);
+      await click('返回');
+      expect(el.querySelector('h2')?.textContent).toBe('AI 设置');
+      expect(scroller.scrollTop).toBe(320);
+    }
     await click('返回');
     expect(el.querySelector('h2')?.textContent).toBe('外观');
   } finally {

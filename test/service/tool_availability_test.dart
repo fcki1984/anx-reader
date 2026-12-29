@@ -28,6 +28,19 @@ void main() {
     await Prefs().initPrefs();
   });
 
+  test(
+      'a one-turn exclusion is distinct from missing context or a revoked chat grant',
+      () {
+    Prefs().enabledAiToolIds = ['notes_search', 'current_book_toc'];
+    final answer = toolAvailabilityForTurn(
+        'Which tools are available?', [], 'old',
+        allowedIds: {'current_book_toc'})!;
+    final state = jsonDecode(answer.substring(answer.indexOf('{')));
+    expect(state['disabledThisTurn'], ['notes_search']);
+    expect(state['enabledButContextMissing'], ['current_book_toc']);
+    expect(state['disabledInChat'], isEmpty);
+  });
+
   test('status questions exclude quoted instructions and actual tasks', () {
     for (final query in [
       '你有哪些工具？',
@@ -116,6 +129,8 @@ void main() {
       return jsonDecode(hint.substring(hint.indexOf('{')));
     }
 
+    // Isolate the ordinary tool registry from the independent skill catalog.
+    Prefs().useReadingSkills = false;
     const query = '是否发现替换规则工具';
     Prefs().enabledAiToolIds = [];
     expect((await ask(query))['disabledGlobally'], contains('cleanup_rule'));

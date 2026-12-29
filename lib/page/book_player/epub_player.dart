@@ -103,6 +103,8 @@ class EpubPlayer extends ConsumerStatefulWidget {
   ConsumerState<EpubPlayer> createState() => EpubPlayerState();
 }
 
+enum _OpeningError { position, book }
+
 class EpubPlayerState extends ConsumerState<EpubPlayer> {
   EpubWebViewController webViewController = const DetachedEpubController();
   late ContextMenu contextMenu;
@@ -129,23 +131,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   int _displayRevision = 0;
   bool _hasDisplayed = false;
   bool _rendererLost = false;
-  bool _bookScripts = false;
-  bool get bookScripts => _bookScripts && !widget.reference;
+  _OpeningError? _openingError;
+  // Only for this reader instance. An empty override explicitly opens page
+  // one, while the saved book cursor remains untouched until a real turn.
+  String? _recoveryCfi;
+  late final bool _enableExercises;
   bool fixedLayout = false;
   bool chapterNavigation = false;
-
-  void setBookScripts(bool allow) {
-    if (!mounted ||
-        !_pageReady ||
-        widget.reference ||
-        _bookScripts == allow ||
-        !book.filePath.toLowerCase().endsWith('.epub')) return;
-    removeOverlay();
-    setState(() {
-      _bookScripts = allow;
-      _reloadAtCurrentPosition();
-    });
-  }
 
   void _reloadAtCurrentPosition() {
     webViewController = const DetachedEpubController();
@@ -159,12 +151,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _resetSeek();
   }
 
-  void _onRendererLost(int revision) {
+  void _onRendererLost(int revision, {_OpeningError? openingError}) {
     if (!mounted || revision != _displayRevision || _rendererLost) return;
     pageInput.cancel();
     _narration?.clear();
     setState(() {
       _rendererLost = true;
+      _openingError = openingError;
       _reloadAtCurrentPosition();
       _selectionClearLocked = false;
       _selection = null;
@@ -1155,6 +1148,18 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           widget.updateParent();
         });
     listen(
+        handlerName: 'onOpeningError',
+        callback: (args) {
+          if (_pageReady) return;
+          final error = args.firstOrNull;
+          final missingPosition =
+              error is Map && error['code'] == 'ANX_POSITION_UNAVAILABLE';
+          _onRendererLost(_displayRevision,
+              openingError: missingPosition
+                  ? _OpeningError.position
+                  : _OpeningError.book);
+        });
+    listen(
         handlerName: 'onLoadEnd',
         callback: (args) async {
           if (!mounted || controller != webViewController) return;
@@ -1168,7 +1173,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             chapterNavigation = capabilities['chapterNavigation'] == true;
             // Publish readiness only after the verified handoff is persisted.
             // A style reload has no quoted text and cannot promote a preview.
-            if (widget.resumeAtCfi && !widget.reference && !_hasDisplayed) {
+            if (widget.resumeAtCfi &&
+                _recoveryCfi == null &&
+                !widget.reference &&
+                !_hasDisplayed) {
               final target = capabilities['initialTarget'];
               if (widget.cfi == null) {
                 // A comparison pane was promoted to the main reading view.
@@ -1182,6 +1190,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
               }
               if (!mounted || controller != webViewController) return;
             }
+          }
+          if (_enableExercises && !widget.reference) {
+            // Only this primary reader has a host capable of granting access.
+            // Imports, indexing and references never send this command.
+            controller.execute('window.__anxEnableExercises()').ignore();
           }
           _applyTranslationMode();
           _hasDisplayed = true;
@@ -1614,6 +1627,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   @override
   void initState() {
     book = widget.book;
+    _enableExercises = (AnxPlatform.isAndroid || AnxPlatform.isWindows) &&
+        !widget.reference &&
+        book.filePath.toLowerCase().endsWith('.epub') &&
+        Prefs().epubIsolatedExercises;
     if (widget.cfi == null && book.lastReadPosition.isNotEmpty) {
       percentage = book.readingPercentage;
     }
@@ -1670,12 +1687,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   void _recordOpen() {
     if (_opened ||
         widget.reference ||
-        widget.cfi != null ||
-        widget.resumeAtCfi ||
+        (_recoveryCfi == null && (widget.cfi != null || widget.resumeAtCfi)) ||
         cfi.isEmpty) {
       return;
     }
     _opened = true;
+    if (_recoveryCfi != null) {
+      // Reopening is a visit, not permission to overwrite the previous
+      // position or relabel that position with the first chapter's title.
+      _lastWrite = _touchBook();
+      return;
+    }
     _readingChapter = chapterTitle;
     if (book.lastReadPosition.isEmpty) {
       // A one-page book may be finished without a single page turn.
@@ -1688,7 +1710,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   Future<void> _touchBook() async {
     final now = DateTime.now();
     if (!await bookDao.recordReadingOpen(book, now)) return;
-    book.updateTime = now;
     if (mounted) ref.read(bookListProvider.notifier).scheduleProgressRefresh();
   }
 
@@ -1698,7 +1719,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     if (widget.reference ||
         _checkingPassage ||
         position.isEmpty ||
-        (widget.cfi != null && !_resumeTargetAccepted)) {
+        (widget.cfi != null && _recoveryCfi == null && !_resumeTargetAccepted)) {
       return;
     }
     _opened = true;
@@ -1723,6 +1744,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     book.lastReadPosition = position;
     book.readingPercentage = fraction;
     book.updateTime = now;
+    book.lastReadAt = now;
 
     if (mounted) {
       ref.read(bookListProvider.notifier).scheduleProgressRefresh();
@@ -1764,6 +1786,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   InAppWebViewSettings initialSettings = InAppWebViewSettings(
+    pluginScriptsForMainFrameOnly: true,
+    javaScriptBridgeForMainFrameOnly: true,
+    javaScriptHandlersForMainFrameOnly: true,
     supportZoom: false,
     transparentBackground: true,
     isInspectable: kDebugMode,
@@ -2011,9 +2036,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       url,
       initialCfi,
       navigationInset: _navigationInset,
-      initialTargetText: _hasDisplayed ? null : widget.initialTargetText,
+      initialTargetText:
+          _hasDisplayed || _recoveryCfi != null ? null : widget.initialTargetText,
       replaceText: _rules.any((r) => !r.translation),
-      allowBookScripts: bookScripts,
       reduceMotion: _reduceMotion,
       backgroundColor: backgroundColor,
       textColor: textColor,
@@ -2057,8 +2082,38 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   @override
   Widget build(BuildContext context) {
     if (_rendererLost) {
+      final strings = L10n.of(context);
+      final resume = !_hasDisplayed &&
+          _recoveryCfi == null &&
+          !widget.reference &&
+          widget.cfi != null &&
+          book.lastReadPosition.isNotEmpty;
       return Scaffold(
         body: WebViewInterrupted(
+          message: switch (_openingError) {
+            _OpeningError.position => strings.readerPositionUnavailable,
+            _OpeningError.book => strings.readerOpenFailed,
+            null => null,
+          },
+          recovery: _openingError != _OpeningError.position ? null : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: () => setState(() {
+                  _recoveryCfi = resume ? book.lastReadPosition : '';
+                  cfi = '';
+                  _rendererLost = false;
+                }),
+                child: Text(resume
+                    ? strings.readerReturnToSaved
+                    : strings.readerOpenFromStart),
+              ),
+              if (!widget.reference)
+                Text(strings.readerRecoveryNotice, textAlign: TextAlign.center),
+            ],
+          ),
+          onBack:
+              widget.reference ? null : () => Navigator.of(context).maybePop(),
           onRetry: () => setState(() => _rendererLost = false),
         ),
       );
@@ -2068,7 +2123,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     String url = _registeredBookHandle!.url;
     String initialCfi = _hasDisplayed && cfi.isNotEmpty
         ? cfi
-        : widget.cfi ?? widget.book.lastReadPosition;
+        : _recoveryCfi ?? widget.cfi ?? widget.book.lastReadPosition;
 
     final historyVisible = !focusedReading && showHistory;
     return Listener(

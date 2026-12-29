@@ -132,7 +132,7 @@ export class View extends HTMLElement {
     this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
     this.renderer.addEventListener('create-overlayer', e =>
       e.detail.attach(this.#createOverlayer(e.detail)))
-    this.renderer.open(book)
+    this.renderer.open(book, this.language)
     this.#root.append(this.renderer)
 
     if (book.sections.some(section => section.mediaOverlay)) {
@@ -185,29 +185,44 @@ export class View extends HTMLElement {
       ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
   }
   async init({ lastLocation, showTextStart, expectedText }) {
-    if (lastLocation && expectedText != null) {
-      // A citation must use the same text check and visible selection as
-      // an in-book jump. Never persist the fallback page after a failed match.
-      // The incoming platform view may still be 0 × 0 while the old reader
-      // is closing. Laying out a citation then can lose the first relocation.
-      const request = this.#passageRequest
-      const renderer = this.renderer
-      for (let frame = 0; frame < 90 && (!renderer.clientWidth || !renderer.clientHeight); frame++) {
-        await new Promise(resolve => requestAnimationFrame(resolve))
-        if (renderer !== this.renderer || request !== this.#passageRequest) return { resolved: false }
+    // The incoming platform view may still be 0 × 0 while the old reader
+    // is closing. Wait for a layout before verifying the first relocation.
+    const request = this.#passageRequest
+    const renderer = this.renderer
+    for (let frame = 0; frame < 90 && (!renderer.clientWidth || !renderer.clientHeight); frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      if (renderer !== this.renderer || request !== this.#passageRequest) return { resolved: false }
+    }
+    if (lastLocation) {
+      if (expectedText != null) {
+        // Citations separately check the quoted text and may show a fallback
+        // page without persisting it when the text no longer matches.
+        const matched = await this.showBookPassage(lastLocation, expectedText)
+        if (matched) return this.verifiedLocation(this.resolveNavigation(lastLocation)?.index)
+        if (!this.lastLocation) await this.goTo(0)
+        return { resolved: false }
       }
-      const resolved = await this.showBookPassage(lastLocation, expectedText)
-      if (resolved) return this.verifiedLocation(this.resolveNavigation(lastLocation)?.index)
-      if (!this.lastLocation) await this.goTo(0)
-      return { resolved: false }
+      const unavailable = () => Object.assign(new Error('Cannot restore reading position'), {
+        code: 'ANX_POSITION_UNAVAILABLE',
+      })
+      const target = await this.resolveNavigation(lastLocation)
+      if (target && await renderer.goTo(target) !== false) {
+        const location = await this.verifiedLocation(target.index)
+        const page = renderer.getContents().find(page => page.index === target.index)
+        if (location.resolved && page?.doc?.body) {
+          // The fixed-layout renderer selects a whole page and ignores the
+          // CFI anchor. Validate any supplied node in that page separately.
+          if (this.isFixedLayout && CFI.isCFI.test(lastLocation) && target.anchor) {
+            try { target.anchor(page.doc) }
+            catch { throw unavailable() }
+          }
+          this.history.pushState(lastLocation)
+          return location
+        }
+      }
+      throw unavailable()
     }
-    const resolved = lastLocation ? this.resolveNavigation(lastLocation) : null
-    if (resolved) {
-      await this.renderer.goTo(resolved)
-      this.history.pushState(lastLocation)
-      return this.verifiedLocation()
-    }
-    else if (showTextStart) await this.goToTextStart()
+    if (showTextStart) await this.goToTextStart()
     else {
       this.history.pushState(0)
       await this.next()
@@ -499,7 +514,8 @@ export class View extends HTMLElement {
     else {
       const parts = CFI.parse(cfi)
       const index = CFI.fake.toIndex((parts.parent ?? parts).shift())
-      const anchor = doc => CFI.toRange(doc, parts)
+      // A section-only CFI, as saved by fixed layout, has no local path.
+      const anchor = parts.length === 0 ? undefined : doc => CFI.toRange(doc, parts)
       return { index, anchor }
     }
   }
@@ -520,7 +536,7 @@ export class View extends HTMLElement {
   async goTo(target) {
     const resolved = this.resolveNavigation(target)
     try {
-      await this.renderer.goTo(resolved)
+      if (await this.renderer.goTo(resolved) === false) return
       this.history.pushState(target)
       return resolved
     } catch (e) {
@@ -594,7 +610,7 @@ export class View extends HTMLElement {
   async select(target) {
     try {
       const obj = await this.resolveNavigation(target)
-      await this.renderer.goTo({ ...obj, select: true })
+      if (await this.renderer.goTo({ ...obj, select: true }) === false) return
       this.history.pushState(target)
     } catch (e) {
       console.error(e)

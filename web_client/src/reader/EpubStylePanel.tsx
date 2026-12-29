@@ -93,6 +93,18 @@ function MarkDefaults() {
   );
 }
 
+function curlHint(eInk: boolean, reduceMotion: boolean, writingMode: string) {
+  if (eInk) return '墨水屏模式下使用无动画翻页。';
+  if (reduceMotion) return '已开启减少动态效果，当前使用无动画翻页。';
+  if (writingMode.startsWith('vertical')) return '竖排阅读时使用平移翻页。';
+  if (
+    typeof document.startViewTransition !== 'function' ||
+    !globalThis.CSS?.supports?.('view-transition-name', 'foliate-fold')
+  )
+    return '当前浏览器不支持仿真，已改用平移翻页。';
+  return '仿真适用于横排分页。竖排或浏览器无法显示折页时，自动改用平移。';
+}
+
 export function EpubStylePanel() {
   const style = useEpubStyle();
   return <StyleControls style={style} />;
@@ -110,7 +122,7 @@ export function StyleControls({
   onRetryFont?: () => void;
 }) {
   const { cfg, change, fontOptions, fontError, images, error, loaded, flush } = style;
-  const { tokens, prefs } = useAnxTheme();
+  const { tokens, prefs, reduceMotion } = useAnxTheme();
   const client = useQueryClient();
   const [message, setMessage] = useState('');
   const themes = useQuery({ queryKey: ['themes'], queryFn: api.listThemes });
@@ -320,6 +332,11 @@ export function StyleControls({
               </button>
             ))}
           </div>
+          {cfg.pageTurnStyle === 'curl' && (
+            <p className="text-sm opacity-80" role="status">
+              {curlHint(prefs.eInk, reduceMotion, cfg.writingMode)}
+            </p>
+          )}
           <div className="flex gap-2">
             <select
               aria-label="阅读字体"

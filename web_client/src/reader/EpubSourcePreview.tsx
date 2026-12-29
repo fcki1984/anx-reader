@@ -1,15 +1,9 @@
 import { useState, type Ref } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../api/client';
 import type { CloudBook } from '../api/types';
 import type { NoteReference } from './noteReference';
 import { ReferencePane, ReferencePicker } from './ReferencePane';
-import type { DisplayRule } from './replaceNodes';
 import { useEpubStyle } from './useEpubStyle';
-
-async function replacements() {
-  return (await api.listReadingData<DisplayRule>('replacements').catch(() => ({ items: [] }))).items;
-}
 
 // Keep the PDF reader and its discussion mounted behind this reference.
 export function EpubSourcePreview({
@@ -41,7 +35,6 @@ export function EpubSourcePreview({
         fallback={source.book.lastReadPosition}
         cfg={cfg}
         fontUrl=""
-        rules={replacements}
         backRef={backRef}
         onActivity={onActivity}
         onBack={onBack}

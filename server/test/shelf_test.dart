@@ -44,6 +44,318 @@ void main() {
     await dir.delete(recursive: true);
   });
   test(
+      'shelf assignment survives emptying and prevents cross-shelf moves, imports, and duplicate names',
+      () async {
+    await seedShelf(app, count: 2);
+    final db = app.db, a = comicKey(1), b = comicKey(2);
+    final source = db.getBook(a)!.record.groupKey;
+    final bookFolder =
+        data(await send('POST', 'groups', {'name': 'Atlas', 'shelf': 'book'}));
+    final series = data(
+        await send('POST', 'groups', {'name': 'Volumes', 'shelf': 'comic'}));
+    final legacy = data(await send('POST', 'groups', {'name': 'Legacy'}));
+    expect(legacy['shelf'], isNull);
+    final duplicate =
+        await send('POST', 'groups', {'name': '  ATLAS ', 'shelf': 'comic'});
+    expect(duplicate.statusCode, 409);
+    expect(data(duplicate)['error'], 'duplicate_folder_book');
+    final rename = await send('PATCH', 'groups/${series['groupKey']}',
+        {'name': 'atlas', 'hlc': series['hlc']});
+    expect(data(rename)['error'], 'duplicate_folder_book');
+    for (final target in [bookFolder, legacy]) {
+      final move =
+          await send('PATCH', 'books/$a', {'groupKey': target['groupKey']});
+      expect(move.statusCode, 409);
+      final upload = await http.post(
+          url('books/import?groupKey=${target['groupKey']}'),
+          headers: {...headers, 'x-filename': 'new.cbz'},
+          body: comic(99));
+      expect(upload.statusCode, 409);
+      expect(db.getBook(comicKey(99)), isNull);
+    }
+    final claimed = data(await send('PATCH', 'groups/${legacy['groupKey']}',
+        {'shelf': 'comic', 'hlc': legacy['hlc']}));
+    expect(claimed['shelf'], 'comic');
+    expect(
+        (await send('PATCH', 'groups/${legacy['groupKey']}',
+                {'shelf': 'book', 'hlc': claimed['hlc']}))
+            .statusCode,
+        409);
+    final invalid = await send('POST', 'groups', {
+      'name': 'No capture',
+      'shelf': 'book',
+      'books': {a: db.getBook(a)!.record.metaHlc.encode()},
+    });
+    expect(invalid.statusCode, 409);
+    expect(db.getBook(a)!.record.groupKey, source);
+    for (final key in [a, b]) {
+      expect(
+          (await send('PATCH', 'books/$key', {'groupKey': claimed['groupKey']}))
+              .statusCode,
+          200);
+    }
+    expect(db.listBooks(groupKey: source), isEmpty);
+    expect(db.groupShelf(source), 'comic');
+    expect(db.groupShelf(bookFolder['groupKey']), 'book');
+    expect(db.getBook(a)!.record.lastReadPosition, 'cbz:1:3:5:0');
+    final oldKey = db.getBook(a)!.record;
+    final oldSeq = db.latestSeq;
+    final wrongPush = await send('POST', 'sync/push', {
+      'books': [
+        oldKey
+            .copyWith(
+                groupKey: bookFolder['groupKey'],
+                metaHlc: db.nextServerHlc(observe: oldKey.metaHlc))
+            .toJson()
+      ],
+    });
+    expect(wrongPush.statusCode, 409);
+    expect(db.latestSeq, oldSeq);
+    final collision = await send('POST', 'sync/push', {
+      'groups': [
+        {
+          ...bookFolder,
+          'shelf': 'comic',
+          'newGroup': true,
+          'createTimeIso': '2020-01-01'
+        }
+      ],
+    });
+    expect(collision.statusCode, 409);
+    expect(data(collision)['error'], 'duplicate_folder_book');
+    expect(data(collision)['name'], 'Atlas');
+    final staleDelete = await send('POST', 'sync/push', {
+      'groups': [
+        {...bookFolder, 'isDeleted': true, 'createTimeIso': '2020-01-01'}
+      ],
+    });
+    expect(staleDelete.statusCode, 200);
+    expect(data(staleDelete)['retainedGroups'], [bookFolder]);
+    expect(db.latestSeq, oldSeq);
+    expect(db.getBook(a)!.record.groupKey, claimed['groupKey']);
+  });
+
+  test('shelf replacement requires the original version and effective moves',
+      () async {
+    await seedShelf(app, count: 2);
+    final db = app.db, x = comicKey(1), y = comicKey(2);
+    final original = data(await send('POST', 'groups', {
+      'name': 'Atlas',
+      'shelf': 'comic',
+      'books': {x: db.getBook(x)!.record.metaHlc.encode()},
+    }));
+    final key = original['groupKey'] as String;
+    final replacement = {
+      ...original,
+      'baseGroupHlc': original['hlc'],
+      'baseGroupCreated': original['createTimeIso'],
+      'baseShelf': original['shelf'],
+      'baseGroupMembers': [x],
+      'hlc': db.nextServerHlc().encode(),
+      'createTimeIso': DateTime.now().toUtc().toIso8601String(),
+      'shelf': 'book',
+    };
+    final old = db.getBook(x)!.record;
+    final leave = old
+        .copyWith(
+            groupKey: 'group:root',
+            metaHlc: db.nextServerHlc(observe: old.metaHlc))
+        .toJson();
+    final other = db.getBook(y)!.record;
+    final enter = other
+        .copyWith(
+            groupKey: key, metaHlc: db.nextServerHlc(observe: other.metaHlc))
+        .toJson();
+    final seq = db.latestSeq;
+    Future<http.Response> attempt(Map change, List books) =>
+        send('POST', 'sync/push', {
+          'groups': [
+            {...replacement, ...change}
+          ],
+          'books': books,
+        });
+    for (final change in [
+      {'createTimeIso': original['createTimeIso']},
+      {'baseGroupCreated': null},
+      {'baseGroupHlc': null},
+      {'baseShelf': 'book'},
+      {'baseGroupMembers': []},
+      {'hlc': original['hlc']},
+      {'newGroup': true},
+    ]) {
+      expect((await attempt(change, [leave])).statusCode, 409,
+          reason: change.toString());
+    }
+    for (final books in [
+      [],
+      [
+        {...leave, 'metaHlc': old.metaHlc.encode()}
+      ],
+      [leave, enter],
+    ]) {
+      expect((await attempt({}, books)).statusCode, 409);
+    }
+    expect(db.latestSeq, seq);
+    expect(db.getBook(x)!.record.groupKey, key);
+    expect(db.getBook(y)!.record.groupKey, other.groupKey);
+    expect(db.listGroups().singleWhere((g) => g.groupKey == key).toJson(),
+        original);
+    expect((await attempt({}, [leave])).statusCode, 200);
+    expect(db.groupShelf(key), 'book');
+    expect(db.getBook(x)!.record.groupKey, 'group:root');
+  });
+
+  test(
+      'shelf replacement keeps its own generation across stale moves, orders and retries',
+      () async {
+    await seedShelf(app, count: 1);
+    final db = app.db;
+    final created =
+        data(await send('POST', 'groups', {'name': 'Atlas', 'shelf': 'comic'}));
+    final key = created['groupKey'];
+    Map current() =>
+        db.listGroups().singleWhere((g) => g.groupKey == key).toJson();
+    final first = data(await send('PATCH', 'groups/$key', {
+      'hlc': created['hlc'],
+      'manualOrder': '[]',
+      'orderShelf': 'comic',
+    }));
+    expect(first['shelfOrders'], isNotNull);
+    final replacement = {
+      ...first,
+      'baseGroupHlc': first['hlc'],
+      'baseGroupCreated': first['createTimeIso'],
+      'baseGroupMembers': [],
+      'baseShelf': first['shelf'],
+      'hlc': db.nextServerHlc().encode(),
+      'createTimeIso': DateTime.now().toUtc().toIso8601String(),
+    }
+      ..remove('manualOrder')
+      ..remove('shelfOrders');
+    final accepted = await send('POST', 'sync/push', {
+      'groups': [replacement]
+    });
+    expect(accepted.statusCode, 200);
+    final winner = current();
+    expect(winner['createTimeIso'], replacement['createTimeIso']);
+    expect(winner['shelfOrders'], isNull);
+    expect(winner['manualOrder'], isNull);
+    final book = db.getBook(comicKey(1))!.record;
+    final attempt = {
+      'idempotencyKey': 'old-atlas-retry',
+      'groups': [
+        {
+          ...first,
+          'baseGroupHlc': first['hlc'],
+          'baseGroupCreated': first['createTimeIso'],
+          'hlc': db.nextServerHlc().encode(),
+        }
+      ],
+      'books': [
+        {
+          ...book
+              .copyWith(
+                  groupKey: key,
+                  metaHlc: db.nextServerHlc(observe: book.metaHlc))
+              .toJson(),
+          'groupCreateTimeIso': first['createTimeIso'],
+        }
+      ],
+    };
+    final reply = data(await send('POST', 'sync/push', attempt));
+    expect(reply['retainedGroups'], [winner]);
+    expect(reply['mergedBooks'].single['groupKey'], book.groupKey);
+    final seq = db.latestSeq;
+    expect(data(await send('POST', 'sync/push', attempt)), reply);
+    expect(db.latestSeq, seq);
+    expect(current(), winner);
+    expect(db.getBook(book.bookKey)!.record.groupKey, book.groupKey);
+  });
+
+  test(
+      'legacy mixed folder preserves the other order through scoped reset, rename, old clients and dissolve',
+      () async {
+    await seedShelf(app, count: 4);
+    final db = app.db;
+    final a = comicKey(1), b = comicKey(2), c = comicKey(3), d = comicKey(4);
+    final key = db.getBook(a)!.record.groupKey;
+    final legacy = jsonEncode([c, b, d, a]);
+    db.db.execute(
+        "UPDATE books SET format='epub', file_path='file/legacy.epub' WHERE book_key IN (?,?)",
+        [c, d]);
+    db.db.execute(
+        "UPDATE groups SET manual_order=? WHERE group_key=?", [legacy, key]);
+    Map current() =>
+        db.listGroups().singleWhere((g) => g.groupKey == key).toJson();
+    expect(current()['shelf'], 'mixed');
+    Future<http.Response> order(String shelf, List<String> keys) =>
+        send('PATCH', 'groups/$key', {
+          'orderShelf': shelf,
+          'hlc': current()['hlc'],
+          'manualOrder': jsonEncode(keys),
+        });
+    expect((await order('book', [a, b])).statusCode, 409);
+    expect((await order('book', [c])).statusCode, 409);
+    final first = data(await order('book', [d, c]));
+    expect(jsonDecode(first['manualOrder']), [d, b, c, a]);
+    final saved = data(await order('comic', [a, b]));
+    final reset = data(await order('book', []));
+    expect(jsonDecode(reset['manualOrder']), [a, b]);
+    final orders = jsonDecode(reset['shelfOrders']);
+    expect(orders['book']['keys'], isEmpty);
+    expect(orders['comic'], jsonDecode(saved['shelfOrders'])['comic']);
+    final previous = current();
+    expect(
+        (await send('PATCH', 'groups/$key',
+                {'manualOrder': '[]', 'hlc': previous['hlc']}))
+            .statusCode,
+        409);
+    final stale = Map.of(previous)
+      ..remove('shelfOrders')
+      ..remove('shelf');
+    final old = await send('POST', 'sync/push', {
+      'groups': [
+        {...stale, 'manualOrder': '[]'}
+      ]
+    });
+    expect(old.statusCode, 409);
+    expect(current(), previous);
+    final renamed = data(await send(
+        'PATCH', 'groups/$key', {'name': 'Shared', 'hlc': previous['hlc']}));
+    final target = renamed['groupKey'];
+    expect(renamed['shelf'], 'mixed');
+    expect(renamed['shelfOrders'], previous['shelfOrders']);
+    expect(db.listBooks(groupKey: target), hasLength(4));
+    expect(
+        (await send('DELETE', 'groups/$target', {'hlc': renamed['hlc']}))
+            .statusCode,
+        200);
+    expect(db.listBooks(groupKey: 'group:root'), hasLength(4));
+    expect(db.listNotes(), hasLength(5));
+  });
+
+  test(
+      'assigning an old empty folder cannot capture an opposite-shelf restoration',
+      () async {
+    await seedShelf(app, count: 1);
+    final a = comicKey(1);
+    final group = app.db.getBook(a)!.record.groupKey;
+    await send('DELETE', 'books/$a');
+    app.db.db
+        .execute('UPDATE groups SET shelf=NULL WHERE group_key=?', [group]);
+    final old = app.db.listGroups().singleWhere((g) => g.groupKey == group);
+    expect(old.shelf, isNull);
+    expect(
+        (await send('PATCH', 'groups/$group',
+                {'shelf': 'book', 'hlc': old.hlc.encode()}))
+            .statusCode,
+        200);
+    expect((await send('POST', 'books/$a/restore')).statusCode, 200);
+    expect(app.db.getBook(a)!.record.groupKey, 'group:root');
+    expect(app.db.groupShelf(group), 'book');
+  });
+
+  test(
       '14 missing comics stay visible, matching CBZ repairs without replacing metadata or progress',
       () async {
     await seedShelf(app);

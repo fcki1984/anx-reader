@@ -49,7 +49,7 @@ afterEach(async () => {
 });
 
 it('shares a shelf thumbnail across search results and pins each edition and day/night paper', async () => {
-  vi.stubGlobal('fetch', async () => Response.json({ libraryId: 'lib', generation: 'g' }));
+  vi.stubGlobal('fetch', async () => Response.json({ deviceId: 'web', libraryId: 'lib', generation: 'g' }));
   await api.me();
   const cover = bookCoverUrl(edition);
   expect(bookCoverUrl({ bookKey: edition.bookKey, coverSha256: edition.coverSha256 })).toBe(cover);
@@ -118,7 +118,7 @@ it('does not start a PDF download for a view that immediately unmounts', async (
 
 it('sends only an authenticated HTTP-cache clear request and preserves unsent reading data', async () => {
   const request = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json({ libraryId: 'lib', generation: 'g' }),
+    Response.json({ deviceId: 'web', libraryId: 'lib', generation: 'g' }),
   );
   vi.stubGlobal('fetch', request);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -148,7 +148,8 @@ it('sends only an authenticated HTTP-cache clear request and preserves unsent re
 it('loads only PDF.js requested blocks, keeping the opening scope through a session change', async () => {
   let generation = 'first';
   const fetcher = vi.fn(async (path: string) => {
-    if (path.startsWith('/api/auth/')) return Response.json({ libraryId: 'lib', generation });
+    if (path === '/api/auth/logout') return Response.json({ ok: true });
+    if (path.startsWith('/api/auth/')) return Response.json({ deviceId: 'web', libraryId: 'lib', generation });
     const index = Number(asUrl(path).pathname.split('/').pop());
     const end = Math.min(edition.fileSizeBytes!, (index + 1) * size);
     const data = new Uint8Array(end - index * size).fill(index);

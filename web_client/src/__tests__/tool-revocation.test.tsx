@@ -74,7 +74,8 @@ it('cannot carry a saved or temporary grant into a new generation of the same li
   const requests: string[] = [];
   vi.stubGlobal('fetch', async (path: string) => {
     requests.push(path);
-    return Response.json({ libraryId: 'reader', generation });
+    if (path === '/api/auth/logout') return Response.json({ ok: true });
+    return Response.json({ deviceId: 'web', libraryId: 'reader', generation });
   });
   let state!: ToolPermissions;
   function Reader() {

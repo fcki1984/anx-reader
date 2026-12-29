@@ -106,7 +106,7 @@ try {
       console.log(res.status(), pathname, res.ok() ? '' : (await res.text().catch(() => '')).slice(0, 100));
   });
   page.on('requestfailed', (req) => {
-    if (process.env.DETAIL && req.url().includes('/api/ai/'))
+    if (process.env.DETAIL && (req.url().includes('/api/ai/') || req.resourceType() === 'script'))
       console.log('CLOSED', new URL(req.url()).pathname, req.failure().errorText);
   });
   page.on('pageerror', (e) => {
@@ -311,7 +311,7 @@ try {
   await titleSwitch.check();
   await changeAiItem('智能追问建议');
   assert.equal(await suggestionSelect.inputValue(), '');
-  await page.getByLabel('智能追问默认模型', { exact: true }).selectOption({ label: '本地模拟 · suggest' });
+  await page.getByLabel('智能追问默认模型', { exact: true }).selectOption({ label: 'suggest' });
   const effort = page.getByLabel('智能追问推理强度', { exact: true });
   assert.equal(await effort.locator('option:checked').innerText(), '自动');
   await effort.selectOption('medium');
@@ -416,9 +416,9 @@ try {
   await changeAiItem('智能追问建议');
   await suggestionSelect.selectOption('');
   await tab('AI 对话');
-  await button('重新生成').last().waitFor();
+  await page.locator('summary[aria-label=回答操作]').last().waitFor();
   await ai.fill('稍后再发送的草稿');
-  await button('重新生成').last().focus();
+  await page.locator('summary[aria-label=回答操作]').last().press('Enter');
   await button('重新生成').last().click();
   await wait(() => hits.length === 6);
   await button('上一版本').waitFor();
@@ -430,14 +430,16 @@ try {
   assert(!JSON.stringify(hits[5]).includes(image.toString('base64')));
   assert.equal(hits[5].messages.filter((m) => m.role === 'assistant').length, 1);
   await button('上一版本').click();
-  await button('编辑并重发').first().focus();
+  await page.locator('summary[aria-label=问题操作]').first().press('Enter');
   await button('编辑并重发').first().click();
   const edit = page.getByRole('dialog', { name: '编辑并重发' });
   await edit.getByLabel('编辑问题').fill('请核对图片里的字体。');
   assert(await edit.getByLabel('重新发送原图').isChecked());
   await snap('edit');
   await button('发送到新分支').click();
+  await page.locator('summary[aria-label=回答操作]').last().press('Enter');
   await button('连同原图重新生成').waitFor();
+  await page.keyboard.press('Escape');
   await wait(() => hits.length === 7);
   assert(JSON.stringify(hits[6]).includes(image.toString('base64')));
   active = (await read('ai/sessions')).sessions.find((s) => s.id === first.id);
@@ -493,9 +495,9 @@ try {
   console.log(
     'PASS opted-out settings, per-turn grants, role proposal confirmed once, interactive view, no new calls or inherited grants on reload',
   );
-  await page.locator('summary[aria-label="会话菜单"]').click();
-  await page.getByTestId('ai-knowledge-btn').click();
-  await button('技能').click();
+  await tab('设置');
+  await button('AI 设置').click();
+  await button('技能管理').click();
   await page.locator('summary').filter({ hasText: '内置技能' }).click();
   assert.equal(await page.locator('details dl dt').count(), 8);
   await page.getByText('批判阅读', { exact: true }).waitFor();
@@ -512,7 +514,7 @@ try {
   assert.deepEqual(await custom(), { [original.id]: original.revision });
   await snap('skills');
   await page
-    .locator('aside')
+    .locator('section[aria-label=技能管理]')
     .filter({ has: enabled })
     .getByRole('button', { name: '编辑', exact: true })
     .click();
@@ -526,7 +528,7 @@ try {
   assert.deepEqual(await custom(), { [original.id]: modified.revision });
   await enabled.uncheck();
   assert.deepEqual(await custom(), {});
-  await page.getByLabel('关闭伴读设置').click();
+  await tab('AI 对话');
   assert.equal(hits.length, 9);
   console.log(
     'PASS 8 built-in methods, custom skill off until trusted locally, edit invalidates trust, disable without model calls',
@@ -564,7 +566,7 @@ try {
   await snap('inbook');
   assert.equal(hits.length, 10);
   await inside.fill('尚未发送的书内问题');
-  await button('重新生成').last().focus();
+  await page.locator('summary[aria-label=回答操作]').last().press('Enter');
   await button('重新生成').last().click();
   await button('上一版本').waitFor();
   await wait(() => hits.length === 11);

@@ -1,3 +1,4 @@
+import { useMedia } from './useMedia';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
@@ -123,17 +124,6 @@ function loadStoredPrefs() {
   } catch {
     return {};
   }
-}
-
-function useMedia(query: string) {
-  const [matches, setMatches] = useState(() => window.matchMedia?.(query).matches ?? false);
-  useEffect(() => {
-    const media = window.matchMedia?.(query);
-    const update = () => setMatches(media.matches);
-    media?.addEventListener('change', update);
-    return () => media?.removeEventListener('change', update);
-  }, [query]);
-  return matches;
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

@@ -77,6 +77,9 @@ class ReaderMatches {
       if (key != '${book.id}:${info.fingerprint}') {
         return snapshot(SemanticStatus.editionChanged);
       }
+      if (book.isPdf && !await index.pdfSourcesCurrent(key)) {
+        return snapshot(SemanticStatus.incomplete);
+      }
       total = info.total;
       final count = info.models[local.key];
       if (count == null && info.models.isNotEmpty) {

@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'hlc.dart';
+import 'folder_order.dart';
 import 'sync_models.dart';
 
 /// Deterministic field-level record mergers shared by Anx Cloud Server and
@@ -42,6 +43,8 @@ abstract final class SyncRecordMerger {
       metaHlc: metaWinner.metaHlc,
       lastReadPosition: progressWinner.lastReadPosition,
       readingPercentage: progressWinner.readingPercentage,
+      lastReadAtIso:
+          SyncBookRecord.latestReadAt(a.lastReadAtIso, b.lastReadAtIso),
       progressUpdateTimeIso: progressWinner.progressUpdateTimeIso,
       progressHlc: progressWinner.progressHlc,
       isDeleted: deleteWinner.isDeleted,
@@ -90,13 +93,18 @@ abstract final class SyncRecordMerger {
   }
 
   static SyncGroupRecord mergeGroup(SyncGroupRecord a, SyncGroupRecord b) {
-    if (b.hlc > a.hlc) {
-      return b.copyWith(manualOrder: b.manualOrder ?? a.manualOrder);
+    final winner = b.hlc > a.hlc ? b : a;
+    final other = identical(winner, a) ? b : a;
+    // A name can be reused after deletion. Never resurrect its old settings.
+    if (winner.differentCreation(other.createTimeIso) ||
+        (!winner.isDeleted && other.isDeleted)) {
+      return winner;
     }
-    if (a.manualOrder == null && b.manualOrder != null) {
-      return a.copyWith(manualOrder: b.manualOrder);
-    }
-    return a;
+    return winner.copyWith(
+      shelf: winner.shelf ?? other.shelf,
+      manualOrder: winner.manualOrder ?? other.manualOrder,
+      shelfOrders: FolderOrder.merge(a.shelfOrders, b.shelfOrders),
+    );
   }
 
   static SyncTagRecord mergeTag(SyncTagRecord a, SyncTagRecord b) =>

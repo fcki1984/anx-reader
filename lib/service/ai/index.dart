@@ -1,3 +1,4 @@
+import 'chat_turn.dart';
 import 'tools/tool_selection.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'dart:async';
@@ -39,6 +40,7 @@ Stream<String> aiGenerateStream(
   bool Function()? isCurrent,
   bool useAgent = false,
   ChatBookSources? sources,
+  ChatTurnScope? turnScope,
   String? toolQuery,
   bool discussion = false,
   int? maxOutputTokens,
@@ -135,13 +137,15 @@ Stream<String> aiGenerateStream(
   final registry = LangchainAiRegistry(ref,
       isCurrent: isCurrent,
       sources: sources,
+      turnScope: turnScope,
       sessionId: sessionId,
       discussion: discussion,
       readerQuery: toolIntent(query));
   final available =
       registry.resolveByProtocol(provider.protocol, config, useAgent: agent);
   final status = agent && !discussion
-      ? toolAvailabilityForTurn(query, available.tools, sessionId)
+      ? toolAvailabilityForTurn(query, available.tools, sessionId,
+          allowedIds: turnScope?.tools)
       : null;
   var tools = available.tools;
   if (status != null) {

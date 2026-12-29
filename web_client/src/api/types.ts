@@ -17,6 +17,7 @@ export interface CloudBook {
   metaHlc: string;
   lastReadPosition: string;
   readingPercentage: number;
+  lastReadAtIso?: string | null;
   progressUpdateTimeIso: string;
   progressHlc: string;
   isDeleted: boolean;
@@ -24,6 +25,7 @@ export interface CloudBook {
   daysLeft?: number;
   deleteHlc?: string;
   serverSeq: number;
+  latestSeq?: number; // Single-book snapshot, including independent time edits.
   totalReadingSeconds: number;
   noteCount: number;
   conflictNoteCount: number;
@@ -66,9 +68,12 @@ export interface CloudNote {
 
 export interface CloudGroup {
   groupKey: string;
+  createTimeIso?: string | null;
   name: string;
   parentKey?: string | null;
   manualOrder?: string | null;
+  shelf?: 'book' | 'comic' | 'mixed' | null;
+  shelfOrders?: string | null;
   isDeleted: boolean;
   hlc: string;
 }
@@ -116,6 +121,9 @@ export interface SyncChangeItem {
   kind?: string;
   sessionId?: string;
   progressHlc?:string;
+  progressUpdateTimeIso?: string;
+  lastReadAtIso?: string;
+  totalReadingSeconds?: number;
   sourceTab?: string;
   metadataChanged?: boolean;
   type: string;

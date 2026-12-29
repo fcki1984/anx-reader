@@ -67,6 +67,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
+it('shows the resolved default once while the choice continues following changes until pinned', async () => {
+  const values: Record<string, string> = { aiReadingPersona: 'scholar' };
+  vi.stubGlobal('fetch', async () => Response.json({ values, conflicts: [] }));
+  const shown = () => host.querySelector('[data-resolved-choice]')?.textContent;
+  await show(<Role />);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ['preferences', 'ai'] });
+  });
+  expect(picker().value).toBe('');
+  expect(picker().options[0].textContent).toBe('跟随默认');
+  expect(shown()).toBe('学者精读');
+  expect([...picker().options].filter((o) => o.textContent === shown())).toHaveLength(1);
+  await choose('scholar');
+  values['localReadingSkill.selectedRole'] = 'custom';
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ['preferences', 'ai'] });
+  });
+  expect(shown()).toBe('学者精读');
+  expect(picker().value).toBe('scholar');
+  await choose('');
+  expect(shown()).toBe('例子');
+  expect(state.id).toBe('');
+});
+
 it('does not create empty chats and saves only an existing version with its original messages', async () => {
   const save = vi
     .spyOn(api, 'upsertAiSession')
@@ -169,7 +193,7 @@ it('a direct memory view starts filtered, never shows pending unrelated merges, 
   expect(host.textContent).toBe('');
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ libraryId: 'second', generation: 'new' })),
+    vi.fn(async () => Response.json({ deviceId: 'web', libraryId: 'second', generation: 'new' })),
   );
   await api.me();
   await show(<UsedMemories sessionId="one" messageId="a" />);

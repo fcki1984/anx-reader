@@ -562,16 +562,14 @@ abstract final class BookTextExtractor {
       final locator = 'epubcfi(/6/${pageNum * 2})';
       final source = pagesText[i].trim();
       final edit = corrections[pageNum];
-      final text = edit == null || edit.trim().isEmpty
-          ? source
-          : partial.contains(pageNum)
-              ? '$source\n$edit'.trim()
+      final text =
+          edit == null || edit.trim().isEmpty || partial.contains(pageNum)
+              ? source
               : edit.trim();
       // A crop can supply a searchable phrase without describing the rest of
       // the page. A saved whole-page correction replaces the original layer.
       final crop = partial.contains(pageNum) && edit?.trim().isNotEmpty == true;
-      final chars =
-          _letterOrNumber.allMatches(crop ? source : text).take(10).length;
+      final chars = _letterOrNumber.allMatches(text).take(10).length;
       if (chars < 10) {
         final croppedText = crop && _letterOrNumber.hasMatch(edit!);
         onGap?.call(
@@ -585,7 +583,11 @@ abstract final class BookTextExtractor {
         if (chars == 0 && !croppedText) continue;
       }
       if (totalChars >= maxTotalChars) continue;
-      for (final chunk in _splitChunks(text, chunkChars)) {
+      // Preserve source boundaries in previews, exact queries and evidence.
+      // No phrase can begin in a native footer and end in a cropped region.
+      final layers = [if (text.isNotEmpty) text, if (crop) edit!.trim()];
+      for (final chunk
+          in layers.expand((layer) => _splitChunks(layer, chunkChars))) {
         if (totalChars >= maxTotalChars) break;
         totalChars += chunk.length;
         out.add(

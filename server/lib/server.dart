@@ -1,6 +1,7 @@
 import 'services/conversation_codec.dart';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -23,6 +24,7 @@ import 'routes/search_routes.dart';
 import 'routes/sync_routes.dart';
 import 'routes/taxonomy_routes.dart';
 import 'routes/translate_tts_routes.dart';
+import 'routes/upload_routes.dart';
 import 'search/fts_service.dart';
 import 'services/cloud_services_config.dart';
 import 'services/reading_visualization.dart';
@@ -64,6 +66,7 @@ class AnxCloudApp {
   final ComicArchiveService comics;
   final CloudEventBus eventBus;
   late final _editions = EditionRoutes(db, blobStore, eventBus);
+  UploadRoutes? _uploads;
   late final AuthService auth;
   late final FtsSearchService fts;
   late final CloudServicesConfigStore servicesConfig;
@@ -110,6 +113,8 @@ class AnxCloudApp {
       dataDir: dataDir,
     );
 
+    final uploads = _uploads ??=
+        UploadRoutes(db, auth, libraryRoutes, syncRoutes, _editions);
     final protectedCascade = Cascade()
         .add(authRoutes.protectedRouter.call)
         .add(libraryRoutes.router.call)
@@ -129,6 +134,9 @@ class AnxCloudApp {
         .add(translateTtsRoutes.router.call)
         .add(syncRoutes.router.call)
         .add(eventsRoutes.router.call)
+        // Keep the upload-specific 404 so a lost acknowledgement can be
+        // distinguished from an older server without the upload protocol.
+        .add(uploads.router.call)
         .handler;
 
     Future<Response> apiHandler(Request req) async {
@@ -177,10 +185,18 @@ class AnxCloudApp {
         return jsonError(
             409, 'library_changed', 'Reopen this library before syncing.');
       }
+      final device = headers['x-anx-device'];
+      if (device != null && device != principal.deviceId) {
+        return jsonError(409, 'device_changed', 'Reopen this session.');
+      }
       final authedReq = req.change(context: {principalContextKey: principal});
       final Response res;
       try {
-        res = await protectedCascade(authedReq);
+        res = req.method == 'POST' &&
+                req.url.path == 'api/books/import' &&
+                headers.containsKey('x-anx-upload-id')
+            ? await uploads.direct(authedReq)
+            : await protectedCascade(authedReq);
       } on InvalidReadingRecord {
         return jsonError(400, 'invalid_reading_record', '条目格式无效，请检查内容、长度和规则。');
       } on ServicesChanged {
@@ -212,16 +228,16 @@ class AnxCloudApp {
         final subPath = path == 'foliate-js'
             ? 'index.html'
             : path.substring('foliate-js/'.length);
-        return _serveStaticFile(foliateDir!, subPath);
+        return _serveStaticFile(req, foliateDir!, subPath);
       }
 
       if (webDir != null) {
         final candidate = path.isEmpty ? 'index.html' : path;
-        final staticRes = await _serveStaticFile(webDir!, candidate);
+        final staticRes = await _serveStaticFile(req, webDir!, candidate);
         if (staticRes.statusCode != 404) return staticRes;
         // SPA fallback for client-side routes like /read/... or /settings
         if (!p.basename(candidate).contains('.')) {
-          return _serveStaticFile(webDir!, 'index.html', noCache: true);
+          return _serveStaticFile(req, webDir!, 'index.html');
         }
       }
 
@@ -247,7 +263,8 @@ class AnxCloudApp {
                 if ((res.statusCode == 200 || res.statusCode == 304) &&
                     res.headers['cache-control'] == privateFileCache) ...{
                   'cache-control': privateFileCache,
-                  'vary': 'Cookie, Authorization, X-Anx-Library, X-Anx-Generation',
+                  'vary':
+                      'Cookie, Authorization, X-Anx-Library, X-Anx-Generation',
                 } else
                   'cache-control': 'private, no-store, no-transform',
                 // A direct visit to book data (including SVG covers) must
@@ -263,11 +280,15 @@ class AnxCloudApp {
         };
       };
 
+  static final _versionedAsset = RegExp(
+    r'^(?:engine/[a-f0-9]{20}/src/|assets/[^/]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$)',
+  );
+
   static Future<Response> _serveStaticFile(
+    Request request,
     String rootDir,
-    String relPath, {
-    bool noCache = false,
-  }) async {
+    String relPath,
+  ) async {
     final normalized = p.posix.normalize(relPath.replaceAll('\\', '/'));
     if (normalized.startsWith('..') || p.posix.isAbsolute(normalized)) {
       return Response.forbidden('Forbidden');
@@ -289,8 +310,24 @@ class AnxCloudApp {
       '.ttf' => 'font/ttf',
       _ => lookupMimeType(file.path) ?? 'application/octet-stream',
     };
-    final cacheHeader =
-        noCache || ext == '.html' ? 'no-cache' : 'public, max-age=86400';
+    final versioned = _versionedAsset.hasMatch(normalized);
+    // The HTML shell, reader bridge and unversioned code must be revalidated
+    // together on upgrade. Only the small public entry points take this path.
+    if (!versioned && const {'.html', '.js', '.mjs', '.css'}.contains(ext)) {
+      final bytes = await file.readAsBytes();
+      final etag = 'W/"${sha256.convert(bytes)}"';
+      final headers = {'etag': etag, 'cache-control': 'no-cache'};
+      if ((request.method == 'GET' || request.method == 'HEAD') &&
+          request.headers['if-none-match']?.split(',').any(
+                  (value) => value.trim() == etag || value.trim() == '*') ==
+              true) {
+        return Response.notModified(headers: headers);
+      }
+      return Response.ok(bytes, headers: {...headers, 'content-type': mimeType});
+    }
+    final cacheHeader = versioned
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=86400';
     return Response.ok(
       file.openRead(),
       headers: {
@@ -302,6 +339,7 @@ class AnxCloudApp {
   }
 
   Future<void> close() async {
+    await _uploads?.close();
     await _editions.close();
     await fts.close();
     await eventBus.close();

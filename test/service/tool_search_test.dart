@@ -327,6 +327,9 @@ void main() {
       'web_search',
       'personal_memory'
     ].map(_tool).toList();
+    final bookless = await selectTurnTools(granted.take(2).toList(), '你好');
+    expect(
+        bookless.map((t) => t.name), ['load_reading_skill', 'discover_tools']);
     final selected = await selectTurnTools(granted, '你好');
     expect(selected.map((t) => t.name),
         ['load_reading_skill', 'book_content_search', 'discover_tools']);

@@ -44,6 +44,10 @@ class SearchRoutes {
     }
 
     final model = req.url.queryParameters['semanticModel'];
+    final exact = req.url.queryParameters['exact'] == '1';
+    if (exact && (scope != 'passages' || model != null)) {
+      return jsonError(400, 'invalid_search', '精确匹配仅支持正文关键词。');
+    }
     if (model != null) {
       if (scope != 'passages' ||
           q.isEmpty ||
@@ -93,6 +97,7 @@ class SearchRoutes {
           offset: offset,
           query: q,
           scope: scope,
+          exact: exact,
           bookKey: bookKey,
           limit: limit);
       if (fts.db.latestSeq == seq) break;

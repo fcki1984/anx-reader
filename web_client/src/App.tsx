@@ -1,11 +1,11 @@
 import { Notifications } from './components/Notifications';
 import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
-import React, { useState } from 'react';
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, useMatch, useLocation, useNavigationType } from 'react-router-dom';
-import { LibraryBig } from 'lucide-react';
-import { ApiError, api, libraryChangeEvent } from './api/client';
+import { CloudOff, LibraryBig } from 'lucide-react';
+import { ApiError } from './api/client';
+import { useWebIdentity } from './api/useWebIdentity';
 import { useSyncEvents } from './api/useSyncEvents';
 import { AppShell } from './components/AppShell';
 import { AiPage } from './pages/AiPage';
@@ -47,33 +47,17 @@ function ReaderRoute({ animate }: { animate: boolean }) {
 }
 
 function AuthenticatedApp() {
-  const qc = useQueryClient();
-
-  const meQuery = useQuery({
-    queryKey: ['auth', 'me'],
-    queryFn: () => api.me(),
-    retry: false,
-  });
-
-  const [blocked, setBlocked] = useState(false);
-  React.useEffect(() => {
-    const stop = () => setBlocked(true);
-    window.addEventListener(libraryChangeEvent, stop);
-    return () => window.removeEventListener(libraryChangeEvent, stop);
-  }, []);
-  const changed = blocked || (meQuery.error instanceof ApiError && meQuery.error.status === 409);
-  const revoked = meQuery.error instanceof ApiError && meQuery.error.status === 401;
-  const authenticated = Boolean(meQuery.data) && !changed && !revoked;
-
+  const { me, changed, loading, cookieMissing, uncertain, retry, recheck } = useWebIdentity();
+  const authenticated = !!me && !changed;
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
   const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
   const { connected: sseConnected } = useSyncEvents({
     enabled: authenticated,
-    currentDeviceId: meQuery.data?.deviceId,
+    currentDeviceId: me?.deviceId,
   });
 
-  if (meQuery.isLoading) {
+  if (loading && !changed) {
     return (
       <div className="anx-surface flex h-screen items-center justify-center text-[14px] opacity-70">
         正在连接 Anx Cloud…
@@ -102,38 +86,33 @@ function AuthenticatedApp() {
       </main>
     );
   }
-  if (!authenticated) {
+  if (me === undefined) {
     return (
-      <LoginPage
-        onLoggedIn={() => {
-          window.location.reload();
-        }}
-      />
+      <main className="anx-surface grid min-h-dvh place-items-center p-6">
+        <section className="anx-panel w-full max-w-sm p-6 shadow-sm" role="alert">
+          <CloudOff aria-hidden className="mb-4" size={28} color="var(--anx-primary)" />
+          <h1 className="text-xl font-semibold">暂时连不上书库</h1>
+          <p className="mt-2 mb-6 leading-relaxed">还没能确认登录状态。请检查网络后重试，无需重新输入密码。</p>
+          <button type="button" className="anx-save w-full" onClick={retry}>重试连接</button>
+        </section>
+      </main>
     );
   }
+  if (!me) return <LoginPage onLoggedIn={recheck} cookieMissing={cookieMissing} uncertain={uncertain} />;
+  const settings = <SettingsPage onLoggedOut={() => recheck()} />;
 
   return (
-    <ThemeProvider key={meQuery.data?.generation}>
+    <ThemeProvider key={me.deviceId}>
       <div className="flex h-dvh flex-col overflow-hidden">
         <Notifications key={reader ? 'reading' : 'home'} />
         <ReadingSyncStatus connected={sseConnected} reading={!!reader}>
-          <ReaderRoutes>
+          <ReaderRoutes chatSettings={settings}>
             <Route element={<AppShell />}>
               <Route path="/" element={<BookshelfPage />} />
               <Route path="/statistics" element={<StatisticsPage />} />
               <Route path="/ai" element={<AiPage />} />
               <Route path="/notes" element={<NotesPage />} />
-              <Route
-                path="/settings"
-                element={
-                  <SettingsPage
-                    onLoggedOut={() => {
-                      qc.clear();
-                      window.location.reload();
-                    }}
-                  />
-                }
-              />
+              <Route path="/settings" element={settings} />
             </Route>
             <Route path="/read/:bookKey" element={<ReaderRoute animate={animate} />} />
             <Route path="*" element={<Navigate to="/" replace />} />

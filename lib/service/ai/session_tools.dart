@@ -53,6 +53,34 @@ class SessionTools {
     }
   }
 
+  // A positive list prevents new skills from silently joining a restricted
+  // chat. Null follows the local catalog. An empty set means none.
+  static const _skills = '@skills';
+  static const _skill = '@skill.';
+  Set<String>? get skillIds {
+    final flags = _flags;
+    if (!flags.contains(_skills)) return null;
+    return {
+      for (final flag in flags)
+        if (flag.startsWith(_skill)) flag.substring(_skill.length),
+    };
+  }
+
+  Future<void> setSkillIds(Set<String>? ids) async {
+    if (id == null || id!.isEmpty) throw StateError('Missing conversation id');
+    final flags = _flags
+      ..removeWhere((v) => v == _skills || v.startsWith(_skill));
+    if (ids != null) {
+      flags.add(_skills);
+      flags.addAll(ids.map((value) => '$_skill$value'));
+    }
+    if (flags.isEmpty) {
+      await Prefs().prefs.remove(_key);
+    } else {
+      await Prefs().prefs.setStringList(_key, flags.toList());
+    }
+  }
+
   // These choices are local to this conversation. Duplicate sessions and
   // new chats never inherit a temporary model or its lookup trail.
   String? agentChoice(String kind) {

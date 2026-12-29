@@ -40,6 +40,11 @@ class EventsAndAdminRoutes {
           replayEvents: replay,
           currentSeq: db.latestSeq,
           resumeFrom: since,
+          // Native sync already ignores its own notifications. Web tabs can
+          // share a device and still need each other's events.
+          ignoreDevice: req.url.queryParameters['excludeSelf'] == '1'
+              ? requirePrincipal(req).deviceId
+              : null,
           // Check an existing stream before every event and heartbeat as well.
           // Logout, revocation or expiry must also stop previously opened tabs.
         )

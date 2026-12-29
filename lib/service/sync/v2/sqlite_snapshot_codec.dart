@@ -112,6 +112,7 @@ class RawBookRow {
     required this.groupKey,
     required this.lastReadPosition,
     required this.readingPercentage,
+    this.lastReadAtIso,
     required this.isDeleted,
     this.deletedAtMs,
     required this.createTimeIso,
@@ -130,6 +131,7 @@ class RawBookRow {
   final String groupKey;
   final String lastReadPosition;
   final double readingPercentage;
+  final String? lastReadAtIso;
   final bool isDeleted;
   final int? deletedAtMs;
   final String createTimeIso;
@@ -162,6 +164,7 @@ class RawBookRow {
         'groupKey': groupKey,
         'lastReadPosition': lastReadPosition,
         'readingPercentage': readingPercentage,
+        if (lastReadAtIso != null) 'lastReadAtIso': lastReadAtIso,
         'isDeleted': isDeleted,
         if (deletedAtMs != null) 'deletedAtMs': deletedAtMs,
         'createTimeIso': createTimeIso,
@@ -180,6 +183,7 @@ class RawBookRow {
         rating: (json['rating'] as num?)?.toDouble() ?? 0.0,
         groupKey: json['groupKey']?.toString() ?? 'group:root',
         lastReadPosition: json['lastReadPosition']?.toString() ?? '',
+        lastReadAtIso: json['lastReadAtIso']?.toString(),
         readingPercentage:
             (json['readingPercentage'] as num?)?.toDouble() ?? 0.0,
         isDeleted: json['isDeleted'] == true,
@@ -270,6 +274,8 @@ class RawGroupRow {
     required this.name,
     this.parentKey,
     this.manualOrder,
+    this.shelf,
+    this.shelfOrders,
     required this.isDeleted,
     this.createTimeIso,
     this.updateTimeIso,
@@ -281,6 +287,8 @@ class RawGroupRow {
   final String? parentKey;
   // null denotes a legacy group. An explicit [] restores shelf order.
   final String? manualOrder;
+  final String? shelf;
+  final String? shelfOrders;
   final bool isDeleted;
   final String? createTimeIso;
   final String? updateTimeIso;
@@ -289,6 +297,8 @@ class RawGroupRow {
       name == other.name &&
       parentKey == other.parentKey &&
       manualOrder == other.manualOrder &&
+      shelf == other.shelf &&
+      shelfOrders == other.shelfOrders &&
       isDeleted == other.isDeleted;
 
   Map<String, dynamic> toJson() => {
@@ -297,6 +307,8 @@ class RawGroupRow {
         'name': name,
         if (parentKey != null) 'parentKey': parentKey,
         if (manualOrder != null) 'manualOrder': manualOrder,
+        if (shelf != null) 'shelf': shelf,
+        if (shelfOrders != null) 'shelfOrders': shelfOrders,
         'isDeleted': isDeleted,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         if (updateTimeIso != null) 'updateTimeIso': updateTimeIso,
@@ -308,6 +320,10 @@ class RawGroupRow {
         name: json['name']?.toString() ?? '',
         parentKey: json['parentKey']?.toString(),
         manualOrder: json['manualOrder']?.toString(),
+        shelf: const ['book', 'comic', 'mixed'].contains(json['shelf'])
+            ? json['shelf'] as String
+            : null,
+        shelfOrders: json['shelfOrders']?.toString(),
         isDeleted: json['isDeleted'] == true,
         createTimeIso: json['createTimeIso']?.toString(),
         updateTimeIso: json['updateTimeIso']?.toString(),
@@ -446,8 +462,17 @@ class SqliteSnapshotCodec {
           : (parentId == null
               ? 'group:root'
               : resolveGroupKey(parentId, <int>{}));
+      final duplicate = groups[key];
+      if (duplicate != null) {
+        if (row['is_deleted'] == 1) continue;
+        if (!duplicate.isDeleted) {
+          throw StateError('Duplicate folder name: ${row['name']}');
+        }
+      }
       groups[key] = RawGroupRow(
         manualOrder: row['manual_order'] as String?,
+        shelf: row['shelf'] as String?,
+        shelfOrders: row['shelf_orders'] as String?,
         localId: id,
         groupKey: key,
         name: row['name']?.toString() ?? (id == 0 ? 'Root' : ''),
@@ -500,6 +525,7 @@ class SqliteSnapshotCodec {
         rating: (row['rating'] as num?)?.toDouble() ?? 0.0,
         groupKey: groupKey,
         lastReadPosition: row['last_read_position']?.toString() ?? '',
+        lastReadAtIso: row['last_read_at']?.toString(),
         readingPercentage:
             (row['reading_percentage'] as num?)?.toDouble() ?? 0.0,
         isDeleted: ((row['is_deleted'] as num?)?.toInt() ?? 0) == 1,
@@ -725,6 +751,7 @@ class SqliteSnapshotCodec {
           metaHlc: stamp,
           lastReadPosition: cur.lastReadPosition,
           readingPercentage: cur.readingPercentage,
+          lastReadAtIso: cur.lastReadAtIso,
           progressUpdateTimeIso: cur.updateTimeIso,
           progressHlc: stamp,
           isDeleted: cur.isDeleted,
@@ -763,6 +790,8 @@ class SqliteSnapshotCodec {
           metaHlc: metaChanged ? clock.tick() : prev.metaHlc,
           lastReadPosition: cur.lastReadPosition,
           readingPercentage: cur.readingPercentage,
+          lastReadAtIso:
+              SyncBookRecord.latestReadAt(prev.lastReadAtIso, cur.lastReadAtIso),
           progressUpdateTimeIso:
               progressChanged ? cur.updateTimeIso : prev.progressUpdateTimeIso,
           progressHlc: progressChanged ? clock.tick() : prev.progressHlc,
@@ -905,8 +934,16 @@ class SqliteSnapshotCodec {
       final key = entry.key;
       final cur = entry.value;
       final prev = prevGroups[key];
-      if (prev == null) {
+      if (prev == null ||
+          (!cur.isDeleted &&
+              (prev.isDeleted || prev.differentCreation(cur.createTimeIso)))) {
+        // A newly created folder can reuse a deleted name. Its old ownership
+        // and order belong to the deleted folder.
+        final stamp =
+            prev == null ? initialStamp(cur.updateTimeIso) : clock.tick();
         groups[key] = SyncGroupRecord(
+          shelf: cur.shelf,
+          shelfOrders: FolderOrder.stamp(cur.shelfOrders, null, stamp),
           manualOrder: cur.manualOrder,
           groupKey: key,
           name: cur.name,
@@ -914,14 +951,22 @@ class SqliteSnapshotCodec {
           isDeleted: cur.isDeleted,
           createTimeIso: cur.createTimeIso,
           updateTimeIso: cur.updateTimeIso,
-          hlc: initialStamp(cur.updateTimeIso),
+          hlc: stamp,
         );
       } else {
+        final orders =
+            FolderOrder.stamp(cur.shelfOrders, prev.shelfOrders, prev.hlc);
         final changed = prev.name != cur.name ||
+            (cur.shelf != null && cur.shelf != prev.shelf) ||
+            orders != prev.shelfOrders ||
             (cur.manualOrder != null && cur.manualOrder != prev.manualOrder) ||
             prev.parentKey != cur.parentKey ||
             prev.isDeleted != cur.isDeleted;
+        final stamp = changed ? clock.tick() : prev.hlc;
         groups[key] = SyncGroupRecord(
+          shelf: cur.shelf ?? prev.shelf,
+          shelfOrders:
+              FolderOrder.stamp(cur.shelfOrders, prev.shelfOrders, stamp),
           manualOrder: cur.manualOrder ?? prev.manualOrder,
           groupKey: key,
           name: cur.name,
@@ -934,7 +979,7 @@ class SqliteSnapshotCodec {
               ? prev.createTimeIso
               : cur.createTimeIso ?? prev.createTimeIso,
           updateTimeIso: changed ? cur.updateTimeIso : prev.updateTimeIso,
-          hlc: changed ? clock.tick() : prev.hlc,
+          hlc: stamp,
         );
       }
     }
@@ -1189,8 +1234,26 @@ class SqliteSnapshotCodec {
           );
         }
 
-        for (final id in existingGroupNames.keys) {
-          existingGroupIdByKey[resolveExistingGroupKey(id, <int>{})] = id;
+        for (final row in existingGroups) {
+          final id = row['id'] as int;
+          final key = resolveExistingGroupKey(id, <int>{});
+          final prior = before.groups[key];
+          if (prior == null || prior.localId != id && row['is_deleted'] != 1) {
+            throw const LibraryChangedDuringSync();
+          }
+          if (prior.localId != id) continue;
+          if (prior.isDeleted != (row['is_deleted'] == 1) ||
+              prior.createTimeIso != row['create_time'] ||
+              prior.manualOrder != row['manual_order'] ||
+              prior.shelfOrders != row['shelf_orders'] ||
+              prior.shelf != null && prior.shelf != row['shelf'] ||
+              prior.updateTimeIso != row['update_time']) {
+            throw const LibraryChangedDuringSync();
+          }
+          existingGroupIdByKey[key] = id;
+        }
+        if (existingGroupIdByKey.length != before.groups.length) {
+          throw const LibraryChangedDuringSync();
         }
 
         // Ensure root group (id = 0) exists.
@@ -1222,7 +1285,10 @@ class SqliteSnapshotCodec {
               'tb_groups',
               {
                 'name': g.name,
-                if (g.manualOrder != null) 'manual_order': g.manualOrder,
+                'manual_order': g.manualOrder,
+                'shelf': g.shelf,
+                'shelf_orders': g.shelfOrders,
+                if (g.createTimeIso != null) 'create_time': g.createTimeIso,
                 'is_deleted': g.isDeleted ? 1 : 0,
                 'update_time': g.updateTimeIso ?? now,
               },
@@ -1234,6 +1300,8 @@ class SqliteSnapshotCodec {
             final newId = await txn.insert('tb_groups', {
               'name': g.name,
               if (g.manualOrder != null) 'manual_order': g.manualOrder,
+              if (g.shelf != null) 'shelf': g.shelf,
+              if (g.shelfOrders != null) 'shelf_orders': g.shelfOrders,
               'parent_id': 0,
               'is_deleted': g.isDeleted ? 1 : 0,
               'create_time': g.createTimeIso ?? now,
@@ -1274,7 +1342,12 @@ class SqliteSnapshotCodec {
           // left a deleted duplicate beside the active copy.
           if (old.localId != id) continue;
           existingBookIdByKey[key] = id;
-          if (old.isDeleted != (row['is_deleted'] == 1) ||
+          final oldGroupId = row['group_id'] as int? ?? 0;
+          final oldGroup = existingGroupNames.containsKey(oldGroupId)
+              ? resolveExistingGroupKey(oldGroupId, <int>{})
+              : 'group:root';
+          if (old.groupKey != oldGroup ||
+              old.isDeleted != (row['is_deleted'] == 1) ||
               old.isDeleted && old.deletedAtMs != row['deleted_at_ms'] ||
               old.filePath != (row['file_path'] ?? '') ||
               old.title != (row['title'] ?? '') ||
@@ -1291,6 +1364,15 @@ class SqliteSnapshotCodec {
           if (merged == null || old.isDeleted || merged.isDeleted) {
             continue;
           }
+          final recent = row['last_read_at']?.toString();
+          if (recent != old.lastReadAtIso) {
+            // Do not commit the remote baseline over a visit which occurred
+            // while the snapshot was on the wire. Retry from the live row.
+            if (row['last_read_position'] == old.lastReadPosition &&
+                row['reading_percentage'] == old.readingPercentage) {
+              throw const LibraryChangedDuringSync();
+            }
+          }
           final position = row['last_read_position']?.toString() ?? '';
           final fraction = (row['reading_percentage'] as num?)?.toDouble() ?? 0;
           if (position == old.lastReadPosition &&
@@ -1300,6 +1382,7 @@ class SqliteSnapshotCodec {
           liveProgress[key] = merged.copyWith(
             lastReadPosition: position,
             readingPercentage: fraction,
+            lastReadAtIso: SyncBookRecord.latestReadAt(merged.lastReadAtIso, recent),
             progressUpdateTimeIso: row['update_time']?.toString(),
             progressHlc: clock.observe(merged.progressHlc),
           );
@@ -1328,6 +1411,7 @@ class SqliteSnapshotCodec {
             'file_md5': book.fileMd5,
             'create_time': book.createTimeIso,
             'update_time': book.progressUpdateTimeIso,
+            'last_read_at': book.lastReadAtIso,
           };
           if (existingId != null) {
             await txn.update(

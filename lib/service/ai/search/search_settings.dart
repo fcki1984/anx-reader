@@ -28,10 +28,13 @@ enum SearchAgent {
     if (raw == null) return null;
     if (raw is String) {
       try {
-        if (jsonDecode(raw)
-            case {'providerId': String id, 'model': String model}
+        final value = jsonDecode(raw);
+        if (value case {'providerId': String id, 'model': String model}
             when id.trim().isNotEmpty && model.trim().isNotEmpty) {
-          return AiRoute(providerId: id, model: model);
+          return AiRoute(
+              providerId: id,
+              model: model,
+              endpoint: value['endpoint']?.toString());
         }
       } on FormatException {
         // Preserve the distinction between disabled and an invalid choice.
@@ -118,7 +121,9 @@ enum SearchAgent {
   }
 
   Future<void> select(AiRoute? value) async {
-    if (value == route && !managed && (value != null || !CloudAi.active)) {
+    if (value == route &&
+        !managed &&
+        (value == null ? !CloudAi.active : provider != null)) {
       return;
     }
     delegates.clearKind(web: this == web);
@@ -127,7 +132,9 @@ enum SearchAgent {
     } else if (value == null || managed) {
       await Prefs().prefs.remove(_key);
     } else {
-      await Prefs().prefs.setString(_key, jsonEncode(value.toJson()));
+      await Prefs()
+          .prefs
+          .setString(_key, jsonEncode(value.localSelection(loadAiProviders())));
     }
   }
 

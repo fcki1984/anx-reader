@@ -126,6 +126,7 @@ class SyncBookRecord {
     required this.metaHlc,
     required this.lastReadPosition,
     required this.readingPercentage,
+    this.lastReadAtIso,
     required this.progressUpdateTimeIso,
     required this.progressHlc,
     required this.isDeleted,
@@ -148,6 +149,21 @@ class SyncBookRecord {
 
   final String lastReadPosition;
   final double readingPercentage;
+  // A visit can change shelf order without changing the saved location or
+  // its version. Only absolute times participate in the cross-device merge.
+  final String? lastReadAtIso;
+
+  static DateTime? absoluteTime(String? value) {
+    final parsed = DateTime.tryParse(value ?? '');
+    return parsed != null && parsed.isUtc ? parsed : null;
+  }
+
+  static String? latestReadAt(String? left, String? right) {
+    final a = absoluteTime(left);
+    final b = absoluteTime(right);
+    return (a == null || b != null && b.isAfter(a) ? b : a)?.toIso8601String();
+  }
+
   final String progressUpdateTimeIso;
   final HlcTimestamp progressHlc;
 
@@ -181,6 +197,7 @@ class SyncBookRecord {
       bookKey == other.bookKey &&
       metaEquals(other) &&
       progressEquals(other) &&
+      lastReadAtIso == other.lastReadAtIso &&
       isDeleted == other.isDeleted &&
       (!isDeleted || deletedAtMs == other.deletedAtMs);
 
@@ -197,6 +214,7 @@ class SyncBookRecord {
     HlcTimestamp? metaHlc,
     String? lastReadPosition,
     double? readingPercentage,
+    String? lastReadAtIso,
     String? progressUpdateTimeIso,
     HlcTimestamp? progressHlc,
     bool? isDeleted,
@@ -218,6 +236,7 @@ class SyncBookRecord {
       metaHlc: metaHlc ?? this.metaHlc,
       lastReadPosition: lastReadPosition ?? this.lastReadPosition,
       readingPercentage: readingPercentage ?? this.readingPercentage,
+      lastReadAtIso: lastReadAtIso ?? this.lastReadAtIso,
       progressUpdateTimeIso:
           progressUpdateTimeIso ?? this.progressUpdateTimeIso,
       progressHlc: progressHlc ?? this.progressHlc,
@@ -244,6 +263,7 @@ class SyncBookRecord {
         'metaHlc': metaHlc.encode(),
         'lastReadPosition': lastReadPosition,
         'readingPercentage': readingPercentage,
+        if (lastReadAtIso != null) 'lastReadAtIso': lastReadAtIso,
         'progressUpdateTimeIso': progressUpdateTimeIso,
         'progressHlc': progressHlc.encode(),
         'isDeleted': isDeleted,
@@ -268,6 +288,8 @@ class SyncBookRecord {
       metaHlc: HlcTimestamp.parse(json['metaHlc']?.toString()),
       lastReadPosition: json['lastReadPosition']?.toString() ?? '',
       readingPercentage: (json['readingPercentage'] as num?)?.toDouble() ?? 0.0,
+      lastReadAtIso:
+          absoluteTime(json['lastReadAtIso']?.toString())?.toIso8601String(),
       progressUpdateTimeIso: json['progressUpdateTimeIso']?.toString() ??
           DateTime.now().toIso8601String(),
       progressHlc: HlcTimestamp.parse(json['progressHlc']?.toString()),
@@ -474,6 +496,8 @@ class SyncGroupRecord {
     required this.name,
     this.parentKey,
     this.manualOrder,
+    this.shelf,
+    this.shelfOrders,
     required this.isDeleted,
     this.createTimeIso,
     this.updateTimeIso,
@@ -484,22 +508,37 @@ class SyncGroupRecord {
   final String name;
   final String? parentKey;
   final String? manualOrder;
+  final String? shelf;
+  final String? shelfOrders;
   final bool isDeleted;
   final String? createTimeIso;
   final String? updateTimeIso;
   final HlcTimestamp hlc;
 
+  // A deleted name can be reused. Old snapshots without a creation stamp
+  // still belong to the same folder until a distinct generation is known.
+  bool differentCreation(String? other) =>
+      groupKey != 'group:root' &&
+      createTimeIso != null &&
+      other != null &&
+      other != createTimeIso;
+
   bool contentEquals(SyncGroupRecord other) =>
       groupKey == other.groupKey &&
+      !differentCreation(other.createTimeIso) &&
       name == other.name &&
       parentKey == other.parentKey &&
       manualOrder == other.manualOrder &&
+      shelf == other.shelf &&
+      shelfOrders == other.shelfOrders &&
       isDeleted == other.isDeleted;
 
   SyncGroupRecord copyWith({
     String? name,
     String? parentKey,
     String? manualOrder,
+    String? shelf,
+    String? shelfOrders,
     bool? isDeleted,
     String? createTimeIso,
     String? updateTimeIso,
@@ -510,6 +549,8 @@ class SyncGroupRecord {
       name: name ?? this.name,
       parentKey: parentKey ?? this.parentKey,
       manualOrder: manualOrder ?? this.manualOrder,
+      shelf: shelf ?? this.shelf,
+      shelfOrders: shelfOrders ?? this.shelfOrders,
       isDeleted: isDeleted ?? this.isDeleted,
       createTimeIso: createTimeIso ?? this.createTimeIso,
       updateTimeIso: updateTimeIso ?? this.updateTimeIso,
@@ -522,6 +563,8 @@ class SyncGroupRecord {
         'name': name,
         if (parentKey != null) 'parentKey': parentKey,
         if (manualOrder != null) 'manualOrder': manualOrder,
+        if (shelf != null) 'shelf': shelf,
+        if (shelfOrders != null) 'shelfOrders': shelfOrders,
         'isDeleted': isDeleted,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         if (updateTimeIso != null) 'updateTimeIso': updateTimeIso,
@@ -534,6 +577,10 @@ class SyncGroupRecord {
       name: json['name']?.toString() ?? '',
       parentKey: json['parentKey']?.toString(),
       manualOrder: json['manualOrder']?.toString(),
+      shelf: const ['book', 'comic', 'mixed'].contains(json['shelf'])
+          ? json['shelf'] as String
+          : null,
+      shelfOrders: json['shelfOrders']?.toString(),
       isDeleted: json['isDeleted'] == true,
       createTimeIso: json['createTimeIso']?.toString(),
       updateTimeIso: json['updateTimeIso']?.toString(),

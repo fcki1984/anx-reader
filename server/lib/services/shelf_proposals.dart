@@ -75,6 +75,10 @@ class _ShelfPlan {
     final removed = <String>{}, targets = <String>{}, renamed = <String>{};
     final destinations = <String, String>{};
     final created = <String>{};
+    final owner = {
+      for (final g in all.values)
+        if (!g.isDeleted) g.groupKey: g.shelf,
+    };
     // Name-derived cloud keys change on rename. Use only final names below.
     for (final change in changes.where((c) => c['action'] == 'rename')) {
       final source = key(_name(change['name'])),
@@ -86,8 +90,9 @@ class _ShelfPlan {
               (!removed.add(source) || all[target]?.isDeleted == false))
         throw _invalid;
       final plan = _item(change).organize();
+      owner[target] = owner[source];
       _lines.add(
-          '重命名文件夹 ${_quote(all[source]!.name)} → ${_quote(next)}（影响 ${_members(source).length} 本，含最近删除）');
+          '重命名文件夹 ${_quote(all[source]!.name)} → ${_quote(next)}（${owner[source] == "mixed" ? "同时影响书籍和漫画，" : ""}影响 ${_members(source).length} 本，含最近删除）');
       _versions.add([plan.preview['version'], all[target]?.toJson()]);
       _apply.add(plan.apply);
     }
@@ -101,6 +106,12 @@ class _ShelfPlan {
       final to = moving ? key(name) : _root;
       if (removed.contains(to) || book.groupKey == to) throw _invalid;
       final from = all[book.groupKey], target = all[to];
+      if (moving) {
+        final shelf = FolderOrder.shelfOf(row.format);
+        if (!FolderOrder.accepts(owner.putIfAbsent(to, () => shelf), shelf)) {
+          throw _invalid;
+        }
+      }
       if (book.groupKey != _root && (from == null || from.isDeleted))
         throw _invalid;
       _versions.add([from?.toJson(), target?.toJson()]);
@@ -131,6 +142,7 @@ class _ShelfPlan {
       final members = _members(source);
       if (folder == null ||
           folder.isDeleted ||
+          folder.shelf == null ||
           !removed.add(source) ||
           targets.contains(source) ||
           destinations.containsValue(source) ||
@@ -138,8 +150,8 @@ class _ShelfPlan {
           all.values.any((g) => !g.isDeleted && g.parentKey == source))
         throw _invalid;
       _versions.add([folder.toJson(), members]);
-      _lines
-          .add('删除${members.isEmpty ? "空" : "移空后的"}文件夹 ${_quote(folder.name)}');
+      _lines.add('删除${members.isEmpty ? "空" : "移空后的"}文件夹 ${_quote(folder.name)}'
+          '${folder.shelf == "mixed" ? "（同时影响书籍和漫画）" : ""}');
       // Recheck emptiness including trash and child folders after all moves.
       _apply.add((device) => _item(change).organize().apply(device));
     }

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef } from 'react';
 import { inspectProgressEvent } from '../api/readingOutbox';
 import { api } from '../api/client';
 import { formatLocalDateIso } from './locators';
 
+// The settings dialog covers an otherwise mounted reader, even while the
+// browser itself is focused. Its keyboard and wheel events are not reading.
+export const ReadingPausedContext = createContext(false);
 const idleLimit = 180000;
 
 // Match the native ForegroundReadingTime stopwatch. Each foreground visit
@@ -13,13 +16,26 @@ export function useReadingClock(
   onLeave: () => void,
   narrating?: { current: boolean },
 ) {
+  const paused = useContext(ReadingPausedContext);
+  const active = ready && !paused;
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    // All three primary readers set ready only after a readable location.
+    // Layout changes and a retried frame remain part of the same visit.
+    if (!active || opened.current === bookKey) return;
+    opened.current = bookKey;
+    void api.recordReadingOpen(bookKey).catch(() => {
+      // The outbox reports storage failures and retries network writes.
+    });
+  }, [bookKey, active]);
+
   const frameInput = useRef<(() => void) | null>(null);
   const leave = useRef(onLeave);
   useEffect(() => {
     leave.current = onLeave;
   });
   useEffect(() => {
-    if (!ready) return;
+    if (!active) return;
     let activity = Date.now();
     let start: number | undefined;
     let wallStart = 0;
@@ -116,6 +132,6 @@ export function useReadingClock(
       window.removeEventListener('focus', resume);
       pause();
     };
-  }, [ready, bookKey, narrating]);
+  }, [active, bookKey, narrating]);
   return useCallback(() => frameInput.current?.(), []);
 }

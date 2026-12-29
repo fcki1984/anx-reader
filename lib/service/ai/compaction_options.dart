@@ -138,6 +138,7 @@ class CompactionOptions {
             : AiRoute(
                 providerId: route['providerId'] as String,
                 model: route['model'] as String,
+                endpoint: route['endpoint']?.toString(),
               ),
         effort: AiReasoningEffort.fromCode(data['effort']),
         trigger: (data['trigger'] as num).toDouble(),
@@ -165,7 +166,8 @@ class CompactionOptions {
         CloudAi.scopedKey(key),
         jsonEncode({
           'enabled': enabled,
-          'route': followDefault ? null : route?.toJson(),
+          'route':
+              followDefault ? null : route?.localSelection(loadAiProviders()),
           if (useConversation) 'useConversation': true,
           'effort': effort.code,
           'trigger': trigger,

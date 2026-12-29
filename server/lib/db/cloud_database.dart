@@ -103,6 +103,7 @@ class SyncPushOutcome {
     required this.changedOthers,
     required this.mergedBooks,
     required this.mergedNotes,
+    this.retainedGroups = const [],
     required this.events,
   });
 
@@ -114,6 +115,7 @@ class SyncPushOutcome {
   final int changedOthers;
   final List<SyncBookRecord> mergedBooks;
   final List<SyncNoteRecord> mergedNotes;
+  final List<SyncGroupRecord> retainedGroups;
   final List<Map<String, dynamic>> events;
 
   Map<String, dynamic> toJson() => {
@@ -127,6 +129,8 @@ class SyncPushOutcome {
           'mergedBooks': mergedBooks.map((b) => b.toJson()).toList(),
         if (mergedNotes.isNotEmpty)
           'mergedNotes': mergedNotes.map((n) => n.toJson()).toList(),
+        if (retainedGroups.isNotEmpty)
+          'retainedGroups': retainedGroups.map((g) => g.toJson()).toList(),
       };
 }
 
@@ -160,6 +164,9 @@ class CloudDatabase {
     for (final sql in cloudSchemaStatements) {
       db.execute(sql);
     }
+    if (!db.select('PRAGMA table_info(books)').any((c) => c['name'] == 'last_read_at_iso')) {
+      db.execute('ALTER TABLE books ADD COLUMN last_read_at_iso TEXT');
+    }
 
     db.execute(
       'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
@@ -192,6 +199,21 @@ class CloudDatabase {
         rethrow;
       }
     }
+
+    final groupColumns = db.select('PRAGMA table_info(groups)');
+    for (final name in ['shelf', 'shelf_orders']) {
+      if (!groupColumns.any((c) => c['name'] == name)) {
+        db.execute('ALTER TABLE groups ADD COLUMN $name TEXT');
+      }
+    }
+    // A legacy empty folder has no reliable owner. Do not assign by the
+    // current screen, a search result or a book in the trash.
+    db.execute('''UPDATE groups SET shelf = (
+      SELECT CASE WHEN MIN(lower(format)='cbz')=1 THEN 'comic'
+                  WHEN MAX(lower(format)='cbz')=0 THEN 'book'
+                  WHEN COUNT(*)>0 THEN 'mixed' END
+      FROM books WHERE group_key=groups.group_key AND is_deleted=0
+    ) WHERE shelf IS NULL AND group_key!='group:root' AND is_deleted=0''');
 
     // Ensure root group exists (matching tb_groups id=0).
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -372,6 +394,7 @@ class CloudDatabase {
         metaHlc: HlcTimestamp.parse(r['meta_hlc'] as String),
         lastReadPosition: r['last_read_position'] as String,
         readingPercentage: (r['reading_percentage'] as num).toDouble(),
+        lastReadAtIso: r['last_read_at_iso'] as String?,
         progressUpdateTimeIso: r['progress_update_time_iso'] as String,
         progressHlc: HlcTimestamp.parse(r['progress_hlc'] as String),
         isDeleted: (r['is_deleted'] as int) != 0,
@@ -392,7 +415,7 @@ class CloudDatabase {
     );
     if (rows.isEmpty) return null;
     final r = rows.first;
-    final totals = _computeBookReadingTotals(bookKeyFilter: bookKey);
+    final totals = bookReadingTotals({bookKey});
     final noteStats = _noteStatsByBook(bookKeyFilter: bookKey);
     final tags = _tagKeysByBook(bookKeyFilter: bookKey);
     return CloudBookRow(
@@ -455,7 +478,9 @@ class CloudDatabase {
       'added' => 'bk.create_time_iso DESC',
       'progress' =>
         'bk.reading_percentage DESC, bk.progress_update_time_iso DESC',
-      _ => 'bk.progress_update_time_iso DESC, bk.create_time_iso DESC',
+      _ => """julianday(COALESCE(bk.last_read_at_iso,
+        CASE WHEN bk.last_read_position <> '' OR bk.reading_percentage > 0
+          THEN bk.progress_update_time_iso END)) DESC, bk.create_time_iso DESC""",
     };
 
     final sql = '''
@@ -466,7 +491,7 @@ class CloudDatabase {
       ORDER BY $orderBy
     ''';
     final rows = db.select(sql, args);
-    final totals = _computeBookReadingTotals();
+    final totals = bookReadingTotals();
     final noteStats = _noteStatsByBook();
     final tags = _tagKeysByBook();
 
@@ -487,7 +512,73 @@ class CloudDatabase {
     ];
   }
 
-  /// Merges [incoming] book into `books` inside an active transaction.
+  // A fast offline clock is corrected once. A lost acknowledgement and
+  // retry, including through another sync route, must not renew the visit.
+  // Only skewed clocks need a durable entry in the existing receipt table.
+  DateTime _visitTimeInTxn(String device, String bookKey, DateTime value,
+      DateTime now) {
+    final id = 'visit:${jsonEncode([device, bookKey, value.microsecondsSinceEpoch])}';
+    final rows = db.select(
+      'SELECT created_at_ms FROM push_idempotency WHERE idempotency_key=? AND device_id=?',
+      [id, device],
+    );
+    if (rows.isEmpty) {
+      if (!value.isAfter(now)) return value;
+      db.execute(
+        'INSERT OR IGNORE INTO push_idempotency '
+        "(idempotency_key, device_id, response_json, created_at_ms) VALUES (?, ?, '{}', ?)",
+        [id, device, now.millisecondsSinceEpoch],
+      );
+      return now;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(
+        rows.first['created_at_ms'] as int, isUtc: true);
+  }
+
+  // Only normalize new reads. A legacy timestamp without an offset cannot be
+  // interpreted in the server's time zone. Leave historical rows untouched.
+  SyncBookRecord _readingTimes(
+      SyncBookRecord book, SyncBookRecord? before, String sourceDevice) {
+    final now = DateTime.now().toUtc();
+    final moved = before != null &&
+        book.progressHlc != before.progressHlc &&
+        !book.progressEquals(before);
+    final supplied = SyncBookRecord.absoluteTime(book.progressUpdateTimeIso);
+    final when = supplied == null || supplied.isAfter(now) ? now : supplied;
+    var recent = SyncBookRecord.absoluteTime(book.lastReadAtIso);
+    if (recent != null && book.lastReadAtIso != before?.lastReadAtIso) {
+      recent = _visitTimeInTxn(sourceDevice, book.bookKey, recent, now);
+      final previous = SyncBookRecord.absoluteTime(before?.lastReadAtIso);
+      if (previous != null && previous.isAfter(recent)) recent = previous;
+    }
+    if (recent != null && recent.isAfter(now)) recent = now;
+    // A delayed visit must not sort a legacy book behind its last known
+    // movement. Only consider an old time if its offset is unambiguous.
+    if ((moved || recent != null) &&
+        before != null &&
+        before.lastReadAtIso == null &&
+        (before.lastReadPosition.isNotEmpty || before.readingPercentage > 0)) {
+      final old = SyncBookRecord.absoluteTime(before.progressUpdateTimeIso);
+      if (old != null && !old.isAfter(now) && (recent == null || old.isAfter(recent))) {
+        recent = old;
+      }
+    }
+    if (moved &&
+        (book.lastReadPosition.isNotEmpty || book.readingPercentage > 0) &&
+        (recent == null || when.isAfter(recent))) {
+      recent = when;
+    }
+    // The first push can be a whole historical library. Keep an ambiguous
+    // old clock as-is on import, and do not synthesize visits (or return every
+    // book and synopsis as a changed record) just because it has a locator.
+    return book.copyWith(
+      progressUpdateTimeIso: moved || (before == null && supplied != null)
+          ? when.toIso8601String()
+          : null,
+      lastReadAtIso: recent?.toIso8601String(),
+    );
+  }
+
   /// Returns `(mergedRecord, changed, newSeq)`.
   (SyncBookRecord, bool, int) upsertMergedBookInTxn(
     SyncBookRecord incoming, {
@@ -513,7 +604,7 @@ class CloudDatabase {
     SyncBookRecord? previous;
 
     if (existingRows.isEmpty) {
-      finalRec = incoming;
+      finalRec = _readingTimes(incoming, null, sourceDevice);
       changed = true;
     } else {
       final row = existingRows.first;
@@ -546,7 +637,15 @@ class CloudDatabase {
             readingPercentage: existing.readingPercentage,
             progressUpdateTimeIso: existing.progressUpdateTimeIso);
       }
-      finalRec = SyncRecordMerger.mergeBook(existing, incoming);
+      final merged = _readingTimes(
+          SyncRecordMerger.mergeBook(existing, incoming), existing, sourceDevice);
+      // A legacy empty folder may have been assigned while this edition was
+      // in the trash. Do not silently restore it onto a different shelf.
+      finalRec = existing.isDeleted && !merged.isDeleted &&
+              !acceptsGroup(merged.groupKey, formatOverride ?? row['format'] as String)
+          ? merged.copyWith(groupKey: 'group:root',
+              metaHlc: nextServerHlc(nodeId: sourceDevice, observe: merged.metaHlc))
+          : merged;
       resolvedFileSha ??= row['file_sha256'] as String?;
       // Never attach a losing offline edit to the winning cover path.
       if (incoming.coverPath != finalRec.coverPath ||
@@ -580,6 +679,21 @@ class CloudDatabase {
       return (finalRec, false, existingRows.first['server_seq'] as int);
     }
 
+    // Remember the last known scope before an older client's final member
+    // leaves. New folders already carry an explicit owner.
+    if (previous != null && !previous.isDeleted &&
+        previous.groupKey != 'group:root' &&
+        (finalRec.isDeleted || previous.groupKey != finalRec.groupKey)) {
+      final old = db.select('SELECT * FROM groups WHERE group_key=? AND shelf IS NULL AND is_deleted=0',
+          [previous.groupKey]).firstOrNull;
+      if (old != null) {
+        final group = _groupFromRow(old);
+        // This records a fact already visible to clients, not a user edit.
+        upsertMergedGroupInTxn(group.copyWith(shelf: groupShelf(previous.groupKey)),
+            sourceDevice: sourceDevice);
+      }
+    }
+
     // A compact progress response is safe only when absolutely nothing
     // else changed, including the edition, cover binding and deletion state.
     final progressOnly = previous != null &&
@@ -599,14 +713,20 @@ class CloudDatabase {
         !finalRec.isDeleted &&
         !previous.progressEquals(finalRec);
     final summary = {
-      'type': positionChanged ? 'book.progress' : 'book.updated',
+      'type': positionChanged
+          ? 'book.progress'
+          : progressOnly && previous.lastReadAtIso != finalRec.lastReadAtIso
+              ? 'book.opened'
+              : 'book.updated',
+      if (sourceTab != null) 'sourceTab': sourceTab,
+      if (finalRec.lastReadAtIso != null) 'lastReadAtIso': finalRec.lastReadAtIso,
       if (!progressOnly && positionChanged) 'metadataChanged': true,
       'bookKey': finalRec.bookKey,
       'title': finalRec.title,
       if (positionChanged) ...{
         'readingPercentage': finalRec.readingPercentage,
         'progressHlc': finalRec.progressHlc.encode(),
-        if (sourceTab != null) 'sourceTab': sourceTab,
+        'progressUpdateTimeIso': finalRec.progressUpdateTimeIso,
         'lastReadPosition': finalRec.lastReadPosition,
       },
       'isDeleted': finalRec.isDeleted,
@@ -626,8 +746,8 @@ class CloudDatabase {
         title, author, description, cover_path, file_path, rating, group_key,
         create_time_iso, meta_hlc, last_read_position, reading_percentage,
         progress_update_time_iso, progress_hlc, is_deleted, delete_hlc,
-        explicit_delete, deleted_at_ms, server_seq
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        explicit_delete, deleted_at_ms, server_seq, last_read_at_iso
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ''',
       [
         finalRec.bookKey,
@@ -653,6 +773,7 @@ class CloudDatabase {
         finalRec.explicitDelete ? 1 : 0,
         finalRec.deletedAtMs,
         seq,
+        finalRec.lastReadAtIso,
       ],
     );
 
@@ -835,6 +956,8 @@ class CloudDatabase {
         name: r['name'] as String,
         parentKey: r['parent_key'] as String?,
         manualOrder: r['manual_order'] as String?,
+        shelf: r['shelf'] as String?,
+        shelfOrders: r['shelf_orders'] as String?,
         createTimeIso: r['create_time_iso'] as String?,
         updateTimeIso: r['update_time_iso'] as String?,
         isDeleted: (r['is_deleted'] as int) != 0,
@@ -847,8 +970,38 @@ class CloudDatabase {
           ? 'SELECT * FROM groups ORDER BY name ASC'
           : 'SELECT * FROM groups WHERE is_deleted = 0 ORDER BY name ASC',
     );
-    return [for (final r in rows) _groupFromRow(r)];
+    final folders = [for (final r in rows) _groupFromRow(r)];
+    if (!folders.any((g) =>
+        g.groupKey != 'group:root' && !g.isDeleted && g.shelf == null)) {
+      return folders;
+    }
+    final inferred = <String, String>{};
+    for (final row in db.select('''SELECT DISTINCT group_key, lower(format)='cbz' AS comic
+        FROM books WHERE is_deleted=0 AND group_key!='group:root' ''')) {
+      final key = row['group_key'] as String;
+      final shelf = row['comic'] == 1 ? 'comic' : 'book';
+      inferred[key] = inferred.containsKey(key) ? 'mixed' : shelf;
+    }
+    return [
+      for (final g in folders)
+        g.shelf != null || g.isDeleted ? g : g.copyWith(shelf: inferred[g.groupKey])
+    ];
   }
+
+  String? groupShelf(String key) {
+    final row = db.select(
+        'SELECT shelf FROM groups WHERE group_key=? AND is_deleted=0', [key]).firstOrNull;
+    if (row == null) return null;
+    if (row['shelf'] != null) return row['shelf'] as String;
+    final formats = db.select(
+        "SELECT DISTINCT lower(format)='cbz' AS comic FROM books WHERE group_key=? AND is_deleted=0",
+        [key]);
+    if (formats.isEmpty) return null;
+    return formats.length > 1 ? 'mixed' : formats.single['comic'] == 1 ? 'comic' : 'book';
+  }
+
+  bool acceptsGroup(String key, String format) =>
+      key == 'group:root' || FolderOrder.accepts(groupShelf(key), FolderOrder.shelfOf(format));
 
   (SyncGroupRecord, bool, int) upsertMergedGroupInTxn(
     SyncGroupRecord incoming, {
@@ -878,14 +1031,16 @@ class CloudDatabase {
     db.execute(
       '''
       INSERT OR REPLACE INTO groups
-        (group_key, name, parent_key, manual_order, create_time_iso, update_time_iso, is_deleted, hlc, server_seq)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (group_key, name, parent_key, manual_order, shelf, shelf_orders, create_time_iso, update_time_iso, is_deleted, hlc, server_seq)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ''',
       [
         finalRec.groupKey,
         finalRec.name,
         finalRec.parentKey,
         finalRec.manualOrder,
+        finalRec.shelf,
+        finalRec.shelfOrders,
         finalRec.createTimeIso,
         finalRec.updateTimeIso,
         finalRec.isDeleted ? 1 : 0,
@@ -1181,6 +1336,11 @@ class CloudDatabase {
       entityType: 'reading_time_cleared',
       entityKey: '${rec.writerDeviceId}|${rec.bookKey}|${rec.date}',
       sourceDevice: sourceDevice,
+      summary: {
+        'type': 'reading_time.updated',
+        'bookKey': rec.bookKey,
+        'date': rec.date,
+      },
     );
     db.execute(
       '''
@@ -1278,17 +1438,26 @@ class CloudDatabase {
     return (lastSeq, didChange, safeTarget);
   }
 
-  Map<String, int> _computeBookReadingTotals({String? bookKeyFilter}) {
+  /// A native push may include days from many books. Compute just the
+  /// affected totals in batches, without querying covers, tags or notes.
+  Map<String, int> bookReadingTotals([Set<String>? keys]) {
+    if (keys != null && keys.isEmpty) return {};
+    final values = keys?.toList() ?? const <String>[];
+    if (values.length > 500) {
+      return {
+        for (var i = 0; i < values.length; i += 500)
+          ...bookReadingTotals(values.skip(i).take(500).toSet()),
+      };
+    }
+    final filter = keys == null
+        ? ''
+        : ' WHERE book_key IN (${List.filled(values.length, '?').join(',')})';
     final counters = <String, Map<String, int>>{};
     final cleared = <String, Map<String, int>>{};
 
-    final counterRows = bookKeyFilter == null
-        ? db.select(
-            'SELECT device_id, book_key, date, seconds FROM reading_time_counters')
-        : db.select(
-            'SELECT device_id, book_key, date, seconds FROM reading_time_counters WHERE book_key = ?',
-            [bookKeyFilter],
-          );
+    final counterRows = db.select(
+        'SELECT device_id, book_key, date, seconds FROM reading_time_counters$filter',
+        values);
     for (final r in counterRows) {
       final dev = r['device_id'] as String;
       final cell = SyncKeyBuilder.readingTimeKey(
@@ -1298,14 +1467,9 @@ class CloudDatabase {
       counters.putIfAbsent(dev, () => {})[cell] = r['seconds'] as int;
     }
 
-    final clearedRows = bookKeyFilter == null
-        ? db.select(
-            'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared',
-          )
-        : db.select(
-            'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared WHERE book_key = ?',
-            [bookKeyFilter],
-          );
+    final clearedRows = db.select(
+        'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared$filter',
+        values);
     for (final r in clearedRows) {
       final writer = r['writer_device_id'] as String;
       final cell = SyncKeyBuilder.readingTimeKey(
@@ -1481,7 +1645,7 @@ class CloudDatabase {
 
   // Called in the same writer transaction as the proposed progress change.
   // A truncated log or any other kind of edit needs the normal paged pull.
-  Map<String, SyncBookRecord>? progressSinceInTxn(int since, String? localKey) {
+  Map<String, SyncBookRecord>? progressSinceInTxn(int since, String? localKey, {String? visitKey}) {
     final current = latestSeq;
     if (since <= 0 || since > current || current - since > 64) return null;
     final rows = db.select(
@@ -1492,6 +1656,7 @@ class CloudDatabase {
     final keys = {
       for (final row in rows) row['entity_key'] as String,
       if (localKey != null) localKey,
+      if (visitKey != null) visitKey,
     };
     final books = <String, SyncBookRecord>{};
     for (final key in keys) {
@@ -1654,21 +1819,32 @@ class CloudDatabase {
       ''',
       [since, limit],
     );
+    final summaries = <Map<String, dynamic>>[
+      for (final row in rows)
+        if (row['summary_json'] != null)
+          jsonDecode(row['summary_json'] as String) as Map<String, dynamic>
+        else
+          {'type': '${row['entity_type']}.updated', 'key': row['entity_key']},
+    ];
+    // Time entries are logged before all writers in a batch have merged.
+    // Send the net result on replay as well as over a live connection.
+    final totals = bookReadingTotals({
+      for (final item in summaries)
+        if (item['type'] == 'reading_time.updated' && item['bookKey'] is String)
+          item['bookKey'] as String,
+    });
+    for (final item in summaries) {
+      if (item['type'] == 'reading_time.updated' && item['bookKey'] is String) {
+        item['totalReadingSeconds'] = totals[item['bookKey']] ?? 0;
+      }
+    }
     return [
-      for (final r in rows)
+      for (final (i, r) in rows.indexed)
         CloudSyncEvent(
           seq: r['seq'] as int,
           sourceDevice: r['source_device'] as String,
           sourceName: r['source_name'] as String,
-          changes: [
-            if (r['summary_json'] != null)
-              jsonDecode(r['summary_json'] as String) as Map<String, dynamic>
-            else
-              {
-                'type': '${r['entity_type']}.updated',
-                'key': r['entity_key'],
-              }
-          ],
+          changes: [summaries[i]],
           timestampMs: r['created_at_ms'] as int,
         ),
     ];
@@ -2090,6 +2266,8 @@ class CloudDatabase {
           copy.execute(
               "INSERT OR REPLACE INTO server_meta(key,value) VALUES ('pending_restore','1')");
           copy.execute('DELETE FROM web_sessions');
+          // Staging files and upload receipts belong to the live generation.
+          copy.execute('DELETE FROM uploads');
           copy.execute('UPDATE devices SET revoked_at_ms = ?',
               [DateTime.now().millisecondsSinceEpoch]);
           copy.execute('COMMIT');

@@ -80,8 +80,12 @@ void main() {
     final before = writes();
     final result = await tools['bookshelf_lookup']!
         .invoke({'foldersOnly': true, 'limit': 1});
-    expect(result['folders'].single,
-        {'name': '连载', 'groupKey': id('连载'), 'parentKey': 'group:root'});
+    expect(result['folders'].single, {
+      'name': '连载',
+      'groupKey': id('连载'),
+      'parentKey': 'group:root',
+      'shelf': 'comic'
+    });
     expect(jsonEncode(result), isNot(contains('山居手记')));
     grants.remove('books_tags_list');
     await expectLater(
@@ -95,6 +99,64 @@ void main() {
         tools['bookshelf_lookup']!.invoke({}), throwsFormatException);
     expect(writes(), before);
   });
+  test(
+      'organize rejects the opposite shelf, unassigned targets and cross-shelf name capture',
+      () async {
+    for (final name in ['books', 'empty']) {
+      await app.db.writeTxn(() {
+        app.db.upsertMergedGroupInTxn(
+            SyncGroupRecord(
+                groupKey: id(name),
+                name: name,
+                parentKey: 'group:root',
+                shelf: name == 'books' ? 'book' : null,
+                isDeleted: false,
+                hlc: app.db.nextServerHlc()),
+            sourceDevice: 'fixture');
+      });
+      await expectLater(draft(groups, [move(a, name)]), throwsFormatException);
+    }
+    app.db.db.execute(
+        "UPDATE books SET format='epub', group_key='group:root' WHERE book_key=?",
+        [c]);
+    await expectLater(
+        draft(groups, [move(a, 'A'), move(c, 'a')]), throwsFormatException);
+    await expectLater(
+        draft(groups, [
+          {'action': 'rename', 'name': '连载', 'newName': 'New'},
+          move(c, 'New'),
+        ]),
+        throwsFormatException);
+    expect(folder(a), id('连载'));
+    expect(folder(c), 'group:root');
+    final tools = <String, ReaderTool>{};
+    addLibraryTools(tools,
+        fts: app.fts, grants: {'bookshelf_lookup'}, readerQuery: '整理书架');
+    final result = await tools['bookshelf_lookup']!
+        .invoke({'foldersOnly': true, 'format': 'cbz'});
+    expect(result['folders'].map((f) => f['name']), ['连载']);
+    addLibraryTools(tools,
+        fts: app.fts,
+        grants: {'bookshelf_lookup'},
+        readerQuery: '整理书架',
+        bookKey: c);
+    final scoped = await tools['bookshelf_lookup']!
+        .invoke({'foldersOnly': true, 'format': 'cbz'});
+    expect(scoped['folders'].map((f) => f['name']), ['books']);
+  });
+
+  test('mixed rename and cleanup previews explicitly warn both shelves',
+      () async {
+    app.db.db.execute("UPDATE books SET format='epub' WHERE book_key=?", [c]);
+    final rename = await draft(groups, [
+      {'action': 'rename', 'name': '连载', 'newName': 'Shared'}
+    ]);
+    expect(rename['after'], contains('同时影响书籍和漫画'));
+    final remove =
+        await draft(groups, [cleanup, ungroup(a), ungroup(b), ungroup(c)]);
+    expect(remove['after'], contains('同时影响书籍和漫画'));
+  });
+
   test(
       'move, create once, ungroup and cleanup after moves as one receipt; concurrent progress survives',
       () async {

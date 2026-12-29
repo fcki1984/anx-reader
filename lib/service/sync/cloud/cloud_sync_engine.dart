@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/service/sync/book_files.dart'
     show syncFileName, syncFilePath, matchesEditionDigest;
 import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
@@ -18,6 +19,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:uuid/uuid.dart';
@@ -62,6 +64,7 @@ class CloudSyncResult {
     this.failedFiles = const {},
     this.errorMessage,
     this.failure,
+    this.folderConflict,
   });
 
   final bool success;
@@ -81,6 +84,7 @@ class CloudSyncResult {
   final Map<String, SyncFailure> failedFiles;
   final String? errorMessage;
   final SyncFailure? failure;
+  final FolderNameTaken? folderConflict;
 }
 
 /// Incremental bi-directional Anx Cloud sync engine.
@@ -228,6 +232,9 @@ class CloudSyncEngine {
         changes: const [],
         errorMessage: error.toString(),
         failure: failure,
+        folderConflict: error is DioException && error.response?.statusCode == 409
+            ? FolderNameTaken.fromResponse(error.response?.data)
+            : null,
       );
     }
   }
@@ -267,7 +274,7 @@ class CloudSyncEngine {
           return CloudSyncResult(
             success: true,
             progressOnly: true,
-            localDbChanged: reply.changes.isNotEmpty,
+            localDbChanged: reply.localDbChanged,
             remotePushed: reply.pushed,
             lastSeq: reply.seq,
             booksMerged: reply.changes.length,
@@ -417,11 +424,18 @@ class CloudSyncEngine {
     var cursor = lastSeq;
     var serverLibraryId = client.libraryId;
     final pulledBooks = <String, SyncBookRecord>{};
+    final readingReceipts = <String, SyncBookRecord>{};
     for (final remote
         in initialPushRes?.mergedBooks ?? const <SyncBookRecord>[]) {
       final key = remote.bookKey;
       final base = initialPush.baseProgress[key];
       final pending = localState.books[key];
+      if (pending != null && _correctedReadingTimes(pending, remote)) {
+        // The server can clamp an offline device's fast clock. Keep this
+        // receipt even when the pull cursor already covers that book.
+        readingReceipts[key] = remote;
+        pulledBooks[key] = remote;
+      }
       if (base != null &&
           pending != null &&
           remote.progressHlc != pending.progressHlc &&
@@ -434,7 +448,13 @@ class CloudSyncEngine {
       }
     }
     final pulledNotes = <String, SyncNoteRecord>{};
-    final pulledGroups = <String, SyncGroupRecord>{};
+    // A discarded local deletion must never outrank the retained remote
+    // folder. Keep the receipt even when the folder predates our pull cursor.
+    final retainedGroups = {
+      for (final g in initialPushRes?.retainedGroups ?? const <SyncGroupRecord>[])
+        g.groupKey: g,
+    };
+    final pulledGroups = Map<String, SyncGroupRecord>.of(retainedGroups);
     final pulledTags = <String, SyncTagRecord>{};
     final pulledBookTags = <String, SyncBookTagRecord>{};
     final pulledThemes = <String, SyncThemeRecord>{};
@@ -450,6 +470,7 @@ class CloudSyncEngine {
         lastSeq > 0 &&
         sameLibrary &&
         initialPushRes.prevSeq == lastSeq &&
+        initialPush.groups.isEmpty &&
         initialPushRes.mergedBooks.isEmpty &&
         initialPushRes.mergedNotes.isEmpty;
 
@@ -517,8 +538,10 @@ class CloudSyncEngine {
       currentAppliedTotals: appliedTotals,
       restoredReadingTotals: restored ? rawBefore.readingTotals : const {},
       pulledBooks: pulledBooks,
+      readingReceipts: readingReceipts,
       pulledNotes: pulledNotes,
       pulledGroups: pulledGroups,
+      retainedGroups: retainedGroups.keys.toSet(),
       pulledTags: pulledTags,
       pulledBookTags: pulledBookTags,
       pulledThemes: pulledThemes,
@@ -596,6 +619,7 @@ class CloudSyncEngine {
           finalBooks[movedKey] = cur.copyWith(
             lastReadPosition: afterRow.lastReadPosition,
             readingPercentage: afterRow.readingPercentage,
+            lastReadAtIso: afterRow.lastReadAtIso,
             progressUpdateTimeIso: afterRow.updateTimeIso,
             progressHlc: clock.tick(),
           );
@@ -626,6 +650,12 @@ class CloudSyncEngine {
       final res = await client.push(postPush);
       for (final remote in res.mergedBooks) {
         final base = postPush.baseProgress[remote.bookKey];
+        if (base != null &&
+            _correctedReadingTimes(finalBooks[remote.bookKey]!, remote)) {
+          // A live page turned while applying the pull. Re-read the current
+          // row before using normalized times from this follow-up request.
+          throw const LibraryChangedDuringSync();
+        }
         if (base != null &&
             remote.progressHlc > base &&
             !remote.progressEquals(finalBooks[remote.bookKey]!)) {
@@ -905,6 +935,37 @@ class CloudSyncEngine {
       },
       notes: notes,
       groups: groups,
+      targetCreated: {
+        for (final book in books)
+          if (book.groupKey != 'group:root' &&
+              prevBooks[book.bookKey]?.metaHlc != book.metaHlc)
+            if (localState.groups[book.groupKey]?.createTimeIso case final created?)
+              book.bookKey: created,
+      },
+      // A replacement may occur between snapshots, without a separate
+      // published deletion. Don't let it absorb another device's new members.
+      replacedMembers: {
+        for (final group in groups)
+          if (!group.isDeleted &&
+              group.differentCreation(prevGroups[group.groupKey]?.createTimeIso))
+            group.groupKey: [
+              for (final b in prevBooks.values)
+                if (b.groupKey == group.groupKey) b.bookKey,
+            ],
+      },
+      groupBases: {
+        for (final group in groups)
+          if (group.groupKey != 'group:root')
+            group.groupKey: prevGroups[group.groupKey]?.isDeleted == false
+                ? prevGroups[group.groupKey]
+                : null,
+      },
+      newGroups: {
+        for (final group in groups)
+          if (!group.isDeleted && group.groupKey != 'group:root' &&
+              prevGroups[group.groupKey]?.isDeleted != false)
+            group.groupKey,
+      },
       tags: tags,
       bookTags: bookTags,
       themes: themes,
@@ -1007,6 +1068,15 @@ class CloudSyncEngine {
     }
   }
 
+  static bool _correctedReadingTimes(
+      SyncBookRecord sent, SyncBookRecord receipt) {
+    final local = SyncBookRecord.absoluteTime(sent.lastReadAtIso);
+    final server = SyncBookRecord.absoluteTime(receipt.lastReadAtIso);
+    return (local != null && server != null && local.isAfter(server)) ||
+        (sent.progressHlc == receipt.progressHlc &&
+            sent.progressUpdateTimeIso != receipt.progressUpdateTimeIso);
+  }
+
   SyncV2MergeOutcome _mergePulledDeltas({
     required String localDeviceId,
     required HlcClock clock,
@@ -1016,8 +1086,10 @@ class CloudSyncEngine {
     required Map<String, int> currentAppliedTotals,
     required Map<String, int> restoredReadingTotals,
     required Map<String, SyncBookRecord> pulledBooks,
+    required Map<String, SyncBookRecord> readingReceipts,
     required Map<String, SyncNoteRecord> pulledNotes,
     required Map<String, SyncGroupRecord> pulledGroups,
+    required Set<String> retainedGroups,
     required Map<String, SyncTagRecord> pulledTags,
     required Map<String, SyncBookTagRecord> pulledBookTags,
     required Map<String, SyncThemeRecord> pulledThemes,
@@ -1039,8 +1111,13 @@ class CloudSyncEngine {
     for (final e in pulledGroups.entries) {
       clock.observe(e.value.hlc);
       final cur = groups[e.key];
-      groups[e.key] =
-          cur == null ? e.value : SyncRecordMerger.mergeGroup(cur, e.value);
+      // A discarded, unpublished tombstone can outlive the push that
+      // discarded it. Its device clock does not belong to a later folder.
+      groups[e.key] = cur == null ||
+              retainedGroups.contains(e.key) ||
+              cur.differentCreation(e.value.createTimeIso)
+          ? e.value
+          : SyncRecordMerger.mergeGroup(cur, e.value);
     }
 
     // 2. Books
@@ -1053,8 +1130,21 @@ class CloudSyncEngine {
         booksUpdated++;
         continue;
       }
-      final merged = SyncRecordMerger.mergeBook(cur, inc);
-      if (!merged.contentEquals(cur)) {
+      // A receipt replaces only the times from this submitted snapshot.
+      // Later remote changes still merge normally, and the SQLite transaction
+      // checks for any simultaneous local visit before writing the result.
+      final receipt = readingReceipts[e.key];
+      final acknowledged = receipt == null
+          ? cur
+          : cur.copyWith(
+              lastReadAtIso: receipt.lastReadAtIso,
+              progressUpdateTimeIso: receipt.progressHlc == cur.progressHlc
+                  ? receipt.progressUpdateTimeIso
+                  : null,
+            );
+      final merged = SyncRecordMerger.mergeBook(acknowledged, inc);
+      if (!merged.contentEquals(cur) ||
+          merged.progressUpdateTimeIso != cur.progressUpdateTimeIso) {
         booksUpdated++;
       }
       if (inc.progressHlc > cur.progressHlc &&

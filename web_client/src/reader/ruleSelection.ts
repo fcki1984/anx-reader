@@ -1,5 +1,7 @@
 import { libraryStorageKey } from '../api/client';
 
+export const ruleSelectionEvent = 'anx:rule-selection';
+
 // As on native, only definitions travel with the library. Order and activation
 // stay local to the current library generation.
 export function ruleEnabled(id: string) {
@@ -13,6 +15,7 @@ export function enableRule(id: string, enabled: boolean) {
   const key = libraryStorageKey('display-rule:' + id);
   if (enabled) localStorage.setItem(key, '1');
   else localStorage.removeItem(key);
+  window.dispatchEvent(new Event(ruleSelectionEvent));
 }
 
 const orderKey = () => libraryStorageKey('display-rule-order');
@@ -40,6 +43,7 @@ export function orderedRules<T extends { id: string }>(items: readonly T[]): T[]
 
 export function saveRuleOrder(ids: string[]) {
   localStorage.setItem(orderKey(), JSON.stringify(ids));
+  window.dispatchEvent(new Event(ruleSelectionEvent));
 }
 
 // Swap only the two visible slots. A different book's rules keep their places.

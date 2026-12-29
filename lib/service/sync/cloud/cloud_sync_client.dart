@@ -12,6 +12,8 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:path/path.dart' as p;
 
+part 'cloud_blob_upload.dart';
+
 /// Thrown when the cloud server rejects a device token (401/403) because the
 /// device was revoked or credentials are no longer valid.
 class CloudAuthRevokedException implements Exception {
@@ -194,6 +196,10 @@ class CloudPushRequest {
     this.reimportAfter = const {},
     this.notes = const [],
     this.groups = const [],
+    this.newGroups = const {},
+    this.groupBases = const {},
+    this.targetCreated = const {},
+    this.replacedMembers = const {},
     this.tags = const [],
     this.bookTags = const [],
     this.themes = const [],
@@ -210,6 +216,11 @@ class CloudPushRequest {
   final Map<String, HlcTimestamp> reimportAfter;
   final List<SyncNoteRecord> notes;
   final List<SyncGroupRecord> groups;
+  final Set<String> newGroups;
+  // A null base means a locally abandoned folder was never acknowledged.
+  final Map<String, SyncGroupRecord?> groupBases;
+  final Map<String, String> targetCreated;
+  final Map<String, List<String>> replacedMembers;
   final List<SyncTagRecord> tags;
   final List<SyncBookTagRecord> bookTags;
   final List<SyncThemeRecord> themes;
@@ -233,6 +244,12 @@ class CloudPushRequest {
             for (final b in books)
               {
                 ...b.toJson(),
+                if (targetCreated[b.bookKey] case final created?)
+                  'groupCreateTimeIso': created,
+                // A local offline row may predate UTC storage. Convert on its
+                // originating device, never when reading a remote snapshot.
+                if (DateTime.tryParse(b.progressUpdateTimeIso) case final time?)
+                  'progressUpdateTimeIso': time.toUtc().toIso8601String(),
                 if (baseDelete[b.bookKey] case final stamp?)
                   'baseDeleteHlc': stamp.encode(),
                 if (reimportAfter[b.bookKey] case final stamp?)
@@ -246,7 +263,20 @@ class CloudPushRequest {
               }
           ],
         if (notes.isNotEmpty) 'notes': [for (final n in notes) n.toJson()],
-        if (groups.isNotEmpty) 'groups': [for (final g in groups) g.toJson()],
+        if (groups.isNotEmpty) 'groups': [
+          for (final g in groups)
+            {
+              ...g.toJson(),
+              if (newGroups.contains(g.groupKey)) 'newGroup': true,
+              if (replacedMembers[g.groupKey] case final members?)
+                'baseGroupMembers': members,
+              if (groupBases.containsKey(g.groupKey)) ...{
+                'baseGroupHlc': groupBases[g.groupKey]?.hlc.encode(),
+                'baseShelf': groupBases[g.groupKey]?.shelf,
+                'baseGroupCreated': groupBases[g.groupKey]?.createTimeIso,
+              },
+            },
+        ],
         if (tags.isNotEmpty) 'tags': [for (final t in tags) t.toJson()],
         if (bookTags.isNotEmpty)
           'bookTags': [for (final bt in bookTags) bt.toJson()],
@@ -272,6 +302,7 @@ class CloudPushResponse {
     required this.changedOthers,
     required this.mergedBooks,
     required this.mergedNotes,
+    this.retainedGroups = const [],
   });
 
   final int prevSeq;
@@ -282,6 +313,7 @@ class CloudPushResponse {
   final int changedOthers;
   final List<SyncBookRecord> mergedBooks;
   final List<SyncNoteRecord> mergedNotes;
+  final List<SyncGroupRecord> retainedGroups;
 }
 
 class BlobCheckResult {
@@ -313,6 +345,7 @@ typedef CloudProgress = ({
   String position,
   double percentage,
   String updated,
+  String? lastReadAtIso,
   HlcTimestamp clock,
 });
 
@@ -378,7 +411,7 @@ class CloudSseSubscription {
     final httpClient = client._createIoHttpClient();
     _httpClient = httpClient;
     try {
-      final uri = Uri.parse('${client.baseUrl}/api/events?since=$_lastSeq');
+      final uri = Uri.parse('${client.baseUrl}/api/events?since=$_lastSeq&excludeSelf=1');
       final req =
           await httpClient.getUrl(uri).timeout(const Duration(seconds: 15));
       req.headers.set('Authorization', 'Bearer ${client.token}');
@@ -537,6 +570,7 @@ class CloudSyncClient {
   final bool Function()? isCurrent;
   final bool _useCertificateTrust;
   late final Dio _dio;
+  final _uploadSlots = _BlobUploadSlots();
 
   int _requestCount = 0;
   int _bytesSent = 0;
@@ -929,16 +963,25 @@ class CloudSyncClient {
     required int since,
     SyncBookRecord? update,
     HlcTimestamp? base,
+    SyncBookRecord? visit,
   }) async {
     _checkCurrent();
     final response = await _dio.post<dynamic>('/api/sync/progress', data: {
       'since': since,
+      if (visit != null) ...{
+        'visitBookKey': visit.bookKey,
+        'visitAt': visit.lastReadAtIso,
+      },
       if (update != null) ...{
         'bookKey': update.bookKey,
         'base': base!.encode(),
         'lastReadPosition': update.lastReadPosition,
         'readingPercentage': update.readingPercentage,
-        'progressUpdateTimeIso': update.progressUpdateTimeIso,
+        'progressUpdateTimeIso':
+            DateTime.parse(update.progressUpdateTimeIso).toUtc().toIso8601String(),
+        // A turn back to the same locator or a rejected stale page still
+        // represents a real visit, even when both times happen to match.
+        if (update.lastReadAtIso != null) 'lastReadAtIso': update.lastReadAtIso,
       },
     });
     _checkCurrent();
@@ -965,8 +1008,13 @@ class CloudSyncClient {
         position: item['lastReadPosition'] as String,
         percentage: pct,
         updated: item['progressUpdateTimeIso'] as String,
+        lastReadAtIso: item['lastReadAtIso'] as String?,
         clock: clock,
       ));
+    }
+    if (visit != null &&
+        !progress.any((p) => p.key == visit.bookKey && p.lastReadAtIso != null)) {
+      return null; // Legacy server ignored the visit. Reconcile via a snapshot.
     }
     if ((update != null && !progress.any((p) => p.key == update.bookKey)) ||
         (map['seq'] > since && progress.isEmpty)) {
@@ -1077,6 +1125,8 @@ class CloudSyncClient {
       changedOthers: (map['changedOthers'] as num?)?.toInt() ?? 0,
       mergedBooks: decodeList(map['mergedBooks'], SyncBookRecord.fromJson),
       mergedNotes: decodeList(map['mergedNotes'], SyncNoteRecord.fromJson),
+      retainedGroups:
+          decodeList(map['retainedGroups'], SyncGroupRecord.fromJson),
     );
   }
 
@@ -1174,27 +1224,43 @@ class CloudSyncClient {
     final length = await file.length();
     _checkCurrent();
     final safeName = fileName ?? p.basename(file.path);
-    final res = await _dio.put<dynamic>(
-      '/api/blobs/${sha256Hex.toLowerCase()}',
-      queryParameters: {
-        'kind': kind,
-        if (bookKey != null && bookKey.isNotEmpty) 'bookKey': bookKey,
-      },
-      data: file.openRead(),
-      options: Options(
-        headers: {
-          HttpHeaders.contentLengthHeader: length,
-          HttpHeaders.contentTypeHeader: 'application/octet-stream',
-          'X-Filename': Uri.encodeComponent(safeName),
+    if (length >= _BlobUpload.threshold) {
+      return _BlobUpload(
+        this,
+        file,
+        length,
+        sha256Hex.toLowerCase(),
+        kind,
+        safeName,
+        bookKey: bookKey,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      ).run();
+    }
+    return _uploadSlots.run(() async {
+      _checkCurrent();
+      final res = await _dio.put<dynamic>(
+        '/api/blobs/${sha256Hex.toLowerCase()}',
+        queryParameters: {
+          'kind': kind,
+          if (bookKey != null && bookKey.isNotEmpty) 'bookKey': bookKey,
         },
-        sendTimeout: const Duration(minutes: 10),
-        receiveTimeout: const Duration(minutes: 2),
-      ),
-      onSendProgress: onProgress,
-      cancelToken: cancelToken,
-    );
-    _bytesSent += length;
-    return _expectJsonMap(res);
+        data: file.openRead(),
+        options: Options(
+          headers: {
+            HttpHeaders.contentLengthHeader: length,
+            HttpHeaders.contentTypeHeader: 'application/octet-stream',
+            'X-Filename': Uri.encodeComponent(safeName),
+          },
+          sendTimeout: const Duration(minutes: 10),
+          receiveTimeout: const Duration(minutes: 2),
+        ),
+        onSendProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+      _bytesSent += length;
+      return _expectJsonMap(res);
+    });
   }
 
   /// Streams a blob to [destPath] via a temp `.part` file, verifies SHA-256,
@@ -1323,6 +1389,29 @@ class CloudSyncClient {
     _checkCurrent();
     final res = await _dio.put<dynamic>('/api/sync/ai-history', data: bundle);
     _expectJsonMap(res);
+  }
+
+  /// Called only on explicit cloud-library submissions. No local passages,
+  /// OCR cache, book files, or model vectors are transferred by this lookup.
+  Future<Map<String, dynamic>> searchPassages(String query,
+      {int offset = 0, String? semanticModel}) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>('/api/search', queryParameters: {
+      'q': query,
+      'scope': 'passages',
+      if (semanticModel == null)
+        'exact': '1'
+      else
+        'semanticModel': semanticModel,
+      'offset': offset,
+      'limit': 20,
+    });
+    return _expectJsonMap(res);
+  }
+
+  Future<Map<String, dynamic>> passageModelStatus() async {
+    _checkCurrent();
+    return _expectJsonMap(await _dio.get<dynamic>('/api/search/semantic'));
   }
 
   Future<Map<String, dynamic>> getReadingData(String kind) async {

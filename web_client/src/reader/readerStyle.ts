@@ -189,6 +189,8 @@ export function safeCss(css: string) {
 
 export function buildReaderFrameUrl(opts: {
   bookUrl: string;
+  replaceText?: boolean;
+  hostFile?: boolean;
   initialCfi: string;
   frameToken: string;
   stylePayload: Record<string, unknown>;
@@ -200,13 +202,14 @@ export function buildReaderFrameUrl(opts: {
     initialTargetText: null,
     style: opts.stylePayload,
     readingRules: {
-      replaceText: true,
+      replaceText: !!opts.replaceText,
       convertChineseMode: 'none',
       bionicReadingMode: false,
     },
   };
   const sp = new URLSearchParams();
   sp.set('frameToken', opts.frameToken);
+  if (opts.hostFile) sp.set('hostFile', '1');
   for (const [k, v] of Object.entries(params)) {
     sp.set(k, JSON.stringify(v));
   }

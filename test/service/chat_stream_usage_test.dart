@@ -8,6 +8,7 @@ import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/chat_measurement.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -133,7 +134,7 @@ void main() {
       final saved = (await AiHistoryStore.readHistory()).single;
       expect(saved.completed, !stop);
       expect(saved.interruption, stop ? AiFailure.stopped : null);
-      expect(saved.messages.last.contentAsString,
+      expect(chatAnswerForContext(saved.messages.last.contentAsString),
           contains(stop ? 'Start of reply' : 'Start of reply - final'));
       expect(saved.usageForMessage(1)?.toJson(),
           {'inputTokens': 10, 'outputTokens': 3, 'cacheReadTokens': 2});

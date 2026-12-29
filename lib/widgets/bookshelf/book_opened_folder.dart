@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/bookshelf/folder_manager.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -53,19 +54,16 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
     try {
       final group = await ref.read(groupDaoProvider.notifier).getGroup(groupId);
       if (!mounted || group == null) return;
-      final updatedGroup = group.copyWith(name: _nameController.text);
+      final updatedGroup = group.copyWith(name: _nameController.text.trim());
       await ref.read(groupDaoProvider.notifier).updateGroup(updatedGroup);
       if (!mounted) return;
 
       setState(() {
-        currentGroupName = _nameController.text;
+        currentGroupName = updatedGroup.name;
         isEditingName = false;
       });
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        isEditingName = false;
-      });
+      if (mounted) AnxToast.show(folderError(L10n.of(context), e));
     }
   }
 
@@ -78,8 +76,8 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
         .where((b) => b.groupId == id && b.isComic == books.first.isComic)
         .toList()));
     if (members.isEmpty) return;
-    final result =
-        await showFolderOrder(context, members, manual: shelf.isManual(id));
+    final result = await showFolderOrder(context, members,
+        manual: shelf.isManual(id, comic: books.first.isComic));
     if (!mounted || result == null) return;
     try {
       await shelf.saveFolderOrder(members, reset: !result);
@@ -209,6 +207,12 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
         width: MediaQuery.sizeOf(context).width * .8,
         height: MediaQuery.sizeOf(context).height * .55,
         child: Column(children: [
+          if (isEditingName &&
+              ref
+                      .read(bookListProvider.notifier)
+                      .folderShelf(books.first.groupId) ==
+                  'mixed')
+            Text(L10n.of(context).shelfSharedWarning),
           if (isEditing)
             Text(L10n.of(context).shelfFolderEmptyHint,
                 style: Theme.of(context).textTheme.bodySmall),
@@ -233,13 +237,12 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
               icon: const Icon(Icons.swap_vert),
               onPressed: _order),
         TextButton(
-            onPressed: () {
-              final id = widget.books.first.groupId;
-              removeMembers(ref
-                  .read(bookListProvider.notifier)
-                  .library
-                  .where((book) => book.groupId == id && book.isComic == comic)
-                  .toList());
+            onPressed: () async {
+              final group = await ref
+                  .read(groupDaoProvider.notifier)
+                  .getGroup(widget.books.first.groupId);
+              if (context.mounted && group != null)
+                await confirmDissolve(context, ref, group);
             },
             child: Text(L10n.of(context).commonDissolve)),
         TextButton(

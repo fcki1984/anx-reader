@@ -76,18 +76,28 @@ class PersonalMemory {
     return result..sort((a, b) => int.parse(b.id).compareTo(int.parse(a.id)));
   }
 
-  static List<PersonalMemory> relevant(String question, Book? book) {
+  static List<PersonalMemory> relevant(String question, Book? book,
+      {List<PersonalMemory>? entries}) {
     final context = [question, book?.title, book?.author, book?.description]
         .whereType<String>()
         .join(' ')
         .toLowerCase();
-    return all()
+    return (entries ?? all())
         .where((m) =>
             m.enabled &&
             (m.tags.isEmpty ||
                 m.tags.any((tag) => context.contains(tag.toLowerCase()))))
         .take(5)
         .toList();
+  }
+
+  bool get isCurrent {
+    try {
+      checkCurrent();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   void checkCurrent() {

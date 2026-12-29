@@ -1,3 +1,6 @@
+import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/chat_turn.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
@@ -10,7 +13,6 @@ import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/models/book.dart';
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -49,6 +51,7 @@ class _RecordingChat extends AiChat {
   final requests = <({AiScenario scenario, AiRoute route})>[];
   final finish = Completer<void>();
   final messages = <String>[];
+  final turns = <ChatTurnSelection?>[];
   bool rejectImage = false;
   bool rejectLength = false;
 
@@ -63,12 +66,14 @@ class _RecordingChat extends AiChat {
     bool allowCompaction = false,
     Book? memoryBook,
     Set<String> selectedMemories = const {},
+    ChatTurnSelection? turnSelection,
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,
   }) async* {
     requests.add((scenario: scenario, route: route));
     messages.add(message);
+    turns.add(turnSelection);
     if (rejectImage && imageBytes != null) throw StateError('image rejected');
     if (rejectLength) throw const AiContextTooLong(AiContextPart.input, 900);
     yield [ChatMessage.humanText(message), ChatMessage.ai('## AI answer')];
@@ -149,17 +154,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Inactive · text'), findsNothing);
     expect(find.text('Beta · text'), findsOneWidget);
-    await tester.tap(find.text('Beta · other'));
+    await tester.tap(find.text('other'));
     await tester.pumpAndSettle();
     expect(chat.sessionRoute?.providerId, 'beta');
     expect(chat.sessionRoute?.model, 'other');
-    expect(find.text('Beta · other'), findsOneWidget);
+    expect(find.text('other'), findsOneWidget);
     expect(Prefs().selectedAiService, 'alpha');
     expect(Prefs().getAiProviders(), defaults);
 
     await tester.tap(find.byTooltip('Model for this conversation'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Use the model assigned to each feature'));
+    await tester.tap(find.text('Follow default'));
     await tester.pumpAndSettle();
     expect(chat.sessionRoute, isNull);
     expect(find.text('Alpha · text'), findsOneWidget);
@@ -499,6 +504,133 @@ void main() {
     expect(SessionTools(chat.currentSessionId).enabled, ['calculator']);
     expect(TavilySettings.load().available, isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the first message already shows the available book lookup scope',
+      (tester) async {
+    Prefs().enabledAiToolIds = ['book_content_search'];
+    await SearchAgent.book
+        .select(const AiRoute(providerId: 'alpha', model: 'text'));
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    await tester.tap(find.byKey(const ValueKey('chat-turn-scope')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('turn-tool-book_content_search')),
+        findsOneWidget);
+    expect(chat.requests, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'a bookless chat limits skills and excludes memories or notes for just one turn',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await const PersonalMemory(
+            '1', 'A remembered preference', ['apple'], true, null)
+        .save();
+    Prefs().enabledAiToolIds = ['notes_search', 'reading_history'];
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    Future<void> tap(Finder item) async {
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    Finder keyed(String name) => find.byKey(ValueKey(name));
+    await tap(find.byIcon(Icons.more_vert));
+    await tap(find.text('AI Tools'));
+    await tap(keyed('chat-skill-candidates'));
+    await tap(find.text('None'));
+    await tap(keyed('chat-skill-critique'));
+    await tap(find.text('Confirm'));
+    final session = SessionTools(chat.currentSessionId);
+    expect(session.skillIds, {'critique'});
+    Navigator.pop(tester.element(find.byType(SimpleDialog)));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'apple');
+    await tester.pumpAndSettle();
+    await tap(keyed('chat-turn-scope'));
+    expect(find.text('A remembered preference'), findsOneWidget);
+    await tap(keyed('turn-memory-1'));
+    await tap(keyed('turn-tool-notes_search'));
+    await tap(keyed('turn-skills'));
+    expect(keyed('chat-skill-critique'), findsOneWidget);
+    expect(keyed('chat-skill-terms'), findsNothing);
+    await tap(keyed('chat-skill-critique'));
+    await tap(find.text('Confirm').last);
+    await tap(find.text('Confirm'));
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.turns.single?.memoryIds, isEmpty);
+    expect(chat.turns.single?.skillIds, isEmpty);
+    expect(chat.turns.single?.sources, {'reading_history'});
+    expect(session.skillIds, {'critique'});
+    expect(PersonalMemory.find('1')?.enabled, isTrue);
+    await tester.enterText(find.byType(TextField), 'apple again');
+    await tap(find.byIcon(Icons.send));
+    expect(chat.turns.last, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'missing web agent blocks a first message locally and lets the reader turn off web',
+      (tester) async {
+    await const TavilySettings(enabled: true, url: 'https://example.invalid')
+        .save();
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    await tester.tap(find.byKey(const ValueKey('chat-web-search')));
+    await tester.enterText(find.byType(TextField), 'Do not lose this draft');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(chat.requests, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Do not lose this draft');
+    expect(
+        find.byKey(const ValueKey('chat-web-permission-hint')), findsOneWidget);
+    await tester.tap(find.byType(SnackBarAction));
+    await tester.pumpAndSettle();
+    expect(SessionTools(chat.currentSessionId).web, isFalse);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.messages, ['Do not lose this draft']);
+  });
+
+  testWidgets(
+      'a pinned model with the same name and a moved endpoint needs reselection',
+      (tester) async {
+    final chat = _RecordingChat();
+    final container = await _showChat(tester, chat: chat);
+    chat.selectSessionRoute(const AiRoute(providerId: 'alpha', model: 'text'));
+    container
+        .read(aiProvidersProvider.notifier)
+        .updateProvider(_first.copyWith(url: 'https://moved.invalid'));
+    await tester.pumpAndSettle();
+    expect(find.text('text · Model unavailable'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Private');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('address or protocol changed'), findsOneWidget);
+    expect(chat.requests, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Model for this conversation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: find.byType(AlertDialog), matching: find.text('Alpha · text')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.messages, ['Private']);
   });
 
   test('editing keeps the session choice, opening another chat resets it',

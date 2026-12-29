@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 /// Cooperative cancellation token for [PdfBackgroundSearchService].
@@ -95,11 +97,20 @@ class PdfBackgroundSearchService {
     }
 
     try {
+      // This is the fallback when the index is still being prepared. It
+      // must use the same edition and layers without waiting for indexing.
+      final key = await BookIndex.instance.fileKey(book);
+      final store = OcrStore(key.split(':').last);
+      Set<int>? available;
       return await searchPageTexts(
         bookId: book.id,
         bookTitle: book.title,
         keyword: query,
         totalPages: document.pages.length,
+        loadOcrPage: (page) async {
+          final pages = available ??= await store.availablePages();
+          return pages.contains(page) ? store.readForReading(page) : null;
+        },
         loadPageText: (pageIndex) async {
           final page = document.pages[pageIndex];
           final pageText = await page.loadStructuredText(ensureLoaded: true);
@@ -126,6 +137,7 @@ class PdfBackgroundSearchService {
     required String keyword,
     required int totalPages,
     required Future<String> Function(int pageIndex) loadPageText,
+    Future<OcrPage?> Function(int pageNumber)? loadOcrPage,
     required int maxResults,
     required int maxSnippets,
     required int? maxCharacters,
@@ -139,7 +151,8 @@ class PdfBackgroundSearchService {
     }
 
     final watch = stopwatch ?? (Stopwatch()..start());
-    final queryLower = query.toLowerCase();
+    final pattern =
+        RegExp(RegExp.escape(query), caseSensitive: false, unicode: true);
     final deadline = DateTime.now().add(timeout);
 
     final results = <Map<String, dynamic>>[];
@@ -171,7 +184,20 @@ class PdfBackgroundSearchService {
         }
 
         final pageNumber = pageIndex + 1;
-        final fullText = await loadPageText(pageIndex);
+        final saved = await loadOcrPage?.call(pageNumber);
+        final native = saved != null && saved.corrected && saved.replaces('')
+            ? ''
+            : await loadPageText(pageIndex);
+        final replaced = saved?.replaces(native) == true;
+        final layers = [
+          (
+            text: replaced ? saved!.text : native,
+            ocr: replaced,
+            partial: false
+          ),
+          if (saved?.crop case final crop?)
+            (text: crop.text, ocr: true, partial: true),
+        ];
         scannedPages++;
 
         if (cancelToken?.isCancelled == true) {
@@ -179,38 +205,36 @@ class PdfBackgroundSearchService {
           break;
         }
 
-        if (fullText.trim().isEmpty) {
+        if (layers.every((layer) => layer.text.trim().isEmpty)) {
           noTextLayerPages.add(pageNumber);
           continue;
         }
         pagesWithText++;
         searchablePages.add(pageNumber);
 
-        final lowerText = fullText.toLowerCase();
-        int searchFrom = 0;
         final pageMatches = <Map<String, dynamic>>[];
-
-        while (pageMatches.length < maxSnippets) {
-          final idx = lowerText.indexOf(queryLower, searchFrom);
-          if (idx < 0) break;
-          final end = idx + query.length;
-
-          firstMatchDurationMs ??= watch.elapsedMilliseconds;
-
-          final preStart = math.max(0, idx - _contextRadius);
-          final postEnd = math.min(fullText.length, end + _contextRadius);
-
-          pageMatches.add({
-            'cfi': PdfLocator.encodeSelectionAnchor(
-              startPage: pageNumber,
-              startOffset: idx,
-              endOffset: end,
-            ),
-            'pre': _sanitize(fullText.substring(preStart, idx), maxCharacters),
-            'match': _sanitize(fullText.substring(idx, end), maxCharacters),
-            'post': _sanitize(fullText.substring(end, postEnd), maxCharacters),
-          });
-          searchFrom = end;
+        for (final layer in layers) {
+          final fullText = layer.text;
+          for (final match in pattern.allMatches(fullText)) {
+            if (pageMatches.length >= maxSnippets) break;
+            final idx = match.start;
+            final end = match.end;
+            firstMatchDurationMs ??= watch.elapsedMilliseconds;
+            final preStart = math.max(0, idx - _contextRadius);
+            final postEnd = math.min(fullText.length, end + _contextRadius);
+            pageMatches.add({
+              'cfi': layer.ocr
+                  ? PdfLocator.encodeOcrAnchor(pageNumber, idx, end,
+                      partial: layer.partial)
+                  : PdfLocator.encodeSelectionAnchor(
+                      startPage: pageNumber, startOffset: idx, endOffset: end),
+              'pre':
+                  _sanitize(fullText.substring(preStart, idx), maxCharacters),
+              'match': _sanitize(fullText.substring(idx, end), maxCharacters),
+              'post':
+                  _sanitize(fullText.substring(end, postEnd), maxCharacters),
+            });
+          }
         }
 
         if (pageMatches.isNotEmpty) {

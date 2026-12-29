@@ -340,7 +340,8 @@ void main() {
     expect(jsonEncode(child), contains('not-for-parent'));
     expect(jsonEncode(child), isNot(contains('My private note')));
     expect(jsonEncode(chat), isNot(contains('not-for-parent')));
-    expect((chat.first['tools'] as List).single['name'], 'web_search');
+    expect((chat.first['tools'] as List).map((tool) => tool['name']),
+        unorderedEquals(['web_search', 'load_reading_skill']));
     expect(jsonEncode(chat), isNot(contains('search-key')));
     expect(jsonEncode(chat), isNot(contains('private-service')));
     expect(jsonEncode(chat.last), contains('https://example.net/fable'));

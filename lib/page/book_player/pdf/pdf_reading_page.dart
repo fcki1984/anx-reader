@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
@@ -37,6 +38,8 @@ import 'package:anx_reader/page/book_player/pdf/pdf_progress_guard.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_selection.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_session.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_sheet.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_page_source.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
@@ -52,7 +55,6 @@ import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
-import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
@@ -177,6 +179,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
   int _drawerFocusSearchToken = 0;
   final _readingTime = ForegroundReadingTime();
+  bool _readingStarted = false;
+  Future<void>? _openWrite;
   bool _foreground = true;
   Timer? _awakeTimer;
   Timer? _progressSaveTimer;
@@ -190,6 +194,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   // Phase 3 / Enhanced PDF features: region capture, full-screen reflow, odd/even crop cache
   bool _isRegionCaptureActive = false;
   PdfOcrSession? _ocr;
+  Set<int>? _ocrFiles;
+  int _ocrRevision = 0;
+  Timer? _ocrRefresh;
   OcrSelection? _ocrSelection;
   int _overlayRequest = 0;
   bool _isReflowMode = false;
@@ -269,25 +276,25 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _pdfController,
       contextLength: 60,
       useCompactText: true,
-      onNavigateToMatch: (controller, match) => controller.ensureVisible(
-        controller.calcRectForRectInsidePage(
-            pageNumber: match.pageNumber, rect: match.bounds),
-        margin: 50,
-        duration: Duration.zero,
-      ),
+      loadOcrPage: _savedOcr,
+      onNavigateToMatch: (controller, match) => match.bounds.isEmpty
+          ? controller.goToPage(
+              pageNumber: match.pageNumber, duration: Duration.zero)
+          : controller.ensureVisible(
+              controller.calcRectForRectInsidePage(
+                  pageNumber: match.pageNumber, rect: match.bounds),
+              margin: 50,
+              duration: Duration.zero,
+            ),
     );
     _searchSession.addListener(_onSearchSessionChanged);
+    OcrStore.textChanges.addListener(_onOcrChanged);
 
     _ttsAdapter = PdfTtsAdapter(
       annotationManager: _annotationManager,
       getDocument: () => _document,
       getCurrentPage: () => _currentPage,
-      loadOcrPage: (pageNumber) async {
-        final document = _document;
-        if (document == null) return null;
-        final session = await _ocrSession(document);
-        return session?.store.read(pageNumber);
-      },
+      loadOcrPage: _savedOcr,
       // Tickers stop with the screen off. Narration must not await a
       // page transition animation before it can read the next sentence.
       onGoToPage: (page) async {
@@ -322,7 +329,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     WidgetsBinding.instance.addObserver(this);
 
     ReaderSystemBars.enter(this, immersive: Prefs().hideStatusBar);
-    _readingTime.start();
     _setAwakeTimer(Prefs().awakeTime);
 
     _loadInitialAnnotations();
@@ -385,7 +391,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (_exitCommitScheduled) return;
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
-      _readingTime.start();
+      if (_readingStarted) _readingTime.start();
     } else {
       // flushAll captures synchronously before enqueuing the SQLite write.
       unawaited(PdfPersistenceCoordinator.instance.flushAll());
@@ -409,7 +415,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
 
     PendingPdfProgress? progress;
-    if (_progressGuard.needsPersistence) {
+    if (_readingStarted && _progressGuard.needsPersistence) {
       final pageToSave = _progressGuard.currentPage;
       final encodedCfi = PdfLocator.encodePageCfi(pageToSave);
       final pct = _progressGuard.readingPercentage;
@@ -437,6 +443,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   void _scheduleProgressSave() {
     if (!_progressGuard.shouldPersistProgress) return;
+    if (!_readingStarted) {
+      // An already visible reference may be promoted in place. There may
+      // be no further paint notification before the reader is closed.
+      if (_pdfController.isReady) _revealPaintedPage();
+      return;
+    }
     _progressSaveTimer?.cancel();
     _progressSaveTimer = Timer(
       const Duration(milliseconds: 600),
@@ -484,6 +496,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       await TtsHandler().close(this);
     } catch (_) {}
 
+    await _openWrite;
     final flushResult = await PdfPersistenceCoordinator.instance.flushAll();
     if (flushResult.wroteAnyData) {
       _sessionPersistedData = true;
@@ -522,6 +535,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     WakelockPlus.disable();
     ReaderSystemBars.leave(this);
     _pdfController.visibleRenderState.removeListener(_revealPaintedPage);
+    _ocrRefresh?.cancel();
+    OcrStore.textChanges.removeListener(_onOcrChanged);
     _searchSession.removeListener(_onSearchSessionChanged);
     _searchSession.dispose();
     _searchStatus.dispose();
@@ -542,8 +557,30 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final visible = _pdfController.visibleRenderState;
     if (visible.value == PdfVisibleRenderState.ready ||
         visible.value == PdfVisibleRenderState.failed) {
-      visible.removeListener(_revealPaintedPage);
       ReaderRoute.markReady(context);
+    }
+    if (_readingStarted ||
+        visible.value != PdfVisibleRenderState.ready ||
+        !_progressGuard.canRecordVisit) {
+      return;
+    }
+    visible.removeListener(_revealPaintedPage);
+    _readingStarted = true;
+    if (_foreground) _readingTime.start();
+    if (!_progressGuard.needsPersistence) {
+      _openWrite = _recordOpen();
+    } else {
+      _scheduleProgressSave();
+    }
+  }
+
+  Future<void> _recordOpen() async {
+    try {
+      if (!await bookDao.recordReadingOpen(_book, DateTime.now())) return;
+      _sessionPersistedData = true;
+      _bookListNotifier.scheduleProgressRefresh();
+    } catch (e, s) {
+      AnxLog.warning('PdfReadingPage: last read update failed: $e', s);
     }
   }
 
@@ -580,7 +617,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if (PdfLocator.decodeSelectionAnchor(rawTarget, maxPage: _totalPages) !=
               null ||
           PdfLocator.decodeRegionAnchor(rawTarget, maxPage: _totalPages) !=
-              null) {
+              null ||
+          PdfLocator.decodeOcrAnchor(rawTarget, maxPage: _totalPages) != null) {
         await _jumpToSelectionLocation(
           rawTarget,
           recordHistory: false,
@@ -598,8 +636,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
     if (!mounted || _exitCommitScheduled) return;
     // Viewer initialization precedes painting, especially on cold opens.
-    controller.visibleRenderState.addListener(_revealPaintedPage);
-    _revealPaintedPage();
+    if (!_readingStarted) {
+      controller.visibleRenderState.addListener(_revealPaintedPage);
+      _revealPaintedPage();
+    }
     if (_isDocumentReady) unawaited(_maybeShowSyncedProgressNotice());
     _registerChapterContentBridge();
     if (EnvVar.enableAIFeature && _isDocumentReady) {
@@ -847,8 +887,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }) async {
     final buf = StringBuffer();
     for (int p = startPage; p <= endPage; p++) {
-      final pageText = await _annotationManager.loadPageStructuredText(p);
-      final text = pageText?.fullText.trim() ?? '';
+      final text = (await _pageText(p)).trim();
       if (text.isEmpty) continue;
       if (buf.isNotEmpty) buf.write('\n\n');
       buf.write('[Page $p]\n');
@@ -1061,13 +1100,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           match.contextText.substring(relStart, relEnd).replaceAll('\n', ' ');
       final post = match.contextText.substring(relEnd).replaceAll('\n', ' ');
 
+      final base = _searchSession.ocrStart(match.pageNumber, match.start);
       grouped.putIfAbsent(match.pageNumber, () => []).add(
             SearchResultSubitemModel(
-              cfi: PdfLocator.encodeSelectionAnchor(
-                startPage: match.pageNumber,
-                startOffset: match.start,
-                endOffset: match.end,
-              ),
+              cfi: base != null && match.start >= base
+                  ? PdfLocator.encodeOcrAnchor(
+                      match.pageNumber, match.start - base, match.end - base,
+                      partial: base > 0)
+                  : PdfLocator.encodeSelectionAnchor(
+                      startPage: match.pageNumber,
+                      startOffset: match.start,
+                      endOffset: match.end,
+                    ),
               pre: pre,
               match: matched,
               post: post,
@@ -1164,14 +1208,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
 
     String snippet = 'Page $_currentPage';
-    final pageText =
-        await _annotationManager.loadPageStructuredText(_currentPage);
-    if (pageText != null) {
-      final cleaned = pageText.fullText.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (cleaned.isNotEmpty) {
-        snippet =
-            cleaned.length > 80 ? '${cleaned.substring(0, 80)}…' : cleaned;
-      }
+    final page = _currentPage;
+    final cleaned = (await _pageText(page)).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (!mounted || page != _currentPage) return;
+    if (cleaned.isNotEmpty) {
+      snippet = cleaned.length > 80 ? '${cleaned.substring(0, 80)}…' : cleaned;
     }
 
     final now = DateTime.now();
@@ -2049,12 +2090,80 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     );
   }
 
+  void _onOcrChanged() {
+    final change = OcrStore.textChanges.value;
+    if (!mounted ||
+        _exitCommitScheduled ||
+        change == null ||
+        _ocr?.store.ownsChange(change.id) != true) return;
+    if (change.page case final page?) {
+      // A deleted page will return no data. Do not rescan the document
+      // while a batch of saved or synced corrections is arriving.
+      _ocrFiles?.add(page);
+    } else {
+      _ocrFiles = null;
+    }
+    if (change.page == null || change.page == _currentPage) {
+      // Discard prefetched audio as well as the stale sentence cursor.
+      unawaited(TtsHandler().close(this));
+      _ttsAdapter.stop();
+      setState(() {
+        _ocrSelection = null;
+        _ocrRevision++;
+      });
+    }
+    // A batch can change many pages in succession. Restart one active search
+    // once the stream of updates settles, preserving explicit cancellation.
+    _ocrRefresh?.cancel();
+    _ocrRefresh = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _exitCommitScheduled || _searchCancelledByUser) return;
+      final query = ref.read(tocSearchProvider).query;
+      if (_searchSession.pattern != null && query != null && query.isNotEmpty) {
+        _searchSession.resetTextSearch();
+        _startSearch(query);
+      }
+    });
+  }
+
+  /// Browsing, searching and reading never start an OCR job.
+  Future<OcrPage?> _savedOcr(int page) async {
+    final doc = _document;
+    if (doc == null) return null;
+    try {
+      final session = await _ocrSession(doc);
+      if (session == null) return null;
+      if (_ocrFiles == null) {
+        final serial = OcrStore.textChanges.value?.serial;
+        final pages = await session.store.availablePages();
+        if (serial != OcrStore.textChanges.value?.serial) {
+          return await session.store.readForReading(page);
+        }
+        _ocrFiles = pages;
+      }
+      return _ocrFiles!.contains(page)
+          ? await session.store.readForReading(page)
+          : null;
+    } catch (_) {
+      // A damaged record must not block reading the original text layer.
+      return null;
+    }
+  }
+
+  Future<String> _pageText(int page) async {
+    final source = await _savedOcr(page);
+    if (source != null && source.corrected && source.replaces('')) {
+      return source.text;
+    }
+    final native =
+        (await _annotationManager.loadPageStructuredText(page))?.fullText ?? '';
+    return source != null && source.replaces(native) ? source.text : native;
+  }
+
   Future<PdfOcrSession?> _ocrSession(PdfDocument doc) async {
     if (_ocr != null) return _ocr;
-    final hash = _book.md5?.isNotEmpty == true
-        ? _book.md5
-        : await MD5Service.calculateFileMd5(_book.fileFullPath);
-    if (hash == null) throw StateError('PDF identity unavailable');
+    // Match the index to the bytes actually open, even if an old database
+    // row still carries another edition's digest. Warm-up shares this cache.
+    final hash = (await BookIndex.instance.fileKey(_book)).split(':').last;
     if (!mounted || _exitCommitScheduled) return null;
     final session = await PdfOcrSession.open(hash, doc, title: _book.title);
     if (!mounted || _exitCommitScheduled || _ocr != null) {
@@ -2191,20 +2300,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   Future<List<String>> _loadReflowParagraphs(int page) async {
     final doc = _document;
     if (doc == null || page < 1 || page > doc.pages.length) return const [];
-    final pageText = await _annotationManager.loadPageStructuredText(page);
-    if (pageText == null || pageText.fullText.trim().isEmpty) {
-      try {
-        final session = await _ocrSession(doc);
-        final cached = await session?.store.read(page);
-        if (cached == null) return const [];
-        final source = doc.pages[page - 1];
-        return PdfReflowFormatter.formatOcrPage(cached.lines,
-            order: _pdfConfig.columnOrder,
-            aspectRatio: source.width / source.height);
-      } catch (_) {
-        if (mounted) AnxToast.show(L10n.of(context).pdfOcrError);
-        return const [];
-      }
+    final cached = await _savedOcr(page);
+    final pageText = cached != null && cached.corrected && cached.replaces('')
+        ? null
+        : await _annotationManager.loadPageStructuredText(page);
+    if (cached != null && cached.replaces(pageText?.fullText ?? '')) {
+      final source = doc.pages[page - 1];
+      return PdfReflowFormatter.formatOcrPage(cached.lines,
+          order: _pdfConfig.columnOrder,
+          aspectRatio: source.width / source.height);
     }
     return PdfReflowFormatter.formatPdfPageText(
       pageText,
@@ -2475,6 +2579,59 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }) async {
     if (!_pdfController.isReady || _totalPages <= 0) return false;
 
+    final ocr = PdfLocator.decodeOcrAnchor(location, maxPage: _totalPages);
+    if (ocr != null && passageText != null) {
+      final source = await _savedOcr(ocr.page);
+      final saved = ocr.partial ? source?.crop : source;
+      final native = saved != null && !saved.corrected && !saved.partial
+          ? await _annotationManager.loadPageStructuredText(ocr.page)
+          : null;
+      if (!mounted || !_pdfController.isReady) return false;
+      final text = saved?.text ?? '';
+      if (saved == null ||
+          saved.partial != ocr.partial ||
+          (!saved.partial && !saved.replaces(native?.fullText ?? '')) ||
+          ocr.end > text.length ||
+          text.substring(ocr.start, ocr.end) != passageText) {
+        AnxToast.show(L10n.of(context).bookPassageUnavailable);
+        return false;
+      }
+      final rects =
+          ocrCharacterRects(saved, _pdfController.document.pages[ocr.page - 1])
+              .getRange(ocr.start, ocr.end)
+              .where((r) => r.isNotEmpty)
+              .toSet()
+              .toList();
+      if (recordHistory && (ocr.page - _currentPage).abs() > 1)
+        _pushHistory(_currentPage);
+      if (rects.isEmpty) {
+        await _pdfController.goToPage(
+            pageNumber: ocr.page,
+            duration: promoteReading ? Duration.zero : _navigationDuration);
+      } else {
+        await _pdfController.goToRectInsidePage(
+            pageNumber: ocr.page,
+            rect: rects.first,
+            anchor: PdfPageAnchor.center,
+            duration: promoteReading ? Duration.zero : _navigationDuration);
+      }
+      if (!mounted ||
+          !_pdfController.isReady ||
+          _pdfController.pageNumber != ocr.page) return false;
+      _progressGuard.onPageChanged(ocr.page,
+          explicitUserAction: recordHistory || promoteReading);
+      if (promoteReading) {
+        _progressGuard.promoteTarget(explicitlyRequested: true);
+        _scheduleProgressSave();
+      }
+      if (rects.isNotEmpty) {
+        _annotationManager.showPassage(PdfAnnotationResolution(
+            status: PdfAnnotationResolveStatus.exact,
+            pageNumber: ocr.page,
+            rects: rects));
+      }
+      return true;
+    }
     final resolution = await _annotationManager.resolveLocationForJump(
       location,
       expectedContent: passageText,
@@ -2783,6 +2940,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           if (_isReflowMode && _isDocumentReady && _totalPages > 0)
             Positioned.fill(
               child: PdfReflowSheet(
+                textRevision: _ocrRevision,
                 initialPage: _currentPage,
                 totalPages: _totalPages,
                 colorMode: _pdfConfig.colorMode,

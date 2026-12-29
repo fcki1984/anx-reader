@@ -249,8 +249,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
             ? '${current.providerId} · ${current.model} · ${l10n.aiSceneUnavailable}'
             : [
                 if (agent.managed) l10n.aiCloudTaskDefault,
-                provider.title,
-                provider.model,
+                aiModelLabel(loadAiProviders(), provider, provider.model),
               ].join(' · ');
     return SettingsTile.navigation(
       key: ValueKey('search-agent-${agent.name}'),
@@ -526,7 +525,12 @@ class _AiScenarioSettingsPageState
     final provider =
         providers.where((p) => p.id == destination.providerId).firstOrNull;
     final model = destination.model;
-    final issue = aiModelIssue(l10n, provider, model);
+    final issue = destination.endpoint != null &&
+            provider != null &&
+            provider.availableModels.contains(model) &&
+            modelEndpoint(provider, model) != destination.endpoint
+        ? l10n.aiSessionTargetChanged
+        : aiModelIssue(l10n, provider, model);
     final canSetEffort = remoteDefault
         ? scenario == AiScenario.title &&
             providers.any((p) =>
@@ -544,11 +548,16 @@ class _AiScenarioSettingsPageState
           cloudTaskManaged('followUp'))
         l10n.aiCloudTaskDefault,
       if (remoteDefault) l10n.aiNewChatDefault,
-      if (provider != null)
-        provider.title
-      else if (route != null || Prefs().prefs.containsKey('selectedAiService'))
-        destination.providerId,
-      if (model.isNotEmpty) model,
+      if (provider != null && issue == null)
+        aiModelLabel(providers, provider, model)
+      else ...[
+        if (provider != null)
+          provider.title
+        else if (route != null ||
+            Prefs().prefs.containsKey('selectedAiService'))
+          destination.providerId,
+        if (model.isNotEmpty) model,
+      ],
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       ListTile(
@@ -660,7 +669,8 @@ class _AiScenarioSettingsPageState
         managed: shared,
         defaultRoute: shared ? cloudOptionalRoute('followUp') : null);
     if (selection == null || scope != CloudAi.scope) return;
-    await setAiRoute(scenario, selection.route);
+    await setAiRoute(
+        scenario, selection.route?.bind(ref.read(aiProvidersProvider)));
     if (mounted) setState(() {});
   }
 }
@@ -802,8 +812,7 @@ Future<void> showSearchAgentSettings(BuildContext context, SearchAgent agent,
                   ? l.aiCloudTaskDefault
                   : l.aiSessionFollowScenario,
               if (inherited == null)
-                l.searchAgentOff
-              else ...[inherited.title, inherited.model],
+                agent.route == null ? l.searchAgentOff : l.aiSceneUnavailable,
             ].join(' · ')
           : l.searchAgentOff,
       off: inChat ? off : null,
@@ -851,10 +860,9 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
           problems[provider.id] = issue;
           continue;
         }
-        final name = service(provider);
         for (final model in models) {
           options[AiRoute(providerId: provider.id, model: model)] =
-              '$name · $model';
+              aiModelLabel(providers, provider, model);
         }
       }
       final selected = current ??
@@ -868,6 +876,10 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
                   }));
       final selectedProvider =
           providers.where((p) => p.id == selected?.providerId).firstOrNull;
+      final moved = current?.endpoint != null &&
+          selectedProvider != null &&
+          options.containsKey(current) &&
+          current!.endpoint != modelEndpoint(selectedProvider, current.model);
       final invalid = selected != null &&
           selected != off &&
           !options.containsKey(selected) &&
@@ -879,12 +891,17 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
           cloudModelChoices(l10n, options, defaultRoute, managed: managed);
       return StatefulBuilder(builder: (context, update) {
         final matches = choices.entries
-            .where((entry) => entry.value.toLowerCase().contains(filter))
+            .where((entry) =>
+                entry.value.toLowerCase().contains(filter) ||
+                providers.any((p) =>
+                    p.id == entry.key.providerId &&
+                    p.title.toLowerCase().contains(filter)))
             .toList();
         Widget choice(AiRoute? route, String label) => ListTile(
               title: Text(label),
-              selected: route == current,
-              trailing: route == current ? const Icon(Icons.check) : null,
+              selected: !moved && route == current,
+              trailing:
+                  !moved && route == current ? const Icon(Icons.check) : null,
               onTap: () => Navigator.pop(context, (route: route)),
             );
         Widget repair(String label, String issue) => ListTile(
@@ -899,6 +916,11 @@ Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
             );
         final header = <Widget>[
           choice(null, fallback),
+          if (moved)
+            ListTile(
+                subtitle: Text(l10n.aiSessionTargetChanged,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error))),
           if (off != null) choice(off, l10n.searchAgentOff),
           if (managed && choices.isEmpty)
             ListTile(title: Text(l10n.cloudServicesManaged)),

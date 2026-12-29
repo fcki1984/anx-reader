@@ -167,7 +167,11 @@ class VectorJobs extends ChangeNotifier {
             } else if (mode == VectorAction.build) {
               final key = await _index.ensure(book);
               if (_pauseRequested) break;
-              final info = cache[book.id];
+              // ensure() may invalidate the changed PDF pages while keeping
+              // the same file fingerprint and the other pages' vectors.
+              final info = book.isPdf
+                  ? (await _index.inventory(bookId: book.id))[book.id]
+                  : cache[book.id];
               if (info != null &&
                   info.fingerprint == key.split(':').last &&
                   (model == null || info.models[model.key] == info.total)) {
@@ -334,6 +338,10 @@ class VectorJobs extends ChangeNotifier {
       return;
     }
     if (complete && send && (remote == null || restore)) {
+      if (book.isPdf && !await _index.pdfSourcesCurrent(key)) {
+        _skip(book, VectorSkip.incomplete);
+        return;
+      }
       final archive =
           await _index.packVectors(key, model.key, model.dimensions);
       final entry = CloudIndex.forBook(digest, model, archive.length);
@@ -354,8 +362,10 @@ class VectorJobs extends ChangeNotifier {
         final data = await cloud.download(
             remote, VectorArchive.size(state.total, model.dimensions));
         if (data != null) {
-          if (await _index.fileKey(book) != key)
+          if (await _index.fileKey(book) != key ||
+              (book.isPdf && !await _index.pdfSourcesCurrent(key))) {
             throw const FormatException('Book changed');
+          }
           final added = await _index.unpackVectors(
               key, model.key, model.dimensions, data);
           if (added > 0) {

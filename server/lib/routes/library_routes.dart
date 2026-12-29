@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:anx_sync_core/anx_sync_core.dart' show SyncBookRecord;
 import 'package:anx_sync_core/cover_format.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
@@ -53,17 +54,18 @@ class LibraryRoutes {
       return jsonOk({'ok': true}, headers: {'clear-site-data': '"cache"'});
     });
     r.get('/api/books', _listBooks);
-    r.post('/api/books/import', _importBook);
+    r.post('/api/books/import', importBook);
     r.post('/api/books/trash',
         (Request req) => changeBookTrash(req, db, eventBus));
     r.post('/api/import/scan', _scan.list);
     r.post('/api/import/selected',
-        (Request req) => _importBook(req, scanned: true));
+        (Request req) => importBook(req, scanned: true));
     r.get('/api/books/<bookKey>', _getBook);
     r.patch('/api/books/<bookKey>', _patchBook);
     r.delete('/api/books/<bookKey>', _deleteBook);
     r.post('/api/books/<bookKey>/restore', _restoreBook);
     r.patch('/api/books/<bookKey>/progress', _updateProgress);
+    r.post('/api/books/<bookKey>/opened', _recordOpen);
     r.post('/api/books/<bookKey>/reading-time', _addReadingTime);
     r.get('/api/books/<bookKey>/file/<fileName>', _serveBookFileNamed);
     r.add('HEAD', '/api/books/<bookKey>/file/<fileName>', _serveBookFileNamed);
@@ -117,10 +119,15 @@ class LibraryRoutes {
     if (book == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    return jsonOk(book.toApiJson());
+    return jsonOk({...book.toApiJson(), 'latestSeq': db.latestSeq});
   }
 
-  Future<Response> _importBook(Request req, {bool scanned = false}) async {
+  Future<Response> importBook(
+    Request req, {
+    bool scanned = false,
+    int? repairVersion,
+    void Function(Map<String, dynamic>)? onCommitted,
+  }) async {
     final timer = Stopwatch()..start();
     var received = 0;
     Stream<List<int>> timed(Stream<List<int>> source) async* {
@@ -135,9 +142,13 @@ class LibraryRoutes {
     final principal = requirePrincipal(req);
     final contentType = req.headers['content-type'] ?? '';
     final group = req.url.queryParameters['groupKey'] ?? 'group:root';
+    final expected = req.url.queryParameters['groupCreatedAt'];
+    final created = group == 'group:root'
+        ? null
+        : BookImporter.folderCreatedAt(db, group);
     if (group != 'group:root' &&
-        !db.listGroups().any((g) => g.groupKey == group)) {
-      return jsonError(409, 'group_changed', 'Folder no longer exists.');
+        (created == null || expected != null && expected != created)) {
+      return jsonError(409, 'group_changed', 'Folder has changed.');
     }
     final CloudBookRow saved;
     final bool repaired;
@@ -174,6 +185,17 @@ class LibraryRoutes {
         repairKey: scanned ? null : req.url.queryParameters['repairKey'],
         device: principal.deviceId,
         groupKey: group,
+        groupCreatedAt: created,
+        onCommitted: onCommitted == null
+            ? null
+            : (previous, book, repaired) {
+                if (repairVersion != null &&
+                    previous?.serverSeq != repairVersion) {
+                  throw const ImportTargetChanged.book();
+                }
+                onCommitted(
+                    {...book.toApiJson(), if (repaired) 'repaired': true});
+              },
       );
       saved = result.book;
       repaired = result.repaired;
@@ -327,8 +349,8 @@ class LibraryRoutes {
           (body['metaHlc'] != null &&
               body['metaHlc'] != current.metaHlc.encode()) ||
           (group != null &&
-              group != 'group:root' &&
-              !db.listGroups().any((g) => g.groupKey == group)) ||
+              group != current.groupKey &&
+              !db.acceptsGroup(group, row.format)) ||
           (add.isNotEmpty &&
               !db.listTags().map((t) => t.tagKey).toSet().containsAll(add)))
         return null;
@@ -376,6 +398,57 @@ class LibraryRoutes {
     return jsonOk(updated.toApiJson());
   }
 
+  Future<Response> _recordOpen(Request req, String rawBookKey) async {
+    final principal = requirePrincipal(req);
+    final bookKey = decodePathParam(rawBookKey);
+    final body = await readJsonBody(req);
+    final readAt = SyncBookRecord.absoluteTime(body['readAt']?.toString());
+    if (readAt == null) {
+      return jsonError(
+          400, 'invalid_read_time', 'An absolute read time is required.');
+    }
+    // Normalize skew in the transaction so a retry uses the same receipt.
+    final when = readAt.toIso8601String();
+    final tab = req.headers['x-anx-tab'];
+    Map<String, dynamic>? event;
+    final result = await db.writeTxn(() {
+      final current = db.getBook(bookKey);
+      if (current == null ||
+          current.record.isDeleted ||
+          body['fileSha256'] != null &&
+              body['fileSha256'] != current.fileSha256) {
+        return null;
+      }
+      final recent =
+          SyncBookRecord.latestReadAt(current.record.lastReadAtIso, when);
+      if (recent == current.record.lastReadAtIso) return current;
+      db.upsertMergedBookInTxn(
+        current.record.copyWith(lastReadAtIso: recent),
+        sourceDevice: principal.deviceId,
+        sourceTab:
+            tab != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(tab) ? tab : null,
+        onChange: (value) => event = value,
+      );
+      return db.getBook(bookKey);
+    });
+    if (result == null)
+      return jsonError(404, 'book_not_found', 'Book not found.');
+    if (event != null) {
+      eventBus.publish(CloudSyncEvent(
+        seq: result.serverSeq,
+        sourceDevice: principal.deviceId,
+        sourceName: principal.deviceName,
+        changes: [event!],
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+      ));
+    }
+    // Never return a location receipt for an open-only operation.
+    return jsonOk({
+      'lastReadAtIso': result.record.lastReadAtIso,
+      'serverSeq': result.serverSeq,
+    });
+  }
+
   Future<Response> _updateProgress(Request req, String rawBookKey) async {
     final principal = requirePrincipal(req);
     final bookKey = decodePathParam(rawBookKey);
@@ -395,7 +468,7 @@ class LibraryRoutes {
     }
     final clampedPct = pct.clamp(0.0, 1.0);
     final now = DateTime.now().toUtc();
-    final readAt = DateTime.tryParse(body['readAt']?.toString() ?? '')?.toUtc();
+    final readAt = SyncBookRecord.absoluteTime(body['readAt']?.toString());
     final resolution = body['resolveProgressHlc'];
     final expected = resolution ?? body['baseProgressHlc'];
     final when = resolution != null || readAt == null || readAt.isAfter(now)
@@ -407,14 +480,23 @@ class LibraryRoutes {
         tab != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(tab) ? tab : null;
     final (seq, changed, updated) = await db.writeTxn(() {
       final current = db.getBook(bookKey)!;
-      final previous = DateTime.tryParse(current.record.progressUpdateTimeIso);
+      final previous =
+          SyncBookRecord.absoluteTime(current.record.progressUpdateTimeIso);
+      // A matching base proves causality even after a clock correction or
+      // an old offset-free write. Legacy unversioned queues need comparable
+      // timestamps to move an existing position. Otherwise return both sides
+      // through the client's ordinary conflict receipt.
       if (current.record.isDeleted ||
           (expected != null &&
               expected != current.record.progressHlc.encode()) ||
-          (resolution == null &&
-              readAt != null &&
-              previous != null &&
-              !when.isAfter(previous)) ||
+          (expected == null &&
+              // The original, immediate API has neither a queue id nor a
+              // timestamp. A replayable operation must supply evidence.
+              (body.containsKey('readAt') || req.headers.containsKey('x-anx-operation')) &&
+              current.record.lastReadPosition.isNotEmpty &&
+              (readAt == null ||
+                  previous == null ||
+                  !when.isAfter(previous))) ||
           (position == current.record.lastReadPosition &&
               clampedPct == current.record.readingPercentage)) {
         return (current.serverSeq, false, current);
@@ -448,6 +530,8 @@ class LibraryRoutes {
               'type': 'book.progress',
               if (sourceTab != null) 'sourceTab': sourceTab,
               'progressHlc': updated.record.progressHlc.encode(),
+              'progressUpdateTimeIso': updated.record.progressUpdateTimeIso,
+              'lastReadAtIso': updated.record.lastReadAtIso,
               'bookKey': bookKey,
               'title': updated.record.title,
               'lastReadPosition': updated.record.lastReadPosition,
@@ -492,6 +576,7 @@ class LibraryRoutes {
       );
     });
 
+    final total = db.bookReadingTotals({bookKey})[bookKey] ?? 0;
     if (changed) {
       eventBus.publish(
         CloudSyncEvent(
@@ -501,6 +586,9 @@ class LibraryRoutes {
           changes: [
             {
               'type': 'reading_time.updated',
+              if (RegExp(r'^[a-f0-9]{32}$').hasMatch(req.headers['x-anx-tab'] ?? ''))
+                'sourceTab': req.headers['x-anx-tab'],
+              'totalReadingSeconds': total,
               'bookKey': bookKey,
               'date': validDate,
             },
@@ -512,7 +600,7 @@ class LibraryRoutes {
     return jsonOk({
       'ok': true,
       'seq': seq,
-      'totalReadingSeconds': db.getBook(bookKey)?.totalReadingSeconds ?? 0,
+      'totalReadingSeconds': total,
     });
   }
 

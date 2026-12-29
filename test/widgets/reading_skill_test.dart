@@ -454,7 +454,7 @@ void main() {
   });
 
   test(
-      'A book conversation only fetches the requested method. Free chat and disabled skills do not load methods.',
+      'Book and free chats offer methods on demand. Disabled skills stay private.',
       () async {
     final overrides = HttpOverrides.current;
     HttpOverrides.global = null;
@@ -619,9 +619,11 @@ void main() {
         unorderedEquals(['book_content_search', LoadReadingSkill.id]));
     Prefs().enabledAiToolIds = [];
     await ask(null);
-    expect(requests.last.toString(), isNot(contains(customSkill.name)));
-    expect(requests.last['tools'].toString(),
-        isNot(contains(LoadReadingSkill.id)));
+    expect(requests.last.toString(), contains(customSkill.name));
+    expect(requests.last['tools'].single['name'], LoadReadingSkill.id);
+    expect(requests.last.toString(), isNot(contains(customSkill.body)));
+    expect(requests.last.toString(), isNot(contains(book.title)));
+    expect(requests.last.toString(), isNot(contains('Attached bookId')));
     Prefs().useReadingSkills = false;
     await ask(sources);
     expect(requests.last.toString(), isNot(contains(customSkill.name)));

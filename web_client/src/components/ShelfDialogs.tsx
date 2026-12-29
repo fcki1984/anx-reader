@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { api, ApiError, libraryUrl, requestJson } from '../api/client';
+import { ApiError, libraryUrl, requestJson } from '../api/client';
+import { shelfImports } from '../api/shelfImports';
+import { finishImportReport } from './ImportReport';
+import { notify } from './Notifications';
 import type { CloudBook, CloudGroup, CloudTag } from '../api/types';
 import { TrashActions } from './TrashActions';
 import { BookEdition } from './BookEdition';
@@ -17,7 +20,10 @@ import {
   root,
   shelfPercent,
   toggleKey,
-  reorderSlots,
+  shelfFolders,
+  inShelf,
+  shelfViews,
+  type ShelfView,
 } from '../utils/shelf';
 import { formatDuration, ShelfCover } from './BookCard';
 
@@ -77,6 +83,13 @@ export function ShelfDialog({
 export function shelfError(e: unknown) {
   if (e instanceof ApiError) {
     if (e.code === 'no_original_cover') return '无法从原件提取封面，尚未保存修改。请检查原件或自行选图。';
+    if (e.code === 'chunk_conflict') return '文件与已接收的内容不同。请选择原文件，或取消旧任务后重新导入。';
+    if (e.code === 'no_web_crypto' || e.code === 'upload_in_use' || e.code === 'upload_pending') return e.message;
+    if (e.code === 'upload_not_found') return '上传已过期，请重新选择原文件。';
+    if (e.code === 'upload_conflict') return '上传目标已变化，请取消旧任务后重新选择文件。';
+    if (e.code === 'device_changed' || e.code === 'library_changed' || (e.status === 401 && e.code === 'unauthorized'))
+      return '登录状态已变化，请重新打开当前书库后再试。';
+    if (e.code === 'sha256_mismatch') return '文件校验不通过，请检查原件后重新选择。';
     if (e.code === 'upload_write_failed') return '服务器未能保存文件，请检查存储空间和写入权限后重试。';
     if (e.code === 'invalid_size' || e.code === 'upload_interrupted')
       return '文件未传完整，请重新选择原文件并重试。';
@@ -84,6 +97,11 @@ export function shelfError(e: unknown) {
     if (e.code === 'different_edition') return '文件与原书内容不符，请选择相同版本的原件。';
     if (e.code === 'book_changed') return '书目已变动，请返回书架或回收站核对。';
     if (e.code === 'has_children') return '请先移出子文件夹。';
+    if (e.code === 'duplicate_folder_book') return '书籍架已有同名文件夹，请换个名字。';
+    if (e.code === 'duplicate_folder_comic') return '漫画架已有同名文件夹，请换个名字。';
+    if (e.code === 'duplicate_folder_mixed') return '两架共用的文件夹已有此名称，请换个名字。';
+    if (e.code === 'duplicate_folder_unassigned') return '未归类空文件夹中已有此名称，请先在管理文件夹中归类。';
+    if (e.code === 'wrong_shelf') return '文件夹不属于当前书架，请重新选择。';
     if (e.code === 'duplicate') return '名称已存在，请换个名字。';
     if (e.status === 410) return '已过 30 天恢复期，请重新导入原件。';
     if (e.status === 413) return '文件过大，电子书最大 2 GiB，TXT 最大 32 MiB。';
@@ -163,6 +181,7 @@ export function BookDetail({
   const navigate = useNavigate();
   const client = useQueryClient();
   const prefs = useSharedPreferences('shelf');
+  const destinations = shelfFolders(groups, books, inShelf(book, 'comic') ? 'comic' : 'book').visible;
   const [edition, setEdition] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [restore, setRestore] = useState(false);
@@ -307,7 +326,7 @@ export function BookDetail({
             所在文件夹
             <select className={field} value={groupKey} onChange={(e) => setGroup(e.target.value)}>
               <option value={root}>根目录</option>
-              {groups.map((g) => (
+              {destinations.map((g) => (
                 <option key={g.groupKey} value={g.groupKey}>
                   {g.name}
                 </option>
@@ -382,11 +401,15 @@ export function BookDetail({
                     if (!file) return;
                     const invalid = importError(file.name, book.format === 'cbz' ? 'comic' : 'book', book);
                     if (invalid) return setError(invalid);
-                    if (leave())
-                      void run(
-                        () => api.importBookFile(file, undefined, book.bookKey),
-                        '已补齐原件，保留原进度和笔记。',
-                      );
+                    if (!leave()) return;
+                    const queue = shelfImports(client, value => finishImportReport(client, 'shelf', value), shelfError);
+                    queue.add([file], {
+                      view: book.format === 'cbz' ? 'comic' : 'book',
+                      destination: book.groupKey, folder: '补《' + book.title + '》原件',
+                      repairKey: book.bookKey, accept: repairAccept(book),
+                    }, books);
+                    close();
+                    if (!window.location.pathname.startsWith('/read/')) notify('正在补原件，可在书架查看进度。');
                   }}
                 />
               </label>
@@ -440,7 +463,7 @@ export function BookDetail({
                     author,
                     description,
                     rating,
-                    groupKey,
+                    ...(groupKey === book.groupKey ? {} : { groupKey }),
                     ...(image || restore
                       ? {
                           coverJpeg: image.split(',')[1],
@@ -501,7 +524,8 @@ export function TaxonEditor({
   done,
   createdTag,
   choices,
-}: { target: Taxon; choices?: CloudBook[]; createdTag?: (tag: CloudTag) => void } & DialogProps) {
+  view,
+}: { target: Taxon; view?: ShelfView; choices?: CloudBook[]; createdTag?: (tag: CloudTag) => void } & DialogProps) {
   const { kind, item } = target;
   const [picked, setPicked] = useState(() => (target.kind === 'groups' ? (target.books ?? []) : []));
   const [search, setSearch] = useState('');
@@ -521,7 +545,9 @@ export function TaxonEditor({
           '」？' +
           (tag
             ? '将从全库 ' + (item?.bookCount ?? '未知数量的') + ' 本书移除此标签（含回收站）。'
-            : '书籍和漫画都会回到各自书架的根目录，保留书目和笔记。'),
+            : item?.shelf === 'mixed'
+              ? '书籍和漫画都会回到各自书架的根目录，保留书目和笔记。'
+              : '全部成员会移回本架根目录，保留书目和笔记。'),
       )
     )
       return;
@@ -534,6 +560,7 @@ export function TaxonEditor({
         body: JSON.stringify({
           name: remove ? item?.name : name.trim(),
           hlc: item?.hlc,
+          shelf: !tag && !item ? view : undefined,
           ...(tag && remove ? { bookCount: item?.bookCount, usageSeq: item?.usageSeq } : {}),
           books: !tag && !item ? Object.fromEntries(picked.map((b) => [b.bookKey, b.metaHlc])) : undefined,
           colorValue: tag ? parseInt('ff' + color.slice(1), 16) : undefined,
@@ -558,6 +585,10 @@ export function TaxonEditor({
         }}
         className="space-y-4"
       >
+        {!tag && !item && view && <p>新文件夹属于{shelfViews[view]}架。清空后仍可在本架管理。</p>}
+        {!tag && item?.shelf === 'mixed' && (
+          <p role="note">此文件夹由书籍架和漫画架共用。重命名或解散会同时影响两架。</p>
+        )}
         {!tag && !choices && target.books && (
           <p className="[overflow-wrap:anywhere]">
             将{target.books.map((b) => '《' + b.title + '》').join('和')}移入新文件夹。
@@ -629,12 +660,12 @@ export function TaxonEditor({
   );
 }
 
-export function saveOrder(folder: CloudGroup, keys: string[]) {
+export function saveOrder(folder: CloudGroup, view: ShelfView, keys: string[]) {
   return requestJson('/api/groups/' + encodeURIComponent(folder.groupKey), {
     method: 'PATCH',
     body: JSON.stringify({
       manualOrder: JSON.stringify(keys),
-      checkMembers: keys.length > 0,
+      orderShelf: view,
       hlc: folder.hlc,
     }),
   });
@@ -643,11 +674,11 @@ export function saveOrder(folder: CloudGroup, keys: string[]) {
 export function FolderOrder({
   folder,
   books,
-  all,
-  defaults,
+  view,
+  manual,
   done,
   close,
-}: DialogProps & { folder: CloudGroup; books: CloudBook[]; all: CloudBook[]; defaults: string[] }) {
+}: DialogProps & { folder: CloudGroup; books: CloudBook[]; view: ShelfView; manual: boolean }) {
   const [rows, setRows] = useState(books);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -661,15 +692,7 @@ export function FolderOrder({
   async function submit(reset: boolean) {
     setBusy(true);
     try {
-      await saveOrder(
-        folder,
-        reset
-          ? defaults
-          : reorderSlots(
-              all,
-              rows.map((b) => b.bookKey),
-            ),
-      );
+      await saveOrder(folder, view, reset ? [] : rows.map((b) => b.bookKey));
       done(reset ? '已恢复书架排序。' : '已保存文件夹顺序。');
     } catch (e) {
       setError(shelfError(e));
@@ -726,7 +749,7 @@ export function FolderOrder({
       </ol>
       {error && <p role="alert">{error}</p>}
       <footer className="mt-3 flex flex-wrap justify-end gap-2">
-        {folder.manualOrder && folder.manualOrder !== '[]' && (
+        {manual && (
           <button disabled={busy} className={pill + ' mr-auto'} onClick={() => void submit(true)}>
             恢复书架排序
           </button>

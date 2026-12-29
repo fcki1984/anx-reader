@@ -16,9 +16,19 @@ export async function checkAssets(base) {
   for (let i = 1; i <= 7; i++) {
     files.push([`excerpt-card/bg${i}.jpg`, `assets/images/book_share/bg${i}.jpg`]);
   }
-  for (const name of ['reader-frame.html', 'book-interactions.js']) {
-    files.push([name, 'web_client/public/' + name]);
-  }
+  const frame = await fetch(base + '/reader-frame.html', { signal: AbortSignal.timeout(15000) });
+  assert.equal(frame.status, 200);
+  assert.equal(frame.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(frame.headers.get('cache-control'), /no-cache/);
+  const html = await frame.text();
+  const assetDir = html.match(/href="\/(engine\/[a-f0-9]{20}\/src\/)book\.js"/)?.[1];
+  assert.ok(assetDir, 'Reader must load versioned modules');
+  const sourceFrame = await readFile('web_client/public/reader-frame.html', 'utf8');
+  assert.equal(html, sourceFrame.replaceAll('/foliate-js/src/', '/' + assetDir));
+  for (const name of ['book.js', 'book-interactions.js', 'paginator.js', 'vendor/zip.js', 'vendor/prism/prism-core.min.js'])
+    files.push([assetDir + name, 'assets/foliate-js/src/' + name]);
+  files.push(['book-interactions.js', 'web_client/public/book-interactions.js']);
+  files.push(['foliate-js/src/book-interactions.js', 'assets/foliate-js/src/book-interactions.js']);
   const font = 'SourceHanSerifSC-Regular.otf';
   files.push([`excerpt-card/${font}`, `assets/fonts/${font}`]);
   for (const [path, original] of files) {
@@ -29,6 +39,7 @@ export async function checkAssets(base) {
       : path.endsWith('.js') ? 'application/javascript; charset=utf-8'
       : 'font/otf';
     assert.equal(response.headers.get('content-type'), type, path);
+    if (path.startsWith(assetDir)) assert.match(response.headers.get('cache-control'), /immutable/);
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.ok(bytes.length && bytes.equals(await readFile(original)), `Incorrect response for ${path}`);
   }
@@ -38,7 +49,8 @@ export async function checkAssets(base) {
 export async function checkOutput(webDir) {
   const data = await mkdtemp(join(tmpdir(), 'anx-reader-assets-'));
   const server = spawn('dart', ['bin/server.dart', '--data-dir', data, 'serve',
-    '--web-dir', resolve(webDir), '--host', '127.0.0.1', '--port', '0'],
+    '--web-dir', resolve(webDir), '--foliate-dir', resolve('assets/foliate-js'),
+    '--host', '127.0.0.1', '--port', '0'],
     { cwd: 'server', stdio: ['ignore', 'pipe', 'inherit'] });
   const closed = once(server, 'close');
   const timeout = setTimeout(() => server.kill('SIGKILL'), 90000);

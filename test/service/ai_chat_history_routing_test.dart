@@ -79,7 +79,8 @@ void main() {
     final saved = (await AiHistoryStore.readHistory()).single;
     expect(saved.completed, isFalse);
     expect(saved.interruption, AiFailure.interrupted);
-    expect(saved.messages.last.contentAsString, contains('saved phrase'));
+    expect(chatAnswerForContext(saved.messages.last.contentAsString),
+        'saved phrase');
     chat.clear();
     Prefs().saveAiProviders([
       service.copyWith(models: const ['first'])

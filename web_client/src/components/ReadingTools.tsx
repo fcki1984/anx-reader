@@ -1,3 +1,5 @@
+import { ResolvedSelect } from './ResolvedSelect';
+import { ChatSettingsLink } from './ChatSettingsLink';
 import { Globe, SlidersHorizontal, Wrench } from 'lucide-react';
 import { ChatMenu } from './ChatMenu';
 import { SemanticTool } from './SemanticIndex';
@@ -21,7 +23,7 @@ import { TurnSkills } from './SkillChoices';
 import { OtherBookTools, type OtherBook } from './OtherBookTools';
 
 export const builtinRoles = {
-  companion: '默认伴读',
+  companion: '通用伴读',
   scholar: '学者精读',
   feynman: '费曼讲解',
   critical: '多问我一步',
@@ -136,14 +138,30 @@ export function ReadingTools({
   });
   const memoryOptions = useMemo(() => optionalChoices(providers.data, 'memory'), [providers.data]);
   const defaultMemory = memoryOptions.find((m) => m.isDefault);
-  const localMemoryModel = hasTaskDefault(providers.data, 'memory') || automatic.route === 'default'
-    ? defaultMemory
-    : memoryOptions.find((m) => m.route === automatic.route);
-  const remembered = conversation && (options.memoryAgent === 'default'
-    ? !!defaultMemory
-    : options.memoryAgent
-      ? memoryOptions.some((m) => m.route === options.memoryAgent)
-      : automatic.enabled && !!localMemoryModel);
+  const localMemoryModel =
+    hasTaskDefault(providers.data, 'memory') || automatic.route === 'default'
+      ? defaultMemory
+      : memoryOptions.find((m) => m.route === automatic.route);
+  const remembered =
+    conversation &&
+    (options.memoryAgent === 'default'
+      ? !!defaultMemory
+      : options.memoryAgent
+        ? memoryOptions.some((m) => m.route === options.memoryAgent)
+        : automatic.enabled && !!localMemoryModel);
+  const localMemoryLabel = !automatic.enabled
+    ? '关闭'
+    : localMemoryModel
+      ? '开启 · ' + localMemoryModel.label
+      : '已暂停，模型不可用';
+  const memoryLabel = !options.memoryAgent
+    ? '本机 · ' + localMemoryLabel
+    : options.memoryAgent === 'off'
+      ? '本对话关闭'
+      : ((options.memoryAgent === 'default'
+          ? defaultMemory
+          : memoryOptions.find((m) => m.route === options.memoryAgent)
+        )?.label ?? '原模型或地址已变化，请重新选择');
   const prepared =
     conversation && options.webSearch
       ? conversationTools({ webSearch: options.webSearch, webAgent: options.webAgent }, providers.data)
@@ -202,8 +220,10 @@ export function ReadingTools({
       {conversation && (
         <label>
           自动记忆
-          <select
-            className="mt-1 w-full rounded-lg border p-2"
+          <ResolvedSelect
+            aria-label="自动记忆"
+            display={memoryLabel}
+            className="mt-1 min-h-10 w-full"
             value={options.memoryAgent ?? ''}
             onChange={(e) =>
               change({
@@ -214,9 +234,9 @@ export function ReadingTools({
             }
           >
             <option value="">
-              跟随本机设置 · {!automatic.enabled ? '关闭' : localMemoryModel ? '开启 · ' + localMemoryModel.label : '已暂停，模型不可用'}
+              跟随本机设置 · {!automatic.enabled ? '关闭' : localMemoryModel ? '开启' : '已暂停'}
             </option>
-            {defaultMemory && <option value="default">本对话开启 · 跟随默认 · {defaultMemory.label}</option>}
+            {defaultMemory && <option value="default">本对话开启 · 跟随默认</option>}
             <option value="off">本对话关闭</option>
             {options.memoryAgent &&
               options.memoryAgent !== 'off' &&
@@ -231,7 +251,7 @@ export function ReadingTools({
                 {m.label}
               </option>
             ))}
-          </select>
+          </ResolvedSelect>
           {remembered && (
             <small>
               额外调用所选模型，可能产生费用。从我的消息中选择原句保存到云库。附带选文或记忆时跳过。
@@ -477,16 +497,18 @@ export function ReadingTools({
                 {webIssue && <small role="alert">{webIssue}</small>}
                 <small className="block break-all">
                   {options.webSearch
-                    ? '本对话的搜索词会提交到 ' + options.webSearch
+                    ? '仅当前会话有效，切换或关闭会话后需重新授权。搜索词会提交到 ' + options.webSearch
                     : '选择模型不会自动允许联网。'}
                 </small>
               </>
             )}
 
             {!providers.data?.search?.baseUrl && !options.webSearch && (
-              <a href="/settings?section=ai&item=search">配置联网搜索（Tavily）</a>
+              <ChatSettingsLink item="search">配置联网搜索（Tavily）</ChatSettingsLink>
             )}
-            {webIssue && <a href="/settings?section=ai&item=webAgent">配置联网搜索子代理</a>}
+            {webIssue && options.webAgent && (
+              <ChatSettingsLink item="webAgent">配置联网搜索子代理</ChatSettingsLink>
+            )}
           </fieldset>
         </ChatMenu>
       )}

@@ -75,7 +75,7 @@ export function TurnSkills({ ids, change }: { ids?: string[]; change: (ids?: str
       )}
       {!selected.length && <p role="status">未选择可用技能，本次不会加载。</p>}
       {custom.isError && <p role="alert">未能读取自定义技能，请重试。</p>}
-      <p className="text-xs">在全局 AI 的「角色与记忆 → 技能」中编辑、试用或启用自定义技能。</p>
+      <p className="text-xs">在「设置 → AI 设置 → 技能管理」中编辑、试用或启用自定义技能。</p>
     </details>
   );
 }

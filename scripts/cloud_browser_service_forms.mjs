@@ -60,7 +60,7 @@ export async function checkServiceForms({page, tab, button, read, api, headers, 
   view = await submit(save);
   assert.equal(view.ai.rpm,37);
   await changeAiItem(button('按场景指定模型'));
-  await label('翻译模型').selectOption({label:'临时服务 · quick'});
+  await label('翻译模型').selectOption({label:'quick'});
   await label('翻译推理强度').selectOption('low');
   view = await submit(save);
   assert.equal(view.ai.scenes.translate.model,'quick');

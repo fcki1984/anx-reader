@@ -18,11 +18,12 @@ final personalMemoryToolDefinition = AiToolDefinition(
   descriptionBuilder: (l) => l.aiMemoryToolDesc,
   agentDescription: _description,
   build: (context) => PersonalMemoryTool(() => context.ref.context,
+      allowedIds: context.memoryIds,
       authorized: () => context.permits(_name)).tool,
 );
 
 class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
-  PersonalMemoryTool(this._context, {this.authorized})
+  PersonalMemoryTool(this._context, {this.authorized, this.allowedIds})
       : super(
           name: _name,
           description: _description,
@@ -53,6 +54,7 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
 
   final BuildContext Function() _context;
   final bool Function()? authorized;
+  final Set<String>? allowedIds;
   bool get allowed => authorized?.call() ?? Prefs().isAiToolEnabled(name);
 
   @override
@@ -65,7 +67,7 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
     final text = (input['text'] as String?)?.trim() ?? '';
     if (!allowed ||
         ids is! List ||
-        ids.any((id) => id is! String) ||
+        ids.any((id) => id is! String || allowedIds?.contains(id) == false) ||
         ids.toSet().length != ids.length ||
         (action == 'delete'
             ? text.isNotEmpty

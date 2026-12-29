@@ -11,6 +11,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_selection.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:anx_reader/service/translate/index.dart';
@@ -210,7 +211,11 @@ BT /F1 30 Tf 90 180 Td (CHARLIE) Tj ET
       (t) async {
     final c = await open(t);
     try {
-      await t.runAsync(() => OcrStore(hash).save(2, const [ocrLine]));
+      await t.runAsync(() async {
+        // Match the actual fixture bytes even if stale metadata accompanies it.
+        final key = await BookIndex.instance.fileKey(fixture.book);
+        await OcrStore(key.split(':').last).save(2, const [ocrLine]);
+      });
       await t.longPressAt(screen(t, c, ocrLine.box.center));
       await waitForPdf(t, () => menu.evaluate().isNotEmpty);
       expect(t.widget<PdfContextMenuOverlay>(menu).isOcr, isTrue);

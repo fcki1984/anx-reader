@@ -12,7 +12,14 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'cloud_sync_client.dart';
 
-typedef _Revision = ({int total, int external, int schema, int edits, int id});
+typedef _Revision = ({
+  int total,
+  int external,
+  int schema,
+  int edits,
+  int id,
+  int visit
+});
 typedef _Baseline = ({Database db, _Revision revision, String files});
 
 /// Only a warm, already reconciled library may use compact progress.
@@ -34,7 +41,7 @@ class CloudProgressSession {
   // invalidates this shortcut. These TEMP objects never enter a backup.
   static Future<_Revision> _read(Transaction txn) async {
     final row = (await txn.rawQuery('SELECT total_changes() AS total, '
-            'edits, book_id FROM temp.anx_cloud_progress'))
+            'edits, book_id, visit_id FROM temp.anx_cloud_progress'))
         .single;
     Future<int> pragma(String name) async =>
         (await txn.rawQuery('PRAGMA main.$name')).single.values.single as int;
@@ -42,6 +49,7 @@ class CloudProgressSession {
       total: row['total'] as int,
       edits: row['edits'] as int,
       id: row['book_id'] as int,
+      visit: row['visit_id'] as int,
       external: await pragma('data_version'),
       schema: await pragma('schema_version'),
     );
@@ -49,7 +57,7 @@ class CloudProgressSession {
 
   static Future<_Revision> _reset(Transaction txn) async {
     await txn.execute('DELETE FROM temp.anx_cloud_progress');
-    await txn.execute('INSERT INTO temp.anx_cloud_progress VALUES (0, 0)');
+    await txn.execute('INSERT INTO temp.anx_cloud_progress VALUES (0, 0, 0)');
     return _read(txn);
   }
 
@@ -85,10 +93,10 @@ class CloudProgressSession {
     try {
       final revision = await db.transaction((txn) async {
         await txn.execute('CREATE TEMP TABLE IF NOT EXISTS anx_cloud_progress '
-            '(edits INTEGER NOT NULL, book_id INTEGER NOT NULL)');
+            '(edits INTEGER NOT NULL, book_id INTEGER NOT NULL, visit_id INTEGER NOT NULL)');
         await txn
             .execute('''CREATE TEMP TRIGGER IF NOT EXISTS anx_track_progress
-            AFTER UPDATE OF reading_percentage, last_read_position, update_time ON main.tb_books
+            AFTER UPDATE OF reading_percentage, last_read_position, update_time, last_read_at ON main.tb_books
             WHEN OLD.id = NEW.id AND OLD.is_deleted = 0 AND NEW.is_deleted = 0
               AND OLD.file_md5 IS NEW.file_md5 AND OLD.file_path IS NEW.file_path
               AND OLD.title IS NEW.title AND OLD.author IS NEW.author
@@ -100,7 +108,12 @@ class CloudProgressSession {
                 book_id=CASE
                   WHEN OLD.last_read_position IS NEW.last_read_position
                     AND OLD.reading_percentage IS NEW.reading_percentage THEN book_id
-                  WHEN book_id=0 OR book_id=NEW.id THEN NEW.id ELSE -1 END;
+                  WHEN book_id=0 OR book_id=NEW.id THEN NEW.id ELSE -1 END,
+                visit_id=CASE
+                  WHEN OLD.last_read_at IS NEW.last_read_at
+                    OR OLD.last_read_position IS NOT NEW.last_read_position
+                    OR OLD.reading_percentage IS NOT NEW.reading_percentage THEN visit_id
+                  WHEN visit_id=0 OR visit_id=NEW.id THEN NEW.id ELSE -1 END;
             END''');
         return _reset(txn);
       });
@@ -116,6 +129,7 @@ class CloudProgressSession {
       ({
         int seq,
         bool pushed,
+        bool localDbChanged,
         List<ProgressJumpNotice> notices,
         List<SyncBookChange> changes,
       })?> exchange({
@@ -141,7 +155,10 @@ class CloudProgressSession {
       return null;
     }
     if (revision.id < 0 ||
-        revision.id == 0 && SyncDirtyTracker.instance.isCoreDirty ||
+        revision.visit < 0 ||
+        revision.id == 0 &&
+            revision.visit == 0 &&
+            SyncDirtyTracker.instance.isCoreDirty ||
         revision.external != before.revision.external ||
         revision.schema != before.revision.schema ||
         revision.total != before.revision.total + 2 * revision.edits) {
@@ -155,6 +172,7 @@ class CloudProgressSession {
             'id',
             'last_read_position',
             'reading_percentage',
+            'last_read_at',
             'update_time'
           ],
           where: 'file_md5=? AND is_deleted=0',
@@ -164,6 +182,7 @@ class CloudProgressSession {
       if (old == null || old.isDeleted) return null;
       final row = rows.single;
       return old.copyWith(
+        lastReadAtIso: row['last_read_at'] as String?,
         lastReadPosition: row['last_read_position'] as String? ?? '',
         readingPercentage: (row['reading_percentage'] as num?)?.toDouble() ?? 0,
         progressUpdateTimeIso: row['update_time'] as String?,
@@ -181,15 +200,27 @@ class CloudProgressSession {
         return null;
       }
     }
+    // A passive open and a page turn in another book can share one request.
+    // Send no locator for the visit, even if it races another device's turn.
+    SyncBookRecord? visit;
+    if (revision.visit > 0 && revision.visit != revision.id) {
+      final rows = await db.query('tb_books',
+          columns: ['file_md5'], where: 'id=?', whereArgs: [revision.visit]);
+      if (rows.length != 1 || rows.single['file_md5'] == null) return null;
+      visit = await local('md5:${rows.single['file_md5']}');
+      if (visit?.lastReadAtIso == null) return null;
+    }
     final reply = await client.exchangeProgress(
       since: since,
       update: update,
       base: update?.progressHlc,
+      visit: visit,
     );
     if (reply == null) return null;
 
     final books = <SyncBookRecord>[];
     final moved = <SyncBookRecord>[];
+    final confirmedTimes = <SyncBookRecord>[];
     final notices = <ProgressJumpNotice>[];
     final changes = <SyncBookChange>[];
     for (final incoming in reply.progress) {
@@ -197,13 +228,21 @@ class CloudProgressSession {
           update?.bookKey == incoming.key ? update : await local(incoming.key);
       if (here == null || incoming.clock < here.progressHlc) return null;
       final book = here.copyWith(
+          lastReadAtIso: incoming.lastReadAtIso,
           lastReadPosition: incoming.position,
           readingPercentage: incoming.percentage,
           progressUpdateTimeIso: incoming.updated,
           progressHlc: incoming.clock);
       books.add(book);
       clock.observe(incoming.clock);
-      if (here.progressEquals(book)) continue;
+      if (here.progressEquals(book)) {
+        if (here.lastReadAtIso != book.lastReadAtIso ||
+            (update?.bookKey == incoming.key &&
+                here.progressUpdateTimeIso != incoming.updated)) {
+          confirmedTimes.add(book);
+        }
+        continue;
+      }
       moved.add(book);
       if (here.lastReadPosition.isNotEmpty &&
           incoming.position.isNotEmpty &&
@@ -239,6 +278,7 @@ class CloudProgressSession {
             moved.isEmpty &&
             books.single.progressHlc.nodeId == client.deviceId &&
             current.id == revision.id &&
+            current.visit == revision.visit &&
             current.edits > revision.edits &&
             current.external == revision.external &&
             current.schema == revision.schema &&
@@ -249,6 +289,18 @@ class CloudProgressSession {
         invalidate();
         throw const LibraryChangedDuringSync();
       }
+      for (final book in confirmedTimes) {
+        final n = await txn.update(
+            'tb_books',
+            {
+              'last_read_at': book.lastReadAtIso,
+              if (update?.bookKey == book.bookKey)
+                'update_time': book.progressUpdateTimeIso,
+            },
+            where: 'file_md5=? AND is_deleted=0',
+            whereArgs: [book.bookKey.substring(4)]);
+        if (n != 1) throw const LibraryChangedDuringSync();
+      }
       for (final book in moved) {
         final n = await txn.update(
             'tb_books',
@@ -256,6 +308,7 @@ class CloudProgressSession {
               'last_read_position': book.lastReadPosition,
               'reading_percentage': book.readingPercentage,
               'update_time': book.progressUpdateTimeIso,
+              'last_read_at': book.lastReadAtIso,
             },
             where: 'file_md5=? AND is_deleted=0',
             whereArgs: [book.bookKey.substring(4)]);
@@ -271,6 +324,7 @@ class CloudProgressSession {
     return (
       seq: reply.seq,
       pushed: reply.pushed,
+      localDbChanged: moved.isNotEmpty || confirmedTimes.isNotEmpty,
       notices: notices,
       changes: changes
     );

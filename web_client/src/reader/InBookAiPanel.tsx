@@ -1,12 +1,12 @@
 import { notify } from '../components/Notifications';
-import { ChatAdd, ChatMore, LatestMessage, toggleMessageActions } from '../components/ChatMenu';
+import { ChatAdd, ChatMore, LatestMessage } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
 import { ChatModelPicker } from '../components/ChatModelPicker';
 import { useChatModel } from '../api/chatModel';
 import { ChatSessionList, SessionExports } from '../components/ChatSessionList';
 import { ReferenceDialog } from './ReferenceDialog';
-import { ChatDisplay, useChatDisplay } from '../components/ChatDisplay';
+import { useChatDisplay } from '../components/ChatDisplay';
 import { useChatScroll } from '../components/useChatScroll';
 import { SaveReplyNote } from '../components/SaveReplyNote';
 import { TurnActions, type Resend } from '../components/TurnActions';
@@ -22,12 +22,10 @@ import {
   SessionDetails,
   BranchPicker,
   ConversationReview,
-  MessageExtras,
   TurnResults,
-  ToolSteps,
 } from '../components/ConversationDetails';
-import { InteractiveReply } from '../components/InteractiveReply';
-import { ReadingMarkdown } from '../components/ReadingMarkdown';
+import { ChatFeedback } from '../components/ChatFeedback';
+import { ChatBubble } from '../components/ChatBubble';
 import { ReadingTools, conversationTools } from '../components/ReadingTools';
 import { UsedMemories } from '../components/PersonalMemory';
 import { useSessionRole } from '../components/SessionRole';
@@ -37,7 +35,7 @@ import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookmarkPlus, BookOpen, ExternalLink, PanelLeft, Send, Sparkles, Square, X } from 'lucide-react';
+import { BookmarkPlus, PanelLeft, Send, Sparkles, Square, X } from 'lucide-react';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { rememberChat, resumeChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
@@ -354,16 +352,15 @@ function BookConversation({
     if (resend ? resend.image : attachment.image) {
       const issue = imageModelIssue(chatModel.request, queryClient.getQueryData(['servicesConfig']));
       if (issue) {
-        setErrorMsg(issue);
+        // Draft issues are shown next to the composer, including before
+        // the first message. An edited historical image has its own check.
+        setErrorMsg(resend ? issue : null);
         return;
       }
     }
     let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
-    if (typeof tools === 'string') {
-      setErrorMsg(tools);
-      return;
-    }
     setErrorMsg(null);
+    if (typeof tools === 'string') return;
 
     const nowMs = Date.now();
     if (attachment.reading) return;
@@ -425,10 +422,7 @@ function BookConversation({
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
       tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
-      if (typeof tools === 'string') {
-        failed(tools);
-        return;
-      }
+      if (typeof tools === 'string') return;
       const checkpoint = resend ? undefined : preparedSummary(current, tip);
       if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
       const turn =
@@ -678,7 +672,7 @@ function BookConversation({
       <div
         data-reader-grip
         style={{ borderColor: 'var(--anx-outline-variant)' }}
-        className="grid shrink-0 grid-cols-[auto_1fr_auto_auto] items-center gap-1 border-b px-2 py-1"
+        className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-1 border-b px-2 py-1"
       >
         <button
           type="button"
@@ -716,12 +710,8 @@ function BookConversation({
             </select>
           </div>
         )}
-        <ChatMore key={sessionId}>
-          <div className="anx-chat-menu-row">
-            <ChatDisplay display={display} book />
-            对话显示
-          </div>
-          {current && (
+        {current ? (
+          <ChatMore key={sessionId}>
             <SessionDetails
               key={current.id}
               session={current}
@@ -737,9 +727,7 @@ function BookConversation({
               }}
               onRevision={(seq) => applySessionUpdate(current, seq)}
             />
-          )}
-          {branches.clone}
-          {current && (
+            {branches.clone}
             <SessionExports
               session={current}
               path={path}
@@ -747,14 +735,12 @@ function BookConversation({
               disabled={turnBusy || review || !ready}
               onStatus={setNotice}
             />
-          )}
-          <BranchPicker
-            session={current}
-            tip={tip}
-            disabled={turnBusy || compressing || role.pending}
-            onSelect={branches.select}
-          />
-          {current && (
+            <BranchPicker
+              session={current}
+              tip={tip}
+              disabled={turnBusy || compressing || role.pending}
+              onSelect={branches.select}
+            />
             <SessionCompression
               key={'compress-' + current.id}
               session={current}
@@ -774,8 +760,10 @@ function BookConversation({
                 setErrorMsg('会话或模型已在别处更新，请核对后继续。');
               }}
             />
-          )}
-        </ChatMore>
+          </ChatMore>
+        ) : (
+          <span />
+        )}
         <button
           type="button"
           aria-label="关闭书内 AI 对话"
@@ -803,91 +791,38 @@ function BookConversation({
           style={{ fontSize: display.values.font }}
         >
           {displayedMessages.map((m, index) => (
-            <div
-              onPointerUp={toggleMessageActions}
-              data-chat-row={m.id}
+            <ChatBubble
               key={JSON.stringify([sessionId, view.rowKey(m.id)])}
-              className={
-                'w-fit max-w-[94%] rounded-xl border px-3 py-2.5 leading-relaxed ' +
-                (m.role === 'user' ? 'ml-auto' : '')
+              book
+              message={m}
+              imagePreview={attachment.preview(sessionId, m.id)}
+              onJumpCitation={(citation) => showCitation(m, citation)}
+              onPick={
+                !ready || review || streaming || compressing || current?.readOnly || composer.stale
+                  ? undefined
+                  : (text) => setDraft([draft, text].filter(Boolean).join('\n'))
               }
-              style={{
-                backgroundColor:
-                  m.role === 'user' ? 'var(--anx-primary-container)' : 'var(--anx-surface-container)',
-                color: m.role === 'user' ? 'var(--anx-on-primary-container)' : 'var(--anx-on-surface)',
-                borderColor: m.role === 'user' ? 'transparent' : 'var(--anx-outline-variant)',
-              }}
-            >
-              {m.id === 'streaming' ? (
-                <>
-                  <ToolSteps steps={m.toolSteps} live />
-                  <ReadingMarkdown text={m.content} />
-                </>
-              ) : (
-                <>
-                  <div data-chat-answer={m.role === 'assistant' || undefined}>
-                    <InteractiveReply
+              versions={branches.picker(m)}
+              retryable={view.retry === m.id}
+              extra={
+                m.id !== 'streaming' && (
+                  <>
+                    {ready && !streaming && m === lastAnswer && (
+                      <UsedMemories sessionId={sessionId} messageId={m.id} book />
+                    )}
+                    <TurnResults
+                      session={current}
                       message={m}
-                      onCite={(citation) => showCitation(m, citation)}
-                      onPick={
-                        !ready || streaming || compressing || current?.readOnly || composer.stale
-                          ? undefined
-                          : (text) => setDraft([draft, text].filter(Boolean).join('\n'))
-                      }
+                      grants={options.grants}
+                      disabled={!ready || turnBusy || compressing || !!current?.readOnly}
+                      onDraft={(text) => setDraft([draft, text].filter(Boolean).join('\n'))}
+                      onApplied={() => void history.refetch()}
                     />
-                  </div>
-                  <MessageExtras message={m} imagePreview={attachment.preview(sessionId, m.id)} />
-                  {ready && !streaming && m === lastAnswer && (
-                    <UsedMemories sessionId={sessionId} messageId={m.id} book />
-                  )}
-                  <TurnResults
-                    session={current}
-                    message={m}
-                    grants={options.grants}
-                    disabled={!ready || turnBusy || compressing || !!current?.readOnly}
-                    onDraft={(text) => setDraft([draft, text].filter(Boolean).join('\n'))}
-                    onApplied={() => void history.refetch()}
-                  />
-                  {m.interruption && (
-                    <small>
-                      {m.interruption === 'stopped' ? '已停止' : '生成中断'}
-                      {m.content.trim() && ' · 已保留部分回复'}
-                    </small>
-                  )}
-                </>
-              )}
-              {m.role === 'assistant' && m.citations && m.citations.length > 0 && (
-                <div
-                  className="mt-2 flex flex-wrap gap-1 border-t pt-2"
-                  style={{ borderColor: 'var(--anx-outline-variant)' }}
-                >
-                  {m.citations.map((c) => (
-                    <button
-                      key={`${c.index}-${c.locator}`}
-                      type="button"
-                      data-testid={`inbook-ai-citation-${c.index}`}
-                      onClick={() => {
-                        showCitation(m, c);
-                      }}
-                      className="flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px]"
-                      style={{
-                        backgroundColor: 'var(--anx-surface-container)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                      title={c.excerpt}
-                    >
-                      <BookOpen size={11} style={{ color: 'var(--anx-primary)' }} />
-                      <span>
-                        [{c.index}] {c.chapter || '定位'}
-                      </span>
-                      <ExternalLink size={10} className="opacity-60" />
-                    </button>
-                  ))}
-                </div>
-              )}
-              {m.id !== 'streaming' && (
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  {branches.picker(m)}
+                  </>
+                )
+              }
+              actions={
+                <>
                   <SaveReplyNote
                     message={m}
                     book={current?.bookKey === bookKey ? { bookKey, title: bookTitle } : undefined}
@@ -914,44 +849,36 @@ function BookConversation({
                     submit={handleSend}
                   />
                   {m.role === 'assistant' && onSaveAsThought && (
-                    <div className="anx-message-actions flex justify-end">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const src = m.citations?.find(
-                            (c) => c.bookKey === bookKey && c.locator.startsWith('epubcfi('),
-                          );
-                          try {
-                            await onSaveAsThought({
-                              cfi: src?.locator || currentCfi,
-                              chapter: src?.chapter || chapterTitle,
-                              content: src?.excerpt || chapterTitle || bookTitle,
-                              readerNote: m.content,
-                            });
-                            notify('已存入本书想法');
-                          } catch {
-                            notify('未能存为想法。请检查浏览器存储后重试。');
-                          }
-                        }}
-                        className="flex items-center gap-1 text-[11.5px] font-medium"
-                        style={{ color: 'var(--anx-primary)' }}
-                      >
-                        <BookmarkPlus size={12} />
-                        存为想法
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const src = m.citations?.find(
+                          (c) => c.bookKey === bookKey && c.locator.startsWith('epubcfi('),
+                        );
+                        try {
+                          await onSaveAsThought({
+                            cfi: src?.locator || currentCfi,
+                            chapter: src?.chapter || chapterTitle,
+                            content: src?.excerpt || chapterTitle || bookTitle,
+                            readerNote: m.content,
+                          });
+                          notify('已存入本书想法');
+                        } catch {
+                          notify('未能存为想法。请检查浏览器存储后重试。');
+                        }
+                      }}
+                      className="flex items-center gap-1 text-[11.5px] font-medium"
+                      style={{ color: 'var(--anx-primary)' }}
+                    >
+                      <BookmarkPlus size={12} />
+                      存为想法
+                    </button>
                   )}
-                </div>
-              )}
-            </div>
+                </>
+              }
+            />
           ))}
 
-          {errorMsg && (
-            <div className="rounded-xl border border-red-400/40 bg-red-500/10 px-3 py-2 text-[12px] text-red-600 dark:text-red-300">
-              {errorMsg}
-              {!streaming && <ToolSteps steps={streamSteps} />}
-            </div>
-          )}
           {!streaming &&
             assistance.render(sessionId, displayedMessages.at(-1), (q) =>
               setDraft(draft ? draft + '\n' + q : q),
@@ -982,6 +909,19 @@ function BookConversation({
           {attachment.warning}
         </div>
       )}
+      <ChatFeedback
+        error={errorMsg}
+        steps={!streaming ? streamSteps : undefined}
+        model={chatModel}
+        config={modelConfig.data}
+        options={options}
+        image={attachment.image}
+        removeImage={attachment.remove}
+        stopSearch={() => {
+          permissions.change({ ...options, webSearch: undefined, webTrail: undefined });
+          setErrorMsg(null);
+        }}
+      />
       {review && <ConversationReview onContinue={() => setReview(false)} />}
       {/* Composer */}
       <form
@@ -1078,7 +1018,7 @@ function BookConversation({
           }
           parameters={
             <>
-              {role.picker(!ready || review || turnBusy || compressing, true)}
+              {role.picker(!ready || review || turnBusy || compressing)}
               <div
                 className="grid grid-cols-3 gap-1 rounded-xl p-0.5"
                 style={{ backgroundColor: 'var(--anx-surface)' }}

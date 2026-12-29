@@ -1,27 +1,48 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { Upload, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, libraryStorageKey, type UploadProgress } from '../api/client';
 import type { CloudBook } from '../api/types';
-import { importError, shelfAccept, shelfViews, type ShelfView } from '../utils/shelf';
-import { useImportReport } from './ImportReport';
+import { canPause, fileAmount, inProgress, shelfImports, type ImportRow } from '../api/shelfImports';
+import { root, shelfAccept, shelfViews, type ShelfView } from '../utils/shelf';
+import { finishImportReport, useImportReport } from './ImportReport';
 import { pill, primary, shelfError } from './ShelfDialogs';
 
-type Item = { file: File; destination: string; folder: string; view: ShelfView };
-type Failure = Item & { reason: string; folderChanged?: boolean };
-type Progress = UploadProgress & { item: Item; index: number; count: number };
-function rate(loaded: number, ms: number) {
-  return ms > 0 && loaded > 0 ? (loaded / ms / 1000).toFixed(2) + ' MB/s' : '正在连接…';
+function stateOf(row: ImportRow) {
+  switch (row.phase) {
+    case 'queued':
+      return '等待上传';
+    case 'checking':
+      return '正在核对原件' + (row.checked ? ' ' + Math.floor((row.checked / row.size) * 100) + '%' : '');
+    case 'processing':
+      return row.received === row.size ? '已接收，正在整理' : '已发送，等待入库确认';
+    case 'paused':
+      return '已暂停';
+    case 'uploading':
+      return fileAmount(row.sent) + ' / ' + fileAmount(row.size);
+    case 'imported':
+      return '已入库';
+    default:
+      return row.reason;
+  }
 }
-function amount(bytes: number) {
-  return bytes < 1000
-    ? bytes + ' B'
-    : bytes < 1e6
-      ? (bytes / 1000).toFixed(1) + ' kB'
-      : (bytes / 1e6).toFixed(2) + ' MB';
-}
-function seconds(ms: number) {
-  return (ms / 1000).toFixed(2) + ' 秒';
+
+function choose(row: ImportRow, selected: (file: File) => void) {
+  return (
+    <label className={pill + ' relative cursor-pointer focus-within:ring-2'}>
+      {row.phase === 'select' ? '重新选择原文件' : '重新选文件'}
+      <input
+        type="file"
+        className="absolute inset-0 w-full cursor-pointer opacity-0"
+        aria-label={'重新选择 ' + row.name}
+        accept={row.accept ?? shelfAccept[row.view]}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) selected(file);
+          e.target.value = '';
+        }}
+      />
+    </label>
+  );
 }
 
 export function useShelfImport(
@@ -30,105 +51,52 @@ export function useShelfImport(
   folder: string,
   books: CloudBook[],
   disabled: boolean,
+  folderCreatedAt?: string | null,
 ) {
   const client = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [failures, setFailures] = useState<Failure[]>([]);
-  const retryable = failures.filter((item) => !item.folderChanged);
-  const [progress, setProgress] = useState<Progress>();
+  const [expanded, setExpanded] = useState(true);
   const report = useImportReport('shelf');
-  const busy = disabled || !!progress;
-  function upload(input: FileList, target?: { groupKey: string; name: string }) {
-    const location = target ? { destination: target.groupKey, folder: target.name } : { destination, folder };
-    void submit(Array.from(input, (file) => ({ file, ...location, view })));
+  const queue = shelfImports(client, (value) => finishImportReport(client, 'shelf', value), shelfError);
+  const { rows, batch, speed, summary } = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const current = rows.filter((row) => row.batch === batch && batch > 0);
+  const failures = rows.filter((row) => row.phase === 'failed');
+  const retryable = failures.filter((row) => !row.folderChanged);
+  const pending = rows.filter((row) => row.phase === 'select');
+  const active = current.filter(inProgress);
+  const transmitting = current.filter(canPause);
+  const queued = transmitting.filter((row) => row.phase === 'queued').length;
+  const paused = current.filter((row) => row.phase === 'paused');
+  const processing = current.filter((row) => row.phase === 'processing');
+  const total = current.reduce((sum, row) => sum + row.size, 0);
+  const received = current.reduce((sum, row) => sum + row.received, 0);
+  const sent = current.reduce((sum, row) => sum + row.sent, 0);
+  const ready = current.filter((row) => row.phase === 'imported' || row.phase === 'repaired').length;
+  const percent = total ? Math.floor((100 * sent) / total) : 0;
+  const destinations = new Set(current.map((row) => shelfViews[row.view] + ' · ' + row.folder));
+
+  function upload(
+    input: FileList,
+    target?: { groupKey: string; name: string; createTimeIso?: string | null },
+  ) {
+    if (disabled) return;
+    const groupKey = target?.groupKey ?? destination;
+    queue.add(
+      Array.from(input),
+      {
+        view,
+        destination: groupKey,
+        groupCreatedAt:
+          groupKey === root ? undefined : ((target ? target.createTimeIso : folderCreatedAt) ?? ''),
+        folder: target?.name ?? folder,
+      },
+      books,
+    );
   }
-  async function submit(files: Item[], retrying: Failure[] = []) {
-    if (!files.length || busy) return;
-    const library = libraryStorageKey('shelf-import');
-    let ok = 0,
-      skipped = 0,
-      deleted = 0,
-      repaired = 0;
-    const failed: Failure[] = [];
-    const details: string[] = [];
-    for (const [index, item] of files.entries()) {
-      if (library !== libraryStorageKey('shelf-import')) return;
-      const { file, destination, view } = item;
-      const prefix = file.name + ' · ' + shelfViews[view] + ' / ' + item.folder + ' · ';
-      const reason = importError(file.name, view);
-      if (reason) {
-        failed.push({ ...item, reason });
-        details.push(prefix + reason);
-        continue;
-      }
-      const start = performance.now();
-      let uploadMs = 0;
-      try {
-        const result = await api.importBookFile(file, destination, undefined, (progress) => {
-          if (progress.complete) uploadMs = progress.elapsedMs;
-          setProgress({ item, index, count: files.length, ...progress });
-        });
-        let outcome: string;
-        if (result.isDeleted) {
-          deleted++;
-          outcome = '请先在回收站恢复';
-        } else if (result.alreadyExists) {
-          skipped++;
-          outcome = '跳过重复原件';
-        } else if (result.repaired || books.some((b) => b.bookKey === result.bookKey && !b.hasFile)) {
-          repaired++;
-          outcome = '已补齐原件，保留原进度和笔记';
-        } else {
-          ok++;
-          outcome = '已导入';
-        }
-        const totalMs = performance.now() - start;
-        const location =
-          result.groupKey && result.groupKey !== destination
-            ? file.name + ' · ' + shelfViews[view] + ' · 保留原位置 · '
-            : prefix;
-        details.push(
-          location +
-            outcome +
-            ' · ' +
-            amount(file.size) +
-            (uploadMs > 0
-              ? ' · 上传 ' +
-                seconds(uploadMs) +
-                '（' +
-                rate(file.size, uploadMs) +
-                '）· 等待响应 ' +
-                seconds(Math.max(0, totalMs - uploadMs))
-              : ' · 共 ' + seconds(totalMs)),
-        );
-      } catch (e) {
-        const folderChanged = e instanceof ApiError && e.code === 'group_changed';
-        const reason = folderChanged ? '文件夹已变动，请在目标文件夹重新选择文件导入。' : shelfError(e);
-        failed.push({ ...item, reason, folderChanged });
-        details.push(prefix + reason);
-      }
-    }
-    setProgress(undefined);
-    if (library !== libraryStorageKey('shelf-import')) return;
-    const retried = new Set(retrying);
-    setFailures((old) => [...old.filter((item) => !retried.has(item)), ...failed]);
-    const summary = [
-      '已导入 ' + ok + ' 本',
-      repaired && '已补齐 ' + repaired + ' 本原件',
-      skipped && '跳过重复 ' + skipped + ' 本',
-      deleted && deleted + ' 本仍在回收站',
-      failed.length && failed.length + ' 本未导入',
-    ]
-      .filter(Boolean)
-      .join('，');
-    report.finish(summary, details);
-    if (failed.some((item) => item.folderChanged)) void client.invalidateQueries({ queryKey: ['groups'] });
-    for (const key of ['books', 'book', 'notes', 'statistics', 'cloudStorage'])
-      void client.invalidateQueries({ queryKey: [key] });
-  }
+
   const button = (
     <>
-      <button disabled={busy} className={primary} onClick={() => fileInput.current?.click()}>
+      <button disabled={disabled} className={primary} onClick={() => fileInput.current?.click()}>
         <Upload size={16} />
         导入
       </button>
@@ -147,28 +115,156 @@ export function useShelfImport(
   );
   const panel = (
     <>
-      {progress && (
+      {!!active.length && (
         <section
-          role="status"
-          className="anx-panel mb-3 space-y-1 px-4 py-3 text-xs [overflow-wrap:anywhere]"
+          className="anx-panel mb-3 space-y-2 px-4 py-3 [overflow-wrap:anywhere]"
+          aria-label="导入进度"
         >
-          <p>
-            {progress.index + 1} / {progress.count} · {progress.item.file.name}
-          </p>
+          <div className="text-xs opacity-75">
+            {destinations.size === 1 ? '导入到' + [...destinations][0] : '导入到多个文件夹'}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong role="status">
+              {transmitting.length
+                ? '正在上传 ' + (transmitting.length - queued) + ' 本'
+                : processing.length
+                  ? '正在整理 ' + processing.length + ' 本'
+                  : '已暂停'}
+              {queued > 0 && ' · 等待 ' + queued + ' 本'}
+            </strong>
+            <span className="font-medium text-[var(--anx-primary)]">
+              {speed > 0 && speed.toFixed(2) + ' MB/s · '}
+              {percent}%
+            </span>
+          </div>
           <progress
             aria-label="上传进度"
-            value={progress.loaded}
-            max={progress.item.file.size}
-            className="w-full accent-[var(--anx-primary)]"
+            value={sent}
+            max={total || 1}
+            aria-valuetext={'已发送 ' + fileAmount(sent) + '，已接收 ' + fileAmount(received)}
+            className="block h-2 w-full accent-[var(--anx-primary)]"
           />
-          {progress.complete
-            ? '正在整理' + shelfViews[progress.item.view] + '…'
-            : '上传中 · ' +
-              amount(progress.loaded) +
-              ' / ' +
-              amount(progress.item.file.size) +
-              ' · ' +
-              rate(progress.loaded, progress.elapsedMs)}
+          <div className="flex flex-wrap justify-between gap-1 text-xs opacity-80">
+            <span>
+              已接收 {fileAmount(received)} / {fileAmount(total)}
+            </span>
+            <span>
+              已入库 {ready} / {current.length}
+            </span>
+          </div>
+          {expanded && (
+            <ol className="max-h-64 divide-y divide-[var(--anx-outline-variant)] overflow-auto text-xs">
+              {current.map((row) => (
+                <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span className="min-w-0 flex-1">
+                    {row.name}
+                    {destinations.size > 1 && (
+                      <span className="block opacity-70">
+                        {shelfViews[row.view]} / {row.folder}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[var(--anx-primary)]">{stateOf(row)}</span>
+                  {current.length > 1 && (canPause(row) || row.phase === 'paused') && (
+                    <div className="flex gap-2">
+                      {canPause(row) ? (
+                        <button
+                          className="min-h-9"
+                          aria-label={'暂停 ' + row.name}
+                          onClick={() => queue.pause([row])}
+                        >
+                          暂停
+                        </button>
+                      ) : (
+                        <button
+                          className="min-h-9"
+                          aria-label={'继续 ' + row.name}
+                          onClick={() => queue.resume([row])}
+                        >
+                          继续
+                        </button>
+                      )}
+                      <button
+                        className="min-h-9 px-1"
+                        aria-label={'取消 ' + row.name}
+                        onClick={() => queue.cancel([row])}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              aria-expanded={expanded}
+              className="mr-auto min-h-10 text-[var(--anx-primary)]"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? '收起明细' : '显示明细'}
+            </button>
+            {!!transmitting.length && (
+              <button className={pill} onClick={() => queue.pause(transmitting)}>
+                暂停
+              </button>
+            )}
+            {!!paused.length && (
+              <button className={pill} onClick={() => queue.resume(paused)}>
+                继续上传
+              </button>
+            )}
+            {!!(transmitting.length || paused.length) && (
+              <button className={pill} onClick={() => queue.cancel([...transmitting, ...paused])}>
+                取消上传
+              </button>
+            )}
+          </div>
+          <p className="text-xs opacity-75">
+            切换页面后可回书架查看。
+            {current.some((row) => row.task?.persisted === false)
+              ? '当前浏览器无法保存续传信息，请保持此标签页打开。'
+              : '刷新或关闭后需要重新选择原文件，大文件可续传。'}
+            {!!processing.length && '已发送的文件将继续整理。'}
+          </p>
+        </section>
+      )}
+      {summary && (
+        <section
+          aria-label="本批导入结果"
+          className="anx-panel mb-3 flex flex-wrap items-center gap-2 px-4 py-2"
+        >
+          <span className="min-w-0 flex-1 text-[13px]">{summary}</span>
+          <button
+            aria-label="查看本批结果"
+            className="min-h-10 text-[var(--anx-primary)]"
+            onClick={report.showLast}
+          >
+            查看结果
+          </button>
+          <button aria-label="收起本批结果" className="min-h-10 px-2" onClick={() => queue.dismissSummary()}>
+            <X size={16} />
+          </button>
+        </section>
+      )}
+      {!!pending.length && (
+        <section className="anx-panel mb-3 space-y-2 p-3" aria-label="待续传清单">
+          <strong>有 {pending.length} 本待续传</strong>
+          <p className="text-xs">重新选择原文件，核对已接收的内容后继续。过期后需要重新上传。</p>
+          <ol className="max-h-64 overflow-auto text-xs [overflow-wrap:anywhere]">
+            {pending.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center gap-2 py-1">
+                <span className="min-w-0 flex-1">
+                  {row.name} · {shelfViews[row.view]} / {row.folder}
+                </span>
+                {choose(row, (file) => queue.retry([row], file))}
+                <button className={pill} onClick={() => queue.cancel([row])}>
+                  取消
+                </button>
+              </li>
+            ))}
+          </ol>
         </section>
       )}
       {!!failures.length && (
@@ -176,46 +272,42 @@ export function useShelfImport(
           <div className="flex flex-wrap items-center gap-2">
             <strong className="min-w-0 flex-1">{failures.length} 本未导入</strong>
             {!!retryable.length && (
-              <button disabled={busy} className={pill} onClick={() => void submit(retryable, retryable)}>
+              <button className={pill} onClick={() => queue.retry(retryable)}>
                 重试失败项
               </button>
             )}
-            <button disabled={busy} aria-label="关闭失败清单" onClick={() => setFailures([])}>
+            <button
+              aria-label="关闭失败清单"
+              className="min-h-10 px-2"
+              onClick={() => queue.cancel(failures)}
+            >
               <X size={16} />
             </button>
           </div>
           {!!retryable.length && (
-            <p className="text-xs">重试会放回原书架和文件夹。离开书架或刷新后需要重新选择文件。</p>
+            <p className="text-xs">重试会放回原书架和文件夹。刷新后需要重新选择原文件。</p>
           )}
           <ol className="max-h-64 list-inside list-decimal overflow-auto text-xs leading-6 [overflow-wrap:anywhere]">
-            {failures.map((item, i) => (
-              <li key={i} className="border-t border-[var(--anx-outline-variant)] py-2">
-                {item.file.name} · {shelfViews[item.view]} / {item.folder} · {item.reason}
+            {failures.map((item) => (
+              <li key={item.id} className="border-t border-[var(--anx-outline-variant)] py-2">
+                {item.name} · {shelfViews[item.view]} / {item.folder} · {item.reason}
                 {!item.folderChanged && (
                   <div className="mt-1 flex flex-wrap gap-2">
                     <button
-                      disabled={busy}
                       className={pill}
-                      aria-label={'重试 ' + item.file.name}
-                      onClick={() => void submit([item], [item])}
+                      aria-label={'重试 ' + item.name}
+                      onClick={() => queue.retry([item])}
                     >
                       重试这本
                     </button>
-                    <label className={pill + ' relative cursor-pointer focus-within:ring-2'}>
-                      重新选文件
-                      <input
-                        type="file"
-                        disabled={busy}
-                        className="absolute inset-0 w-full cursor-pointer opacity-0"
-                        aria-label={'重新选择 ' + item.file.name}
-                        accept={shelfAccept[item.view]}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void submit([{ ...item, file }], [item]);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
+                    {choose(item, (file) => queue.retry([item], file))}
+                    <button
+                      className={pill}
+                      aria-label={'移除 ' + item.name}
+                      onClick={() => queue.cancel([item])}
+                    >
+                      移出清单
+                    </button>
                   </div>
                 )}
               </li>
@@ -225,11 +317,5 @@ export function useShelfImport(
       )}
     </>
   );
-  return {
-    button,
-    panel,
-    upload,
-    busy,
-    results: report.results,
-  };
+  return { button, panel, upload, busy: disabled, results: report.results };
 }

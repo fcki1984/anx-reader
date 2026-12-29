@@ -45,7 +45,7 @@ class EditionRoutes {
 
   Router get router {
     final router = Router();
-    router.post('/api/books/<key>/edition/preview', _preview);
+    router.post('/api/books/<key>/edition/preview', preview);
     router.post('/api/books/<key>/edition', _finish);
     router.delete('/api/books/<key>/edition', _finish);
     return router;
@@ -80,15 +80,21 @@ class EditionRoutes {
 
   // Check legacy path-only books and converted TXT editions as well as
   // canonical keys. A trashed edition must never absorb a different book.
-  String? _duplicate(StoredBlob digest) => db.db.select(
-          'SELECT book_key FROM books WHERE book_key=? OR file_md5=? COLLATE NOCASE OR file_sha256=? LIMIT 1',
-          [
-            'md5:${digest.md5}',
-            digest.md5,
-            digest.sha256
-          ]).firstOrNull?['book_key'] as String?;
+  String? _duplicate(String md5, String sha256) => db.db.select(
+      'SELECT book_key FROM books WHERE book_key=? OR file_md5=? COLLATE NOCASE OR file_sha256=? LIMIT 1',
+      ['md5:$md5', md5, sha256]).firstOrNull?['book_key'] as String?;
 
-  Future<Response> _preview(Request req, String rawKey) async {
+  static File stagedFile(Directory staging, String name) {
+    final ext = name.toLowerCase().endsWith('.fb2.zip')
+        ? '.fb2.zip'
+        : p.extension(name).toLowerCase();
+    return File(p.join(staging.path, 'edition$ext'));
+  }
+
+  /// A resumable upload owns its staging directory and persists the preview
+  /// there across restarts. The legacy endpoint keeps its short-lived token.
+  Future<Response> preview(Request req, String rawKey,
+      {Directory? staging}) async {
     final key = decodePathParam(rawKey);
     final old = db.getBook(key);
     if (old == null ||
@@ -108,7 +114,9 @@ class EditionRoutes {
     }
     final limit = ext == '.txt' ? maxTextUploadBytes : maxUploadBytes;
     final token = const Uuid().v4();
-    final file = File(p.join(store.tmpRoot, '.blob-edition-$token$ext'));
+    final file = staging == null
+        ? File(p.join(store.tmpRoot, '.blob-edition-$token$ext'))
+        : stagedFile(staging, name);
     var staged = false;
     try {
       final stream = uploadBody(req, limit: limit);
@@ -131,14 +139,16 @@ class EditionRoutes {
       final same = old.fileSha256 == digest.sha256 ||
           (old.fileSha256 == null || ext == '.txt') &&
               old.record.fileMd5?.toLowerCase() == digest.md5;
-      final duplicate = _duplicate(digest);
+      final duplicate = _duplicate(digest.md5, digest.sha256);
       final repair = same &&
           old.fileSha256 == null &&
           key == 'md5:${digest.md5}' &&
           old.format ==
               (ext == '.txt' ? 'epub' : CloudDatabase.inferFormat(name));
       if (same || duplicate != null) {
+        staged = repair && staging != null;
         return jsonOk({
+          if (staged) '_sha256': digest.sha256,
           'relation': repair
               ? 'repair'
               : same
@@ -155,16 +165,24 @@ class EditionRoutes {
       final annotations = db.db.select(
           "SELECT COUNT(*) AS n FROM notes WHERE book_key=? AND is_deleted=0 AND type IN ('highlight','underline','bookmark')",
           [key]).single['n'];
-      final expiry = Timer(const Duration(minutes: 10), () {
-        _pending.remove(token);
-        unawaited(_discard(file));
-      });
-      _pending[token] = _Preview(file, name, digest, _owner(req), old,
-          _revision(key), compatible, expiry);
+      final revision = _revision(key);
+      if (staging == null) {
+        final expiry = Timer(const Duration(minutes: 10), () {
+          _pending.remove(token);
+          unawaited(_discard(file));
+        });
+        _pending[token] = _Preview(
+            file, name, digest, _owner(req), old, revision, compatible, expiry);
+      }
       staged = true;
       return jsonOk({
         'relation': 'new',
-        'token': token,
+        if (staging == null) 'token': token,
+        if (staging != null) ...{
+          '_sha256': digest.sha256,
+          '_md5': digest.md5,
+          '_noteRevision': revision,
+        },
         'compatible': compatible,
         'noteCount': db.getBook(key)!.noteCount,
         'annotationCount': annotations,
@@ -195,32 +213,65 @@ class EditionRoutes {
     }
     _pending.remove(token);
     draft.expiry.cancel();
-    final who = requirePrincipal(req);
     try {
       if (req.method == 'DELETE') return jsonOk({'cancelled': true});
-      final progress = body['copyProgress'] == true;
-      final notes = body['copyNotes'] == true;
-      if ((progress || notes) && !draft.compatible) {
+      return await saveEdition(req,
+          key: key,
+          version: draft.source.serverSeq,
+          name: draft.name,
+          file: draft.file,
+          expectedSha256: draft.digest.sha256,
+          expectedMd5: draft.digest.md5,
+          noteRevision: draft.noteRevision,
+          compatible: draft.compatible,
+          progress: body['copyProgress'] == true,
+          notes: body['copyNotes'] == true);
+    } finally {
+      await _discard(draft.file);
+    }
+  }
+
+  Future<Response> saveEdition(
+    Request req, {
+    required String key,
+    required int version,
+    required String name,
+    required File file,
+    required String expectedSha256,
+    required String expectedMd5,
+    required int noteRevision,
+    required bool compatible,
+    required bool progress,
+    required bool notes,
+    void Function(Map<String, dynamic>)? onCommitted,
+  }) async {
+    final who = requirePrincipal(req);
+    final owner = _owner(req);
+    try {
+      final source = db.getBook(key);
+      if (source == null || source.serverSeq != version) throw const _Changed();
+      if ((progress || notes) && !compatible) {
         return jsonError(400, 'incompatible_edition', 'Incompatible locators.');
       }
       void check() {
-        if (_owner(req) != draft.owner ||
-            db.getBook(key)?.serverSeq != draft.source.serverSeq ||
-            notes && _revision(key) != draft.noteRevision ||
-            _duplicate(draft.digest) != null) throw const _Changed();
+        if (_owner(req) != owner ||
+            db.getBook(key)?.serverSeq != version ||
+            notes && _revision(key) != noteRevision ||
+            _duplicate(expectedMd5, expectedSha256) != null)
+          throw const _Changed();
       }
 
       check();
-      final plain = draft.digest.ext == '.txt';
-      final original = await store.putStream(draft.file.openRead(),
+      final plain = name.toLowerCase().endsWith('.txt');
+      final original = await store.putStream(file.openRead(),
           kind: plain ? 'source' : 'book',
-          originalFileName: draft.name,
-          expectedSha256: draft.digest.sha256);
+          originalFileName: name,
+          expectedSha256: expectedSha256);
       var bookFile = original;
       if (plain) {
         final epub = await convertBookText(
             await File(store.absolutePath(original.relPath)).readAsBytes(),
-            draft.name,
+            name,
             Directory(store.tmpRoot));
         try {
           bookFile = await store.ingestLocalFile(epub, kind: 'book');
@@ -230,10 +281,11 @@ class EditionRoutes {
       }
       final saved = await db.writeTxn(() {
         check();
-        if (plain && _duplicate(bookFile) != null) throw const _Changed();
+        if (plain && _duplicate(bookFile.md5, bookFile.sha256) != null)
+          throw const _Changed();
         final newKey =
-            SyncKeyBuilder.bookKey(fileMd5: original.md5, filePath: draft.name);
-        final old = draft.source.record;
+            SyncKeyBuilder.bookKey(fileMd5: original.md5, filePath: name);
+        final old = source.record;
         final now = DateTime.now().toUtc().toIso8601String();
         final stamp =
             db.nextServerHlc(nodeId: who.deviceId, observe: old.maxHlc);
@@ -242,7 +294,7 @@ class EditionRoutes {
           db.registerBlob(original);
           db.db.execute(
               'INSERT INTO book_sources(book_key,sha256,filename) VALUES(?,?,?)',
-              [newKey, original.sha256, draft.name]);
+              [newKey, original.sha256, name]);
         }
         final record = SyncBookRecord(
           bookKey: newKey,
@@ -266,7 +318,7 @@ class EditionRoutes {
         db.upsertMergedBookInTxn(record,
             sourceDevice: who.deviceId,
             fileSha256: bookFile.sha256,
-            coverSha256: draft.source.coverSha256);
+            coverSha256: source.coverSha256);
         if (notes) {
           for (final row in db.listNotes(bookKey: key)) {
             final note = row.record;
@@ -287,7 +339,9 @@ class EditionRoutes {
                 sourceDevice: who.deviceId);
           }
         }
-        return db.getBook(newKey)!;
+        final result = db.getBook(newKey)!;
+        onCommitted?.call(result.toApiJson());
+        return result;
       });
       events.publish(CloudSyncEvent(
           seq: db.latestSeq,
@@ -307,8 +361,6 @@ class EditionRoutes {
           409, 'edition_changed', 'Book, notes or target edition changed.');
     } on FormatException {
       return jsonError(409, 'edition_changed', 'File changed.');
-    } finally {
-      await _discard(draft.file);
     }
   }
 

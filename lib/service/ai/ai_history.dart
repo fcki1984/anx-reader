@@ -91,11 +91,35 @@ typedef ChatMetadataEdit = ({
   AiChatHistoryEntry after
 });
 
+/// Kept separate from the last actual model so pinning the current default
+/// and following it survive a reopen. No credentials or URLs enter history.
+typedef ChatModelChoice = ({bool explicit, String? endpoint});
+
+ChatModelChoice? _readModelChoice(Map<String, dynamic> json) {
+  if (json['modelChoice']
+      case {'id': String id, 'model': String model, 'mode': String mode}
+      when id == json['serviceId'] &&
+          model == json['model'] &&
+          id.isNotEmpty &&
+          model.isNotEmpty) {
+    if (mode == 'scene') return (explicit: false, endpoint: null);
+    final endpoint = json['modelChoice']['endpoint'];
+    if (mode == 'explicit' &&
+        endpoint is String &&
+        RegExp(r'^[a-f0-9]{64}:(openai|responses|anthropic|gemini)$')
+            .hasMatch(endpoint)) {
+      return (explicit: true, endpoint: endpoint);
+    }
+  }
+  return null;
+}
+
 class AiChatHistoryEntry {
   const AiChatHistoryEntry({
     required this.id,
     required this.serviceId,
     required this.model,
+    this.modelChoice,
     required this.createdAt,
     required this.updatedAt,
     required this.messages,
@@ -123,6 +147,7 @@ class AiChatHistoryEntry {
   final String id;
   final String serviceId;
   final String model;
+  final ChatModelChoice? modelChoice;
   final int createdAt;
   final int updatedAt;
   final List<ChatMessage> messages;
@@ -256,6 +281,7 @@ class AiChatHistoryEntry {
     bool? completed,
     AiFailure? interruption,
     String? model,
+    ChatModelChoice? modelChoice,
     int? bookId,
     String? bookTitle,
     String? customTitle,
@@ -282,6 +308,9 @@ class AiChatHistoryEntry {
       id: id,
       serviceId: serviceId,
       model: model ?? this.model,
+      modelChoice: model == null || model == this.model
+          ? modelChoice ?? this.modelChoice
+          : null,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       messages: messages ?? this.messages,
@@ -314,6 +343,14 @@ class AiChatHistoryEntry {
       'id': id,
       'serviceId': serviceId,
       'model': model,
+      if (modelChoice case final choice?)
+        'modelChoice': {
+          'id': serviceId,
+          'model': model,
+          'mode': choice.explicit ? 'explicit' : 'scene',
+          if (choice.explicit && choice.endpoint != null)
+            'endpoint': choice.endpoint,
+        },
       'createdAt': createdAt,
       'updatedAt': updatedAt,
       'completed': completed,
@@ -510,6 +547,7 @@ class AiChatHistoryEntry {
       id: json['id']?.toString() ?? '',
       serviceId: json['serviceId']?.toString() ?? '',
       model: json['model']?.toString() ?? '',
+      modelChoice: _readModelChoice(json),
       createdAt: json['createdAt'] is int
           ? json['createdAt'] as int
           : DateTime.now().millisecondsSinceEpoch,

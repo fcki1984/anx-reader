@@ -118,10 +118,20 @@ class DBHelper {
   // in place, keeping old snapshots and the external reader compatible.
   static Future<void> ensureFolderOrderColumn(DatabaseExecutor db) async {
     final columns = await db.rawQuery('PRAGMA table_info(tb_groups)');
-    if (columns.isNotEmpty &&
-        !columns.any((c) => c['name'] == 'manual_order')) {
-      await db.execute('ALTER TABLE tb_groups ADD COLUMN manual_order TEXT');
+    if (columns.isEmpty) return;
+    for (final name in ['manual_order', 'shelf', 'shelf_orders']) {
+      if (!columns.any((c) => c['name'] == name)) {
+        await db.execute('ALTER TABLE tb_groups ADD COLUMN $name TEXT');
+      }
     }
+    final bookColumns = await db.rawQuery('PRAGMA table_info(tb_books)');
+    if (!bookColumns.any((c) => c['name'] == 'group_id')) return;
+    await db.execute('''UPDATE tb_groups SET shelf = (
+      SELECT CASE WHEN MIN(lower(file_path) LIKE '%.cbz')=1 THEN 'comic'
+                  WHEN MAX(lower(file_path) LIKE '%.cbz')=0 THEN 'book'
+                  WHEN COUNT(*)>0 THEN 'mixed' END
+      FROM tb_books WHERE group_id=tb_groups.id AND is_deleted=0
+    ) WHERE shelf IS NULL AND id!=0 AND is_deleted=0''');
   }
 
   static Future<void> ensureBookDeletionColumn(DatabaseExecutor db) async {
@@ -129,6 +139,10 @@ class DBHelper {
     if (columns.isNotEmpty &&
         !columns.any((c) => c['name'] == 'deleted_at_ms')) {
       await db.execute('ALTER TABLE tb_books ADD COLUMN deleted_at_ms INTEGER');
+    }
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == 'last_read_at')) {
+      await db.execute('ALTER TABLE tb_books ADD COLUMN last_read_at TEXT');
     }
   }
 

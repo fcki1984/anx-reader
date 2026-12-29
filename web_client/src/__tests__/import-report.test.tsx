@@ -82,7 +82,7 @@ it('keeps the correct import report after changing pages, and stays quiet while 
     await render('shelf');
     await upload();
     await render('scan');
-    await act(async () => finish({ groupKey: 'old', repaired: true }));
+    await act(async () => finish({ bookKey: 'book:1', groupKey: 'old', repaired: true }));
     expect(button('上次导入结果')).toBeUndefined();
     await click('查看结果');
     expect(target.querySelector('dialog')?.textContent).toContain('书.epub · 书籍 · 保留原位置 · 已补齐原件');
@@ -93,7 +93,7 @@ it('keeps the correct import report after changing pages, and stays quiet while 
     await click('关闭');
     await upload();
     await render('reader');
-    await act(async () => finish({ groupKey: 'new' }));
+    await act(async () => finish({ bookKey: 'book:2', groupKey: 'new' }));
     expect(target.querySelector('[role=status],dialog')).toBeNull();
     await render('shelf');
     expect(target.querySelector('[role=status],dialog')).toBeNull();
@@ -132,7 +132,12 @@ it('requires a new scan for changed files, retries network errors, and reports a
     if (url === '/api/import/scan') {
       version++;
       return Response.json({
-        items: ['a.cbz', 'b.cbz'].map((name) => ({ name, size: 2, status: 'ready', version: name + version })),
+        items: ['a.cbz', 'b.cbz'].map((name) => ({
+          name,
+          size: 2,
+          status: 'ready',
+          version: name + version,
+        })),
       });
     }
     const body = JSON.parse(String(init.body));
@@ -169,6 +174,50 @@ it('requires a new scan for changed files, retries network errors, and reports a
     await render('scan');
     await click('上次导入结果');
     expect(target.querySelector('dialog')?.textContent).toContain('a.cbz · 已导入「漫画」');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('separates sent bytes, server confirmation and availability across reader navigation', async () => {
+  const { target, render, click, button, upload, cleanup } = setup();
+  type Result = Awaited<ReturnType<typeof api.importBookFile>>;
+  let finish!: (result: Result) => void;
+  let sent!: () => void;
+  vi.spyOn(api, 'importBookFile').mockImplementation(
+    (file, _group, _repair, progress) =>
+      new Promise((resolve) => {
+        progress!({ complete: false, elapsedMs: 100, loaded: 3 });
+        sent = () => progress!({ complete: true, elapsedMs: 250, loaded: file.size });
+        finish = resolve;
+      }),
+  );
+  try {
+    await render('shelf');
+    await upload();
+    expect(target.querySelector('progress')?.value).toBe(3);
+    expect(target.textContent).toContain('已接收 0 B / 7 B');
+    expect(target.textContent).toContain('已入库 0 / 1');
+    await click('收起明细');
+    expect(button('显示明细')).toBeDefined();
+    await render('reader');
+    await act(async () => sent());
+    expect(target.querySelector('[role=status],dialog,progress')).toBeNull();
+    await render('shelf');
+    expect(target.textContent).toContain('已发送，等待入库确认');
+    expect(target.textContent).toContain('已入库 0 / 1');
+    expect(button('取消上传')).toBeUndefined();
+    await render('reader');
+    await act(async () => finish({ bookKey: 'example', groupKey: 'new' } as Result));
+    expect(target.querySelector('[role=status],dialog,progress')).toBeNull();
+    await render('shelf');
+    expect(target.querySelector('[aria-label="本批导入结果"]')?.textContent).toContain('已导入 1 本');
+    await click('查看本批结果');
+    expect(target.querySelector('dialog')?.textContent).toContain('书.epub · 书籍 / 新文件夹 · 已导入');
+    await click('关闭');
+    await click('收起本批结果');
+    expect(target.querySelector('[aria-label="本批导入结果"]')).toBeNull();
+    expect(button('上次导入结果')).toBeDefined();
   } finally {
     await cleanup();
   }

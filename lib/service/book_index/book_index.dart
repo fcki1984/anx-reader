@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
@@ -131,8 +132,62 @@ class BookIndex {
   static Future<bool> _hasBook(String key) =>
       _withStore((store) => store.hasBook(key));
 
-  static Future<void> _replace(String key, List<BookPassage> passages) =>
-      _withStore((store) => store.replace(key, passages));
+  static Future<void> _replace(String key, List<BookPassage> passages,
+          {Map<int, String>? sources}) =>
+      _withStore((store) => store.replace(key, passages, pdfSources: sources));
+
+  static Future<Map<int, String>?> _pdfSources(String key) =>
+      _withStore((store) => store.pdfSources(key));
+
+  /// Check semantic coverage without extracting the original or starting a model.
+  Future<bool> pdfSourcesCurrent(String key) async {
+    final stored = await _pdfSources(key);
+    if (stored == null) return false;
+    final sources = await OcrStore(key.split(':').last).indexPages();
+    return stored.length == sources.length &&
+        sources.entries.every((e) => stored[e.key] == e.value);
+  }
+
+  static Future<bool> _updatePdf(String key, Set<int> pages,
+          List<BookPassage> passages, Map<int, String> sources) =>
+      _withStore((store) => store.updatePdf(key, pages, passages, sources));
+
+  /// Preserve the file fingerprint used by citations and vector archives.
+  /// OCR edits have a separate, local revision and never change the edition.
+  Future<void> _preparePdf(
+      String key, _IndexTask task, int id, void Function() checkCurrent) async {
+    final ocr = OcrStore(key.split(':').last);
+    var previous = task.rebuild ? null : await _pdfSources(key);
+    while (true) {
+      checkCurrent();
+      final sources = await ocr.indexPages();
+      checkCurrent();
+      final pages = previous == null
+          ? null
+          : {
+              for (final n in {...sources.keys, ...previous.keys})
+                if (sources[n] != previous[n]) n
+            };
+      if (pages != null && pages.isEmpty) return;
+      final passages = await _extractPdf(task.path, ocr, sources, pages);
+      checkCurrent();
+      // A late OCR result, sync update, or removal can arrive mid-extraction.
+      if (!identical(sources, await ocr.indexPages())) continue;
+      await _write(id, () async {
+        checkCurrent();
+        if (pages != null) {
+          if (!await _updatePdf(key, pages, passages, sources)) {
+            throw const NoBookText();
+          }
+        } else {
+          if (passages.isEmpty) throw const NoBookText();
+          await _replace(key, passages, sources: sources);
+        }
+      });
+      if (identical(sources, await ocr.indexPages())) return;
+      previous = sources;
+    }
+  }
 
   Future<String> _prepare(Book book, _IndexTask task) async {
     final id = book.id;
@@ -143,11 +198,11 @@ class BookIndex {
     final key = await _fileKey(book, task);
     await _writes[id];
     checkCurrent();
-    if (task.rebuild || !await _hasBook(key)) {
+    if (book.isPdf) {
+      await _preparePdf(key, task, id, checkCurrent);
+    } else if (task.rebuild || !await _hasBook(key)) {
       checkCurrent();
-      final passages = book.isPdf
-          ? await _extractPdf(task.path)
-          : await extractEpub(task.path);
+      final passages = await extractEpub(task.path);
       checkCurrent();
       if (passages.isEmpty) throw const NoBookText();
       await _write(id, () {
@@ -190,13 +245,14 @@ class BookIndex {
   }
 
   Future<BookPassage?> resolveExcerpt(
-      Book book, String fingerprint, String excerpt) async {
+      Book book, String fingerprint, String excerpt,
+      {int? pdfPage, String? focus}) async {
     if (book.isDeleted || !supports(book)) return null;
     final key = '${book.id}:$fingerprint';
     try {
       if (await ensure(book) != key) return null;
-      final passage =
-          await _withStore((store) => store.uniqueExcerpt(key, excerpt));
+      final passage = await _withStore((store) =>
+          store.uniqueExcerpt(key, excerpt, pdfPage: pdfPage, focus: focus));
       return await fileKey(book) == key ? passage : null;
     } catch (_) {
       // Missing book files and incomplete local indexes are preview-only.
@@ -305,16 +361,32 @@ class NoBookText implements Exception {
   const NoBookText();
 }
 
-Future<List<BookPassage>> _extractPdf(String path) async {
+Future<List<BookPassage>> _extractPdf(String path, OcrStore ocr,
+    Map<int, String> sources, Set<int>? changed) async {
   await pdfrxFlutterInitialize();
   // This document has no viewer to drive progressive loading. Waiting for
   // an unloaded page would otherwise block every lookup after the first page.
   final document = await PdfDocument.openFile(path);
   try {
     final result = <BookPassage>[];
-    for (final (i, page) in document.pages.indexed) {
-      final text = (await page.loadStructuredText(ensureLoaded: true)).fullText;
-      result.addAll(splitPdfText(text, i + 1));
+    final pages = changed == null
+        ? Iterable.generate(document.pages.length, (i) => i + 1)
+        : (changed.toList()..sort());
+    for (final number in pages) {
+      if (number < 1 || number > document.pages.length) continue;
+      final page = document.pages[number - 1];
+      OcrPage? source;
+      if (sources.containsKey(number)) {
+        try {
+          source = await ocr.readForReading(number);
+        } on FormatException {
+          // A damaged saved page cannot make the rest of the PDF unsearchable.
+        }
+      }
+      final native = source?.corrected == true && source!.replaces('')
+          ? ''
+          : (await page.loadStructuredText(ensureLoaded: true)).fullText;
+      result.addAll(pdfPagePassages(number, native, source));
     }
     return result;
   } finally {
@@ -322,7 +394,21 @@ Future<List<BookPassage>> _extractPdf(String path) async {
   }
 }
 
-Iterable<BookPassage> splitPdfText(String text, int page) sync* {
+Iterable<BookPassage> pdfPagePassages(
+    int page, String native, OcrPage? source) sync* {
+  final replace = source?.replaces(native) == true;
+  if (source != null && replace) {
+    yield* splitPdfText(source.text, page, ocr: true);
+  } else {
+    yield* splitPdfText(native, page);
+  }
+  if (source?.crop case final crop?) {
+    yield* splitPdfText(crop.text, page, ocr: true, partial: true);
+  }
+}
+
+Iterable<BookPassage> splitPdfText(String text, int page,
+    {bool ocr = false, bool partial = false}) sync* {
   int start = 0;
   while (start < text.length) {
     int end = math.min(start + 600, text.length);
@@ -337,8 +423,10 @@ Iterable<BookPassage> splitPdfText(String text, int page) sync* {
           text: chunk,
           chapter: 'Page $page',
           chapterId: '/6/${page * 2}',
-          locator: PdfLocator.encodeSelectionAnchor(
-              startPage: page, startOffset: start, endOffset: end));
+          locator: ocr
+              ? PdfLocator.encodeOcrAnchor(page, start, end, partial: partial)
+              : PdfLocator.encodeSelectionAnchor(
+                  startPage: page, startOffset: start, endOffset: end));
     }
     start = end;
   }

@@ -1,0 +1,465 @@
+import type { QueryClient } from '@tanstack/react-query';
+import { api, ApiError, checkUploadSize } from './client';
+import type { CloudBook } from './types';
+import { importError, shelfViews, type ShelfView } from '../utils/shelf';
+import {
+  chunkThreshold,
+  concurrency,
+  stopUploads,
+  availableUploads,
+  uploadScope,
+  UploadTask,
+  type Transfer,
+  type UploadRecord,
+} from './uploadTasks';
+
+type Location = {
+  destination: string;
+  folder: string;
+  groupCreatedAt?: string;
+  view: ShelfView;
+  repairKey?: string;
+  accept?: string;
+};
+type Outcome = 'imported' | 'duplicate' | 'deleted' | 'repaired' | 'failed' | 'cancelled';
+type Phase = 'select' | 'paused' | 'queued' | Transfer['phase'] | Outcome;
+type Report = { summary: string; details: string[] };
+export type ImportRow = Location & {
+  id: number;
+  file?: File;
+  name: string;
+  size: number;
+  task?: UploadTask;
+  phase: Phase;
+  received: number;
+  checked?: number;
+  transferred: number;
+  sent: number;
+  folderChanged?: boolean;
+  reason?: string;
+  result?: string;
+  controller?: AbortController;
+  batch: number;
+  missing?: Set<string>;
+};
+
+export function fileAmount(bytes: number) {
+  return bytes >= 1024 ** 2
+    ? (bytes / 1024 ** 2).toFixed(1) + ' MiB'
+    : bytes >= 1024
+      ? (bytes / 1024).toFixed(1) + ' KiB'
+      : bytes + ' B';
+}
+
+export function canPause(row: ImportRow) {
+  return ['queued', 'checking', 'uploading'].includes(row.phase);
+}
+export function inProgress(row: ImportRow) {
+  return canPause(row) || row.phase === 'paused' || row.phase === 'processing';
+}
+function location(row: ImportRow) {
+  return row.name + ' · ' + shelfViews[row.view] + ' / ' + row.folder + ' · ';
+}
+
+function report(rows: ImportRow[]): Report {
+  const count = (phase: Phase) => rows.filter((r) => r.phase === phase).length;
+  const summary = [
+    '已导入 ' + count('imported') + ' 本',
+    count('repaired') && '已补齐 ' + count('repaired') + ' 本原件',
+    count('duplicate') && '跳过重复 ' + count('duplicate') + ' 本',
+    count('deleted') && count('deleted') + ' 本仍在回收站',
+    count('failed') && count('failed') + ' 本未导入',
+    count('cancelled') && '已取消 ' + count('cancelled') + ' 本',
+  ]
+    .filter(Boolean)
+    .join('，');
+  return { summary, details: rows.map((row) => row.result ?? location(row) + row.reason) };
+}
+
+class ImportQueue {
+  readonly scope = uploadScope();
+  private listeners = new Set<() => void>();
+  private rows: ImportRow[] = [];
+  private sequence = 0;
+  private running = false;
+  private stopped = false;
+  private batch = 0;
+  private started = 0;
+  private pausedAt = 0;
+  private refresh?: ReturnType<typeof setTimeout>;
+  private restoring?: Promise<void>;
+  private snapshot = { rows: this.rows, batch: 0, speed: 0, summary: '' };
+
+  constructor(
+    private client: QueryClient,
+    private finish: (value: Report) => void,
+    private describe: (error: unknown) => string,
+  ) {
+    this.restoring = availableUploads().then((records) => {
+      this.restoring = undefined;
+      if (!this.current()) return;
+      for (const record of records) {
+        if (record.target.purpose !== 'import') continue;
+        this.rows.push(this.restored(record, record.target.groupKey ?? '', record.target.repairKey));
+      }
+      if (this.rows.length) this.emit();
+    });
+  }
+
+  private restored(record: UploadRecord, destination: string, repairKey?: string): ImportRow {
+    const file = { name: record.fileName, size: record.sizeBytes };
+    return {
+      ...file,
+      destination,
+      repairKey,
+      groupCreatedAt: record.target.purpose === 'import' ? record.target.groupCreatedAt : undefined,
+      folder: record.folder ?? '原文件夹',
+      view: /\.cbz$/i.test(file.name) ? 'comic' : 'book',
+      id: ++this.sequence,
+      phase: 'select',
+      batch: 0,
+      task: new UploadTask(file, record.target, record.folder, record),
+      sent: 0,
+      received: 0,
+      transferred: 0,
+    };
+  }
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+  getSnapshot = () => this.snapshot;
+  private current() {
+    return !this.stopped && this.scope === uploadScope();
+  }
+
+  private emit() {
+    if (!this.current()) return;
+    const batch = this.rows.filter((row) => row.batch === this.batch);
+    const now = performance.now();
+    const transmitting = batch.some(canPause);
+    if (!transmitting && !this.pausedAt) this.pausedAt = now;
+    if (transmitting && this.pausedAt) {
+      this.started += now - this.pausedAt;
+      this.pausedAt = 0;
+    }
+    const elapsed = now - this.started;
+    const bytes = batch.reduce((sum, item) => sum + item.transferred, 0);
+    const finished = this.running && !batch.some(inProgress) ? report(batch) : undefined;
+    this.snapshot = {
+      rows: [...this.rows],
+      batch: this.batch,
+      speed: transmitting && elapsed > 0 ? bytes / elapsed / 1000 : 0,
+      summary: finished?.summary ?? (this.running ? '' : this.snapshot.summary),
+    };
+    if (finished) {
+      this.running = false;
+      this.finish(finished);
+      this.invalidate();
+    }
+    for (const fn of this.listeners) fn();
+  }
+
+  dismissSummary() {
+    this.snapshot = { ...this.snapshot, summary: '' };
+    for (const fn of this.listeners) fn();
+  }
+
+  private begin() {
+    if (this.running) return;
+    this.running = true;
+    this.started = performance.now();
+    this.pausedAt = 0;
+    this.batch++;
+    this.rows = this.rows.filter((row) => row.phase === 'failed' || row.phase === 'select');
+  }
+
+  add(files: File[], target: Location, books: CloudBook[]) {
+    if (!files.length || !this.current()) return;
+    if (this.restoring) {
+      void this.restoring.then(() => this.add(files, target, books));
+      return;
+    }
+    this.begin();
+    const missing = new Set(books.filter((book) => !book.hasFile).map((book) => book.bookKey));
+    for (const file of files) {
+      const match = this.rows.find(
+        (row) =>
+          row.phase === 'select' &&
+          row.name === file.name &&
+          row.size === file.size &&
+          row.view === target.view &&
+          row.repairKey === target.repairKey &&
+          (row.repairKey ||
+            (row.destination === target.destination && row.groupCreatedAt === target.groupCreatedAt)),
+      );
+      if (match) {
+        this.prepare(match, file);
+        match.missing = missing;
+      } else {
+        this.rows.push({
+          ...target,
+          file,
+          name: file.name,
+          size: file.size,
+          id: ++this.sequence,
+          phase: 'queued',
+          batch: this.batch,
+          sent: 0,
+          received: 0,
+          transferred: 0,
+          missing,
+        });
+      }
+    }
+    this.pump();
+  }
+
+  private prepare(row: ImportRow, file: File) {
+    if (row.task?.expired || (row.task && row.task.record.sizeBytes < chunkThreshold && file !== row.file)) {
+      void row.task?.discard();
+      row.task = undefined;
+    }
+    row.phase = 'queued';
+    row.batch = this.batch;
+    row.file = file;
+    row.reason = undefined;
+    row.checked = undefined;
+    row.sent = row.received = row.transferred = 0;
+  }
+
+  retry(rows: ImportRow[], replacement?: File) {
+    if (!this.current()) return;
+    const allowed = rows.filter(
+      (r) =>
+        this.rows.includes(r) &&
+        !r.folderChanged &&
+        ((r.phase === 'failed' && (r.file || replacement)) || (r.phase === 'select' && replacement)),
+    );
+    if (!allowed.length) return;
+    this.begin();
+    for (const row of allowed) {
+      const file = replacement ?? row.file!;
+      if (replacement && row.phase === 'failed' && (row.size !== file.size || row.name !== file.name)) {
+        void row.task?.discard();
+        row.task = undefined;
+        row.name = file.name;
+        row.size = file.size;
+      }
+      this.prepare(row, file);
+    }
+    this.pump();
+  }
+
+  pause(rows: ImportRow[]) {
+    for (const row of rows.filter(canPause)) {
+      row.phase = 'paused';
+      row.controller?.abort();
+      row.controller = undefined;
+      row.sent = row.received;
+      row.transferred = Math.min(row.transferred, row.received);
+    }
+    this.pump();
+  }
+
+  resume(rows: ImportRow[]) {
+    for (const row of rows) if (row.phase === 'paused') row.phase = 'queued';
+    this.pump();
+  }
+
+  cancel(rows: ImportRow[]) {
+    for (const row of rows) {
+      if (row.phase === 'processing') continue;
+      if (['failed', 'select'].includes(row.phase)) this.rows = this.rows.filter((r) => row !== r);
+      else if (!canPause(row) && row.phase !== 'paused') continue;
+      row.controller?.abort();
+      void row.task?.discard();
+      row.phase = 'cancelled';
+      row.reason = '已取消';
+      this.release(row);
+    }
+    this.pump();
+  }
+
+  private release(row: ImportRow) {
+    row.controller = undefined;
+    row.file = undefined;
+    row.task = undefined;
+    row.missing = undefined;
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.refresh);
+    for (const row of this.rows) {
+      row.controller?.abort();
+      row.task?.abandon();
+      this.release(row);
+    }
+    this.rows = [];
+    this.snapshot = { rows: [], batch: 0, speed: 0, summary: '' };
+    for (const fn of this.listeners) fn();
+  }
+
+  private invalidate() {
+    if (!this.current()) return;
+    clearTimeout(this.refresh);
+    this.refresh = undefined;
+    // A background import shouldn't repeatedly refetch the open reader.
+    const refetchType = window.location.pathname.startsWith('/read/') ? 'none' : 'active';
+    for (const key of ['books', 'book', 'notes', 'statistics', 'cloudStorage'])
+      void this.client.invalidateQueries({ queryKey: [key], refetchType });
+  }
+
+  private pump() {
+    if (!this.current()) return;
+    let available =
+      concurrency - this.rows.filter((r) => r.phase === 'uploading' || r.phase === 'checking').length;
+    for (const row of this.rows) {
+      if (available <= 0) break;
+      if (row.phase !== 'queued') continue;
+      available--;
+      row.phase = 'checking';
+      row.controller = new AbortController();
+      void this.run(row, row.controller.signal);
+    }
+    this.emit();
+  }
+
+  private async run(row: ImportRow, signal: AbortSignal) {
+    const file = row.file!;
+    const start = performance.now();
+    let sentAt = 0;
+    const live = () => this.current() && !signal.aborted;
+    // Keep an invalid file in a large selection from recursing into pump.
+    await Promise.resolve();
+    if (!live()) return;
+    const previous = row.transferred;
+    const update = (value: Transfer) => {
+      if (!live()) return;
+      const waiting = row.phase !== 'processing' && value.phase === 'processing';
+      if (waiting) sentAt = performance.now();
+      Object.assign(row, value);
+      row.transferred = Math.min(row.size, previous + value.transferred);
+      if (waiting) this.pump();
+      else this.emit();
+    };
+    try {
+      const invalid = importError(file.name, row.view);
+      if (invalid) {
+        row.reason = invalid;
+        row.phase = 'failed';
+        return;
+      }
+      checkUploadSize(file);
+      let result: Awaited<ReturnType<typeof api.importBookFile>>;
+      row.task ??= new UploadTask(
+        file,
+        row.repairKey
+          ? { purpose: 'import', repairKey: row.repairKey }
+          : { purpose: 'import', groupKey: row.destination, groupCreatedAt: row.groupCreatedAt },
+        row.folder,
+      );
+      if (file.size >= chunkThreshold || row.task.record.sizeBytes >= chunkThreshold) {
+        const receipt = await row.task.send(file, signal, update);
+        result = receipt.result as typeof result;
+      } else {
+        result = await row.task.direct(file, signal, update);
+      }
+      if (!live()) return;
+      row.received = row.sent = file.size;
+      row.phase = result.isDeleted
+        ? 'deleted'
+        : result.alreadyExists
+          ? 'duplicate'
+          : result.repaired || row.missing?.has(result.bookKey)
+            ? 'repaired'
+            : 'imported';
+      row.reason = {
+        deleted: '请先在回收站恢复',
+        duplicate: '跳过重复原件',
+        repaired: '已补齐原件，保留原进度和笔记',
+        imported: '已导入',
+      }[row.phase];
+      const prefix =
+        !row.repairKey && result.groupKey && result.groupKey !== row.destination
+          ? row.name + ' · ' + shelfViews[row.view] + ' · 保留原位置 · '
+          : location(row);
+      const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' 秒';
+      const end = performance.now();
+      row.result =
+        prefix +
+        row.reason +
+        ' · ' +
+        fileAmount(file.size) +
+        (sentAt > start
+          ? ' · 上传 ' +
+            seconds(sentAt - start) +
+            (row.transferred
+              ? '（' + (row.transferred / (sentAt - start) / 1000).toFixed(2) + ' MB/s）'
+              : '') +
+            ' · 等待响应 ' +
+            seconds(end - sentAt)
+          : ' · 共 ' + seconds(end - start));
+      this.release(row);
+      this.refresh ??= setTimeout(() => this.invalidate(), 350);
+    } catch (e) {
+      if (!live()) return;
+      if (
+        e instanceof ApiError &&
+        ((e.status === 401 && e.code === 'unauthorized') ||
+          ['device_changed', 'library_changed'].includes(e.code))
+      ) {
+        clearShelfImports(this.client);
+        return;
+      }
+      const unconfirmed =
+        row.phase === 'processing' &&
+        !row.task?.expired &&
+        (e instanceof TypeError ||
+          e instanceof SyntaxError ||
+          (e instanceof ApiError && (e.status === 0 || (e.status >= 500 && e.status !== 507))));
+      row.phase = 'failed';
+      row.folderChanged = e instanceof ApiError && ['group_changed', 'wrong_shelf'].includes(e.code);
+      if (row.folderChanged) {
+        void this.client.invalidateQueries({ queryKey: ['groups'] });
+        void row.task?.discard();
+        this.release(row);
+      }
+      row.reason = row.folderChanged
+        ? '文件夹已变动，请在目标文件夹重新选择文件导入。'
+        : unconfirmed
+          ? '暂时无法确认入库结果。重试时会先核对服务器回执。'
+          : this.describe(e);
+    } finally {
+      if (live()) {
+        row.controller = undefined;
+        this.pump();
+      }
+    }
+  }
+}
+
+const queues = new WeakMap<QueryClient, ImportQueue>();
+
+export function shelfImports(
+  client: QueryClient,
+  finish: (value: Report) => void,
+  describe: (error: unknown) => string,
+) {
+  let queue = queues.get(client);
+  if (!queue || queue.scope !== uploadScope()) {
+    queue?.stop();
+    queues.set(client, (queue = new ImportQueue(client, finish, describe)));
+  }
+  return queue;
+}
+
+export function clearShelfImports(client: QueryClient) {
+  stopUploads();
+  queues.get(client)?.stop();
+  queues.delete(client);
+}

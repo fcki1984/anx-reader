@@ -54,6 +54,7 @@ void main() {
 
   Future<Map> search(String q,
       {String scope = 'all',
+      bool exact = false,
       int offset = 0,
       int limit = 10,
       String? key}) async {
@@ -61,6 +62,7 @@ void main() {
         url('search').replace(queryParameters: {
           'q': q,
           'scope': scope,
+          if (exact) 'exact': '1',
           'offset': '$offset',
           'limit': '$limit',
           if (key != null) 'bookKey': key
@@ -69,6 +71,53 @@ void main() {
     expect(res.statusCode, 200, reason: res.body);
     return jsonDecode(res.body) as Map;
   }
+
+  test('exact body search includes infixes, number fragments and punctuation',
+      () async {
+    book('words',
+        await store('txt', utf8.encode('cartwheel ABC123 —— 江上K204river')));
+    book('other', await store('txt', utf8.encode('unrelated')),
+        title: 'cartwheel');
+    await app.fts.reindexLibrary();
+    for (final needle in [
+      'wheel',
+      '123',
+      'art',
+      'A',
+      '——',
+      '江上K2',
+      '04river'
+    ]) {
+      final result =
+          await search(needle, scope: 'passages', exact: true, key: 'words');
+      expect(result['hits'], hasLength(1), reason: needle);
+      final hit = result['hits'].single;
+      expect((hit['snippet']['match'] as String).toLowerCase(),
+          needle.toLowerCase());
+      expect(hit['bookKey'], 'words');
+    }
+    expect((await search('wheel', scope: 'passages', exact: true))['hits'],
+        hasLength(1));
+  });
+
+  test('exact passage search verifies the whole phrase before pagination',
+      () async {
+    book('scattered', await store('txt', utf8.encode('moon over the river')));
+    book('direct', await store('txt', utf8.encode('Moon river in the valley')));
+    book('reverse', await store('txt', utf8.encode('river moon')));
+    await app.fts.reindexLibrary();
+    expect(
+        (await search('moon river', scope: 'passages'))['hits'], hasLength(3));
+    final result =
+        await search('moon river', scope: 'passages', exact: true, limit: 1);
+    expect(result['hasMore'], isFalse);
+    expect(result['hits'].single['bookKey'], 'direct');
+    expect(result['hits'].single['snippet']['match'], 'Moon river');
+    expect(
+        (await search('moon river',
+            scope: 'passages', exact: true, offset: 1))['hits'],
+        isEmpty);
+  });
 
   test(
       'book, note and chat update individually, inactive sources are never returned',
@@ -158,6 +207,39 @@ void main() {
         200);
     expect((await search('更正字样'))['hits'], isEmpty);
     expect((await search('中文检索', key: 'p'))['hits'], hasLength(1));
+    final crop = await http.put(edit,
+        headers: headers,
+        body: jsonEncode({
+          'data': {
+            'partial': true,
+            'lines': [
+              {
+                'text': '局部红印',
+                'box': [0, 0, 0.1, 0.1]
+              }
+            ]
+          }
+        }));
+    expect(crop.statusCode, 200, reason: crop.body);
+    final native = (await search('中文检索', key: 'p'))['hits'].single;
+    expect(native['preview'], isNot(contains('局部红印')));
+    expect((await search('局部红印', key: 'p'))['hits'].single['preview'], '局部红印');
+    expect((await search('第三节 局部红印', scope: 'passages', exact: true))['hits'],
+        isEmpty);
+
+    // Updating the old crop format invalidates only affected PDF editions.
+    book('stable', await store('txt', utf8.encode('普通旧书')));
+    await app.fts.indexBookIfNeeded('stable');
+    app.db.setMeta('fts_sources_version', '4');
+    final upgraded = FtsSearchService(db: app.db, blobStore: app.blobStore);
+    try {
+      expect(upgraded.search(query: '局部红印'), isEmpty);
+      expect(upgraded.search(query: '普通旧书').single.bookKey, 'stable');
+      await upgraded.indexBookIfNeeded('p');
+      expect(upgraded.search(query: '局部红印').single.preview, '局部红印');
+    } finally {
+      await upgraded.close();
+    }
   }, skip: !_poppler() ? 'Requires Poppler' : false);
 
   test(
@@ -250,6 +332,10 @@ void main() {
     final hit = (await search('江上云影'))['hits'].single;
     expect(hit['locator'], 'epubcfi(/6/548)');
     expect(hit['fileSha256'], noText.sha256);
+    expect(
+        (await search('江上云影', scope: 'passages', exact: true))['hits']
+            .single['locator'],
+        'epubcfi(/6/548)');
     expect((await gaps())[0]['ranges'], [
       [1, 273, 'empty']
     ]);
@@ -449,6 +535,17 @@ void main() {
     expect(preview.statusCode, 200, reason: preview.body);
     final cfi = jsonDecode(preview.body)['cfi'];
     expect(cfi, 'epubcfi(/6/6406!/4/6,/1:4,/1:8)');
+    final previewMs = watch.elapsedMilliseconds - elapsed - searchMs;
+    final exact = Stopwatch()..start();
+    expect(
+        (await search('末章潮声', scope: 'passages', exact: true))['hits']
+            .single['locator'],
+        hit['locator']);
+    final indexedMs = exact.elapsedMilliseconds;
+    expect(
+        (await search('absent-infix', scope: 'passages', exact: true))['hits'],
+        isEmpty);
+    final scanMs = exact.elapsedMilliseconds - indexedMs;
     times.sort();
     print(jsonEncode({
       'bytes': blob.sizeBytes,
@@ -457,7 +554,9 @@ void main() {
       'firstMs': firstMs,
       'totalMs': elapsed,
       'hotMs': searchMs,
-      'previewMs': watch.elapsedMilliseconds - elapsed - searchMs,
+      'previewMs': previewMs,
+      'exactCjkMs': indexedMs,
+      'exactAbsentInfixMs': scanMs,
       'cfi': cfi,
       'healthProbes': times.length,
       'healthP95Ms': times[(times.length * .95).floor()],
@@ -665,7 +764,7 @@ void main() {
     expect(upgraded.search(query: 'Голубая бухта').single.preview,
         'Голубая бухта');
     expect((await upgraded.reindexLibrary())['booksProcessed'], 0);
-    expect(app.db.getMeta('fts_sources_version'), '4');
+    expect(app.db.getMeta('fts_sources_version'), '5');
   });
 
   test(

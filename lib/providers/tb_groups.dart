@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/bookshelf/folder_scope.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/tb_group.dart';
@@ -95,21 +96,72 @@ class GroupDao extends _$GroupDao {
 
   Future<int> updateGroup(TbGroup group) async {
     final db = await DBHelper().database;
-    final now = DateTime.now().toIso8601String();
-    final result = await db.update(
-      'tb_groups',
-      {
-        'name': group.name,
-        'parent_id': group.parentId,
-        'is_deleted': group.isDeleted,
-        'update_time': now,
-      },
-      where: 'id = ?',
-      whereArgs: [group.id],
-    );
+    if (group.id <= 0) throw StateError('Cannot change root');
+    final result = await db.transaction((txn) async {
+      await FolderScope.checkName(txn, group.name,
+          except: group.id, parent: group.parentId);
+      final count = await txn.update(
+          'tb_groups',
+          {
+            'name': group.name.trim(),
+            'update_time': DateTime.now().toIso8601String(),
+          },
+          where: 'id=? AND is_deleted=0 AND IFNULL(update_time, \'\')=?',
+          whereArgs: [group.id, group.updateTime ?? '']);
+      if (count != 1) throw StateError('Folder changed');
+      return count;
+    });
     SyncDirtyTracker.instance.markCoreDirty();
     ref.invalidateSelf();
     return result;
+  }
+
+  Future<void> createEmpty(String name, String shelf) async {
+    final db = await DBHelper().database;
+    await db.transaction((txn) => FolderScope.create(txn, name, shelf));
+    SyncDirtyTracker.instance.markCoreDirty();
+    ref.invalidateSelf();
+  }
+
+  Future<void> assignEmpty(TbGroup group, String shelf) async {
+    if (group.id <= 0 || !const ['book', 'comic'].contains(shelf)) {
+      throw ArgumentError('Invalid folder');
+    }
+    final db = await DBHelper().database;
+    await db.transaction((txn) async {
+      if (await FolderScope.owner(txn, group.id) != null) {
+        throw StateError('Already assigned');
+      }
+      final count = await txn.update(
+          'tb_groups',
+          {
+            'shelf': shelf,
+            'update_time': DateTime.now().toIso8601String(),
+          },
+          where:
+              'id=? AND shelf IS NULL AND IFNULL(update_time, \'\')=? AND is_deleted=0',
+          whereArgs: [group.id, group.updateTime ?? '']);
+      if (count != 1) throw StateError('Folder changed');
+    });
+    SyncDirtyTracker.instance.markCoreDirty();
+    ref.invalidateSelf();
+  }
+
+  Future<void> dissolve(TbGroup group) async {
+    if (group.id <= 0) throw StateError('Cannot change root');
+    final db = await DBHelper().database;
+    await db.transaction((txn) async {
+      final count = await txn.update('tb_groups',
+          {'is_deleted': 1, 'update_time': DateTime.now().toIso8601String()},
+          where: 'id=? AND IFNULL(update_time, \'\')=? AND is_deleted=0 '
+              'AND NOT EXISTS (SELECT 1 FROM tb_groups WHERE parent_id=? AND is_deleted=0)',
+          whereArgs: [group.id, group.updateTime ?? '', group.id]);
+      if (count != 1) throw StateError('Folder changed');
+      await txn.update('tb_books', {'group_id': 0},
+          where: 'group_id=?', whereArgs: [group.id]);
+    });
+    SyncDirtyTracker.instance.markCoreDirty();
+    ref.invalidateSelf();
   }
 
   Future<int> softDeleteGroup(int id) async {

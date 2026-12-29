@@ -92,7 +92,7 @@ try {
   assert.equal(writes.length, 5);
   console.log('PASS in-reader per-book conflict, no page errors');
   await phone.goto(origin + '/ai?manage=skills');
-  const side = phone.locator('aside[aria-label="伴读设置"]');
+  const side = phone.locator('.anx-settings');
   async function pick(label, value, cancel = false) {
     const summary = side.getByText('核对' + label + '版本', { exact: true });
     await summary.click();
@@ -114,12 +114,13 @@ try {
   const enabled = side.getByLabel('在此浏览器启用技能 合成甲');
   await enabled.waitFor();
   assert.equal(await enabled.isChecked(), false);
-  await side.getByRole('button', { name: '伴读角色', exact: true }).click();
+  await phone.goto(origin + '/settings?section=ai&item=roles');
   await pick('角色', '内容乙');
   await side.getByText('内容乙', { exact: true }).waitFor();
-  await side.getByRole('button', { name: '记忆库', exact: true }).click();
+  await phone.goto(origin + '/settings?section=ai&item=memory');
   await pick('记忆', '已删除');
   assert.equal(await phone.getByText('阅读偏好甲').count(), 0);
+  await phone.goto(origin + '/settings?section=ai&item=manageSkills');
   await phone.reload();
   await phone.getByLabel('在此浏览器启用技能 合成甲').waitFor();
   assert.deepEqual(errors, []);

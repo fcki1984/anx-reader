@@ -11,6 +11,7 @@ interface Props {
   onHighlight?: (range: Highlight | null) => void;
   narrating?: { current: boolean };
   initialOffset?: number;
+  textRevision?: string;
   onClose: () => void;
   backRef?: Ref<() => void>;
 }
@@ -101,10 +102,13 @@ export function pdfNarration(props: () => Props) {
 export function PdfTtsControl(props: Props) {
   const current = useRef(props);
   const manuallyMoved = props.page !== current.current.page;
+  // Do not continue speaking buffered sentences from a superseded page.
+  const textChanged = !manuallyMoved && current.current.textRevision !== undefined &&
+    props.textRevision !== current.current.textRevision;
   current.current = props;
   const revision = useRef(0);
   const active = useRef<ReturnType<typeof pdfNarration> | null>(null);
-  if (manuallyMoved && !active.current?.accepts(props.page)) revision.current++;
+  if (textChanged || (manuallyMoved && !active.current?.accepts(props.page))) revision.current++;
   const bridge = useMemo(() => pdfNarration(() => current.current), [revision.current]);
   active.current = bridge;
   return (

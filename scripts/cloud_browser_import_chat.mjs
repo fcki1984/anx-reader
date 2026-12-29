@@ -98,6 +98,7 @@ try {
   page.on('request', (req) => {
     if (req.url().endsWith('/api/ai/chat/stream')) streams.push(req.postDataJSON());
   });
+  const openActions = () => page.locator('summary[aria-label=回答操作]').last().press('Enter');
   const button = page.getByRole('button', { name: '重新生成', exact: true });
   const input = page.getByTestId('ai-chat-input');
   const book = page.getByLabel('本书对话');
@@ -106,12 +107,14 @@ try {
   };
   await page.goto(url + '?session=live');
   await page.getByText('写下的前半句', { exact: true }).first().waitFor();
+  await openActions();
   await button.waitFor();
   assert(await input.isDisabled());
   assert(await button.isDisabled());
   await page.goto(url + '?session=placeholder');
   await page.getByText('生成中断', { exact: true }).waitFor();
   assert.equal(await page.getByText(/已保留部分回复/).count(), 0);
+  await openActions();
   assert(await button.isEnabled());
   await page.goto(url + '?book');
   await book.selectOption('unfinished');
@@ -122,6 +125,7 @@ try {
   await capture('book-placeholder');
   assert.equal(streams.length, 0);
   console.log('PASS live checkpoint disabled, no auto-call on open or switch, empty and partial labels');
+  await openActions();
   await button.click();
   await page.getByText('fixture reply 1', { exact: true }).first().waitFor();
   assert.equal(streams.length, 1);

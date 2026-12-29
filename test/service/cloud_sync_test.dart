@@ -187,6 +187,627 @@ void main() {
     }
   }
 
+  group('shelf synchronization', () {
+    late Process shelfProcess;
+    late String shelfUrl;
+    setUpAll(() async {
+      (shelfProcess, shelfUrl) = await startServer('shelf-conflicts');
+    });
+    tearDownAll(() => stopCloudTestServer(shelfProcess));
+    Future<(_TestDevice, _TestDevice)> pair(String scenario) async {
+      final a =
+          await createDevice('Phone-$scenario', 'android', baseUrl: shelfUrl);
+      addTearDown(() => destroyDevice(a));
+      final b =
+          await createDevice('PC-$scenario', 'windows', baseUrl: shelfUrl);
+      addTearDown(() => destroyDevice(b));
+      return (a, b);
+    }
+
+    Future<CloudSyncResult> sync(_TestDevice dev) async {
+      final result = await dev.sync(syncBookBlobs: false, syncCovers: false);
+      expect(result.success, isTrue,
+          reason: '${dev.name} · ${result.errorMessage}');
+      return result;
+    }
+
+    // Each pair starts from the same directory snapshot. All edits below are
+    // offline SQLite writes, then use the real cloud engine and HTTP service.
+    for (final legacy in [true, false]) {
+      for (final rename in [true, false]) {
+        final scenario =
+            '${legacy ? "claim" : "create"}-${rename ? "rename" : "dissolve"}';
+        test(
+            'shelf conflict recovers after $scenario without deleting the winning folder',
+            () async {
+          final (a, b) = await pair(scenario);
+          final name = 'Shared $scenario';
+          final alternative = 'Alternative $scenario';
+          final headers = {
+            'Authorization': 'Bearer ${a.client.token}',
+            'X-Anx-Library': a.client.libraryId,
+            'X-Anx-Generation': a.client.generation,
+            'Content-Type': 'application/json',
+          };
+          final url = Uri.parse('$shelfUrl/api/groups');
+          Future<Map?> remoteFolder(String label) async {
+            final result = await http.get(url, headers: headers);
+            final rows =
+                jsonDecode(utf8.decode(result.bodyBytes))['groups'] as List;
+            return rows.where((g) => g['name'] == label).firstOrNull as Map?;
+          }
+
+          Future<int> assign(_TestDevice dev, String shelf) async {
+            final stamp = DateTime.now().toUtc().toIso8601String();
+            if (!legacy) {
+              return dev.db.insert('tb_groups', {
+                'name': name,
+                'parent_id': 0,
+                'is_deleted': 0,
+                'shelf': shelf,
+                'create_time': stamp,
+                'update_time': stamp,
+              });
+            }
+            final row = (await dev.db.query('tb_groups',
+                    where: 'name=? AND is_deleted=0', whereArgs: [name]))
+                .single;
+            expect(row['shelf'], isNull);
+            await dev.db.update(
+                'tb_groups', {'shelf': shelf, 'update_time': stamp},
+                where: 'id=?', whereArgs: [row['id']]);
+            return row['id'] as int;
+          }
+
+          Future<int> put(_TestDevice dev, int group, String file) {
+            final hash = md5.convert(utf8.encode('$scenario-$file')).toString();
+            return dev.db.insert(
+                'tb_books',
+                Book.mock()
+                    .copyWith(
+                      id: -1,
+                      title: '$scenario-$file',
+                      md5: hash,
+                      filePath: 'file/$scenario-$file',
+                      groupId: group,
+                      lastReadPosition: 'anchor',
+                      readingPercentage: .2,
+                    )
+                    .toMap());
+          }
+
+          if (legacy) {
+            final response = await http.post(url,
+                headers: headers, body: jsonEncode({'name': name}));
+            expect(response.statusCode, 201);
+          }
+          await put(a, 0, 'other.epub');
+          await sync(a);
+          await sync(b);
+          final idA = await assign(a, 'book');
+          final bShelf = !legacy && !rename ? 'book' : 'comic';
+          final bFile = bShelf == 'comic' ? 'b.cbz' : 'b.epub';
+          final idB = await assign(b, bShelf);
+          final hasMember = legacy != rename;
+          if (hasMember) await put(a, idA, 'a.epub');
+          await put(b, idB, bFile);
+          await sync(a);
+          final winner = (await remoteFolder(name))!;
+          expect(winner['shelf'], 'book');
+          final conflict =
+              await b.sync(syncBookBlobs: false, syncCovers: false);
+          expect(conflict.success, isFalse);
+          expect(conflict.failure, SyncFailure.conflict);
+          expect(conflict.folderConflict?.shelf, 'book');
+          expect(conflict.folderConflict?.name, name);
+          expect(await remoteFolder(name), winner);
+
+          final now = DateTime.now().toUtc().toIso8601String();
+          await b.db.transaction((txn) async {
+            await txn.update(
+                'tb_groups',
+                {
+                  if (rename) 'name': alternative else 'is_deleted': 1,
+                  'update_time': now,
+                },
+                where: 'id=?',
+                whereArgs: [idB]);
+            if (!rename) {
+              await txn.update('tb_books', {'group_id': 0},
+                  where: 'group_id=?', whereArgs: [idB]);
+            }
+            final other = (await txn.query('tb_books',
+                    where: 'title=?', whereArgs: ['$scenario-other.epub']))
+                .single;
+            await txn.update(
+                'tb_books',
+                {
+                  'last_read_position': 'after-$scenario',
+                  'reading_percentage': .54,
+                  'update_time': now,
+                },
+                where: 'id=?',
+                whereArgs: [other['id']]);
+            await txn.insert('tb_notes', {
+              'book_id': other['id'],
+              'content': 'note-$scenario',
+              'type': 'highlight',
+              'color': '66CCFF',
+              'chapter': 'Chapter',
+              'cfi': 'epubcfi(/6/2!/4/2/1:0)',
+              'create_time': now,
+              'update_time': now,
+            });
+          });
+          await sync(b);
+          await sync(a);
+          expect(await remoteFolder(name), winner);
+          expect((await remoteFolder(alternative))?['shelf'],
+              rename ? 'comic' : null);
+          for (final dev in [a, b]) {
+            final groups =
+                await dev.db.query('tb_groups', where: 'is_deleted=0');
+            final books = await dev.db.query('tb_books');
+            final active = groups.singleWhere((g) => g['name'] == name);
+            expect(active['shelf'], 'book');
+            expect(active['create_time'], winner['createTimeIso']);
+            Map<String, Object?> book(String file) =>
+                books.singleWhere((b) => b['title'] == '$scenario-$file');
+            if (hasMember) expect(book('a.epub')['group_id'], active['id']);
+            expect(
+                book(bFile)['group_id'],
+                rename
+                    ? groups.singleWhere((g) => g['name'] == alternative)['id']
+                    : 0);
+            expect(book('other.epub')['last_read_position'], 'after-$scenario');
+            final notes = await dev.db.query('tb_notes',
+                where: 'book_id=?', whereArgs: [book('other.epub')['id']]);
+            expect(notes.single['content'], 'note-$scenario');
+          }
+          expect((await sync(b)).remotePushed, isFalse);
+          expect(await remoteFolder(name), winner);
+        });
+      }
+    }
+
+    test(
+        'shelf folders survive offline edits, independent resets and a Web rename',
+        () async {
+      final (a, b) = await pair('mixed');
+
+      final now = DateTime.now().toUtc().toIso8601String();
+      const name = 'Shared book and comic folder';
+      final id = await a.db.insert('tb_groups', {
+        'name': name,
+        'parent_id': 0,
+        'is_deleted': 0,
+        'shelf': 'mixed',
+        'create_time': now,
+        'update_time': now,
+      });
+      final keys = <String>[];
+      for (final file in ['a.epub', 'b.epub', 'c.cbz', 'd.cbz']) {
+        final hash = md5.convert(utf8.encode('shelf-213-$file')).toString();
+        keys.add('md5:$hash');
+        await a.db.insert(
+            'tb_books',
+            Book.mock()
+                .copyWith(
+                    id: -1,
+                    title: 'Folder $file',
+                    md5: hash,
+                    filePath: 'file/$file',
+                    groupId: id,
+                    readingPercentage: .2,
+                    lastReadPosition: 'anchor')
+                .toMap());
+      }
+      await a.db.update('tb_groups', {'manual_order': jsonEncode(keys)},
+          where: 'id=?', whereArgs: [id]);
+      await sync(a);
+      await sync(b);
+      Future<Map<String, Object?>> row(_TestDevice dev,
+              [String label = name]) async =>
+          (await dev.db.query('tb_groups',
+                  where: 'name=? AND is_deleted=0', whereArgs: [label]))
+              .single;
+
+      Future<void> order(
+          _TestDevice dev, String shelf, List<String> values) async {
+        final old = await row(dev);
+        final active = (shelf == 'book' ? keys.take(2) : keys.skip(2)).toSet();
+        await dev.db.update(
+            'tb_groups',
+            {
+              'shelf_orders': FolderOrder.edit(
+                  old['shelf_orders'] as String?, shelf, values),
+              'manual_order': FolderOrder.project(
+                  old['manual_order'] as String?, active, values),
+              'update_time': DateTime.now().toIso8601String(),
+            },
+            where: 'id=?',
+            whereArgs: [old['id']]);
+      }
+
+      expect((await row(b))['shelf'], 'mixed');
+      final comics = [keys[3], keys[2]];
+      // Both clients start at the same old order and make offline changes.
+      await order(a, 'book', []);
+      await order(b, 'comic', comics);
+      await sync(a);
+      await sync(b);
+      await sync(a);
+      for (final dev in [a, b]) {
+        final after = await row(dev);
+        final orders = FolderOrder.decode(after['shelf_orders'] as String?);
+        expect(orders['book']['keys'], isEmpty);
+        expect(orders['comic']['keys'], comics);
+      }
+      final headers = {
+        'Authorization': 'Bearer ${a.client.token}',
+        'X-Anx-Library': a.client.libraryId,
+        'X-Anx-Generation': a.client.generation,
+        'Content-Type': 'application/json',
+      };
+      final list =
+          await http.get(Uri.parse('$shelfUrl/api/groups'), headers: headers);
+      final folder = (jsonDecode(utf8.decode(list.bodyBytes))['groups'] as List)
+          .singleWhere((g) => g['name'] == name);
+      final web = await http.patch(
+          Uri.parse('$shelfUrl/api/groups/${folder['groupKey']}'),
+          headers: headers,
+          body: jsonEncode(
+              {'name': 'Renamed shared folder', 'hlc': folder['hlc']}));
+      expect(web.statusCode, 200, reason: web.body);
+      await sync(a);
+      await sync(b);
+      for (final dev in [a, b]) {
+        final after = await row(dev, 'Renamed shared folder');
+        final orders = FolderOrder.decode(after['shelf_orders'] as String?);
+        expect(orders['book']['keys'], isEmpty);
+        expect(orders['comic']['keys'], comics);
+        final members = await dev.db
+            .query('tb_books', where: 'group_id=?', whereArgs: [after['id']]);
+        expect(members, hasLength(4));
+        expect(
+            members.every((b) => b['last_read_position'] == 'anchor'), isTrue);
+      }
+      await sync(a);
+      expect(
+          (await a.sync(syncBookBlobs: false, syncCovers: false)).remotePushed,
+          isFalse);
+    });
+
+    for (final staleOrder in [true, false]) {
+      test(
+          'shelf conflict protects a reused name from an older move and order $staleOrder',
+          () async {
+        final (a, b) = await pair('reuse-$staleOrder');
+        final name = 'Reused name $staleOrder';
+        Future<Map<String, Object?>> active(_TestDevice dev) async =>
+            (await dev.db.query('tb_groups',
+                    where: 'name=? AND is_deleted=0', whereArgs: [name]))
+                .single;
+        Future<int> create(String stamp) => a.db.insert('tb_groups', {
+              'name': name,
+              'parent_id': 0,
+              'is_deleted': 0,
+              'shelf': 'book',
+              'create_time': stamp,
+              'update_time': stamp,
+            });
+        Future<String> add(_TestDevice dev, int id, String label) async {
+          final title = '$name-$label';
+          final hash = md5.convert(utf8.encode(title)).toString();
+          await dev.db.insert(
+              'tb_books',
+              Book.mock()
+                  .copyWith(
+                    id: -1,
+                    title: title,
+                    md5: hash,
+                    filePath: 'file/$hash.epub',
+                    groupId: id,
+                  )
+                  .toMap());
+          return 'md5:$hash';
+        }
+
+        final first = await create(DateTime.now().toUtc().toIso8601String());
+        final x = await add(a, first, 'one'), y = await add(a, first, 'two');
+        await a.db.update(
+            'tb_groups',
+            {
+              'manual_order': jsonEncode([x, y]),
+              'shelf_orders': FolderOrder.edit(null, 'book', [x, y]),
+            },
+            where: 'id=?',
+            whereArgs: [first]);
+        await sync(a);
+        await sync(b);
+        final old = (await active(b))['id'] as int;
+        if (staleOrder) {
+          await b.db.update(
+              'tb_groups',
+              {
+                'manual_order': jsonEncode([y, x]),
+                'shelf_orders': FolderOrder.edit(null, 'book', [y, x]),
+                'update_time': DateTime.now().toUtc().toIso8601String(),
+              },
+              where: 'id=?',
+              whereArgs: [old]);
+        }
+        await add(b, old, 'offline');
+        // A dissolves and recreates the same name before its next sync.
+        final created = DateTime.now().toUtc().toIso8601String();
+        await a.db.update(
+            'tb_groups', {'is_deleted': 1, 'update_time': created},
+            where: 'id=?', whereArgs: [first]);
+        await a.db.update('tb_books', {'group_id': 0},
+            where: 'group_id=?', whereArgs: [first]);
+        final second = await create(created);
+        await add(a, second, 'new');
+        await sync(a);
+        await sync(b);
+        await sync(a);
+        for (final dev in [a, b]) {
+          final group = await active(dev);
+          expect(group['create_time'], created);
+          expect(group['shelf_orders'], isNull);
+          expect(group['manual_order'], isNull);
+          final rows = await dev.db
+              .query('tb_books', where: 'title LIKE ?', whereArgs: ['$name-%']);
+          expect(rows, hasLength(4));
+          for (final row in rows) {
+            expect(
+                row['group_id'], row['title'] == '$name-new' ? group['id'] : 0);
+          }
+          expect((await sync(dev)).remotePushed, isFalse);
+        }
+      });
+    }
+
+    for (final recreate in [false, true]) {
+      test(
+          'shelf conflict keeps a newly arrived member on replacement $recreate',
+          () async {
+        final (a, b) = await pair('member-$recreate');
+        final name = 'Peer added a member $recreate';
+        final stamp = DateTime.now().toUtc().toIso8601String();
+        final id = await a.db.insert('tb_groups', {
+          'name': name,
+          'parent_id': 0,
+          'is_deleted': 0,
+          'shelf': 'book',
+          'create_time': stamp,
+          'update_time': stamp,
+        });
+        Future<List<Map<String, Object?>>> folders(_TestDevice dev) =>
+            dev.db.query('tb_groups',
+                where: 'name=? AND is_deleted=0', whereArgs: [name]);
+        Future<void> dissolve() async {
+          final group = (await folders(b)).single;
+          await b.db.update(
+              'tb_groups',
+              {
+                'is_deleted': 1,
+                'update_time': DateTime.now().toUtc().toIso8601String(),
+              },
+              where: 'id=?',
+              whereArgs: [group['id']]);
+          await b.db.update('tb_books', {'group_id': 0},
+              where: 'group_id=?', whereArgs: [group['id']]);
+        }
+
+        await sync(a);
+        await sync(b);
+        await dissolve();
+        if (recreate) {
+          final created = DateTime.now().toUtc().toIso8601String();
+          await b.db.insert('tb_groups', {
+            'name': name,
+            'parent_id': 0,
+            'is_deleted': 0,
+            'shelf': 'book',
+            'create_time': created,
+            'update_time': created,
+          });
+        }
+        final title = 'Arrived after review $recreate';
+        final hash = md5.convert(utf8.encode(title)).toString();
+        await a.db.insert(
+            'tb_books',
+            Book.mock()
+                .copyWith(
+                  id: -1,
+                  title: title,
+                  md5: hash,
+                  filePath: 'file/newcomer-$recreate.epub',
+                  groupId: id,
+                )
+                .toMap());
+        await sync(a);
+        if (recreate) {
+          final rejected =
+              await b.sync(syncBookBlobs: false, syncCovers: false);
+          expect(rejected.folderConflict?.name, name);
+          await b.db.update(
+              'tb_groups',
+              {
+                'name': 'My replacement',
+                'update_time': DateTime.now().toUtc().toIso8601String()
+              },
+              where: 'name=? AND is_deleted=0',
+              whereArgs: [name]);
+        }
+        await sync(b);
+        final active = (await folders(b)).single;
+        final book =
+            (await b.db.query('tb_books', where: 'title=?', whereArgs: [title]))
+                .single;
+        expect(book['group_id'], active['id']);
+        expect((await sync(b)).remotePushed, isFalse);
+        // A new explicit dissolution, now including the unseen member, succeeds.
+        await dissolve();
+        await sync(b);
+        await sync(a);
+        expect(await folders(a), isEmpty);
+        expect(
+            (await a.db.query('tb_books', where: 'title=?', whereArgs: [title]))
+                .single['group_id'],
+            0);
+      });
+    }
+
+    // Solve the same name against the version both devices actually saw.
+    for (final action in ['empty', 'evacuate', 'dissolve', 'rename']) {
+      test('shelf source generation $action preserves unrelated changes',
+          () async {
+        final (a, b) = await pair('source-$action');
+        final name = 'Source $action';
+        final across = action == 'empty' || action == 'evacuate';
+        final first = DateTime.now().toUtc().toIso8601String();
+        Future<int> create(String owner, String created) =>
+            a.db.insert('tb_groups', {
+              'name': name,
+              'parent_id': 0,
+              'is_deleted': 0,
+              'shelf': owner,
+              'create_time': created,
+              'update_time': created,
+            });
+        Future<Map<String, Object?>> active(_TestDevice dev) async =>
+            (await dev.db.query('tb_groups',
+                    where: 'name=? AND is_deleted=0', whereArgs: [name]))
+                .single;
+        Future<int> add(String file, int id) async {
+          final title = '$name-$file';
+          final hash = md5.convert(utf8.encode(title)).toString();
+          return a.db.insert(
+              'tb_books',
+              Book.mock()
+                  .copyWith(
+                    id: -1,
+                    title: title,
+                    md5: hash,
+                    filePath: 'file/source-$action-$file',
+                    groupId: id,
+                    lastReadPosition: 'before',
+                    readingPercentage: .2,
+                  )
+                  .toMap());
+        }
+
+        Future<Map<String, Object?>> book(_TestDevice dev, String file) async =>
+            (await dev.db.query('tb_books',
+                    where: 'title=?', whereArgs: ['$name-$file']))
+                .single;
+        Future<void> dissolve(_TestDevice dev, int id, String when) async {
+          await dev.db.update(
+              'tb_groups', {'is_deleted': 1, 'update_time': when},
+              where: 'id=?', whereArgs: [id]);
+          await dev.db.update('tb_books', {'group_id': 0},
+              where: 'group_id=?', whereArgs: [id]);
+        }
+
+        final old = await create('book', first);
+        final x = await add('x.epub', action == 'empty' ? 0 : old);
+        final y = await add('y.cbz', 0);
+        await add('other.epub', 0);
+        await sync(a);
+        await sync(b);
+        final created = DateTime.now().toUtc().toIso8601String();
+        if (!across) {
+          final id = (await active(b))['id'] as int;
+          if (action == 'rename') {
+            await b.db.update(
+                'tb_groups', {'name': '$name offline', 'update_time': created},
+                where: 'id=?', whereArgs: [id]);
+          } else {
+            await dissolve(b, id, created);
+          }
+        }
+        await dissolve(a, old, created);
+        final next = await create(across ? 'comic' : 'book', created);
+        await a.db.update('tb_books', {'group_id': next},
+            where: 'id=?', whereArgs: [across ? y : x]);
+        final writer = across ? a : b;
+        final other = await book(writer, 'other.epub');
+        await writer.db.update(
+            'tb_books',
+            {
+              'last_read_position': 'after-$action',
+              'reading_percentage': .54,
+              'update_time': created,
+            },
+            where: 'id=?',
+            whereArgs: [other['id']]);
+        await writer.db.insert('tb_notes', {
+          'book_id': other['id'],
+          'content': 'note-$action',
+          'type': 'highlight',
+          'color': '66CCFF',
+          'chapter': 'Chapter',
+          'cfi': 'epubcfi(/6/2!/4/2/1:0)',
+          'create_time': created,
+          'update_time': created,
+        });
+        await sync(a);
+        await sync(b);
+        await sync(a);
+        for (final dev in [a, b]) {
+          final folder = await active(dev);
+          expect(folder['shelf'], across ? 'comic' : 'book');
+          expect(folder['create_time'], created);
+          expect((await book(dev, 'x.epub'))['group_id'],
+              across ? 0 : folder['id']);
+          expect((await book(dev, 'y.cbz'))['group_id'],
+              across ? folder['id'] : 0);
+          final outside = await book(dev, 'other.epub');
+          expect(outside['last_read_position'], 'after-$action');
+          final notes = await dev.db.query('tb_notes',
+              where: 'book_id=?', whereArgs: [outside['id']]);
+          expect(notes.single['content'], 'note-$action');
+          expect((await sync(dev)).remotePushed, isFalse);
+        }
+      });
+    }
+
+    test(
+        'an unpublished deletion cannot eclipse a later folder on a slower clock',
+        () async {
+      final (a, b) = await pair('abandoned');
+      const name = 'Abandoned offline';
+      final future = DateTime.utc(2099).toIso8601String();
+      await b.db.insert('tb_groups', {
+        'name': name,
+        'parent_id': 0,
+        'shelf': 'comic',
+        'is_deleted': 1,
+        'create_time': future,
+        'update_time': future,
+      });
+      await sync(b);
+      final created = DateTime.now().toUtc().toIso8601String();
+      await a.db.insert('tb_groups', {
+        'name': name,
+        'parent_id': 0,
+        'shelf': 'book',
+        'is_deleted': 0,
+        'create_time': created,
+        'update_time': created,
+      });
+      await sync(a);
+      await sync(b);
+      final current = (await b.db.query('tb_groups',
+              where: 'name=? AND is_deleted=0', whereArgs: [name]))
+          .single;
+      expect(current['shelf'], 'book');
+      expect(current['create_time'], created);
+      expect((await sync(b)).remotePushed, isFalse);
+    });
+  });
+
   test(
       'local, cloud A and B have separate books, prefs, drafts, queue and files',
       () async {
@@ -231,6 +852,8 @@ void main() {
           expect(await meta.getKv('pending'), isNull);
           expect(file.existsSync(), isFalse);
           expect(local.prefs.getString('draft'), isNull);
+          expect(local.epubIsolatedExercises, isFalse);
+          local.epubIsolatedExercises = tag != 'B';
           await local.prefs.setString('draft', tag);
           await file.writeAsString(tag);
           await meta.setKv('pending', tag);
@@ -255,6 +878,7 @@ void main() {
         expect(await file.readAsString(), tag);
         expect(await meta.getKv('pending'), tag);
         expect(local.prefs.getString('draft'), tag);
+        expect(local.epubIsolatedExercises, tag != 'B');
         expect(local.prefs.getKeys().any(LibraryWorkspace.reserved), isFalse);
         expect(jsonEncode(await local.buildLibraryBackupPrefsMap()),
             isNot(contains('test-device-token')));
@@ -523,6 +1147,7 @@ void main() {
       expect(prefs.readTheme.textColor, 'FF16425A');
       expect(prefs.effectiveReadTheme(false, []).textColor, 'FF16425A');
       expect(prefs.pageTurnStyle.name, edited ? 'slide' : 'curl');
+      expect(prefs.epubIsolatedExercises, !edited);
       expect(prefs.codeHighlightTheme.code, 'github');
       expect(prefs.bgimg.path, paper);
       final savedFont = FontModel.fromJson(prefs.prefs.getString('font')!);
@@ -555,6 +1180,7 @@ void main() {
       'codeHighlightTheme': 'github',
       'pageTurnStyle': 'slide',
       'pageCurlEnabled': true,
+      'epubIsolatedExercises': true,
       'customCSS': 'p {color:green}',
     });
     await patch(
@@ -568,14 +1194,15 @@ void main() {
     await pull(phone);
     verify(edited: false);
     stdout.writeln(
-        'PASS phone reads shared style, font, paper, shelf, notes, audio and translation without grants');
+        'PASS phone reads shared styles, isolated exercises, shelf, notes, audio and translation without legacy grants');
     expect((await read('reading'))['pageCurlEnabled'], true);
     expect((await read('translation'))['translationRequirements'], '保留专名');
     await PreferenceAccess.current().setEnabled(PreferenceGroup.reading, false);
     await patch('reading', {
       'readStyle': '{"fontSize":1.9,"lineHeight":1.7}',
       'pageTurnStyle': 'slide',
-      'pageCurlEnabled': false
+      'pageCurlEnabled': false,
+      'epubIsolatedExercises': false,
     });
     for (final key in [
       'customCSSEnabled',
@@ -596,6 +1223,7 @@ void main() {
     await pull(phone);
     expect(prefs.bookStyle.fontSize, 1.65);
     expect(prefs.pageTurnStyle.name, 'curl');
+    expect(prefs.epubIsolatedExercises, isTrue);
     expect(prefs.themeMode.name, 'light');
     await PreferenceAccess.current().setEnabled(PreferenceGroup.reading, true);
     await pull(phone);
@@ -604,7 +1232,9 @@ void main() {
     await pull(pc);
     verify(edited: true);
     prefs.translationRequirements = '保留缩写';
+    prefs.epubIsolatedExercises = true;
     await pull(pc);
+    expect((await read('reading'))['epubIsolatedExercises'], true);
     expect((await read('translation'))['translationRequirements'], '保留缩写');
     await patch('reading', {'font': '{"name":"anxFont_abcdefabcdef"}'});
     await pull(pc);
@@ -613,6 +1243,27 @@ void main() {
         'anxFont_abcdefabcdef');
     stdout.writeln(
         'PASS Web patches, paused group, reenable, fresh PC, native return edit and missing font kept local choice');
+    final disagreement = HlcTimestamp(
+        wallTimeMs: DateTime.now().millisecondsSinceEpoch,
+        counter: 1,
+        nodeId: phone.client.deviceId);
+    await phone.client.putPreferenceGroup(
+        'group_reading',
+        {
+          'version': 1,
+          'entries': {
+            'epubIsolatedExercises':
+                ThoughtVersions.initial(disagreement, 'false').toJson(),
+          },
+        },
+        disagreement.encode());
+    await pull(pc);
+    expect(prefs.epubIsolatedExercises, isFalse);
+    await pull(pc);
+    expect(prefs.epubIsolatedExercises, isFalse);
+    final snapshot = await pc.client.getPreferenceGroup('group_reading');
+    final register = snapshot['payload']['entries']['epubIsolatedExercises'];
+    expect(ThoughtVersions.fromJson(register).pending, isTrue);
     await pc.client.logout();
     await prefs.clearCloudSyncSession();
     await expectLater(pc.client.getPreferenceGroup('group_reading'),

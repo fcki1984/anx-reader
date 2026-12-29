@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../api/client';
+import { api, sessionCheckEvent } from '../api/client';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -63,7 +63,8 @@ it('reports transmitted bytes and upload completion separately from the server r
       return xhr;
     }),
   );
-  const result = api.importBookFile(file, '目标', undefined, progress);
+  const result = api.importBookFile(file, '目标', undefined, progress, undefined, 'selected-file-1234');
+  expect(xhr.setRequestHeader).toHaveBeenCalledWith('X-Anx-Upload-Id', 'selected-file-1234');
   expect(xhr.open).toHaveBeenCalledWith('POST', '/api/books/import?groupKey=' + encodeURIComponent('目标'));
   expect(xhr.setRequestHeader).toHaveBeenCalledWith('X-Anx-Client', 'web');
   expect(xhr.setRequestHeader).toHaveBeenCalledWith('X-Anx-File-Size', String(file.size));
@@ -75,4 +76,60 @@ it('reports transmitted bytes and upload completion separately from the server r
   expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ loaded: file.size, complete: true }));
   xhr.onload();
   await expect(result).resolves.toEqual(xhr.response);
+});
+
+it('aborts the raw transfer and requests a session check only for an authenticated service rejection', async () => {
+  const xhr = {
+    upload: {},
+    open: vi.fn(),
+    setRequestHeader: vi.fn(),
+    send: vi.fn(),
+    abort: vi.fn(() => xhr.onabort()),
+    onabort: () => {},
+    onload: () => {},
+    onloadend: () => {},
+    status: 401,
+    response: null as null | { error: string },
+  };
+  vi.stubGlobal(
+    'XMLHttpRequest',
+    vi.fn(function () {
+      return xhr;
+    }),
+  );
+  const file = sample('原件.epub', 10);
+  const checkSession = vi.fn();
+  window.addEventListener(sessionCheckEvent, checkSession);
+  try {
+    const controller = new AbortController();
+    const first = api.importBookFile(file, 'g', undefined, vi.fn(), controller.signal);
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    xhr.onloadend();
+    expect(xhr.abort).toHaveBeenCalledTimes(1);
+    const gateway = api.importBookFile(file, 'g', undefined, vi.fn());
+    xhr.onload();
+    await expect(gateway).rejects.toMatchObject({ status: 401, code: 'request_failed' });
+    expect(checkSession).not.toHaveBeenCalled();
+    const revoked = api.importBookFile(file, 'g', undefined, vi.fn());
+    xhr.response = { error: 'unauthorized' };
+    xhr.onload();
+    await expect(revoked).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(checkSession).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener(sessionCheckEvent, checkSession);
+  }
+});
+
+it('pins direct uploads to the original folder creation time, including legacy null timestamps', async () => {
+  const fetcher = vi.fn(async (_url: string, _args: RequestInit) => Response.json({ bookKey: '1' }));
+  vi.stubGlobal('fetch', fetcher);
+  const file = sample('原件.epub', 10);
+  const when = '2026-12-29T11:00:00+08:00';
+  await api.importBookFile(file, 'group:a', undefined, undefined, undefined, 'new-identifier-01', when);
+  await api.importBookFile(file, 'group:b', undefined, undefined, undefined, 'new-identifier-02', '');
+  expect(fetcher.mock.calls[0][0]).toBe(
+    '/api/books/import?groupKey=group%3Aa&groupCreatedAt=' + encodeURIComponent(when),
+  );
+  expect(fetcher.mock.calls[1][0]).toBe('/api/books/import?groupKey=group%3Ab&groupCreatedAt=');
 });

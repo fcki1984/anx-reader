@@ -402,7 +402,17 @@ class SyncOptionalModules {
       final messageUsage = usageByMessage[transcript.ids[i]];
       if (messageUsage != null) usage[i] = messageUsage;
     }
+    // A pre-upgrade cache may contain the same answer without its model
+    // selection. Only restore the choice for that exact branch and target.
+    final other = identical(latest, local) ? remote : local;
+    final restoreChoice = latest.modelChoice == null &&
+        other.modelChoice != null &&
+        latest.serviceId == other.serviceId &&
+        latest.model == other.model &&
+        latest.messages.isNotEmpty &&
+        latest.messageVersions.last == other.messageVersions.lastOrNull;
     final merged = latest.copyWith(
+      modelChoice: restoreChoice ? other.modelChoice : latest.modelChoice,
       customTitle: title,
       clearCustomTitle: title == null,
       generatedTitle: generated,

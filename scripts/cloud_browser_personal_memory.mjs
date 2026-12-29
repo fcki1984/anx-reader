@@ -20,12 +20,14 @@ import {createRoot} from 'react-dom/client';
 import {MemoryRouter} from 'react-router-dom';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AiPage} from '/src/pages/AiPage.tsx';
-import {AutomaticMemory} from '/src/components/PersonalMemory.tsx';
+import {AutomaticMemory,PersonalMemory} from '/src/components/PersonalMemory.tsx';
 import {api} from '/src/api/client.ts';
+import {aiTabChoice} from '/src/api/sessionChoice.ts';
 import '/src/index.css';
 await api.me();
 const h=React.createElement;
-const panel = location.search==='?settings' ? h(AutomaticMemory) : h(AiPage);
+const panel = location.search==='?settings' ? h(AutomaticMemory)
+  : location.search==='?memory' ? h(PersonalMemory,{sessionId:aiTabChoice().id}) : h(AiPage);
 const router=h(MemoryRouter,{initialEntries:['/ai']},panel);
 createRoot(document.querySelector('#root')).render(h(QueryClientProvider,{client:new QueryClient()},router));
 </script></body></html>`;
@@ -88,12 +90,10 @@ try {
   });
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const memory = async () => {
-    await page.locator('summary[aria-label="会话菜单"]').click();
-    await button('角色与记忆').click();
-    await button('记忆库').click();
+    await page.goto(url + '?memory');
     await button('新增记忆').waitFor();
   };
-  const entry = (text) => page.locator('aside article').filter({ hasText: text });
+  const entry = (text) => page.locator('article').filter({ hasText: text });
   const add = async (text, tag, source) => {
     await button('新增记忆').click();
     await page.getByLabel('记忆内容').fill(text);
@@ -157,7 +157,7 @@ try {
   await search.fill('');
   await entry('secret-two').waitFor();
   console.log('PASS select all matching, pause, enable and forget only filtered records');
-  await button('关闭伴读设置').click();
+  await page.goto(url);
   await page.locator('summary[aria-label="对话参数"]').click();
   const manual = page.getByLabel('本轮附带一条记忆');
   await manual.locator('option').filter({ hasText: 'secret-two' }).waitFor({ state: 'attached' });
@@ -176,7 +176,7 @@ try {
   await page.locator('summary').click();
   const enabled = page.getByLabel('开启自动记忆');
   assert.equal(await enabled.isChecked(), false);
-  await page.getByText('记忆模型 · 跟随默认 · ci · memory').waitFor();
+  await page.getByText('记忆模型 · 跟随默认 · memory').waitFor();
   await page.getByLabel('自动记忆规则').fill('Save only durable preferences.');
   await enabled.check();
   await button('保存自动记忆设置').click();
@@ -199,7 +199,7 @@ try {
   const second = await other.newPage();
   await second.goto(url + '?settings');
   await second.locator('summary').click();
-  await second.getByText('记忆模型 · 跟随默认 · ci · memory').waitFor();
+  await second.getByText('记忆模型 · 跟随默认 · memory').waitFor();
   assert.equal(await second.getByLabel('开启自动记忆').isChecked(), false);
   await button('恢复默认规则').click();
   assert.equal(await page.getByLabel('自动记忆规则').inputValue(), '');

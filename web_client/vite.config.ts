@@ -1,6 +1,7 @@
 import { pdfAssets } from './src/reader/pdfAssets';
 import { readerPaper } from './src/reader/readerPaperPlugin';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
@@ -44,6 +45,44 @@ function serveRepoFoliateJs(): Plugin {
   };
 }
 
+// Keep all relative imports (including vendor files and late chapter loads)
+// in one content-versioned directory. One changed module updates every entry.
+function readerEngine(): Plugin {
+  const root = path.join(foliateRoot, 'src');
+  const hash = createHash('sha256');
+  const files = new Map<string, Buffer>();
+  let url: string;
+  return {
+    name: 'reader-engine',
+    apply: 'build',
+    config() {
+      const names = fs.readdirSync(root, { recursive: true, encoding: 'utf8' })
+        .map((name) => name.split(path.sep).join('/')).sort();
+      for (const name of names) {
+        const file = path.join(root, name);
+        if (!fs.statSync(file).isFile()) continue;
+        const data = fs.readFileSync(file);
+        files.set(name, data);
+        hash.update(JSON.stringify([name, data.length])).update(data);
+      }
+      url = '/engine/' + hash.digest('hex').slice(0, 20) + '/src/';
+      return { define: { 'import.meta.env.ANX_ENGINE_URL': JSON.stringify(url) } };
+    },
+    generateBundle() {
+      for (const [name, source] of files)
+        this.emitFile({ type: 'asset', fileName: url.slice(1) + name, source });
+    },
+    writeBundle({ dir }) {
+      // The public bridge is intentionally left unbundled to match native.
+      if (!dir) return;
+      const frame = path.join(dir, 'reader-frame.html');
+      const html = fs.readFileSync(frame, 'utf8');
+      if (!html.includes('/foliate-js/src/book.js')) this.error('Missing reader engine entry');
+      fs.writeFileSync(frame, html.replaceAll('/foliate-js/src/', url));
+    },
+  };
+}
+
 // Older Chromium caches a failed module request for the lifetime of the tab.
 // Only change the URL of a previously failed chunk, when it is requested again.
 // Rollup still resolves the path, the export names and the content hash.
@@ -71,7 +110,7 @@ function retryFailedImports(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), serveRepoFoliateJs(), retryFailedImports()],
+  plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), readerEngine(), serveRepoFoliateJs(), retryFailedImports()],
   server: {
     proxy: {
       '/api': {

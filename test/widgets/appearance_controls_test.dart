@@ -100,17 +100,32 @@ void main() {
       'a legacy script preference cannot authorize a new reader or import',
       (tester) async {
     await mount(tester, const SizedBox(), initial: {'enableJsForEpub': true});
-    bool enabled({bool allow = false, bool importing = false}) {
-      final params = Uri.parse(generateUrl('book.epub', '',
-              importing: importing, allowBookScripts: allow))
-          .queryParameters;
+    bool enabled({bool importing = false}) {
+      final params =
+          Uri.parse(generateUrl('book.epub', '', importing: importing))
+              .queryParameters;
       return jsonDecode(params['style']!)['allowScript'] as bool;
     }
 
     expect(enabled(), isFalse);
-    expect(enabled(allow: true), isTrue);
-    expect(enabled(allow: true, importing: true), isFalse);
+    expect(Prefs().epubIsolatedExercises, isFalse);
+    Prefs().epubIsolatedExercises = true;
+    expect(Prefs().epubIsolatedExercises, isTrue);
     expect(enabled(), isFalse);
+    expect(enabled(importing: true), isFalse);
+    expect(
+        (await Prefs().buildLibraryBackupPrefsMap())
+            .containsKey('epubIsolatedExercises'),
+        isFalse);
+    Prefs().epubIsolatedExercises = false;
+    await Prefs().applyPrefsBackupMap({
+      'epubIsolatedExercises': {'type': 'bool', 'value': true},
+    });
+    expect(Prefs().epubIsolatedExercises, isFalse);
+    await Prefs().applyLibraryBackupPrefsMap({
+      'epubIsolatedExercises': {'type': 'bool', 'value': true},
+    });
+    expect(Prefs().epubIsolatedExercises, isFalse);
     expect((await Prefs().buildPrefsBackupMap()).containsKey('enableJsForEpub'),
         isFalse);
   });

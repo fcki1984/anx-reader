@@ -82,6 +82,94 @@ void main() {
   });
 
   test(
+      'native and web model choices travel without credentials and stay tied to a turn',
+      () {
+    final tag = '${'a' * 64}:responses';
+    final pin = {
+      'id': 'site',
+      'model': 'alias',
+      'mode': 'explicit',
+      'endpoint': tag
+    };
+    final row = ConversationCodec.append(
+        null,
+        {
+          'id': 's',
+          'updatedAtMs': 100,
+          '_service': 'site',
+          '_model': 'alias',
+          '_modelSelection': 'explicit',
+          '_modelEndpoint': tag,
+          'messages': [
+            {'role': 'user', 'content': 'One', 'id': 'q'},
+            {
+              'role': 'assistant',
+              'content': 'Answer',
+              'model': 'alias',
+              'id': 'a'
+            },
+          ],
+        },
+        0);
+    final native = ConversationCodec.forClient(row)..remove('_webMeta');
+    expect(native['modelChoice'], pin);
+    final echo = ConversationCodec.mergeNative(row, native);
+    expect(echo, row);
+    final updated = ConversationCodec.mergeNative(row, {
+      ...native,
+      'updatedAt': 300,
+      'messages': [
+        ...native['messages'],
+        {
+          'type': 'human',
+          'content': {'type': 'text', 'content': 'Two'}
+        },
+        {'type': 'ai', 'content': 'Second answer'},
+      ],
+      'modelChoice': {'id': 'site', 'model': 'alias', 'mode': 'scene'},
+    });
+    final view = ConversationCodec.web(updated, 4);
+    expect(view['modelSelection'], 'scene');
+    expect(view.containsKey('modelEndpoint'), isFalse);
+    expect(
+        ConversationCodec.web(
+            {...native, 'modelChoice': pin}, 5)['modelEndpoint'],
+        tag);
+    for (final invalid in [
+      {...pin, 'id': 'wrong'},
+      {...pin, 'model': 'wrong'},
+      {...pin, 'endpoint': 'https://private.invalid'},
+    ]) {
+      final doc = {...native, 'modelChoice': invalid};
+      expect(ConversationCodec.web(doc, 5), isNot(contains('modelEndpoint')));
+      expect(ConversationCodec.forClient(doc), isNot(contains('modelChoice')));
+    }
+    final again = ConversationCodec.append(
+        updated,
+        {
+          ...view,
+          'updatedAtMs': 400,
+          '_service': 'site',
+          '_model': 'alias',
+          '_modelSelection': 'explicit',
+          '_modelEndpoint': tag,
+          'messages': [
+            ...view['messages'],
+            {'role': 'user', 'content': 'Three', 'id': 'q3'},
+            {
+              'role': 'assistant',
+              'content': 'Third answer',
+              'model': 'alias',
+              'id': 'a3'
+            },
+          ],
+        },
+        4);
+    expect(again, isNot(contains('modelChoice')));
+    expect(ConversationCodec.forClient(again)['modelChoice'], pin);
+  });
+
+  test(
       'legacy web message field order cannot change deletion or cleanup identity',
       () {
     final earlier = {

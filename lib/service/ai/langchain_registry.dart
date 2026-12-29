@@ -1,3 +1,4 @@
+import 'chat_turn.dart';
 import 'tools/tool_selection.dart';
 import 'search/search_settings.dart';
 import 'ai_routing.dart';
@@ -32,8 +33,10 @@ class LangchainAiRegistry {
       {this.sources,
       this.sessionId,
       this.readerQuery,
+      this.turnScope,
       this.isCurrent,
       this.discussion = false});
+  final ChatTurnScope? turnScope;
   final String? readerQuery;
   final bool Function()? isCurrent;
   final String? sessionId;
@@ -185,29 +188,34 @@ class LangchainAiRegistry {
       };
       final enabledIds = discussion
           ? settings.enabled.where(discussionTools.contains).toList()
-          : settings.enabled;
+          : _enabled(settings);
       if (discussion && sources?.bookId == null) {
         throw ArgumentError('A discussion requires a book.');
       }
       final toolContext = AiToolContext(
           ref: ref!,
+          memoryIds: turnScope?.memories.map((m) => m.id).toSet(),
           isCurrent: isCurrent,
           sources: sources,
           readerQuery: readerQuery,
           discussion: discussion,
           sessionId: sessionId);
-      final book = sources?.skillBook;
+      final skill = LoadReadingSkill(
+          sessionId: sessionId,
+          offered: turnScope?.skills,
+          isCurrent: isCurrent);
       tools = [
         ...AiToolRegistry.buildTools(toolContext, enabledIds,
-            allowWeb: !discussion && settings.web),
-        if (book != null &&
-            book.id == sources?.bookId &&
-            !settings.allOff &&
-            Prefs().useReadingSkills)
-          LoadReadingSkill().tool,
+            allowWeb: !discussion && _web(settings)),
+        if (skill.available &&
+            (!discussion ||
+                (sources?.skillBook != null &&
+                    sources?.skillBook?.id == sources?.bookId)))
+          skill.tool,
       ];
       systemMessage = _buildAgentSystemMessage(
         isReading: toolContext.isReading,
+        hasSkills: skill.available,
       );
     }
 
@@ -218,6 +226,18 @@ class LangchainAiRegistry {
     );
   }
 
+  List<String> _enabled(SessionTools settings) => settings.enabled
+      .where((id) =>
+          turnScope?.tools.contains(id) != false &&
+          (id != 'book_content_search' ||
+              turnScope?.canSearch(settings, SearchAgent.book) != false))
+      .toList();
+
+  bool _web(SessionTools settings) =>
+      !settings.allOff &&
+      settings.web &&
+      turnScope?.canSearch(settings, SearchAgent.web) != false;
+
   @visibleForTesting
   ChatMessage buildAgentSystemMessageForTest({
     required bool isReading,
@@ -227,6 +247,9 @@ class LangchainAiRegistry {
   }) {
     return _buildAgentSystemMessage(
       isReading: isReading,
+      hasSkills: LoadReadingSkill.candidates(SessionTools(sessionId),
+              limit: turnScope?.skills.keys.toSet())
+          .isNotEmpty,
       personaOverride: persona,
       customPromptOverride: customSystemPrompt,
       showFollowUpsOverride: showFollowUps,
@@ -235,6 +258,7 @@ class LangchainAiRegistry {
 
   ChatMessage _buildAgentSystemMessage({
     required bool isReading,
+    required bool hasSkills,
     AiReadingPersona? personaOverride,
     String? customPromptOverride,
     bool? showFollowUpsOverride,
@@ -280,7 +304,8 @@ class LangchainAiRegistry {
           'Return only the final reply, without quotes of the post, reasoning, logs, citations or follow-ups.');
     }
     final book = sources?.skillBook;
-    final enabled = SessionTools(sessionId).enabled;
+    final settings = SessionTools(sessionId);
+    final enabled = _enabled(settings);
     final guidance = [
       'Anx Reader ${isReading ? "reading companion" : "librarian"}. Reply in $languageName unless asked otherwise. Use clear Markdown.',
       role,
@@ -297,17 +322,13 @@ class LangchainAiRegistry {
         'If the supplied evidence is insufficient, delegate verification to book_content_search. '
             'Resolve pronouns from history and keep exact names and negation. '
             'Never cite chapter numbers or previous turns as sources.',
-      if (SessionTools(sessionId).web &&
-          !SessionTools(sessionId).allOff &&
+      if (_web(settings) &&
           SearchAgent.web.providerFor(sessionId) != null &&
           !ToolSearch.forbidsWeb(readerQuery ?? ''))
         'Delegate to web_search when external information would help. Use public search terms only. Respect requests to stay offline.',
       if (sources?.bookId != null && enabled.contains('notes_search'))
         'Verify the reader’s own thoughts with notes_search kind=thoughts. Never infer them from the book. Respect denial.',
-      if (book != null &&
-          book.id == sources?.bookId &&
-          !SessionTools(sessionId).allOff &&
-          Prefs().useReadingSkills)
+      if (book != null && book.id == sources?.bookId && hasSkills)
         'Book data ${jsonEncode({
               'title': book.title,
               'author': book.author

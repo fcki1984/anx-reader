@@ -100,7 +100,10 @@ try {
       console.log(res.status(), pathname, res.ok() ? '' : (await res.text().catch(() => '')).slice(0, 100));
   });
   page.on('requestfailed', (req) => {
-    if (req.url().includes('/api/ai/chat/stream')) errors.push(req.failure().errorText);
+    if (req.url().includes('/api/ai/chat/stream')) {
+      if (process.env.DETAIL) console.error('stream failed in', new URL(page.url()).pathname, req.failure().errorText);
+      errors.push(req.failure().errorText);
+    }
   });
   page.on('pageerror', (e) => {
     errors.push(e.message);
@@ -272,6 +275,11 @@ try {
   release();
   const answer = page.locator('[data-chat-answer]').getByText('工具后的公开回答', { exact: true });
   await answer.waitFor();
+  const actions = page.locator('summary[aria-label=回答操作]').last();
+  const openActions = async () => {
+    if (!await actions.evaluate((summary) => summary.parentElement.open)) await actions.press('Enter');
+  };
+  await openActions();
   await button('存为笔记').click();
   const dialog = page.getByRole('dialog', { name: '存为读书笔记' });
   const check = dialog.getByLabel('追加到本轮选文的原标注');
@@ -286,6 +294,7 @@ try {
   console.log(
     'PASS two real local tools, live receipts, edited answer appended once to exact quoted highlight',
   );
+  await openActions();
   await button('存为笔记').click();
   await check.check();
   const n = (await notes())[0];
@@ -313,12 +322,14 @@ try {
   assert.match(await tools.innerText(), /752\+159 = 911/);
   assert.equal(hits.length, 2);
   const usage = page.locator('details[aria-label="模型用量"]');
+  await openActions();
   await usage.locator('summary').click();
   assert.match(await usage.innerText(), /输入 8/);
   assert.match(await usage.innerText(), /输出 6/);
-  assert.match(await usage.innerText(), /缓存命中 4（50.0%）/);
+  assert.match(await usage.innerText(), /缓存命中 4 tokens（50.0%）/);
   console.log('PASS usage aggregated over the tool turn, including provider-reported cache hit rate');
   await snap('global-history');
+  await openActions();
   await button('存为笔记').click();
   assert.equal(await dialog.getByLabel('摘录').inputValue(), '海上明月');
   await dialog.getByLabel('摘录').fill('独立摘录');

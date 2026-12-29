@@ -384,8 +384,6 @@ try {
     console.log('PASS cancel removal, move to cloud trash, 30 days visible, restore to shelf');
     // Populate one synthetic conversation without asking a model to generate it.
     const visit = async (route) => a.send('Page.navigate', { url: new URL(route, url).href });
-    const panel = 'aside[aria-label="伴读设置"]';
-    const panelButton = (label) => a.button(label, panel);
     const sessionId = 'sample-conversation';
     // Configuration only. No chat, web search or memory request goes out.
     await a.run(
@@ -471,20 +469,28 @@ try {
       ),
     );
     console.log('PASS narrow conversation, tag edits, and separate per-chat controls');
-    await menu('会话菜单');
-    await a.button('角色与记忆', 'header');
-    for (const [label, kind] of [
-      ['伴读角色', 'roles'],
-      ['技能', 'skills'],
-      ['记忆库', 'memories'],
+    const settingsButton = async (label) => {
+      const selector = JSON.stringify('.anx-settings button[aria-label="' + label + '"]');
+      await waitFor(() => a.run(`!!document.querySelector(${selector})?.getClientRects().length`));
+      await a.run(`document.querySelector(${selector}).click()`);
+    };
+    await a.run(`document.querySelector('nav a[href="/settings"]').click()`);
+    await settingsButton('AI 设置');
+    for (const [label, kind, item] of [
+      ['管理伴读角色', 'roles', '伴读角色（系统提示词）'],
+      ['技能管理', 'skills', '技能管理'],
+      ['管理个人记忆', 'memories', '记忆库'],
     ]) {
+      const panel = 'section[aria-label="' + label + '"]';
+      const panelButton = (name) => a.button(name, panel);
+      await settingsButton(item);
+      await waitFor(() => a.run(`!!document.querySelector('${panel}')`));
       const get = () =>
         a.run(
           `import('/src/api/client.ts').then(async({api})=>(await api.listReadingData('${kind}')).items)`,
         );
       const memory = kind === 'memories';
       const body = panel + ' form textarea';
-      await panelButton(label);
       if (memory) await panelButton('新增记忆');
       await a.fill(panel + ' form input', '旅行');
       await a.fill(body, '先看章节');
@@ -528,6 +534,7 @@ try {
       }
       await waitFor(async () => (await get()).length === 0);
       await waitFor(() => a.run(`!document.querySelector('${panel}').innerText.includes('先看目录')`));
+      await settingsButton('返回AI 设置');
       console.log('PASS', kind, 'create, revision-checked edit with same id, delete and fresh read');
     }
     assert.equal(
@@ -536,7 +543,6 @@ try {
       ),
       sessionId,
     );
-    await a.run(`document.querySelector('[aria-label=关闭伴读设置]').click()`);
     await a.run(`document.querySelector('nav a[href="/"]').click()`);
     await waitFor(async () => (await a.text()).includes('书架管理'));
     await waitFor(async () => (await a.text()).includes('窄屏测试'));

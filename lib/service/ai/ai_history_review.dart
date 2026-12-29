@@ -112,6 +112,7 @@ class _HistoryReviews {
       id: reviewId,
       serviceId: source.serviceId,
       model: source.model,
+      modelChoice: source.modelChoice,
       createdAt: source.updatedAt,
       updatedAt: source.updatedAt,
       completed: source.completed,

@@ -192,3 +192,88 @@ it('opens physical PDF gap pages in a read-only preview and invalidates a replac
     client.clear();
   }
 });
+
+it('keeps exact sources and related passages distinct, including when the model fails', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
+  const status = { totalBooks: 2, indexedBooks: 2, totalPassages: 4, lastIndexedAtMs: 5 };
+  vi.spyOn(api, 'getSearchStatus').mockResolvedValue(status);
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: true, selected: 'bge', books: 2, failed: 0, paused: false, running: false,
+    models: [{ key: 'bge', id: 'bge', title: 'BGE', dimensions: 512, modelBytes: 24010842,
+      tokenizerBytes: 439125, source: 'mounted', imported: false, available: true, readyBooks: 1,
+      total: 4, done: 4, stored: 4 }],
+  });
+  const cfi = 'epubcfi(/6/2!/4/2/1:22)';
+  const preview = vi.spyOn(api, 'previewSearchEpub').mockResolvedValue({
+    cfi, before: '', after: '', hasEarlier: false, hasLater: false,
+  });
+  let fail = false, failLiteral = false;
+  const search = vi.spyOn(api, 'searchLibrary').mockImplementation(async (params) => {
+    if (params.semanticModel && fail) throw Error('encoder unavailable');
+    if (!params.semanticModel && failLiteral) throw Error('index unavailable');
+    const hits = params.semanticModel ? [
+      { ...hit, entityKey: 'semantic:repeat', locator: cfi },
+      { ...hit, entityKey: 'semantic:another', locator: cfi, preview: '水边有一艘小船',
+        snippet: { pre: '', match: '', post: '水边有一艘小船' } },
+    ] : [hit, { ...hit, entityKey: 'old#1', preview: '渡船抵达港口' }];
+    return { hits, query: params.q, scope: 'passages', count: hits.length, status };
+  });
+  const client = new QueryClient();
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(30); });
+  const click = async (label: string) => {
+    const button = [...el.querySelectorAll('button')].find((item) => item.textContent?.includes(label));
+    expect(button, label).toBeTruthy();
+    await act(async () => button!.click());
+    await settle();
+  };
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><QueryClientProvider client={client}>
+        <GlobalSearchModal open onClose={() => {}} />
+      </QueryClientProvider></MemoryRouter>,
+    ));
+    await settle();
+    await click('语义');
+    const input = el.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '渡口');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    await click('搜索');
+    expect(search.mock.calls.map(([p]) => [p.q, p.exact, p.semanticModel])).toEqual(
+      expect.arrayContaining([['渡口', true, undefined], ['渡口', undefined, 'bge']]),
+    );
+    expect(el.textContent).toContain('精确匹配');
+    expect(el.textContent).toContain('相关段落');
+    expect(el.querySelectorAll('[data-testid^="global-search-hit-"]')).toHaveLength(2);
+    await click('渡口明月');
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="global-search-continue"]')).toBeTruthy();
+    await click('返回结果');
+    await click('水边有一艘小船');
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="global-search-continue"]')).toBeTruthy();
+    await click('返回结果');
+    fail = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ['globalSearch', 'related'] }); });
+    await settle();
+    expect(el.textContent).toContain('无法查找相关段落');
+    expect(el.textContent).toContain('渡口明月');
+    expect(el.textContent).not.toContain('水边有一艘小船');
+    fail = false;
+    failLiteral = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ['globalSearch'] }); });
+    await settle();
+    expect(el.textContent).toContain('无法查找精确匹配');
+    expect(el.textContent).toContain('水边有一艘小船');
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});

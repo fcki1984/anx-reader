@@ -72,7 +72,7 @@ Future<void> _move(int i, int percent) async {
         bookId: i + 1,
         lastReadPosition: 'epubcfi(/6/$percent!/4/6/1:12)',
         readingPercentage: percent / 100,
-        updateTime: DateTime.now().toUtc(),
+        updateTime: DateTime.now(),
         expectedFilePath: 'file/$i.epub',
         expectedMd5: _md5(i),
       ),
@@ -143,13 +143,45 @@ void main() {
     final shelf = container.listen(syncStatusProvider, (_, __) {});
     final directory = await container.read(syncStatusProvider.future);
     expect(directory.both, hasLength(250));
-    // Opening another book updates only the shelf's local last-read order.
+    // Opening another book syncs the visit without rewriting the location.
     // It must not compete with a remote page or defeat the next compact turn.
     final opened = await bookDao.selectBookById(125);
     expect(await bookDao.recordReadingOpen(opened, DateTime.now()), isTrue);
-    expect(SyncDirtyTracker.instance.isCoreDirty, isFalse);
+    expect(SyncDirtyTracker.instance.isCoreDirty, isTrue);
+    final oldVersion = (await web.lookupBook('md5:${_md5(124)}'))!.record;
     await cycle('passive EPUB open');
-    expect((await web.status()).latestSeq, initialSeq);
+    expect((await web.status()).latestSeq, initialSeq + 1);
+    final visit = (await web.lookupBook('md5:${_md5(124)}'))!.record;
+    expect(visit.progressHlc, oldVersion.progressHlc);
+    expect(visit.progressUpdateTimeIso, oldVersion.progressUpdateTimeIso);
+    expect(visit.lastReadAtIso, opened.lastReadAt!.toUtc().toIso8601String());
+    expect(visit.progressEquals(oldVersion), isTrue);
+    expect(meter.requests, ['POST /api/sync/progress']);
+
+    // The final position can equal the server's even after real reading.
+    // The activity survives without advancing the progress version.
+    expect(await bookDao.recordReadingOpen(opened, DateTime.now()), isTrue);
+    await _move(124, 48);
+    final returnedAt = DateTime.now();
+    expect(
+        await bookDao.updateReadingProgress(
+          bookId: opened.id,
+          expectedFilePath: opened.filePath,
+          expectedMd5: opened.md5,
+          lastReadPosition: opened.lastReadPosition,
+          readingPercentage: opened.readingPercentage,
+          updateTime: returnedAt,
+        ),
+        isTrue);
+    await cycle('same book turned away and back');
+    final returned = (await web.lookupBook('md5:${_md5(124)}'))!.record;
+    expect(returned.progressHlc, visit.progressHlc);
+    expect(returned.progressUpdateTimeIso, visit.progressUpdateTimeIso);
+    expect(returned.lastReadAtIso, returnedAt.toUtc().toIso8601String());
+    final returnedLocal = await bookDao.selectBookById(125);
+    expect(returnedLocal.lastReadAt?.toUtc(), returnedAt.toUtc());
+    expect(returnedLocal.updateTime.toUtc().toIso8601String(),
+        visit.progressUpdateTimeIso);
     expect(meter.requests, ['POST /api/sync/progress']);
     expect(await bookDao.recordReadingOpen(opened, DateTime.now()), isTrue);
     await _move(123, 64);
@@ -217,9 +249,14 @@ void main() {
 
     // The test controls this window, so keep the SSE debounce out of it.
     sync.stopEventStream();
-    await _move(123, 27);
     await _webMove(web, 123, 19);
+    await _move(123, 27);
+    final racedAt = (await bookDao.selectBookById(124)).lastReadAt!.toUtc();
     await cycle('both devices changed the same position');
+    final raced = (await web.lookupBook('md5:${_md5(123)}'))!.record;
+    expect(raced.readingPercentage, 0.19);
+    expect(raced.lastReadAtIso, racedAt.toIso8601String());
+    expect((await bookDao.selectBookById(124)).lastReadAt?.toUtc(), racedAt);
     final conflict = sync.lastCloudResult!.progressNotices.single;
     expect(conflict.previousPercentage, 0.27);
     expect(conflict.syncedPercentage, 0.19);
@@ -421,6 +458,47 @@ void main() {
     final late = sync.lastCloudResult!.progressNotices.single;
     expect(late.previousPercentage, 0.58);
     expect(late.syncedPercentage, 0.43);
+
+    // A cold push can include a fast offline clock. The receipt corrects
+    // both timestamps and must allow a new open after the clock is fixed.
+    sync.stopEventStream();
+    final fast = DateTime.now().add(const Duration(days: 1));
+    expect(await bookDao.recordReadingOpen(opened, fast), isTrue);
+    final skewedTurn = await bookDao.selectBookById(126);
+    expect(
+        await bookDao.updateReadingProgress(
+          bookId: skewedTurn.id,
+          expectedFilePath: skewedTurn.filePath,
+          expectedMd5: skewedTurn.md5,
+          lastReadPosition: 'epubcfi(/6/50!/4/6/1:12)',
+          readingPercentage: 0.5,
+          updateTime: fast,
+        ),
+        isTrue);
+    await sync.closeSyncV2StoreForTesting();
+    await DBHelper.close();
+    SyncDirtyTracker.instance.resetForTesting();
+    SyncChangeMonitor.instance.resetForTesting();
+    await cycle('cold recovery with a fast offline clock');
+    expect(meter.requests, contains('POST /api/sync/push'));
+    for (final i in [124, 125]) {
+      final cloud = (await web.lookupBook('md5:${_md5(i)}'))!.record;
+      final local = await bookDao.selectBookById(i + 1);
+      expect(local.lastReadAt?.toUtc().toIso8601String(), cloud.lastReadAtIso);
+      expect(local.lastReadAt!.isBefore(fast), isTrue);
+      if (i == 125) {
+        expect(local.updateTime.toUtc().toIso8601String(),
+            cloud.progressUpdateTimeIso);
+      }
+      expect(await bookDao.recordReadingOpen(local, DateTime.now()), isTrue);
+    }
+    await cycle('new opens after correcting the clock');
+    for (final i in [124, 125]) {
+      final cloud = (await web.lookupBook('md5:${_md5(i)}'))!.record;
+      final local = await bookDao.selectBookById(i + 1);
+      expect(local.lastReadAt?.toUtc().toIso8601String(), cloud.lastReadAtIso);
+      expect(local.lastReadAt!.isBefore(fast), isTrue);
+    }
 
     final db = await DBHelper().database;
     final path = db.path;

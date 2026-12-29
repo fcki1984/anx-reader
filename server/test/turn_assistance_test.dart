@@ -246,6 +246,13 @@ void main() {
       expect(native['serviceId'], 'second');
       expect(native['model'], 'picked');
       expect(native, isNot(contains('modelEndpoint')));
+      expect(native, isNot(contains('_webMeta')));
+      expect(native['modelChoice'], {
+        'id': 'second',
+        'model': 'picked',
+        'mode': 'explicit',
+        'endpoint': '$endpoint:openai',
+      });
       final renamed = await putChat({
         ...session,
         'serviceId': 'site',

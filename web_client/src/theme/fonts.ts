@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { discardRemovedFonts } from './fontResource';
 import { api, libraryUrl } from '../api/client';
 
 export const fontFormats = '.ttf,.otf,.woff,.woff2';
@@ -15,18 +16,7 @@ export function cloudFontUrl(name: string, sha256?: string) {
   return libraryUrl('/api/assets/font/' + encodeURIComponent(name) + (sha256 ? '?v=' + sha256 : ''));
 }
 
-export async function fetchFont(url: string, signal: AbortSignal) {
-  // Avoid starting a request for a view that immediately unmounts. Cancelling
-  // a validation can cause the next view to fetch the entire font again.
-  await Promise.resolve();
-  signal.throwIfAborted();
-  return fetch(url, {
-    credentials: 'same-origin',
-    signal,
-    // Ask the browser to revalidate the cached face on a normal reload too.
-    cache: url.startsWith('/api/assets/font/') ? 'no-cache' : 'default',
-  });
-}
+export { fetchFont } from './fontResource';
 
 // The bundled face is selectable but not deletable. Settings uses the raw
 // asset list so only files actually stored by the library can be removed.
@@ -63,6 +53,7 @@ export function useFontAssets(enabled = true) {
           id: crypto.subtle ? await fontId(font.name) : '',
         })),
       );
+      discardRemovedFonts(options);
       return { items, options };
     },
     enabled,

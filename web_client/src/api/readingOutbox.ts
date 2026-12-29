@@ -1,8 +1,8 @@
-import type { CloudNote } from './types';
+import type { CloudBook, CloudNote } from './types';
 
 // One entry per write. A second tab can acknowledge exactly the same id, but
 // cannot remove another tab's later edit or redirect a request to another URL.
-type Kind = 'progress' | 'reading-time' | 'notes' | 'edit' | 'delete';
+type Kind = 'progress' | 'opened' | 'reading-time' | 'notes' | 'edit' | 'delete';
 export interface ReadingWrite {
   kind: Kind;
   key: string;
@@ -46,7 +46,11 @@ export function storageWarning() {
 }
 const changed = (detail = '') => window.dispatchEvent(new CustomEvent(outboxEvent, { detail }));
 
-export function readingOutbox(scope: () => string | undefined, send: Sender) {
+export function readingOutbox(
+  scope: () => string | undefined,
+  send: Sender,
+  receive?: (key: string, receipt?: Partial<CloudBook> & { seq?: number }, submittedAt?: unknown) => void,
+) {
   let active: Promise<void> | undefined;
   let wake = false;
   const rejected = new Set<string>();
@@ -144,7 +148,9 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
           key,
           created,
           sourceTab: readingTab,
-          body: { ...row?.body, ...local, readAt: new Date(created).toISOString() },
+          // An incoming conflict is not another local visit. Keep the actual
+          // offline timestamp, if there was a pending movement.
+          body: { ...row?.body, ...local },
           conflict: {
             title: receipt.title ?? reading.title,
             lastReadPosition,
@@ -292,12 +298,14 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
         storageWarning();
         throw error;
       }
+      receive?.(item.key, receipt);
       changed('progress');
       return false;
     }
     rememberVersion(item.key, receipt);
     if (item.conflict) markPosition(item.key, { lastReadPosition, readingPercentage });
     localStorage.removeItem(start + item.id);
+    receive?.(item.key, receipt, item.body?.readAt);
     changed('progress');
     if (item.conflict) {
       window.dispatchEvent(
@@ -339,6 +347,7 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
       const key = encodeURIComponent(item.key);
       const routes = {
         progress: ['PATCH', '/api/books/' + key + '/progress'],
+        opened: ['POST', '/api/books/' + key + '/opened'],
         'reading-time': ['POST', '/api/books/' + key + '/reading-time'],
         notes: ['POST', '/api/books/' + key + '/notes'],
         edit: ['PUT', '/api/notes/' + key],
@@ -347,7 +356,8 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
       if (!Object.hasOwn(routes, item.kind)) continue;
       const [method, url] = routes[item.kind];
       const headers = new Headers({ 'X-Anx-Operation': item.requestId ?? item.id });
-      if (item.kind === 'progress') headers.set('X-Anx-Tab', item.sourceTab ?? readingTab);
+      if (item.kind === 'progress' || item.kind === 'opened' || item.kind === 'reading-time')
+        headers.set('X-Anx-Tab', item.sourceTab ?? readingTab);
       if (item.base != null) headers.set('X-Anx-Base-Seq', String(item.base));
       if (item.unsent) {
         delete item.unsent;
@@ -360,7 +370,7 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
           method,
           headers,
           body: JSON.stringify(item.body),
-          keepalive: item.kind === 'progress' || item.kind === 'reading-time',
+          keepalive: item.kind === 'progress' || item.kind === 'opened' || item.kind === 'reading-time',
           signal: controller.signal,
         });
         if (prefix() !== start) return;
@@ -391,12 +401,26 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
           acknowledgeProgress(start, item, response);
           continue;
         }
-        if (item.kind !== 'reading-time') {
-          acknowledgeNote(start, item, response);
-        } else localStorage.removeItem(start + item.id);
+        if (item.kind === 'opened' || item.kind === 'reading-time') {
+          const receipt = response as { lastReadAtIso?: string; totalReadingSeconds?: number; seq?: number };
+          if (item.kind === 'opened' && !Number.isFinite(Date.parse(receipt?.lastReadAtIso ?? '')))
+            throw new Error('云端未确认最近阅读时间');
+          localStorage.removeItem(start + item.id);
+          // Neither an open nor a time receipt can advance the location version.
+          receive?.(
+            item.key,
+            item.kind === 'opened'
+              ? { lastReadAtIso: receipt.lastReadAtIso }
+              : { totalReadingSeconds: receipt?.totalReadingSeconds, seq: receipt?.seq },
+            item.body?.readAt,
+          );
+        } else acknowledgeNote(start, item, response);
         changed(item.kind);
       } catch (error) {
         const { status, code } = error as { status?: number; code?: string };
+        // Older servers can lack visit receipts. Keep a transiently failed
+        // visit for retry without blocking a page turn or an independent note.
+        if (item.kind === 'opened' && (!status || status >= 500) && code !== 'library_changed') continue;
         if (
           !status ||
           status >= 500 ||
@@ -467,8 +491,8 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
         });
       }
       const earlier =
-        entry.kind === 'progress'
-          ? pending().filter((r) => r.kind === 'progress' && r.key === entry.key)
+        entry.kind === 'progress' || entry.kind === 'opened'
+          ? pending().filter((r) => r.kind === entry.kind && r.key === entry.key)
           : [];
       if (entry.kind === 'progress') {
         const conflict = earlier.find((row) => row.conflict);
@@ -482,6 +506,7 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
           earlier.at(-1)?.body?.baseProgressHlc ?? progressVersions.get(start + entry.key)?.progressHlc;
         entry.body = { readAt: new Date(created).toISOString(), baseProgressHlc, ...entry.body };
       }
+      if (entry.kind === 'opened' || entry.kind === 'reading-time') entry.sourceTab = readingTab;
       if (entry.kind === 'reading-time') entry.body = { ...entry.body, idempotencyKey: 'web-time-' + id };
       localStorage.setItem(start + id, JSON.stringify(entry));
       for (const row of earlier) {
@@ -491,6 +516,7 @@ export function readingOutbox(scope: () => string | undefined, send: Sender) {
       storageWarning();
       throw e;
     }
+    if (entry.kind === 'progress' || entry.kind === 'opened') receive?.(entry.key);
     changed();
     if (entry.notBefore) window.setTimeout(() => void flush(), Math.max(1, entry.notBefore - Date.now() + 1));
     if (!entry.conflict) void flush();

@@ -179,12 +179,9 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
     setFace(undefined);
     if (!fontUrl) return;
     const controller = new AbortController();
-    let installed: FontFace | undefined;
     void cardFont(fontUrl, controller.signal)
       .then((f) => {
         if (!f || controller.signal.aborted) return;
-        document.fonts.add(f);
-        installed = f;
         setFace({ url: fontUrl, family: f.family });
       })
       .catch(() => {
@@ -192,7 +189,6 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
       });
     return () => {
       controller.abort();
-      if (installed) document.fonts.delete(installed);
     };
   }, [fontUrl]);
   const family = fontUrl

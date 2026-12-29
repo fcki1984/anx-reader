@@ -5,6 +5,7 @@ import { localMemory, memoryRequest, recordLastUse, reportMemory, settingsKey } 
 import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
 import { branchOf } from './threads';
 import { readingOutbox } from './readingOutbox';
+import { readingState } from './readingState';
 import type {
   AiCitation,
   AiTestDraft,
@@ -30,6 +31,7 @@ import type {
 } from './types';
 
 export const libraryChangeEvent = 'anx:library-changed';
+export const sessionCheckEvent = 'anx:check-session';
 export const authChangeKey = 'anx:session-change';
 if (typeof window !== 'undefined') {
   window.addEventListener(libraryChangeEvent, () => forgetChatParts());
@@ -38,7 +40,7 @@ if (typeof window !== 'undefined') {
   });
 }
 // Cookies are shared across tabs. Signal a recheck, never publish session data.
-function notifyOtherTabs() {
+export function notifyOtherTabs() {
   try {
     localStorage.setItem(authChangeKey, String(Date.now()) + '-' + Math.random());
   } catch {
@@ -57,9 +59,12 @@ export class ApiError extends Error {
     message: string,
   ) {
     super(message);
-    if (status === 401) {
+    if (status === 401 && code === 'unauthorized') {
       cancelCompression();
       forgetChatParts();
+    }
+    if (status === 409 && code === 'device_changed') {
+      window.dispatchEvent(new Event(sessionCheckEvent));
     }
     if (status === 409 && code === 'library_changed') {
       window.dispatchEvent(new Event(libraryChangeEvent));
@@ -76,6 +81,7 @@ export function checkUploadSize(file: File, book = true) {
 let serverOffsetMs = 0;
 let currentLibrary: { libraryId: string; generation: string } | undefined;
 let chatDevice: string | undefined;
+export function currentDeviceId() { return chatDevice; }
 export function libraryStorageKey(key: string) {
   return JSON.stringify([key, currentLibrary?.libraryId, currentLibrary?.generation]);
 }
@@ -105,9 +111,9 @@ function libraryHeaders() {
 
 export type UploadProgress = { loaded: number; elapsedMs: number; complete: boolean };
 
-function uploadFile<T>(url: string, file: File, headers: Record<string, string>,
-  progress: (value: UploadProgress) => void): Promise<T> {
-  // XMLHttpRequest exposes transmitted bytes for the same single raw File POST.
+export function uploadFile<T>(url: string, file: Blob, headers: Record<string, string>,
+  progress: (value: UploadProgress) => void, signal?: AbortSignal, method: 'PUT' | 'POST' = 'POST'): Promise<T> {
+  // Upload progress measures bytes sent. Only a response confirms receipt.
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const start = performance.now();
@@ -115,18 +121,28 @@ function uploadFile<T>(url: string, file: File, headers: Record<string, string>,
       progress({ loaded, elapsedMs: performance.now() - start, complete });
     xhr.upload.onprogress = (e) => update(e.loaded, false);
     xhr.upload.onload = () => update(file.size, true);
-    xhr.open('POST', url);
+    signal?.throwIfAborted();
+    xhr.open(method, url);
+    xhr.timeout = 10 * 60 * 1000;
+    const abort = () => xhr.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort);
     xhr.withCredentials = true;
     for (const [k, v] of Object.entries({ ...libraryHeaders(), 'X-Anx-Client': 'web', ...headers }))
       xhr.setRequestHeader(k, v);
     xhr.responseType = 'json';
     xhr.onload = () => {
+      if (xhr.status === 401 && xhr.response?.error === 'unauthorized') {
+        window.dispatchEvent(new Event(sessionCheckEvent));
+      }
       if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
       else reject(new ApiError(xhr.status, xhr.response?.error ?? 'request_failed',
         xhr.response?.message ?? '上传未确认'));
     };
-    xhr.onerror = xhr.onabort = () => reject(new ApiError(0, 'upload_interrupted', '上传中断'));
+    xhr.onerror = xhr.onabort = xhr.ontimeout = () =>
+      reject(signal?.aborted ? signal.reason : new ApiError(0, 'upload_interrupted', '上传中断'));
     update(0, false);
+    signal?.throwIfAborted();
     xhr.send(file);
   });
 }
@@ -157,6 +173,10 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
     } catch {
       // ignore non-json error bodies
     }
+    init.signal?.throwIfAborted();
+    if (res.status === 401 && code === 'unauthorized' && url !== '/api/auth/me') {
+      window.dispatchEvent(new Event(sessionCheckEvent));
+    }
     throw new ApiError(res.status, code, message);
   }
   return (await res.json()) as T;
@@ -178,18 +198,27 @@ export function comicPageUrl(bookKey: string, index: number): string {
   return libraryUrl(`/api/comics/${encodeURIComponent(bookKey)}/page/${index}`);
 }
 
-export const outbox = readingOutbox(
-  () => currentLibrary && libraryStorageKey('reading.outbox.v1'),
-  requestJson,
-);
+const readingScope = () => currentLibrary && libraryStorageKey('reading.outbox.v1');
+export const outbox = readingOutbox(readingScope, requestJson, (key, receipt, submittedAt) => {
+  if (receipt) readingCache.confirm(key, receipt, submittedAt);
+  else readingCache.notify(key);
+});
+export const readingCache = readingState(readingScope, () => outbox.pending());
+
+function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'deviceId'>) {
+  if (![value?.libraryId, value?.generation, value?.deviceId].every((id) => typeof id === 'string' && id.trim())) {
+    throw new ApiError(502, 'invalid_session_response', '登录状态未确认。');
+  }
+}
 
 export const api = {
   health: () => requestJson<{ status: string; version: string; configured: boolean }>('/api/health'),
 
-  me: async () => {
+  me: async (signal?: AbortSignal) => {
     const started = Date.now();
-    const me = await requestJson<AuthMe>('/api/auth/me');
-    if (!me.libraryId || !me.generation) throw new ApiError(409, 'library_changed', '云端需要先升级。');
+    const me = await requestJson<AuthMe>('/api/auth/me', { signal });
+    signal?.throwIfAborted();
+    validateSession(me);
     if (
       currentLibrary &&
       (currentLibrary.libraryId !== me.libraryId || currentLibrary.generation !== me.generation)
@@ -205,13 +234,15 @@ export const api = {
   },
 
   login: async (password: string) => {
-    const result = await requestJson<{ mode: string; deviceId: string; libraryId: string }>(
+    const result = await requestJson<{ mode: string; deviceId: string; libraryId: string; generation: string }>(
       '/api/auth/login',
       {
         method: 'POST',
         body: JSON.stringify({ password, mode: 'web' }),
+        signal: AbortSignal.timeout(20000),
       },
     );
+    validateSession(result);
     forgetChatParts();
     notifyOtherTabs();
     return result;
@@ -219,7 +250,11 @@ export const api = {
 
   logout: async () => {
     cancelCompression();
-    const result = await requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    const result = await requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (result?.ok !== true) throw new ApiError(502, 'invalid_session_response', '退出登录未确认。');
     currentLibrary = undefined;
     chatDevice = undefined;
     forgetChatParts();
@@ -257,43 +292,40 @@ export const api = {
     if (params?.q) sp.set('q', params.q);
     if (params?.sort) sp.set('sort', params.sort);
     const qs = sp.toString();
-    return requestJson<{ latestSeq: number; books: CloudBook[] }>(`/api/books${qs ? `?${qs}` : ''}`);
+    const scope = readingScope();
+    return requestJson<{ latestSeq: number; books: CloudBook[] }>(`/api/books${qs ? `?${qs}` : ''}`)
+      .then((list) => {
+        if (scope !== readingScope()) throw new DOMException('书库已切换', 'AbortError');
+        const project = readingCache.view();
+        return { ...list, books: list.books.map((book) => project(book, book.bookKey, list.latestSeq)) };
+      });
   },
 
   getBook: async (bookKey: string) => {
     const key = chapterKey(bookKey);
     const book = await requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}`);
+    if (key !== chapterKey(bookKey)) throw new DOMException('书库已切换', 'AbortError');
     if (book.fileSha256) openedFiles.set(key, book.fileSha256);
     else openedFiles.delete(key);
     try {
-      let pending = outbox
-        .pending()
-        .filter((r) => r.kind === 'progress' && r.key === bookKey)
-        .at(-1);
-      if (!pending || pending.conflict) {
-        outbox.observeProgress(bookKey, book);
-        pending = outbox.pending().find((r) => r.kind === 'progress' && r.key === bookKey);
-      }
-      const readAt = pending?.body?.readAt;
-      if (
-        pending &&
-        (pending.conflict || (typeof readAt === 'string' ? Date.parse(readAt) : pending.created) >
-          Date.parse(book.progressUpdateTimeIso))
-      ) {
-        book.lastReadPosition = String(pending.body?.lastReadPosition);
-        book.readingPercentage = Number(pending.body?.readingPercentage);
-      }
+      const pending = outbox.pending().find((r) => r.kind === 'progress' && r.key === bookKey);
+      if (!pending || pending.conflict) outbox.observeProgress(bookKey, book);
     } catch {
       /* The outbox panel reports storage failures. */
     }
-    return book;
+    return readingCache.view()(book, bookKey);
   },
 
+  // Raw transport. The shelf queue chooses direct or resumable delivery
+  // before invoking this endpoint and handles uncertain acknowledgements.
   importBookFile: async (
     file: File,
     groupKey?: string,
     repairKey?: string,
     progress?: (value: UploadProgress) => void,
+    signal?: AbortSignal,
+    uploadId?: string,
+    groupCreatedAt?: string,
   ): Promise<CloudBook & { alreadyExists?: boolean; repaired?: boolean }> => {
     checkUploadSize(file);
     const sp = repairKey
@@ -301,15 +333,20 @@ export const api = {
       : groupKey
         ? `?groupKey=${encodeURIComponent(groupKey)}`
         : '';
-    const url = `/api/books/import${sp}`;
-    const headers = {
+    const created = !repairKey && groupKey && groupCreatedAt !== undefined
+      ? '&groupCreatedAt=' + encodeURIComponent(groupCreatedAt)
+      : '';
+    const url = `/api/books/import${sp}${created}`;
+    const headers: Record<string, string> = {
       'X-Filename': encodeURIComponent(file.name),
       'X-Anx-File-Size': String(file.size),
       'Content-Type': file.type || 'application/octet-stream',
     };
+    if (chatDevice) headers['X-Anx-Device'] = chatDevice;
+    if (uploadId) headers['X-Anx-Upload-Id'] = uploadId;
     return progress
-      ? uploadFile<CloudBook>(url, file, headers, progress)
-      : requestJson<CloudBook>(url, { method: 'POST', headers, body: file });
+      ? uploadFile<CloudBook>(url, file, headers, progress, signal)
+      : requestJson<CloudBook>(url, { method: 'POST', headers, body: file, signal });
   },
 
   patchBook: (
@@ -332,6 +369,15 @@ export const api = {
       headers: version ? { 'X-Anx-Delete-Version': encodeURIComponent(version) } : {},
       method: 'POST',
     }),
+
+  recordReadingOpen: (bookKey: string) => outbox.save({
+    kind: 'opened',
+    key: bookKey,
+    body: {
+      readAt: new Date(Date.now() + serverOffsetMs).toISOString(),
+      fileSha256: openedFiles.get(chapterKey(bookKey)),
+    },
+  }),
 
   updateProgress: async (
     bookKey: string,
@@ -469,10 +515,16 @@ export const api = {
 
   listGroups: () => requestJson<{ groups: CloudGroup[] }>('/api/groups'),
 
-  createGroup: (name: string, parentKey = 'group:root') =>
+  createGroup: (name: string, shelf: 'book' | 'comic', parentKey = 'group:root') =>
     requestJson<CloudGroup>('/api/groups', {
       method: 'POST',
-      body: JSON.stringify({ name, parentKey }),
+      body: JSON.stringify({ name, parentKey, shelf }),
+    }),
+
+  assignGroup: (group: CloudGroup, shelf: 'book' | 'comic') =>
+    requestJson<CloudGroup>('/api/groups/' + encodeURIComponent(group.groupKey), {
+      method: 'PATCH',
+      body: JSON.stringify({ hlc: group.hlc, shelf }),
     }),
 
   deleteGroup: (groupKey: string) =>
@@ -502,7 +554,7 @@ export const api = {
   },
 
   setReadingTime: (payload: { bookKey: string; date: string; seconds: number; observedSeq?: number }) =>
-    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number }>(
+    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number; totalReadingSeconds?: number }>(
       '/api/reading-time',
       {
         method: 'PATCH',
@@ -511,7 +563,7 @@ export const api = {
     ),
 
   deleteReadingTime: (bookKey: string, date: string) =>
-    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number }>(
+    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number; totalReadingSeconds?: number }>(
       `/api/reading-time?bookKey=${encodeURIComponent(bookKey)}&date=${encodeURIComponent(date)}`,
       { method: 'DELETE' },
     ),
@@ -548,7 +600,7 @@ export const api = {
 
   // ---- M4: Full-Library FTS5 Search ----
   searchLibrary: (
-    params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number; semanticModel?: string },
+    params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number; semanticModel?: string; exact?: boolean },
     signal?: AbortSignal,
   ) => {
     const sp = new URLSearchParams();
@@ -556,6 +608,7 @@ export const api = {
     if (params.offset) sp.set('offset', String(params.offset));
     if (params.scope) sp.set('scope', params.scope);
     if (params.semanticModel) sp.set('semanticModel', params.semanticModel);
+    if (params.exact) sp.set('exact', '1');
     if (params.bookKey) sp.set('bookKey', params.bookKey);
     if (params.limit) sp.set('limit', String(params.limit));
     return requestJson<{

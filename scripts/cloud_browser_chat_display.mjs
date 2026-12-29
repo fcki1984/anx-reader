@@ -53,11 +53,21 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
       .locator('[data-chat-answer] p')
       .first()
       .evaluate((el) => getComputedStyle(el).fontSize);
+  // Global display preferences now live in Settings. Change them in a
+  // second tab to keep the reader and its scroll anchor mounted.
+  let editor;
   const settings = async () => {
-    if (!await button('对话显示设置').isVisible()) await page.locator('summary[aria-label="会话菜单"]').click();
-    await button('对话显示设置').click();
+    if (!editor) {
+      editor = await page.context().newPage();
+      await editor.goto(url + '/settings?section=ai&item=display');
+    }
+    await editor.bringToFront();
+    await editor.getByRole('slider', { name: '会话字号' }).waitFor();
   };
-  const close = () => button('关闭对话显示设置').click();
+  const backToChat = async () => {
+    await page.bringToFront();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
   const panel = (layout) => page.locator('aside[data-chat-layout="' + layout + '"]');
   const start = url + '/ai?session=a1';
   await page.goto(start);
@@ -70,8 +80,8 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await select('a1');
   await firstIs('a1-7');
   await settings();
-  await page.getByRole('slider', { name: '会话字号' }).press('End');
-  await close();
+  await editor.getByRole('slider', { name: '会话字号' }).press('End');
+  await backToChat();
   await firstIs('a1-7');
   assert.equal(await size('a1-7'), '24px');
   await row('a1-7')
@@ -113,8 +123,8 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await firstIs('a1-7');
   await page.getByTestId('ai-new-session-btn').waitFor();
   await settings();
-  await page.getByLabel('会话列表布局').selectOption('single');
-  await close();
+  await editor.getByLabel('会话列表布局').selectOption('single');
+  await backToChat();
   await button('会话列表').waitFor();
   await select('a2');
   await firstIs('a2-11');
@@ -127,8 +137,8 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await snap('global-wide');
   await page.setViewportSize({ width: 720, height: 840 });
   await settings();
-  await page.getByLabel('会话列表布局').selectOption('side');
-  await close();
+  await editor.getByLabel('会话列表布局').selectOption('side');
+  await backToChat();
   await page.getByTestId('ai-new-session-btn').waitFor();
   await firstIs('a1-7');
   // Simulate renderer output changing height without sending a turn.
@@ -187,15 +197,15 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await panel('right').waitFor();
   await firstIs('a1-13');
   await settings();
-  await page.getByLabel('书内对话显示模式').selectOption('split');
-  await page.getByRole('slider', { name: '分屏宽度' }).press('ArrowRight');
-  await close();
+  await editor.getByLabel('书内对话显示模式').selectOption('split');
+  await editor.getByRole('slider', { name: '分屏宽度' }).press('ArrowRight');
+  await backToChat();
   assert.equal((await panel('right').boundingBox()).width, 330);
   await snap('epub-right');
   await settings();
-  await page.getByLabel('面板位置').selectOption('bottom');
-  await page.getByRole('slider', { name: '分屏高度' }).press('ArrowRight');
-  await close();
+  await editor.getByLabel('面板位置').selectOption('bottom');
+  await editor.getByRole('slider', { name: '分屏高度' }).press('ArrowRight');
+  await backToChat();
   await firstIs('a1-13');
   assert.equal((await panel('bottom').boundingBox()).height, 410);
   await snap('epub-bottom');
@@ -225,8 +235,8 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await move('b1-9');
   await snap('pdf-bottom');
   await settings();
-  await page.getByLabel('书内对话显示模式').selectOption('popup');
-  await close();
+  await editor.getByLabel('书内对话显示模式').selectOption('popup');
+  await backToChat();
   await page.setViewportSize({ width: 390, height: 844 });
   await panel('popup').waitFor();
   await firstIs('b1-9');
@@ -240,6 +250,7 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   );
   assert(anchors.length >= 2);
   assert(!JSON.stringify(anchors).includes('对话内容'));
+  await editor.close();
   changeGeneration();
   await page.reload();
   await atEnd('a1');

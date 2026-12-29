@@ -43,7 +43,7 @@ Json _changes(Json fields, {bool shelf = false}) => _object({
 
 final _specs = <String, (String, Json)>{
   'bookshelf_organize': (
-    'Move a book by exact bookKey to folder name (create if missing), or ungroup. Library chat also supports rename (name, newName) or deleteEmpty. In a library chat use atomic=true for one coherent plan. Renames run first, then moves using final names, then deletion of folders emptied by the moves. Each book once. Omit atomic for separate confirmations.',
+    'Move a book by exact bookKey to a folder on its shelf (create if missing), or ungroup. Never combine books and comics in a new folder. Folder names must be unique across both shelves. Library chat also supports rename (name, newName) or deleteEmpty. In a library chat use atomic=true for one coherent plan. Renames run first, then moves using final names, then deletion of folders emptied by the moves. Each book once. Omit atomic for separate confirmations.',
     _changes({
       'action': _options('move ungroup rename deleteEmpty'),
       'bookKey': _text,
@@ -482,6 +482,14 @@ class _Proposal {
           groups.any((g) => !g.isDeleted && g.parentKey == key)) throw _invalid;
       final remove = action == 'deleteEmpty';
       final next = remove ? '' : _required(args['newName']);
+      if (group.shelf == null ||
+          !remove &&
+              groups.any((g) =>
+                  !g.isDeleted &&
+                  g.groupKey != key &&
+                  g.groupKey == SyncKeyBuilder.groupKey(id: 1, name: next))) {
+        throw _invalid;
+      }
       final members = db.db.select(
           'SELECT book_key,meta_hlc FROM books WHERE group_key=? ORDER BY book_key',
           [key]);
@@ -490,9 +498,13 @@ class _Proposal {
       return preview(
           remove ? '删除空文件夹' : '重命名文件夹',
           group.name,
-          remove ? '移除空文件夹' : '$next（涉及 ${members.length} 本书）',
-          [group.toJson(), members.map((r) => r.values.toList()).toList()],
-          (device) {
+          remove
+              ? (group.shelf == 'mixed' ? '移除空文件夹，同时影响书籍和漫画' : '移除空文件夹')
+              : '$next（${group.shelf == "mixed" ? "同时影响书籍和漫画，" : ""}涉及 ${members.length} 本书）',
+          [
+            group.toJson(),
+            members.map((r) => r.values.toList()).toList()
+          ], (device) {
         final result = TaxonomyRoutes.changeGroupInTxn(db, device, key, remove,
             {'hlc': group.hlc.encode(), if (!remove) 'name': next});
         if (result.statusCode != 200) throw _invalid;
@@ -501,7 +513,12 @@ class _Proposal {
     if (!['move', 'ungroup'].contains(action)) throw _invalid;
     only(action == 'move' ? 'action name bookKey' : 'action bookKey');
     final row = book(), b = row.record;
-    if (b.groupKey == key) throw _invalid;
+    if (b.groupKey == key ||
+        group != null &&
+            !group.isDeleted &&
+            !db.acceptsGroup(key, row.format)) {
+      throw _invalid;
+    }
     final from = groups
         .where((g) => g.groupKey == b.groupKey && !g.isDeleted)
         .firstOrNull;
@@ -510,7 +527,8 @@ class _Proposal {
       b.metaHlc.encode(),
       row.fileSha256,
       from?.hlc.encode(),
-      group?.isDeleted == true ? group!.hlc.encode() : group?.name ?? name
+      group?.isDeleted == true ? group!.hlc.encode() : group?.name ?? name,
+      FolderOrder.shelfOf(row.format),
     ], (device) {
       if (key != _root && (group == null || group.isDeleted)) {
         final now = _now();
@@ -518,6 +536,7 @@ class _Proposal {
             SyncGroupRecord(
                 groupKey: key,
                 name: name,
+                shelf: FolderOrder.shelfOf(row.format),
                 parentKey: _root,
                 isDeleted: false,
                 createTimeIso: now,

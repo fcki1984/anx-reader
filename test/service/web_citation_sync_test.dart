@@ -178,6 +178,54 @@ void main() {
     stdout.writeln(
         'PASS ${Platform.environment['ANX_CITATION_FIXTURE'] == null ? 'local fixture' : 'real server bundle'}: [159]..[162] survive native decoding, [606] valid, wrong edition and oversized or invalid evidence rejected');
   });
+  test('legacy caches recover a pin only for the same answer and service',
+      () async {
+    final meta = SyncMetaStore(dbPathOverride: '${dir.path}/selection.db');
+    addTearDown(meta.close);
+    final endpoint = '${'a' * 64}:openai';
+    final doc = {
+      ...history.toJson(),
+      'serviceId': 'one',
+      'model': 'same',
+      'modelChoice': {
+        'id': 'one',
+        'model': 'same',
+        'mode': 'explicit',
+        'endpoint': endpoint,
+      },
+    };
+    final remote = _History(AiChatHistoryEntry.fromSyncJson(doc));
+    final legacy = Map<String, dynamic>.of(doc)..remove('modelChoice');
+    for (final fields in <Map<String, dynamic>>[
+      {},
+      {'serviceId': 'another'},
+      {
+        'messages': [
+          ...legacy['messages'],
+          {
+            'type': 'human',
+            'content': {'type': 'text', 'content': 'new'}
+          },
+          {'type': 'ai', 'content': 'new answer'},
+        ]
+      },
+    ]) {
+      var local = AiChatHistoryEntry.fromSyncJson({...legacy, ...fields});
+      final versions = local.messageVersions;
+      await SyncOptionalModules.syncAiHistory(
+        client: remote,
+        metaStore: meta,
+        localDeviceId: 'old-phone',
+        localBookIdToKey: const {},
+        bookKeyToLocalId: const {},
+        readLocalHistory: () async => [local],
+        replaceLocalHistory: (entries) async => local = entries.single,
+      );
+      expect(local.messageVersions, versions);
+      expect(local.modelChoice?.endpoint, fields.isEmpty ? endpoint : null);
+    }
+  });
+
   test(
       'an old phone with a clipped copy recovers the rest on sync without duplicating the reply',
       () async {

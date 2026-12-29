@@ -96,9 +96,10 @@ try {
   await page.reload();
   await page.getByTestId('rt-row-' + first).waitFor();
   console.log('PASS trash keeps totals, hides unavailable book actions, restore recovers day detail');
-  const writes = [];
+  const writes = [], visits = [];
   page.on('request', (req) => {
     if (req.url().endsWith('/reading-time') && req.method() === 'POST') writes.push(req.postDataJSON());
+    if (req.url().endsWith('/opened') && req.method() === 'POST') visits.push(req.postDataJSON());
   });
   const reader = url + 'read/' + encodeURIComponent(book.bookKey);
   const ready = async () => {
@@ -170,6 +171,8 @@ try {
     });
   });
   const sent = writes.length;
+  assert.equal(visits.length, 2, 'one visit per successful primary reader');
+  const opened = visits.length;
   await page.goto(reader);
   await button('重试').waitFor();
   await delay(5500);
@@ -177,6 +180,7 @@ try {
   await page.getByTitle('返回书架').click();
   await page.getByText('shared', { exact: true }).first().waitFor();
   assert.equal(writes.length, sent);
+  assert.equal(visits.length, opened, 'a successful hidden preload is not a visit');
   assert.deepEqual(errors, []);
   console.log('PASS comic failed first page and successful preload for 5.5s, zero additional writes');
 } catch (e) {

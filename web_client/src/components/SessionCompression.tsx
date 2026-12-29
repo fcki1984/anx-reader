@@ -18,7 +18,7 @@ import {
 import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
 import { clearBranchSummary, compressBranch, summaryBoundary, visibleMessages } from '../api/context';
 import type { AiSession } from '../api/types';
-import { CompressionSettings, RecalledTurns } from './CompressionSettings';
+import { RecalledTurns } from './CompressionSettings';
 
 type Props = {
   session: AiSession;
@@ -283,9 +283,6 @@ function Panel({
             {boundary >= 0 || checkpoint ? '清除摘要' : '丢弃待保存结果'}
           </button>
         ))}
-      <fieldset className="min-w-0" disabled={busy}>
-        <CompressionSettings embedded />
-      </fieldset>
       <p>手动压缩会调用以上模型，可能产生费用。保留最近一轮和全部历史原文，重新生成时只用当前分支原文。</p>
       {!canCompress(messages) && <p>没有可压缩的完整早期问答。</p>}
       {error && <p role="alert">{error}</p>}

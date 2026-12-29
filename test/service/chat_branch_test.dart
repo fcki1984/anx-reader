@@ -70,6 +70,8 @@ void main() {
     Prefs().selectedAiService = model.id;
     Prefs().autoChatTitles = false;
     Prefs().enabledAiToolIds = [];
+    // The identical-message fixture checks byte-for-byte plain replies.
+    Prefs().useReadingSkills = false;
     ref = _Ref();
     addTearDown(ref.container.dispose);
     await ref.read(aiChatProvider.future);

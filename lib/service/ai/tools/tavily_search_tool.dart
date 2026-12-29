@@ -79,6 +79,16 @@ class TavilySettings {
           (cloudScope == CloudServiceProfile.scope('search') &&
               CloudServiceProfile.available('search')));
 
+  // Check again when a queued turn starts and before each delegated lookup.
+  bool get isCurrent {
+    final current = load();
+    return enabled &&
+        current.available &&
+        current.cloudScope == cloudScope &&
+        current.url == url &&
+        current.apiKey == apiKey;
+  }
+
   Future<bool> save() async {
     final old = load();
     if (old.cloudScope != cloudScope) return false;
@@ -162,14 +172,7 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
   @override
   JsonMap parseInput(JsonMap json) => json;
 
-  bool get _hasPermission {
-    final current = TavilySettings.load();
-    return current.available &&
-        current.cloudScope == _config.cloudScope &&
-        current.url == _config.url &&
-        current.apiKey == _config.apiKey &&
-        _config.enabled;
-  }
+  bool get _hasPermission => _config.isCurrent;
 
   @override
   Future<JsonMap> run(JsonMap input) async {

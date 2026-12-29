@@ -83,6 +83,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const semantic = useSemanticIndex();
   const [encoder, setEncoder] = useState('');
   const byMeaning = scope === 'semantic';
+  const exact = byMeaning || scope === 'passages';
   const unavailable = byMeaning && (!encoder || encoder !== semantic.ready?.key);
   const [page, setPage] = useState(0);
   const [preview, setPreview] = useState<SearchHit>();
@@ -142,17 +143,28 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
         {
           q: term,
           scope: byMeaning ? 'passages' : scope,
-          semanticModel: byMeaning ? encoder : undefined,
+          exact: exact || undefined,
           offset: page * PAGE_SIZE,
           limit: PAGE_SIZE,
         },
         signal,
       ),
-    enabled: ready && !unavailable,
+    enabled: ready,
     gcTime: 0,
     networkMode: 'always',
     retry: false,
-    refetchInterval: (q) => (!byMeaning && q.state.data?.status.indexing && !q.state.error ? 1100 : false),
+    refetchInterval: (q) => (q.state.data?.status.indexing && !q.state.error ? 1100 : false),
+  });
+  // Keep the inexpensive literal search independent of the model. A failed
+  // or incomplete semantic index must not hide direct matches or their CFIs.
+  const related = useQuery({
+    queryKey: ['globalSearch', 'related', term, encoder],
+    queryFn: ({ signal }) =>
+      api.searchLibrary({ q: term, scope: 'passages', semanticModel: encoder, limit: 20 }, signal),
+    enabled: byMeaning && ready && !unavailable && !page,
+    gcTime: 0,
+    networkMode: 'always',
+    retry: false,
   });
   const [rangeLimit, setRangeLimit] = useState(40);
   const status = ready && !rebuild.isPending ? search.data?.status : progress.data;
@@ -171,7 +183,23 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const selectedRange = selectedPdf?.ranges.find(
     ([first, last]) => pdfPage && pdfPage.page >= first && pdfPage.page <= last,
   );
-  const hits = !unavailable && ready && !search.isError ? (search.data?.hits ?? []) : [];
+  // Deployments predating the exact flag may return scattered words.
+  // Never present such results as literal matches.
+  const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
+  const needle = normalize(term);
+  const direct = ready && !search.isError
+    ? (search.data?.hits ?? []).filter((hit) => !exact ||
+        normalize(hit.preview || Object.values(hit.snippet).join('')).includes(needle))
+    : [];
+  const similar = byMeaning && !page && ready && !unavailable && !related.isError
+    ? (related.data?.hits ?? []).filter((hit) => {
+        const body = hit.preview?.replace(/\s+/g, ' ').trim();
+        return !body || !direct.some((exact) =>
+          hit.bookKey === exact.bookKey && hit.fileSha256 === exact.fileSha256 &&
+          exact.preview?.replace(/\s+/g, ' ').includes(body));
+      })
+    : [];
+  const hits = [...direct, ...similar];
   const active = hits.find(
     (h) =>
       h.entityType === preview?.entityType &&
@@ -180,7 +208,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
       h.locator === preview.locator &&
       h.preview === preview.preview,
   );
-  const epub = !byMeaning && active?.entityType === 'passage' && active.format?.toLowerCase() === 'epub';
+  const epub = active?.entityType === 'passage' && direct.includes(active) && active.format?.toLowerCase() === 'epub';
   const context = useQuery({
     queryKey: ['globalSearch', 'epub', active?.bookKey, active?.fileSha256, active?.entityKey, term],
     queryFn: ({ signal }) => api.previewSearchEpub(active!, term, signal),
@@ -197,8 +225,8 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const partial =
     status?.indexing ||
     status?.indexError ||
-    (status?.metadataPending && scope !== 'passages') ||
-    ((scope === 'all' || scope === 'passages') &&
+    (status?.metadataPending && scope !== 'passages' && !byMeaning) ||
+    ((scope === 'all' || scope === 'passages' || byMeaning) &&
       status &&
       (status.indexedBooks < status.totalBooks || !!status.limitedBooks || !!status.pdfGapBooks));
   const pending = rebuild.isPending || status?.indexing;
@@ -250,7 +278,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               className="p-2 text-sm"
-              disabled={!query.trim() || unavailable}
+              disabled={!query.trim()}
               onClick={() => setTerm(query.trim())}
             >
               搜索
@@ -310,15 +338,15 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           {byMeaning && (
             <p className="text-xs">
               {unavailable
-                ? '模型或索引已变化，请重新选择或切回关键词。'
-                : `${semantic.ready?.title} · ${semantic.ready?.readyBooks}/${semantic.status?.books} 本就绪，按语义相关度显示前 20 段。`}
+                ? '模型或索引已变化，仍可查看云库精确匹配。'
+                : `${semantic.ready?.title} · ${semantic.ready?.readyBooks}/${semantic.status?.books} 本可查相关段落，最多显示 20 段。`}
             </p>
           )}
           {!byMeaning && (
             <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--anx-on-surface-variant)]">
               <span role="status">
                 {status
-                  ? '关键词正文 ' +
+                  ? '云库正文 ' +
                     status.indexedBooks +
                     '/' +
                     status.totalBooks +
@@ -371,17 +399,15 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           hidden={showGaps || (!!preview && !search.isError)}
           className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 text-sm [overflow-wrap:anywhere]"
         >
-          {unavailable ? (
-            <p className="p-3">请在管理语义索引中检查本地模型。</p>
-          ) : byMeaning && !ready ? (
+          {byMeaning && !ready ? (
             <p className="p-3">输入问题，按回车或点击搜索。</p>
           ) : !query.trim() ? (
             <p className="p-6 text-center opacity-75">输入关键词查找当前云库。首次搜索会在后台整理正文。</p>
           ) : !ready || search.isLoading ? (
             <p className="p-5 text-center">正在查找…</p>
-          ) : search.isError ? (
+          ) : search.isError && !similar.length ? (
             <div role="alert" className="p-5 text-center">
-              {byMeaning ? '语义检索不可用，请检查模型和索引或改用关键词。' : '暂时无法搜索。'}
+              暂时无法搜索。
               <button
                 className="p-2 underline"
                 onClick={() => {
@@ -394,7 +420,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             </div>
           ) : (
             <>
-              {!byMeaning && partial && (
+              {partial && (
                 <p className="pb-2 text-xs opacity-80">
                   当前只显示已索引的结果。
                   {pending
@@ -404,14 +430,26 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                       : '可检查原件、文字层或重建索引。'}
                 </p>
               )}
-              {hits.length === 0 && (
-                <p className="p-5 text-center">{partial ? '已索引内容中暂无匹配。' : '未找到匹配结果。'}</p>
+              {exact && (
+                <h3 className="py-2 font-semibold">
+                  精确匹配{status && ` · 云库已索引 ${status.indexedBooks}/${status.totalBooks} 本`}
+                </h3>
+              )}
+              {search.isError && (
+                <p role="alert">无法查找精确匹配。
+                  <button className="p-2 underline" onClick={() => void search.refetch()}>重试</button>
+                </p>
+              )}
+              {!search.isError && direct.length === 0 && (
+                <p className="p-5 text-center">{byMeaning ? '已查正文中没有精确匹配。' :
+                  partial ? '已索引内容中暂无匹配。' : '未找到匹配结果。'}</p>
               )}
               {hits.map((h, i) => {
                 const [Icon, label] = BADGES[h.entityType];
                 return (
+                  <div key={h.entityType + h.entityKey}>
+                    {byMeaning && i === direct.length && <h3 className="py-2 font-semibold">相关段落</h3>}
                   <button
-                    key={h.entityType + h.entityKey}
                     type="button"
                     data-testid={'global-search-hit-' + i}
                     onClick={() => setPreview(h)}
@@ -443,14 +481,25 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                       {h.snippet.post}
                     </span>
                   </button>
+                  </div>
                 );
               })}
+              {byMeaning && !page && !unavailable && !similar.length && (
+                <div className="py-2">
+                  <h3 className="py-2 font-semibold">相关段落</h3>
+                  {related.isError ? (
+                    <p role="alert">无法查找相关段落。
+                      <button className="p-2 underline" onClick={() => void related.refetch()}>重试</button>
+                    </p>
+                  ) : related.isLoading ? '正在查找相关段落…' : '没有更多相关段落。'}
+                </div>
+              )}
               {(page > 0 || search.data?.hasMore) && (
                 <footer className="flex items-center justify-center gap-4">
                   <button disabled={!page} className="p-2 disabled:opacity-40" onClick={() => changePage(-1)}>
                     上一页
                   </button>
-                  第 {page + 1} 页
+                  {byMeaning && '精确匹配 · '}第 {page + 1} 页
                   <button
                     disabled={!search.data?.hasMore}
                     className="p-2 disabled:opacity-40"
@@ -636,7 +685,11 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                   className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
                   onClick={() => {
                     onClose();
-                    navigate(link);
+                    // Related text comes from the book, so pass it only in
+                    // navigation state, without adding it to a request URL.
+                    const quote = active.format?.toLowerCase() === 'pdf' && similar.includes(active)
+                      ? active.preview?.trim().split(/\n/)[0]?.slice(0, 100) : undefined;
+                    navigate(link, quote ? { state: { pdfSearchQuote: quote } } : undefined);
                   }}
                 >
                   {active.entityType === 'ai_session'
