@@ -28,7 +28,8 @@ void main() {
     file = await File('${dir.path}/test.pdf').writeAsBytes(pdfFixture());
   });
   tearDown(() => dir.delete(recursive: true));
-  test('Chinese CID text keeps physical pages; edits override, crops append',
+  test(
+      'PDF corrections replace whole pages and keep crops separate on the same page',
       () async {
     Future<List<ExtractedPassage>> read(Map<int, String> edits) =>
         BookTextExtractor.extractFile(
@@ -42,11 +43,21 @@ void main() {
     expect(initial.first.sectionTotal, 3);
     expect((await read({2: ' '})).first.body, contains('中文检索第三节'));
     final edited = await read({1: '扫描封面', 2: '订正', 3: '局部'});
-    expect(edited.map((item) => item.locator),
-        ['epubcfi(/6/2)', 'epubcfi(/6/4)', 'epubcfi(/6/6)']);
+    // The native text and the crop are independently searchable. Their
+    // shared locator still points to page 3, not to an extra physical page.
+    expect(edited.map((item) => item.locator), [
+      'epubcfi(/6/2)',
+      'epubcfi(/6/4)',
+      'epubcfi(/6/6)',
+      'epubcfi(/6/6)',
+    ]);
+    expect(edited.map((item) => item.sectionIndex), [0, 1, 2, 2]);
+    expect(edited.map((item) => item.sectionTotal), everyElement(3));
+    expect(edited.first.body, '扫描封面');
     expect(edited[1].body, '订正');
-    expect(edited.last.body, contains('LOCAL READER'));
-    expect(edited.last.body, contains('局部'));
+    expect(edited[2].body, initial.last.body);
+    expect(edited[2].body, contains('LOCAL READER'));
+    expect(edited.last.body, '局部');
   }, skip: available ? false : 'Install poppler-utils and poppler-data');
   test('local OCR only receives the crop and maps coordinates back to the page',
       () async {
