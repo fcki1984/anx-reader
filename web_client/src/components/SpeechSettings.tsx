@@ -1,7 +1,8 @@
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { onReaderStateChange } from '../reader/readerState';
 import { SpeechVoicePicker } from '../reader/SpeechVoicePicker';
-import { browserVoice, saveBrowserVoice, SpeechPreview } from '../reader/TtsControlBar';
+import { browserVoice, saveBrowserVoice, SpeechPreview, systemVoiceKey } from '../reader/TtsControlBar';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { Volume2 } from 'lucide-react';
 import type { TtsServiceConfig } from '../api/types';
@@ -23,7 +24,12 @@ export function SpeechSettings({
   save: (draft: TtsServiceConfig) => Promise<void>;
   busy: boolean;
 }) {
-  const [systemVoice, setSystemVoice] = useState(browserVoice);
+  const [savedVoice, setSavedVoice] = useState(browserVoice);
+  const [voiceDraft, setSystemVoice] = useState<string>();
+  const systemVoice = voiceDraft ?? savedVoice;
+  useEffect(() => onReaderStateChange((keys) => {
+    if (keys.includes(systemVoiceKey())) setSavedVoice(browserVoice());
+  }), []);
   const [changes, setDraft] = useState<TtsServiceConfig>();
   const draft = changes ?? initial;
   const narration = useSharedPreferences('narration');
@@ -47,7 +53,11 @@ export function SpeechSettings({
         const apiKey = !hasSecret ? '' : draft.engine === 'aliyun' ? JSON.stringify(secrets) : secrets.apiKey;
         try {
           await save({ ...draft, speed, apiKey });
-          if (!online) saveBrowserVoice(systemVoice);
+          if (!online && voiceDraft !== undefined) {
+            saveBrowserVoice(voiceDraft);
+            setSavedVoice(voiceDraft);
+            setSystemVoice(undefined);
+          }
           setSecrets({});
           setDraft(undefined);
           if (rate !== undefined) {
@@ -187,7 +197,7 @@ export function SpeechSettings({
           <p>开始在线朗读时，当前朗读内容会发送至所选服务。</p>
         </>
       ) : (
-        <p>系统音色只保存在当前浏览器。在线音色可能需要联网。</p>
+        <p>系统音色随云库保存。设备缺少所选音色时会暂用系统默认音色，不改变云库选择。</p>
       )}
       <div>
         {online ? '在线音色' : '系统音色'}

@@ -1,0 +1,611 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { UseQueryResult } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api, libraryStorageKey } from '../api/client';
+import { bindCloudState, cloudState, resetCloudState, snapshotReceiver } from '../api/cloudState';
+import {
+  cancelCompression,
+  compressionDefaults,
+  compressionOptions,
+  compressionPaused,
+  compressionTurn,
+  preparedSummary,
+  recalledTurns,
+  resetSessionCompression,
+  saveCompression,
+} from '../api/compaction';
+import { useChatModel } from '../api/chatModel';
+import { conversationTools } from '../api/conversationTools';
+import {
+  finishMerge,
+  forgetMemories,
+  lastUsed,
+  localMemory,
+  memoryReport,
+  memorySettings,
+  mergeReceipt,
+  pendingMerges,
+  recordLastUse,
+  reportMemory,
+  saveLocalMemory,
+  saveMemorySettings,
+  usedEdition,
+} from '../api/personalMemory';
+import { sceneEnabled, sceneLabels, setSceneEnabled } from '../api/scenePermissions';
+import {
+  aiTabChoice,
+  forgetSessionSettings,
+  rememberAiTab,
+  rememberChat,
+  resumeChat,
+} from '../api/sessionChoice';
+import { enableSkill, enabledSkills, previousDraft, savePrevious } from '../api/skillSelection';
+import type { AiScene, AiSession, CloudServicesConfig } from '../api/types';
+import { useChatDisplay } from '../components/ChatDisplay';
+import { MessageInputSetting } from '../components/MessageInput';
+import { ToolDefaults, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
+import { assistanceOptions } from '../components/TurnAssistance';
+import { useAiSettings } from '../components/useAiSettings';
+import { useChatScroll } from '../components/useChatScroll';
+
+const session: AiSession = {
+  id: 's',
+  bookKey: 'book',
+  revision: 3,
+  title: '上一问',
+  scope: 'whole_book',
+  messages: [
+    { id: 'q', role: 'user', content: 'original question' },
+    { id: 'a', role: 'assistant', content: 'original answer' },
+  ],
+};
+const config = {
+  ai: {
+    activeProviderId: 'site',
+    providers: [
+      {
+        id: 'site',
+        name: '合成',
+        model: 'main',
+        models: ['second', 'agent'],
+        baseUrl: 'https://test.invalid',
+        protocol: 'openai',
+        apiKey: 'never-copy-me',
+      },
+    ],
+  },
+  search: { baseUrl: 'https://search.invalid' },
+} as CloudServicesConfig;
+const route = '["site","agent","https://test.invalid","openai"]';
+const book = { bookKey: 'extra', fileSha256: 'f'.repeat(64), annotations: true, passages: true };
+const skillRevision = 'a'.repeat(64);
+const cloud: Record<string, string> = {};
+const requests: Record<string, unknown>[] = [];
+let device = '';
+let host: HTMLElement;
+let root: ReturnType<typeof createRoot>;
+
+async function open(id: string) {
+  if (device) {
+    act(() => root.unmount());
+    await cloudState.flush();
+    cancelCompression();
+    resetCloudState();
+    localStorage.clear();
+    sessionStorage.clear();
+  }
+  device = id;
+  bindCloudState(await api.me(), cloud, async (edits) => {
+    for (const { key, value } of edits) {
+      if (value === null) delete cloud[key];
+      else cloud[key] = value;
+    }
+    return Object.fromEntries(edits.map(({ key, value }) => [key, value]));
+  });
+  host = document.createElement('main');
+  root = createRoot(host);
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/auth/me')
+      return Response.json({ deviceId: device, libraryId: 'library', generation: 'generation' });
+    if (path !== '/api/ai/chat/stream') throw Error('unexpected request ' + path);
+    requests.push(JSON.parse(String(init?.body)));
+    const n = requests.length;
+    return new Response(
+      'event: done\ndata: ' +
+        JSON.stringify({
+          messageId: 'answer-' + n,
+          revision: 3 + n,
+          text: 'synthetic',
+        }) +
+        '\n\n',
+    );
+  });
+  await open('A');
+});
+afterEach(() => {
+  act(() => root.unmount());
+  device = '';
+  resetCloudState();
+  cancelCompression();
+  for (const key of Object.keys(cloud)) delete cloud[key];
+  requests.length = 0;
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('reloads all default grants and scene switches, layout and keyboard from the same cloud library', async () => {
+  let display!: ReturnType<typeof useChatDisplay>;
+  function Panel() {
+    display = useChatDisplay();
+    return (
+      <>
+        <ToolDefaults />
+        <ToolDefaults skills />
+        <MessageInputSetting />
+      </>
+    );
+  }
+  const selects = () => [...host.querySelectorAll('select')];
+  const enter = () => host.querySelector<HTMLInputElement>('[aria-label="回车发送"]')!;
+  localStorage.setItem(libraryStorageKey('tool-defaults-v1'), '{"calculator":true}');
+  localStorage.setItem(libraryStorageKey('localChatScene.enterSendsMessage'), 'true');
+  act(() => root.render(<Panel />));
+  expect(enter().checked).toBe(false);
+  expect(selects()).toHaveLength(26);
+  expect(selects().every((s) => s.value === 'ask')).toBe(true);
+  for (const select of selects()) {
+    act(() => {
+      select.value = select.options.length === 2 ? 'off' : 'on';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  const scenes = Object.keys(sceneLabels) as AiScene[];
+  const layout = {
+    font: 20,
+    mode: 'split',
+    edge: 'bottom',
+    width: 540,
+    height: 630,
+    sessions: 'single',
+  } as const;
+  act(() => {
+    for (const scene of scenes) setSceneEnabled(scene, false);
+    enter().click();
+    display.update(layout);
+  });
+  await open('B');
+  act(() => root.render(<Panel />));
+  expect(display.values).toEqual(layout);
+  expect(enter().checked).toBe(true);
+  expect(selects().filter((s) => s.value === 'on')).toHaveLength(25);
+  expect(
+    selects()
+      .find((s) => s.value === 'off')
+      ?.getAttribute('aria-label'),
+  ).toBe('联网搜索默认权限');
+  expect(scenes.map(sceneEnabled)).toEqual([false, false, false, false, false]);
+  act(() => {
+    expect(
+      snapshotReceiver()({
+        'localChatScene.enterSendsMessage': 'false',
+        'chat.display': JSON.stringify({ ...layout, font: 13 }),
+        'ai-scene-off-v1.chat': null,
+      }),
+    ).toBe(true);
+  });
+  expect(display.values.font).toBe(13);
+  expect(enter().checked).toBe(false);
+  expect(sceneEnabled('chat')).toBe(true);
+  expect(sceneEnabled('inline')).toBe(false);
+});
+
+it('pins the first submission to its newly assigned session until the model request starts', async () => {
+  let model!: ReturnType<typeof useChatModel>;
+  function Chat() {
+    model = useChatModel(null, { data: config } as UseQueryResult<CloudServicesConfig>, () => {});
+    return null;
+  }
+  act(() => root.render(<Chat />));
+  act(() => model.choose('["site","second"]'));
+  const submitting = model;
+  act(() => submitting.remember('created'));
+  expect(submitting.current()).toBe(true);
+  await cloudState.flush();
+  act(() => {
+    expect(snapshotReceiver()({ 'chat-choice-v1.created': JSON.stringify({ model: null }) })).toBe(true);
+  });
+  expect(submitting.current()).toBe(false);
+});
+
+it('restores per-session model and permissions, sending one-off material exactly once', async () => {
+  let permissions!: ToolPermissions;
+  let model!: ReturnType<typeof useChatModel>;
+  function Chat({
+    active = session,
+    services = config,
+  }: {
+    active?: AiSession;
+    services?: CloudServicesConfig;
+  }) {
+    permissions = useToolPermissions(active.id, { book: true });
+    model = useChatModel(
+      active,
+      {
+        data: services,
+        refetch: async () => ({ data: services, isSuccess: true }),
+      } as UseQueryResult<CloudServicesConfig>,
+      () => {},
+    );
+    return permissions.controls;
+  }
+  const send = async () => {
+    const tools = conversationTools(permissions.options, config);
+    if (typeof tools === 'string') throw Error(tools);
+    await api.streamAiChat(
+      {
+        ...tools,
+        ...model.request,
+        sessionId: 's',
+        revision: 3,
+        messages: [{ role: 'user', content: 'request' }],
+      },
+      {},
+    );
+  };
+  act(() => root.render(<Chat />));
+  act(() => {
+    enableSkill('wanted', skillRevision);
+    enableSkill('other', skillRevision);
+    model.choose('["site","second"]');
+    model.chooseScope('notes');
+    permissions.change({
+      ...permissions.options,
+      grants: ['calculator', 'personal_memory'],
+      webSearch: config.search!.baseUrl,
+      webAgent: route,
+      bookAgent: 'direct',
+      searchBook: true,
+      semanticModel: 'e5',
+      searchNotes: true,
+      useSkills: true,
+      skillIds: ['wanted'],
+      memoryAgent: 'off',
+      webTrail: 'one-search',
+      memory: { id: '7', text: 'attached once' },
+      otherBooks: [book],
+      otherBookAgent: route,
+      discussionGrant: 'book',
+      replyGrant: 'book',
+    });
+  });
+  await send();
+  expect(requests[0]).toMatchObject({
+    memory: { id: '7', text: 'attached once' },
+    otherBooks: [book],
+    discussionGrant: 'book',
+    replyGrant: 'book',
+  });
+  await open('B');
+  act(() => root.render(<Chat />));
+  expect(model.scope).toBe('notes');
+  expect(await model.verify()).toBe(true);
+  expect(permissions.options.memoryAgent).toBe('off');
+  expect(lastUsed('s', 'answer-1')).toEqual(['7']);
+  expect(usedEdition('s', 'answer-1', 'extra')).toBe(book.fileSha256);
+  expect(JSON.stringify(cloud)).not.toMatch(/attached once|one-search|never-copy-me|original answer/);
+  await send();
+  expect(requests[1]).toMatchObject({
+    providerId: 'site',
+    model: 'second',
+    webSearch: 'https://search.invalid',
+    webAgent: '["site","agent"]',
+    webTarget: '["https://test.invalid","openai"]',
+    searchNotes: true,
+    searchBook: true,
+    semanticModel: 'e5',
+    grants: ['calculator', 'personal_memory'],
+    customSkills: { wanted: skillRevision },
+  });
+  for (const field of ['memory', 'otherBooks', 'otherBookAgent', 'discussionGrant', 'replyGrant'])
+    expect(requests[1]).not.toHaveProperty(field);
+  expect(requests[1].webTrail).toMatch(/^[a-f0-9]{32}$/);
+  expect(requests[1].webTrail).not.toBe(requests[0].webTrail);
+  expect(lastUsed('s', 'answer-2')).toEqual([]);
+  expect(lastUsed('s', 'answer-1')).toEqual(['7']);
+  await cloudState.flush();
+  act(() => {
+    expect(snapshotReceiver()({ 'tool-defaults-v1': '{"calculator":false,"search_web":false}' })).toBe(true);
+  });
+  expect(permissions.options.grants).toEqual(['personal_memory']);
+  expect(permissions.options.webSearch).toBeUndefined();
+  act(() => root.render(<Chat active={{ ...session, id: 'elsewhere' }} />));
+  expect(permissions.options.grants).toEqual([]);
+  expect(permissions.options.useSkills).toBe(false);
+  expect(model.value).toBe('');
+  expect(model.scope).toBeUndefined();
+  act(() =>
+    root.render(
+      <Chat
+        services={{
+          ...config,
+          ai: {
+            ...config.ai,
+            providers: [{ ...config.ai.providers[0], baseUrl: 'https://changed.invalid' }],
+          },
+        }}
+      />,
+    ),
+  );
+  expect(model.modelIssue).toContain('地址或协议已变化');
+  expect(await model.verify()).toBe(false);
+  act(() =>
+    root.render(
+      <Chat
+        active={{
+          ...session,
+          modelSelection: 'scene',
+          messages: [...session.messages, { role: 'assistant', id: 'latest', content: 'server' }],
+        }}
+      />,
+    ),
+  );
+  expect(model.value).toBe('');
+  expect(model.scope).toBeUndefined();
+  saveLocalMemory('7');
+  expect(lastUsed('s', 'answer-1')).toEqual([]);
+  expect(usedEdition('s', 'answer-1', 'extra')).toBe(book.fileSha256);
+});
+
+it('merges edits to different fields and restores title, suggestions, extraction and compression settings', async () => {
+  const assistanceKey = libraryStorageKey('turn-assistance-v1');
+  let form!: ReturnType<typeof useAiSettings<ReturnType<typeof assistanceOptions>>>;
+  function Panel() {
+    form = useAiSettings(assistanceKey, assistanceOptions);
+    return null;
+  }
+  act(() => root.render(<Panel />));
+  act(() => form.set({ ...form.values, followUp: 'inline' }));
+  const title = { title: '["site","agent"]', titleTarget: '["https://test.invalid","openai"]' };
+  act(() => {
+    expect(snapshotReceiver()({ 'turn-assistance-v1': JSON.stringify(title) })).toBe(true);
+  });
+  expect(form.values).toMatchObject({ ...title, followUp: 'inline' });
+  cloudState.setItem(assistanceKey, JSON.stringify(form.merge(form.values)));
+  const extraction = { enabled: true, route, rules: 'limit to stated preferences', effort: 'low' };
+  saveMemorySettings(extraction);
+  const policy = {
+    ...compressionDefaults,
+    enabled: true,
+    route: title.title,
+    target: title.titleTarget,
+    effort: 'high',
+    trigger: 80,
+    release: 33,
+    recent: 2,
+    output: 1024,
+    material: 4000,
+    batch: 3,
+    retries: 1,
+    timeout: 60,
+    concurrency: 2,
+    recall: true,
+    template: 'synthetic rule',
+  };
+  saveCompression(policy);
+  resetSessionCompression('other', true);
+  const compress = vi.spyOn(api, 'compressAiContext').mockResolvedValue({
+    ok: true,
+    throughId: 'a',
+    summary: 'ready for this branch',
+  });
+  const active = {
+    ...session,
+    revision: 6,
+    messages: [...session.messages, { role: 'assistant' as const, id: 'later', content: 'next answer' }],
+  };
+  compressionTurn('s', {}, 4).done({ revision: 6, messageId: 'later', recalled: [['q', 'a']] });
+  await vi.waitFor(() => expect(preparedSummary(active)).toBeDefined());
+  await open('B');
+  expect(assistanceOptions()).toMatchObject({ ...title, followUp: 'inline' });
+  expect(memorySettings()).toEqual(extraction);
+  expect(compressionOptions()).toEqual(policy);
+  expect(compressionPaused('other')).toBe(true);
+  expect(compressionPaused('s')).toBe(false);
+  expect(compress).toHaveBeenCalledOnce();
+  expect(preparedSummary(active)).toEqual({ throughId: 'a', text: 'ready for this branch' });
+  expect(preparedSummary(active, 1)).toBeUndefined();
+  expect(preparedSummary({ ...active, revision: 7 })).toBeUndefined();
+  expect(preparedSummary({ ...active, id: 'other' })).toBeUndefined();
+  expect(recalledTurns('s', active.messages)).toHaveLength(1);
+  expect(recalledTurns('other', active.messages)).toHaveLength(0);
+  expect(JSON.stringify(cloud)).not.toMatch(/original question|next answer/);
+  resetSessionCompression('s', true);
+  await open('C');
+  expect(compressionPaused('s')).toBe(true);
+  expect(preparedSummary(active)).toBeUndefined();
+  expect(compress).toHaveBeenCalledOnce();
+});
+
+it('keeps merge recovery, skill revisions, memory usage and explicit session choices across browsers', async () => {
+  const items = ['1', '2'].map((id) => ({
+    id,
+    revision: 'r' + id,
+    data: { text: 'memory ' + id, tags: [] },
+  }));
+  const prior = { name: '旧版本', body: 'old body' };
+  savePrevious('skills', 's', 'revision', prior);
+  savePrevious('roles', 'r', 'revision', prior);
+  enableSkill('s', skillRevision);
+  saveLocalMemory('1', { paused: true, source: 'source' });
+  reportMemory('s', { ids: ['2'], usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } });
+  const merge = mergeReceipt(items, { source: '手动合并' });
+  rememberAiTab('s', 'book');
+  rememberChat('book', 's');
+  await open('B');
+  expect(aiTabChoice()).toEqual({ id: 's', bookKey: 'book' });
+  expect(resumeChat('book', [{ ...session, id: 'other', updatedAtMs: 42 }, session])).toEqual(session);
+  expect(previousDraft('roles', 'r', 'revision')).toEqual(prior);
+  expect(previousDraft('skills', 's', 'revision')).toEqual(prior);
+  expect(previousDraft('skills', 's', 'different')).toBeUndefined();
+  expect(enabledSkills()).toEqual({ s: skillRevision });
+  expect(localMemory('1')).toEqual({ paused: true, source: 'source' });
+  expect(localMemory('2')).toMatchObject({ automatic: true, session: 's' });
+  expect(memoryReport()).toMatchObject({ calls: 1, inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 });
+  expect(pendingMerges()).toEqual([{ key: merge.key, originals: merge.receipt.originals }]);
+  expect(Object.keys(cloud).filter((key) => key.startsWith('pending-personal-merge.'))).toHaveLength(1);
+  await expect(
+    api.streamAiChat(
+      {
+        sessionId: 's',
+        messages: [{ role: 'user', content: 'question' }],
+        memory: { id: '1', text: 'paused' },
+      },
+      {},
+    ),
+  ).rejects.toThrow('暂停');
+  expect(requests).toHaveLength(0);
+  finishMerge('combined', merge, { '1': 'next1', '2': 'next2' });
+  rememberChat('book', '');
+  rememberAiTab('', 'book');
+  enableSkill('s');
+  savePrevious('roles', 'r');
+  await open('C');
+  expect(resumeChat('book', [session])).toBeUndefined();
+  expect(aiTabChoice()).toEqual({ id: '', bookKey: 'book' });
+  expect(pendingMerges()).toEqual([]);
+  expect(enabledSkills()).toEqual({});
+  expect(previousDraft('roles', 'r', 'revision')).toBeUndefined();
+  expect(localMemory('combined').originals?.[0]).toMatchObject({
+    id: '1',
+    revision: 'next1',
+    local: { paused: true, source: 'source' },
+  });
+  expect(localMemory('1')).toEqual({});
+  expect(memoryReport().calls).toBe(1);
+  expect(requests).toHaveLength(0);
+});
+
+it('restores a relative scroll anchor only on its branch and leaves newer positions intact on close', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const top = this.dataset.chatRow ? 80 - this.parentElement!.parentElement!.scrollTop : 0;
+    return { top, bottom: top + 120, height: 120 } as DOMRect;
+  });
+  function View({ tip }: { tip: number }) {
+    const scroll = useChatScroll('s', tip, false);
+    return (
+      <div ref={scroll.viewport}>
+        <div ref={scroll.content}>
+          <div data-chat-row="answer">original answer</div>
+        </div>
+      </div>
+    );
+  }
+  const viewport = () => host.firstElementChild as HTMLElement;
+  act(() => root.render(<View tip={1} />));
+  act(() => {
+    viewport().scrollTop = 110;
+    viewport().dispatchEvent(new Event('scroll'));
+    vi.advanceTimersByTime(180);
+  });
+  await cloudState.flush();
+  const key = 'chat.position.["s",1]';
+  expect(JSON.parse(cloud[key])).toEqual({ id: 'answer', fraction: 0.25 });
+  await open('B');
+  act(() => root.render(<View tip={1} />));
+  expect(viewport().scrollTop).toBe(110);
+  act(() => root.render(<View tip={2} />));
+  expect(viewport().scrollTop).toBe(1000);
+  act(() => root.render(<View tip={1} />));
+  expect(viewport().scrollTop).toBe(110);
+  const newer = JSON.stringify({ id: 'answer', fraction: 0.5 });
+  act(() => {
+    viewport().scrollTop = 145;
+    viewport().dispatchEvent(new Event('scroll'));
+    expect(snapshotReceiver()({ [key]: newer })).toBe(true);
+  });
+  act(() => root.render(null));
+  expect(cloudState.getItem(libraryStorageKey(key))).toEqual(newer);
+});
+
+it('drops deleted session settings, material receipts and pending scroll without touching another thread', async () => {
+  const keys = (session: string) => [
+    'chat-choice-v1.' + session,
+    'chat-tools-v1.' + session,
+    'localChatPins.' + session,
+    'autoCompact-result-v1.' + session,
+    'autoCompact-session-v1.' + session,
+    'chat.position.' + JSON.stringify([session, 2]),
+    'personal-memory-last.' + session,
+    'chat-materials-v1.' + JSON.stringify([session, 'a']),
+  ];
+  for (const id of ['s', 's.2']) {
+    for (const name of keys(id)) cloudState.setItem(libraryStorageKey(name), '{}');
+    rememberChat('book-' + id, id);
+  }
+  rememberAiTab('s', 'book-s');
+  saveLocalMemory('memory', { source: '个人记忆', session: 's' });
+  await open('B');
+  forgetSessionSettings(['s']);
+  await open('C');
+  for (const name of keys('s')) expect(cloud).not.toHaveProperty([name]);
+  for (const name of keys('s.2')) expect(cloud[name]).toBe('{}');
+  expect(aiTabChoice()).toEqual({ id: '', bookKey: 'book-s' });
+  expect(resumeChat('book-s', [{ ...session, bookKey: 'book-s' }])).toBeUndefined();
+  expect(resumeChat('book-s.2', [{ ...session, id: 's.2', bookKey: 'book-s.2' }])?.id).toBe('s.2');
+  expect(localMemory('memory').source).toBe('个人记忆');
+});
+
+it('removes forgotten memory references from prior turns and unfinished recovery, retaining other materials', async () => {
+  const originals = ['7', '8'].map((id) => ({
+    id,
+    revision: 'r' + id,
+    data: { text: 'private text ' + id, tags: [] },
+  }));
+  mergeReceipt(originals, {});
+  saveLocalMemory('7', { source: 'private source 7' });
+  recordLastUse('s', ['7', '8'], 'first', 3, { otherBooks: [book] });
+  recordLastUse('s', ['7'], 'second', 4);
+  await open('B');
+  forgetMemories(['7']);
+  await open('C');
+  expect(pendingMerges()[0].originals.map((o) => o.id)).toEqual(['8']);
+  expect(lastUsed('s', 'first')).toEqual(['8']);
+  expect(lastUsed('s', 'second')).toEqual([]);
+  expect(usedEdition('s', 'first', 'extra')).toBe(book.fileSha256);
+  expect(JSON.stringify(cloud)).not.toMatch(/private text 7|private source 7/);
+  forgetMemories(['8']);
+  expect(pendingMerges()).toHaveLength(0);
+});
+
+it('does not contact the model after an unconfirmed save or revocation before dispatch', async () => {
+  let permissions!: ToolPermissions;
+  function Chat() {
+    permissions = useToolPermissions('s', {});
+    return null;
+  }
+  act(() => root.render(<Chat />));
+  act(() => permissions.change({ ...permissions.options, grants: ['calculator'] }));
+  await cloudState.flush();
+  const question = { ...permissions.options, sessionId: 's', messages: [{ role: 'user', content: '2+2' }] };
+  vi.spyOn(cloudState, 'flush').mockRejectedValueOnce(Error('unconfirmed'));
+  await expect(api.streamAiChat(question, {})).rejects.toThrow('unconfirmed');
+  const pending = api.streamAiChat(question, {});
+  act(() => {
+    expect(snapshotReceiver()({ 'tool-defaults-v1': '{"calculator":false}' })).toBe(true);
+  });
+  await expect(pending).rejects.toThrow('权限已变化');
+  expect(requests).toEqual([]);
+  expect(permissions.options.grants).toEqual([]);
+});

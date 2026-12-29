@@ -319,11 +319,15 @@ void main() {
     expect((await send('again', text, options)).body, contains('"added":0'));
     expect(await list(), hasLength(3));
   });
+  Future<String> browserSession() async => (await app.auth.createWebSession(
+          deviceName: 'Memory test', userAgent: 'synthetic browser'))
+      .sessionToken;
+
   if (Platform.environment['ANX_ROLE_CHECK'] case final String script) {
     test('global and book roles and memory receipts stay with the submitted turn', () async {
       final result = await Process.run('node', [script], environment: {
         'MEMORY_TEST_ORIGIN': 'http://127.0.0.1:${server.port}',
-        'MEMORY_TEST_AUTH': headers['authorization']!,
+        'MEMORY_TEST_SESSION': await browserSession(),
       });
       print(result.stdout);
       expect(result.exitCode, 0, reason: result.stderr.toString());
@@ -353,7 +357,8 @@ void main() {
         script
       ], environment: {
         'MEMORY_TEST_ORIGIN': 'http://127.0.0.1:${server.port}',
-        'MEMORY_TEST_AUTH': headers['authorization']!,
+        'MEMORY_PEER_SESSION': await browserSession(),
+        'MEMORY_TEST_SESSION': await browserSession(),
       });
       print(result.stdout);
       expect(result.exitCode, 0, reason: result.stderr.toString());

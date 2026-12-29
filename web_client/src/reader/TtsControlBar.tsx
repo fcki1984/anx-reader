@@ -1,3 +1,6 @@
+import { cloudState } from '../api/cloudState';
+import { cloudAvailable } from '../api/cloudConnection';
+import { onReaderStateChange } from './readerState';
 import { useLayoutEffect, useImperativeHandle, type Ref, useEffect, useRef, useState } from 'react';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useQuery } from '@tanstack/react-query';
@@ -16,12 +19,16 @@ import {
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import type { TtsServiceConfig } from '../api/types';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
-import { SpeechMemory, speechLimit, speechLimitChanged, speechLimitKey } from './speechMemory';
+import { speechLimit, speechLimitChanged, speechLimitKey } from './speechMemory';
+import { speechClip, SpeechPlayback } from './speechPlayback';
 
 interface Narration {
   ttsHere(): Promise<string>;
   ttsFromCfi?(cfi: string): Promise<string>;
   ttsNext(highlight?: boolean): Promise<string>;
+  ttsPeekNext?(signal: AbortSignal): Promise<string>;
+  ttsCancelMove?(): void;
+  onTtsNavigate?(stop: () => void): () => void;
   ttsPrev(): Promise<string>;
   ttsNextSection?(): Promise<string>;
   ttsPrevSection?(): Promise<string>;
@@ -39,23 +46,14 @@ interface Props {
   settingsVoice?: string;
 }
 
-function preference(key: string) {
-  try {
-    return localStorage.getItem(libraryStorageKey('speech.' + key));
-  } catch {
-    return null;
-  }
+const speechKey = (key: 'volume' | 'voice') => libraryStorageKey('speech.' + key);
+export const browserVoice = () => cloudState.getItem(speechKey('voice')) ?? '';
+export const saveBrowserVoice = (voice: string) => cloudState.setItem(speechKey('voice'), voice);
+export const systemVoiceKey = () => speechKey('voice');
+function savedVolume() {
+  const value = Number(cloudState.getItem(speechKey('volume')) ?? 1);
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1;
 }
-function remember(key: string, value: string) {
-  try {
-    localStorage.setItem(libraryStorageKey('speech.' + key), value);
-  } catch {
-    /* session only */
-  }
-}
-
-export const browserVoice = () => preference('voice') ?? '';
-export const saveBrowserVoice = (voice: string) => remember('voice', voice);
 
 // Own a single utterance. Cancellation also settles its promise on browsers
 // where speechSynthesis.cancel() does not dispatch an end or error event.
@@ -64,11 +62,15 @@ function play(
   start: () => void | Promise<void>,
   media: HTMLAudioElement | SpeechSynthesisUtterance,
   narrating?: { current: boolean },
+  onPlaying?: () => void,
+  onPause?: () => void,
 ) {
   return new Promise<void>((resolve, reject) => {
     let finished = false;
     const active = () => {
-      if (narrating && !finished) narrating.current = true;
+      if (finished) return;
+      if (narrating) narrating.current = true;
+      onPlaying?.();
     };
     const inactive = () => {
       if (narrating && !finished) narrating.current = false;
@@ -90,7 +92,11 @@ function play(
     };
     const abort = () => finish(new Error('已停止'));
     signal.addEventListener('abort', abort);
-    media.onpause = inactive;
+    media.onpause = () => {
+      inactive();
+      // HTML media also emits pause immediately before a natural end.
+      if (media instanceof HTMLAudioElement && media.paused && !media.ended) onPause?.();
+    };
     if (media instanceof HTMLAudioElement) {
       media.onended = () => finish();
       media.onplaying = active;
@@ -157,16 +163,12 @@ export function TtsControlBar({
   const [note, setNote] = useState('');
   const [voice, setVoice] = useState(browserVoice);
   const [onlineVoice, setOnlineVoice] = useState<string>();
-  const [volume, setVolume] = useState(() => Math.max(0, Math.min(1, Number(preference('volume') ?? 1))));
+  const [volume, setVolume] = useState(savedVolume);
   const narration = useSharedPreferences('narration');
   const [tone, setPitch] = useState<number>();
   const pitch = tone ?? Number(narration.values.ttsPitch ?? 1);
   function saveNarration(patch: Record<string, number>) {
-    if (!navigator.onLine) {
-      setNote('已在本次朗读生效，联网后可同步设置');
-      return;
-    }
-    void narration.save(patch).catch(() => setNote('已在本次朗读生效，暂时无法同步设置'));
+    void narration.save(patch).catch(() => setNote('未能保存朗读设置，请检查云库连接。'));
   }
   const [speed, setSpeed] = useState<number>();
   const [browser, setBrowser] = useState(false);
@@ -180,10 +182,20 @@ export function TtsControlBar({
   });
   // Snapshot the chosen target while the control is open. A refetch in
   // another tab must not send the next sentence to a different provider.
-  const snapshot = useRef(service.data?.tts);
-  if (!snapshot.current && service.data) snapshot.current = service.data.tts;
-  const config = preview ?? snapshot.current;
+  const snapshot = useRef<{ tts: TtsServiceConfig; revision?: number }>(undefined);
+  if (!snapshot.current && service.data)
+    snapshot.current = { tts: service.data.tts, revision: service.data.revision };
+  const config = preview ?? snapshot.current?.tts;
+  const version = snapshot.current?.revision;
   const local = browser || config?.engine === 'browser';
+  const [serviceRejected, setServiceRejected] = useState(false);
+  const changedService =
+    !preview &&
+    !local &&
+    (serviceRejected ||
+      (!!config &&
+        !!service.data &&
+        (service.data.revision !== version || JSON.stringify(service.data.tts) !== JSON.stringify(config))));
   const minimum = !local && config?.engine === 'azure' ? 0.5 : 0.25;
   const rate = Math.max(
     minimum,
@@ -194,18 +206,29 @@ export function TtsControlBar({
   const session = useRef<AbortController | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
   const speaking = useRef(false);
-  const [cache] = useState(() => new SpeechMemory());
+  const paused = useRef(false);
+  const revoked = useRef(false);
   const [cacheBytes, setCacheBytes] = useState(0);
+  const [playback] = useState(() => new SpeechPlayback(setCacheBytes));
+  const cache = playback.memory;
   useEffect(() => {
-    const changed = (event: Event) => {
-      if (event instanceof StorageEvent && event.key && event.key !== speechLimitKey()) return;
+    const changed = () => {
+      playback.discard();
       cache.setLimit(speechLimit());
       setCacheBytes(cache.bytes);
     };
-    window.addEventListener('storage', changed);
+    const unsubscribe = onReaderStateChange((keys) => {
+      if (keys.includes(speechLimitKey())) changed();
+      if (keys.includes(systemVoiceKey())) setVoice(browserVoice());
+      if (keys.includes(speechKey('volume'))) {
+        const value = savedVolume();
+        setVolume(value);
+        if (audio.current) audio.current.volume = value;
+      }
+    });
     window.addEventListener(speechLimitChanged, changed);
     return () => {
-      window.removeEventListener('storage', changed);
+      unsubscribe();
       window.removeEventListener(speechLimitChanged, changed);
     };
   }, [cache]);
@@ -214,7 +237,11 @@ export function TtsControlBar({
   const autoplay = useRef(false);
   const playing = state === 'playing';
 
-  function cancel() {
+  function cancel(keepNext = false) {
+    paused.current = true;
+    if (keepNext) playback.advance();
+    else playback.discard();
+    if (session.current) bridge?.ttsCancelMove?.();
     session.current?.abort();
     session.current = null;
     audio.current?.pause();
@@ -232,19 +259,59 @@ export function TtsControlBar({
     void bridge?.ttsStop().catch(() => {});
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const navigate = bridge?.onTtsNavigate?.(() => {
+      if (session.current || last.current) stop();
+    });
+    const leave = () => {
+      if (session.current || last.current) stop();
+      cache.clear();
+      setCacheBytes(0);
+    };
+    const disconnect = () => {
+      revoked.current = true;
+      leave();
+      setNote('云库连接已中断，请重新连接后再朗读。');
+    };
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('anx:cloud-paused', disconnect);
+    window.addEventListener('offline', disconnect);
     return () => {
+      navigate?.();
+      window.removeEventListener('pagehide', leave);
+      window.removeEventListener('anx:cloud-paused', disconnect);
+      window.removeEventListener('offline', disconnect);
       if (session.current || last.current) {
         cancel();
         void bridge?.ttsStop().catch(() => {});
       }
       cache.clear();
     };
-  }, [bridge]);
+  }, [bridge, cache]);
 
-  useEffect(() => {
-    if (settingsVoice !== undefined && session.current) stop();
-  }, [settingsVoice]);
+  // A new voice or rate must not inherit buffered audio or a request that
+  // is already in flight. Changing volume alone is safe during playback.
+  const activeVoice = settingsVoice ?? (local ? voice : (onlineVoice ?? config?.voice));
+  useLayoutEffect(() => {
+    if (changedService) {
+      stop('朗读服务已更改，请重新打开朗读。');
+      cache.clear();
+      setCacheBytes(0);
+    } else if (session.current) {
+      cancel();
+      setState(!preview && last.current ? 'paused' : 'idle');
+    }
+  }, [
+    changedService,
+    activeVoice,
+    rate,
+    pitch,
+    local,
+    config?.engine,
+    config?.baseUrl,
+    config?.model,
+    config?.instructions,
+  ]);
 
   useEffect(() => {
     if (!minutes) return;
@@ -284,7 +351,6 @@ export function TtsControlBar({
       const available = synth.getVoices();
       const id = settingsVoice ?? voice;
       const chosen = available.find((v) => v.voiceURI === id);
-      if (id && !chosen) throw new Error('所选音色不可用，请选择其他音色');
       if (!available.length) throw new Error('尚未找到系统语音，请安装音色后重试');
       const utterance = new SpeechSynthesisUtterance(text);
       if (chosen) {
@@ -308,37 +374,48 @@ export function TtsControlBar({
       return;
     }
     if (!config) throw new Error('无法读取朗读设置');
-    const { engine, baseUrl, model } = config;
-    const clientRate =
-      engine === 'openai' && (/\/chat\/completions\/?(?:\?|$)/.test(baseUrl) || /^grok-voice/i.test(model));
-    const payload = {
-      text,
-      speed: clientRate ? 1 : rate,
-      pitch: options.current.pitch,
-      voice: settingsVoice?.trim() ?? (onlineVoice?.trim() || config.voice),
-      target: { engine, baseUrl, model },
-    };
-    const id = JSON.stringify([payload, config.instructions]);
-    let blob = cache.get(id);
-    if (!blob) {
-      if (!navigator.onLine) throw new Error('当前句未缓存，联网后重试或选择浏览器语音');
-      const revision = cache.revision;
-      blob = await api.synthesizeTts(payload, signal);
-      if (signal.aborted) return;
-      if (!blob.size || !blob.type.startsWith('audio/')) throw new Error('服务未返回有效音频');
-      cache.put(id, blob, revision);
-      setCacheBytes(cache.bytes);
-    }
+    const idVoice = settingsVoice?.trim() ?? (onlineVoice?.trim() || config.voice);
+    const pitch = options.current.pitch;
+    const describe = (line: string) => speechClip(config, idVoice, rate, pitch, line, version);
+    const clip = describe(text);
+    const blob = await playback.take(clip, signal);
+    if (signal.aborted) return;
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
     audio.current = player;
     player.volume = options.current.volume;
-    if (clientRate) player.playbackRate = rate;
+    if (clip.clientRate) player.playbackRate = rate;
     try {
-      await play(signal, () => player.play(), player, narrating);
+      await play(
+        signal,
+        () => player.play(),
+        player,
+        narrating,
+        () => {
+          if (paused.current && !player.paused) {
+            paused.current = false;
+            setState('playing');
+          }
+          if (
+            config.engine !== 'openai' ||
+            preview ||
+            paused.current ||
+            signal.aborted ||
+            !bridge?.ttsPeekNext
+          )
+            return;
+          playback.prepare((signal) => bridge.ttsPeekNext!(signal), describe);
+        },
+        () => {
+          if (paused.current || signal.aborted) return;
+          paused.current = true;
+          playback.discard();
+          setState('paused');
+        },
+      );
     } catch (e) {
       if (!signal.aborted) {
-        cache.delete(id);
+        cache.delete(clip.id);
         setCacheBytes(cache.bytes);
       }
       throw e;
@@ -349,8 +426,17 @@ export function TtsControlBar({
   }
 
   async function run(action: 'here' | 'prev' | 'next' | 'nextSection' | 'prevSection' | 'retry') {
-    if (!bridge || (!config && !local)) return;
-    cancel();
+    if (
+      !bridge ||
+      (!config && !local) ||
+      changedService ||
+      revoked.current ||
+      !cloudAvailable() ||
+      !navigator.onLine
+    )
+      return;
+    cancel(action === 'next');
+    paused.current = false;
     const controller = new AbortController();
     session.current = controller;
     const { signal } = controller;
@@ -381,6 +467,7 @@ export function TtsControlBar({
         setSentence(last.current);
         await speak(last.current, signal);
         if (signal.aborted) return;
+        playback.advance();
         text = await bridge.ttsNext(true);
       }
       if (!signal.aborted) {
@@ -390,19 +477,32 @@ export function TtsControlBar({
       }
     } catch (e) {
       if (signal.aborted) return;
+      if (!preview && e instanceof ApiError && ['tts_changed', 'services_changed'].includes(e.code)) {
+        setServiceRejected(true);
+        void service.refetch();
+        return;
+      }
       setState(last.current ? 'retry' : 'idle');
       setNote(e instanceof ApiError ? e.message : e instanceof Error ? e.message : '朗读失败，请重试');
+    } finally {
+      if (session.current === controller) {
+        playback.discard();
+        session.current = null;
+      }
     }
   }
 
   function toggle() {
     if (playing) {
+      paused.current = true;
+      playback.discard();
       if (narrating) narrating.current = false;
-      if (audio.current) audio.current.pause();
+      if (audio.current && !audio.current.ended) audio.current.pause();
       else if (speaking.current) window.speechSynthesis.pause();
       else cancel();
       setState('paused');
     } else if (state === 'paused' && audio.current) {
+      paused.current = false;
       const player = audio.current;
       setState('playing');
       void player.play().catch(() => {
@@ -548,7 +648,7 @@ export function TtsControlBar({
         </button>
       </div>
     );
-  const disabled = !bridge || (!local && !config);
+  const disabled = !bridge || (!local && !config) || changedService || revoked.current;
   const button =
     'flex h-9 min-w-8 items-center justify-center rounded-xl hover:opacity-70 disabled:opacity-40';
   const field = 'rounded-lg bg-[var(--anx-surface)] p-1.5';
@@ -603,6 +703,7 @@ export function TtsControlBar({
             disabled={!cacheBytes && !playing}
             onClick={() => {
               if (!confirm('清除本次朗读的音频缓存？当前句可继续播放，再次合成可能产生费用。')) return;
+              playback.discard();
               cache.clear();
               setCacheBytes(0);
               setNote('已清除本次音频缓存，当前句可继续播放。');
@@ -707,7 +808,7 @@ export function TtsControlBar({
             value={volume}
             onChange={(e) => {
               const value = Number(e.target.value);
-              remember('volume', String(value));
+              cloudState.setItem(speechKey('volume'), String(value));
               setVolume(value);
               if (audio.current) audio.current.volume = value;
             }}

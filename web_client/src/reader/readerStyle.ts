@@ -1,6 +1,6 @@
 import { defaultInfo, defaultTaps, type PageTaps, type ReadingInfo } from './readingPreferences';
 import type { PaletteId } from '../theme/readerPalette';
-import { libraryStorageKey, libraryUrl } from '../api/client';
+import { libraryUrl } from '../api/client';
 export type PageTurnStyle = 'slide' | 'scroll' | 'noAnimation' | 'curl';
 export type WritingMode = 'auto' | 'horizontal-tb' | 'vertical-rl' | 'vertical-lr';
 export type TextAlignment = 'auto' | 'justify' | 'left' | 'right' | 'center';
@@ -42,6 +42,7 @@ export interface ReaderStyleConfig extends PageTaps {
   bgimgBlur: number;
   bgimgFit: 'cover' | 'stretch';
   convertChineseMode: 'none' | 's2t' | 't2s';
+  bionicReading: boolean;
   codeHighlightTheme: string;
 }
 
@@ -76,30 +77,9 @@ export const DEFAULT_READER_STYLE: ReaderStyleConfig = {
   bgimgBlur: 0,
   bgimgFit: 'cover',
   convertChineseMode: 'none',
+  bionicReading: false,
   codeHighlightTheme: 'off',
 };
-
-const READER_STYLE_KEY = 'anx.web.readerStyle.v1';
-
-export function loadReaderStyle(): ReaderStyleConfig {
-  try {
-    const raw = localStorage.getItem(libraryStorageKey(READER_STYLE_KEY));
-    if (!raw) return DEFAULT_READER_STYLE;
-    const old = JSON.parse(raw);
-    if (!('bgimg' in old) && old.maxColumnCount !== 1) old.maxColumnCount = 0;
-    return { ...DEFAULT_READER_STYLE, ...old };
-  } catch {
-    return DEFAULT_READER_STYLE;
-  }
-}
-
-export function saveReaderStyle(style: ReaderStyleConfig) {
-  try {
-    localStorage.setItem(libraryStorageKey(READER_STYLE_KEY), JSON.stringify(style));
-  } catch {
-    // ignore storage errors
-  }
-}
 
 export interface PaperPreset {
   id: string;
@@ -190,6 +170,7 @@ export function safeCss(css: string) {
 export function buildReaderFrameUrl(opts: {
   bookUrl: string;
   replaceText?: boolean;
+  bionicReading?: boolean;
   hostFile?: boolean;
   initialCfi: string;
   frameToken: string;
@@ -204,7 +185,7 @@ export function buildReaderFrameUrl(opts: {
     readingRules: {
       replaceText: !!opts.replaceText,
       convertChineseMode: 'none',
-      bionicReadingMode: false,
+      bionicReadingMode: !!opts.bionicReading,
     },
   };
   const sp = new URLSearchParams();

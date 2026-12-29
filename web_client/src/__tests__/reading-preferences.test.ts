@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { cloudStyle, stylePatch } from '../reader/useEpubStyle';
 import { DEFAULT_READER_STYLE as base, toFoliateStylePayload } from '../reader/readerStyle';
-import { defaultInfo, pageTap, readingInfo, tapMap } from '../reader/readingPreferences';
+import { defaultInfo, epubPageTap, pageTap, readingInfo, tapMap } from '../reader/readingPreferences';
 import { markColors } from '../reader/useReadingMarks';
 
 const opts = { ink: '#121212', paper: '#FFFFFF', reduceMotion: false };
@@ -23,6 +23,26 @@ it('matches all native tap presets, swaps only simple maps, keeps no-op and menu
   expect(pageTap(cfg, 0.66, 0.33)).toBe(1);
   expect(pageTap(cfg, 0.1, 0.66)).toBe(0);
   expect(tapMap({ ...cfg, customPageTurnConfig: '3,2' })).toEqual(tapMap({}));
+});
+it('keeps the default EPUB turn strips at the outside of the entire viewport', () => {
+  const at = (px: number, width: number, source: 'mouse' | 'touch' | 'text' = 'mouse') =>
+    epubPageTap({}, { x: px / width, y: 0.5, width, source });
+  expect([56, 57, 300, 800, 1300, 1543, 1544].map(x => at(x, 1600))).toEqual([2, 0, 0, 3, 0, 0, 1]);
+  expect([23, 24, 366, 367].map(x => at(x, 390))).toEqual([2, 0, 0, 1]);
+  expect([70, 71, 319, 320].map(x => at(x, 390, 'touch'))).toEqual([2, 0, 0, 1]);
+  expect(at(15, 390, 'text')).toBe(0);
+  expect(at(375, 390, 'text')).toBe(0);
+  expect(at(195, 390, 'text')).toBe(3);
+});
+it('preserves swapped directions and explicit grids without turning on mouse text clicks', () => {
+  const tap = { x: 0.5, y: 0.1, width: 1280 };
+  expect(epubPageTap({ swapPageTurnArea: true }, { ...tap, x: 0.01 })).toBe(1);
+  expect(epubPageTap({ pageTurningType: 1 }, tap)).toBe(2);
+  const cfg = { pageTurnMode: 'custom' as const, customPageTurnConfig: '0,1,2,3,2,1,0,1,2' };
+  expect(epubPageTap(cfg, tap)).toBe(1);
+  expect(epubPageTap(cfg, { ...tap, source: 'touch' })).toBe(1);
+  expect(epubPageTap(cfg, { ...tap, source: 'text' })).toBe(0);
+  expect(epubPageTap(cfg, { ...tap, x: 0.01 })).toBe(0);
 });
 it('round trips the native two-field curl switch and preserves the user setting for e-ink', async () => {
   for (const turn of ['slide', 'curl', 'scroll', 'noAnimation'] as const) {

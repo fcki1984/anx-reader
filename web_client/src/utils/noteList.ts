@@ -8,7 +8,7 @@ export const categories = {
   thoughts: '含想法',
   regions: 'PDF 区域批注',
   bookmarks: '书签',
-  conflicts: '离线冲突',
+  conflicts: '版本冲突',
 };
 export type Category = keyof typeof categories;
 export function isCategory(n: CloudNote, kind: Category) {

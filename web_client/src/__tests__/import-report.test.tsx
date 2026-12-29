@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import { ImportReportDialog } from '../components/ImportReport';
 import { Notifications } from '../components/Notifications';
@@ -64,6 +64,10 @@ function setup() {
   };
   return { target, render, click, button, upload, cleanup };
 }
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ records: [] }));
+});
 
 afterEach(() => {
   history.replaceState(null, '', '/');
@@ -129,6 +133,7 @@ it('requires a new scan for changed files, retries network errors, and reports a
   let version = 0;
   let finish!: (response: Response) => void;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/uploads') return Response.json({ records: [] });
     if (url === '/api/import/scan') {
       version++;
       return Response.json({
@@ -218,6 +223,109 @@ it('separates sent bytes, server confirmation and availability across reader nav
     await click('收起本批结果');
     expect(target.querySelector('[aria-label="本批导入结果"]')).toBeNull();
     expect(button('上次导入结果')).toBeDefined();
+  } finally {
+    await cleanup();
+  }
+});
+
+it('checks cloud receipts in a clean browser on demand, without replaying notices or posting files', async () => {
+  const { target, render, click, button, cleanup } = setup();
+  const calls: string[] = [];
+  let pending = true;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(init.method).toBe('GET');
+    calls.push(url);
+    if (url === '/api/uploads')
+      return Response.json({
+        records: pending
+          ? [
+              {
+                id: 'one-synthetic-upload',
+                fileName: '在途.epub',
+                sizeBytes: 32 << 20,
+                receivedBytes: 8 << 20,
+                state: 'uploading',
+                target: { purpose: 'import', groupKey: 'group:root' },
+              },
+            ]
+          : [],
+      });
+    const shelf = url.endsWith('source=shelf');
+    return Response.json({
+      limit: 100,
+      results: [
+        {
+          fileName: shelf ? '原件.epub' : '扫描.cbz',
+          bookKey: 'one',
+          title: '已存图书',
+          hasFile: shelf,
+          isDeleted: !shelf,
+          finishedAtMs: 1000,
+          outcome: shelf ? 'imported' : 'duplicate',
+        },
+      ],
+    });
+  });
+  const flush = async () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  try {
+    await render('shelf');
+    expect(target.textContent).toContain('已接收 8.0 MiB / 32.0 MiB');
+    expect(button('上次导入结果')).toBeUndefined();
+    expect(target.querySelector('[role=status],dialog')).toBeNull();
+    expect(calls).toEqual(['/api/uploads']);
+    pending = false;
+    await click('核对云端任务');
+    expect(target.textContent).not.toContain('在途.epub');
+    expect(target.textContent).toContain('暂无其他待处理的书架上传');
+    await click('云端导入结果');
+    await flush();
+    const dialog = () => target.querySelector('dialog')?.textContent;
+    expect(dialog()).toContain('原件.epub · 已导入');
+    expect(dialog()).toContain('《已存图书》 · 当前在书架 · 有原件');
+    await click('关闭');
+    await render('scan');
+    await click('云端导入结果');
+    await flush();
+    expect(dialog()).toContain('扫描.cbz · 跳过重复原件');
+    expect(dialog()).toContain('当前在回收站 · 缺原件');
+    expect(calls).toEqual([
+      '/api/uploads',
+      '/api/uploads',
+      '/api/import/results?source=shelf',
+      '/api/import/results?source=scan',
+    ]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('does not replace the known pending list with an empty list on a failed status refresh', async () => {
+  const { target, render, click, cleanup } = setup();
+  const record = {
+    id: 'one-synthetic-upload',
+    fileName: '在途.epub',
+    sizeBytes: 32 << 20,
+    receivedBytes: 8 << 20,
+    state: 'uploading',
+    target: { purpose: 'import', groupKey: 'group:root' },
+  };
+  const lookup = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ records: [record] }))
+    .mockRejectedValueOnce(new TypeError('network'))
+    .mockResolvedValueOnce(Response.json({ records: [] }));
+  vi.stubGlobal('fetch', lookup);
+  try {
+    await render('shelf');
+    await click('核对云端任务');
+    expect(target.textContent).toContain('暂时无法核对云端上传任务');
+    expect(target.textContent).toContain('在途.epub');
+    await click('重新核对');
+    expect(target.textContent).not.toContain('在途.epub');
+    expect(lookup).toHaveBeenCalledTimes(3);
   } finally {
     await cleanup();
   }

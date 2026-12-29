@@ -237,7 +237,7 @@ sys.stdout.buffer.write(buf.getvalue())
   await label('背景不透明度').press('ArrowLeft');
   await page.locator('summary').getByText('自定义 CSS').click();
   await label('自定义 CSS').fill('p { color: rgb(20, 85, 65) !important; }');
-  await page.getByLabel('在此浏览器启用').check();
+  await page.getByLabel('在此云库启用自定义 CSS', { exact: true }).check();
   await wait('d.defaultView.getComputedStyle(d.querySelector("p")).color==="rgb(20, 85, 65)"');
   await screenshot('06-style');
   await poll(
@@ -246,7 +246,7 @@ sys.stdout.buffer.write(buf.getvalue())
         const { requestJson } = await import('/src/api/client.ts');
         const { values } = await requestJson('/api/preferences/values/reading');
         return (
-          values.customCSS && values.bgimg && values.font && JSON.parse(values.readStyle).maxColumnCount === 1
+          values.customCSSEnabled === true && values.customCSS && values.bgimg && values.font && JSON.parse(values.readStyle).maxColumnCount === 1
         );
       }),
     'reading preferences persisted',
@@ -487,7 +487,7 @@ sys.stdout.buffer.write(buf.getvalue())
       await details.getByRole('button', { name: /使用云端位置（91%）/ }).waitFor();
       await screenshot('13-remote-choices');
     }
-    await details.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用本地位置/ }).click();
+    await details.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用当前页面位置/ }).click();
     await details.waitFor({ state: 'hidden' });
     await warning.waitFor({ state: 'hidden' });
   }

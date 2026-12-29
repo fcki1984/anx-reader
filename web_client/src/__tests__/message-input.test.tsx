@@ -1,10 +1,11 @@
+import { resetCloudState } from '../api/cloudState';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MessageInput, MessageInputSetting } from '../components/MessageInput';
 
 afterEach(() => {
-  localStorage.clear();
+  resetCloudState();
   vi.unstubAllGlobals();
 });
 

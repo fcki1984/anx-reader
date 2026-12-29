@@ -157,9 +157,27 @@ try {
   assert.deepEqual((await read('preferences/values/appearance')).values, {});
   console.log('PASS empty library login and no default write');
 
+  const freshReader = async () => {
+    const next = await browser.newPage({ viewport: { width: 1180, height: 850 }, serviceWorkers: 'block' });
+    next.on('pageerror', (err) => errors.push(err.message));
+    await next.route('**/*', (route) => {
+      const loc = new URL(route.request().url());
+      if (loc.protocol.startsWith('http') && loc.origin !== new URL(url).origin) {
+        errors.push('external request');
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await next.goto(url);
+    await next.locator('input[type=password]').fill(password);
+    await next.locator('form button[type=submit]').click();
+    await next.getByRole('navigation', { name: '主导航' }).waitFor();
+    return next;
+  };
+
   if (process.env.CHECK_SCENE_PERMISSIONS) {
     const {checkScenePermissions} = await import('./cloud_browser_scene_permissions.mjs');
-    await checkScenePermissions({page, tab, button, read, api, headers, wait, snap, width, url});
+    await checkScenePermissions({page, tab, button, read, api, headers, wait, snap, width, url, freshReader});
     assert.deepEqual(errors, []);
     console.log('PASS no page errors, unexpected AI errors or external traffic');
   } else if (process.env.CHECK_AI_OPTIONS) {
@@ -169,7 +187,7 @@ try {
     console.log('PASS model probes and inline suggestions without external traffic');
   } else if (process.env.CHECK_READING_TOOLS) {
     const {checkReadingTools} = await import('./cloud_browser_reading_tools.mjs');
-    await checkReadingTools({page, tab, button, read, api, headers, address, wait, snap, width, url});
+    await checkReadingTools({page, tab, button, read, api, headers, address, wait, snap, width, url, freshReader});
     assert.deepEqual(errors, []);
     console.log('PASS no page errors, unexpected AI errors or external traffic');
   } else if (process.env.CHECK_SHELF_PROPOSALS) {
@@ -504,7 +522,7 @@ try {
   await page.getByPlaceholder('名称 / 标题').fill('核对原话');
   await page.getByPlaceholder('详细指令…').fill('先找到书里的原话，再复述。');
   await button('保存条目').click();
-  const enabled = page.getByLabel('在此浏览器启用技能 核对原话');
+  const enabled = page.getByLabel('在当前云库启用技能 核对原话');
   await enabled.waitFor();
   assert.equal(await enabled.isChecked(), false);
   await enabled.check();
@@ -531,7 +549,7 @@ try {
   await tab('AI 对话');
   assert.equal(hits.length, 9);
   console.log(
-    'PASS 8 built-in methods, custom skill off until trusted locally, edit invalidates trust, disable without model calls',
+    'PASS 8 built-in methods, custom skill off until enabled for this library, edit invalidates trust, disable without model calls',
   );
   const uploaded = await fetch(address + '/api/books/import', {
     method: 'POST',
@@ -637,7 +655,7 @@ try {
   );
   }
 } catch (e) {
-  if (page) {
+  if (page && !page.isClosed()) {
     console.error((await page.locator('body').innerText()).slice(0, 600));
     await page.screenshot({ path: output + '/error.png' }).catch(() => {});
   }

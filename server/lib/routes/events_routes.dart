@@ -39,6 +39,7 @@ class EventsAndAdminRoutes {
         .subscribe(
           replayEvents: replay,
           currentSeq: db.latestSeq,
+          webRevision: db.webRevision,
           resumeFrom: since,
           // Native sync already ignores its own notifications. Web tabs can
           // share a device and still need each other's events.

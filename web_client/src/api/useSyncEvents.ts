@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { libraryStorageKey, libraryUrl, outbox, readingCache } from './client';
 import { deleteChatDrafts } from './useChatDraft';
+import { refreshWebState } from './webStateApi';
 import { readingTab } from './readingOutbox';
 import type { CloudSyncEvent } from './types';
 
@@ -19,19 +20,39 @@ export function useSyncEvents(opts: {
     }
 
     const chatLibrary = libraryStorageKey('chat-maintenance');
-    const es = new EventSource(libraryUrl('/api/events'), { withCredentials: true });
+    // Cover edits between /me and the first SSE connection without
+    // opening another stream on every focus check. Last-Event-ID handles
+    // subsequent reconnects of the same stream.
+    const since = queryClient.getQueryData<{ latestSeq?: number }>(['auth', 'me'])?.latestSeq;
+    const endpoint = Number.isSafeInteger(since) ? '/api/events?since=' + since : '/api/events';
+    const es = new EventSource(libraryUrl(endpoint), { withCredentials: true });
 
     let interrupted = false;
-    const onReady = () => {
+    const onState = (event: Event) => {
+      try {
+        const { revision, sourceTab } = JSON.parse((event as MessageEvent).data);
+        if (sourceTab !== readingTab) void refreshWebState(revision);
+      } catch {
+        void refreshWebState();
+      }
+    };
+    const onReady = (event: Event) => {
+      const data = (event as MessageEvent).data;
+      if (data) {
+        try {
+          const { webRevision } = JSON.parse(data);
+          if (interrupted || webRevision != null) void refreshWebState(webRevision);
+        } catch { void refreshWebState(); }
+      } else if (interrupted) void refreshWebState();
       setConnected(true);
       if (interrupted) {
         // The stream may have missed an edit, even when no replay was sent.
-        void queryClient.invalidateQueries({ queryKey: ['readingData', 'replacements'] });
-        void queryClient.invalidateQueries({ queryKey: ['assets', 'font'] });
+        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
         interrupted = false;
       }
     };
     const check = () => {
+      if (!interrupted) void refreshWebState();
       void queryClient
         .refetchQueries({ queryKey: ['auth', 'me'], type: 'active' }, { cancelRefetch: false })
         .catch(() => {});
@@ -91,6 +112,11 @@ export function useSyncEvents(opts: {
         // bookshelf, other books, replacement rules or private conversations.
         parsed.changes = parsed.changes.filter((change) => {
           const key = change.bookKey;
+          if (change.type === 'pdf.ocr') {
+            void queryClient.invalidateQueries({ queryKey: key ? ['pdf-corrections', key] : ['pdf-corrections'] });
+            void queryClient.invalidateQueries({ queryKey: ['pdf-ocr-cache'] });
+            return false;
+          }
           if (!key || change.metadataChanged) return true;
           if (change.type === 'book.imported') {
             imports.add(key);
@@ -193,12 +219,14 @@ export function useSyncEvents(opts: {
       }
     };
 
+    es.addEventListener('web-state', onState);
     es.addEventListener('ready', onReady);
     es.addEventListener('sync', onSync as EventListener);
     es.addEventListener('error', onError);
 
     return () => {
       window.clearTimeout(importTimer);
+      es.removeEventListener('web-state', onState);
       es.removeEventListener('ready', onReady);
       es.removeEventListener('sync', onSync as EventListener);
       es.removeEventListener('error', onError);

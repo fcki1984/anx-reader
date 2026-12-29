@@ -121,7 +121,7 @@ export function StyleControls({
   fontLoadStatus?: 'ready' | 'loading' | 'error';
   onRetryFont?: () => void;
 }) {
-  const { cfg, change, fontOptions, fontError, images, error, loaded, flush } = style;
+  const { cfg, change, fontOptions, fontError, images, error, loaded, reloadPreferences } = style;
   const { tokens, prefs, reduceMotion } = useAnxTheme();
   const client = useQueryClient();
   const [message, setMessage] = useState('');
@@ -242,9 +242,9 @@ export function StyleControls({
         {(error || message) && (
           <p className="mb-2 text-sm" role="alert">
             {message || error}{' '}
-            {error && loaded && (
-              <button className={action} onClick={() => void flush()}>
-                重试
+            {error && (
+              <button className={action} onClick={() => void reloadPreferences()}>
+                重新读取
               </button>
             )}
           </p>
@@ -557,7 +557,7 @@ export function StyleControls({
                 checked={cfg.customCSSEnabled && safeCss(cfg.customCSS)}
                 onChange={(e) => change({ customCSSEnabled: e.target.checked })}
               />
-              在此浏览器启用
+              在此云库启用自定义 CSS
             </label>
           </details>
           <button
@@ -571,6 +571,7 @@ export function StyleControls({
                 customPageTurnConfig,
                 swapPageTurnArea,
                 customCSS,
+                bionicReading,
                 ...typography
               } = DEFAULT_READER_STYLE;
               change({

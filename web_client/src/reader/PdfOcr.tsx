@@ -3,24 +3,29 @@ import { useQuery } from '@tanstack/react-query';
 import { api, ApiError, requestJson } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
 import { useReadingDraft } from '../api/useReadingDraft';
+import type { OcrManifest } from './pdfOcrCache';
 import type { OcrBatch } from './pdfOcrBatch';
 import { PdfOcrControls } from './PdfOcrControls';
 import { requestOcr } from './pdfOcrEngines';
 import { OcrCrop, ProofDiff, lineCrop, pageImage } from './PdfOcrRegion';
-export { mergeArea } from './pdfOcrBatch';
 
 type Box = [number, number, number, number];
 type OcrLine = { text: string; box: Box; charBoxes?: Box[] };
 export type OcrPage = { lines: OcrLine[]; partial?: boolean };
 type Correction = ReadingDataItem<OcrPage> & { versions?: (OcrPage | null)[] };
-type Corrections = { id: string; items: Correction[] };
+type Corrections = { id: string; items: Correction[]; recognition?: OcrManifest };
 import { ocrText } from './pdfSearch';
 export { ocrText };
 
 export function usePdfCorrections(bookKey: string, sha?: string | null) {
   return useQuery({
     queryKey: ['pdf-corrections', bookKey, sha],
-    queryFn: () => requestJson<Corrections>(`/api/pdf/${encodeURIComponent(bookKey)}/corrections`),
+    queryFn: ({ signal }) => requestJson<Corrections>(
+      '/api/pdf/' + encodeURIComponent(bookKey) + '/corrections?sha=' + encodeURIComponent(sha ?? ''), { signal },
+    ),
+    retry: false,
+    refetchOnMount: 'always',
+    gcTime: 0,
   });
 }
 
@@ -78,7 +83,7 @@ export function PdfOcr({
   jump,
 }: Props) {
   const key = id + '/' + page;
-  const [draft, setDraft, clear] = useReadingDraft('pdf-ocr', bookKey, key);
+  const [draft, setDraft, clear] = useReadingDraft('pdf-ocr', bookKey, sha ?? '', key);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const { progress } = batch;
@@ -154,7 +159,7 @@ export function PdfOcr({
       if (saved?.hasConflict)
         await requestJson('/api/pdf/' + encodeURIComponent(bookKey) + '/resolve/' + page, {
           method: 'POST',
-          body: JSON.stringify({ revision: saved.revision, delete: remove, data: correctPage(text, chosen) }),
+          body: JSON.stringify({ sha, revision: saved.revision, delete: remove, data: correctPage(text, chosen) }),
         });
       else if (remove) await api.deleteReadingData('corrections', key, saved?.revision);
       else await api.upsertReadingData('corrections', key, correctPage(text, source), saved?.revision);
@@ -183,7 +188,7 @@ export function PdfOcr({
         {source?.partial ? '（局部）' : ''}
       </strong>
       <p className="text-xs opacity-75">
-        识别结果只缓存在本浏览器，保存校正后同步。整页校正优先用于搜索、朗读和重排。框选内容可单独搜索。
+        识别结果和人工校正分别保存在云库。整页校正优先用于搜索、朗读和重排。框选内容可单独搜索。
       </p>
       {source?.partial && <p className="text-xs">局部识别只补充框选区域，不会代替整页朗读或重排。</p>}
       {!saved && machine?.lines.length === 0 && (

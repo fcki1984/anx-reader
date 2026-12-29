@@ -74,7 +74,8 @@ sys.stdout.buffer.write(buf.getvalue())
   const streams = new Set(),
     cursors = [];
   let slowBook = false,
-    delayed = 0;
+    delayed = 0,
+    holdNextStream;
   vite = await createServer({
     root: path.resolve('web_client'),
     cacheDir: path.join(root, 'vite'),
@@ -90,6 +91,11 @@ sys.stdout.buffer.write(buf.getvalue())
               res.on('close', () => streams.delete(res));
               const u = new URL(req.url, target);
               cursors.push([u.searchParams.get('since'), req.headers['last-event-id'] ?? null]);
+              if (holdNextStream) {
+                const gate = holdNextStream;
+                holdNextStream = undefined;
+                return gate.then(() => next());
+              }
             }
             if (slowBook && req.method === 'GET' && /^\/api\/books\/[^/?]+$/.test(req.url)) {
               delayed++;
@@ -193,7 +199,7 @@ sys.stdout.buffer.write(buf.getvalue())
   const warning = page.locator('[data-reading-alert="warning"]');
   async function choose(side) {
     await warning.click();
-    await page.getByRole('button', { name: side === 'local' ? /使用本地位置/ : /使用云端位置/ }).click();
+    await page.getByRole('button', { name: side === 'local' ? /使用当前页面位置/ : /使用云端位置/ }).click();
     await page.getByRole('dialog', { name: '同步详情' }).waitFor({ state: 'hidden' });
   }
   const pending = () =>
@@ -281,13 +287,25 @@ sys.stdout.buffer.write(buf.getvalue())
   await context.setOffline(false);
   await eventually(async () => cursors.length > cursor);
   console.log('reconnect', cursors.slice(-2), 'frames', await frames(), 'expect', missed.seq);
-  await eventually(async () => (await pending()).some(([_, conflict]) => conflict), 25);
-  console.log(
-    'PASS disconnect before first sync, replay after online (ms)',
-    Math.ceil(performance.now() - resumed),
-  );
-  await choose('local');
-  await eventually(async () => (await remote()).lastReadPosition === initial);
+  const restored = async (position) => {
+    await page.waitForFunction(
+      async (location) => {
+        const w = document.querySelector('iframe')?.contentWindow;
+        const active = w?.reader?.view?.lastLocation?.cfi;
+        return !!active && active.split('!')[0] === location.split('!')[0] &&
+          (await w.__anxBookmark([location])) === location;
+      },
+      position,
+    );
+    assert.deepEqual(await pending(), []);
+    assert.equal((await remote()).lastReadPosition, position);
+  };
+  await restored(far);
+  console.log('PASS disconnect before first sync, fresh cloud position after online (ms)',
+    Math.ceil(performance.now() - resumed));
+  await push(book, initial, 0.05);
+  await choose('cloud');
+  await restored(initial);
   slowBook = true;
   await measure(book, far, 0.74);
   await choose('local');
@@ -312,15 +330,30 @@ sys.stdout.buffer.write(buf.getvalue())
   const newest = await push(book, far, 0.89);
   await writeTime();
   assert.equal(await button('跳转').count(), 0);
-  await context.setOffline(false);
-  await eventually(async () => (await pending()).some(([_, conflict]) => conflict), 40);
-  await warning.click();
-  await page.getByRole('button', { name: /使用云端位置（89%）/ }).waitFor();
-  await page.getByLabel('关闭同步详情').click();
-  assert.equal(await pos(), initial);
-  await choose('local');
-  await eventually(async () => (await remote()).lastReadPosition === initial);
-  console.log('PASS long gap with unrelated events, latest seq', newest.seq);
+  // Hold EventSource until the new book GET is definitely rendered. A
+  // second phone change in this gap must be replayed from the login cursor.
+  const cursorCount = cursors.length;
+  let release, between;
+  holdNextStream = new Promise((resolve) => { release = resolve; });
+  try {
+    await context.setOffline(false);
+    await eventually(() => cursors.length > cursorCount);
+    await restored(far);
+    assert.equal((await remote()).readingPercentage, 0.89);
+    between = await push(book, initial, 0.05);
+    const [since] = cursors.at(-1);
+    assert(since !== null && Number(since) < between.seq);
+    console.log('Reconnected GET rendered, phone wrote seq', between.seq, 'before SSE ready, since', since);
+  } finally {
+    release();
+  }
+  await page.waitForFunction(
+    (seq) => window.framesSeen.some(([type, at]) => type === 'sync' && at >= seq),
+    between.seq,
+  );
+  await choose('cloud');
+  await restored(initial);
+  console.log('PASS long gap with unrelated events, latest seq', newest.seq, 'and change before SSE ready');
   await page.waitForFunction(() => window.framesSeen.some((e) => e[0] === 'ready'));
   await measure(book, far, 0.88);
   await push(book, initial, 0.05);

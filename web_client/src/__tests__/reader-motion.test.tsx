@@ -554,8 +554,6 @@ function queueView() {
   };
   const time: Pending = { ...progress, id: 'b', kind: 'reading-time', body: { deltaSeconds: 30 } };
   const pending = vi.spyOn(outbox, 'pending').mockReturnValue([progress, time]);
-  vi.spyOn(outbox, 'flush').mockResolvedValue(undefined);
-  const retry = vi.spyOn(outbox, 'retry').mockResolvedValue(undefined);
   const invalidate = vi.spyOn(client, 'invalidateQueries');
   const dialog = HTMLDialogElement.prototype;
   const previous = [dialog.showModal, dialog.close];
@@ -586,11 +584,11 @@ function queueView() {
     act(async () => {
       vi.advanceTimersByTime(ms);
     });
-  return { target, button, progress, time, pending, retry, invalidate, render, icon, update, tick, close };
+  return { target, button, progress, time, pending, invalidate, render, icon, update, tick, close };
 }
 
-it('keeps the whole queue quiet while reading and lets the reader inspect a conflict on demand', async () => {
-  const { target, button, progress, time, pending, retry, invalidate, render, icon, update, close } =
+it('shows only live position choices without offering an offline retry', async () => {
+  const { target, button, progress, time, pending, invalidate, render, icon, update, close } =
     queueView();
   try {
     await render(true);
@@ -614,13 +612,13 @@ it('keeps the whole queue quiet while reading and lets the reader inspect a conf
     await act(async () => icon()!.click());
     expect(target.textContent).toContain('山海来信');
     expect(target.textContent).not.toContain('md5:');
-    expect(target.textContent).toContain('使用本地位置（38%）');
+    expect(target.textContent).toContain('使用当前页面位置（38%）');
     expect(target.textContent).toContain('使用云端位置（45%）');
     expect(target.textContent).not.toContain('立即重试');
     pending.mockReturnValue([...outbox.pending(), time]);
     await update('reading-time');
-    await act(async () => button('立即重试').click());
-    expect(retry).toHaveBeenCalledOnce();
+    expect(target.textContent).not.toContain('立即重试');
+    expect(target.textContent).not.toContain('自动提交');
     await act(async () => target.querySelector<HTMLButtonElement>('[aria-label="关闭同步详情"]')!.click());
     expect(target.textContent).toBe('');
   } finally {
@@ -684,14 +682,14 @@ it('does not claim the cloud is connected just because the browser regained netw
   }
 });
 
-it('keeps undo available while reading and distinguishes a storage error from an offline write', async () => {
+it('shows a live undo window without claiming that the edit or a failed write was saved', async () => {
   const { target, button, progress, pending, render, icon, tick, update, close } = queueView();
   const discard = vi.spyOn(outbox, 'discard').mockReturnValue(undefined);
   try {
     await render(true);
     pending.mockReturnValue([{ ...progress, kind: 'delete', notBefore: Date.now() + 10000 }]);
     await update('delete');
-    expect(target.textContent).toContain('想法已删除');
+    expect(target.textContent).toContain('即将删除想法');
     await act(async () => button('撤销 (10 秒)').click());
     expect(discard).toHaveBeenCalledWith(progress.id);
     pending.mockReturnValue([]);
@@ -700,9 +698,9 @@ it('keeps undo available while reading and distinguishes a storage error from an
     expect(icon()?.dataset.readingAlert).toBe('warning');
     await render(false);
     await tick(350);
-    expect(target.textContent).toContain('浏览器无法保存修改');
+    expect(target.textContent).toContain('云端未确认修改');
     await act(async () => button('查看详情').click());
-    expect(target.textContent).toContain('修改可能未保存');
+    expect(target.textContent).toContain('请先核对最新记录');
     expect(target.textContent).not.toContain('已留在此浏览器');
     await act(async () => button('已了解').click());
     expect(icon()?.dataset.readingAlert).toBe('online');

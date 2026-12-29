@@ -1,3 +1,4 @@
+import { resetCloudState } from '../api/cloudState';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -40,7 +41,7 @@ const first: AiSession = {
 const newer: AiSession = { ...first, id: 'recent', updatedAtMs: 2, title: 'Later', messages: [] };
 
 afterEach(() => {
-  localStorage.clear();
+  resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

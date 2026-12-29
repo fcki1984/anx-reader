@@ -26,10 +26,10 @@ function useSkills() {
   useEffect(() => {
     const refresh = () => set(enabledSkills());
     window.addEventListener(skillEvent, refresh);
-    window.addEventListener('storage', refresh);
+    window.addEventListener('anx:cloud-state', refresh);
     return () => {
       window.removeEventListener(skillEvent, refresh);
-      window.removeEventListener('storage', refresh);
+      window.removeEventListener('anx:cloud-state', refresh);
     };
   }, []);
   return values;
@@ -52,7 +52,7 @@ export function TurnSkills({ ids, change }: { ids?: string[]; change: (ids?: str
   return (
     <details className="min-w-0 pl-3">
       <summary className="cursor-pointer">
-        可用技能 · {selected.length} 项{ids ? '（本窗口已限定）' : ''}
+        可用技能 · {selected.length} 项{ids ? '（已限定）' : ''}
       </summary>
       <p className="my-2 text-xs">
         按需加载其中一种。仅发出名称和适用情形，选中后才加载指令。可取消勾选以限制候选。
@@ -183,7 +183,7 @@ export function EnableSkill({ id, revision, name }: { id: string; revision: stri
         <input
           type="checkbox"
           checked={values[id] === revision}
-          aria-label={'在此浏览器启用技能 ' + name}
+          aria-label={'在当前云库启用技能 ' + name}
           onChange={(e) => {
             try {
               enableSkill(id, e.target.checked ? revision : undefined);
@@ -193,9 +193,9 @@ export function EnableSkill({ id, revision, name }: { id: string; revision: stri
             }
           }}
         />
-        在此浏览器启用
+        在当前云库启用
       </label>
-      {error && <span role="alert">无法保存设置，请检查站点存储。</span>}
+      {error && <span role="alert">未能保存设置，请重新连接云库后核对。</span>}
       {!!values[id] && values[id] !== revision && <p role="status">内容已更新，核对后可重新启用。</p>}
     </div>
   );

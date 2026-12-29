@@ -1,7 +1,8 @@
+import { cloudState } from './cloudState';
 import { api } from './client';
 import {
-  cancelSessionCompression,
   compressionGuard,
+  consumePreparedSummary,
   resetSessionCompression,
   type CompressionModel,
 } from './compaction';
@@ -71,21 +72,14 @@ export async function compressBranch(session: AiSession, tip?: number, model?: C
   const contextSummary = { throughId: res.throughId, text: res.summary };
   if (summaryBoundary(visibleMessages(session.messages, tip), contextSummary) < 0)
     throw new Error('未生成此分支的有效摘要，保留原文。');
-  return api.upsertAiSession(session.id, {
-    ...session,
-    contextSummary,
-  });
+  const saved = await api.upsertAiSession(session.id, { ...session, contextSummary });
+  if (valid()) consumePreparedSummary(session.id, session.revision);
+  return saved;
 }
 
 export async function clearBranchSummary(session: AiSession, tip?: number) {
   const saved = summaryBoundary(visibleMessages(session.messages, tip), session.contextSummary) >= 0;
-  try {
-    resetSessionCompression(session.id);
-    if (!saved) return;
-  } catch {
-    // Without storage events, advancing the server revision also invalidates
-    // a pending checkpoint in another tab. Never clear a sibling's boundary.
-    cancelSessionCompression(session.id);
-  }
-  return api.upsertAiSession(session.id, saved ? { ...session, contextSummary: null } : session);
+  resetSessionCompression(session.id);
+  await cloudState.flush();
+  if (saved) return api.upsertAiSession(session.id, { ...session, contextSummary: null });
 }

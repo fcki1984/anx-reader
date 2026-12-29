@@ -7,6 +7,7 @@ import {
   requestJson,
   uploadFile,
 } from './client';
+import { cloudAvailable, connectionEpoch } from './cloudConnection';
 
 export const chunkSize = 8 * 1024 ** 2;
 export const chunkThreshold = 4 * chunkSize;
@@ -22,7 +23,9 @@ export type UploadRecord = {
   sizeBytes: number;
   folder?: string;
   contentKey?: string;
-  updated: number;
+  state?: 'uploading' | 'processing' | 'blocked' | 'preview';
+  receivedBytes?: number;
+  expiresAtMs?: number;
 };
 export type Transfer = {
   phase: 'checking' | 'uploading' | 'processing';
@@ -54,8 +57,10 @@ export function stopUploads() {
   session = new AbortController();
 }
 
+if (typeof window !== 'undefined') window.addEventListener('anx:cloud-paused', stopUploads);
+
 export function uploadScope() {
-  return libraryStorageKey('upload.v1.' + (currentDeviceId() ?? '')) + ':';
+  return libraryStorageKey('upload.' + (currentDeviceId() ?? '') + '.' + connectionEpoch()) + ':';
 }
 
 // Use the same three slots for shelf imports, repairs and previews. Queue
@@ -114,7 +119,7 @@ function interrupted(error: unknown) {
         (error instanceof DOMException && error.name === 'TimeoutError');
 }
 
-function localKey(id: string) {
+function taskLock(id: string) {
   return uploadScope() + id;
 }
 
@@ -134,80 +139,48 @@ async function lockUpload(key: string): Promise<Unlock | null | undefined> {
         .catch(reject);
     });
   } catch {
-    // Without cross-tab exclusion, only fresh, non-persisted tasks are safe.
+    // The server also checks the active writer, target and accepted hashes.
     return undefined;
   }
 }
 
-async function pruneRecord(key: string, value: string | null) {
-  const unlock = await lockUpload(key);
-  if (!unlock) return;
-  try {
-    if (localStorage.getItem(key) === value) localStorage.removeItem(key);
-  } catch {
-    /* Local storage may have been disabled since the scan. */
-  } finally {
-    unlock();
-  }
-}
-
-// This snapshot only controls visibility. A resume or deletion must also
-// claim the ID again, since another tab may have acted since we read it.
+// The cloud manifest is the only source of resumable tasks. A tab lock is
+// an optional convenience and never grants another browser authorization.
 export async function availableUploads() {
+  if (!cloudAvailable()) throw new DOMException('云端连接已中断', 'AbortError');
   const scope = uploadScope();
-  const records = unfinishedUploads();
-  if (!records.length) return records;
+  const device = currentDeviceId();
+  const { records } = await requestJson<{ records: UploadRecord[] }>('/api/uploads', {
+    method: 'GET',
+    headers: device ? { 'X-Anx-Device': device } : undefined,
+    signal: AbortSignal.any([session.signal, AbortSignal.timeout(15000)]),
+  });
+  if (scope !== uploadScope()) return [];
+  if (
+    !Array.isArray(records) ||
+    records.some(
+      (record) =>
+        !/^[a-zA-Z0-9_-]{16,96}$/.test(record?.id) ||
+        !['import', 'edition'].includes(record.target?.purpose) ||
+        !Number.isSafeInteger(record.sizeBytes) ||
+        record.sizeBytes <= 0 ||
+        typeof record.fileName !== 'string' ||
+        !Number.isSafeInteger(record.receivedBytes) ||
+        record.receivedBytes! < 0 ||
+        record.receivedBytes! > record.sizeBytes ||
+        !['uploading', 'processing', 'blocked', 'preview'].includes(record.state ?? ''),
+    )
+  )
+    throw new ApiError(502, 'invalid_receipt', '未能核对云端上传清单。');
+  if (!records.length || !navigator.locks?.query) return records;
   try {
     const { held } = await navigator.locks.query();
     if (scope !== uploadScope()) return [];
     const active = new Set(held?.map((lock) => lock.name));
-    return records.filter((record) => !active.has(localKey(record.id)));
+    return records.filter((record) => !active.has(taskLock(record.id)));
   } catch {
-    return [];
+    return scope === uploadScope() ? records : [];
   }
-}
-
-// Only the server's receipt is authoritative. Never store file contents,
-// credentials, or infer a matching file from name and size.
-export function unfinishedUploads(): UploadRecord[] {
-  const found: UploadRecord[] = [];
-  const prefix = uploadScope();
-  try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      const raw = localStorage.getItem(key);
-      try {
-        const saved: UploadRecord = JSON.parse(raw ?? '');
-        const target = saved.target;
-        if (
-          key !== prefix + saved.id ||
-          !/^[a-zA-Z0-9_-]{16,96}$/.test(saved.id) ||
-          typeof saved.fileName !== 'string' ||
-          !Number.isSafeInteger(saved.sizeBytes) ||
-          saved.sizeBytes <= 0 ||
-          saved.sizeBytes > 2 ** 31 ||
-          !Number.isFinite(saved.updated) ||
-          Date.now() - saved.updated >= 86400000 ||
-          (saved.folder != null && typeof saved.folder !== 'string') ||
-          !(target.purpose === 'import'
-            ? typeof target.repairKey === 'string' || typeof target.groupKey === 'string'
-            : target.purpose === 'edition' &&
-              typeof target.bookKey === 'string' &&
-              Number.isSafeInteger(target.bookVersion))
-        ) {
-          void pruneRecord(key, raw);
-          continue;
-        }
-        found.push(saved);
-      } catch {
-        void pruneRecord(key, raw);
-      }
-    }
-  } catch {
-    // Private mode can disable local storage. In-tab pause and retry still work.
-  }
-  return found;
 }
 
 async function sha256(data: BufferSource) {
@@ -242,14 +215,12 @@ export class UploadTask {
   private source?: File;
   private committed = false;
   expired = false;
-  persisted?: boolean;
 
   constructor(file: Pick<File, 'name' | 'size'>, target: Target, folder?: string, resume?: UploadRecord) {
     const id =
       resume?.id ??
       Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-    this.record = { id, fileName: file.name, sizeBytes: file.size, target, folder, updated: Date.now() };
-    if (resume?.contentKey) this.record.contentKey = resume.contentKey;
+    this.record = { ...resume, id, fileName: file.name, sizeBytes: file.size, target, folder };
     this.headers = this.device ? { 'X-Anx-Device': this.device } : {};
     this.restored = this.started = !!resume;
     if (target.purpose === 'import') this.repairKey = target.repairKey;
@@ -258,7 +229,7 @@ export class UploadTask {
   private assertCurrent(signal: AbortSignal) {
     signal.throwIfAborted();
     this.session.throwIfAborted();
-    if (this.scope !== uploadScope()) throw new DOMException('书库已切换', 'AbortError');
+    if (!cloudAvailable() || this.scope !== uploadScope()) throw new DOMException('书库已切换', 'AbortError');
   }
 
   private claim() {
@@ -275,17 +246,12 @@ export class UploadTask {
 
   private async acquire() {
     const unlock = await lockUpload(this.key);
-    if (!unlock) {
-      this.persisted = false;
-      return unlock === undefined && !this.restored;
-    }
+    if (unlock === null) return false;
     this.unlock = unlock;
     this.session.addEventListener('abort', this.abandon, { once: true });
     try {
       this.assertCurrent(this.session);
-      // A stale row may be left in another tab after completion or cancel.
-      if (this.abandoned || (this.restored && !localStorage.getItem(this.key)))
-        throw new Error('Already closed');
+      if (this.abandoned) throw new Error('Already closed');
       return true;
     } catch {
       this.abandon();
@@ -302,26 +268,6 @@ export class UploadTask {
     this.unlock = undefined;
     this.ownership = Promise.resolve(false);
   };
-
-  private remember() {
-    if (!this.unlock) return;
-    this.record.updated = Date.now();
-    try {
-      localStorage.setItem(this.key, JSON.stringify(this.record));
-      this.persisted = true;
-    } catch {
-      this.persisted = false;
-    }
-  }
-
-  private forget() {
-    if (!this.unlock) return;
-    try {
-      localStorage.removeItem(this.key);
-    } catch {
-      /* The server also expires unused tasks. */
-    }
-  }
 
   private checked(value: Receipt): Receipt {
     const { id, target, fileName, sizeBytes } = this.record;
@@ -344,7 +290,14 @@ export class UploadTask {
       this.assertCurrent(signal);
       const value = await requestJson<Receipt>(this.path + suffix, {
         method,
-        headers: this.headers,
+        headers: {
+          ...this.headers,
+          ...(method === 'PUT' &&
+            this.contentLock && {
+              'X-Anx-Upload-Content': this.contentLock.key,
+              ...(this.restored && { 'If-Match': '*' }),
+            }),
+        },
         body: data && JSON.stringify(data),
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
       });
@@ -370,27 +323,31 @@ export class UploadTask {
       try {
         const receipt = await this.read(signal);
         if (receipt.state !== 'uploading') return receipt;
-        // Reconfirm the original folder, repair key or edition version,
-        // which aren't necessarily echoed in the public receipt.
+        // A pre-upgrade task may have no whole-file fingerprint. Verify
+        // every accepted chunk before claiming it under the current login.
+        for (const { index, sha256 } of receipt.received)
+          if (this.known.get(index) !== sha256) throw mismatch();
+        this.restored = true;
       } catch (e) {
         if (!(e instanceof ApiError && e.code === 'upload_not_found')) throw e;
+        if (this.restored) {
+          this.expired = true;
+          this.abandon();
+          throw e;
+        }
       }
     }
     this.started = true;
-    this.remember();
     const { fileName, sizeBytes, target } = this.record;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.request(signal, 'PUT', '', { ...target, fileName, sizeBytes });
-      } catch (e) {
-        this.assertCurrent(signal);
-        if (!interrupted(e) || attempt >= 2) throw e;
-        try {
-          return await this.read(signal);
-        } catch (missing) {
-          if (!(missing instanceof ApiError && missing.code === 'upload_not_found')) throw missing;
-        }
-      }
+    try {
+      const receipt = await this.request(signal, 'PUT', '', { ...target, fileName, sizeBytes });
+      this.restored = true;
+      return receipt;
+    } catch (e) {
+      this.assertCurrent(signal);
+      if (!interrupted(e)) throw e;
+      // A missing acknowledgement permits a status check, never a new write.
+      return this.read(signal);
     }
   }
 
@@ -412,7 +369,7 @@ export class UploadTask {
   // holds the original ID. Lock the ordered part hashes before creating a
   // server task. Reuse them for PUT and resume, never buffer the whole file.
   private async claimContents(file: File, signal: AbortSignal, checked: (bytes: number) => void) {
-    if (!this.unlock || this.contentLock?.file === file) return;
+    if (this.contentLock?.file === file) return;
     const { target } = this.record;
     const destination =
       target.purpose === 'edition'
@@ -427,102 +384,78 @@ export class UploadTask {
       this.assertCurrent(signal);
       checked(start + part.size);
     }
-    const identity = JSON.stringify([this.scope, destination, file.name, file.size, hashes]);
-    const key = 'anx.upload.content.' + (await sha256(new TextEncoder().encode(identity)));
+    const identity = JSON.stringify([file.name, file.size, hashes]);
+    const key = await sha256(new TextEncoder().encode(identity));
     this.assertCurrent(signal);
     if (this.record.contentKey && this.record.contentKey !== key) {
-      // A same-name selection must never replace or cancel the saved owner's data.
-      this.expired = true;
-      this.abandon();
       throw mismatch();
     }
     if (this.contentLock?.key === key) {
       this.contentLock.file = file;
       return;
     }
-    const unlock = await lockUpload(key);
+    const unlock = await lockUpload(libraryStorageKey(JSON.stringify(['upload', destination, key])));
     try {
       this.assertCurrent(signal);
       if (this.abandoned) throw new DOMException('任务已关闭', 'AbortError');
-      if (!unlock) this.inUse('同一原件已在上传队列中，请回到原页面继续。');
+      if (unlock === null) this.inUse('同一原件已在上传队列中，请回到原页面继续。');
     } catch (error) {
       unlock?.();
       throw error;
     }
     this.contentLock?.unlock();
-    this.contentLock = { key, file, unlock };
-    if (!this.started) {
-      // Another tab may have closed since this queue was mounted. A retry in
-      // the still-open tab can now take over its ID without a page refresh.
-      const saved = unfinishedUploads().find((record) => record.contentKey === key);
-      if (saved) {
-        this.unlock();
-        this.unlock = undefined;
-        this.record.id = saved.id;
-        this.started = this.restored = true;
-        this.ownership = this.acquire();
-        if (!(await this.ownership)) this.inUse();
-        this.assertCurrent(signal);
-      }
-      this.record.contentKey = key;
-    }
+    this.contentLock = { key, file, unlock: unlock ?? (() => {}) };
   }
 
   private async put(index: number, part: Blob, signal: AbortSignal, progress: (n: number) => void) {
-    for (let attempt = 0; ; attempt++) {
-      let receipt: Receipt;
-      try {
-        receipt = await uploadSlot(signal, async () => {
-          this.assertCurrent(signal);
-          const hash = await this.partHash(index, part, signal);
-          this.assertCurrent(signal);
-          return this.checked(
-            await uploadFile<Receipt>(
-              this.path + '/parts/' + index,
-              part,
-              {
-                ...this.headers,
-                'X-Anx-Chunk-Sha256': hash,
-                'Content-Type': 'application/octet-stream',
-              },
-              (p) => progress(p.loaded),
-              signal,
-              'PUT',
-            ),
-          );
-        });
-      } catch (e) {
+    let receipt: Receipt;
+    try {
+      receipt = await uploadSlot(signal, async () => {
         this.assertCurrent(signal);
-        if (!interrupted(e)) throw e;
-        // A dropped HTTP/2 response does not imply a missing part.
-        receipt = await this.read(signal);
-      }
+        const hash = await this.partHash(index, part, signal);
+        this.assertCurrent(signal);
+        return this.checked(
+          await uploadFile<Receipt>(
+            this.path + '/parts/' + index,
+            part,
+            {
+              ...this.headers,
+              'X-Anx-Chunk-Sha256': hash,
+              'Content-Type': 'application/octet-stream',
+            },
+            (p) => progress(p.loaded),
+            signal,
+            'PUT',
+          ),
+        );
+      });
+    } catch (e) {
       this.assertCurrent(signal);
-      const entry = receipt.received.find((p) => p.index === index);
-      if (entry) {
-        if (entry.sha256 !== this.known.get(index)) throw mismatch();
-        this.remember();
-        return;
-      }
-      if (attempt >= 2) throw new ApiError(0, 'upload_interrupted', '未能确认分块。');
-      await delay(350 * (attempt + 1), signal);
+      if (!interrupted(e)) throw e;
+      // A dropped HTTP/2 response does not imply a missing part.
+      receipt = await this.read(signal);
     }
+    this.assertCurrent(signal);
+    const entry = receipt.received.find((p) => p.index === index);
+    if (entry) {
+      if (entry.sha256 !== this.known.get(index)) throw mismatch();
+      return;
+    }
+    throw new ApiError(0, 'upload_interrupted', '未能确认分块，请手动继续。');
   }
 
   private async submit(signal: AbortSignal, confirmation?: Confirmation) {
     this.committed = true;
     const before = confirmation ? 'preview' : 'uploading';
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.request(signal, 'POST', confirmation ? '/confirm' : '/commit', confirmation);
-      } catch (e) {
-        this.assertCurrent(signal);
-        if (!interrupted(e)) throw e;
-        const receipt = await this.read(signal);
-        if (receipt.state !== before) return receipt;
-        if (attempt >= 2) throw e;
-        await delay(350 * (attempt + 1), signal);
-      }
+    try {
+      return await this.request(signal, 'POST', confirmation ? '/confirm' : '/commit', confirmation);
+    } catch (e) {
+      this.assertCurrent(signal);
+      if (!interrupted(e)) throw e;
+      const receipt = await this.read(signal);
+      if (receipt.state !== before) return receipt;
+      this.committed = false;
+      throw e;
     }
   }
 
@@ -547,7 +480,6 @@ export class UploadTask {
       this.committed = false;
       if (!receipt.retryable) {
         this.expired = true;
-        this.forget();
         this.abandon();
       }
       throw new ApiError(
@@ -563,7 +495,6 @@ export class UploadTask {
     if (receipt.state === 'completed') this.checkBook(receipt.result);
     this.committed = false;
     if (receipt.state === 'completed') {
-      this.forget();
       this.abandon();
     }
     return receipt;
@@ -599,38 +530,35 @@ export class UploadTask {
       if (result) return result;
     }
     this.started = true;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const response = await uploadSlot(signal, () => {
-          this.assertCurrent(signal);
-          return api.importBookFile(
-            file,
-            target.groupKey,
-            target.repairKey,
-            (p) => {
-              if (signal.aborted) return;
-              update({
-                phase: p.complete ? 'processing' : 'uploading',
-                received: 0,
-                sent: p.loaded,
-                transferred: p.loaded,
-              });
-            },
-            signal,
-            id,
-            target.groupCreatedAt,
-          );
-        });
-        this.checkBook(response);
-        return response;
-      } catch (e) {
+    try {
+      const response = await uploadSlot(signal, () => {
         this.assertCurrent(signal);
-        if (!interrupted(e)) throw e;
-        const result = await check();
-        if (result) return result;
-        if (attempt >= 2) throw e;
-        await delay(350 * (attempt + 1), signal);
-      }
+        return api.importBookFile(
+          file,
+          target.groupKey,
+          target.repairKey,
+          (p) => {
+            if (signal.aborted) return;
+            update({
+              phase: p.complete ? 'processing' : 'uploading',
+              received: 0,
+              sent: p.loaded,
+              transferred: p.loaded,
+            });
+          },
+          signal,
+          id,
+          target.groupCreatedAt,
+        );
+      });
+      this.checkBook(response);
+      return response;
+    } catch (e) {
+      this.assertCurrent(signal);
+      if (!interrupted(e)) throw e;
+      const result = await check();
+      if (result) return result;
+      throw e;
     }
   }
 
@@ -670,7 +598,6 @@ export class UploadTask {
       this.assertCurrent(signal);
       if (!this.record.contentKey && this.contentLock) {
         this.record.contentKey = this.contentLock.key;
-        this.remember();
       }
       if (receipt.state === 'uploading') {
         progress.phase = 'uploading';
@@ -728,14 +655,12 @@ export class UploadTask {
 
   async discard() {
     this.source = undefined;
-    if (this.session.aborted || this.scope !== uploadScope()) return;
-    // Even an untouched row from a previous page needs an exclusive claim
-    // before removing the shared record or issuing DELETE.
-    if ((this.restored || this.ownership) && !(await this.claim())) return;
+    if (this.session.aborted || this.scope !== uploadScope()) return false;
+    // A held same-browser lock blocks cancellation from a stale tab.
+    if ((this.restored || this.ownership) && !(await this.claim())) return false;
     try {
       this.assertCurrent(this.session);
-      this.forget();
-      if (!this.started || this.expired || this.committed) return;
+      if (!this.started || this.expired || this.committed) return false;
       await uploadSlot(this.session, async () => {
         this.assertCurrent(this.session);
         await requestJson(this.path, {
@@ -745,8 +670,10 @@ export class UploadTask {
           signal: AbortSignal.any([this.session, AbortSignal.timeout(15000)]),
         });
       });
-    } catch {
-      // Interrupted cleanup is covered by server expiry. Never delete a book.
+      return true;
+    } catch (error) {
+      // A stale row may already have expired. Other failures need a recheck.
+      return error instanceof ApiError && error.code === 'upload_not_found';
     } finally {
       this.abandon();
     }

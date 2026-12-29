@@ -31,8 +31,9 @@ export async function checkAppearance({
     await width(screen);
     await button('帮助与关于').first().click();
     const dialog = page.getByRole('dialog', { name: '帮助与关于' });
-    await dialog.getByText('网页版 · 云库 2.1.3', { exact: true }).waitFor();
-    await dialog.getByText('断网时怎样保住修改').click();
+    await dialog.getByText('网页版 · 云库 2.1.4', { exact: true }).waitFor();
+    await dialog.getByText('断网后怎样继续').click();
+    await dialog.getByText(/重新连接后读取云端最新内容/).waitFor();
     await dialog.getByText('授权与隐私', { exact: true }).click();
     await dialog.getByText(/共享电脑请退出/).waitFor();
     await page.keyboard.press('Control+k');
@@ -68,7 +69,7 @@ export async function checkAppearance({
   await wait(async () => (await token('surface')) === '#ffffff' && (await token('primary')) === '#000000');
   await box('选文操作标签').uncheck();
   await wait(async () => (await remote('appearance', 'eInkMode')) === true);
-  assert.equal(await remote('appearance', 'showActionLabels'), undefined);
+  await wait(async () => (await remote('appearance', 'showActionLabels')) === false);
   assert.equal(await remote('shelf', 'showActionLabels'), undefined);
   await page.reload();
   await checked('选文操作标签', false);
@@ -83,7 +84,7 @@ export async function checkAppearance({
   await checked('开书动画', true);
   await patch('appearance', { themeMode: 'light', themeColor: 4294769386 });
   await wait(async () => (await token('primary')) === '#5c631c');
-  console.log('PASS library preference roundtrip and browser-only controls');
+  console.log('PASS library preference roundtrip and selection labels shared across browsers');
   const epub = await fetch(address + '/api/books/import', {
     method: 'POST',
     headers: { ...headers, 'x-filename': 'sample.epub' },

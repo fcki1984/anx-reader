@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { cloudState } from './cloudState';
 import type { AiChatMessage, CloudServicesConfig } from './types';
 
 export type DraftReference = { label: string; text: string; pin?: string };
@@ -11,7 +12,9 @@ type DraftParts = {
 // Paper clips, excerpts and page captures are private to this tab. The slot
 // already identifies the library, generation, conversation and any text fork.
 // Keep different branches and changed book files separate too.
-type Entry = { slot: string; value: DraftParts };
+// Keep the text seen alongside an attachment. Another browser can replace
+// the draft while this conversation is closed.
+type Entry = { slot: string; value: DraftParts; text: string };
 const pending = new Map<string, Entry>();
 const empty: DraftParts = {};
 const subscribers = new Set<() => void>();
@@ -62,9 +65,14 @@ export function draftBranch(messages: AiChatMessage[], tip?: number) {
 }
 
 export function chatPartSlots(base: string) {
-  const slots = new Set<string>();
-  for (const { slot } of pending.values()) if (slot === base || slot.startsWith(base + ':')) slots.add(slot);
+  const slots = new Map<string, string>();
+  for (const { slot, text } of pending.values())
+    if (slot === base || slot.startsWith(base + ':')) slots.set(slot, text);
   return slots;
+}
+
+export function updateChatPartText(slot: string, text: string) {
+  for (const entry of pending.values()) if (entry.slot === slot) entry.text = text;
 }
 
 export function moveChatParts(from: string, to: string) {
@@ -72,7 +80,8 @@ export function moveChatParts(from: string, to: string) {
     if (entry.slot !== from) continue;
     const [, tip, edition] = JSON.parse(key);
     pending.delete(key);
-    pending.set(JSON.stringify([to, tip, edition]), { ...entry, slot: to });
+    entry.slot = to;
+    pending.set(JSON.stringify([to, tip, edition]), entry);
   }
   publish();
 }
@@ -82,9 +91,11 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
   const version = generation;
   const read = () => pending.get(key)?.value ?? empty;
   const value = useSyncExternalStore(subscribe, read);
+  const submitted = pending.get(key);
   function put(next: DraftParts) {
     if (!current(slot, version)) return;
-    if (next.image || next.quote || next.references?.length) pending.set(key, { slot, value: next });
+    if (next.image || next.quote || next.references?.length)
+      pending.set(key, { slot, value: next, text: cloudState.getItem(slot) ?? '' });
     else pending.delete(key);
     publish();
   }
@@ -96,13 +107,18 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
     // An acknowledgement may arrive after leaving and reopening this same
     // session. Never clear a newer image or picker result in that editor.
     consumed() {
-      if (value === read()) put(empty);
+      if (!submitted || !current(slot, version)) return;
+      // A concurrent edit can move this very attachment to another draft.
+      const destination = JSON.stringify([submitted.slot, tip, edition]);
+      if (pending.get(destination) !== submitted) return;
+      pending.delete(destination);
+      publish();
     },
     restore(target: string) {
       const destination = JSON.stringify([target, tip, edition]);
       if (!current(slot, version) || !current(target, version) || !value.image || pending.has(destination))
         return false;
-      pending.set(destination, { slot: target, value });
+      pending.set(destination, { slot: target, value, text: cloudState.getItem(target) ?? '' });
       publish();
       return true;
     },

@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, libraryStorageKey } from '../api/client';
@@ -31,12 +32,13 @@ export function CompanionVersions({ kind, item, disabled }: {
       if (!current()) return;
       if (kind === 'memories') {
         // A previous merge receipt or chat source may belong to a discarded
-        // branch. Preserve a local pause, never restore its old undo payload.
+        // branch. Preserve a pause, never restore its old undo payload.
         saveLocalMemory(id, !deletion && localMemory(id).paused ? { paused: true } : undefined);
       } else {
         savePrevious(kind, id);
         if (enabled && enabledSkills()[id] === enabled) enableSkill(id);
       }
+      await cloudState.flush();
     } catch (e) {
       if (current()) setError(e instanceof ApiError && e.status === 409
         ? '内容已变更或名称已被占用，请核对后重试。'
@@ -54,7 +56,7 @@ export function CompanionVersions({ kind, item, disabled }: {
       <summary className="cursor-pointer font-medium" style={{ color: 'var(--anx-primary)' }}>
         核对{labels[kind]}版本
       </summary>
-      {kind === 'skills' && <p className="mt-1 text-xs">保留后仍需在此浏览器确认启用。</p>}
+      {kind === 'skills' && <p className="mt-1 text-xs">保留后仍需在当前云库确认启用。</p>}
       {conflictVersions?.map(({ stamp, data }, i) => {
         const choice = data ? '使用版本 ' + (i + 1) : '保留删除';
         return (

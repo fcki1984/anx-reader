@@ -103,7 +103,7 @@ export async function translateSelection(
     requested &&
     requested !== actual &&
     !confirm(
-      '此前保留的本机设置为' +
+      '云库保留的旧版服务选择是' +
         requested +
         '。网页将通过云库的' +
         actual +

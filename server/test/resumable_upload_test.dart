@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_cloud_server/routes/import_results.dart';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/storage/library_backup.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -419,6 +421,18 @@ void main() {
     expect(app.db.getBlobBySha256(sha(revised)), isNotNull);
   });
 
+  Future<Map<String, String>> webHeaders(String label) async {
+    final login =
+        await app.auth.createWebSession(deviceName: label, userAgent: 'test');
+    return {
+      'cookie': 'anx_session=${login.sessionToken}',
+      'x-anx-client': 'web',
+      'x-anx-device': login.deviceId,
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation,
+    };
+  }
+
   test('cookie, CSRF, native token rotation, generation and backup isolation',
       () async {
     final web =
@@ -449,7 +463,18 @@ void main() {
     expect(staged(), hasLength(2));
     await app.auth.revokeDevice(web.deviceId);
     await send('GET', base, auth: cookie, status: 401);
-    expect(staged(), hasLength(1));
+    expect(staged(), hasLength(2));
+    final next = await webHeaders('another web browser');
+    final task =
+        (await send('GET', '/api/uploads', auth: next))['records'].single;
+    expect(task['id'], id);
+    expect(task['receivedBytes'], original.length);
+    final webReceipt = await send('GET', base, auth: next);
+    expect(webReceipt['received'].single['sha256'], sha(original));
+    expect(
+        (await send('GET', base))['received'].single['sha256'], sha(revised));
+    await send('GET', '/api/uploads', status: 403);
+    await send('GET', '/api/import/results?source=shelf', status: 403);
     final replacement = await app.auth.issueDeviceToken(
         requestedDeviceId: device,
         deviceName: 'replacement',
@@ -457,15 +482,319 @@ void main() {
     await send('GET', base, status: 401);
     headers['authorization'] = 'Bearer ${replacement.token}';
     await send('GET', base, status: 404);
-    expect(staged(), isEmpty);
+    expect(staged(), hasLength(1));
     await send('PUT', base, body: metadata(original.length));
     await part(0, original);
     app.db.setMeta('generation', 'new-generation');
     headers['x-anx-generation'] = 'new-generation';
     await send('GET', base, status: 404);
+    await send('GET', '/api/uploads', auth: next, status: 409);
+    next['x-anx-generation'] = 'new-generation';
+    await send('GET', base, auth: next, status: 404);
+    expect((await send('GET', '/api/uploads', auth: next))['records'], isEmpty);
     await restart();
     expect(staged(), isEmpty);
     expect(app.db.listBooks(), isEmpty);
+  });
+
+  test(
+      'another browser resumes only acknowledged Web chunks after logout and restart',
+      () async {
+    final a = await webHeaders('a'), b = await webHeaders('b');
+    final first = Uint8List(chunkSize)
+      ..fillRange(0, chunkSize, 32)
+      ..setAll(0, utf8.encode('<FictionBook><body>'));
+    final last = utf8.encode('尾块</body></FictionBook>');
+    final size = first.length + last.length;
+    final meta = metadata(size, extra: {'groupKey': 'group:root'});
+    final proof = {
+      'x-anx-upload-content': sha(utf8.encode('original content'))
+    };
+    await send('PUT', base, auth: a, body: meta, extra: proof);
+    await part(1, last, auth: a);
+    await send('PUT', '/api/uploads/private-blob-from-a',
+        auth: a,
+        body: metadata(original.length,
+            purpose: 'blob', extra: {'sha256': sha(original), 'kind': 'book'}));
+    await send('GET', '/api/uploads/private-blob-from-a', auth: b, status: 404);
+    await send('GET', '/api/uploads',
+        auth: b, extra: {'x-anx-library': 'another-library'}, status: 409);
+    final pending =
+        (await send('GET', '/api/uploads', auth: b))['records'].single;
+    expect(pending['receivedBytes'], last.length);
+    expect(pending['state'], 'uploading');
+    expect(pending['contentKey'], proof.values.single);
+    expect(pending['target'], {'purpose': 'import', 'groupKey': 'group:root'});
+    expect(jsonEncode(pending), isNot(contains(a['x-anx-device']!)));
+    expect(
+        (await send('GET', '/api/import/results?source=shelf',
+            auth: b))['results'],
+        isEmpty);
+    await part(1, last, auth: b, status: 409);
+    await send('PUT', base,
+        auth: b,
+        body: meta,
+        extra: {'x-anx-upload-content': sha(original)},
+        status: 409);
+    await app.auth.revokeDevice(a['x-anx-device']!);
+    await restart();
+    await send('GET', '/api/uploads', auth: a, status: 401);
+    expect((await send('GET', base, auth: b))['received'].single['sha256'],
+        sha(last));
+    expect(app.db.listBooks(), isEmpty);
+    await send('PUT', base,
+        auth: b, body: meta, extra: {...proof, 'if-match': '*'});
+    final after = await part(0, first, auth: b);
+    expect(after['received'], hasLength(2));
+    await send('POST', '$base/commit', auth: b, status: 202);
+    headers = b;
+    final completed = await finish();
+    final book = completed['result']['bookKey'];
+    expect(app.db.getBook(book)!.fileSha256, sha([...first, ...last]));
+    final c = await webHeaders('c');
+    expect((await send('GET', base, auth: c))['result']['bookKey'], book);
+    await send('POST', '$base/commit', auth: c);
+    expect((await send('GET', '/api/uploads', auth: c))['records'], isEmpty);
+    final report = (await send('GET', '/api/import/results?source=shelf',
+            auth: c))['results']
+        .single;
+    expect(report['outcome'], 'imported');
+    expect(report['bookKey'], book);
+    expect(report['hasFile'], isTrue);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+
+  test(
+      'a previous cloud schema upgrades server tasks and restores results, never a login or staged file',
+      () async {
+    final a = await webHeaders('old web');
+    final pending = '/api/uploads/interrupted-upgrade';
+    await send('PUT', pending, auth: a, body: metadata(revised.length));
+    await part(0, revised, path: pending, auth: a);
+    final direct = {
+      'x-anx-upload-id': id,
+      'x-filename': 'old.fb2',
+      'x-anx-file-size': original.length.toString(),
+    };
+    await send('POST', '/api/books/import',
+        auth: a, body: original, extra: direct);
+    // Model the 2.1.3 storage shape: no Web generation annotations and
+    // no import result table. Only server data is available on restart.
+    app.db.db.execute('DROP TABLE web_import_results');
+    app.db.db.execute(
+        r"UPDATE uploads SET metadata=json_remove(metadata, '$._scope')");
+    await restart();
+    final b = await webHeaders('new web');
+    await app.auth.revokeDevice(a['x-anx-device']!);
+    await restart();
+    expect(
+        (await send('GET', '/api/uploads', auth: b))['records']
+            .single['receivedBytes'],
+        revised.length);
+    final resultPath = '/api/import/results?source=shelf';
+    final prior = (await send('GET', resultPath, auth: b))['results'].single;
+    expect(prior['fileName'], 'old.fb2');
+    expect(prior['outcome'], 'imported');
+    expect(prior['hasFile'], isTrue);
+    await send('POST', '/api/books/import',
+        auth: b, body: original, extra: direct);
+    expect((await send('GET', resultPath, auth: b))['results'], hasLength(1));
+    await send('POST', '/api/books/import',
+        auth: b,
+        body: original,
+        extra: {...direct, 'x-anx-upload-id': 'another-web-import-id'});
+    final before = (await send('GET', resultPath, auth: b))['results'];
+    expect(before, hasLength(2));
+    expect(before.first['outcome'], 'duplicate');
+    final recovery =
+        await Directory.systemTemp.createTemp('anx-upload-restore-');
+    try {
+      final backup = p.join(recovery.path, 'backup');
+      final target = p.join(recovery.path, 'restored');
+      await LibraryBackup.create(app.db, backup);
+      await LibraryBackup.restore(backup, target);
+      final previous = app;
+      final previousHandler = handler;
+      app = AnxCloudApp(dataDir: target);
+      handler = app.buildHandler();
+      try {
+        expect(app.db.generation, isNot(b['x-anx-generation']));
+        await send('GET', resultPath, auth: b, status: 401);
+        final c = await webHeaders('fresh web login');
+        expect((await send('GET', resultPath, auth: c))['results'], before);
+        expect(
+            (await send('GET', '/api/uploads', auth: c))['records'], isEmpty);
+        await send('GET', pending, auth: c, status: 404);
+        expect(app.db.listBooks().single.fileSha256, sha(original));
+        final blob = app.db.getBlobBySha256(sha(original))!;
+        expect(
+            File(app.blobStore.absolutePath(blob['rel_path'] as String))
+                .readAsBytesSync(),
+            original);
+      } finally {
+        await app.close();
+        app = previous;
+        handler = previousHandler;
+      }
+    } finally {
+      await recovery.delete(recursive: true);
+    }
+    app.db.db.execute('UPDATE uploads SET expires_at_ms=0');
+    expect((await send('GET', '/api/uploads', auth: b))['records'], isEmpty);
+    await send('PUT', pending,
+        auth: b,
+        body: metadata(revised.length),
+        extra: {'if-match': '*'},
+        status: 404);
+    expect((await send('GET', resultPath, auth: b))['results'], before);
+  });
+
+  test(
+      'scan results contain only file names, stay separate and do not transfer the inbox selection',
+      () async {
+    final inbox = Directory(p.join(root.path, 'private-inbox'))..createSync();
+    final file = File(p.join(inbox.path, 'test.fb2'))
+      ..writeAsBytesSync(original);
+    file.setLastModifiedSync(
+        DateTime.now().subtract(const Duration(minutes: 1)));
+    await app.close();
+    app = AnxCloudApp(dataDir: root.path, importDir: inbox.path);
+    handler = app.buildHandler();
+    final a = await webHeaders('a'), b = await webHeaders('b');
+    final item =
+        (await send('POST', '/api/import/scan', auth: a))['items'].single;
+    final selection = {'name': item['name'], 'version': item['version']};
+    await send('POST', '/api/import/selected',
+        auth: a, body: selection, status: 201);
+    final report = (await send('GET', '/api/import/results?source=scan',
+            auth: b))['results']
+        .single;
+    expect(report['fileName'], 'test.fb2');
+    expect(report['outcome'], 'imported');
+    expect(jsonEncode(report), isNot(contains(inbox.path)));
+    expect(jsonEncode(report), isNot(contains(item['version'])));
+    await send('POST', '/api/import/selected',
+        auth: b, body: selection, status: 409);
+    expect(
+        (await send('GET', '/api/import/results?source=shelf',
+            auth: b))['results'],
+        isEmpty);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+
+  test(
+      'recent import results are bounded per source, never store full paths and reflect the current book',
+      () async {
+    final web = await webHeaders('reader');
+    await seed();
+    for (var n = 0; n < 105; n++) {
+      ImportResults.save(
+          app.db, '/private/inbox/$n.fb2', {'bookKey': key(original)},
+          finishedAt: n);
+    }
+    ImportResults.save(
+        app.db, r'C:\private\folder\server.fb2', {'error': 'invalid_book'},
+        source: 'scan');
+    app.db.db.execute(
+        "UPDATE books SET title='Changed', is_deleted=1, file_sha256=NULL");
+    final shelf =
+        await send('GET', '/api/import/results?source=shelf', auth: web);
+    expect(shelf['limit'], 100);
+    expect(shelf['results'], hasLength(100));
+    expect(shelf['results'].first['fileName'], '104.fb2');
+    expect(shelf['results'].first['title'], 'Changed');
+    expect(shelf['results'].first['isDeleted'], isTrue);
+    expect(shelf['results'].first['hasFile'], isFalse);
+    expect(shelf['results'].last['fileName'], '5.fb2');
+    final scan = (await send('GET', '/api/import/results?source=scan',
+            auth: web))['results']
+        .single;
+    expect(scan['fileName'], 'server.fb2');
+    expect(scan['outcome'], 'failed');
+    expect(scan.containsKey('bookKey'), isFalse);
+    expect(app.db.db.select('SELECT file_name FROM web_import_results'),
+        hasLength(101));
+    expect(
+        app.db.db.select(
+            "SELECT 1 FROM web_import_results WHERE file_name LIKE '%private%'"),
+        isEmpty);
+  });
+
+  test(
+      'a Web preview is not an import and only a fresh confirmation can save an edition',
+      () async {
+    await seed();
+    final a = await webHeaders('first'), b = await webHeaders('second');
+    headers = a;
+    expect((await preview(revised))['relation'], 'new');
+    await app.auth.revokeDevice(a['x-anx-device']!);
+    await restart();
+    final records = (await send('GET', '/api/uploads', auth: b))['records'];
+    expect(records.single['target']['purpose'], 'edition');
+    expect(records.single['target']['bookKey'], key(original));
+    expect(records.single['state'], 'preview');
+    expect(
+        (await send('GET', '/api/import/results?source=shelf',
+            auth: b))['results'],
+        isEmpty);
+    expect(app.db.listBooks(), hasLength(1));
+    expect((await send('GET', base, auth: b))['result']['relation'], 'new');
+    await send('POST', '$base/confirm',
+        auth: b, body: {'relation': 'new'}, status: 202);
+    headers = b;
+    await finish();
+    expect(app.db.listBooks(), hasLength(2));
+    final result = (await send('GET', '/api/import/results?source=shelf',
+            auth: b))['results']
+        .single;
+    expect(result['outcome'], 'edition');
+    expect(result['bookKey'], key(revised));
+  });
+
+  test('a revoked Web stream cannot finish under a later browser’s login',
+      () async {
+    final a = await webHeaders('sending'), b = await webHeaders('new');
+    final meta = metadata(original.length);
+    await send('PUT', base, auth: a, body: meta);
+    final entered = Completer<void>(), proceed = Completer<void>();
+    Stream<List<int>> held() async* {
+      yield original.sublist(0, 3);
+      entered.complete();
+      await proceed.future;
+      yield original.sublist(3);
+    }
+
+    final pending = send('PUT', '$base/parts/0',
+        body: held(),
+        auth: a,
+        extra: {'x-anx-chunk-sha256': sha(original)},
+        status: 404);
+    await entered.future;
+    try {
+      await app.auth.revokeDevice(a['x-anx-device']!);
+      expect(
+          (await send('GET', '/api/uploads', auth: b))['records']
+              .single['receivedBytes'],
+          0);
+      expect(
+          (await send('PUT', base, auth: b, body: meta, status: 409))['error'],
+          'upload_busy');
+    } finally {
+      proceed.complete();
+      await pending;
+    }
+    expect((await send('GET', base, auth: b))['received'], isEmpty);
+    expect(
+        (await send('GET', '/api/import/results?source=shelf',
+            auth: b))['results'],
+        isEmpty);
+    expect(app.db.listBooks(), isEmpty);
+    await send('PUT', base, auth: b, body: meta);
+    await part(0, original, auth: b);
+    await send('POST', '$base/commit', auth: b, status: 202);
+    headers = b;
+    await finish();
+    expect(app.db.listBooks().single.fileSha256, sha(original));
   });
 
   test('cancel or revoke while a part is arriving cannot publish it', () async {

@@ -79,6 +79,65 @@ void main() {
     expect(await current('reading'), reading);
   });
 
+  test('web reader appearance, width and safe CSS switches round trip as individual fields', () async {
+    Future<Map> values(String group) async =>
+        (await read('preferences/values/$group'))['values'] as Map;
+    await patch('appearance', {'themeMode': 'dark', 'reduceMotion': true});
+    await patch('appearance', {'showActionLabels': false});
+    await patch('shelf', {'bookCoverWidth': 190});
+    await patch('reading', {'customCSS': 'p {color: red}', 'customCSSEnabled': true});
+    for (final width in [79, 81, 270, '200', true]) {
+      await patch('shelf', {'bookCoverWidth': width}, status: 400);
+    }
+    await patch('appearance', {'reduceMotion': 'true'}, status: 400);
+    await patch('appearance', {'showActionLabels': 0}, status: 400);
+    await patch('reading', {'customCSSEnabled': 1}, status: 400);
+    await patch('reading', {
+      'customCSSEnabled': false,
+      'customCSS': 'p{background:url(https://image.invalid)}'
+    }, status: 400);
+    expect(await values('appearance'), {
+      'themeMode': 'dark', 'reduceMotion': true, 'showActionLabels': false,
+    });
+    expect((await values('shelf'))['bookCoverWidth'], 190);
+    expect((await values('reading'))['customCSSEnabled'], true);
+    await patch('reading', {'customCSSEnabled': false});
+    expect((await values('reading'))['customCSS'], 'p {color: red}');
+    expect((await values('reading'))['customCSSEnabled'], false);
+  });
+
+  test('two browsers merge disjoint typography edits and reject a stale value', () async {
+    const initial = '{"fontSize":1.5,"lineHeight":1.8,"wordSpacing":0}';
+    const originalInfo = '{"header":{"left":"chapterTitle","right":"time"}}';
+    await patch('reading', {'readStyle': initial, 'readingInfo': originalInfo});
+    Future<Map> live(String field) async => jsonDecode(
+        (await read('preferences/values/reading'))['values'][field]) as Map;
+    final base = {'readStyle': initial, 'readingInfo': originalInfo};
+    await patch('reading', {
+      '_readingBase': base,
+      'readStyle': '{"fontSize":2,"lineHeight":1.8,"wordSpacing":0}',
+      'readingInfo': '{"header":{"left":"none","right":"time"}}',
+    });
+    await patch('reading', {
+      '_readingBase': base,
+      'readStyle': '{"fontSize":1.5,"lineHeight":2.2,"wordSpacing":0}',
+      'readingInfo': '{"header":{"left":"chapterTitle","right":"battery"}}',
+    });
+    expect(await live('readStyle'), {'fontSize': 2, 'lineHeight': 2.2, 'wordSpacing': 0});
+    expect((await live('readingInfo'))['header'], {'left': 'none', 'right': 'battery'});
+    await patch('reading', {
+      '_readingBase': {'readStyle': initial},
+      'readStyle': '{"fontSize":1.25,"lineHeight":1.8,"wordSpacing":0}',
+    }, status: 409);
+    expect((await live('readStyle'))['fontSize'], 2);
+    await patch('reading', {
+      '_readingBase': {'customCSS': null}, 'customCSS': 'p {color: teal}',
+    }, status: 400);
+    await patch('reading', {
+      '_readingBase': {'readStyle': '{"apiKey":"bad"}'}, 'readStyle': initial,
+    }, status: 400);
+  });
+
   test('web home category is optional and survives a native shelf edit', () async {
     Future<Map> current() async =>
         (await read('preferences/values/shelf'))['values'] as Map;
@@ -519,7 +578,6 @@ void main() {
     for (final field in [
       'enabledAiTools',
       'autoTranslateSelection',
-      'customCSSEnabled',
       'apiKey',
       'enableJsForEpub',
       'ttsVolume'

@@ -69,22 +69,23 @@ it('keeps children with their floor and selects only descendants on the exact an
   expect(threadRows([make('x', 'y'), make('y', 'x')])).toHaveLength(2);
 });
 
-it('reopening or retrying never bypasses the ten-second undo window', async () => {
+it('limits undo to the originating live session, then waits for a real delete receipt', async () => {
   vi.useFakeTimers();
-  const send = vi.fn().mockResolvedValue({});
+  const send = vi.fn().mockResolvedValue({ ok: true, noteKey: 'a', seq: 13 });
   const make = () => readingOutbox(() => 'test:notes', send);
   const original = make();
   const mutation = { kind: 'delete' as const, key: 'a', base: 12, body: { branch: {} } };
-  await original.save(mutation);
+  const cancel = expect(original.save(mutation)).rejects.toThrow('已取消');
   await vi.advanceTimersByTimeAsync(9999);
-  const otherTab = make();
-  await otherTab.retry();
+  expect(make().pending()).toEqual([]);
   expect(send).not.toHaveBeenCalled();
-  otherTab.discard(original.pending()[0].id);
+  original.discard(original.pending()[0].id);
+  await cancel;
   await vi.advanceTimersByTimeAsync(1000);
   expect(send).not.toHaveBeenCalled();
-  await original.save(mutation);
+  const write = original.save(mutation);
   await vi.advanceTimersByTimeAsync(10010);
+  await write;
   expect(send).toHaveBeenCalledTimes(1);
   expect(original.pending()).toEqual([]);
 });

@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -33,12 +34,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   calls.length = 0;
-  localStorage.clear();
+  resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it('keeps switches independent, in sync across tabs and scoped to the library generation without cloud writes', async () => {
+it('keeps switches independent, in sync across clients and scoped to the library generation', async () => {
   await api.me();
   const host = document.createElement('main');
   const root = createRoot(host);
@@ -49,9 +50,9 @@ it('keeps switches independent, in sync across tabs and scoped to the library ge
     expect(switches.every((input) => input.checked)).toBe(true);
     act(() => switches[0].click());
     expect(sceneEnabled('chat')).toBe(false);
-    localStorage.setItem(libraryStorageKey('ai-scene-off-v1.ocr'), '1');
+    cloudState.setItem(libraryStorageKey('ai-scene-off-v1.ocr'), '1');
     act(() => {
-      window.dispatchEvent(new Event('storage'));
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: cloudState.keys() }));
     });
     expect(switches.map((input) => input.checked)).toEqual([false, true, true, false, true]);
     act(() => switches[3].click());
@@ -95,7 +96,7 @@ it('guards overrides, retries, tools, skill trials and thought requests independ
     '/api/ai/skill-trial',
   ]);
   expect(calls[1].data).toMatchObject(provider);
-  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  vi.spyOn(cloudState, 'getItem').mockImplementation(() => {
     throw Error('unreadable');
   });
   await expect(api.streamAiChat(chat, {})).rejects.toThrow('已关闭对话');
@@ -118,11 +119,13 @@ it.each(['chat', 'inline'] as const)(
       push.close();
       return { ok: true };
     });
-    vi.stubGlobal('fetch', async () => new Response(body));
+    const request = vi.fn(async () => new Response(body));
+    vi.stubGlobal('fetch', request);
     const onStarted = vi.fn();
     const onDone = vi.fn();
     const thought = scene === 'inline' ? { operationId: 'n', cfi: 'loc' } : undefined;
     const pending = api.streamAiChat({ messages, thought }, { onStarted, onDone });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     setSceneEnabled(scene === 'inline' ? 'chat' : 'inline', false);
     if (thought) setSceneEnabled('inline', false);
     writer('started', { requestId: 'active' });
@@ -189,7 +192,7 @@ it('blocks vision pages, formulas, text extraction and proofreading without disa
 it('preserves title opt-in, checks again after the answer, and sends only a separately allowed follow-up', async () => {
   const key = libraryStorageKey('turn-assistance-v1');
   const opted = { title: 'pair', titleTarget: 'target' };
-  const configure = (followUp: string) => localStorage.setItem(key, JSON.stringify({ ...opted, followUp }));
+  const configure = (followUp: string) => cloudState.setItem(key, JSON.stringify({ ...opted, followUp }));
   const root = createRoot(document.createElement('main'));
   const client = new QueryClient();
   let assist!: ReturnType<typeof useTurnAssistance>;

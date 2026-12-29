@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import type { ChatParts, DraftReference as Reference } from '../api/chatDraftParts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -90,7 +91,7 @@ export function chatReferences(books: CloudBook[], sessions: AiSession[]) {
 const pinKey = (session: string) => libraryStorageKey('localChatPins.' + session);
 function readPins(key: string) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? '[]');
+    const value = JSON.parse(cloudState.getItem(key) ?? '[]');
     return new Set<string>(Array.isArray(value) ? value.filter((id) => typeof id === 'string') : []);
   } catch {
     return new Set<string>();
@@ -139,11 +140,11 @@ export function useChatReferences(
     };
   }, [source]);
   useEffect(() => {
-    function changed(e: StorageEvent) {
-      if (!e.key || e.key === key) setRefresh((n) => n + 1);
+    function changed(e: Event) {
+      if ((e as CustomEvent<string[]>).detail.includes(key)) setRefresh((n) => n + 1);
     }
-    window.addEventListener('storage', changed);
-    return () => window.removeEventListener('storage', changed);
+    window.addEventListener('anx:cloud-state', changed);
+    return () => window.removeEventListener('anx:cloud-state', changed);
   }, [key]);
   function updatePins(id: string, add: string[], remove?: string) {
     if (!id || (!add.length && !remove) || pinKey(session) !== key) return;
@@ -152,8 +153,8 @@ export function useChatReferences(
     for (const pin of add) values.add(pin);
     if (remove) values.delete(remove);
     try {
-      if (values.size) localStorage.setItem(target, JSON.stringify([...values]));
-      else localStorage.removeItem(target);
+      if (values.size) cloudState.setItem(target, JSON.stringify([...values]));
+      else cloudState.removeItem(target);
       setRefresh((n) => n + 1);
     } catch {
       storageWarning();
@@ -440,7 +441,7 @@ function Picker({ refs, close }: { refs: References; close: () => void }) {
           固定在本会话
           <small className="block">
             {crypto.subtle
-              ? '压缩后仍保留原文，仅在本机生效。随时可取消固定。'
+              ? '在此会话中固定引用，压缩后仍保留原文。随时可取消固定。'
               : '固定引用需要 HTTPS 或本机地址。'}
           </small>
         </label>

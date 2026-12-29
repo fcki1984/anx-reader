@@ -88,22 +88,51 @@ class ImportQueue {
   private pausedAt = 0;
   private refresh?: ReturnType<typeof setTimeout>;
   private restoring?: Promise<void>;
-  private snapshot = { rows: this.rows, batch: 0, speed: 0, summary: '' };
+  private lookupError = '';
+  private snapshot = { rows: this.rows, batch: 0, speed: 0, summary: '', lookupError: '' };
 
   constructor(
     private client: QueryClient,
     private finish: (value: Report) => void,
     private describe: (error: unknown) => string,
   ) {
-    this.restoring = availableUploads().then((records) => {
-      this.restoring = undefined;
-      if (!this.current()) return;
-      for (const record of records) {
-        if (record.target.purpose !== 'import') continue;
-        this.rows.push(this.restored(record, record.target.groupKey ?? '', record.target.repairKey));
-      }
-      if (this.rows.length) this.emit();
-    });
+    void this.refreshUploads();
+  }
+
+  refreshUploads() {
+    if (this.restoring || !this.current()) return this.restoring;
+    const pending = availableUploads()
+      .then((records) => {
+        if (!this.current()) return;
+        this.lookupError = '';
+        this.rows = this.rows.filter((row) => row.phase !== 'select');
+        for (const record of records) {
+          if (
+            record.target.purpose !== 'import' ||
+            this.rows.some((row) => row.task?.record.id === record.id)
+          )
+            continue;
+          this.rows.push(this.restored(record, record.target.groupKey ?? '', record.target.repairKey));
+        }
+      })
+      .catch((error: unknown) => {
+        if (!this.current()) return;
+        if (
+          error instanceof ApiError &&
+          ['unauthorized', 'device_changed', 'library_changed'].includes(error.code)
+        ) {
+          this.lookupError = this.describe(error);
+          this.rows = this.rows.filter((row) => row.phase !== 'select');
+        } else {
+          this.lookupError = '暂时无法核对云端上传任务，请联网后重试。';
+        }
+      })
+      .finally(() => {
+        this.restoring = undefined;
+        if (this.current()) this.emit();
+      });
+    this.restoring = pending;
+    return pending;
   }
 
   private restored(record: UploadRecord, destination: string, repairKey?: string): ImportRow {
@@ -113,14 +142,14 @@ class ImportQueue {
       destination,
       repairKey,
       groupCreatedAt: record.target.purpose === 'import' ? record.target.groupCreatedAt : undefined,
-      folder: record.folder ?? '原文件夹',
+      folder: record.folder ?? (repairKey ? '补原件' : destination === 'group:root' ? '根目录' : '原文件夹'),
       view: /\.cbz$/i.test(file.name) ? 'comic' : 'book',
       id: ++this.sequence,
       phase: 'select',
       batch: 0,
       task: new UploadTask(file, record.target, record.folder, record),
-      sent: 0,
-      received: 0,
+      sent: record.receivedBytes ?? 0,
+      received: record.receivedBytes ?? 0,
       transferred: 0,
     };
   }
@@ -154,6 +183,7 @@ class ImportQueue {
       batch: this.batch,
       speed: transmitting && elapsed > 0 ? bytes / elapsed / 1000 : 0,
       summary: finished?.summary ?? (this.running ? '' : this.snapshot.summary),
+      lookupError: this.lookupError,
     };
     if (finished) {
       this.running = false;
@@ -219,7 +249,10 @@ class ImportQueue {
   }
 
   private prepare(row: ImportRow, file: File) {
-    if (row.task?.expired || (row.task && row.task.record.sizeBytes < chunkThreshold && file !== row.file)) {
+    if (
+      row.task?.expired ||
+      (row.task && !row.task.record.state && row.task.record.sizeBytes < chunkThreshold && file !== row.file)
+    ) {
       void row.task?.discard();
       row.task = undefined;
     }
@@ -231,8 +264,31 @@ class ImportQueue {
     row.sent = row.received = row.transferred = 0;
   }
 
-  retry(rows: ImportRow[], replacement?: File) {
+  retry(rows: ImportRow[], replacement?: File, refreshed = false) {
     if (!this.current()) return;
+    if (!refreshed && rows.some((row) => row.task?.expired && row.file)) {
+      // The original tab may have closed since our failed claim. Re-read the
+      // server only on a user retry and attach the matching task, if any.
+      void this.refreshUploads()?.then(() => {
+        if (!this.current() || this.lookupError) return;
+        for (const row of rows.filter((item) => item.task?.expired)) {
+          const saved = this.rows.find(
+            (item) =>
+              item.phase === 'select' &&
+              item.name === row.name &&
+              item.size === row.size &&
+              item.destination === row.destination &&
+              item.repairKey === row.repairKey &&
+              item.groupCreatedAt === row.groupCreatedAt,
+          );
+          if (!saved) continue;
+          row.task = saved.task;
+          this.rows = this.rows.filter((item) => item !== saved);
+        }
+        this.retry(rows, replacement, true);
+      });
+      return;
+    }
     const allowed = rows.filter(
       (r) =>
         this.rows.includes(r) &&
@@ -243,7 +299,12 @@ class ImportQueue {
     this.begin();
     for (const row of allowed) {
       const file = replacement ?? row.file!;
-      if (replacement && row.phase === 'failed' && (row.size !== file.size || row.name !== file.name)) {
+      if (
+        replacement &&
+        row.phase === 'failed' &&
+        !row.task?.record.state &&
+        (row.size !== file.size || row.name !== file.name)
+      ) {
         void row.task?.discard();
         row.task = undefined;
         row.name = file.name;
@@ -276,7 +337,16 @@ class ImportQueue {
       if (['failed', 'select'].includes(row.phase)) this.rows = this.rows.filter((r) => row !== r);
       else if (!canPause(row) && row.phase !== 'paused') continue;
       row.controller?.abort();
-      void row.task?.discard();
+      if (row.phase === 'failed' && row.task?.record.state) {
+        // Closing an error does not cancel a shared cloud upload.
+        row.task.abandon();
+        void this.refreshUploads();
+      } else {
+        const shared = row.phase === 'select';
+        void row.task?.discard().then((confirmed) => {
+          if (shared && !confirmed && this.current()) void this.refreshUploads();
+        });
+      }
       row.phase = 'cancelled';
       row.reason = '已取消';
       this.release(row);
@@ -300,7 +370,7 @@ class ImportQueue {
       this.release(row);
     }
     this.rows = [];
-    this.snapshot = { rows: [], batch: 0, speed: 0, summary: '' };
+    this.snapshot = { rows: [], batch: 0, speed: 0, summary: '', lookupError: '' };
     for (const fn of this.listeners) fn();
   }
 
@@ -363,7 +433,11 @@ class ImportQueue {
           : { purpose: 'import', groupKey: row.destination, groupCreatedAt: row.groupCreatedAt },
         row.folder,
       );
-      if (file.size >= chunkThreshold || row.task.record.sizeBytes >= chunkThreshold) {
+      if (
+        row.task.record.state ||
+        file.size >= chunkThreshold ||
+        row.task.record.sizeBytes >= chunkThreshold
+      ) {
         const receipt = await row.task.send(file, signal, update);
         result = receipt.result as typeof result;
       } else {
@@ -423,6 +497,10 @@ class ImportQueue {
           e instanceof SyntaxError ||
           (e instanceof ApiError && (e.status === 0 || (e.status >= 500 && e.status !== 507))));
       row.phase = 'failed';
+      if (e instanceof ApiError && e.code === 'chunk_conflict') {
+        // A wrong file selection must not delete the original cloud task.
+        row.file = undefined;
+      }
       row.folderChanged = e instanceof ApiError && ['group_changed', 'wrong_shelf'].includes(e.code);
       if (row.folderChanged) {
         void this.client.invalidateQueries({ queryKey: ['groups'] });

@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -38,10 +39,11 @@ afterEach(async () => {
   client.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetCloudState();
   localStorage.clear();
 });
 
-it('keeps hidden slots and new server definitions while ignoring removed, duplicate or corrupt local IDs', () => {
+it('keeps hidden slots and new server definitions while ignoring removed, duplicate or corrupt saved IDs', () => {
   const items = [first, hidden, conflict, second];
   swapRules(items, 'a', 'b');
   expect(orderedRules(items)).toEqual([second, hidden, conflict, first]);
@@ -50,7 +52,7 @@ it('keeps hidden slots and new server definitions while ignoring removed, duplic
   expect(orderedRules([translated, updated, second])).toEqual([second, updated, translated]);
   saveRuleOrder(['gone', 'b', 'b']);
   expect(orderedRules(items)).toEqual([second, first, hidden, conflict]);
-  localStorage.setItem(libraryStorageKey('display-rule-order'), 'broken');
+  cloudState.setItem(libraryStorageKey('display-rule-order'), 'broken');
   expect(orderedRules(items)).toEqual(items);
 });
 

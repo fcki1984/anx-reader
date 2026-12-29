@@ -446,11 +446,13 @@ void main() {
             }
           }
         });
+        final browser = await app.auth.createWebSession(
+            deviceName: 'Compaction test', userAgent: 'synthetic browser');
         final result = await Process.run('node', [
           script
         ], environment: {
           'COMPACT_TEST_ORIGIN': 'http://127.0.0.1:${server.port}',
-          'COMPACT_TEST_AUTH': headers['authorization']!,
+          'COMPACT_TEST_SESSION': browser.sessionToken,
         });
         print(result.stdout);
         expect(result.exitCode, 0, reason: result.stderr.toString());

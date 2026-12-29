@@ -20,7 +20,7 @@ import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { ShelfCover } from '../components/BookCard';
 import { NoteConflict } from '../components/NoteConflict';
 import { choice, pill, primary, ShelfDialog } from '../components/ShelfDialogs';
-import { formatLocalDateIso, triggerDownload } from '../reader/locators';
+import { formatLocalDateIso, isIndependentNote, triggerDownload } from '../reader/locators';
 import { bookmarkLabel } from '../reader/bookmarkProgress';
 import { HIGHLIGHT_COLORS } from '../reader/readerStyle';
 import {
@@ -175,7 +175,7 @@ export function NotesPage() {
   }
   function beginDeletion() {
     if (selection.some((n) => n.pendingId || n.hasConflict)) {
-      notify('请先同步所选笔记并核对冲突。');
+      notify('请先完成或撤销正在修改的笔记，并核对冲突。');
       return;
     }
     const ids = new Set(
@@ -277,8 +277,11 @@ export function NotesPage() {
     } else await api.updateNote(key, { bookKey: book, readerNote: text, color, referenceJson }, seq, notes);
     refresh();
   }
-  async function remove(key: string, seq: number) {
-    await api.deleteNote(key, seq, notes);
+  async function remove(key: string, seq: number, entireNote = false) {
+    const note = notes.find((n) => n.noteKey === key);
+    if (entireNote && (note?.type === 'highlight' || note?.type === 'underline') && note.readerNote?.trim() &&
+        !window.confirm('删除整条笔记？标注和附带的手记都会删除。')) return;
+    await api.deleteNote(key, seq, notes, entireNote);
     refresh();
   }
   function showPreview(note: CloudNote) {
@@ -592,7 +595,7 @@ export function NotesPage() {
                           className="p-2.5"
                           title="删除笔记"
                           onClick={() =>
-                            void remove(n.noteKey, n.serverSeq).catch((e) => notify(e.message))
+                            void remove(n.noteKey, n.serverSeq, true).catch((e) => { if (e.message !== '已取消') notify(e.message); })
                           }
                         >
                           <Trash2 size={15} />
@@ -712,7 +715,7 @@ export function NotesPage() {
                       {(!isEditing || post !== n) && parseReference(post.referenceJson) && (
                         <ThoughtReference passage={parseReference(post.referenceJson)!} onOpen={openSource} />
                       )}
-                      {post.pendingId && <small className="mr-2">待同步</small>}
+                      {post.pendingId && <small className="mr-2">撤销期内</small>}
                       {post.isThought && (
                         <small className="opacity-70">
                           {post.isAiThought ? 'AI' : '我'}
@@ -727,11 +730,20 @@ export function NotesPage() {
                       )}
                       {post.hasConflict && (
                         <button className={pill} onClick={() => setResolve(post)}>
-                          解决离线冲突
+                          核对冲突版本
                         </button>
                       )}
                     </div>
                   ))}
+                  {!n.hasConflict && !n.pendingId && !isEditing && !selecting && n.readerNote?.trim() &&
+                    !isIndependentNote(n.cfi) && (n.type === 'highlight' || n.type === 'underline') && (
+                      <button
+                        className={pill + ' mt-2'}
+                        onClick={() => void remove(n.noteKey, n.serverSeq).catch((e) => notify(e.message))}
+                      >
+                        移除{n.type === 'highlight' ? '高亮' : '划线'}，保留手记为想法
+                      </button>
+                    )}
                   {n.isThought && (
                     <button className={pill + ' mt-2'} onClick={() => setThread(n)}>
                       {replies.length ? replies.length + ' 条楼中楼回复 · ' : ''}展开讨论
@@ -871,7 +883,7 @@ export function NotesPage() {
           )}
           {exportingNotes.some((n) => n.pendingId) && (
             <p className="mb-3">
-              包含当前列表中 {exportingNotes.filter((n) => n.pendingId).length} 条待同步笔记。
+              包含当前列表中 {exportingNotes.filter((n) => n.pendingId).length} 条仍在撤销期内的笔记。
             </p>
           )}
           {new Set(exportingNotes.map((n) => n.bookKey)).size > 1 ||

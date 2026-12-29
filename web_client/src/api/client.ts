@@ -6,6 +6,8 @@ import { cancelCompression, cancelSessionCompression, compressionTurn, requestCo
 import { branchOf } from './threads';
 import { readingOutbox } from './readingOutbox';
 import { readingState } from './readingState';
+import { cloudAvailable, connectionEpoch, reportConnectionLoss, visitSignal } from './cloudConnection';
+import { cloudState, isCloudBound } from './cloudState';
 import type {
   AiCitation,
   AiTestDraft,
@@ -89,11 +91,16 @@ export function libraryStorageKey(key: string) {
 // Like native LocalBookChapter, a label belongs only to an exact edition
 // and locator. A remote move or replacement must not show an old chapter.
 const openedFiles = new Map<string, string>();
-const chapterKey = (key: string) => libraryStorageKey('localBookChapter.' + key);
+const chapterKey = (key: string) => libraryStorageKey('bookChapter.' + key);
+if (typeof window !== 'undefined') window.addEventListener('anx:cloud-paused', () => {
+  openedFiles.clear();
+  forgetChatParts();
+  cancelCompression();
+});
 export function shelfChapter(book: CloudBook): string {
   if (!book.fileSha256 || !book.lastReadPosition) return '';
   try {
-    const cached = JSON.parse(localStorage.getItem(chapterKey(book.bookKey)) || 'null');
+    const cached = JSON.parse(cloudState.getItem(chapterKey(book.bookKey)) || 'null');
     if (cached?.file === book.fileSha256 && cached.position === book.lastReadPosition &&
         typeof cached.title === 'string') return cached.title;
   } catch {
@@ -113,6 +120,8 @@ export type UploadProgress = { loaded: number; elapsedMs: number; complete: bool
 
 export function uploadFile<T>(url: string, file: Blob, headers: Record<string, string>,
   progress: (value: UploadProgress) => void, signal?: AbortSignal, method: 'PUT' | 'POST' = 'POST'): Promise<T> {
+  if (!cloudAvailable()) return Promise.reject(new DOMException('云端连接已中断', 'AbortError'));
+  signal = visitSignal(signal);
   // Upload progress measures bytes sent. Only a response confirms receipt.
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -147,6 +156,24 @@ export function uploadFile<T>(url: string, file: Blob, headers: Record<string, s
   });
 }
 
+// The connection guard only owns library traffic. A cancelled operation or a
+// provider's HTTP response is not evidence that the whole library is offline.
+async function libraryFetch(url: string, init: RequestInit) {
+  if (url.startsWith('/api/auth/') || url === '/api/health') return fetch(url, init);
+  if (!cloudAvailable()) throw new DOMException('云端连接已中断', 'AbortError');
+  const bound = isCloudBound();
+  const signal = bound ? visitSignal(init.signal) : init.signal;
+  try {
+    const response = await fetch(url, { ...init, signal });
+    signal?.throwIfAborted();
+    return response;
+  } catch (error) {
+    if (bound && !signal?.aborted && error instanceof TypeError && isCloudBound())
+      reportConnectionLoss();
+    throw error;
+  }
+}
+
 export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
@@ -157,7 +184,7 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
       headers.set('Content-Type', 'application/json');
     }
   }
-  const res = await fetch(url, {
+  const res = await libraryFetch(url, {
     ...init,
     method,
     headers,
@@ -198,12 +225,9 @@ export function comicPageUrl(bookKey: string, index: number): string {
   return libraryUrl(`/api/comics/${encodeURIComponent(bookKey)}/page/${index}`);
 }
 
-const readingScope = () => currentLibrary && libraryStorageKey('reading.outbox.v1');
-export const outbox = readingOutbox(readingScope, requestJson, (key, receipt, submittedAt) => {
-  if (receipt) readingCache.confirm(key, receipt, submittedAt);
-  else readingCache.notify(key);
-});
-export const readingCache = readingState(readingScope, () => outbox.pending());
+const readingScope = () => currentLibrary && libraryStorageKey('reading.' + connectionEpoch());
+export const readingCache = readingState(readingScope);
+export const outbox = readingOutbox(readingScope, requestJson, readingCache.confirm);
 
 function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'deviceId'>) {
   if (![value?.libraryId, value?.generation, value?.deviceId].every((id) => typeof id === 'string' && id.trim())) {
@@ -225,7 +249,7 @@ export const api = {
     ) {
       throw new ApiError(409, 'library_changed', '书库已切换，请刷新页面。');
     }
-    // Offline progress must keep the time it was read, even across a reload.
+    // Use server time for progress written during this visit.
     serverOffsetMs = me.serverTimeMs == null ? 0 : me.serverTimeMs - Math.round((started + Date.now()) / 2);
     if (chatDevice && chatDevice !== me.deviceId) forgetChatParts();
     chatDevice = me.deviceId;
@@ -249,6 +273,7 @@ export const api = {
   },
 
   logout: async () => {
+    await cloudState.flush();
     cancelCompression();
     const result = await requestJson<{ ok: boolean }>('/api/auth/logout', {
       method: 'POST',
@@ -303,16 +328,12 @@ export const api = {
 
   getBook: async (bookKey: string) => {
     const key = chapterKey(bookKey);
+    const scope = readingScope();
     const book = await requestJson<CloudBook>(`/api/books/${encodeURIComponent(bookKey)}`);
-    if (key !== chapterKey(bookKey)) throw new DOMException('书库已切换', 'AbortError');
+    if (scope !== readingScope()) throw new DOMException('书库已切换', 'AbortError');
     if (book.fileSha256) openedFiles.set(key, book.fileSha256);
     else openedFiles.delete(key);
-    try {
-      const pending = outbox.pending().find((r) => r.kind === 'progress' && r.key === bookKey);
-      if (!pending || pending.conflict) outbox.observeProgress(bookKey, book);
-    } catch {
-      /* The outbox panel reports storage failures. */
-    }
+    outbox.observeProgress(bookKey, book);
     return readingCache.view()(book, bookKey);
   },
 
@@ -385,18 +406,14 @@ export const api = {
   ) => {
     const key = chapterKey(bookKey);
     const file = openedFiles.get(key);
-    await outbox.save({
-      kind: 'progress',
-      key: bookKey,
-      body: { ...payload, readAt: new Date(Date.now() + serverOffsetMs).toISOString() },
+    const scope = readingScope();
+    const confirmed = await outbox.updateProgress(bookKey, {
+      ...payload, readAt: new Date(Date.now() + serverOffsetMs).toISOString(),
     });
     const title = payload.chapterTitle?.trim().slice(0, 256);
-    if (!file || !title || !payload.lastReadPosition) return;
-    try {
-      localStorage.setItem(key, JSON.stringify({ file, position: payload.lastReadPosition, title }));
-    } catch {
-      // The durable reading queue takes priority over an optional label.
-    }
+    if (!confirmed || !file || !title || !payload.lastReadPosition ||
+        scope !== readingScope() || openedFiles.get(key) !== file) return;
+    cloudState.setItem(key, JSON.stringify({ file, position: payload.lastReadPosition, title }));
   },
 
   addReadingTime: (bookKey: string, payload: { deltaSeconds: number; date: string }) =>
@@ -431,26 +448,6 @@ export const api = {
     },
     notes: CloudNote[] = [],
   ): Promise<void> => {
-    if (payload.type === 'bookmark') {
-      const earlier = outbox
-        .pending()
-        .find(
-          (w) =>
-            (w.kind === 'notes' &&
-              w.key === bookKey &&
-              w.body?.type === 'bookmark' &&
-              w.body.cfi === payload.cfi) ||
-            (w.kind === 'delete' &&
-              w.unsent &&
-              w.original?.type === 'bookmark' &&
-              w.original.bookKey === bookKey &&
-              w.original.cfi === payload.cfi),
-        );
-      if (earlier && !outbox.rejected.has(earlier.id) && !earlier.followUp) {
-        if (earlier.kind === 'delete') outbox.discard(earlier.id);
-        return Promise.resolve();
-      }
-    }
     if (payload.cfi && (payload.type === 'highlight' || payload.type === 'underline')) {
       const current = notes.find(
         (n) =>
@@ -460,8 +457,9 @@ export const api = {
           n.cfi.trim() === payload.cfi.trim(),
       );
       if (current) {
+        if (!outbox.connected()) return Promise.reject(Error('无法连接云库，未提交修改。'));
+        if (current.pendingId) return Promise.reject(Error('请先核对正在修改的标注。'));
         if (current.color.toUpperCase() === payload.color.toUpperCase()) return Promise.resolve();
-        if (current.pendingId) return outbox.reviseMark(current.pendingId, payload.color);
         return api.updateNote(current.noteKey, { bookKey, color: payload.color }, current.serverSeq, notes);
       }
     }
@@ -500,16 +498,17 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteNote: (noteKey: string, serverSeq: number, notes: CloudNote[] = []) => {
+  deleteNote: async (noteKey: string, serverSeq: number, notes: CloudNote[] = [], entireNote = false) => {
     const original = notes.find((n) => n.noteKey === noteKey);
-    if (original?.pendingId) return outbox.reviseMark(original.pendingId);
+    if (original?.pendingId || original?.hasConflict) throw Error('请先核对正在修改的笔记。');
+    const mark = original?.type === 'highlight' || original?.type === 'underline';
     const branch = branchOf(noteKey, notes);
-    return outbox.save({
-      kind: 'delete',
-      original: original?.type === 'bookmark' ? original : undefined,
+    await outbox.save({
+      kind: mark && !entireNote ? 'remove-mark' : 'delete',
+      original,
       key: noteKey,
       base: serverSeq,
-      body: branch ? { branch } : undefined,
+      body: branch ? { branch } : mark && entireNote ? { deleteHandwriting: true } : undefined,
     });
   },
 
@@ -825,12 +824,16 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<void> => {
     const scene = payload.thought ? 'inline' : 'chat';
+    const sendingLibrary = settingsKey();
+    const visit = connectionEpoch();
+    const currentVisit = () => visit === connectionEpoch() && sendingLibrary === settingsKey();
+    await cloudState.flush();
+    if (signal?.aborted || !currentVisit()) throw new DOMException('已取消', 'AbortError');
     requireScene(scene);
     const compression = payload.sessionId && payload.revision && !payload.thought
       ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model, followDefault: payload.compressionDefault},
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
       : undefined;
-    const memoryLibrary = settingsKey();
     const attached = payload.memory ? [payload.memory, ...(payload.additionalMemories ?? [])] : [];
     if (attached.some(m => localMemory(m.id).paused))
       throw new Error('所选记忆已暂停，请重新选择。');
@@ -842,12 +845,12 @@ export const api = {
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
     ) : undefined;
     // Saving a question, reading a chapter or flushing a thought can all wait
-    // on I/O. Recheck the live library's grants even before a storage event.
+    // on I/O. Recheck the live library grants before dispatch.
     const toolsRequested = payload.grants?.length || payload.useSkills || payload.searchBook ||
       payload.searchNotes || payload.webSearch || payload.otherBooks?.length;
-    if (toolsRequested && !verifyTools?.(payload.sessionId))
-      throw new Error('工具或技能权限已变化，本次未请求模型。请核对权限后重新发送。');
-    const res = await fetch('/api/ai/chat/stream', {
+    if ((toolsRequested || verifyTools) && !verifyTools?.(payload.sessionId))
+      throw new Error('对话设置或工具权限已变化，本次未请求模型。请核对后重新发送。');
+    const res = await libraryFetch('/api/ai/chat/stream', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -907,16 +910,16 @@ export const api = {
             if (currentEvent === 'started' && typeof parsed.requestId === 'string') {
               const id = parsed.requestId;
               const remove = stopOnSceneDisabled(scene, () => {
-                if (memoryLibrary !== settingsKey()) return;
+                if (!currentVisit()) return;
                 void api.stopReply(id).catch((error) => {
-                  if (memoryLibrary === settingsKey() && error?.code !== 'reply_finished')
+                  if (currentVisit() && error?.code !== 'reply_finished')
                     handlers.onError?.('未能确认停止，请检查连接和会话记录。');
                 });
               });
               void reader.closed.then(remove, remove);
               handlers.onStarted?.(id);
             } else if (currentEvent === 'memory') {
-              if (memoryLibrary === settingsKey() && payload.sessionId) reportMemory(payload.sessionId, parsed);
+              if (currentVisit() && payload.sessionId) reportMemory(payload.sessionId, parsed);
               if (!parsed.skipped) handlers.onMemory?.(typeof parsed.added === 'number' ? parsed.added : null);
             } else if (currentEvent === 'context' && typeof parsed.removed === 'number') {
               handlers.onTrim?.(parsed.removed);
@@ -927,11 +930,11 @@ export const api = {
             } else if (currentEvent === 'delta') {
               handlers.onDelta?.(String(parsed.text ?? ''));
             } else if (currentEvent === 'done' || currentEvent === 'stopped') {
-              if (currentEvent === 'done' && !signal?.aborted) compression?.done(parsed);
-              if (!signal?.aborted && !payload.thought && memoryLibrary === settingsKey() && payload.sessionId)
+              if (currentEvent === 'done' && !signal?.aborted && currentVisit()) compression?.done(parsed);
+              if (!signal?.aborted && !payload.thought && currentVisit() && payload.sessionId)
                 recordLastUse(payload.sessionId, attached.map(m => m.id),
                   typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
-                  typeof parsed.revision === 'number' ? parsed.revision : undefined);
+                  typeof parsed.revision === 'number' ? parsed.revision : undefined, payload);
               handlers.onDone?.({
                 interruption:
                   parsed.interruption === 'interrupted' || parsed.interruption === 'stopped'
@@ -1062,8 +1065,9 @@ export const api = {
       format?: string;
     },
     signal?: AbortSignal,
+    servicesVersion?: number,
   ): Promise<Blob> => {
-    const res = await fetch('/api/tts/synthesize', {
+    const res = await libraryFetch('/api/tts/synthesize', {
       signal,
       method: 'POST',
       credentials: 'include',
@@ -1071,6 +1075,7 @@ export const api = {
         'Content-Type': 'application/json',
         'X-Anx-Client': 'web',
         ...libraryHeaders(),
+        ...(servicesVersion === undefined ? {} : { 'X-Anx-Services-Version': String(servicesVersion) }),
       },
       body: JSON.stringify(payload),
     });

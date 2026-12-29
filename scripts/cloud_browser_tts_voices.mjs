@@ -159,7 +159,7 @@ try {
   await page.waitForFunction(() => saves.length === 1);
   assert(!JSON.stringify(await page.evaluate(() => saves)).includes('synthetic-cn'));
   assert.deepEqual(prefs, [{ ttsRate: 1.3 }]);
-  console.log('PASS filter browser voices, explicit preview, local-only selection and shared speed');
+  console.log('PASS filter browser voices, explicit preview, system selection independent of the service config and shared speed');
   await show('book');
   await label('系统音色').waitFor();
   assert.equal(await label('系统音色').inputValue(), 'synthetic-cn');

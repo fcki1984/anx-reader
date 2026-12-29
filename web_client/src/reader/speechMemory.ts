@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { libraryStorageKey } from '../api/client';
 
 export const speechLimitChanged = 'anx:speech-limit';
@@ -5,10 +6,10 @@ export const speechLimits = [0, 1, 2, 4, 8];
 export const speechLimitKey = () => libraryStorageKey('speech.cacheMiB');
 export function speechLimit() {
   try {
-    const raw = localStorage.getItem(speechLimitKey());
+    const raw = cloudState.getItem(speechLimitKey());
     if (raw !== null && speechLimits.includes(Number(raw))) return Number(raw);
   } catch {
-    // The limit is optional. Speech data never goes in localStorage.
+    // The limit is optional. Speech data never goes in cloudState.
   }
   return 8;
 }
@@ -20,6 +21,9 @@ export class SpeechMemory {
   private maximum = speechLimit() << 20;
   bytes = 0;
   revision = 0;
+  get enabled() {
+    return this.maximum > 0;
+  }
   setLimit(mib: number) {
     this.maximum = mib << 20;
     if (!mib) this.clear();

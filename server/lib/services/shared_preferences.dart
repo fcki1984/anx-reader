@@ -47,9 +47,12 @@ class SharedPreferences {
       'eInkMode',
       'trueDarkMode',
       'interfaceFont',
+      'reduceMotion',
+      'showActionLabels',
     },
     'shelf': {
       'webShelfHome',
+      'bookCoverWidth',
       'bottomNavigatorShowStatistics',
       'bottomNavigatorShowAI',
       'bottomNavigatorShowNote',
@@ -82,6 +85,7 @@ class SharedPreferences {
       'useBookStyles',
       'epubIsolatedExercises',
       'customCSS',
+      'customCSSEnabled',
       'readingRules',
       'autoAdjustReadingTheme',
       'pageCurlEnabled',
@@ -270,6 +274,8 @@ class SharedPreferences {
         return value is int && value >= 0 && value <= 5;
       case 'excerptShareBgimgIndex':
         return value is int && value >= 0 && value <= 7;
+      case 'bookCoverWidth':
+        return value is int && value >= 80 && value <= 260 && value % 10 == 0;
       case 'comicDefaultWidth':
         return value is int && value >= 20 && value <= 100;
       case 'interfaceFont':
@@ -787,7 +793,58 @@ class SharedPreferences {
     if (role.deleted || role.pending) throw StateError('Unavailable role');
   }
 
+  // The native wire format keeps a whole typography or rule object in one
+  // register. Concurrent Web edits to different children must both survive.
+  // Compare only the user's changed children against the value they saw.
+  static Object? _mergeReadingValue(Object? base, Object? edit, Object? current) {
+    if (edit == base) return current;
+    if (current == base || edit == current) return edit;
+    if (edit is Map && current is Map && (base == null || base is Map)) {
+      final original = base as Map? ?? {};
+      final result = Map<String, dynamic>.from(current);
+      for (final key in {...original.keys, ...edit.keys}) {
+        if (original[key] == edit[key] &&
+            original.containsKey(key) == edit.containsKey(key)) {
+          continue;
+        }
+        final merged = _mergeReadingValue(original[key], edit[key], current[key]);
+        if (merged == null && !edit.containsKey(key)) {
+          result.remove(key);
+        } else {
+          result[key as String] = merged;
+        }
+      }
+      return result;
+    }
+    throw StateError('Reading setting changed');
+  }
+
+  Map<String, dynamic> _mergeReadingEdits(Map<String, dynamic> patch) {
+    final edits = {...patch};
+    final base = edits.remove('_readingBase');
+    if (group != 'reading' || base is! Map || base.isEmpty) {
+      throw const FormatException();
+    }
+    final current = read()['values'] as Map;
+    for (final entry in base.entries) {
+      final key = entry.key;
+      final before = entry.value;
+      final after = edits[key];
+      if (!const {'readStyle', 'readingInfo', 'readingRules', 'bgimg'}.contains(key) ||
+          (before != null && !_valid(key, before)) || !_valid(key, after)) {
+        throw const FormatException();
+      }
+      if (current[key] == before) continue;
+      edits[key] = jsonEncode(_mergeReadingValue(
+          before == null ? null : jsonDecode(before),
+          jsonDecode(after),
+          current[key] == null ? null : jsonDecode(current[key])));
+    }
+    return edits;
+  }
+
   int write(Map<String, dynamic> patch, String device) {
+    if (patch.containsKey('_readingBase')) patch = _mergeReadingEdits(patch);
     final snapshot = _snapshot();
     final entries =
         Map<String, dynamic>.from(snapshot['entries'] as Map? ?? {});

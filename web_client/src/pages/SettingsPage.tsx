@@ -575,7 +575,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         notify(
                           state === 'applied'
                             ? '已应用当前书库的网页外观。'
-                            : '云端还没有网页外观设置，已保留本机设置。',
+                            : '此云库还没有网页外观设置，当前使用默认外观。',
                         );
                         return;
                       }
@@ -594,7 +594,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                     ? '设置未能同步。请检查网络或核对冲突。'
                     : saving
                       ? '正在保存…'
-                      : '外观与导航随云库同步。减少动画和选文操作标签仅在此浏览器生效。'}
+                      : '外观与导航随云库同步。系统的减弱动效设置和墨水屏模式也会减少动画。'}
                 </p>
                 {syncNotice && (
                   <div

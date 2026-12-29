@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from '../api/client';
-import { storageWarning } from '../api/readingOutbox';
+import { cloudState } from '../api/cloudState';
 import type { CloudBook } from '../api/types';
-import { useReadingDraft } from '../api/useReadingDraft';
+import { subscribeDrafts, useReadingDraft } from '../api/useReadingDraft';
 
 type Book = Pick<CloudBook, 'bookKey' | 'fileSha256' | 'fileMd5'>;
 export const draftVersion = (book?: Book) => book?.fileSha256 || book?.fileMd5 || '';
@@ -33,7 +33,7 @@ function parseFields(raw: string): Fields | undefined {
 }
 
 // One atomic value per selection/reply, including the original (untranslated)
-// quote. Use the same compare-before-clear as other offline composers.
+// quote. A late save can only clear the version it submitted.
 export function useAnnotationDraft(
   bookKey: string,
   version: string,
@@ -51,45 +51,39 @@ export function useAnnotationDraft(
   return [fields, change, clear, !!raw] as const;
 }
 
-type Row = { key: string; raw: string; text: string; anchor?: ThoughtAnchor; kind: Kind };
+type Row = { key: string; text: string; anchor: ThoughtAnchor; kind: Kind };
 
 function readDrafts(bookKey: string, version: string) {
   const rows: Row[] = [];
-  try {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith('["draft.')) continue;
-      try {
-        const [name] = JSON.parse(key);
-        if (libraryStorageKey(name) !== key) continue;
-        const parts = JSON.parse(name.slice('draft.'.length));
-        if (parts[1] !== bookKey) continue;
-        const raw = localStorage.getItem(key);
-        if (!raw) continue;
-        if (parts[0] === 'thought' || parts[0] === 'pdf-region') {
-          // Older drafts had neither a file version nor a quote. Preserve the
-          // text for manual recovery without attaching it to a different file.
-          rows.push({ key, raw, text: raw, kind: parts[0] });
-          continue;
-        }
-        const [type, , sha, kind, cfi, replyTo] = parts;
-        if (type !== 'annotation' || sha !== version || (kind !== 'thought' && kind !== 'pdf-region'))
-          continue;
-        const data = parseFields(raw);
-        if (!data || !cfi || typeof cfi !== 'string' || typeof replyTo !== 'string') continue;
-        const { chapter, quote, text } = data;
-        rows.push({ key, raw, text, kind, anchor: { cfi, chapter, quote, replyTo } });
-      } catch {
-        // Ignore invalid storage keys.
-      }
+  for (const key of cloudState.keys()) {
+    if (!key.startsWith('["draft.')) continue;
+    try {
+      const [name] = JSON.parse(key);
+      if (libraryStorageKey(name) !== key) continue;
+      const [type, book, sha, kind, cfi, replyTo] = JSON.parse(name.slice('draft.'.length));
+      if (
+        type !== 'annotation' ||
+        book !== bookKey ||
+        sha !== version ||
+        (kind !== 'thought' && kind !== 'pdf-region') ||
+        !cfi ||
+        typeof cfi !== 'string' ||
+        typeof replyTo !== 'string'
+      )
+        continue;
+      const data = parseFields(cloudState.getItem(key) ?? '');
+      if (!data) continue;
+      const { chapter, quote, text } = data;
+      rows.push({ key, text, kind, anchor: { cfi, chapter, quote, replyTo } });
+    } catch {
+      // A malformed key or a chat draft with a suffix is not an annotation.
     }
-  } catch {
-    // Storage can be disabled. Editing will still show the usual warning.
   }
   return rows;
 }
 
 // Mounted outside the composer. Opening a book or closing a draft reads the
-// local entries, without scanning storage on every keystroke or moving progress.
+// current edition's entries without moving reading progress.
 export function AnnotationDrafts({
   book,
   onThought,
@@ -101,51 +95,30 @@ export function AnnotationDrafts({
 }) {
   const { bookKey } = book;
   const version = draftVersion(book);
-  const [rows, setRows] = useState(() => readDrafts(bookKey, version));
-  useEffect(() => {
-    const refresh = (e: StorageEvent) => {
-      if (!e.key || e.key.startsWith('["draft.')) setRows(readDrafts(bookKey, version));
-    };
-    window.addEventListener('storage', refresh);
-    return () => window.removeEventListener('storage', refresh);
-  }, [bookKey, version]);
+  const [revision, refresh] = useReducer((n) => n + 1, 0);
+  useEffect(
+    () =>
+      subscribeDrafts((keys) => {
+        if (keys.some((key) => key.startsWith('["draft.'))) refresh();
+      }),
+    [],
+  );
+  const rows = useMemo(() => readDrafts(bookKey, version), [bookKey, version, revision]);
   if (!rows.length) return null;
   return (
     <div className="anx-reader-drafts shrink-0 bg-[var(--anx-primary-container)] px-3 text-sm text-[var(--anx-on-primary-container)]">
       <div className="flex max-h-[28dvh] flex-col overflow-y-auto">
-        {rows.map(({ key, raw, text, kind, anchor }) =>
-          anchor ? (
-            <button
-              type="button"
-              key={key}
-              className="max-w-full shrink-0 truncate py-2 text-left"
-              onClick={() => (kind === 'pdf-region' ? onRegion?.(anchor.cfi) : onThought(anchor))}
-            >
-              继续{kind === 'pdf-region' ? '框选' : anchor.replyTo ? '回复' : '想法'}草稿 · {anchor.chapter}{' '}
-              {text || anchor.quote}
-            </button>
-          ) : (
-            <details className="w-full shrink-0 py-2" key={key}>
-              <summary className="cursor-pointer truncate">取回旧草稿 · {text}</summary>
-              <p>旧稿未记录原件版本，请核对后复制文字。</p>
-              <textarea className="w-full" readOnly value={text} onFocus={(e) => e.target.select()} />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!window.confirm('丢弃这份旧草稿？')) return;
-                  try {
-                    if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
-                    setRows(readDrafts(bookKey, version));
-                  } catch {
-                    storageWarning();
-                  }
-                }}
-              >
-                丢弃旧草稿
-              </button>
-            </details>
-          ),
-        )}
+        {rows.map(({ key, text, kind, anchor }) => (
+          <button
+            type="button"
+            key={key}
+            className="max-w-full shrink-0 truncate py-2 text-left"
+            onClick={() => (kind === 'pdf-region' ? onRegion?.(anchor.cfi) : onThought(anchor))}
+          >
+            继续{kind === 'pdf-region' ? '框选' : anchor.replyTo ? '回复' : '想法'}草稿 · {anchor.chapter}{' '}
+            {text || anchor.quote}
+          </button>
+        ))}
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 // CHECK_TOOL_REVOKE=1 CHECK_READING_TOOLS=1 node scripts/cloud_browser_assistance.mjs
 import assert from 'node:assert/strict';
 
-export async function checkRevocation({ page, bound, ai, send, read, calls, wait, snap }) {
+export async function checkRevocation({ page, bound, ai, send, read, calls, wait, snap, freshReader }) {
   const peer = await page.context().newPage();
   try {
     await peer.goto(page.url());
@@ -10,14 +10,13 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     for (const window of [page, peer]) await window.getByText('允许读取', { exact: true }).click();
     const shelf = (window) => window.getByLabel('查看书架', { exact: true });
     for (let i = 0; i < 2; i++) {
-      // The second revocation saves the same 'off' value again.
       await shelf(page).check();
-      await shelf(peer).check();
+      await wait(() => shelf(peer).isChecked());
       await shelf(peer).uncheck();
       await wait(async () => !(await shelf(page).isChecked()));
       assert(await page.getByLabel('允许按需调用阅读技能').isChecked());
     }
-    console.log('PASS peer revokes a temporary grant twice, preserving unrelated saved permissions');
+    console.log('PASS peer revokes a saved grant twice, preserving unrelated saved permissions');
     await peer
       .getByRole('navigation', { name: '主导航' })
       .getByRole('link', { name: '设置', exact: true })
@@ -73,7 +72,11 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     await page.getByText(/权限已变化，本次未请求模型/).scrollIntoViewIfNeeded();
     await snap('revoked-before-dispatch');
     await peer.getByLabel('联网搜索默认权限').selectOption('ask');
-    await wait(async () => !(await web.isDisabled()));
+    await wait(async () => !(await web.isDisabled()) && await web.isChecked());
+    const menu = page.locator('summary[aria-label="联网搜索"]');
+    if (!await web.isVisible()) await menu.click();
+    await web.uncheck();
+    await menu.click();
     assert(!(await web.isChecked()));
     await send('rechecked', '使用现在的权限继续');
     assert.equal(sent.length, 1);
@@ -83,7 +86,51 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     console.log(
       'PASS saved question survives peer denial during PUT, no model request or fallback, later send excludes web',
     );
+    await menu.click();
+    await web.check();
+    await page.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
   } finally {
     await peer.close();
   }
+  await page.context().close();
+  const reopen = async () => {
+    const screen = await freshReader();
+    await screen.getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: 'AI 对话', exact: true }).click();
+    await screen.waitForURL((u) => u.searchParams.get('session') === bound.id);
+    await screen.getByTestId('ai-chat-input').waitFor();
+    await screen.locator('summary[aria-label="联网搜索"]').click();
+    return screen;
+  };
+  const clean = await reopen();
+  const selected = clean.getByLabel(/允许联网搜索/);
+  assert(await selected.isChecked());
+  const agent = await clean.getByLabel('联网搜索子代理', { exact: true }).inputValue();
+  assert(agent);
+  await clean.locator('summary[aria-label="联网搜索"]').click();
+  assert(await clean.getByLabel('允许按需调用阅读技能').isChecked());
+  assert(await clean.getByLabel('计算器', { exact: true }).isChecked());
+  assert(await clean.getByLabel('当前时间', { exact: true }).isDisabled());
+  assert(!(await clean.getByLabel('查看书架', { exact: true }).isChecked()));
+  const request = clean.waitForRequest((r) => r.url().endsWith('/api/ai/chat/stream'));
+  await clean.getByTestId('ai-chat-input').fill('换浏览器继续原会话');
+  await clean.getByTestId('ai-chat-send-btn').click();
+  const body = (await request).postDataJSON();
+  assert.equal(body.sessionId, bound.id);
+  assert.equal(body.webAgent, JSON.stringify(JSON.parse(agent).slice(0, 2)));
+  assert.match(body.webSearch, /^http:\/\/127\.0\.0\.1:\d+\/v1\/search$/);
+  assert.equal(body.useSkills, true);
+  assert(!body.otherBooks && !body.discussionGrant && !body.replyGrant);
+  await wait(async () => (await read('ai/sessions')).sessions.find((s) => s.id === bound.id)?.messages
+    .at(-1)?.role === 'assistant');
+  await clean.locator('summary[aria-label="联网搜索"]').click();
+  await selected.uncheck();
+  await clean.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
+  await clean.close();
+  const again = await reopen();
+  assert(!(await again.getByLabel(/允许联网搜索/).isChecked()));
+  assert.equal(await again.getByLabel('联网搜索子代理', { exact: true }).inputValue(), agent);
+  await again.close();
+  console.log('PASS two clean logins resume the session, apply tool defaults, send via the saved web agent, then restore web off');
+
 }

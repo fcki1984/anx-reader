@@ -1,3 +1,4 @@
+import { cloudState } from './cloudState';
 import { useSyncExternalStore } from 'react';
 import { ApiError, libraryStorageKey } from './client';
 import type { AiScene } from './types';
@@ -16,21 +17,21 @@ const key = (scene: AiScene) => libraryStorageKey('ai-scene-off-v1.' + scene);
 const changed = 'anx:ai-scenes-changed';
 export function sceneEnabled(scene: AiScene) {
   try {
-    return localStorage.getItem(key(scene)) === null;
+    return cloudState.getItem(key(scene)) === null;
   } catch {
     return false;
   }
 }
 export function setSceneEnabled(scene: AiScene, enabled: boolean) {
-  if (enabled) localStorage.removeItem(key(scene));
-  else localStorage.setItem(key(scene), '1');
+  if (enabled) cloudState.removeItem(key(scene));
+  else cloudState.setItem(key(scene), '1');
   window.dispatchEvent(new Event(changed));
 }
 function subscribe(notify: () => void) {
-  window.addEventListener('storage', notify);
+  window.addEventListener('anx:cloud-state', notify);
   window.addEventListener(changed, notify);
   return () => {
-    window.removeEventListener('storage', notify);
+    window.removeEventListener('anx:cloud-state', notify);
     window.removeEventListener(changed, notify);
   };
 }
@@ -51,7 +52,7 @@ export function stopOnSceneDisabled(scene: AiScene, stop: () => void) {
   return remove;
 }
 export const sceneOff = (scene: AiScene) =>
-  '本浏览器已关闭' +
+  '当前云库已关闭' +
   (sceneLabels[scene].startsWith('AI') ? ' ' : '') +
   sceneLabels[scene] +
   '，可在「设置 → AI 设置 → 按场景指定模型」恢复。';

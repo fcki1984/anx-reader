@@ -131,14 +131,17 @@ try {
     page.evaluate(async () =>
       (await import('/src/api/client.ts')).outbox.pending().filter((w) => w.kind === 'reading-time'),
     );
-  assert.equal((await pending()).length, 1);
-  assert.equal((await pending())[0].body.deltaSeconds, 5);
+  assert.deepEqual(await pending(), []);
   await page.context().setOffline(false);
-  await page.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
-  assert.equal((await pending()).length, 0);
+  await page.reload();
+  await page.waitForFunction(
+    () => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi,
+  );
+  assert.deepEqual(await pending(), []);
   const unique = new Map(writes.map((item) => [item.idempotencyKey, item]));
-  assert.equal(unique.size, 3);
-  const expected = 15 + writes[1].deltaSeconds + 5;
+  assert.equal(unique.size, 2);
+  assert.equal(writes.length, 2, 'disconnect discards unconfirmed seconds, without automatic replay');
+  const expected = 15 + writes[1].deltaSeconds;
   assert.deepEqual((await stats()).byDate, { [first]: 302, [second]: expected });
   await ready();
   await page.getByLabel('返回书架').click();
@@ -146,7 +149,7 @@ try {
   assert.deepEqual((await stats()).byDate, { [first]: 302, [second]: expected });
   assert.deepEqual(errors, []);
   console.log(
-    'PASS local midnight, paused 5.5s, repeated focus, offline close, reconnect and short reopen',
+    'PASS local midnight, paused 5.5s, repeated focus, disconnect without replay, reconnect and short reopen',
     JSON.stringify((await stats()).byDate),
   );
 

@@ -292,6 +292,12 @@ try {
     'PASS PDF selection offset 4..8, preview, manual multi-select across four tabs and references-only turn',
   );
   await page.goto(url + 'ai?session=' + saved.id);
+  if (saved.scope === 'current_chapter') {
+    await page.getByText('「本章」需要书内的阅读位置。', { exact: false }).waitFor();
+    await page.locator('summary[aria-label="对话参数"]').click();
+    await page.getByTestId('ai-scope-select').selectOption('general');
+    await page.locator('summary[aria-label="对话参数"]').click();
+  }
   await wait(async () => (await button('取消固定').count()) === 4);
   await page
     .locator('[data-chat-answer] p')
@@ -332,16 +338,20 @@ try {
   assert.equal(native.messages[0].content.content, full);
   assert.equal(native.messages[4].content.content, '摘要后追问');
   assert(!JSON.stringify(native).includes('localChatPins'));
-  const stored = await page.evaluate(() =>
-    Object.keys(localStorage)
-      .filter((k) => k.includes('localChatPins.'))
-      .map((k) => JSON.parse(localStorage[k])),
-  );
+  const stored = await page.evaluate(async () => {
+    const { requestJson, currentDeviceId } = await import('/src/api/client.ts');
+    const { readingTab } = await import('/src/api/readingOutbox.ts');
+    const { entries } = await requestJson('/api/web/state', {
+      headers: { 'X-Anx-Device': currentDeviceId(), 'X-Anx-Tab': readingTab },
+    });
+    return Object.entries(entries).filter(([k]) => k.startsWith('localChatPins.')).map(([, v]) => JSON.parse(v));
+  });
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).some((k) => k.includes('localChatPins.'))), false);
   assert.equal(stored.length, 1);
   assert.equal(stored[0].length, 4);
   assert(stored[0].every((id) => /^[0-9a-f]{64}$/.test(id)));
   console.log(
-    'PASS global AI reopens book chat, selected answer excerpt, reload, compacted prompt, original native transcript, local fingerprints only',
+    'PASS global AI reopens book chat, selected answer excerpt, reload, compacted prompt, original native transcript, cloud fingerprints only',
   );
   for (let i = 0; i < 4; i++) await button('取消固定').first().click();
   await input.fill('取消固定以后');

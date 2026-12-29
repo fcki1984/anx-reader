@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from '../api/client';
 import { cacheInventory, clearCache } from './pdfOcrCache';
-import { defaultEngine, defaultKey, engineOptions, useOcrEngines } from './pdfOcrEngines';
+import { useDefaultEngine, saveDefaultEngine, engineOptions, useOcrEngines } from './pdfOcrEngines';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 
 type Model = { version: string; size: number; installed: boolean; valid: boolean; available: boolean };
@@ -11,7 +11,7 @@ const size = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MiB' : 
 export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mineru') => void }) {
   const { engines, providers } = useOcrEngines(true);
   const aiEnabled = useSceneEnabled('ocr');
-  const [name, setName] = useState(defaultEngine);
+  const name = useDefaultEngine();
   const [notice, setNotice] = useState('');
   const [cacheNotice, setCacheNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -50,14 +50,14 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
       setBusy(false);
     }
   };
-  const clear = async (scope: string, title: string) => {
-    if (!window.confirm('清除本浏览器中《' + title + '》的机器识别缓存？保留校正、草稿和批注。')) return;
+  const clear = async (scope: string, revision: string, title: string) => {
+    if (!window.confirm('清除云库中《' + title + '》的机器识别结果？所有设备都会失去这些结果。保留校正、草稿和批注。')) return;
     try {
-      await clearCache(scope);
+      await clearCache(scope, revision);
       await inventory.refetch();
-      setCacheNotice('已清除这本书的机器识别缓存。');
+      setCacheNotice('已清除这本书的机器识别结果。');
     } catch {
-      setCacheNotice('清除失败，请检查浏览器存储权限。');
+      setCacheNotice('清除失败，请刷新后核对识别结果。');
     }
   };
   const state = model.data;
@@ -73,13 +73,13 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
           <select
             className="anx-field mt-1"
             value={name}
-            onChange={(e) => {
+            onChange={async (e) => {
+              setNotice('');
               try {
-                localStorage.setItem(defaultKey(), e.target.value);
-                setName(e.target.value);
-                setNotice('已更新本浏览器在当前云库的默认识别方式。');
+                await saveDefaultEngine(e.target.value);
+                setNotice('已更新当前云库的默认识别方式。');
               } catch {
-                setNotice('无法保存，请检查浏览器存储权限。');
+                setNotice('无法保存，请重新连接云库后核对。');
               }
             }}
           >
@@ -90,7 +90,7 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
             ))}
           </select>
         </label>
-        <p>只对本浏览器的当前云库生效。打开 PDF 的「识别与校正」后，也可以临时换用其他方式。</p>
+        <p>所有登录此云库的浏览器共用此默认值。打开 PDF 的「识别与校正」后，也可以临时换用其他方式。</p>
         <p>
           RapidOCR 在云库服务器处理图像，需要连接云库。首次使用请先
           <a className="underline" href="#rapidocr">安装或检查 RapidOCR</a>。
@@ -162,22 +162,22 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
         </button>
       </section>
       <section className="anx-panel space-y-3 p-5">
-        <h3 className="font-semibold">本浏览器的识别缓存</h3>
-        <p>按书籍和原件版本分别存储。机器结果不跨端同步，保存的人工校正由云库同步。大小为估算值。</p>
-        {inventory.isError && <p role="alert">无法读取识别缓存，请检查浏览器存储权限。</p>}
-        {inventory.data?.length === 0 && <p>还没有机器识别缓存。</p>}
+        <h3 className="font-semibold">云库中的机器识别结果</h3>
+        <p>识别结果和校正分别按书籍版本保存。换浏览器后可继续查看，无需重新识别。大小为估算值。</p>
+        {inventory.isError && <p role="alert">无法读取识别结果，请检查云库连接。</p>}
+        {inventory.data?.length === 0 && <p>还没有机器识别结果。</p>}
         {inventory.data?.map((item) => (
           <div key={item.scope} className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
             <p className="min-w-0 break-words">
               {item.title} · {item.pages} 页 · {size(item.bytes)}
             </p>
-            <button className="underline" onClick={() => void clear(item.scope, item.title)}>
-              清除本书缓存
+            <button className="underline" onClick={() => void clear(item.scope, item.revision, item.title)}>
+              清除本书识别结果
             </button>
           </div>
         ))}
         <button className="underline" onClick={() => void inventory.refetch()}>
-          刷新缓存列表
+          刷新识别列表
         </button>
         {cacheNotice && <p role="status">{cacheNotice}</p>}
       </section>

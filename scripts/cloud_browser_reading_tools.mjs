@@ -16,6 +16,7 @@ export async function checkReadingTools({
   snap,
   width,
   url,
+  freshReader,
 }) {
   const calls = [];
   let scenario = 'trial',
@@ -104,7 +105,7 @@ export async function checkReadingTools({
     await tab('AI 对话');
     const ai = page.getByTestId('ai-chat-input');
     const tools = page.locator('summary[aria-label^="工具"]').first();
-    const enabled = page.getByLabel('在此浏览器启用技能 核对原文');
+    const enabled = page.getByLabel('在当前云库启用技能 核对原文');
     const editor = page.getByPlaceholder('详细指令…');
     await tab('设置');
     await button('AI 设置').click();
@@ -204,16 +205,16 @@ export async function checkReadingTools({
     );
     if (process.env.CHECK_TOOL_REVOKE) {
       await tools.click();
-      assert(await page.getByLabel('允许按需调用阅读技能').isChecked(), 'first turn keeps its temporary grant');
+      assert(await page.getByLabel('允许按需调用阅读技能').isChecked(), 'first turn keeps the conversation grant');
     }
     await page.reload();
     await ai.waitFor();
     await tools.click();
     await page.getByText('允许读取', { exact: true }).click();
     assert(!(await calculator.isChecked()));
-    assert(!(await page.getByLabel('允许按需调用阅读技能').isChecked()));
+    assert(await page.getByLabel('允许按需调用阅读技能').isChecked());
     page.once('dialog', (d) => d.accept());
-    await button('恢复跟随浏览器设置').click();
+    await button('恢复跟随云库设置').click();
     assert(await calculator.isChecked());
     await tools.click();
     const status = await send('status', '你有哪些可用工具？');
@@ -225,7 +226,7 @@ export async function checkReadingTools({
     assert(names(lookup[1]).includes('calculator'));
     assert(JSON.stringify(lookup[2]).includes('581'));
     console.log(
-      'PASS off persists, temporary grant resets, confirm follow defaults, status offers no calls, discovery then calculation',
+      'PASS positive and negative session grants persist, confirm follow defaults, status offers no calls, discovery then calculation',
     );
     await tools.click();
     await page.getByLabel('本对话使用工具与技能').uncheck();
@@ -284,9 +285,8 @@ export async function checkReadingTools({
     await wait(async () => await inside.isEnabled());
     await page.locator('summary[aria-label="对话参数"]').click();
     await page.getByLabel('允许按需调用阅读技能').check();
-    page.once('dialog', (d) => d.accept());
-    await tools.click();
-    await button('记住本对话工具选择').click();
+    await page.getByTestId('inbook-ai-scope-whole_book').click();
+    await page.locator('summary[aria-label="对话参数"]').click();
     scenario = 'built-in';
     const before = calls.length;
     await inside.fill('帮我还原作者的论证。');
@@ -305,11 +305,11 @@ export async function checkReadingTools({
     await tools.click();
     assert(await page.getByLabel('允许按需调用阅读技能').isChecked());
     console.log(
-      'PASS in-book actual argument skill dispatch, signed-off conversation setting restored on global route',
+      'PASS in-book actual argument skill dispatch, saved conversation setting restored on global route',
     );
     if (process.env.CHECK_TOOL_REVOKE) {
       const { checkRevocation } = await import('./cloud_browser_tool_revocation.mjs');
-      await checkRevocation({ page, bound, ai, send, read, calls, wait, snap });
+      await checkRevocation({ page, bound, ai, send, read, calls, wait, snap, freshReader });
       return;
     }
     const { checkBookCitations } = await import('./cloud_browser_book_citations.mjs');

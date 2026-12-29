@@ -25,6 +25,7 @@ import 'routes/sync_routes.dart';
 import 'routes/taxonomy_routes.dart';
 import 'routes/translate_tts_routes.dart';
 import 'routes/upload_routes.dart';
+import 'routes/web_state.dart';
 import 'search/fts_service.dart';
 import 'services/cloud_services_config.dart';
 import 'services/reading_visualization.dart';
@@ -122,6 +123,7 @@ class AnxCloudApp {
         .add(comicRoutes.router.call)
         .add(PdfRoutes(db, blobStore, servicesConfig, eventBus).router.call)
         .add(notesRoutes.router.call)
+        .add(WebStateRoutes(db, eventBus).router.call)
         .add(taxonomyRoutes.router.call)
         .add(searchRoutes.router.call)
         .add(ReadingVisualizationRoutes(db).router.call)

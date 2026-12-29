@@ -182,11 +182,12 @@
       // Reassigning textContent resets live Range offsets to zero, even if the
       // characters are unchanged. Only apply a different conversion, then
       // resolve a fresh anchor in the rewritten chapter for future reflows.
-      let conversion = JSON.parse(params.get('readingRules') || '{}').convertChineseMode;
+      let appliedRules = JSON.parse(params.get('readingRules') || '{}');
       window.__anxReadingFeatures = (rules, cfi) => {
-        if (conversion === rules.convertChineseMode) return;
+        if (appliedRules.convertChineseMode === rules.convertChineseMode &&
+            !!appliedRules.bionicReadingMode === !!rules.bionicReadingMode) return;
         window.readingFeatures(rules);
-        conversion = rules.convertChineseMode;
+        appliedRules = rules;
         const view = window.reader.view;
         if (!cfi || view.isFixedLayout) return;
         const { index, anchor } = view.resolveCFI(cfi);
@@ -246,7 +247,7 @@
 
       // Foliate sends the same synchronous callback for a pull-down gesture
       // and for removing a rendered bookmark. Only the gesture is a write.
-      let removingBookmark = false;
+      let removingBookmark = false, narrationMoves = 0;
       window.addEventListener('message', async (ev) => {
         if (ev.origin !== window.location.origin || ev.source !== window.parent) return;
         const msg = ev.data;
@@ -260,6 +261,8 @@
         }
 
         if (msg.type === 'call') {
+          const narration = ['ttsHere', 'ttsNext', 'ttsPrev', 'ttsFromCfi', 'ttsNextSection', 'ttsPrevSection'].includes(msg.method);
+          if (narration) narrationMoves++;
           try {
             if (msg.method === 'clearSelection' || msg.method === 'adjustReaderSelection')
               selectionPress = releasedSelection = null;
@@ -282,6 +285,8 @@
               { __anxFoliate: true, frameToken, type: 'reply', id: msg.id, ok: false, error: String(err) },
               window.location.origin,
             );
+          } finally {
+            if (narration) narrationMoves--;
           }
         }
       });
@@ -377,7 +382,9 @@
           });
         };
         doc.addEventListener('mouseup', finish, true);
-        doc.addEventListener('click', finish, true);
+        // WebKit synthesizes clicks on plain paragraphs only when a DOM
+        // ancestor, rather than just the document, listens for clicks.
+        (doc.body ?? doc.documentElement).addEventListener('click', finish, true);
       }
       function watchChapterPress(event) {
         if (event.animationName !== 'chapter-press' || event.target !== window.reader.view) return;
@@ -400,9 +407,71 @@
         }
         requestAnimationFrame(release);
       }
+      // The chapter knows which glyph was pressed. A paragraph's box can
+      // cover several columns, including empty space between lines.
+      function hitsText(doc, x, y) {
+        const caret = doc.caretPositionFromPoint?.(x, y);
+        const range = caret ? doc.createRange() : doc.caretRangeFromPoint?.(x, y);
+        const node = caret?.offsetNode ?? range?.startContainer;
+        if (node?.nodeType !== Node.TEXT_NODE) return false;
+        const offset = caret?.offset ?? range.startOffset;
+        range.setStart(node, Math.max(0, offset - 1));
+        range.setEnd(node, Math.min(node.length, offset + 1));
+        return Array.from(range.getClientRects()).some(r =>
+          x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+      }
+      // Observe only the next linear section approved by the paginator's own
+      // local-resource check. Do not fetch a chapter or create another frame.
+      function watchSpeechNeighbor(view) {
+        const { renderer } = view;
+        if (view.isFixedLayout || !renderer.sections || !renderer.pageForRect) return;
+        let neighbor;
+        function follow(index) {
+          // A backward turn can instead warm the previous chapter. Remember
+          // the exact URL of one eligible forward neighbor, never its body.
+          if (neighbor) neighbor.section.canPrepare = neighbor.check;
+          neighbor = undefined;
+          let i = index + 1;
+          while (renderer.sections[i]?.linear === 'no') i++;
+          const section = renderer.sections[i];
+          if (!section?.canPrepare) return;
+          const check = section.canPrepare;
+          const entry = neighbor = { section, check, index };
+          section.canPrepare = function (url) {
+            const allowed = check.call(this, url);
+            entry.url = allowed ? url : undefined;
+            return allowed;
+          };
+        }
+        follow(renderer.getContents()[0]?.index);
+        renderer.addEventListener('load', ({ detail }) => follow(detail.index));
+        window.__anxTtsPreparedNext = async () => {
+          if (!neighbor?.url || renderer.scrolled || view.getTranslationMode() !== 'off') return '';
+          const { TTS } = await import('/foliate-js/src/tts.js');
+          const current = renderer.getContents()[0];
+          const frame = renderer.shadowRoot?.querySelector('#container > .prepared[inert] iframe');
+          const doc = frame?.contentDocument;
+          // The hidden frame becomes visible to layout only after display
+          // replacements. Its document is installed unchanged on a real turn.
+          if (!current || !neighbor?.url || neighbor.index !== current.index || view.tts?.doc !== current.doc ||
+              doc?.URL !== neighbor.url || frame.getAttribute('sandbox') !== 'allow-same-origin' ||
+              frame.style.display !== 'block' || doc.readyState !== 'complete' || doc.fonts.status !== 'loaded')
+            return '';
+          const direction = d => {
+            const style = d.defaultView.getComputedStyle(d.body);
+            const rtl = d.body.dir === 'rtl' || style.direction === 'rtl' || d.documentElement.dir === 'rtl';
+            return style.writingMode + rtl;
+          };
+          if (direction(current.doc) !== direction(doc)) return '';
+          // Use the ordinary page split, with no highlight or live cursor.
+          return new TTS(doc, null, null, null, rect => renderer.pageForRect(rect)).next(false) ?? '';
+        };
+      }
+      let tapSource, pendingTextClick;
       function watchNavigation() {
         window.reader.view.addEventListener('animationstart', watchChapterPress);
         const { renderer, history, isFixedLayout } = window.reader.view;
+        watchSpeechNeighbor(window.reader.view);
         let section = isFixedLayout ? renderer.index : renderer.getContents()[0]?.index;
         let scrolling = false;
         const markScroll = event => {
@@ -411,6 +480,11 @@
         };
         function listen(doc) {
           if (!doc) return;
+          doc.addEventListener('pointerdown', e => {
+            clearTimeout(pendingTextClick);
+            tapSource = e.pointerType === 'touch' ? 'touch' :
+              doc !== document && hitsText(doc, e.clientX, e.clientY) ? 'text' : 'mouse';
+          }, true);
           if (doc !== document) watchMouseSelection(doc);
           for (const type of ['wheel', 'touchmove'])
             doc.addEventListener(type, markScroll, { passive: true, capture: true });
@@ -439,6 +513,10 @@
           // distinct from the range covering the underlying page.
           const cfi = visibleLocation?.cfi;
           const focus = renderer.inert && cfi && !cfi.includes(',');
+          // Only user moves invalidate speech. A highlight can scroll to an
+          // anchor or cross a chapter while the narration call is in progress.
+          if (traversal != null || (previous !== cfi && (userScroll || reason === 'page' ||
+              reason === 'snap' || (crossed && !narrationMoves)))) origCallHandler('onTtsNavigate');
           if (traversal != null) {
             reportProgress(traversal);
             traversal = undefined;
@@ -448,7 +526,10 @@
         });
         // Chapter links, search hits, annotations and the percentage slider
         // push history only after navigation. Initial restore is already over.
-        history.addEventListener('pushstate', ({ detail }) => reportProgress(detail));
+        history.addEventListener('pushstate', ({ detail }) => {
+          origCallHandler('onTtsNavigate');
+          reportProgress(detail);
+        });
       }
 
       let exercises;
@@ -469,6 +550,16 @@
           if(chapter) args[0]={...args[0],originalTitle:args[0].chapterTitle,originalHref:args[0].chapterHref,...chapter};
         }
         if (name === 'onRelocated') visibleLocation = args[0];
+        if (name === 'onSelectionEnd' || name === 'onRelocated') clearTimeout(pendingTextClick);
+        if (name === 'onClick') {
+          args[0] = { ...args[0], source: tapSource, width: window.innerWidth };
+          // A first click must not open the reference TOC over a word
+          // before the second press has a chance to select it.
+          if (tapSource === 'text') {
+            pendingTextClick = setTimeout(() => origCallHandler(name, ...args), 450);
+            return Promise.resolve(null);
+          }
+        }
         if (name === 'onThoughtClick') args[0] = aliases.get(args[0]) ?? args[0];
         if (name === 'onSelectionEnd' || name === 'onSelectionCleared') mouseSelection = null;
         if (name === 'onSelectionCleared') releasedSelection = null;

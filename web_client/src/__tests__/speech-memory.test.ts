@@ -1,7 +1,8 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { afterEach, expect, it } from 'vitest';
 import { SpeechMemory, speechLimit, speechLimitKey } from '../reader/speechMemory';
 
-afterEach(() => localStorage.clear());
+afterEach(() => { resetCloudState(); localStorage.clear(); });
 it('keeps only the configured byte limit and the 64 most recently used clips', () => {
   const memory = new SpeechMemory();
   const tiny = new Blob(['abc']);
@@ -38,9 +39,11 @@ it('does not reinsert late clips after a clear or disabling and enabling cache',
 });
 it('saves only a valid numeric limit in the library namespace', () => {
   expect(speechLimit()).toBe(8);
-  localStorage.setItem(speechLimitKey(), '256');
-  expect(speechLimit()).toBe(8);
   localStorage.setItem(speechLimitKey(), '0');
+  expect(speechLimit()).toBe(8);
+  cloudState.setItem(speechLimitKey(), '256');
+  expect(speechLimit()).toBe(8);
+  cloudState.setItem(speechLimitKey(), '0');
   expect(speechLimit()).toBe(0);
   const m = new SpeechMemory();
   m.put('sample', new Blob(['clip']), 0);

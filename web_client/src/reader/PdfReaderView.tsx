@@ -18,7 +18,9 @@ import { pdfChapter } from './readerChapter';
 import { usePendingThoughts } from '../reader/usePendingThoughts';
 import { useResolvedProgress } from './useResolvedProgress';
 import { useReadingClock } from '../reader/useReadingClock';
-import { libraryStorageKey } from '../api/client';
+import { cloudState } from '../api/cloudState';
+import { useEditionDisplay } from './useEditionDisplay';
+import { pdfPageTap, pdfTapExcluded } from './pdfPageTap';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -80,7 +82,7 @@ import {
   type PdfRegionAnchor,
 } from './locators';
 import { useReadingMarks, markColors } from './useReadingMarks';
-import { pageTap, tapMap } from './readingPreferences';
+import { tapMap } from './readingPreferences';
 import { AnnotationDrafts, draftVersion, useAnnotationDraft, type ThoughtAnchor } from './AnnotationDrafts';
 import { ThoughtThreadPanel } from './ThoughtThreadPanel';
 
@@ -110,8 +112,6 @@ interface PdfReaderViewProps {
   initialCfiParam: string | null;
 }
 
-const PDF_PREFS_KEY = 'anx_web_pdf_prefs_v1';
-
 interface PdfPrefs {
   layout: PdfLayoutMode;
   fit: PdfFitMode;
@@ -129,33 +129,7 @@ interface PdfPrefs {
   oddEven: boolean;
 }
 
-function loadPdfPrefs(bookKey?: string): PdfPrefs {
-  try {
-    const raw =
-      (bookKey ? localStorage.getItem(libraryStorageKey(PDF_PREFS_KEY + ':' + bookKey)) : null) ??
-      localStorage.getItem(libraryStorageKey(PDF_PREFS_KEY));
-    if (raw) {
-      const p = JSON.parse(raw) as Partial<PdfPrefs>;
-      return {
-        layout: p.layout === 'double' || p.layout === 'scroll' ? p.layout : 'single',
-        fit: p.fit === 'fit-page' || p.fit === 'manual' ? p.fit : 'fit-width',
-        zoom: typeof p.zoom === 'number' && p.zoom >= 0.5 && p.zoom <= 3 ? p.zoom : 1.25,
-        rotation: typeof p.rotation === 'number' ? ((p.rotation % 360) + 360) % 360 : 0,
-        tone: p.tone === 'sepia' || p.tone === 'dark' || p.tone === 'theme' ? p.tone : 'normal',
-        coverSingle: p.coverSingle !== false,
-        rtl: p.rtl === true,
-        lock: p.lock === true,
-        crop: p.crop === 'auto' || p.crop === 'manual' ? p.crop : 'off',
-        left: p.left ?? 0.08,
-        right: p.right ?? 0.08,
-        textSize: p.textSize ?? 18,
-        columnOrder: p.columnOrder ?? 'auto',
-        oddEven: p.oddEven !== false,
-      };
-    }
-  } catch {
-    // Storage disabled. Keep in-memory preferences.
-  }
+function pdfDefaults(): PdfPrefs {
   return {
     layout: 'single',
     fit: 'fit-width',
@@ -190,7 +164,7 @@ function prefsFromCloud(raw: unknown, base: PdfPrefs): PdfPrefs {
     layout:
       values.viewMode === 'facingPages'
         ? 'double'
-        : !values.viewMode || values.viewMode === 'verticalScroll'
+        : values.viewMode === 'verticalScroll'
           ? 'scroll'
           : 'single',
     rotation: (values.rotationQuarterTurns ?? 0) * 90,
@@ -213,6 +187,13 @@ function prefsFromCloud(raw: unknown, base: PdfPrefs): PdfPrefs {
     coverSingle: values.coverPageSeparate !== false,
   };
 }
+
+const pdfFields = {
+  layout: 'viewMode', rotation: 'rotationQuarterTurns', columnOrder: 'columnOrder',
+  oddEven: 'useOddEvenCrop', crop: 'marginCropMode', left: 'manualCropPercent',
+  right: 'rightCropPercent', textSize: 'reflowFontSize', tone: 'colorMode',
+  rtl: 'readingDirection', lock: 'horizontalScrollLock', coverSingle: 'coverPageSeparate',
+} as const;
 
 function prefsToCloud(raw: unknown, prefs: PdfPrefs) {
   return JSON.stringify({
@@ -947,25 +928,15 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
 
   const shared = useSharedPreferences('comicPdf');
   const override = useBookPreferences(book);
-  const prefKey = libraryStorageKey(PDF_PREFS_KEY + ':' + bookKey);
-  const [prefs, setPrefs] = useState<PdfPrefs>(() => loadPdfPrefs(bookKey));
+  const [display, setDisplay] = useEditionDisplay('pdf', book);
   const [prefMessage, setPrefMessage] = useState('');
-  useEffect(() => {
-    if (!override.ready || override.saving) return;
-    if (override.enabled && override.values) {
-      setPrefs((base) => prefsFromCloud(override.values, base));
-      return;
-    }
-    let local = false;
-    try { local = !!localStorage.getItem(prefKey); } catch { /* blocked storage */ }
-    if (shared.ready && (!local || (override.enabled && override.revision))) {
-      // A synced reset supersedes stale per-book layout, but browser zoom
-      // and fit are private to this display.
-      const defaults = prefsFromCloud(shared.values.pdfConfig, loadPdfPrefs());
-      setPrefs(({fit,zoom}) => ({...defaults, fit, zoom}));
-    }
-  }, [shared.ready, shared.values.pdfConfig, prefKey, bookKey, override.enabled, override.ready,
-      override.values, override.revision, override.saving]);
+  // A sparse edition override only pins fields that were deliberately edited.
+  const prefs = prefsFromCloud({
+    ...nativeConfig(shared.values.pdfConfig),
+    ...override.values,
+  }, pdfDefaults());
+  if (display.fit === 'manual' || display.fit === 'fit-page') prefs.fit = display.fit;
+  if (typeof display.zoom === 'number' && display.zoom >= 0.5 && display.zoom <= 3) prefs.zoom = display.zoom;
   const [requestedPanel, setSidePanel] = useState<PdfSidePanel>('none');
   const chatPanel = useReaderChatLayout(requestedPanel === 'ai');
   const overlay = useReaderOverlay(requestedPanel, 721, chatPanel.layout === 'popup', closePanel);
@@ -984,7 +955,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const marks = useReadingMarks();
   const { markType } = marks;
   const [hideBars, setHideBars] = useState(false);
-  const started = useRef<{x: number; y: number} | null>(null);
+  const started = useRef<{ x: number; y: number; pointer: string; id: number } | null>(null);
   const [textSelection, setTextSelection] = useState<PdfTextSelectionPopup | null>(null);
   const closeSelection = () => {
     setTextSelection(null);
@@ -1029,22 +1000,56 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     }
   }, [sidePanel]);
 
+  const [nearPages, setNearPages] = useState<Set<number>>(new Set());
+  // Determine which page(s) to render
+  const visiblePages = useMemo(() => {
+    if (numPages <= 0) return [];
+    if (prefs.layout === 'scroll') {
+      return Array.from({ length: numPages }, (_, i) => i + 1);
+    }
+    if (prefs.layout === 'double') {
+      if (prefs.coverSingle && currentPage === 1) return [1];
+      const left = prefs.coverSingle
+        ? currentPage % 2 === 0
+          ? currentPage
+          : currentPage - 1
+        : currentPage % 2 === 1
+          ? currentPage
+          : currentPage - 1;
+      const safeLeft = Math.max(1, left);
+      return safeLeft + 1 <= numPages
+        ? prefs.rtl
+          ? [safeLeft + 1, safeLeft]
+          : [safeLeft, safeLeft + 1]
+        : [safeLeft];
+    }
+    return [currentPage];
+  }, [numPages, currentPage, prefs.layout, prefs.coverSingle, prefs.rtl]);
+
+  const renderedPages = useMemo(
+    () => reflow ? [currentPage] : prefs.layout === 'scroll' ? [...nearPages] : visiblePages,
+    [currentPage, nearPages, prefs.layout, reflow, visiblePages],
+  );
   const corrections = usePdfCorrections(bookKey, book.fileSha256);
   const edits = useMemo(
     () => new Map(corrections.data?.items.map((item) => [Number(item.id.split('/')[1]), item])),
-    [corrections.data],
+    [corrections.data?.items],
   );
+  const batch = useOcrBatch(book, numPages, currentPage, edits, sidePanel === 'ocr', {
+    manifest: corrections.data?.recognition,
+    renderedPages,
+    refresh: async () => (await corrections.refetch({ throwOnError: true })).data?.recognition,
+  });
+  const { machine, read: readOcr } = batch;
   useEffect(() => {
-    // Drop offsets and previews from a superseded correction, including a
+    // Drop offsets and previews from a superseded correction or recognition, including a
     // deletion received from another device. Keep the query for a retry.
     searchAbortRef.current++;
     setPreviewHit(undefined);
     setSearch(emptySearch);
     setSearching(false);
     setFind((old) => old?.offset == null ? old : null);
-  }, [edits]);
-  const batch = useOcrBatch(book, numPages, currentPage, edits, sidePanel === 'ocr');
-  const { machine, read: readOcr } = batch;
+  }, [edits, batch.pages]);
   const parityMargins = useRef(new Map<string, number[]>());
   const [pageText, setPageText] = useState<{ page: number; text: string }>();
   const original = pageText?.page === currentPage ? pageText.text : '';
@@ -1069,13 +1074,16 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   );
   const readPage = useCallback(
     async (page: number) => {
-      const edit = corrections.isPending
-        ? (await corrections.refetch()).data?.items.find((item) => item.id.endsWith('/' + page))?.data
+      const latest = corrections.isPending
+        ? (await corrections.refetch({ throwOnError: true })).data
+        : undefined;
+      const edit = latest
+        ? latest.items.find((item) => item.id.endsWith('/' + page))?.data
         : edits.get(page)?.data;
       if (edit && !edit.partial && ocrText(edit).trim()) return { text: ocrText(edit), native: false };
       const text = await nativeText(page);
       if (text.trim()) return { text, native: true };
-      const layers = pdfPageLayers(text, edit, await readOcr(page));
+      const layers = pdfPageLayers(text, edit, await readOcr(page, latest?.recognition));
       return { text: layers.text, native: false };
     },
     [nativeText, edits, readOcr, corrections.isPending, corrections.refetch],
@@ -1113,25 +1121,28 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const notes = usePendingThoughts(notesQuery.data?.notes ?? [], bookKey);
   const { onUpdateThought, onDeleteThought, onResolveConflict } = useThoughtActions(bookKey, notes);
 
-  // Fit and zoom depend on this screen. The native PDF config stores the
-  // complete set of portable overrides, not a copy of the browser cache.
   const activePrefs = useRef(prefs);
   activePrefs.current = prefs;
   const updatePrefs = useCallback(
     (patch: Partial<PdfPrefs>) => {
+      if (!shared.ready || !override.enabled) {
+        notify('暂时无法核对本书设置，请刷新后重试。');
+        return;
+      }
       const next = { ...activePrefs.current, ...patch };
       activePrefs.current = next;
-      setPrefs(next);
-      try {
-        localStorage.setItem(prefKey, JSON.stringify(next));
-      } catch {
-        /* blocked storage */
+      const { fit, zoom, ...portable } = patch;
+      if (fit !== undefined || zoom !== undefined) {
+        setDisplay({ ...(fit !== undefined && { fit }), ...(zoom !== undefined && { zoom }) });
       }
-      if (Object.keys(patch).some((key) => key !== 'zoom' && key !== 'fit')) {
-        override.save(JSON.parse(prefsToCloud(null, next)));
+      const keys = Object.keys(portable) as (keyof typeof pdfFields)[];
+      if (keys.length) {
+        const values = JSON.parse(prefsToCloud(null, next));
+        const changed = keys.map((key) => pdfFields[key]);
+        void override.save(Object.fromEntries(changed.map((key) => [key, values[key]])));
       }
     },
-    [prefKey, override.save],
+    [shared.ready, override.enabled, override.save, setDisplay],
   );
 
   // Observe viewport size for Fit Width / Fit Page
@@ -1402,7 +1413,6 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
 
   // The slot remains mounted when its canvas is released so a distant page
   // can be reached directly from a bookmark without loading every page.
-  const [nearPages, setNearPages] = useState<Set<number>>(new Set());
   const slotHeights = useRef(new Map<number, number>());
   // Continuous scroll visible-page tracker
   useEffect(() => {
@@ -1453,31 +1463,6 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
       resize.disconnect();
     };
   }, [prefs.layout, numPages, pdfDoc, reflow]);
-
-  // Determine which page(s) to render
-  const visiblePages = useMemo(() => {
-    if (numPages <= 0) return [];
-    if (prefs.layout === 'scroll') {
-      return Array.from({ length: numPages }, (_, i) => i + 1);
-    }
-    if (prefs.layout === 'double') {
-      if (prefs.coverSingle && currentPage === 1) return [1];
-      const left = prefs.coverSingle
-        ? currentPage % 2 === 0
-          ? currentPage
-          : currentPage - 1
-        : currentPage % 2 === 1
-          ? currentPage
-          : currentPage - 1;
-      const safeLeft = Math.max(1, left);
-      return safeLeft + 1 <= numPages
-        ? prefs.rtl
-          ? [safeLeft + 1, safeLeft]
-          : [safeLeft, safeLeft + 1]
-        : [safeLeft];
-    }
-    return [currentPage];
-  }, [numPages, currentPage, prefs.layout, prefs.coverSingle, prefs.rtl]);
 
   // Group notes by page for overlays
   const notesByPage = useMemo(() => {
@@ -1898,18 +1883,29 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
             onPointerDown={(e) => {
               if (textSelection && e.target instanceof Element && !e.target.closest('button, [data-pdf-selection]'))
                 closeSelection();
-              started.current = !e.isPrimary || !pdfDoc || regionMode || textSelection || draftRegion ||
-                reflow || sidePanel !== 'none' || !(e.target instanceof Element) ||
-                e.target.closest('button,a,input,textarea,select,[data-pdf-offset]') ||
-                !window.getSelection()?.isCollapsed ? null : { x: e.clientX, y: e.clientY };
+              started.current = !e.isPrimary || e.button !== 0 || !pdfDoc || regionMode || textSelection ||
+                draftRegion || reflow || sidePanel !== 'none' || pdfTapExcluded(e.target) ||
+                !window.getSelection()?.isCollapsed ? null :
+                { x: e.clientX, y: e.clientY, pointer: e.pointerType, id: e.pointerId };
+            }}
+            onPointerMove={(e) => {
+              const start = started.current;
+              if (start && (start.id !== e.pointerId || Math.hypot(start.x - e.clientX, start.y - e.clientY) > 5))
+                started.current = null;
             }}
             onPointerCancel={() => { started.current = null; }}
+            onPointerLeave={(e) => {
+              // Touch devices dispatch pointerleave on release before click.
+              if (e.pointerType !== 'touch') started.current = null;
+            }}
             onClick={(e) => {
               const start = started.current;
               started.current = null;
-              if (!start || Math.hypot(start.x - e.clientX, start.y - e.clientY) > 5 || !window.getSelection()?.isCollapsed) return;
+              if (!start || Math.hypot(start.x - e.clientX, start.y - e.clientY) > 5 ||
+                  !window.getSelection()?.isCollapsed || textSelection || regionMode || draftRegion ||
+                  pdfTapExcluded(e.target)) return;
               const r = e.currentTarget.getBoundingClientRect();
-              const action = pageTap(marks.values, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+              const action = pdfPageTap(marks.values, start.pointer, r.width, r.height, e.clientX - r.left, e.clientY - r.top);
               // The center of a spread is often its gutter. Allow it to open
               // the menu, but do not turn pages when tapping an outer margin.
               if (action === 3) setHideBars((v) => !v);
@@ -2190,7 +2186,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
               readPage={readPage}
               onHighlight={setSpeech}
               initialOffset={speechStart}
-              textRevision={corrections.isPending ? undefined : (edits.get(currentPage)?.revision ?? '')}
+              textRevision={corrections.isPending ? undefined : (edits.get(currentPage)?.revision ?? batch.pageRevision ?? '')}
               onClose={() => {
                 setShowTts(false);
                 setSpeech(null);
@@ -2399,13 +2395,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                         连续阅读时锁定横向移动
                       </label>
                       <p className="text-xs opacity-70">
-                        {override.message} 缩放和适配方式仅在此浏览器生效。设为默认后，其他书也可沿用。
+                        {override.message} 缩放和适配方式随本书版本保存。设为默认只调整其他书可沿用的版式。
                       </p>
                       <PreferenceConflicts group="books" fields={override.conflicts} book={book} />
                       <PreferenceConflicts group="comicPdf" fields={shared.conflicts} />
                       <button
                         className="rounded border p-2"
-                        disabled={!shared.ready || shared.saving}
+                        disabled={!shared.ready || shared.saving || !override.enabled || override.saving}
                         onClick={async () => {
                           try {
                             await shared.save({ pdfConfig: prefsToCloud(shared.values.pdfConfig, prefs) });
@@ -2420,15 +2416,17 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                       </button>
                       <button
                         className="rounded border p-2"
-                        disabled={!shared.ready}
-                        onClick={() => {
+                        disabled={!shared.ready || !override.enabled || override.saving}
+                        onClick={async () => {
+                          if (!await override.save(null)) return;
                           try {
-                            localStorage.removeItem(prefKey);
-                          } catch {}
-                          override.save(null);
-                          setPrefs(prefsFromCloud(shared.values.pdfConfig, loadPdfPrefs(bookKey)));
-                          setPrefMessage('');
-                          notify('已恢复默认');
+                            setDisplay(null);
+                            await cloudState.flush();
+                            setPrefMessage('');
+                            notify('已恢复默认');
+                          } catch {
+                            setPrefMessage('未能恢复本书缩放和适配方式，请刷新核对。');
+                          }
                         }}
                       >
                         恢复默认

@@ -8,9 +8,13 @@ import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { useChatReferences } from '../components/ChatReferences';
 import type { AiChatMessage, AiSession, CloudServicesConfig } from '../api/types';
 import { useChatImage } from '../components/ChatImage';
+import { bindCloudState, cloudState, resetCloudState, snapshotReceiver } from '../api/cloudState';
+import { cloudAvailable, reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
 
 afterEach(() => {
   forgetChatParts();
+  resetCloudState();
+  resumeCloud();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -50,9 +54,11 @@ function mount() {
   };
 }
 
-it('restores text from old keys, but a delayed acknowledgement only consumes the submitted copy', async () => {
+it('restores only cloud text and acknowledges only the exact submitted copy', async () => {
   const key = libraryStorageKey('draft.' + JSON.stringify(['ai', 'same', '']));
-  localStorage.setItem(key, '旧稿');
+  localStorage.setItem(key, '过时的浏览器草稿');
+  sessionStorage.setItem(key, key + ':old');
+  cloudState.setItem(key, '旧稿');
   const app = mount();
   try {
     await app.render('same');
@@ -64,17 +70,19 @@ it('restores text from old keys, but a delayed acknowledgement only consumes the
     const old = app.draft;
     await app.render('another');
     await act(async () => app.draft.setDraft('另一个话题'));
-    localStorage.setItem(key, '其他页继续写');
+    cloudState.setItem(key, '其他页继续写');
     await act(async () => old.clearSubmitted('same'));
     expect(app.draft.draft).toBe('另一个话题');
     await app.render('same');
     expect(app.draft.draft).toBe('其他页继续写');
+    expect(localStorage.getItem(key)).toBe('过时的浏览器草稿');
+    expect(sessionStorage.getItem(key)).toBe(key + ':old');
   } finally {
     await app.stop();
   }
 });
 
-it('a second editor preserves both copies even when a storage event has not arrived yet', async () => {
+it('a second editor preserves both copies before the cloud notification arrives', async () => {
   const app = mount(),
     other = mount();
   try {
@@ -86,7 +94,7 @@ it('a second editor preserves both copies even when a storage event has not arri
     expect(app.draft.slot).not.toBe(other.draft.slot);
     const key = app.draft.slot;
     await act(async () => other.draft.clearSubmitted('same'));
-    expect(localStorage.getItem(key)).toBe('甲');
+    expect(cloudState.getItem(key)).toBe('甲');
     expect(other.el.textContent).toContain('切换草稿 · 甲');
   } finally {
     await app.stop();
@@ -128,7 +136,11 @@ it('library change during a first write does not copy a follow-up or a pin to th
   let libraryId = 'a';
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation: 'gen' })),
+    vi.fn(async (url: string) =>
+      Response.json(
+        url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation: 'gen' },
+      ),
+    ),
   );
   await api.me();
   const app = mount();
@@ -152,7 +164,7 @@ it('library change during a first write does not copy a follow-up or a pin to th
       refs.committed('created');
     });
     expect(app.draft.draft).toBe('');
-    expect(localStorage.getItem(app.draft.slot)).toBeNull();
+    expect(cloudState.getItem(app.draft.slot)).toBeNull();
     expect(app.refs.pinIds).toBeUndefined();
     await api.logout();
     libraryId = 'a';
@@ -166,15 +178,14 @@ it('library change during a first write does not copy a follow-up or a pin to th
   }
 });
 
-it('explicit blank choices in one tab survive a different tab updating the fallback', () => {
+it('a new conversation and a later selection follow the library across windows', () => {
   const book = { id: 'a', bookKey: 'a', messages: [] } as AiSession;
   rememberChat('a', '');
   rememberAiTab('', 'a');
-  localStorage.setItem(libraryStorageKey('chat.last.' + JSON.stringify('a')), 'a');
-  localStorage.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id: 'a', bookKey: 'a' }));
   expect(resumeChat('a', [book])).toBeUndefined();
   expect(aiTabChoice()).toEqual({ id: '', bookKey: 'a' });
-  sessionStorage.clear();
+  cloudState.setItem(libraryStorageKey('chat.last.' + JSON.stringify('a')), 'a');
+  cloudState.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id: 'a', bookKey: 'a' }));
   expect(resumeChat('a', [book])).toEqual(book);
   expect(aiTabChoice()).toEqual({ id: 'a', bookKey: 'a' });
 });
@@ -202,18 +213,20 @@ it('a same-tab delayed reply clears a reopened copy but does not move new text a
   }
 });
 
-it('a failed storage write keeps text while switching away and back within this page', async () => {
+it('does not need browser storage to restore a cloud draft after switching conversations', async () => {
   const app = mount();
   try {
     await app.render('quota');
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const browserWrite = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw Error('quota');
     });
-    await act(async () => app.draft.setDraft('仅本页'));
+    await act(async () => app.draft.setDraft('云库文字'));
     await app.render('other');
     expect(app.draft.draft).toBe('');
     await app.render('quota');
-    expect(app.draft.draft).toBe('仅本页');
+    expect(app.draft.draft).toBe('云库文字');
+    expect(cloudState.getItem(app.draft.slot)).toBe('云库文字');
+    expect(browserWrite).not.toHaveBeenCalled();
     vi.restoreAllMocks();
     await act(async () => app.draft.setDraft(''));
   } finally {
@@ -244,6 +257,7 @@ it('shares unsent images, references and selected text only within this conversa
     }
     await app.render('saved');
     expect(app.parts.value).toEqual({ image: snapshot.url, references: [reference], quote });
+    expect(cloudState.keys()).toEqual([]);
     const serialized = JSON.stringify([localStorage, sessionStorage]);
     for (const text of [snapshot.url, reference.text, quote.text, quote.cfi])
       expect(serialized).not.toContain(text);
@@ -305,6 +319,11 @@ it('deletion removes all saved branches, rejects delayed writes and leaves a dif
   try {
     await app.render('keep');
     await act(async () => app.image.attach(snapshot));
+    const pins = libraryStorageKey('localChatPins.delete');
+    const keepPins = libraryStorageKey('localChatPins.keep');
+    cloudState.setItem(pins, '["delete-pin"]');
+    cloudState.setItem(keepPins, '["keep-pin"]');
+    rememberAiTab('delete', 'a');
     await app.render('delete');
     await act(async () => {
       app.draft.setDraft('待删除');
@@ -318,6 +337,9 @@ it('deletion removes all saved branches, rejects delayed writes and leaves a dif
       old.update({ quote });
       expect(old.restore(app.draft.slot)).toBe(false);
     });
+    expect(cloudState.getItem(pins)).toBeNull();
+    expect(cloudState.getItem(keepPins)).toBe('["keep-pin"]');
+    expect(aiTabChoice()).toEqual({ id: '', bookKey: 'a' });
     expect(app.parts.value).toEqual({});
     await app.render('delete');
     expect(app.parts.value).toEqual({});
@@ -329,11 +351,12 @@ it('deletion removes all saved branches, rejects delayed writes and leaves a dif
   }
 });
 
-it('library replacement, expired authentication and login in another tab discard pending images', async () => {
+it('connection loss, library replacement, expired authentication and another login discard pending images', async () => {
   const app = mount();
   try {
     await app.render('saved');
     for (const clear of [
+      () => window.dispatchEvent(new Event('anx:cloud-paused')),
       () => new ApiError(409, 'library_changed', 'changed'),
       () => new ApiError(401, 'unauthorized', 'expired'),
       () => window.dispatchEvent(new StorageEvent('storage', { key: authChangeKey })),
@@ -388,9 +411,9 @@ it('isolates an image-only draft from a different tab writing to the same conver
     await app.render('saved');
     await act(async () => app.image.attach(snapshot));
     const key = app.draft.slot;
-    localStorage.setItem(key, '另一页的文字');
+    cloudState.setItem(key, '另一页的文字');
     await act(async () => {
-      window.dispatchEvent(new StorageEvent('storage', { key, newValue: '另一页的文字' }));
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
     });
     expect(app.draft.slot).not.toBe(key);
     await app.render('different');
@@ -413,7 +436,11 @@ it('drops private draft parts if the authenticated web identity changes within o
   let deviceId = 'account-a';
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { libraryId: 'bookcase', generation: 'same', deviceId })),
+    vi.fn(async (url: string) =>
+      Response.json(
+        url === '/api/auth/logout' ? { ok: true } : { libraryId: 'bookcase', generation: 'same', deviceId },
+      ),
+    ),
   );
   await api.me();
   const app = mount();
@@ -439,5 +466,262 @@ it('drops private draft parts if the authenticated web identity changes within o
   } finally {
     await app.stop();
     await api.logout();
+  }
+});
+
+it('adopts idle remote edits and does not erase the new cloud draft when an older send completes', async () => {
+  const app = mount();
+  try {
+    await app.render('ongoing');
+    const key = app.draft.slot;
+    const remote = (text: string) => {
+      cloudState.setItem(key, text);
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
+    };
+    await act(async () => remote('第一稿'));
+    const submitted = app.draft;
+    await act(async () => remote('另一浏览器续写'));
+    await act(async () => submitted.clearSubmitted('ongoing'));
+    expect(app.draft.draft).toBe('另一浏览器续写');
+    expect(cloudState.getItem(key)).toBe('另一浏览器续写');
+    expect(cloudState.keys()).toEqual([key]);
+  } finally {
+    await app.stop();
+  }
+});
+
+it('isolates pending pictures if another browser edits a conversation while this editor is closed', async () => {
+  const app = mount();
+  try {
+    await app.render('inactive');
+    const key = app.draft.slot;
+    await act(async () => app.image.attach(snapshot));
+    await act(async () => app.draft.setDraft('给图配的文字'));
+    await app.render('elsewhere');
+    cloudState.setItem(key, '另一浏览器的新稿');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
+    });
+    await app.render('inactive');
+    expect(app.draft.slot).not.toBe(key);
+    expect(app.draft.draft).toBe('给图配的文字');
+    expect(app.image.image).toBe(snapshot.url);
+    expect(cloudState.getItem(key)).toBe('另一浏览器的新稿');
+    expect(cloudState.getItem(app.draft.slot)).toBe('给图配的文字');
+    await act(async () => app.el.querySelector('button')!.click());
+    expect(app.draft.draft).toBe('另一浏览器的新稿');
+    expect(app.image.image).toBeUndefined();
+  } finally {
+    await app.stop();
+  }
+});
+
+it('does not queue text while unavailable or accept acknowledgements from a previous connection', async () => {
+  const app = mount();
+  try {
+    await app.render('interrupted');
+    await act(async () => app.draft.setDraft('已保存文字'));
+    const submitted = app.draft;
+    await act(async () => reportConnectionLoss());
+    const set = vi.spyOn(cloudState, 'setItem');
+    const remove = vi.spyOn(cloudState, 'removeItem');
+    await act(async () => {
+      submitted.setDraft('失联后尝试输入');
+      submitted.clearSubmitted('interrupted');
+    });
+    expect(set).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    resumeCloud();
+    cloudState.setItem(submitted.slot, '已保存文字');
+    await act(async () => {
+      submitted.clearSubmitted('interrupted');
+      submitted.setDraft('旧窗口迟到的修改');
+    });
+    expect(cloudState.getItem(submitted.slot)).toBe('已保存文字');
+    expect(cloudState.keys()).toEqual([submitted.slot]);
+  } finally {
+    await app.stop();
+  }
+});
+
+it('restores a deliberately selected text copy across editor lifetimes and clears that choice after sending', async () => {
+  const app = mount();
+  const key = libraryStorageKey('draft.' + JSON.stringify(['ai', 'many', '']));
+  const choice = libraryStorageKey('draft.' + JSON.stringify(['ai-choice', 'many', '']));
+  const suffix = ':5-6-7-8';
+  cloudState.setItem(key, '主稿');
+  cloudState.setItem(key + suffix, '副稿');
+  try {
+    await app.render('many');
+    await act(async () => app.el.querySelector('button')!.click());
+    expect(app.draft.draft).toBe('副稿');
+    expect(cloudState.getItem(choice)).toBe(suffix);
+    await app.render('other');
+    await app.render('many');
+    expect(app.draft.draft).toBe('副稿');
+    await act(async () => app.draft.clearSubmitted('many'));
+    expect(cloudState.getItem(choice)).toBeNull();
+    expect(cloudState.getItem(key)).toBe('主稿');
+    expect(cloudState.getItem(key + suffix)).toBeNull();
+  } finally {
+    await app.stop();
+  }
+});
+
+it('sends only typed text in a cloud draft and isolates the other browser’s version on a live update', async () => {
+  const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : identity)),
+  );
+  await api.me();
+  const key = 'draft.' + JSON.stringify(['ai', 'handoff', '']);
+  const server = new Map<string, string>([[key, '原稿']]);
+  const save = vi.fn(async (updates: import('../api/cloudState').StateEdit[]) => {
+    for (const edit of updates) {
+      expect(server.get(edit.key) ?? null).toBe(edit.previous);
+      if (edit.value === null) server.delete(edit.key);
+      else server.set(edit.key, edit.value);
+    }
+    return Object.fromEntries(updates.map(({ key, value }) => [key, value]));
+  });
+  bindCloudState(identity, Object.fromEntries(server), save);
+  const app = mount();
+  try {
+    await app.render('handoff');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.parts.update({ quote, references: [reference] });
+      await cloudState.flush();
+    });
+    expect(save).not.toHaveBeenCalled();
+    server.set(key, '另一浏览器续写');
+    await act(async () => {
+      expect(snapshotReceiver()(Object.fromEntries(server), true)).toBe(true);
+      await cloudState.flush();
+    });
+    expect(app.draft.draft).toBe('原稿');
+    expect(app.image.image).toBe(snapshot.url);
+    const fork = [...server.keys()].find((name) => name.startsWith(key + ':'))!;
+    expect(fork).toMatch(/:\d+-\d+-\d+-\d+$/);
+    expect(server.get(fork)).toBe('原稿');
+    expect(server.get(key)).toBe('另一浏览器续写');
+    expect(save).toHaveBeenCalledExactlyOnceWith([{ key: fork, previous: null, value: '原稿' }]);
+    await act(async () => {
+      app.draft.setDraft('给图配的追问');
+      await cloudState.flush();
+    });
+    expect(server.get(fork)).toBe('给图配的追问');
+    const sent = JSON.stringify(save.mock.calls);
+    for (const text of [snapshot.url, reference.text, quote.text, quote.cfi])
+      expect(sent).not.toContain(text);
+  } finally {
+    await app.stop();
+    resetCloudState();
+    await api.logout();
+  }
+});
+
+it('stops on a rejected stale deletion before receiving the other browser’s edit and reloads the server copy', async () => {
+  const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : identity)),
+  );
+  await api.me();
+  const key = 'draft.' + JSON.stringify(['ai', 'late', '']);
+  const save = vi.fn(async () => {
+    throw new ApiError(409, 'web_state_changed', '另一窗口已续写');
+  });
+  bindCloudState(identity, { [key]: '送出的文字' }, save);
+  const app = mount();
+  try {
+    await app.render('late');
+    const submitted = app.draft;
+    await act(async () => {
+      submitted.clearSubmitted('late');
+      await expect(cloudState.flush()).rejects.toMatchObject({ code: 'web_state_changed' });
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith([{ key, previous: '送出的文字', value: null }]);
+    expect(cloudAvailable()).toBe(false);
+    resumeCloud();
+    bindCloudState(identity, { [key]: '另一窗口已续写' }, save);
+    await app.render('late');
+    await act(async () => {
+      submitted.clearSubmitted('late');
+      await cloudState.flush();
+    });
+    expect(app.draft.draft).toBe('另一窗口已续写');
+    expect(save).toHaveBeenCalledTimes(1);
+  } finally {
+    await app.stop();
+    resetCloudState();
+    resumeCloud();
+    await api.logout();
+  }
+});
+
+it('consumes only the submitted picture when a remote edit moves it to a new draft slot in flight', async () => {
+  const app = mount();
+  try {
+    await app.render('move');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.draft.setDraft('随图发出');
+    });
+    const submitted = app.draft,
+      attachment = app.parts;
+    await act(async () => {
+      cloudState.setItem(submitted.slot, '另一浏览器继续写');
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [submitted.slot] }));
+    });
+    expect(app.draft.slot).not.toBe(submitted.slot);
+    expect(app.image.image).toBe(snapshot.url);
+    await act(async () => {
+      attachment.consumed();
+      submitted.clearSubmitted('move');
+    });
+    expect(app.image.image).toBeUndefined();
+    expect(cloudState.getItem(submitted.slot)).toBe('另一浏览器继续写');
+    await act(async () => {
+      expect(submitted.restoreRejected('move', attachment.restore)).toBe(true);
+    });
+    expect(app.draft.draft).toBe('随图发出');
+    expect(app.image.image).toBe(snapshot.url);
+    expect(cloudState.getItem(submitted.slot)).toBe('另一浏览器继续写');
+    await act(async () => {
+      app.parts.consumed();
+      app.draft.clearSubmitted('move');
+    });
+    await app.render('other');
+    await app.render('move');
+    expect(app.draft.draft).toBe('另一浏览器继续写');
+    expect(app.image.image).toBeUndefined();
+  } finally {
+    await app.stop();
+  }
+});
+
+it('unblocks a separately preserved draft if a remote deletion is followed by new writing', async () => {
+  const app = mount();
+  try {
+    await app.render('replaced');
+    await act(async () => app.draft.setDraft('这边的文字'));
+    const key = app.draft.slot;
+    await act(async () => {
+      cloudState.removeItem(key);
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
+    });
+    expect(app.draft.stale).toBe(true);
+    await act(async () => {
+      cloudState.setItem(key, '另一浏览器的新稿');
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
+    });
+    expect(app.draft.stale).toBe(false);
+    expect(app.draft.slot).not.toBe(key);
+    expect(app.draft.draft).toBe('这边的文字');
+    expect(cloudState.getItem(key)).toBe('另一浏览器的新稿');
+  } finally {
+    await app.stop();
   }
 });

@@ -1,7 +1,8 @@
 import { notify } from './Notifications';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, libraryStorageKey, outbox } from '../api/client';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import type { AiChatMessage, AiCitation, CloudNote } from '../api/types';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { markColors, useReadingMarks } from '../reader/useReadingMarks';
@@ -99,10 +100,22 @@ function Editor({
   const [chosenColor, setColor] = useState<string>();
   const color = chosenColor ?? marks.color;
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState('');
   const stale = append && (append.noteKey !== eligible?.noteKey || append.serverSeq !== eligible.serverSeq);
   async function save() {
-    if (busy || disabled || stale || !body.trim() || library !== libraryStorageKey('save-reply')) return;
+    if (
+      submitting.current ||
+      disabled ||
+      stale ||
+      !body.trim() ||
+      library !== libraryStorageKey('save-reply')
+    )
+      return;
+    submitting.current = true;
+    const epoch = connectionEpoch();
+    const current = () =>
+      epoch === connectionEpoch() && cloudAvailable() && library === libraryStorageKey('save-reply');
     setBusy(true);
     setError('');
     try {
@@ -112,18 +125,18 @@ function Editor({
           quote,
           (await query.refetch({ throwOnError: true })).data?.notes ?? [],
         );
-        if (library !== libraryStorageKey('save-reply')) return;
+        if (!current()) return;
         if (
           !latest ||
           latest.noteKey !== append.noteKey ||
           latest.serverSeq !== append.serverSeq ||
           outbox.pending().some((w) => w.key === append.noteKey)
         ) {
-          setError('原标注已变更或有待同步修改，请核对后重试，或另存新笔记。');
+          setError('原标注已变更，请核对后重试，或另存新笔记。');
           return;
         }
       }
-      const id = await outbox.saveWithId(
+      await outbox.save(
         append
           ? {
               kind: 'edit',
@@ -148,22 +161,13 @@ function Editor({
               },
             },
       );
-      if (library !== libraryStorageKey('save-reply')) return;
-      await outbox.flush();
-      if (library !== libraryStorageKey('save-reply')) return;
+      if (!current()) return;
       for (const key of ['notes', 'bookNotes', 'books']) void client.invalidateQueries({ queryKey: [key] });
-      close(
-        outbox.rejected.has(id)
-          ? '云端未接受修改，请在同步详情中核对。'
-          : outbox.pending().some((w) => w.id === id)
-            ? '已保存到本机'
-            : append
-              ? '已追加到标注'
-              : '已保存笔记',
-      );
+      close(append ? '已追加到标注' : '已保存笔记');
     } catch {
-      setError('未能确认保存，请查看同步详情。输入已保留。');
+      if (current()) setError('未能确认保存，请先核对云端笔记。');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }

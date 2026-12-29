@@ -33,27 +33,12 @@ const palettes = [
   ['靛蓝', '#1a237e', '#ffffff'],
 ];
 
-function previousOptions() {
-  // Read pre-sync cards without copying browser-only patterns into native indices.
-  try {
-    const raw = JSON.parse(localStorage.getItem(libraryStorageKey('excerpt.card')) ?? 'null');
-    if (
-      Array.isArray(raw) &&
-      raw.length === 4 &&
-      raw.every((n, i) => Number.isInteger(n) && n >= 0 && n < [4, 3, 6, 3][i])
-    )
-      return raw as number[];
-  } catch {
-    /* optional */
-  }
-}
-
 // Preview and download share a single bitmap. Measure the actual browser
 // font and wrap the attribution too, including long titles without spaces.
 function render(
   canvas: HTMLCanvasElement,
   { quote, bookTitle, author, chapter }: ExcerptShareModalProps,
-  [template, , color, bg]: number[],
+  [template, , color]: number[],
   face: string,
   texture?: HTMLImageElement,
 ) {
@@ -100,11 +85,6 @@ function render(
     ctx.globalAlpha = (template === 2 ? 200 : 100) / 255;
     ctx.drawImage(texture, (width - w) / 2, (height - h) / 2, w, h);
     ctx.globalAlpha = 1;
-  } else if (bg >= 8) {
-    ctx.globalAlpha = 0.08;
-    for (let i = top - 14; i < height; i += lineHeight) ctx.fillRect(0, i, width, 2);
-    if (bg === 9) for (let i = 32; i < width; i += lineHeight) ctx.fillRect(i, 0, 2, height);
-    ctx.globalAlpha = 1;
   }
   ctx.textBaseline = 'top';
   if (template === 0) {
@@ -132,24 +112,18 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
   const prefs = useSharedPreferences('notes');
   const scope = libraryStorageKey('excerpt.card');
   const assets = useQuery({ queryKey: ['assets', 'font', scope], queryFn: cloudFonts, retry: false });
-  const [legacy] = useState(previousOptions);
   const { values, conflicts } = prefs;
   const fonts = [...basicFonts, ...(assets.data ?? [])];
-  const fontId =
-    values.excerptShareFont == null && legacy
-      ? ['serif', 'system', 'monospace'][legacy[1]]
-      : selectedFont(values.excerptShareFont);
-  if (fontId === 'serif' || fontId === 'monospace')
-    fonts.push({ id: fontId, label: fontId === 'serif' ? '衬线（旧版）' : '等宽（旧版）', url: '' });
+  const fontId = selectedFont(values.excerptShareFont);
   const missing = !fonts.some((f) => f.id === fontId);
   if (missing) fonts.push({ id: fontId, label: assets.isPending ? '正在查找字体…' : '字体未就绪', url: '' });
   const font = fonts.findIndex((f) => f.id === fontId);
   const template = Math.max(
     0,
-    templates.indexOf(String(values.excerptShareTemplate ?? templates[legacy?.[0] ?? 0])),
+    templates.indexOf(String(values.excerptShareTemplate ?? templates[0])),
   );
-  const color = Number(values.excerptShareColorIndex ?? legacy?.[2] ?? 0);
-  const bg = Number(values.excerptShareBgimgIndex ?? (legacy ? (legacy[3] ? 7 + legacy[3] : 0) : 1));
+  const color = Number(values.excerptShareColorIndex ?? 0);
+  const bg = Number(values.excerptShareBgimgIndex ?? 1);
   const options = [template, font, color, bg];
   const settings = [
     ['模板', ['经典', '简洁', '雅致', '现代']],
@@ -160,7 +134,6 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
       [
         '纯色',
         ...Array.from({ length: 7 }, (_, i) => '背景 ' + (i + 1)),
-        ...(bg >= 8 ? ['横纹（旧版）', '方格（旧版）'] : []),
       ],
     ],
   ] as const;
@@ -172,7 +145,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
       .save({ [fields[i]]: value })
       .catch(() => setError('未能保存分享偏好，请核对网络或处理冲突。'));
   }
-  const loadingPrefs = !prefs.ready && !prefs.failed && navigator.onLine;
+  const loadingPrefs = !prefs.ready && !prefs.failed;
   const fontUrl = loadingPrefs ? '' : fonts[font].url;
   const [face, setFace] = useState<{ url: string; family: string }>();
   useEffect(() => {
@@ -195,9 +168,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
     ? face?.url === fontUrl
       ? face.family
       : undefined
-    : fontId === 'monospace' || fontId === 'serif'
-      ? fontId
-      : 'sans-serif';
+    : 'sans-serif';
   const [background, setBackground] = useState<{ index: number; image?: HTMLImageElement }>();
   useEffect(() => {
     let live = true;
@@ -277,10 +248,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
                 <option
                   value={n}
                   key={n}
-                  disabled={
-                    (i === 3 && n >= 8) ||
-                    (i === 1 && ((n === font && missing) || ['serif', 'monospace'].includes(fonts[n].id)))
-                  }
+                  disabled={i === 1 && n === font && missing}
                 >
                   {name}
                 </option>

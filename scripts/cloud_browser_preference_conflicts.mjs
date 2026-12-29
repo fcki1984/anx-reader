@@ -111,7 +111,7 @@ try {
     await summary.waitFor({ state: 'hidden' });
   }
   await pick('技能', '内容甲', true);
-  const enabled = side.getByLabel('在此浏览器启用技能 合成甲');
+  const enabled = side.getByLabel('在当前云库启用技能 合成甲');
   await enabled.waitFor();
   assert.equal(await enabled.isChecked(), false);
   await phone.goto(origin + '/settings?section=ai&item=roles');
@@ -122,7 +122,7 @@ try {
   assert.equal(await phone.getByText('阅读偏好甲').count(), 0);
   await phone.goto(origin + '/settings?section=ai&item=manageSkills');
   await phone.reload();
-  await phone.getByLabel('在此浏览器启用技能 合成甲').waitFor();
+  await phone.getByLabel('在当前云库启用技能 合成甲').waitFor();
   assert.deepEqual(errors, []);
   assert.equal(writes.length, 8);
   console.log('PASS conflict cancellation, reviewed skills remain disabled, role selection and keeping a deletion survive refresh');

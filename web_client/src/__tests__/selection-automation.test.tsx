@@ -1,3 +1,4 @@
+import { resetCloudState } from '../api/cloudState';
 import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -45,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
+  resetCloudState();
   localStorage.clear();
   vi.clearAllMocks();
   vi.restoreAllMocks();

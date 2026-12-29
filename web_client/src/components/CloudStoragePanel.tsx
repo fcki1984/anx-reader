@@ -1,3 +1,5 @@
+import { cloudState } from '../api/cloudState';
+import { onReaderStateChange } from '../reader/readerState';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey, requestJson } from '../api/client';
@@ -58,13 +60,9 @@ export function CloudStoragePanel() {
       setNotice('操作未确认，请核对最新用量后重试。');
     },
   });
-  useEffect(() => {
-    const update = (e: StorageEvent) => {
-      if (!e.key || e.key === speechLimitKey()) setAudio(speechLimit());
-    };
-    window.addEventListener('storage', update);
-    return () => window.removeEventListener('storage', update);
-  }, []);
+  useEffect(() => onReaderStateChange((keys) => {
+    if (keys.includes(speechLimitKey())) setAudio(speechLimit());
+  }), []);
   const report = usage.data;
   const cache = report?.translations;
   const total = report && Object.values(report.files).reduce((sum, f) => sum + f.bytes, report.databaseBytes);
@@ -235,12 +233,12 @@ export function CloudStoragePanel() {
                     (next === 0
                       ? '停止缓存并清除本库正在朗读的音频缓存？'
                       : '把音频上限降至 ' + next + ' MiB 并清除超出部分？') +
-                      '\n仅影响本浏览器，再次合成可能产生费用。',
+                      '\n新上限适用于此云库的所有浏览器，再次合成可能产生费用。',
                   )
                 )
                   return;
                 try {
-                  localStorage.setItem(speechLimitKey(), e.target.value);
+                  cloudState.setItem(speechLimitKey(), e.target.value);
                   window.dispatchEvent(new Event(speechLimitChanged));
                   setAudio(next);
                   setAudioError(false);
@@ -256,10 +254,10 @@ export function CloudStoragePanel() {
               ))}
             </select>
           </label>
-          {audioError && <p role="alert">浏览器无法保存音频上限。</p>}
+          {audioError && <p role="alert">未能将音频缓存上限保存到云库。</p>}
           <p className="text-xs opacity-75">
             在线朗读最多暂存 64
-            段。音频只留在当前朗读面板的内存中，可在面板清除，关闭面板后自动释放。上限仅在本浏览器的当前云库生效。
+            段。音频只留在当前朗读面板的内存中，可在面板清除，关闭面板后自动释放。缓存上限随云库保存。
           </p>
         </section>
       </div>

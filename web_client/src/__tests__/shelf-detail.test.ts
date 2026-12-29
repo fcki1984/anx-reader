@@ -40,18 +40,12 @@ it('ranks by first valid positive day, ties by creation and key, independent of 
   expect(bookHistory('c', entries.reverse(), books.reverse()).ordinal).toBe(2);
   expect(bookHistory('none', entries, books)).toEqual({ ordinal: 0, rows: [] });
 });
-it('keeps target cover width local to the authenticated library and generation', async () => {
-  localStorage.setItem(JSON.stringify(['bookCoverWidth', 'A', 'old']), '260');
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => Response.json({ deviceId: 'web', libraryId: 'A', generation: 'now' })),
-  );
-  await api.me();
+it('applies cloud cover width without importing even the current library’s old browser value', () => {
+  localStorage.setItem(libraryStorageKey('bookCoverWidth'), '260');
   expect(coverWidth()).toBe(120);
-  for (const n of [80, 120, 260, 70, 133, 270]) {
-    localStorage.setItem(libraryStorageKey('bookCoverWidth'), String(n));
-    expect(coverWidth()).toBe([80, 120, 260].includes(n) ? n : 120);
-  }
+  for (const n of [80, 120, 260, 70, 133, 270])
+    expect(coverWidth(n)).toBe([80, 120, 260].includes(n) ? n : 120);
+  expect(coverWidth('210')).toBe(120);
 });
 it('never follows external FB2 artwork and refuses changed originals', async () => {
   vi.stubGlobal('Blob', NodeBlob); // jsdom's Blob omits text() and arrayBuffer().

@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -147,7 +148,7 @@ function Panel({
       saved(
         result?.session ?? session,
         action === 'clear'
-          ? '已清除摘要并丢弃临时结果，历史原文已保留。'
+          ? '已清除摘要并丢弃未使用的自动摘要，历史原文已保留。'
           : '已压缩当前分支的早期对话，历史原文已保留。',
       );
       close();
@@ -221,18 +222,19 @@ function Panel({
             type="checkbox"
             checked={paused}
             disabled={busy}
-            onChange={(e) => {
+            onChange={async (e) => {
               report('');
               try {
                 resetSessionCompression(session.id, e.target.checked);
+                await cloudState.flush();
               } catch {
-                report('浏览器无法保存暂停状态。');
+                report('未能将暂停状态保存到云库。');
               }
             }}
           />
           暂停本会话自动压缩
         </label>
-        <p className="text-xs">暂停在本浏览器的当前书库生效，丢弃待保存结果。已保存的摘要仍会使用。</p>
+        <p className="text-xs">暂停对当前云库的此会话生效，丢弃未使用的自动摘要。已保存的摘要仍会使用。</p>
       </div>
       <RecalledTurns sessionId={session.id} messages={messages} />
       {boundary >= 0 ? (
@@ -251,7 +253,7 @@ function Panel({
       )}
       {checkpoint && (
         <section>
-          <h3 className="font-semibold">临时摘要 · 下一问发送时保存</h3>
+          <h3 className="font-semibold">自动摘要 · 下一问发送时使用</h3>
           <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">{checkpoint.text}</p>
         </section>
       )}
@@ -259,7 +261,7 @@ function Panel({
         (confirmClear ? (
           <div className="space-y-2 rounded-xl border p-3">
             <p>
-              清除当前分支使用的摘要，并丢弃本浏览器内此会话待保存的结果。共用该摘要的分支也会恢复使用原文。
+              清除当前分支使用的摘要，并丢弃云库中此会话未使用的自动摘要。共用该摘要的分支也会恢复使用原文。
             </p>
             <button
               type="button"

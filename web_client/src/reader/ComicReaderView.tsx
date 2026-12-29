@@ -6,7 +6,7 @@ import { useReaderBack } from './useReaderBack';
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Settings2, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { api, comicPageUrl, libraryStorageKey, outbox } from '../api/client';
+import { api, comicPageUrl, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
@@ -14,6 +14,8 @@ import { ComicSettings, comicPrefs, type ComicPrefs } from './ComicSettings';
 import { ComicPageImage } from './ComicPageImage';
 import { scanSize, type Scan } from './comicImage';
 import { encodeComicProgress, parseComicProgress } from './locators';
+import { comicPosition, stripAtEnd, type ComicLocation } from './comicPosition';
+import { useEditionDisplay } from './useEditionDisplay';
 import { useResolvedProgress } from './useResolvedProgress';
 import { useReadingClock } from './useReadingClock';
 
@@ -21,28 +23,13 @@ interface Props {
   book: CloudBook;
   initialCfiParam: string | null;
 }
-type Location = { page: number; fraction: number; second: boolean };
-type LocalPrefs = Partial<ComicPrefs> & {
+type ComicEdit = Partial<ComicPrefs> & {
   fit?: 'contain' | 'width' | 'height';
   light?: boolean;
 };
 const button =
   'flex h-9 min-w-9 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--anx-surface)] disabled:opacity-30';
 const panel = 'bg-[var(--anx-surface-container)] text-[var(--anx-on-surface)]';
-function read(key: string) {
-  try {
-    return JSON.parse(localStorage.getItem(key) ?? 'null');
-  } catch {
-    return null;
-  }
-}
-function write(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* private browsing */
-  }
-}
 function range(from: number, to: number) {
   return Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 }
@@ -56,7 +43,7 @@ export function ComicReaderView(props: Props) {
   });
   const defaults = useSharedPreferences('comicPdf');
   const override = useBookPreferences(book);
-  if (manifest.data?.pageCount && override.ready && (defaults.ready || defaults.failed)) {
+  if (manifest.data?.pageCount && override.ready && (defaults.checked || defaults.failed)) {
     return (
       <Comic key={book.fileSha256} {...props} count={manifest.data.pageCount} defaults={defaults.values} override={override} />
     );
@@ -84,8 +71,7 @@ function Comic({
 }: Props & { count: number; defaults: Record<string, unknown>; override: ReturnType<typeof useBookPreferences> }) {
   const exit = useReaderExit();
   const { bookKey, fileSha256 } = book;
-  const key = libraryStorageKey('comic.' + bookKey + '.' + fileSha256);
-  const [local, setLocal] = useState<LocalPrefs>(() => read(key) ?? {});
+  const [display, setDisplay] = useEditionDisplay('comic', book);
   const shared = override.values;
   const remotePrefs = {
     comicDefaultMode: shared?.mode ?? defaults.comicDefaultMode,
@@ -93,8 +79,7 @@ function Comic({
     comicDefaultWidth: shared?.width ?? defaults.comicDefaultWidth,
     comicDefaultTrim: shared?.trim ?? defaults.comicDefaultTrim,
   };
-  const prefs = override.enabled && override.revision && !override.saving
-    ? comicPrefs(remotePrefs) : comicPrefs({ ...defaults, ...local });
+  const prefs = comicPrefs(remotePrefs);
   const {
     comicDefaultMode: mode,
     comicDefaultLayout: layout,
@@ -109,7 +94,7 @@ function Comic({
   useLayoutEffect(() => {
     setMagnification({ width, zoom: 1 });
   }, [width]);
-  const [loc, setLoc] = useState<Location>(() => {
+  const [loc, setLoc] = useState<ComicLocation>(() => {
     const saved = parseComicProgress(initialCfiParam || book.lastReadPosition || '');
     const page = Math.min(
       count,
@@ -118,7 +103,7 @@ function Comic({
     return {
       page,
       fraction: saved.fraction,
-      second: read(key + '.second') === page,
+      second: !strip && layout === 'split' && saved.fraction === 0.5,
     };
   });
   const { page, fraction, second } = loc;
@@ -136,15 +121,27 @@ function Comic({
   const stage = useRef<HTMLDivElement>(null);
   const zoomFocus = useRef<StripFocus | undefined>(undefined);
   // For a one-page volume the cover is also the only chance to finish.
-  const lastSaved = useRef(
-    initialCfiParam || count === 1 ? book.lastReadPosition : encodeComicProgress(page, count, fraction),
+  const lastSaved = useRef({
+    lastReadPosition: initialCfiParam || count === 1 ? book.lastReadPosition : encodeComicProgress(page, count, fraction),
+    readingPercentage: !book.lastReadPosition && count > 1 ? page / count : book.readingPercentage,
+  });
+  // Accept a remote cursor verbatim. Rendering it (including a different
+  // layout or viewport) must not issue a competing progress write.
+  const accepted = useRef<ComicLocation | null>(
+    !initialCfiParam && fraction > 0 && book.lastReadPosition === encodeComicProgress(page, count, fraction)
+      ? loc : null,
   );
-  useResolvedProgress(bookKey, (cfi) => {
+  useResolvedProgress(bookKey, (cfi, percentage) => {
     const saved = parseComicProgress(cfi);
-    if (!saved.total || saved.page > count) return;
+    if (saved.total !== count || saved.page > count) return;
     readable.current = null;
-    lastSaved.current = encodeComicProgress(saved.page, count, saved.fraction);
-    visit(saved.page, saved.fraction);
+    lastSaved.current = { lastReadPosition: cfi, readingPercentage: percentage };
+    accepted.current = {
+      page: saved.page,
+      fraction: saved.fraction,
+      second: !strip && layout === 'split' && saved.fraction === 0.5,
+    };
+    showPosition(accepted.current);
   });
   const scan = scans.get(page);
   const split = !strip && layout === 'split' && !!scan && scan.width > scan.height;
@@ -201,7 +198,8 @@ function Comic({
   // A preload, thumbnail or drag preview can supply a size but never proves
   // that a displayed page loaded. Track the last readable position separately
   // so leaving on a broken page can still flush a pending strip position.
-  const readable = useRef<Location | null>(null);
+  const readable = useRef<(ReturnType<typeof comicPosition> & { page: number }) | null>(null);
+  const [progress, setProgress] = useState(book.readingPercentage);
   const [paint, imageLoaded] = useReducer((version) => version + 1, 0);
   function pageUrl(n: number, variant = 'display') {
     return (
@@ -214,50 +212,52 @@ function Comic({
 
   useLayoutEffect(() => {
     const el = root.current!;
-    const observer = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    const measure = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) setSize({ w: el.clientWidth, h: el.clientHeight });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
     // A zoom scrollbar must not look like a device rotation and reset the focal point.
     observer.observe(el, { box: 'border-box' });
     return () => observer.disconnect();
   }, []);
 
-  function edit(patch: LocalPrefs | null) {
-    const next: LocalPrefs = patch ? {
-      ...local,
-      ...(override.enabled && override.revision ? prefs : {}),
-      ...patch,
-    } : {};
-    if (!strip && patch?.comicDefaultWidth !== undefined && local.fit === 'height') {
-      next.fit = 'width';
-    }
-    if (!patch) override.save(null);
-    else {
-      const changes = {
-        ...(patch.comicDefaultMode !== undefined && {mode:patch.comicDefaultMode}),
-        ...(patch.comicDefaultLayout !== undefined && {layout:patch.comicDefaultLayout}),
-        ...(patch.comicDefaultWidth !== undefined && {width:patch.comicDefaultWidth}),
-        ...(patch.comicDefaultTrim !== undefined && {trim:patch.comicDefaultTrim}),
-      };
-      if (Object.keys(changes).length) override.save(changes);
-    }
-    if (Boolean(next.comicDefaultTrim ?? defaults.comicDefaultTrim) !== trim) setScans(new Map());
-    setLocal(next);
-    write(key, next);
+  async function edit(patch: ComicEdit | null) {
+    if (!override.enabled) return;
     if (!patch) {
+      if (!await override.save(null)) return;
+      setDisplay(null);
       zoomFocus.current = undefined;
       setMagnification({ width, zoom: 1 });
+    } else {
+      const changes = {
+        ...(patch.comicDefaultMode !== undefined && { mode: patch.comicDefaultMode }),
+        ...(patch.comicDefaultLayout !== undefined && { layout: patch.comicDefaultLayout }),
+        ...(patch.comicDefaultWidth !== undefined && { width: patch.comicDefaultWidth }),
+        ...(patch.comicDefaultTrim !== undefined && { trim: patch.comicDefaultTrim }),
+      };
+      if (Object.keys(changes).length) void override.save(changes);
+      const fit = !strip && patch.comicDefaultWidth !== undefined && display.fit === 'height'
+        ? 'width' : patch.fit;
+      if (fit !== undefined || patch.light !== undefined) {
+        setDisplay({ ...(fit !== undefined && { fit }), ...(patch.light !== undefined && { light: patch.light }) });
+      }
     }
     setSolo(undefined);
     setWhole(false);
   }
   useEffect(() => { setScans(new Map()); }, [trim]);
-  function visit(next: number, offset = 0, back = false, skipPair = false) {
-    if (next < 1 || next > count) return;
+  function showPosition(location: ComicLocation, skipPair = false) {
     zoomFocus.current = undefined;
     setSlider(null);
-    setSolo(skipPair ? next : undefined);
+    setSolo(skipPair ? location.page : undefined);
     setWhole(false);
-    setLoc({ page: next, fraction: offset, second: back });
+    setLoc(location);
     setDrawer(null);
+  }
+  function visit(next: number, offset = 0, back = false, skipPair = false) {
+    if (next < 1 || next > count) return;
+    showPosition({ page: next, fraction: offset, second: back }, skipPair);
   }
   function target(delta: number) {
     if (split && !whole && second === delta < 0) return page;
@@ -265,7 +265,7 @@ function Comic({
   }
   function step(delta: number) {
     const next = target(delta);
-    if (next === page) setLoc({ ...loc, second: !second });
+    if (next === page) setLoc({ page, fraction: second ? 0 : 0.5, second: !second });
     else visit(next, 0, layout === 'split' && delta < 0);
   }
   const right = rtl ? -1 : 1;
@@ -283,7 +283,7 @@ function Comic({
       paired,
       width,
       size,
-      local.fit,
+      display.fit,
     ]),
     canTurn: (dir) => {
       const next = target(dir * right);
@@ -363,11 +363,16 @@ function Comic({
     // never reset either axis while scrolling from one tile to the next.
     if (!strip) el.scrollTop = zoom > 1 ? (el.scrollHeight - el.clientHeight) / 2 : 0;
     el.scrollLeft = zoom > 1 ? (el.scrollWidth - el.clientWidth) / 2 : rtl ? el.scrollWidth : 0;
-  }, [strip, strip ? null : page, size, width, side, rtl, paired, local.fit]);
+  }, [strip, strip ? null : page, size, width, side, rtl, paired, display.fit]);
 
   function scroll() {
     const el = root.current;
     if (!strip || !el) return;
+    if (accepted.current === loc) {
+      const tile = el.querySelector<HTMLElement>('[data-comic-page="' + page + '"]');
+      const target = tile && Math.min(el.scrollHeight - el.clientHeight, tile.offsetTop + tile.offsetHeight * fraction);
+      if (target != null && Math.abs(el.scrollTop - target) <= 1) return;
+    }
     for (const tile of el.querySelectorAll<HTMLElement>('[data-comic-page]')) {
       const offset = el.scrollTop - tile.offsetTop;
       if (offset < 0 || offset >= tile.offsetHeight) continue;
@@ -384,20 +389,17 @@ function Comic({
     }
   }
   function flush() {
-    if (!readable.current) return;
-    const { page, fraction } = readable.current;
-    const cfi = encodeComicProgress(page, count, fraction);
-    if (lastSaved.current === cfi) return;
-    lastSaved.current = cfi;
-    void api
-      .updateProgress(bookKey, {
-        lastReadPosition: cfi,
-        readingPercentage: page / count,
-        chapterTitle: '第 ' + page + ' / ' + count + ' 页',
-      })
-      .catch(() => {
-        if (lastSaved.current === cfi) lastSaved.current = '';
-      });
+    const next = readable.current;
+    if (!next || (lastSaved.current.lastReadPosition === next.lastReadPosition &&
+        lastSaved.current.readingPercentage === next.readingPercentage)) return;
+    lastSaved.current = next;
+    void api.updateProgress(bookKey, {
+      lastReadPosition: next.lastReadPosition,
+      readingPercentage: next.readingPercentage,
+      chapterTitle: '第 ' + next.page + ' / ' + count + ' 页',
+    }).catch(() => {
+      if (lastSaved.current === next) lastSaved.current = { lastReadPosition: '', readingPercentage: 0 };
+    });
   }
   // Wait for the selected page, not a hidden preload. Once the first
   // image is ready, ordinary page turns must not restart the session.
@@ -410,29 +412,30 @@ function Comic({
       return image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0;
     };
     if (!displayed(page) || (paired && !displayed(partner))) return;
-    if (finalPair) {
+    if (finalPair && accepted.current !== loc) {
       setLoc({ page: count, fraction: 0, second: false });
       return;
     }
-    readable.current = loc;
+    const end = strip && page === count && stripAtEnd(
+      stage.current.querySelector<HTMLElement>('[data-comic-page="' + page + '"]'), root.current,
+    );
+    const position = accepted.current === loc ? lastSaved.current : comicPosition(loc, count, split, strip, end);
+    setProgress(position.readingPercentage);
+    readable.current = { ...position, page };
     if (!started) {
-      outbox.markPosition(bookKey, {
-        lastReadPosition: encodeComicProgress(page, count, fraction),
-        readingPercentage: page / count,
-      }, { first: true, accepts: (cfi) => {
+      outbox.markPosition(bookKey, position, { first: true, accepts: (cfi) => {
         const cursor = parseComicProgress(cfi);
         return cursor.total === count && cursor.page <= count;
       } });
       setStarted(true);
     }
-    if (split || read(key + '.second') !== page) write(key + '.second', split && second ? page : null);
-    if (!strip || !navigator.onLine) {
+    if (!strip) {
       flush();
       return;
     }
     const timer = window.setTimeout(flush, 250);
     return () => window.clearTimeout(timer);
-  }, [loc, scan, split, strip, paired, partner, finalPair, paint]);
+  }, [loc, scan, split, strip, paired, partner, finalPair, paint, size, zoom, width]);
 
   function loaded(n: number, img: HTMLImageElement) {
     failedPreloads.current.delete(n);
@@ -459,9 +462,9 @@ function Comic({
     const w = end - left;
     const available = (size.w * width) / 100 / (paired ? 2 : 1);
     const scale =
-      strip || local.fit === 'width'
+      strip || display.fit === 'width'
         ? available / w
-        : local.fit === 'height'
+        : display.fit === 'height'
           ? size.h / h
           : Math.min(size.h / h, available / w);
     const widthPx = Math.max(1, Math.round(w * scale * zoom));
@@ -500,14 +503,15 @@ function Comic({
   }
   const preload = new Set([page + 1, page - 1, ...(maybePair ? [partner, start + 2, start - 1] : [])]);
   if (preview?.maybePair) preload.add(preview.partner);
+  const percent = progress >= 1 ? 100 : Math.min(99, Math.round(progress * 100));
   const thumbStart = Math.floor((page - 1) / 12) * 12 + 1;
   const [thumb, setThumb] = useState(thumbStart);
   return (
     <div
       className="relative flex h-full flex-col overflow-hidden"
       style={{
-        background: local.light ? '#f5f3ed' : '#111214',
-        color: local.light ? '#222' : '#f1f3f5',
+        background: display.light ? '#f5f3ed' : '#111214',
+        color: display.light ? '#222' : '#f1f3f5',
       }}
     >
       {chrome && (
@@ -519,7 +523,7 @@ function Comic({
             {book.title}
             {split && (
               <div className="text-xs opacity-70">
-                {whole ? '完整跨页' : second ? '后半页 · 仅本机' : '前半页 · 仅本机'}
+                {whole ? '完整跨页' : second ? '后半页' : '前半页'}
               </div>
             )}
           </div>
@@ -677,7 +681,7 @@ function Comic({
             }}
           >
             {slider ?? (paired ? start + '–' + (start + 1) : page)} / {count} ·{' '}
-            {Math.round(((slider ?? page) / count) * 100)}%
+            {slider === null ? percent : Math.round((slider / count) * 100)}%
           </button>
           <button
             className={button}
@@ -704,19 +708,20 @@ function Comic({
           </div>
           {drawer === 'settings' ? (
             <>
-              <ComicSettings prefs={prefs} edit={edit} />
               <PreferenceConflicts group="books" fields={override.conflicts} book={book} />
+              <fieldset disabled={!override.enabled} className="space-y-3">
+              <ComicSettings prefs={prefs} edit={edit} />
               <p className="text-xs opacity-75" role="status">
-                {override.message} 适配方式和背景仅在此浏览器生效。缩放仅限本次阅读，调整画面宽度后恢复为 100%。
-                {!strip && local.fit === 'height' && '当前按高度显示，调整画面宽度后会切换为适宽。'}
+                {override.message} 适配方式和背景随本书版本保存。缩放仅限本次阅读，调整画面宽度后恢复为 100%。
+                {!strip && display.fit === 'height' && '当前按高度显示，调整画面宽度后会切换为适宽。'}
               </p>
               {!strip && (
                 <label className="flex items-center justify-between text-sm">
                   适配方式
                   <select
-                    value={local.fit ?? 'contain'}
+                    value={display.fit ?? 'contain'}
                     className="rounded-lg bg-[var(--anx-surface)] p-2"
-                    onChange={(e) => edit({ fit: e.target.value as LocalPrefs['fit'] })}
+                    onChange={(e) => edit({ fit: e.target.value as ComicEdit['fit'] })}
                   >
                     <option value="contain">适屏</option>
                     <option value="width">适宽</option>
@@ -728,7 +733,7 @@ function Comic({
                 浅色背景
                 <input
                   type="checkbox"
-                  checked={!!local.light}
+                  checked={!!display.light}
                   onChange={(e) => edit({ light: e.target.checked })}
                 />
               </label>
@@ -738,6 +743,7 @@ function Comic({
               >
                 恢复书库默认设置
               </button>
+              </fieldset>
             </>
           ) : (
             <>

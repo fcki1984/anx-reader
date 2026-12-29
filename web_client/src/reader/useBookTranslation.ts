@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { api, libraryStorageKey } from '../api/client';
+import { cloudState } from '../api/cloudState';
+import { onReaderStateChange } from './readerState';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
@@ -25,28 +27,37 @@ type Session = {
 };
 const off: Session = { mode: 'off', resume: 'manual', stacked: false, scope: '', cachedOnly: false };
 
-// Opening a book alone never authorizes a model. A saved choice applies only
-// to this library generation, original file, glossary and translation profile.
-export function restoredTranslation(raw: string | null, profile?: Profile): Session {
+type Layout = { mode?: unknown; stacked?: unknown };
+type Restore = { scope?: string; active?: boolean; resume?: Resume; layout?: Layout };
+function restoreRecord(raw: string | null): Restore {
   try {
-    const saved = JSON.parse(raw ?? 'null');
-    const result = { ...off, stacked: saved?.stacked === true };
-    if (!profile?.scope || profile.scope !== saved?.scope) return result;
-    if (saved.resume !== 'cached' && saved.resume !== 'automatic') return result;
-    const mode: Mode = ['parallel', 'bilingual', 'translation-only', 'sentence'].includes(saved.mode)
-      ? saved.mode
-      : 'off';
-    return {
-      ...result,
-      mode,
-      scope: profile.scope,
-      provider: profile.provider,
-      resume: saved.resume,
-      cachedOnly: mode !== 'off' && saved.resume === 'cached',
-    };
+    const data = JSON.parse(raw ?? 'null');
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
   } catch {
-    return off;
+    // Invalid records cannot authorize transmission.
   }
+  return {};
+}
+
+// The existing book register owns mode/stacked. An ordinary bilingual layout
+// is a cleared register. Only the matching edition's explicit grant can start it.
+export function restoredTranslation(raw: string | null, profile?: Profile, layout?: Layout | null): Session {
+  const saved = restoreRecord(raw);
+  const result = { ...off, stacked: layout?.stacked === true };
+  if (!profile?.scope || profile.scope !== saved.scope) return result;
+  if (saved.resume !== 'cached' && saved.resume !== 'automatic') return result;
+  const preferred = layout?.mode ?? 'bilingual';
+  const mode: Mode = saved.active === true &&
+    ['parallel', 'bilingual', 'translation-only', 'sentence'].includes(String(preferred))
+    ? preferred as Mode : 'off';
+  return {
+    ...result,
+    mode,
+    scope: profile.scope,
+    provider: profile.provider,
+    resume: saved.resume,
+    cachedOnly: mode !== 'off' && saved.resume === 'cached',
+  };
 }
 
 export function useBookTranslation(
@@ -65,7 +76,13 @@ export function useBookTranslation(
   const bookPrefs = useBookPreferences(book);
   const shared = useSharedPreferences('translation');
   const { sourceLang, targetLang } = languageOverrides(shared.values);
-  const preferred = bookPrefs.values?.mode as Mode | undefined;
+  // Only a definitive negative response allows an edition-specific layout
+  // (e.g. TXT converted to EPUB). Network errors and conflicts never do.
+  const converted = bookPrefs.unverified && !!book.fileSha256;
+  const layout = converted ? restoreRecord(cloudState.getItem(key)).layout : bookPrefs.values;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const preferred = layout?.mode as Mode | undefined;
   const fullService = serviceName(shared.values.fullTextTranslateService);
   const blocked = shared.conflicts.some((k) =>
     [
@@ -75,7 +92,7 @@ export function useBookTranslation(
       'fullTextTranslateService',
     ].includes(k),
   );
-  const checked = shared.checked && !blocked;
+  const checked = shared.checked && !!book.fileSha256 && !blocked && (bookPrefs.enabled || converted);
   const load = useCallback(
     () =>
       translationTarget(book.bookKey, {
@@ -84,18 +101,43 @@ export function useBookTranslation(
       }),
     [book.bookKey, sourceLang, targetLang],
   );
-  const update = useCallback(
-    (next: Session) => {
-      current.current = next;
-      setSession(next);
-      try {
-        localStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        setError('浏览器无法保存本书翻译偏好。');
-      }
-    },
-    [key, setError],
-  );
+  const update = useCallback((next: Session) => {
+    current.current = next;
+    setSession(next);
+  }, []);
+  const saveRestore = useCallback((next: Session, editionLayout?: Layout) => {
+    const saved: Restore = {};
+    if (converted) saved.layout = editionLayout ?? layoutRef.current ?? undefined;
+    if (next.resume !== 'manual' && next.scope) {
+      saved.resume = next.resume;
+      saved.scope = next.scope;
+      saved.active = next.mode !== 'off';
+    }
+    if (Object.keys(saved).length) cloudState.setItem(key, JSON.stringify(saved));
+    else if (cloudState.getItem(key) !== null) cloudState.removeItem(key);
+  }, [key, converted]);
+  const revokeGrant = useCallback((scope: string) => {
+    // When the service changes, reverting its settings later must not revive
+    // old permission to send content. Keep a converted book's actual layout.
+    const saved = restoreRecord(cloudState.getItem(key));
+    if (scope && saved.scope === scope) saveRestore(off, saved.layout);
+  }, [key, saveRestore]);
+  useEffect(() => onReaderStateChange((keys) => {
+    if (!keys.includes(key)) return;
+    const saved = restoreRecord(cloudState.getItem(key));
+    const previous = current.current;
+    const valid = saved.scope && previous.scope === saved.scope;
+    // A grant edited elsewhere applies on next open. Never start sending a
+    // chapter from this open window as a side effect of another browser.
+    const resume = valid && (saved.resume === 'cached' || saved.resume === 'automatic')
+      ? saved.resume : 'manual';
+    const stop = previous.resume !== 'manual' && (!valid || !saved.active);
+    update({
+      ...previous, resume,
+      ...(stop ? { mode: 'off', cachedOnly: false } :
+        resume === 'cached' && previous.mode !== 'off' ? { cachedOnly: true } : {}),
+    });
+  }), [key, update]);
 
   useEffect(() => {
     if (!checked) {
@@ -108,24 +150,22 @@ export function useBookTranslation(
       // Revoke the running page before awaiting any profile request. A failed
       // request must never leave the old destination active.
       setProfile(undefined);
+      revokeGrant(previous.scope);
       update({ ...off, stacked: previous.stacked });
       setError('翻译语言已变，请重新选择翻译模式。');
       return;
     }
     let live = true;
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(key);
-    } catch {
-      return;
-    }
-    if (!raw) return;
+    const raw = cloudState.getItem(key);
+    const granted = restoreRecord(raw).scope;
+    if (!granted) return;
     const initial = current.current;
     void load()
       .then((target) => {
-        if (!live || initial !== current.current) return;
+        if (!live || initial !== current.current || raw !== cloudState.getItem(key)) return;
         setProfile(target);
-        update({ ...restoredTranslation(raw, target), sourceLang, targetLang });
+        if (target.scope !== granted) revokeGrant(granted);
+        update({ ...restoredTranslation(raw, target, layoutRef.current), sourceLang, targetLang });
       })
       .catch(() => {
         if (live) setError('未能核对本书翻译设置，已暂停自动恢复。');
@@ -133,7 +173,7 @@ export function useBookTranslation(
     return () => {
       live = false;
     };
-  }, [key, load, update, setError, checked, sourceLang, targetLang]);
+  }, [key, load, update, setError, checked, sourceLang, targetLang, revokeGrant]);
 
   useEffect(() => {
     if (!menu || !checked) return;
@@ -144,6 +184,7 @@ export function useBookTranslation(
         if (!live) return;
         setProfile(target);
         if (current.current.scope && target.scope !== current.current.scope) {
+          revokeGrant(current.current.scope);
           update({ ...off, stacked: current.current.stacked });
           setError('翻译设置已变，请重新选择翻译模式。');
         }
@@ -157,13 +198,9 @@ export function useBookTranslation(
     return () => {
       live = false;
     };
-  }, [menu, load, setError, update, checked]);
+  }, [menu, load, setError, update, checked, revokeGrant]);
 
-  const savedStacked = bookPrefs.values?.stacked;
-  const stacked =
-    session.mode === 'off' && bookPrefs.enabled && !bookPrefs.saving && bookPrefs.revision
-      ? savedStacked === true
-      : session.stacked;
+  const stacked = session.mode === 'off' && checked ? layout?.stacked === true : session.stacked;
   const last = useRef(off);
   useEffect(() => {
     if (!ready || !bridge.current) return;
@@ -189,33 +226,46 @@ export function useBookTranslation(
       });
   }, [ready, bridge, session, setError, stacked]);
 
-  const choose = (mode: Mode, resumeNow = false) => {
-    if (mode !== 'off' && !profile) return;
+  const choose = async (mode: Mode, resumeNow = false) => {
+    if (mode !== 'off' && (!profile || !checked)) return;
     setError('');
-    if (mode !== 'off' && !resumeNow) bookPrefs.save({ mode, stacked });
-    update({
-      ...session,
+    const initial = current.current;
+    const nextLayout = mode !== 'off' ? { mode, stacked } : layout;
+    if (mode !== 'off' && !resumeNow && !converted) {
+      if (!await bookPrefs.save({ mode, stacked })) {
+        setError('未能保存本书翻译模式，请核对云库设置后重试。');
+        return;
+      }
+      if (current.current !== initial) return;
+    }
+    const next: Session = {
+      ...initial,
       mode,
-      scope: profile?.scope ?? '',
+      scope: profile?.scope ?? initial.scope,
       provider: profile?.provider,
       sourceLang,
       targetLang,
       stacked,
-      cachedOnly: mode !== 'off' && session.cachedOnly && !resumeNow,
-    });
+      cachedOnly: mode !== 'off' && initial.resume === 'cached' && !resumeNow,
+    };
+    if (!resumeNow) saveRestore(next, nextLayout ?? undefined);
+    update(next);
   };
-  const setStacked = useCallback(
-    (stacked: boolean) => {
-      bookPrefs.save({
-        mode: current.current.mode !== 'off' ? current.current.mode : (preferred ?? 'bilingual'),
-        stacked,
-      });
-      update({ ...current.current, stacked });
-    },
-    [update, bookPrefs.save, preferred],
-  );
+  const setStacked = useCallback(async (stacked: boolean) => {
+    if (!checked) return;
+    const nextLayout = {
+      mode: current.current.mode !== 'off' ? current.current.mode : (preferred ?? 'bilingual'),
+      stacked,
+    };
+    if (converted) saveRestore(current.current, nextLayout);
+    else if (!await bookPrefs.save(nextLayout)) {
+      setError('未能保存本书翻译排版，请重试。');
+      return;
+    }
+    update({ ...current.current, stacked });
+  }, [update, bookPrefs.save, preferred, converted, checked, saveRestore, setError]);
   const setResume = (resume: Resume) => {
-    if (!profile) return;
+    if (!profile || !checked) return;
     if (
       resume === 'automatic' &&
       !confirm(
@@ -227,20 +277,23 @@ export function useBookTranslation(
             profile.host,
             profile.sourceLang + ' → ' + profile.targetLang,
           ].join(' · ') +
-          '\n再次打开本书时，自动发送待译原文，可能产生费用。仅在此浏览器生效。确认开启？',
+          '\n再次打开本书时，自动发送待译原文，可能产生费用。登录此云库的其他浏览器也会沿用。确认开启？',
       )
     )
       return;
     const stop = session.cachedOnly && resume !== 'cached';
-    update({
+    const next: Session = {
       ...session,
       resume,
       scope: profile.scope,
       provider: profile.provider,
       sourceLang,
       targetLang,
-      ...(stop ? { mode: 'off' as const, cachedOnly: false } : {}),
-    });
+      cachedOnly: resume === 'cached' && session.mode !== 'off',
+      ...(stop ? { mode: 'off' as const } : {}),
+    };
+    saveRestore(next);
+    update(next);
   };
   const reset = useCallback(() => {
     setProfile(undefined);
@@ -252,6 +305,7 @@ export function useBookTranslation(
     reset();
     try {
       await api.clearTranslateCache(book.bookKey);
+      saveRestore(off);
       setError('已清除本书翻译缓存。');
     } catch (e) {
       setError('清除本书翻译缓存失败。' + (e as Error).message);
@@ -275,6 +329,6 @@ export function useBookTranslation(
       ? '翻译偏好有不同版本，核对后可继续使用。'
       : shared.failed
         ? '无法核对翻译设置，请联网后重试。'
-        : bookPrefs.message,
+        : converted ? '本书排版与恢复设置随当前云库的这一版原件保存。' : bookPrefs.message,
   };
 }

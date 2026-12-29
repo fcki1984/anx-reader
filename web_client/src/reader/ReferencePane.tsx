@@ -7,7 +7,7 @@ import { draftVersion } from './AnnotationDrafts';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { MarkSwatches } from './MarkSwatches';
 import { useReadingMarks } from './useReadingMarks';
-import { pageTap } from './readingPreferences';
+import { epubPageTap } from './readingPreferences';
 import { ReadingInfoBars } from './ReadingInfo';
 import { useImperativeHandle, type Ref, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,6 +24,7 @@ import { useReaderRules } from './useReaderRules';
 import { useKnownBookFile } from './bookFile';
 import { frameStarted, OpeningStatus } from './OpeningStatus';
 import { outlineTree, type Outline } from './epubOutline';
+import { useBookOutline } from './useBookOutline';
 import { useEpubLocation } from './useEpubLocation';
 import {
   FoliateBridge,
@@ -74,7 +75,7 @@ export function ReferencePicker({
   };
   return (
     <ReferenceDialog title="并排阅读" onClose={onClose}>
-      <p className="mb-3 opacity-80">参考位置只记在本浏览器。选择“从这里继续读”才会更新阅读进度。</p>
+      <p className="mb-3 opacity-80">参考位置随云库单独保存。选择“从这里继续读”才会更新阅读进度。</p>
       {error && <p role="alert">{error}</p>}
       <button
         className={row + ' bg-[var(--anx-primary-container)]'}
@@ -113,16 +114,6 @@ export function ReferencePicker({
   );
 }
 
-function chapters(book: CloudBook) {
-  try {
-    const key = libraryStorageKey('epub-outline:' + JSON.stringify([book.bookKey, book.fileSha256]));
-    const outline: Outline | null = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (outline?.rows.length) return outline;
-  } catch {
-    // Use the original table of contents.
-  }
-}
-
 type ReferenceProps = {
   inert?: boolean;
   book: CloudBook;
@@ -145,7 +136,7 @@ type ReferenceProps = {
 export function ReferencePane(props: ReferenceProps) {
   const [revision, setRevision] = useState(0);
   // The pane is keyed by edition and source. Keep its own deliberate location
-  // across rule reloads even if the browser cannot store a reference cursor.
+  // across rule reloads even while a reference cursor is still being saved.
   const anchor = useRef('');
   const replacements = useReaderRules(props.book.bookKey);
   const retry = () => setRevision((v) => v + 1);
@@ -258,14 +249,16 @@ function ReferenceReader({
       bookUrl: bookFileUrl(book),
       hostFile: true,
       replaceText: replacements.replaceText,
+      bionicReading: cfg.bionicReading,
       initialCfi,
       frameToken: token,
       stylePayload: { ...style, customCSS: '', fontPath: '' },
     });
-    return { token, url, cursor, initialCfi, outline: chapters(book) };
+    return { token, url, cursor, initialCfi };
   });
 
-  const outline = sharedOutline === undefined ? source.outline : sharedOutline ?? undefined;
+  const [bookOutline] = useBookOutline(book);
+  const outline = sharedOutline === undefined ? bookOutline : sharedOutline ?? undefined;
   const [location, relocate] = useEpubLocation(bridge, ready, outline, setError);
   const checkingPassage = useRef(!!passage);
   useLayoutEffect(() => {
@@ -292,7 +285,6 @@ function ReferenceReader({
             });
         } else if (initialTarget?.resolved) {
           anchor.current = source.initialCfi;
-          source.cursor.save(anchor.current);
         }
         setReady(true);
       },
@@ -336,9 +328,9 @@ function ReferenceReader({
         footnote.current = open;
       },
       onReplaceChapterText: replacements.edit,
-      onClick: ({ x, y }) => {
+      onClick: (tap) => {
         if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
-        const action = pageTap(tapConfig.current, x, y);
+        const action = epubPageTap(tapConfig.current, tap);
         if (action === 2) void reader.prevPage();
         else if (action === 1) void reader.nextPage();
         else if (action === 3) setDialog('toc');
@@ -364,8 +356,8 @@ function ReferenceReader({
   useEffect(() => {
     if (!ready) return;
     void bridge.current?.changeStyle(style).catch(() => {});
-    void bridge.current?.readingFeatures({ convertChineseMode: cfg.convertChineseMode }).catch(() => {});
-  }, [ready, style, cfg.convertChineseMode]);
+    void bridge.current?.readingFeatures({ convertChineseMode: cfg.convertChineseMode, bionicReadingMode: cfg.bionicReading }).catch(() => {});
+  }, [ready, style, cfg.convertChineseMode, cfg.bionicReading]);
 
   const closeMark = () => {
     setSelection(undefined);
@@ -626,7 +618,7 @@ function ReferenceReader({
             </button>
             {selected && !selected.isThought && (
               <button type="button" className="p-2" onClick={() => void mark()}>
-                删除标注
+                移除标注{selected.readerNote?.trim() ? '，保留手记为想法' : ''}
               </button>
             )}
           </div>

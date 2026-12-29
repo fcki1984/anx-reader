@@ -3,13 +3,12 @@ import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as client from '../api/client';
 import { mockWebLocks } from './uploadLocks';
+import { reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
 import {
   availableUploads,
   chunkSize,
   chunkThreshold,
   stopUploads,
-  unfinishedUploads,
-  uploadScope,
   uploadSlot,
   UploadTask,
   type Transfer,
@@ -98,21 +97,26 @@ it('bounds concurrent work, verifies missing receipts, and polls a lost commit i
     return status();
   });
   const updates: Transfer[] = [];
+  await expect(task.send(file, signal(), (p) => updates.push(p))).rejects.toMatchObject({
+    code: 'upload_interrupted',
+  });
+  expect(sent).toEqual([1, 1, 1, 1, 1, 1]);
+  expect(commits).toBe(0);
+  // Only an explicit retry can send the missing part.
   const result = await task.send(file, signal(), (p) => updates.push(p));
   expect(peak).toBe(3);
   expect(sent).toEqual([1, 1, 1, 1, 1, 2]);
   expect(commits).toBe(1);
-  expect(lookups).toBe(4);
+  expect(lookups).toBe(5);
   expect(new Set(apiPaths).size).toBe(2);
   expect(result.result).toEqual({ bookKey: 'md5:example' });
   expect(updates.at(-1)).toMatchObject({
     phase: 'processing',
     sent: file.size,
     received: file.size,
-    transferred: file.size,
+    transferred: last.length,
   });
   expect(updates.some((p) => p.sent > p.received)).toBe(true);
-  expect(unfinishedUploads()).toHaveLength(0);
   expect(reader).not.toHaveBeenCalled();
 });
 
@@ -123,12 +127,12 @@ it('rechecks all acknowledged slices after refresh and never splices a same-name
     { index: 2, sha256: hash(new Uint8Array([3])) },
     { index: 0, sha256: blockHash },
   ];
-  const saved = { ...task.record, updated: Date.now() };
-  localStorage.setItem(uploadScope() + saved.id, JSON.stringify(saved));
-  expect(unfinishedUploads()).toEqual([saved]);
+  const saved = { ...task.record, state: 'uploading', receivedBytes: chunkSize + 1 };
   const events: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+    if (path === '/api/uploads') return Response.json({ records: [saved] });
     events.push(options.method!);
+    if (options.method === 'PUT') expect(new Headers(options.headers).get('if-match')).toBe('*');
     if (path.endsWith('/commit'))
       return Response.json({
         ...manifest(task, 'completed', [...partial, { index: 1, sha256: blockHash }]),
@@ -141,10 +145,10 @@ it('rechecks all acknowledged slices after refresh and never splices a same-name
     return manifest(task, 'uploading', [...partial, { index: 1, sha256: blockHash }]);
   });
   const wrong = fileFrom([new Uint8Array(chunkSize).fill(1), zeroes, new Uint8Array([3])]);
-  const restored = new UploadTask(file, target, '原文件夹', unfinishedUploads()[0]);
+  const restored = new UploadTask(file, target, '原文件夹', (await availableUploads())[0]);
   await expect(restored.send(wrong, signal(), vi.fn())).rejects.toMatchObject({ code: 'chunk_conflict' });
   expect(sender).not.toHaveBeenCalled();
-  expect(events).toEqual(['GET', 'PUT']);
+  expect(events).toEqual(['GET']);
   const progress = vi.fn();
   const result = await restored.send(file, signal(), progress);
   expect(progress).toHaveBeenLastCalledWith(
@@ -155,9 +159,8 @@ it('rechecks all acknowledged slices after refresh and never splices a same-name
     }),
   );
   expect(result.result).toEqual({ repaired: true, bookKey: 'book:1' });
-  expect(events).toEqual(['GET', 'PUT', 'GET', 'PUT', 'POST']);
+  expect(events).toEqual(['GET', 'GET', 'PUT', 'POST']);
   expect(sender).toHaveBeenCalledTimes(1);
-  expect(unfinishedUploads()).toHaveLength(0);
 });
 
 it('requires a receipt scoped to this device and library and never restarts under another identity', async () => {
@@ -174,10 +177,8 @@ it('requires a receipt scoped to this device and library and never restarts unde
   await client.api.me();
   const task = new UploadTask(file, target);
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ status: 507 });
-  expect(unfinishedUploads()).toHaveLength(1);
   device = 'replacement';
   await client.api.me();
-  expect(unfinishedUploads()).toHaveLength(0);
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ name: 'AbortError' });
 });
 
@@ -209,7 +210,6 @@ it('uses a single small-file POST and looks up the direct receipt before any ret
     expect.objectContaining({ method: 'GET' }),
   );
   expect(result).toMatchObject({ repaired: true });
-  expect(unfinishedUploads()).toHaveLength(0);
   await expect(
     task.direct(fileFrom([new Uint8Array([11])], file.name), signal(), vi.fn()),
   ).rejects.toMatchObject({ code: 'chunk_conflict' });
@@ -260,9 +260,12 @@ it('retries the same small-file ID if an interrupted direct stream disappears du
     .fn()
     .mockResolvedValueOnce(Response.json(manifest(task, 'processing')))
     .mockResolvedValueOnce(Response.json({ error: 'upload_not_found' }, { status: 404 }));
+  get.mockResolvedValueOnce(Response.json({ error: 'upload_not_found' }, { status: 404 }));
   vi.stubGlobal('fetch', get);
+  await expect(task.direct(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_interrupted' });
+  expect(post).toHaveBeenCalledOnce();
   const result = await task.direct(file, signal(), vi.fn());
-  expect(get).toHaveBeenCalledTimes(2);
+  expect(get).toHaveBeenCalledTimes(3);
   expect(post.mock.calls.map((args) => args[5])).toEqual([task.record.id, task.record.id]);
   expect(result.bookKey).toBe('accepted');
 });
@@ -307,7 +310,6 @@ it('opens a logical 2 GiB selection only in 8 MiB slices and aborts in-flight pa
   ]);
   expect(whole).not.toHaveBeenCalled();
   expect(control.mock.calls.map((args) => args[1].method)).toEqual(['PUT', 'DELETE']);
-  expect(unfinishedUploads()).toHaveLength(0);
 });
 
 it('does not claim, confirm or delete another tab’s preview even if both tabs saw the same saved ID', async () => {
@@ -317,6 +319,10 @@ it('does not claim, confirm or delete another tab’s preview even if both tabs 
   const other = new UploadTask(file, spec, undefined, owner.record);
   const received = [{ index: 0, sha256: hash(new Uint8Array([5])) }];
   const fetcher = vi.fn(async (path: string) => {
+    if (path === '/api/uploads')
+      return Response.json({
+        records: [{ ...owner.record, state: 'preview', receivedBytes: file.size }],
+      });
     if (path.endsWith('/commit'))
       return Response.json({
         ...manifest(owner, 'preview', received),
@@ -333,18 +339,15 @@ it('does not claim, confirm or delete another tab’s preview even if both tabs 
   vi.spyOn(client, 'uploadFile').mockResolvedValue(manifest(owner, 'uploading', received));
   await owner.send(file, signal(), vi.fn());
   expect(await availableUploads()).toHaveLength(0);
-  expect(unfinishedUploads()).toHaveLength(1);
   const fromPicker = new UploadTask(file, spec);
   await expect(fromPicker.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_in_use' });
   await fromPicker.discard();
   await expect(other.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_in_use' });
   await expect(other.confirm({ relation: 'new' }, signal())).rejects.toMatchObject({ code: 'upload_in_use' });
   await other.discard();
-  expect(fetcher).toHaveBeenCalledTimes(2);
-  expect(unfinishedUploads()[0].id).toBe(owner.record.id);
-  await owner.confirm({ relation: 'new' }, signal());
   expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(unfinishedUploads()).toHaveLength(0);
+  await owner.confirm({ relation: 'new' }, signal());
+  expect(fetcher).toHaveBeenCalledTimes(4);
 });
 
 it('distinguishes the last byte, repair and edition targets even for equal file metadata', async () => {
@@ -376,51 +379,73 @@ it('distinguishes the last byte, repair and edition targets even for equal file 
       '/api/uploads/' + separate.record.id,
       expect.objectContaining({ method: 'DELETE' }),
     );
-    expect(unfinishedUploads().map((record) => record.id)).toEqual([owner.record.id]);
+    expect(
+      requests.mock.calls.some(([url, init]) => url.endsWith(owner.record.id) && init.method === 'DELETE'),
+    ).toBe(false);
   }
   const exact = new UploadTask(first, target);
   await expect(exact.send(make(1), signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_in_use' });
   await exact.discard();
   expect(requests).toHaveBeenCalledTimes(1 + 2 * cases.length);
-  const saved = unfinishedUploads()[0];
-  expect(saved.contentKey).toMatch(/^anx\.upload\.content\.[0-9a-f]{64}$/);
+  const contentKey = new Headers(requests.mock.calls[0][1].headers).get('x-anx-upload-content')!;
+  expect(contentKey).toMatch(/^[0-9a-f]{64}$/);
   owner.abandon();
-  await vi.waitFor(async () => expect(await availableUploads()).toEqual([saved]));
+  await tick(0);
+  const saved = { ...owner.record, contentKey };
   const wrong = new UploadTask(changed, target, undefined, saved);
   await expect(wrong.send(changed, signal(), vi.fn())).rejects.toMatchObject({ code: 'chunk_conflict' });
-  await wrong.discard();
+  wrong.abandon();
   expect(requests).toHaveBeenCalledTimes(1 + 2 * cases.length);
-  expect(unfinishedUploads()).toEqual([saved]);
-  await new UploadTask(first, target, undefined, saved).discard();
-  expect(unfinishedUploads()).toHaveLength(0);
 });
 
-it('can upload without Web Locks but never adopts or deletes old shared records', async () => {
+it('resumes cloud records without Web Locks and never inspects obsolete browser task storage', async () => {
   vi.stubGlobal('navigator', { locks: undefined });
   const file = fileFrom([new Uint8Array([2])]);
-  const existing = new UploadTask(file, target).record;
-  const key = uploadScope() + existing.id;
-  localStorage.setItem(key, JSON.stringify(existing));
-  const current = new UploadTask(file, target);
+  const legacy = new UploadTask(file, target).record;
+  const key = client.libraryStorageKey('upload.v1.' + (client.currentDeviceId() ?? '')) + ':' + legacy.id;
+  localStorage.setItem(key, JSON.stringify(legacy));
+  const read = vi.spyOn(Storage.prototype, 'getItem');
+  const enumerate = vi.spyOn(Storage.prototype, 'key');
+  const write = vi.spyOn(Storage.prototype, 'setItem');
+  const erase = vi.spyOn(Storage.prototype, 'removeItem');
+  const cloud = new UploadTask(file, target);
   const received = [{ index: 0, sha256: hash(new Uint8Array([2])) }];
-  const fetcher = vi.fn(async (path: string) =>
-    Response.json(
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === '/api/uploads')
+      return Response.json({
+        records: [{ ...cloud.record, state: 'uploading', receivedBytes: 1 }],
+      });
+    expect(path).toContain(cloud.record.id);
+    return Response.json(
       path.endsWith('/commit')
-        ? { ...manifest(current, 'completed', received), result: { bookKey: 'ok' } }
-        : manifest(current),
-    ),
-  );
+        ? { ...manifest(cloud, 'completed', received), result: { bookKey: 'ok' } }
+        : manifest(cloud, 'uploading', received),
+    );
+  });
   vi.stubGlobal('fetch', fetcher);
-  vi.spyOn(client, 'uploadFile').mockResolvedValue(manifest(current, 'uploading', received));
-  expect(await availableUploads()).toHaveLength(0);
-  const stale = new UploadTask(file, target, undefined, existing);
-  await stale.discard();
-  await expect(stale.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_in_use' });
-  expect(fetcher).not.toHaveBeenCalled();
-  await current.send(file, signal(), vi.fn());
-  expect(current.persisted).toBe(false);
-  expect(localStorage.getItem(key)).toBe(JSON.stringify(existing));
-  expect(unfinishedUploads()).toEqual([existing]);
+  const send = vi.spyOn(client, 'uploadFile');
+  const records = await availableUploads();
+  expect(records.map((r) => r.id)).toEqual([cloud.record.id]);
+  expect(fetcher).toHaveBeenCalledOnce();
+  const resumed = new UploadTask(file, target, undefined, records[0]);
+  await resumed.send(file, signal(), vi.fn());
+  expect(send).not.toHaveBeenCalled();
+  for (const storage of [read, enumerate, write, erase]) expect(storage).not.toHaveBeenCalled();
+});
+
+it('never recreates an expired or cancelled cloud task from a stale row', async () => {
+  const file = fileFrom([new Uint8Array([2])]);
+  const saved = new UploadTask(file, target).record;
+  const resumed = new UploadTask(file, target, undefined, saved);
+  const get = vi.fn(async () => Response.json({ error: 'upload_not_found' }, { status: 404 }));
+  vi.stubGlobal('fetch', get);
+  const send = vi.spyOn(client, 'uploadFile');
+  await expect(resumed.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_not_found' });
+  expect(get).toHaveBeenCalledExactlyOnceWith(
+    '/api/uploads/' + saved.id,
+    expect.objectContaining({ method: 'GET' }),
+  );
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('retains accepted parts on retryable storage failure, and retries assembly only after the user acts', async () => {
@@ -448,13 +473,11 @@ it('retains accepted parts on retryable storage failure, and retries assembly on
   const put = vi.spyOn(client, 'uploadFile').mockResolvedValue(manifest(task, 'uploading', received));
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ status: 507 });
   expect(task.expired).toBe(false);
-  expect(unfinishedUploads()).toHaveLength(1);
   expect(commits).toBe(1);
   const result = await task.send(file, signal(), vi.fn());
   expect(result.result).toEqual({ bookKey: 'accepted' });
   expect(commits).toBe(2);
   expect(put).toHaveBeenCalledOnce();
-  expect(unfinishedUploads()).toHaveLength(0);
 });
 
 it('does not count a malformed 2xx or a receipt for a different repair book as imported', async () => {
@@ -484,7 +507,6 @@ it('does not count a malformed 2xx or a receipt for a different repair book as i
     ),
   );
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'invalid_receipt' });
-  expect(unfinishedUploads()[0].id).toBe(task.record.id);
 });
 
 it('stops polling a stuck assembly and rechecks it later without a second commit', async () => {
@@ -507,9 +529,21 @@ it('stops polling a stuck assembly and rechecks it later without a second commit
     );
   });
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_pending' });
-  expect(unfinishedUploads()).toHaveLength(1);
   done = true;
   const receipt = await task.send(file, signal(), vi.fn());
   expect(receipt.result).toEqual({ bookKey: 'accepted' });
   expect(commits).toBe(1);
+});
+
+it('drops an old upload visit even after reconnecting to the same login', async () => {
+  const file = fileFrom([new Uint8Array([3])]);
+  const task = new UploadTask(file, target);
+  const post = vi.spyOn(client.api, 'importBookFile');
+  const get = vi.fn();
+  vi.stubGlobal('fetch', get);
+  reportConnectionLoss();
+  resumeCloud();
+  await expect(task.direct(file, signal(), vi.fn())).rejects.toMatchObject({ name: 'AbortError' });
+  expect(post).not.toHaveBeenCalled();
+  expect(get).not.toHaveBeenCalled();
 });

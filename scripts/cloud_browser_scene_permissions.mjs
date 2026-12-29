@@ -14,6 +14,7 @@ export async function checkScenePermissions({
   snap,
   width,
   url,
+  freshReader,
 }) {
   const calls = [];
   let hold = false;
@@ -31,7 +32,7 @@ export async function checkScenePermissions({
   });
   mock.listen(0, '127.0.0.1');
   await once(mock, 'listening');
-  const settings = await page.context().newPage();
+  const settings = await freshReader();
   const errors = [];
   settings.on('pageerror', (err) => errors.push(err.message));
   const writes = [];
@@ -78,6 +79,7 @@ export async function checkScenePermissions({
     await button('返回会话标题与标签').click();
     assert(await title.isDisabled());
     await button('按场景指定模型').click();
+    await page.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
     await page.reload();
     for (const name of names) assert.equal(await control(name, page).isChecked(), false);
     await control('对话', page).scrollIntoViewIfNeeded();
@@ -87,7 +89,7 @@ export async function checkScenePermissions({
     assert.deepEqual(await read('services/config'), before);
     assert(!writes.includes('/api/services/config'));
     console.log(
-      'PASS five local switches persist across reload, automatic titles pause, no service config writes',
+      'PASS five cloud switches persist across reload and an independent login, automatic titles pause, no service config writes',
     );
     await width(1240);
     await tab('AI 对话');
@@ -104,6 +106,7 @@ export async function checkScenePermissions({
     await page.route('**/api/ai/sessions/*', async (route) => {
       if (route.request().method() === 'PUT' && !revoked) {
         await control('对话').uncheck();
+        await wait(() => page.evaluate(async () => !(await import('/src/api/scenePermissions.ts')).sceneEnabled('chat')));
         revoked = true;
       }
       await route.continue();
@@ -139,7 +142,7 @@ export async function checkScenePermissions({
     await menu.click();
     await details.click();
     const editor = page.getByRole('dialog', { name: '标题与标签' });
-    await editor.getByText(/本浏览器已关闭会话标题/).waitFor();
+    await editor.getByText(/当前云库已关闭会话标题/).waitFor();
     assert(await editor.getByLabel('对话标题').isEnabled());
     assert.equal(await editor.getByRole('button', { name: /重新生成/ }).count(), 0);
     await control('会话标题与标签生成').check();
@@ -165,7 +168,7 @@ export async function checkScenePermissions({
     assert.equal(calls.length, 2);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS another tab closes the active scene, exactly one request-specific stop, no more model calls',
+      'PASS another browser closes the active scene, exactly one request-specific stop, no more model calls',
     );
   } finally {
     await settings.close();

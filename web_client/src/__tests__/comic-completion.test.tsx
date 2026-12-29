@@ -3,26 +3,32 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api, outbox } from '../api/client';
+import { cloudState, resetCloudState } from '../api/cloudState';
+import { api, libraryStorageKey, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { comicPrefs } from '../reader/ComicSettings';
 import { ComicReaderView } from '../reader/ComicReaderView';
 import { shelfPercent, shelfStatus } from '../utils/shelf';
 
+let defaults: Record<string, unknown> = { comicDefaultLayout: 'pair' };
+const savePreference = vi.fn(async () => true);
 vi.mock('../reader/useBookPreferences', () => ({
-  useBookPreferences: () => ({ ready: true }),
+  useBookPreferences: () => ({ ready: true, enabled: true, save: savePreference }),
 }));
 vi.mock('../theme/sharedPreferences', () => ({
-  useSharedPreferences: () => ({ ready: true, values: { comicDefaultLayout: 'pair' } }),
+  useSharedPreferences: () => ({ ready: true, checked: true, values: defaults }),
 }));
 
 afterEach(() => {
+  defaults = { comicDefaultLayout: 'pair' };
+  savePreference.mockClear();
+  resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
 
-async function reader(page: number, total = 5, unread = false) {
+async function reader(page: number, total = 5, unread = false, previous?: Partial<CloudBook>) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
@@ -35,6 +41,7 @@ async function reader(page: number, total = 5, unread = false) {
     fileSha256: 'edition',
     lastReadPosition: unread ? '' : `cbz:1:${page}:${total}:0`,
     readingPercentage: unread ? 0 : page / total,
+    ...previous,
   } as CloudBook;
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(['comicManifest', book.bookKey, book.fileSha256], { pageCount: total });
@@ -154,5 +161,144 @@ it('skips a broken left scan without demanding it again to save its readable mat
     await load(image(7, true));
     await load(image(7));
     expect(save.mock.calls.at(-1)?.[1].lastReadPosition).toBe('cbz:1:7:7:0');
+  } finally { await close(); }
+});
+
+it.each(['ltr', 'rtl'])('shares both halves of a wide final page in %s reading order', async (mode) => {
+  defaults = { comicDefaultLayout: 'split', comicDefaultMode: mode };
+  const first = await reader(1, 1, true);
+  let stop: Partial<CloudBook>;
+  try {
+    expect(first.host.textContent).not.toContain('1 / 1 · 100%');
+    await first.load(first.image(1), 300);
+    expect(first.host.querySelector('[data-comic-split]')?.getAttribute('data-comic-split'))
+      .toBe(mode === 'ltr' ? 'left' : 'right');
+    expect(first.save.mock.calls.at(-1)?.[1]).toMatchObject({
+      lastReadPosition: 'cbz:1:1:1:0', readingPercentage: 0.5,
+    });
+    expect(shelfStatus({ ...first.book, ...first.save.mock.calls.at(-1)?.[1] })).toBe('在读');
+    await act(async () => first.host.querySelector<HTMLButtonElement>('[title="下一页"]')!.click());
+    stop = first.save.mock.calls.at(-1)![1];
+    expect(stop).toMatchObject({ lastReadPosition: 'cbz:1:1:1:500000', readingPercentage: 1 });
+    expect(shelfStatus({ ...first.book, ...stop })).toBe('已读完');
+  } finally { await first.close(); }
+  localStorage.clear();
+  const next = await reader(1, 1, false, stop!);
+  try {
+    await next.load(next.image(1), 300);
+    expect(next.host.querySelector('[data-comic-split]')?.getAttribute('data-comic-split'))
+      .toBe(mode === 'ltr' ? 'right' : 'left');
+    expect(next.host.textContent).toContain('后半页');
+    await act(async () => next.host.querySelector<HTMLButtonElement>('[title="上一页"]')!.click());
+    expect(next.save.mock.calls.at(-1)?.[1]).toMatchObject({
+      lastReadPosition: 'cbz:1:1:1:0', readingPercentage: 0.5,
+    });
+  } finally { await next.close(); }
+});
+
+it('keeps the top anchor of the last strip and only finishes when the bottom is visible', async () => {
+  defaults = { comicDefaultMode: 'strip' };
+  const { host, image, load, save, book, close } = await reader(2, 2);
+  try {
+    const viewport = host.querySelector<HTMLElement>('[data-testid="comic-viewport"]')!;
+    const tile = host.querySelector<HTMLElement>('[data-comic-page="2"]')!;
+    Object.defineProperty(viewport, 'clientHeight', { value: 400 });
+    Object.defineProperties(tile, { offsetTop: { value: 200 }, offsetHeight: { value: 2000 } });
+    await load(image(2));
+    await act(async () => { window.dispatchEvent(new Event('anx:inspect-progress')); });
+    expect(save.mock.calls.at(-1)?.[1]).toMatchObject({ lastReadPosition: 'cbz:1:2:2:0', readingPercentage: 0.5 });
+    const move = async (position: number) => {
+      await act(async () => {
+        viewport.scrollTop = position;
+        viewport.dispatchEvent(new Event('scroll'));
+      });
+      await act(async () => { window.dispatchEvent(new Event('anx:inspect-progress')); });
+      return save.mock.calls.at(-1)![1];
+    };
+    const middle = await move(1200);
+    expect(middle).toMatchObject({ lastReadPosition: 'cbz:1:2:2:500000', readingPercentage: 0.75 });
+    expect(shelfStatus({ ...book, ...middle })).toBe('在读');
+    const end = await move(1800);
+    expect(end).toMatchObject({ lastReadPosition: 'cbz:1:2:2:800000', readingPercentage: 1 });
+    expect(shelfStatus({ ...book, ...end })).toBe('已读完');
+    expect(host.textContent).toContain('2 / 2 · 100%');
+    const rewind = await move(1000);
+    expect(shelfStatus({ ...book, ...rewind })).toBe('在读');
+  } finally { await close(); }
+});
+
+it('stores only display preferences for the exact edition, without cloning defaults or temporary zoom', async () => {
+  localStorage.setItem(libraryStorageKey('comic.comic.edition'), JSON.stringify({ fit: 'height', light: true }));
+  const key = libraryStorageKey('comic-display.comic.edition');
+  const first = await reader(1);
+  try {
+    await act(async () => first.host.querySelector<HTMLButtonElement>('[title="漫画阅读设置"]')!.click());
+    const select = first.host.querySelector('select')!;
+    expect(select.value).toBe('contain');
+    await act(async () => {
+      select.value = 'width';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const light = [...first.host.querySelectorAll('label')].find((label) => label.textContent?.includes('浅色背景'))!;
+    await act(async () => light.querySelector('input')!.click());
+    expect(JSON.parse(cloudState.getItem(key)!)).toEqual({ fit: 'width', light: true });
+    expect(savePreference).not.toHaveBeenCalled();
+    await act(async () => first.host.querySelector<HTMLButtonElement>('[title="关闭"]')!.click());
+    await act(async () => first.host.querySelector<HTMLButtonElement>('[title="放大"]')!.click());
+    expect(JSON.parse(cloudState.getItem(key)!)).toEqual({ fit: 'width', light: true });
+  } finally { await first.close(); }
+  defaults = { comicDefaultLayout: 'split' };
+  localStorage.clear();
+  const fresh = await reader(1);
+  try {
+    await fresh.load(fresh.image(1), 300);
+    expect(fresh.host.textContent).toContain('前半页');
+    await act(async () => fresh.host.querySelector<HTMLButtonElement>('[title="漫画阅读设置"]')!.click());
+    expect(fresh.host.querySelector('select')!.value).toBe('width');
+    act(() => {
+      cloudState.setItem(key, JSON.stringify({ fit: 'height' }));
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
+    });
+    expect(fresh.host.querySelector('select')!.value).toBe('height');
+    await act(async () => {
+      [...fresh.host.querySelectorAll('button')].find((b) => b.textContent === '恢复书库默认设置')!.click();
+    });
+    expect(cloudState.getItem(key)).toBeNull();
+    expect(savePreference).toHaveBeenCalledWith(null);
+  } finally { await fresh.close(); }
+});
+
+it('accepts a remote fractional position without writing back a normalized whole page', async () => {
+  defaults = { comicDefaultLayout: 'single' };
+  const { host, image, load, save, close } = await reader(2, 4);
+  try {
+    await load(image(2));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('anx:resolved-progress', {
+        detail: { bookKey: 'comic', lastReadPosition: 'cbz:1:4:4:220000', readingPercentage: 0.9 },
+      }));
+    });
+    await load(image(4));
+    await act(async () => { window.dispatchEvent(new Event('anx:inspect-progress')); });
+    expect(save).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('4 / 4 · 90%');
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="上一页"]')!.click());
+    await load(image(3));
+    expect(save.mock.calls.at(-1)?.[1]).toMatchObject({
+      lastReadPosition: 'cbz:1:3:4:0', readingPercentage: 0.75,
+    });
+  } finally { await close(); }
+});
+
+it('reopening a remote strip bookmark in paged mode does not erase its offset or mark the book complete', async () => {
+  defaults = { comicDefaultLayout: 'single' };
+  const { host, image, load, save, close } = await reader(4, 4, false, {
+    lastReadPosition: 'cbz:1:4:4:220000', readingPercentage: 0.9,
+  });
+  try {
+    await load(image(4));
+    await act(async () => { window.dispatchEvent(new Event('anx:inspect-progress')); });
+    expect(save).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('4 / 4 · 90%');
   } finally { await close(); }
 });

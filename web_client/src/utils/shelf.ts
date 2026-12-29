@@ -27,7 +27,7 @@ export function readable(book: CloudBook) {
 export function shelfStatus(book: CloudBook) {
   if (book.format === 'cbz') {
     const { page, total } = parseComicProgress(book.lastReadPosition);
-    return !total ? '未读' : page === total ? '已读完' : '在读';
+    return !total ? '未读' : page === total && book.readingPercentage >= 1 ? '已读完' : '在读';
   }
   return book.readingPercentage >= 0.98 ? '已读完' : book.readingPercentage <= 0.02 ? '未读' : '在读';
 }

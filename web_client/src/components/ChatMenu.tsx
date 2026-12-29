@@ -77,29 +77,29 @@ export function ChatMenu({
     const outside = (e: Event) => {
       if (!element.contains(e.target as Node) && !element.querySelector('dialog[open]')) element.open = false;
     };
-    const close = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || element.querySelector('dialog[open]')) return;
-      e.stopPropagation();
-      element.open = false;
-      summary.focus();
-    };
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
-    element.addEventListener('keydown', close);
     return () => {
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
-      element.removeEventListener('keydown', close);
     };
   }, [open]);
   return (
     <details
       ref={ref}
       className={'anx-chat-menu shrink-0 ' + className}
+      onKeyDown={(e) => {
+        // Escape can arrive before the browser dispatches the first toggle.
+        const menu = e.currentTarget;
+        if (e.key !== 'Escape' || !menu.open || menu.querySelector('dialog[open]')) return;
+        e.stopPropagation();
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }}
       onToggle={(e) => {
         if (e.target !== e.currentTarget) return;
         setOpen(e.currentTarget.open);

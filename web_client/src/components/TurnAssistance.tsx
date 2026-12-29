@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { libraryStorageKey, requestJson } from '../api/client';
@@ -8,7 +9,7 @@ import { hasTaskDefault, taskDefault } from '../api/optionalModels';
 export function assistanceOptions() {
   let value;
   try {
-    value = JSON.parse(localStorage.getItem(libraryStorageKey('turn-assistance-v1')) ?? '{}');
+    value = JSON.parse(cloudState.getItem(libraryStorageKey('turn-assistance-v1')) ?? '{}');
   } catch {}
   return {
     followUpEffort: ['low', 'medium', 'high'].includes(value?.followUpEffort)

@@ -1,3 +1,4 @@
+import { cloudState } from './cloudState';
 import { ApiError, libraryStorageKey, requestJson } from './client';
 import type { ReadingDataItem } from './types';
 export { modelTargets as memoryModels } from './optionalModels';
@@ -18,48 +19,114 @@ const infoKey = (id: string) => libraryStorageKey('personal-memory-v1.' + id);
 const reportKey = () => libraryStorageKey('personal-memory-report-v1');
 function stored<T>(key: string, initial: T): T {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const value = JSON.parse(cloudState.getItem(key) ?? 'null');
     return value && typeof value === 'object' && !Array.isArray(value) ? value : initial;
   } catch {
     return initial;
   }
 }
 function write(key: string, value: unknown) {
-  if (value) localStorage.setItem(key, JSON.stringify(value));
-  else localStorage.removeItem(key);
+  if (value) cloudState.setItem(key, JSON.stringify(value));
+  else cloudState.removeItem(key);
   window.dispatchEvent(new Event(memoryEvent));
 }
 export function localMemory(id: string) {
   return stored<LocalMemory>(infoKey(id), {});
 }
-export function saveLocalMemory(id: string, value?: LocalMemory) {
-  write(infoKey(id), value);
-}
 const lastKey = (session: string) => libraryStorageKey('personal-memory-last.' + session);
+const materialsKey = (session: string, message: string) =>
+  libraryStorageKey('chat-materials-v1.' + JSON.stringify([session, message]));
 type Receipt = { ids?: string[]; messageId?: string; revision?: number };
+type Materials = {
+  ids?: string[];
+  discussionGrant?: string;
+  replyGrant?: string;
+  otherBooks?: { bookKey: string; fileSha256: string; passages: boolean; annotations: boolean }[];
+};
+function inLibrary(key: string, prefix: string) {
+  try {
+    const name = JSON.parse(key)[0];
+    return typeof name === 'string' && name.startsWith(prefix) && libraryStorageKey(name) === key;
+  } catch {
+    return false;
+  }
+}
+export function saveLocalMemory(id: string, value?: LocalMemory) {
+  if (value) write(infoKey(id), value);
+  else forgetMemories([id]);
+}
+
+// Erase the source and undo data as well as references to a forgotten
+// memory. A receipt can contain other, still valid materials for that turn.
+export function forgetMemories(ids: string[]) {
+  const remove = new Set(ids);
+  if (!remove.size) return;
+  for (const id of remove) cloudState.removeItem(infoKey(id));
+  for (const key of cloudState.keys()) {
+    if (inLibrary(key, pendingPrefix)) {
+      const pending = stored<LocalMemory>(key, {});
+      if (!pending.originals?.some((item) => remove.has(item.id))) continue;
+      const originals = pending.originals.filter((item) => !remove.has(item.id));
+      write(key, originals.length ? { ...pending, originals } : undefined);
+      continue;
+    }
+    if (!inLibrary(key, 'personal-memory-last.') && !inLibrary(key, 'chat-materials-v1.')) continue;
+    const receipt = stored<Materials & Receipt>(key, {});
+    if (!receipt.ids?.some((id) => remove.has(id))) continue;
+    const remaining = receipt.ids.filter((id) => !remove.has(id));
+    if (remaining.length) receipt.ids = remaining;
+    else {
+      delete receipt.ids;
+      delete receipt.messageId;
+    }
+    write(key, Object.keys(receipt).length ? receipt : undefined);
+  }
+  window.dispatchEvent(new Event(memoryEvent));
+}
+// Receipts are for reviewing a saved answer. They never enter a new request.
+export function usedEdition(session: string, messageId: string, bookKey: string) {
+  const receipt = stored<Materials>(materialsKey(session, messageId), {});
+  return receipt.otherBooks?.find((item) => item.bookKey === bookKey)?.fileSha256;
+}
 export function lastUsed(session: string, messageId?: string) {
-  const receipt = stored<Receipt>(lastKey(session), {});
-  // Older receipts can still be inspected from the session's manual filter.
-  // They cannot identify an answer or a branch in the conversation.
-  if (!session || (messageId !== undefined && (!messageId || receipt.messageId !== messageId))) return [];
+  if (!session || messageId === '') return [];
+  const receipt = stored<Receipt>(messageId ? materialsKey(session, messageId) : lastKey(session), {});
   return Array.isArray(receipt.ids)
     ? [...new Set(receipt.ids.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 10)
     : [];
 }
-export function recordLastUse(session: string, ids: string[], messageId?: string, revision?: number) {
+export function recordLastUse(
+  session: string,
+  ids: string[],
+  messageId?: string,
+  revision?: number,
+  turn: Materials = {},
+) {
   try {
     if (!session) return;
+    if (messageId && (ids.length || turn.otherBooks?.length || turn.discussionGrant)) {
+      const receipt: Materials = {
+        ...(ids.length && { ids }),
+        ...(turn.discussionGrant && { discussionGrant: turn.discussionGrant, replyGrant: turn.replyGrant }),
+        otherBooks: turn.otherBooks?.map(({ bookKey, fileSha256, passages, annotations }) => ({
+          bookKey,
+          fileSha256,
+          passages,
+          annotations,
+        })),
+      };
+      write(materialsKey(session, messageId), receipt);
+    }
     const key = lastKey(session);
     const previous = stored<Receipt>(key, {});
     if (revision && previous.revision && revision < previous.revision) return;
     if (ids.length) write(key, { ids, messageId, revision });
     else if (previous.ids?.length || previous.revision) {
-      // Do not let an older stream restore the badge after a newer answer
-      // used no memories. No message content is kept in this receipt.
+      // A late stream must not restore a badge on a newer answer.
       write(key, revision ? { revision } : undefined);
     }
   } catch {
-    // The answer is already saved even if the local record cannot be stored.
+    // The conversation has already been saved. A failed receipt must not replay it.
   }
 }
 export function memorySettings() {
@@ -74,11 +141,12 @@ export function stopPendingMemory() {
 }
 
 // An explicit session choice takes priority, including an explicit opt-out.
-// Never serialize the browser's inventory, local sources, or saved originals.
+// Never serialize the inventory, source metadata, or saved originals.
 export function memoryRequest(override?: string, overrideEffort?: string, defaultRoute?: string | null) {
   const local = memorySettings();
-  const follow = override === 'default' || (!override && local.enabled === true &&
-    (defaultRoute !== undefined || local.route === 'default'));
+  const follow =
+    override === 'default' ||
+    (!override && local.enabled === true && (defaultRoute !== undefined || local.route === 'default'));
   const route = follow ? defaultRoute : (override ?? (local.enabled === true ? local.route : ''));
   if (!route || route === 'off') return { memoryAgent: undefined, memoryTarget: undefined };
   const choice = JSON.parse(route);
@@ -88,8 +156,9 @@ export function memoryRequest(override?: string, overrideEffort?: string, defaul
     memoryAgent: JSON.stringify(choice.slice(0, 2)),
     memoryTarget: JSON.stringify(choice.slice(2)),
     memoryRules: local.rules,
-    ...(follow ? { memoryDefault: true } :
-      { memoryEffort: override && overrideEffort ? overrideEffort : local.effort }),
+    ...(follow
+      ? { memoryDefault: true }
+      : { memoryEffort: override && overrideEffort ? overrideEffort : local.effort }),
   };
 }
 
@@ -135,7 +204,7 @@ export function reportMemory(session: string, event: Record<string, unknown>) {
       if (typeof id === 'string' && /^\d+$/.test(id))
         saveLocalMemory(id, { ...localMemory(id), automatic: true, session, source: '自动记忆' });
   } catch {
-    /* Optional local receipts must not turn a saved answer into an error. */
+    /* Optional receipts must not turn a saved answer into an error. */
   }
 }
 
@@ -146,12 +215,12 @@ export function writeMemories(writes: Write[]) {
     body: JSON.stringify({ writes }),
   });
 }
-const pendingPrefix = () => libraryStorageKey('pending-personal-merge') + '.';
+const pendingPrefix = 'pending-personal-merge.';
 export function pendingMerges() {
-  const prefix = pendingPrefix();
   try {
-    return Object.keys(localStorage)
-      .filter((key) => key.startsWith(prefix))
+    return cloudState
+      .keys()
+      .filter((key) => inLibrary(key, pendingPrefix))
       .map((key) => ({
         key,
         originals: stored<LocalMemory>(key, {}).originals ?? [],
@@ -161,7 +230,7 @@ export function pendingMerges() {
   }
 }
 export function clearPending(key: string) {
-  if (key.startsWith(pendingPrefix())) write(key, undefined);
+  if (inLibrary(key, pendingPrefix)) write(key, undefined);
 }
 // Save the originals before asking the cloud to remove them. If a browser
 // closes or the acknowledgement is lost, the reader can still recover them.
@@ -170,16 +239,16 @@ export function mergeReceipt(items: MemoryItem[], local: LocalMemory) {
     ...local,
     originals: items.map((item) => ({ id: item.id, data: item.data, local: localMemory(item.id) })),
   };
-  const key = pendingPrefix() + crypto.getRandomValues(new Uint32Array(2)).join('-');
+  const key = libraryStorageKey(pendingPrefix + crypto.getRandomValues(new Uint32Array(2)).join('-'));
   const bytes = new TextEncoder().encode(
     JSON.stringify(items.map(({ id, data, revision }) => ({ id, data, revision }))),
   ).length;
   if (items.length > 500 || bytes > 1024 * 1024 - 256)
     throw new Error('记录过多，请分批合并以便保存撤回记录。');
   try {
-    localStorage.setItem(key, JSON.stringify(receipt));
+    write(key, receipt);
   } catch {
-    throw new Error('浏览器空间不足，无法保存撤回记录。');
+    throw new Error('无法将合并前的撤回记录保存到云库。');
   }
   return { key, receipt };
 }
@@ -192,11 +261,11 @@ export function finishMerge(
   revisions: Record<string, string>,
 ) {
   const { key, receipt } = merge;
-  if (!key.startsWith(pendingPrefix())) return;
+  if (!inLibrary(key, pendingPrefix)) return;
   const originals = receipt.originals.map((original) => ({ ...original, revision: revisions[original.id] }));
   saveLocalMemory(id, { ...receipt, originals });
   clearPending(key);
-  for (const entry of originals) if (entry.id !== id) saveLocalMemory(entry.id);
+  forgetMemories(originals.filter((entry) => entry.id !== id).map((entry) => entry.id));
 }
 export async function restoreMemory(item: MemoryItem) {
   const originals = localMemory(item.id).originals;

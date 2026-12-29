@@ -306,6 +306,19 @@ class CloudDatabase {
 
   int get latestSeq => int.tryParse(getMeta('latest_seq')) ?? 0;
 
+  // Browser preferences and drafts have their own revision. Typing in a
+  // draft must not append a library change or invalidate reading progress.
+  int get webRevision => int.tryParse(getMeta('web_revision')) ?? 0;
+
+  void forgetWebSessionInTxn(String sessionId) {
+    db.execute('DELETE FROM web_state WHERE session_id=?', [sessionId]);
+    if (db.updatedRows == 0) return;
+    final next = webRevision + 1;
+    setMeta('web_revision', '$next');
+    setMeta('web_last_delete', '$next');
+  }
+
+
   int _recordChange({
     required String entityType,
     required String entityKey,
@@ -2123,6 +2136,7 @@ class CloudDatabase {
     }
     for (final id in tombstones.keys) {
       checkWritable(id);
+      forgetWebSessionInTxn(id);
       db.execute(
         'UPDATE ai_sessions SET is_deleted = 1, server_seq = ? WHERE session_id = ?',
         [seq, id],
@@ -2142,6 +2156,7 @@ class CloudDatabase {
       if ((requested[id] as List).contains(version)) {
         checkWritable(id);
         db.execute('DELETE FROM ai_sessions WHERE session_id=?', [id]);
+        forgetWebSessionInTxn(id);
       }
     }
     upsertPreferenceInTxn(

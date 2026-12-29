@@ -829,6 +829,14 @@ void main() {
     await staleStarted.future.timeout(const Duration(seconds: 5));
     final peer = await app.auth
         .issueDeviceToken(deviceName: 'other-reader', platform: 'android');
+    // The first upstream request is still open. Neither a double submit nor
+    // another device may start a second model call for this same floor.
+    expect((await post('ai/chat/stream', prompt(op3, q))).statusCode, 409);
+    final concurrent = await http.post(Uri.parse('$baseUrl/api/ai/chat/stream'),
+        headers: {...headers, 'authorization': 'Bearer ${peer.token}'},
+        body: jsonEncode(prompt(op3, q)));
+    expect(concurrent.statusCode, 409);
+    expect(requests, hasLength(calls + 1));
     final changed = await http.put(
         Uri.parse('$baseUrl/api/notes/${Uri.encodeComponent(mine['noteKey'])}'),
         headers: {

@@ -1,13 +1,14 @@
+import { cloudState } from './cloudState';
 import { libraryStorageKey } from './client';
 
 const storageKey = () => libraryStorageKey('enabled-skills-v1');
 export const skillEvent = 'anx:skills-changed';
 
 // A definition arriving from another client is never an instruction to run it.
-// A revision change also requires local review of the new text.
+// The new text must be enabled again after a revision change.
 export function enabledSkills(): Record<string, string> {
   try {
-    const value = JSON.parse(localStorage.getItem(storageKey()) ?? '{}');
+    const value = JSON.parse(cloudState.getItem(storageKey()) ?? '{}');
     if (!value || Array.isArray(value) || typeof value !== 'object') return {};
     return Object.fromEntries(
       Object.entries(value).filter(
@@ -22,7 +23,7 @@ export function enableSkill(id: string, revision?: string) {
   const values = enabledSkills();
   if (revision) values[id] = revision;
   else delete values[id];
-  localStorage.setItem(storageKey(), JSON.stringify(values));
+  cloudState.setItem(storageKey(), JSON.stringify(values));
   window.dispatchEvent(new Event(skillEvent));
 }
 
@@ -35,15 +36,15 @@ export function savePrevious(
 ) {
   const key = previousKey(kind, id);
   if (revision && data?.name && data.body)
-    localStorage.setItem(key, JSON.stringify({ revision, name: data.name, body: data.body }));
-  else localStorage.removeItem(key);
+    cloudState.setItem(key, JSON.stringify({ revision, name: data.name, body: data.body }));
+  else cloudState.removeItem(key);
 }
 export function previousDraft(kind: string, id: string, revision: string) {
   try {
-    const value = JSON.parse(localStorage.getItem(previousKey(kind, id)) ?? 'null');
+    const value = JSON.parse(cloudState.getItem(previousKey(kind, id)) ?? 'null');
     if (value?.revision === revision && typeof value.name === 'string' && typeof value.body === 'string')
       return { name: value.name as string, body: value.body as string };
   } catch {
-    /* Optional local history is unavailable. */
+    /* The previous revision is unavailable. */
   }
 }

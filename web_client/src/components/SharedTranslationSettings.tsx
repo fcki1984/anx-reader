@@ -18,7 +18,7 @@ export function SharedTranslationSettings({ revision }: { revision?: number }) {
         <div key={from}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-base font-semibold">{label}翻译</h3>
-            {values[provider] != null && <small>此前的本机设置 · {serviceName(values[provider])}</small>}
+            {values[provider] != null && <small>云库中的旧版服务选择 · {serviceName(values[provider])}</small>}
           </div>
           <div className="grid grid-cols-2 gap-2">
             {[from, to].map((field) => {
@@ -49,7 +49,7 @@ export function SharedTranslationSettings({ revision }: { revision?: number }) {
       ))}
       {Array.isArray(services) && services.length > 0 && (
         <p className="text-xs opacity-75">
-          此前在本机添加过 {services.map(serviceName).join('、')}。跟随云库的设备使用上方保存的云库服务。
+          云库保留了旧版服务列表 · {services.map(serviceName).join('、')}。实际翻译使用上方保存的云库服务。
         </p>
       )}
       <PreferenceConflicts group="translation" fields={conflicts} />

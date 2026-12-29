@@ -17,6 +17,7 @@ import '../db/cloud_database.dart';
 import '../import/book_importer.dart';
 import 'api_helpers.dart';
 import 'edition_routes.dart';
+import 'import_results.dart';
 import 'library_routes.dart';
 import 'sync_routes.dart';
 import 'upload_body.dart';
@@ -129,6 +130,8 @@ class UploadRoutes {
 
   Router get router {
     final r = Router();
+    r.get('/api/uploads', _list);
+    r.get('/api/import/results', (Request req) => ImportResults.list(db, req));
     const base = '/api/uploads/<id>';
     r.put(base, (Request req, String id) => _handle(req, id, 'create'));
     r.get(base, (Request req, String id) => _handle(req, id, 'get'));
@@ -204,6 +207,93 @@ class UploadRoutes {
 
   _Job? _byKey(String key) => _find('task=?', [key]);
 
+  // A library may be restored at the same address. Sharing a staged Web
+  // import never grants access to an older generation, a blob or a bearer.
+  String get _scope => jsonEncode([db.libraryId, db.generation]);
+
+  _Job? _lookup(Request req, String owner, String id) {
+    final own = _find('owner=? AND upload_id=?', [owner, id]);
+    if (own != null || !requirePrincipal(req).viaCookie) return own;
+    return _find(
+        r"via_cookie=1 AND upload_id=? AND json_extract(metadata,'$._scope')=?",
+        [id, _scope]);
+  }
+
+  Response _list(Request req) {
+    if (!requirePrincipal(req).viaCookie) {
+      return jsonError(403, 'web_only', 'Web session required.');
+    }
+    final rows = db.db.select(r'''
+      SELECT u.*, g.name AS folder FROM uploads u
+        LEFT JOIN groups g ON g.group_key=json_extract(metadata,'$.groupKey')
+          AND g.is_deleted=0 AND g.create_time_iso=json_extract(metadata,'$.groupCreatedAt')
+      WHERE via_cookie=1 AND expires_at_ms>? AND json_extract(metadata,'$._scope')=?
+        AND state IN ('uploading','processing','blocked','preview')
+      ORDER BY expires_at_ms DESC
+    ''', [DateTime.now().millisecondsSinceEpoch, _scope]);
+    final records = <_Json>[];
+    for (final row in rows) {
+      final job = _Job(row);
+      final meta = job.meta;
+      final group = meta['groupKey'];
+      final repair = meta['repairKey'];
+      records.add({
+        'id': job.id,
+        'target': {
+          for (final key in const [
+            'purpose',
+            'groupKey',
+            'groupCreatedAt',
+            'repairKey',
+            'bookKey',
+            'bookVersion',
+          ])
+            if (meta[key] != null) key: meta[key],
+          if (meta['purpose'] == 'import' && repair == null && group == null)
+            'groupKey': 'group:root',
+        },
+        if (row['folder'] != null) 'folder': row['folder'],
+        'fileName': meta['fileName'],
+        'sizeBytes': job.size,
+        if (meta['_contentKey'] != null) 'contentKey': meta['_contentKey'],
+        'state': _blocked(job) ? 'blocked' : job.state,
+        'receivedBytes': job.received.keys.fold<int>(
+            0, (total, index) => total + job.length(int.parse(index))),
+        'expiresAtMs': job.expires,
+      });
+    }
+    return jsonOk({'records': records});
+  }
+
+  // Rebind only on an explicit continuation. Reads must never act on behalf
+  // of the originating browser or turn an expired session into a live one.
+  _Job _claim(Request req, _Job job, String owner, {String? contentKey}) {
+    if (job.owner == owner &&
+        (contentKey == null || job.meta['_contentKey'] != null)) {
+      return job;
+    }
+    final who = requirePrincipal(req);
+    if (!who.viaCookie ||
+        !job.cookie ||
+        job.meta['_scope'] != _scope ||
+        !const {'uploading', 'preview', 'blocked'}.contains(job.state)) {
+      throw _conflict;
+    }
+    if (_pending.containsKey(job.key) || _scheduled.contains(job.key)) {
+      throw const UploadFailure(
+          409, 'upload_busy', 'A chunk is still arriving.');
+    }
+    if (contentKey != null) job.meta['_contentKey'] = contentKey;
+    db.db.execute(
+        'UPDATE uploads SET owner=?, device_id=?, metadata=? WHERE task=?',
+        [owner, who.deviceId, jsonEncode(job.meta), job.key]);
+    return _byKey(job.key)!;
+  }
+
+  static _Json _parameters(_Job job) => {...job.meta}
+    ..remove('_scope')
+    ..remove('_contentKey');
+
   void _discard(String key, {bool partsOnly = false}) {
     if (!_taskId.hasMatch(key)) return;
     final dir = _dir(key);
@@ -243,19 +333,46 @@ class UploadRoutes {
     final live = <String>{};
     final now = DateTime.now().millisecondsSinceEpoch;
     db.db.execute('DELETE FROM uploads WHERE expires_at_ms<=?', [now]);
-    final rows = db.db.select('''
-      SELECT task, owner, device_id, via_cookie, state FROM uploads
+    final scope = _scope;
+    final rows = db.db.select(r'''
+      SELECT task, owner, device_id, via_cookie, state,
+        json_extract(metadata,'$._scope') AS web_scope
+      FROM uploads ORDER BY expires_at_ms
     ''');
     for (final row in rows) {
       final key = row['task'] as String;
       final owner = row['owner'] as String;
-      final state = row['state'];
-      if ((startup || _writeBlocked.contains(key)) && state == 'receiving' ||
-          !(owners[owner] ??= _authorized(
-                  row['device_id'] as String, row['via_cookie'] == 1, owner) !=
-              null)) {
+      var state = row['state'];
+      final cookie = row['via_cookie'] == 1;
+      final authorized = owners[owner] ??=
+          _authorized(row['device_id'] as String, cookie, owner) != null;
+      var shared = cookie && row['web_scope'] == scope;
+      if (startup && cookie && authorized && row['web_scope'] == null) {
+        // Upgrade only old server rows whose owning credential belongs to
+        // this library generation. Never read or recover a browser's storage.
+        final job = _byKey(key)!;
+        if (job.meta['purpose'] != 'blob') {
+          shared = true;
+          job.meta['_scope'] = scope;
+          db.db.execute('UPDATE uploads SET metadata=? WHERE task=?',
+              [jsonEncode(job.meta), key]);
+          if (state == 'completed' || state == 'failed') {
+            ImportResults.save(db, job.meta['fileName'], job.outcome!,
+                edition: job.meta['purpose'] == 'edition',
+                finishedAt: job.expires - _ttl.inMilliseconds);
+          }
+        }
+      }
+      if (state == 'receiving' &&
+              (startup || _writeBlocked.contains(key) || !authorized) ||
+          !authorized && !shared) {
         _remove(key);
         continue;
+      }
+      if (state == 'processing' && !authorized) {
+        // Keep verified parts, but wait for an explicit, authorized commit.
+        db.db.execute("UPDATE uploads SET state='blocked' WHERE task=?", [key]);
+        state = 'blocked';
       }
       if (state == 'completed' || state == 'failed') continue;
       live.add(key);
@@ -407,6 +524,9 @@ class UploadRoutes {
   _Job _create(Request req, String owner, String id, _Json meta) {
     final who = requirePrincipal(req);
     final key = const Uuid().v4();
+    if (who.viaCookie && meta['purpose'] != 'blob') {
+      meta['_scope'] = _scope;
+    }
     db.db.execute('''
       INSERT INTO uploads(task,owner,device_id,via_cookie,upload_id,metadata,expires_at_ms,state)
       VALUES (?,?,?,?,?,?,?,?)
@@ -451,22 +571,27 @@ class UploadRoutes {
         if (params.containsKey('repairKey')) 'repairKey': params['repairKey'],
       });
       final owner = _requestOwner(req);
-      final existing = _find('owner=? AND upload_id=?', [owner, id]);
+      final existing = _lookup(req, owner, id);
       _pinFolder(meta, existing?.expired == true ? null : existing);
       meta['_direct'] = true;
       if (existing != null &&
           !existing.expired &&
           !(existing.state == 'receiving' &&
               _writeBlocked.contains(existing.key))) {
-        if (jsonEncode(existing.meta) != jsonEncode(meta)) throw _conflict;
+        if (jsonEncode(_parameters(existing)) != jsonEncode(meta))
+          throw _conflict;
         if (existing.state != 'completed') {
           throw const UploadFailure(
               409, 'upload_processing', 'Already processing.');
         }
         final digest = await sha256.bind(uploadBody(req, limit: size)).first;
         if (digest.toString() != existing.outcome!['_sha256']) throw _conflict;
-        final result = _current(existing.key).outcome!..remove('_sha256');
-        return jsonOk(result);
+        final receipt = _byKey(existing.key);
+        if (receipt == null ||
+            receipt.expired ||
+            auth.authenticateRequest(req, touch: false) == null ||
+            owner != _requestOwner(req)) throw _missing;
+        return jsonOk(receipt.outcome!..remove('_sha256'));
       }
       if (existing != null) _remove(existing.key);
       final job = started = _create(req, owner, id, meta);
@@ -490,6 +615,12 @@ class UploadRoutes {
         final json = await response.readAsString();
         committed(jsonDecode(json));
         return response.change(body: json);
+      }
+      if (job.cookie &&
+          const {400, 409, 413, 415, 422}.contains(response.statusCode) &&
+          hash.complete &&
+          _byKey(job.key)?.state == 'receiving') {
+        ImportResults.save(db, name, {'error': 'invalid_book'});
       }
       return response;
     } on UploadFailure catch (e) {
@@ -523,7 +654,7 @@ class UploadRoutes {
           auth.authenticateRequest(req, touch: false) == null) {
         throw _missing;
       }
-      var job = _find('owner=? AND upload_id=?', [owner, id]);
+      var job = _lookup(req, owner, id);
       if (job != null && job.expired) {
         _remove(job.key);
         job = null;
@@ -531,9 +662,30 @@ class UploadRoutes {
       if (operation == 'create') {
         final meta = _metadata(body!);
         _pinFolder(meta, job);
-        if (job == null)
+        if (job != null &&
+            job.meta['groupKey'] == null &&
+            meta['groupKey'] == 'group:root') {
+          meta.remove('groupKey');
+        }
+        final contentKey = req.headers['x-anx-upload-content'];
+        if (contentKey != null &&
+            (!requirePrincipal(req).viaCookie ||
+                meta['purpose'] == 'blob' ||
+                !_sha.hasMatch(contentKey))) throw _invalid;
+        if (job == null) {
+          if (req.headers['if-match'] == '*') throw _missing;
+          if (contentKey != null) meta['_contentKey'] = contentKey;
           return _create(req, owner, id, meta).response(status: 201);
-        if (jsonEncode(meta) != jsonEncode(job.meta)) throw _conflict;
+        }
+        if (jsonEncode(meta) != jsonEncode(_parameters(job))) throw _conflict;
+        if (job.meta['_contentKey'] != null &&
+            job.meta['_contentKey'] != contentKey) {
+          throw const UploadFailure(
+              409, 'chunk_conflict', 'File content has changed.');
+        }
+        if (job.state == 'uploading') {
+          job = _claim(req, job, owner, contentKey: contentKey);
+        }
       }
       if (job == null) throw _missing;
       if (job.state == 'receiving' && _writeBlocked.contains(job.key)) {
@@ -542,6 +694,7 @@ class UploadRoutes {
       final blocked = _blocked(job);
       switch (operation) {
         case 'part':
+          if (job.owner != owner) throw _conflict;
           return await _receive(req, job, index!);
         case 'cancel':
           if (!blocked &&
@@ -553,15 +706,17 @@ class UploadRoutes {
           return jsonOk({'cancelled': true});
         case 'commit':
           if (body!.isNotEmpty) throw _invalid;
-          if (blocked) return _enqueue(job, job.confirmation);
+          if (blocked)
+            return _enqueue(_claim(req, job, owner), job.confirmation);
           if (job.state == 'uploading') {
             if (job.received.length != job.count) {
               throw const UploadFailure(
                   409, 'upload_incomplete', 'Missing chunks.');
             }
-            return _enqueue(job);
+            return _enqueue(_claim(req, job, owner));
           }
         case 'confirm':
+          if (blocked || job.state == 'preview') job = _claim(req, job, owner);
           return _confirm(job, body!);
       }
       if (blocked) return job.response(storageFailure: true);
@@ -866,6 +1021,10 @@ class UploadRoutes {
     if (!const {'processing', 'receiving'}.contains(_current(job.key).state)) {
       throw _conflict;
     }
+    if (job.cookie && job.meta['purpose'] != 'blob' && state != 'preview') {
+      ImportResults.save(db, job.meta['fileName'], outcome,
+          edition: job.meta['purpose'] == 'edition');
+    }
     db.db.execute(
         'UPDATE uploads SET state=?, outcome=?, expires_at_ms=? WHERE task=?', [
       state,
@@ -901,9 +1060,10 @@ class UploadRoutes {
       try {
         final job = _byKey(key);
         if (job != null && job.state == 'processing') {
-          if (job.expired || _principal(job) == null) {
+          if (job.expired ||
+              _principal(job) == null && job.meta['_scope'] != _scope) {
             _remove(key);
-          } else if (failure.status == 507) {
+          } else if (failure.status == 507 || _principal(job) == null) {
             // Preserve the verified parts or the original confirmed preview.
             // Only a new commit or the same confirmation may resume the work.
             db.db.execute(
@@ -930,8 +1090,13 @@ class UploadRoutes {
 
 class _DigestSink implements Sink<Digest> {
   late String value;
+  bool complete = false;
   @override
-  void add(Digest data) => value = data.toString();
+  void add(Digest data) {
+    value = data.toString();
+    complete = true;
+  }
+
   @override
   void close() {}
 }

@@ -1,7 +1,7 @@
 import { useMedia } from './useMedia';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, libraryStorageKey } from '../api/client';
+import { api } from '../api/client';
 import { useInterfaceFont } from './useInterfaceFont';
 import { useSharedPreferences } from './sharedPreferences';
 import {
@@ -19,6 +19,8 @@ const keys = {
   themeMode: 'themeMode',
   interfaceFont: 'interfaceFont',
   trueDark: 'trueDarkMode',
+  reduceMotion: 'reduceMotion',
+  showActionLabels: 'showActionLabels',
   eInk: 'eInkMode',
   showStatisticsTab: 'bottomNavigatorShowStatistics',
   showAiTab: 'bottomNavigatorShowAI',
@@ -64,7 +66,6 @@ const defaults: AppearancePrefs = {
   autoHideBottomBar: false,
 };
 
-const STORAGE_KEY = 'anx.web.appearance.v1';
 type AppearanceResult = 'applied' | 'empty' | 'failed';
 interface ThemeContextValue {
   prefs: AppearancePrefs;
@@ -103,10 +104,7 @@ export function appearancePrefs(
   const result = { ...defaults };
   for (const key of Object.keys(defaults) as (keyof AppearancePrefs)[]) {
     const group = navigation.has(key) ? shelf : appearance;
-    const value =
-      key === 'reduceMotion' || key === 'showActionLabels'
-        ? previous[key]
-        : (group[keys[key]] ?? previous[key]);
+    const value = group[keys[key]] ?? previous[key];
     if (key === 'paletteId') {
       result.paletteId = fromSeed(value);
     } else if (key === 'interfaceFont') {
@@ -118,36 +116,17 @@ export function appearancePrefs(
   return result;
 }
 
-function loadStoredPrefs() {
-  try {
-    return JSON.parse(localStorage.getItem(libraryStorageKey(STORAGE_KEY)) || '{}') ?? {};
-  } catch {
-    return {};
-  }
-}
-
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [stored, setStored] = useState(loadStoredPrefs);
   const [pending, setPending] = useState<Partial<AppearancePrefs>>({});
   const old = useQuery({ queryKey: ['preferences', 'web_appearance'], queryFn: api.getWebAppearance });
   const appearance = useSharedPreferences('appearance');
   const shelf = useSharedPreferences('shelf');
-  const [storageFailed, setStorageFailed] = useState(false);
   const prefs = useMemo(
     () => ({
-      ...appearancePrefs(
-        {
-          ...stored,
-          ...old.data?.payload,
-          reduceMotion: stored.reduceMotion ?? old.data?.payload.reduceMotion,
-          showActionLabels: stored.showActionLabels,
-        },
-        appearance.values,
-        shelf.values,
-      ),
+      ...appearancePrefs(old.data?.payload ?? {}, appearance.values, shelf.values),
       ...pending,
     }),
-    [stored, old.data, appearance.values, shelf.values, pending],
+    [old.data, appearance.values, shelf.values, pending],
   );
   const interfaceFont = useInterfaceFont(prefs.interfaceFont);
   const systemDark = useMedia('(prefers-color-scheme: dark)');
@@ -158,23 +137,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     applyThemeTokensToDom(tokens, { eInk: prefs.eInk, reduceMotion });
-    try {
-      localStorage.setItem(libraryStorageKey(STORAGE_KEY), JSON.stringify(prefs));
-      setStorageFailed(false);
-    } catch {
-      setStorageFailed(true);
-    }
-  }, [tokens, prefs, reduceMotion]);
+  }, [tokens, prefs.eInk, reduceMotion]);
 
   function updatePrefs(patch: Partial<AppearancePrefs>) {
-    const { reduceMotion, showActionLabels, ...cloud } = patch;
-    if (reduceMotion !== undefined || showActionLabels !== undefined) {
-      setStored((prev: Record<string, unknown>) => ({
-        ...prev,
-        ...(reduceMotion !== undefined ? { reduceMotion } : {}),
-        ...(showActionLabels !== undefined ? { showActionLabels } : {}),
-      }));
-    }
     const display: Record<string, unknown> = {};
     const tabs: Record<string, unknown> = {};
     for (const key of Object.keys(keys) as (keyof typeof keys)[]) {
@@ -182,16 +147,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       const fields = navigation.has(key) ? tabs : display;
       fields[keys[key]] = key === 'paletteId' ? paletteSeed(patch.paletteId!) : patch[key];
     }
-    if (!Object.keys(cloud).length) return;
-    setPending((previous) => ({ ...previous, ...cloud }));
+    if (!Object.keys(patch).length) return;
+    setPending((previous) => ({ ...previous, ...patch }));
     const saves: Promise<void>[] = [];
     if (Object.keys(display).length) saves.push(appearance.save(display));
     if (Object.keys(tabs).length) saves.push(shelf.save(tabs));
     void Promise.allSettled(saves).then(() =>
       setPending((previous) => {
         const next = { ...previous };
-        for (const field of Object.keys(cloud) as (keyof typeof keys)[]) {
-          if (previous[field] === cloud[field]) delete next[field];
+        for (const field of Object.keys(patch) as (keyof typeof keys)[]) {
+          if (previous[field] === patch[field]) delete next[field];
         }
         return next;
       }),
@@ -199,8 +164,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function syncFromCloud(): Promise<AppearanceResult> {
-    const [a, b] = await Promise.all([appearance.refresh(), shelf.refresh()]);
-    if (a.isError || b.isError) return 'failed';
+    const [a, b, legacy] = await Promise.all([appearance.refresh(), shelf.refresh(), old.refetch()]);
+    if (a.isError || b.isError || legacy.isError) return 'failed';
+    if (legacy.data?.payload && Object.keys(legacy.data.payload).length) return 'applied';
     return Object.keys({ ...a.data?.values, ...b.data?.values }).some((key) =>
       Object.values<string>(keys).includes(key),
     )
@@ -221,7 +187,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         failed:
           appearance.failed ||
           shelf.failed ||
-          storageFailed ||
           shelf.conflicts.some((key) => Object.values<string>(keys).includes(key)),
       }}
     >

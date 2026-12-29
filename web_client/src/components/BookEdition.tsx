@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, checkUploadSize } from '../api/client';
-import { availableUploads, UploadTask, type Transfer } from '../api/uploadTasks';
+import { availableUploads, UploadTask, type Transfer, type UploadRecord } from '../api/uploadTasks';
 import type { CloudBook } from '../api/types';
 import { shelfPercent } from '../utils/shelf';
 import { pill, primary, ShelfDialog, shelfError } from './ShelfDialogs';
@@ -35,6 +35,7 @@ export function BookEdition({
   const task = useRef<UploadTask | undefined>(undefined);
   const [transfer, setTransfer] = useState<Transfer>();
   const [paused, setPaused] = useState(false);
+  const [pending, setPending] = useState<UploadRecord[]>([]);
   const [confirming, setConfirming] = useState(false);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<Preview>();
@@ -47,12 +48,29 @@ export function BookEdition({
 
   useEffect(() => {
     active.current = true;
+    let mounted = true;
+    void availableUploads()
+      .then((items) => {
+        if (mounted)
+          setPending(
+            items.filter(
+              (record) =>
+                record.target.purpose === 'edition' &&
+                record.target.bookKey === book.bookKey &&
+                record.target.bookVersion === book.serverSeq,
+            ),
+          );
+      })
+      .catch(() => {
+        if (mounted) setError('暂时无法核对云端的新版上传，请联网后重试。');
+      });
     return () => {
+      mounted = false;
       active.current = false;
       upload.current?.abort();
       void task.current?.discard();
     };
-  }, [book.bookKey]);
+  }, [book.bookKey, book.serverSeq]);
 
   function failed(e: unknown) {
     if (e instanceof ApiError && e.code === 'invalid_edition')
@@ -123,9 +141,9 @@ export function BookEdition({
     } catch (e) {
       if (active.current && !controller.signal.aborted) {
         if (e instanceof ApiError && e.code === 'chunk_conflict') {
-          void task.current?.discard();
+          task.current?.abandon();
           task.current = undefined;
-          setError('所选文件与已接收的内容不同。请重新选择要预览的文件。');
+          setError('所选文件与已接收的内容不同。请重新选择原文件。');
         } else failed(e);
       }
     } finally {
@@ -224,6 +242,13 @@ export function BookEdition({
           {book.hasFile ? size(book.fileSizeBytes) : '缺原件'}
         </p>
         <p>选择文件后上传到当前书库预览，10 分钟内有效。确认前不会新增书籍。</p>
+        {!file &&
+          pending.map((item) => (
+            <p key={item.id} className="text-xs">
+              云端已有 {item.fileName} · 已接收 {size(item.receivedBytes)} / {size(item.sizeBytes)}
+              {item.state === 'processing' ? ' · 正在整理' : ' · 重选原文件后可继续核对'}
+            </p>
+          ))}
         <label className={pill + ' cursor-pointer'}>
           {file ? '重新选择文件' : '选择新版文件'}
           <input
@@ -287,7 +312,7 @@ export function BookEdition({
             {preview.compatible ? (
               <>
                 <p>
-                  文件格式相同，章节或页码仍可能变化。请核对新版位置。仅复制云库已有记录，待同步修改仍留在旧书。
+                  文件格式相同，章节或页码仍可能变化。请核对新版位置。仅复制云库已确认保存的记录。
                 </p>
                 <label className="flex min-h-10 items-center gap-2">
                   <input

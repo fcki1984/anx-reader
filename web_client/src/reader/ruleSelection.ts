@@ -1,20 +1,21 @@
+import { cloudState } from '../api/cloudState';
 import { libraryStorageKey } from '../api/client';
 
 export const ruleSelectionEvent = 'anx:rule-selection';
+export const ruleSelectionChanged = (keys: string[]) => keys.some((key) => key.startsWith('["display-rule'));
 
-// As on native, only definitions travel with the library. Order and activation
-// stay local to the current library generation.
+// Definitions use the reading-data API. Selection and order belong to the same library.
 export function ruleEnabled(id: string) {
   try {
-    return localStorage.getItem(libraryStorageKey('display-rule:' + id)) === '1';
+    return cloudState.getItem(libraryStorageKey('display-rule:' + id)) === '1';
   } catch {
     return false;
   }
 }
 export function enableRule(id: string, enabled: boolean) {
   const key = libraryStorageKey('display-rule:' + id);
-  if (enabled) localStorage.setItem(key, '1');
-  else localStorage.removeItem(key);
+  if (enabled) cloudState.setItem(key, '1');
+  else cloudState.removeItem(key);
   window.dispatchEvent(new Event(ruleSelectionEvent));
 }
 
@@ -22,7 +23,7 @@ const orderKey = () => libraryStorageKey('display-rule-order');
 
 export function orderedRules<T extends { id: string }>(items: readonly T[]): T[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(orderKey()) ?? 'null');
+    const saved: unknown = JSON.parse(cloudState.getItem(orderKey()) ?? 'null');
     if (Array.isArray(saved)) {
       const byId = new Map(items.map((item) => [item.id, item]));
       const ordered: T[] = [];
@@ -36,13 +37,13 @@ export function orderedRules<T extends { id: string }>(items: readonly T[]): T[]
       return [...ordered, ...byId.values()];
     }
   } catch {
-    // Missing storage or an unreadable preference must not block reading.
+    // A malformed order does not hide any rules.
   }
   return [...items];
 }
 
 export function saveRuleOrder(ids: string[]) {
-  localStorage.setItem(orderKey(), JSON.stringify(ids));
+  cloudState.setItem(orderKey(), JSON.stringify(ids));
   window.dispatchEvent(new Event(ruleSelectionEvent));
 }
 

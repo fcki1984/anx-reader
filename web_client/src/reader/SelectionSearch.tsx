@@ -1,10 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { onReaderStateChange } from './readerState';
 import { ExternalLink } from 'lucide-react';
-import { builtInEngines, chooseEngine, chosenEngine, customEngines, searchTemplateHost } from './selectionEngines';
+import { builtInEngines, chooseEngine, chosenEngine, chosenKey, customEngines, customKey, searchTemplateHost } from './selectionEngines';
 
 export function SelectionSearch({ text, labels = true }: { text: string; labels?: boolean }) {
-  const [engines] = useState(() => [...builtInEngines, ...customEngines()]);
+  const [engines, setEngines] = useState(() => [...builtInEngines, ...customEngines()]);
   const [picked, setPicked] = useState(() => chosenEngine(engines));
+  useEffect(() => onReaderStateChange((keys) => {
+    if (!keys.includes(customKey()) && !keys.includes(chosenKey())) return;
+    const updated = [...builtInEngines, ...customEngines()];
+    setEngines(updated);
+    setPicked(chosenEngine(updated));
+  }), []);
   const engine = engines.find((e) => e.id === picked) ?? engines[0];
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 p-2 text-sm">
@@ -14,12 +21,8 @@ export function SelectionSearch({ text, labels = true }: { text: string; labels?
         value={engine.id}
         onChange={(event) => {
           const id = event.target.value;
+          chooseEngine(id);
           setPicked(id);
-          try {
-            chooseEngine(id);
-          } catch {
-            // Keep the choice for this selection.
-          }
         }}
       >
         {engines.map(({ id, name }) => (

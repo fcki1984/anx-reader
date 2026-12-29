@@ -113,7 +113,7 @@ export function SpeechVoicePicker({
                 当前 · {selected[1]} · {selected[2]}
               </option>
             )}
-            {local && value && !selected && <option value={value}>音色不可用</option>}
+            {local && value && !selected && <option value={value}>{value} · 此设备音色不可用，暂用系统默认音色</option>}
             {shown.map(([id, name, locale]) => (
               <option key={id} value={id}>
                 {name} · {locale}

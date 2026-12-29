@@ -1,25 +1,16 @@
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useState } from 'react';
-import { libraryStorageKey } from '../api/client';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { shelfHome, shelfViews } from '../utils/shelf';
 
-const widthKey = () => libraryStorageKey('bookCoverWidth');
-
-export function coverWidth() {
-  try {
-    const n = Number(localStorage.getItem(widthKey()));
-    if (n >= 80 && n <= 260 && n % 10 === 0) return n;
-  } catch {
-    // Storage may be disabled in this browser.
-  }
-  return 120;
+export function coverWidth(value?: unknown) {
+  return typeof value === 'number' && value >= 80 && value <= 260 && value % 10 === 0 ? value : 120;
 }
 
 export function ShelfAppearance() {
   const prefs = useSharedPreferences('shelf');
-  const [width, setWidth] = useState(coverWidth);
-  const [failed, setFailed] = useState(false);
+  const [draftWidth, setDraftWidth] = useState<number>();
+  const width = draftWidth ?? coverWidth(prefs.values.bookCoverWidth);
   const save = (field: string, value: unknown) =>
     void prefs.save({ [field]: value }).catch(() => {
       /* Displayed below. */
@@ -51,20 +42,18 @@ export function ShelfAppearance() {
           step={10}
           value={width}
           className="min-w-24 flex-1 accent-[var(--anx-primary)]"
+          disabled={!prefs.ready || prefs.conflicts.includes('bookCoverWidth')}
           onChange={(e) => {
-            setWidth(e.target.valueAsNumber);
-            try {
-              localStorage.setItem(widthKey(), e.target.value);
-              setFailed(false);
-            } catch {
-              setFailed(true);
-            }
+            const next = e.target.valueAsNumber;
+            setDraftWidth(next);
+            void prefs.save({ bookCoverWidth: next }).catch(() => {
+              // The shared preferences query refreshes after a failed edit.
+            }).finally(() => setDraftWidth((value) => value === next ? undefined : value));
           }}
         />
         <output>{width} px</output>
       </label>
-      <p className="text-xs opacity-75">宽度只用于本浏览器的当前书库，实际大小随可用空间调整。</p>
-      {failed && <p role="alert">浏览器无法保存宽度。</p>}
+      <p className="text-xs opacity-75">封面宽度随云库保存，实际大小随可用空间调整。</p>
       <fieldset
         disabled={!prefs.ready || prefs.saving}
         className="flex flex-wrap items-center gap-x-6 gap-y-2"

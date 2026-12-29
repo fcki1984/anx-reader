@@ -1,4 +1,5 @@
 import type { BookFileResult } from './bookFile';
+import type { EpubTap } from './readingPreferences';
 
 export interface TocItem {
   label: string;
@@ -78,7 +79,7 @@ export interface FoliateEventHandlers {
   onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }) => void;
   onSelectionEnd?: (sel: SelectionPayload) => void;
   onSelectionCleared?: () => void;
-  onClick?: (pos: { x: number; y: number }) => void;
+  onClick?: (pos: EpubTap) => void;
   onImageClick?: (base64: string) => void;
   onSearch?: (res: SearchResultPayload) => void;
   onBookmark?: (data: {
@@ -188,6 +189,9 @@ export class FoliateBridge {
       case 'onBookHistory':
         this.handlers.onBookHistory?.(data as { back: boolean; forward: boolean });
         break;
+      case 'onTtsNavigate':
+        this.narrationStop?.();
+        break;
       case 'onReadingPosition':
         this.handlers.onReadingPosition?.(data as RelocatedPayload);
         break;
@@ -229,7 +233,7 @@ export class FoliateBridge {
         this.handlers.onSelectionCleared?.();
         break;
       case 'onClick':
-        this.handlers.onClick?.(data as { x: number; y: number });
+        this.handlers.onClick?.(data as EpubTap);
         break;
       case 'onImageClick':
         this.handlers.onImageClick?.(String(data ?? ''));
@@ -263,6 +267,9 @@ export class FoliateBridge {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
     const win = this.getIframeWindow();
     if (!win) return Promise.reject(new Error('Reader iframe not ready'));
+    if (this.narrationStop &&
+        ['nextPage', 'prevPage', 'goToCfi', 'goToHref', 'goToPercent', 'back', 'forward', 'prevSection', 'nextSection'].includes(method))
+      this.narrationStop();
     const id = ++this.callSeq;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(
@@ -340,6 +347,16 @@ export class FoliateBridge {
   previousContent = (count = 3000) => this.call<string>('previousContent', count);
 
   // M4 TTS narration & sentence highlighting (zero-fork foliate-js tts.js)
+  private narrationStop?: () => void;
+  onTtsNavigate = (stop: () => void) => {
+    this.narrationStop = stop;
+    return () => { if (this.narrationStop === stop) this.narrationStop = undefined; };
+  };
+  ttsPeekNext = async (signal: AbortSignal) => {
+    const [next] = await this.ttsCollectDetails(1, false, 1);
+    if (next?.text || signal.aborted) return next?.text ?? '';
+    return (await this.call<string>('__anxTtsPreparedNext')) ?? '';
+  };
   ttsNextSection = () => this.call<string>('ttsNextSection');
   ttsPrevSection = () => this.call<string>('ttsPrevSection');
   ttsHere = () => this.call<string>('ttsHere');

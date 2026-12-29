@@ -63,6 +63,7 @@ it.each(['new', 'repair', 'same', 'duplicate'])(
       return receipt();
     });
     const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === '/api/uploads') return Response.json({ records: [] });
       if (init.method === 'PUT') {
         id = path.split('/').pop()!;
         expect(JSON.parse(String(init.body))).toEqual({

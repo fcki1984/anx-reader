@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -26,8 +27,7 @@ function fixture() {
 }
 
 afterEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
+  resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -46,23 +46,46 @@ it('checks grants at dispatch without waiting for a storage event and never seri
     await api.streamAiChat(saved, {});
     expect(calls[0].grants).toEqual(['calculator', 'bookshelf_lookup']);
     expect(calls[0]).not.toHaveProperty('verifyTools');
-    localStorage.setItem(conversation('other'), '{"allOff":true}');
-    localStorage.setItem(defaults(), '{"search_web":false}');
+    cloudState.setItem(conversation('other'), '{"allOff":true}');
+    cloudState.setItem(defaults(), '{"search_web":false}');
     await api.streamAiChat(saved, {});
-    localStorage.setItem(conversation('chat'), '{"bookshelf_lookup":false}');
+    cloudState.setItem(conversation('chat'), '{"bookshelf_lookup":false,"calculator":true}');
     await expect(api.streamAiChat(saved, {})).rejects.toThrow('权限已变化');
     await expect(api.streamAiChat({ ...saved, sessionId: 'other' }, {})).rejects.toThrow('权限已变化');
     expect(calls).toHaveLength(2);
     act(() => {
-      window.dispatchEvent(new Event('storage'));
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: cloudState.keys() }));
     });
     expect(state.options.grants).toEqual(['calculator']);
     act(() => root.render(<Reader id="other" />));
     expect(state.options.grants).toEqual([]);
     act(() => root.render(<Reader id="chat" />));
-    expect(state.options.grants).toEqual([]);
+    expect(state.options.grants).toEqual(['calculator']);
     await expect(api.streamAiChat({ messages: question, useSkills: true }, {})).rejects.toThrow('权限已变化');
     expect(calls).toHaveLength(2);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('invalidates an in-flight turn when the same conversation turns web off and back on', async () => {
+  const { root, calls } = fixture();
+  let state!: ToolPermissions;
+  function Reader() {
+    state = useToolPermissions('current', {});
+    return null;
+  }
+  try {
+    act(() => root.render(<Reader />));
+    const webSearch = 'https://search.invalid';
+    act(() => state.change({ ...state.options, webSearch }));
+    const saved = { ...state.options, sessionId: 'current', messages: question };
+    act(() => state.change({ ...state.options, webSearch: undefined }));
+    act(() => state.change({ ...state.options, webSearch }));
+    await expect(api.streamAiChat(saved, {})).rejects.toThrow('权限已变化');
+    expect(calls).toHaveLength(0);
+    expect(state.options.webSearch).toBe(webSearch);
+    expect(state.options.verifyTools?.('current')).toBe(true);
   } finally {
     act(() => root.unmount());
   }
@@ -84,7 +107,7 @@ it('cannot carry a saved or temporary grant into a new generation of the same li
   }
   try {
     await api.me();
-    localStorage.setItem(conversation('chat'), '{"calculator":true}');
+    cloudState.setItem(conversation('chat'), '{"calculator":true}');
     act(() => root.render(<Reader />));
     act(() => state.change({ ...state.options, useSkills: true }));
     const saved = { ...state.options, sessionId: 'chat', messages: question };
@@ -104,7 +127,7 @@ it('cannot carry a saved or temporary grant into a new generation of the same li
   }
 });
 
-it('keeps temporary grants across the first question and URL change only for that named session', () => {
+it('saves draft grants with the first question and restores them only for that session', () => {
   const { root } = fixture();
   let state!: ToolPermissions;
   function Reader({ id }: { id: string }) {
@@ -120,14 +143,16 @@ it('keeps temporary grants across the first question and URL change only for tha
     });
     expect(first.verifyTools?.('created')).toBe(true);
     expect(first.verifyTools?.('other')).toBe(false);
-    expect(localStorage.getItem(conversation('created'))).toBeNull();
+    expect(JSON.parse(cloudState.getItem(conversation('created'))!)).toMatchObject({ calculator: true, load_reading_skill: true });
     act(() => root.render(<Reader id="created" />));
     expect(state.options.useSkills).toBe(true);
     expect(state.options.grants).toEqual(['calculator']);
     act(() => root.render(<Reader id="other" />));
-    act(() => root.render(<Reader id="created" />));
     expect(state.options.useSkills).toBe(false);
     expect(state.options.grants).toEqual([]);
+    act(() => root.render(<Reader id="created" />));
+    expect(state.options.useSkills).toBe(true);
+    expect(state.options.grants).toEqual(['calculator']);
   } finally {
     act(() => root.unmount());
   }
@@ -150,7 +175,7 @@ it('drops the extra text model and worker on revocation without discarding the n
     expect(state.options.otherBookAgent).toBe('helper');
     expect(state.options.otherBooks?.[0].semanticModel).toBe('e5');
     for (const disabled of [true, false]) {
-      localStorage.setItem(defaults(), JSON.stringify(disabled ? { search_book: false } : {}));
+      cloudState.setItem(defaults(), JSON.stringify(disabled ? { search_book: false } : {}));
       act(() => root.render(<Reader />));
       expect(state.options.otherBooks).toEqual([{ ...book, passages: false }]);
       expect(state.options.otherBooks?.[0].semanticModel).toBeUndefined();
@@ -190,7 +215,7 @@ it.each(['passages', 'annotations'] as const)(
         expect(state.remember('new')).toBe(true);
       });
       await api.streamAiChat(payload, {});
-      localStorage.setItem(
+      cloudState.setItem(
         defaults(),
         JSON.stringify({ [field === 'annotations' ? 'search_notes' : 'search_book']: false }),
       );
@@ -222,13 +247,14 @@ it.each([
     } as CloudServicesConfig);
     vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
     const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 2, session });
-    const post = vi.spyOn(outbox, 'saveWithId').mockResolvedValue('thought-1');
-    vi.spyOn(outbox, 'pending').mockReturnValue([]);
     let release!: () => void;
     const wait = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const flush = vi.spyOn(outbox, 'flush').mockImplementation(() => wait);
+    const post = vi.spyOn(outbox, 'saveWithId').mockImplementation(async () => {
+      await wait;
+      return 'thought-1';
+    });
     const chapter = vi.fn(async () => {
       await wait;
       return 'Synthetic chapter';
@@ -286,15 +312,15 @@ it.each([
       await act(async () => {
         input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
-      expect(thought ? flush : chapter).toHaveBeenCalledOnce();
-      // The local change is already durable. Delivery of 'storage' can lag it.
-      if (permission === 'tools') localStorage.setItem(defaults(), '{"search_notes":false}');
-      else localStorage.setItem(libraryStorageKey('ai-scene-off-v1.' + permission), '1');
+      expect(thought ? post : chapter).toHaveBeenCalledOnce();
+      // Cloud state can change before delivery of the UI event.
+      if (permission === 'tools') cloudState.setItem(defaults(), '{"search_notes":false}');
+      else cloudState.setItem(libraryStorageKey('ai-scene-off-v1.' + permission), '1');
       await act(async () => {
         release();
         await wait;
       });
-      expect(target.textContent).toContain(permission === 'tools' ? '权限已变化，本次未请求模型' : '本浏览器已关闭');
+      expect(target.textContent).toContain(permission === 'tools' ? '权限已变化，本次未请求模型' : '当前云库已关闭');
       expect(calls).toEqual([]);
       if (thought) expect(post.mock.calls[0][0].body?.readerNote).toBe(text);
       else if (permission === 'chat') {

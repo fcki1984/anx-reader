@@ -72,11 +72,14 @@ void main() {
             (await http.get(url('pdf/$key/corrections'), headers: headers))
                 .body)['items']
         .single;
-    Future<http.Response> resolve(String version) => http.post(
-        url('pdf/$key/resolve/1'),
-        headers: headers,
-        body:
-            jsonEncode({'revision': version, 'data': jsonDecode(data('整合'))}));
+    Future<http.Response> resolve(String version, {String? sha}) =>
+        http.post(url('pdf/$key/resolve/1'),
+            headers: headers,
+            body: jsonEncode({
+              'revision': version,
+              'data': jsonDecode(data('整合')),
+              if (sha != null) 'sha': sha
+            }));
     await put('A', '第一条');
     await put('B', '第二条');
     final initial = await list();
@@ -86,6 +89,7 @@ void main() {
     expect((await resolve(initial['revision'])).statusCode, 409);
     final latest = await list();
     expect(latest['versions'], contains(null));
+    expect((await resolve(latest['revision'], sha: 'other')).statusCode, 409);
     expect((await resolve(latest['revision'])).statusCode, 200);
     final result = await list();
     expect(result['hasConflict'], isFalse);

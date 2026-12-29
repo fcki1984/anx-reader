@@ -1,3 +1,4 @@
+import { usedEdition } from '../api/personalMemory';
 import { notify } from '../components/Notifications';
 import { ChatAdd, ChatMore, LatestMessage } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
@@ -14,7 +15,7 @@ import { ChatReferences, useChatReferences } from '../components/ChatReferences'
 import { MessageInput } from '../components/MessageInput';
 import { ChatImage, AttachedImage, useChatImage } from '../components/ChatImage';
 import { useTurnAssistance } from '../components/TurnAssistance';
-import { preparedSummary } from '../api/compaction';
+import { consumePreparedSummary, preparedSummary } from '../api/compaction';
 import { RecalledTurns } from '../components/CompressionSettings';
 import { conversationChange, visibleMessages } from '../api/context';
 import { SessionCompression } from '../components/SessionCompression';
@@ -29,7 +30,7 @@ import { ChatBubble } from '../components/ChatBubble';
 import { ReadingTools, conversationTools } from '../components/ReadingTools';
 import { UsedMemories } from '../components/PersonalMemory';
 import { useSessionRole } from '../components/SessionRole';
-import { forgetToolPermissions, useToolPermissions } from '../components/ToolPermissions';
+import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
@@ -88,16 +89,17 @@ function BookConversation({
   const sourceEditions = useRef(new Map<string, Map<string, string>>());
   const queryClient = useQueryClient();
   const appliedSelection = useRef<string | undefined>(undefined);
-  const [scope, setScope] = useState<'current_chapter' | 'whole_book' | 'notes'>('current_chapter');
+  const [defaultScope, setScope] = useState<'current_chapter' | 'whole_book' | 'notes'>('current_chapter');
   const assistance = useTurnAssistance();
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const revision = useRef(0);
   const [sessionId, setSessionId] = useState('');
   const showCitation = (message: AiChatMessage, citation: AiCitation) => {
-    const sha = sourceEditions.current.get(JSON.stringify([sessionId, message.id]))?.get(citation.bookKey);
+    const sha = usedEdition(sessionId, message.id, citation.bookKey) ??
+      sourceEditions.current.get(JSON.stringify([sessionId, message.id]))?.get(citation.bookKey);
     setPreview({ citation, sha });
   };
-  const permissions = useToolPermissions(sessionId, { book: true, location: !!currentCfi, format });
+  const permissions = useToolPermissions(revision.current ? sessionId : '', { book: true, location: !!currentCfi, format });
   const { options, setOptions } = permissions;
   const [current, setCurrent] = useState<AiSession>();
   const [ready, setReady] = useState(false);
@@ -238,6 +240,8 @@ function BookConversation({
     queryFn: () => api.getServicesConfig(),
   });
   const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null));
+  const scope = chatModel.scope || current?.scope || defaultScope;
+  const scopeIssue = !['current_chapter', 'whole_book', 'notes'].includes(scope);
   const [compressing, setCompressing] = useState(false);
   const branches = useChatBranches(
     current,
@@ -341,6 +345,7 @@ function BookConversation({
       review ||
       role.blocked ||
       !!chatModel.issue ||
+      scopeIssue ||
       (!resend && composer.stale) ||
       !text.trim() ||
       compressing ||
@@ -452,7 +457,10 @@ function BookConversation({
       setCurrent(turn.session);
       rememberChat(bookKey, sessionId);
       revision.current = turn.seq;
-      if (checkpoint) setNotice('已使用此分支的后台摘要，历史原文已保留。');
+      if (checkpoint) {
+        consumePreparedSummary(sessionId, baseRevision);
+        setNotice('已使用此分支的后台摘要，历史原文已保留。');
+      }
       setOptions((prev) => ({
         ...prev,
         otherBooks: undefined,
@@ -468,6 +476,9 @@ function BookConversation({
           turn.session?.messages?.length === nextMessages.length ? turn.session.messages : nextMessages,
         );
       }
+      if (!baseRevision) chatModel.remember(sessionId);
+      if (!baseRevision && !permissions.remember(sessionId))
+        throw new Error('问题已保存，会话工具权限已变化，请核对后继续。');
       await api.streamAiChat(
         {
           sessionId,
@@ -482,6 +493,7 @@ function BookConversation({
           roleId,
           ...tools,
           ...chatModel.request,
+          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
           ...assistance.startTurn(),
           discussionGrant:
             (scope === 'notes' || options.searchNotes) && options.discussionGrant === bookKey
@@ -659,7 +671,6 @@ function BookConversation({
               onUpdated={applySessionUpdate}
               onRemoved={(ids) => {
                 deleteChatDrafts(ids);
-                forgetToolPermissions(ids);
                 if (ids.includes(openSession.current)) {
                   switchChat();
                   setManaging(false);
@@ -840,6 +851,7 @@ function BookConversation({
                       review ||
                       role.blocked ||
                       !!chatModel.issue ||
+                      scopeIssue ||
                       !ready ||
                       streaming ||
                       compressing ||
@@ -864,7 +876,7 @@ function BookConversation({
                           });
                           notify('已存入本书想法');
                         } catch {
-                          notify('未能存为想法。请检查浏览器存储后重试。');
+                          notify('未能存为想法。请重新连接云库后核对。');
                         }
                       }}
                       className="flex items-center gap-1 text-[11.5px] font-medium"
@@ -899,6 +911,12 @@ function BookConversation({
       )}
       {composer.alternatives(!ready || streaming, clearTemporary)}
       {view.status}
+      {scopeIssue && (
+        <p role="alert" className="px-3 py-1 text-sm">
+          {scope === 'library' ? '「全库检索」' : scope === 'general' ? '「自由对话」' : '原检索范围'}
+          在书内不可用。请在「对话参数」中重新选择检索范围，或回到全局对话继续。
+        </p>
+      )}
       {role.issue && (
         <p role="alert" className="px-3 py-1 text-sm">
           {role.issue}，请在「对话参数」中核对角色。
@@ -967,6 +985,7 @@ function BookConversation({
               review ||
               role.blocked ||
               !!chatModel.issue ||
+              scopeIssue ||
               composer.stale ||
               attachment.reading ||
               (!draft.trim() && !refs.hasItems && !attachment.image) ||
@@ -1035,6 +1054,7 @@ function BookConversation({
                     type="button"
                     data-testid={`inbook-ai-scope-${val}`}
                     onClick={() => {
+                      chatModel.chooseScope(val);
                       setScope(val);
                       setOptions((prev) => ({ ...prev, discussionGrant: undefined, replyGrant: undefined }));
                     }}

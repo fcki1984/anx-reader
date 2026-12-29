@@ -10,7 +10,7 @@ const { chromium, webkit } = await import(process.env.PLAYWRIGHT || 'playwright-
 const engine = process.env.WEBKIT ? webkit : chromium;
 const target = process.env.IMPORT_CHAT_ORIGIN;
 assert.match(target, /^http:\/\/127\.0\.0\.1:\d+$/);
-assert.ok(process.env.IMPORT_CHAT_AUTH);
+assert.ok(process.env.IMPORT_CHAT_SESSION);
 const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anx-import-chat-'));
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -24,7 +24,8 @@ import {AiPage} from '/src/pages/AiPage.tsx';
 import {InBookAiPanel} from '/src/reader/InBookAiPanel.tsx';
 import {api} from '/src/api/client.ts';
 import '/src/index.css';
-await api.me();
+import {openWebState} from '/src/api/webStateApi.ts';
+await openWebState(await api.me());
 const h=React.createElement;
 const panel = location.search==='?book' ? h(InBookAiPanel,{
   bookKey:(await api.listBooks()).books[0].bookKey,bookTitle:'合成读本',currentCfi:'pos',chapterTitle:'第一章',
@@ -44,7 +45,7 @@ try {
       port: 0,
       hmr: false,
       watch: null,
-      proxy: { '/api': { target, headers: { authorization: process.env.IMPORT_CHAT_AUTH } } },
+      proxy: { '/api': { target } },
     },
     plugins: [
       {
@@ -75,6 +76,9 @@ try {
   });
   console.log(engine.name(), browser.version());
   const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: 'block' });
+  await ctx.addCookies([{
+    name: 'anx_session', value: process.env.IMPORT_CHAT_SESSION, httpOnly: true, url: new URL(url).origin + '/',
+  }]);
   const errors = [];
   await ctx.route('**/*', (route) => {
     const loc = new URL(route.request().url());

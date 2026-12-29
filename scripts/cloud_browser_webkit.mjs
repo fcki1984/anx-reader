@@ -139,7 +139,7 @@ try {
   console.log('PASS broken entry JS, CSS and both show a working reload button');
   const book = '/api/books/' + key;
   const read = '/read/' + key;
-  let headers, prefix;
+  let headers;
   async function get(url) {
     const response = await page.request.get(url, { headers, maxRedirects: 0 });
     assert.equal(response.status(), 200, url);
@@ -178,18 +178,9 @@ try {
     const { libraryId, generation } = await get('/api/auth/me');
     assert(libraryId && generation);
     headers = { 'X-Anx-Library': libraryId, 'X-Anx-Generation': String(generation) };
-    prefix = JSON.stringify(['reading.outbox.v1', libraryId, generation]) + ':';
   }
   const pending = () =>
-    page.evaluate(
-      ([prefix, key]) =>
-        Object.keys(localStorage)
-          .filter((k) => k.startsWith(prefix))
-          .map((k) => JSON.parse(localStorage.getItem(k)))
-          .filter((p) => p.kind === 'progress' && p.key === key)
-          .map((p) => p.body.lastReadPosition),
-      [prefix, decodeURIComponent(key)],
-    );
+    page.evaluate(() => Object.keys(localStorage).filter((key) => key.includes('reading.outbox.v1')));
   const ready = async () => {
     await page.locator('[title="并排阅读"]:enabled').waitFor();
     return until('Chinese EPUB', () => page.evaluate(readingLocation));
@@ -257,41 +248,39 @@ try {
     'original page after closing the panel',
     async () => (await page.evaluate(readingLocation)) === before,
   );
+  const confirmed = (await get(book)).lastReadPosition;
   offline = true;
   await page.locator('[title="下一页 (→)"]').click();
-  const after = await until('interrupted turn and durable queue', async () => {
-    const cfi = await page.evaluate(readingLocation);
-    return cfi && cfi !== before && interrupted === cfi && (await pending()).includes(cfi) && cfi;
-  });
-  // The direct API read is independent of the page's offline route and cache.
-  assert.notEqual((await get(book)).lastReadPosition, after);
-  console.log('Offline PATCH interrupted, same CFI pending locally and absent from server', after);
-  await shot('02-pending');
+  const after = await until('interrupted turn', async () => interrupted && interrupted !== before && interrupted);
+  assert.deepEqual(await pending(), []);
+  assert.equal((await get(book)).lastReadPosition, confirmed);
+  console.log('PATCH interrupted, no durable change in the browser or on the server', after);
+  await shot('02-disconnected');
   const context = page.context();
   await page.close();
   offline = false;
   page = await context.newPage();
-  await Promise.all([
-    page.waitForResponse(
-      (r) =>
-        r.url() === base + book + '/progress' &&
-        r.ok() &&
-        r.request().method() === 'PATCH' &&
-        r.request().postDataJSON().lastReadPosition === after,
-    ),
-    page.goto(read),
-  ]);
+  const writes = [];
+  page.on('request', (r) => {
+    if (r.url() === base + book + '/progress' && r.method() === 'PATCH') writes.push(r.postDataJSON());
+  });
+  await page.goto(read);
   await ready();
+  await delay(1800);
+  assert.equal(writes.length, 0, 'a fresh page must not retry the interrupted turn');
+  assert.equal((await get(book)).lastReadPosition, confirmed);
+  await page.locator('[title="下一页 (→)"]').click();
   const visible = () =>
     page.evaluate(
       async (cfi) => (await document.querySelector('iframe').contentWindow.__anxBookmark([cfi])) === cfi,
       after,
     );
   await until(
-    'queue drained and server position visible',
-    async () =>
-      !(await pending()).length && (await get(book)).lastReadPosition === after && (await visible()),
+    'the new user turn was confirmed and the server position is visible',
+    async () => (await get(book)).lastReadPosition === after && (await visible()),
   );
+  assert.equal(writes.length, 1);
+  assert.deepEqual(await pending(), []);
   await shot('03-restored');
   await context.close();
   await login();
@@ -300,7 +289,7 @@ try {
   await until('position visible from a fresh login', visible);
   assert(await saved(), 'Reopening must preserve the unique anchored thought');
   await shot('04-fresh-login');
-  console.log('PASS interrupted progress, reopened, acknowledged and visible after fresh login', after);
+  console.log('PASS interrupted progress discarded, explicit page turn acknowledged and visible after fresh login', after);
   await page.goto('/read/' + cbz);
   await page.waitForFunction(comicVisible, [1, 320]);
   await page.locator('[title="下一页"]').click();

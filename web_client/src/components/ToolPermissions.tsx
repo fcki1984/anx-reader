@@ -1,6 +1,15 @@
-import { useState, useSyncExternalStore, type SetStateAction } from 'react';
+import { sessionsRemoved } from '../api/sessionChoice';
+import { cloudState } from '../api/cloudState';
+import { useMemo, useState, useSyncExternalStore, type SetStateAction } from 'react';
 import { libraryStorageKey } from '../api/client';
 import type { TurnOptions } from './ReadingTools';
+
+// A new choice starts a separate search trail, even after reselecting
+// the same agent. getRandomValues is available on plain LAN HTTP as well.
+export const freshTrail = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  );
 
 type Scope = 'book' | 'location' | 'epub';
 export type Grant = [string, string, Scope?, string?];
@@ -34,26 +43,29 @@ export const otherTools: Grant[] = [
   ['search_book', '书内搜索', 'book'],
   ['search_notes', '搜索笔记', 'book', '想法和 AI 回复均需逐轮授权。'],
   ['load_reading_skill', '阅读技能', undefined, '按任务加载方法，不会增加其他权限。'],
-  ['search_web', '联网搜索', undefined, '需要可用的联网搜索子代理，并在当前窗口授权。'],
+  ['search_web', '联网搜索', undefined, '需要可用的联网搜索子代理，并在相应对话授权。'],
 ];
 const catalog = [...lookupTools, ...proposalTools, ...otherTools];
 const toolIds = [...catalog.map(([id]) => id), 'allOff'];
+const trackedChoices = [...toolIds, 'auto_memory'];
 const special = ['load_reading_skill', 'search_book', 'search_notes', 'search_web'];
 const defaultsKey = () => libraryStorageKey('tool-defaults-v1');
 const chatKey = (id: string) => libraryStorageKey('chat-tools-v1.' + id);
 const changed = 'anx:tools-changed';
 function subscribe(notify: () => void) {
-  window.addEventListener('storage', notify);
+  window.addEventListener('anx:cloud-state', notify);
   window.addEventListener(changed, notify);
+  window.addEventListener(sessionsRemoved, notify);
   return () => {
-    window.removeEventListener('storage', notify);
+    window.removeEventListener('anx:cloud-state', notify);
     window.removeEventListener(changed, notify);
+    window.removeEventListener(sessionsRemoved, notify);
   };
 }
 type Choices = Record<string, boolean>;
 function snapshot(key: string) {
   try {
-    return localStorage.getItem(key) ?? '{}';
+    return cloudState.getItem(key) ?? '{}';
   } catch {
     return '';
   }
@@ -72,37 +84,66 @@ function parse(value: string): Choices {
     return { allOff: true };
   }
 }
-// A tab can revoke a temporary grant even when the saved choice was
-// already "off". Keep only per-tool change stamps, never the temporary grants.
-function stamps(raw: string): Record<string, string> {
+// Keep only settings that apply to future turns of this conversation.
+// Selected material and search trails are never part of these defaults.
+const selections = [
+  'webSearch',
+  'webAgent',
+  'bookAgent',
+  'semanticModel',
+  'memoryAgent',
+  'memoryEffort',
+  'skillIds',
+] as const;
+type Selection = Pick<TurnOptions, (typeof selections)[number]>;
+function selection(raw: string): Selection {
   try {
-    const values = JSON.parse(raw)?.changes;
+    const data = JSON.parse(raw);
     return Object.fromEntries(
-      toolIds.filter((id) => typeof values?.[id] === 'string').map((id) => [id, values[id]]),
+      selections.flatMap((id) => {
+        const value = data?.[id];
+        const valid =
+          id === 'skillIds'
+            ? Array.isArray(value) && value.every((skill) => typeof skill === 'string')
+            : typeof value === 'string' && value.length > 0;
+        return valid ? [[id, value]] : [];
+      }),
     );
   } catch {
     return {};
   }
 }
-function persist(key: string, value: Choices, denied: string[] = []) {
+function changedSelections(a: Selection, b: Selection) {
+  const keys: string[] = [];
+  if (a.webSearch !== b.webSearch || a.webAgent !== b.webAgent) keys.push('search_web');
+  if (a.bookAgent !== b.bookAgent || a.semanticModel !== b.semanticModel) keys.push('search_book');
+  if (JSON.stringify(a.skillIds) !== JSON.stringify(b.skillIds)) keys.push('load_reading_skill');
+  if (a.memoryAgent !== b.memoryAgent || a.memoryEffort !== b.memoryEffort) keys.push('auto_memory');
+  return keys;
+}
+// Revoking then restoring a tool must still invalidate a pending request.
+function stamps(raw: string): Record<string, string> {
+  try {
+    const values = JSON.parse(raw)?.changes;
+    return Object.fromEntries(
+      trackedChoices.filter((id) => typeof values?.[id] === 'string').map((id) => [id, values[id]]),
+    );
+  } catch {
+    return {};
+  }
+}
+function persist(key: string, value: Choices, settings: Selection = {}) {
   const raw = snapshot(key);
   const before = parse(raw);
   const changes = stamps(raw);
   const stamp = Date.now() + '-' + Math.random();
-  for (const id of toolIds) if (before[id] !== value[id] || denied.includes(id)) changes[id] = stamp;
-  const next = Object.keys(changes).length ? JSON.stringify({ ...value, changes }) : JSON.stringify(value);
-  if (next === '{}') localStorage.removeItem(key);
-  else localStorage.setItem(key, next);
+  for (const id of toolIds) if (before[id] !== value[id]) changes[id] = stamp;
+  for (const id of changedSelections(selection(raw), settings)) changes[id] = stamp;
+  const next = JSON.stringify({ ...value, ...settings, ...(Object.keys(changes).length ? { changes } : {}) });
+  if (next === '{}') cloudState.removeItem(key);
+  else cloudState.setItem(key, next);
   window.dispatchEvent(new Event(changed));
   return next;
-}
-export function forgetToolPermissions(ids: string[]) {
-  try {
-    for (const id of ids) localStorage.removeItem(chatKey(id));
-    window.dispatchEvent(new Event(changed));
-  } catch {
-    // Deleting an already removed conversation must still finish.
-  }
 }
 export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
   const key = defaultsKey();
@@ -115,17 +156,17 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
       persist(key, next);
       setProblem('');
     } catch {
-      setProblem('未保存，请检查站点存储或刷新后重试。');
+      setProblem('未保存，请重新连接云库后核对。');
     }
   };
   return (
     <div className="space-y-3 text-sm">
-      <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前浏览器</h3>
+      <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前云库</h3>
       <p>
         仅当前书库。「默认开启」适用于跟随设置的对话，「禁用」会阻止所有会话使用该项。想法讨论仍须单独勾选。
       </p>
       <p>工具查询结果会发给对话模型。修改需再次确认，联网、附带记忆和讨论内容另行授权。</p>
-      {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请检查站点存储后重置。</p>}
+      {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请刷新云库后核对。</p>}
       {(skills
         ? ([['技能', otherTools.filter(([id]) => id === 'load_reading_skill')]] as const)
         : ([
@@ -214,7 +255,10 @@ function changedTools(before: Source, after: Source) {
       b = parse(after[k]);
     const old = stamps(before[k]),
       current = stamps(after[k]);
-    for (const id of toolIds) if (a[id] !== b[id] || old[id] !== current[id]) revoked.add(id);
+    for (const id of trackedChoices) if (a[id] !== b[id] || old[id] !== current[id]) revoked.add(id);
+  }
+  if (before.saved !== after.saved) {
+    for (const id of changedSelections(selection(before.saved), selection(after.saved))) revoked.add(id);
   }
   const all = before.key !== after.key || revoked.has('allOff');
   return (id: string) => all || revoked.has(id);
@@ -225,7 +269,10 @@ function restrict(options: TurnOptions, revoked: (id: string) => boolean): TurnO
     ...options,
     ...(revoked('search_web') && { webSearch: undefined, webTrail: undefined, webAgent: undefined }),
     ...(revoked('search_book') && {
-      semanticModel: undefined, bookAgent: undefined, bookTrail: undefined, otherBookAgent: undefined,
+      semanticModel: undefined,
+      bookAgent: undefined,
+      bookTrail: undefined,
+      otherBookAgent: undefined,
     }),
     ...(revoked('search_notes') && { replyGrant: undefined, discussionGrant: undefined }),
     ...(revoked('personal_memory') && { additionalMemories: undefined }),
@@ -240,34 +287,36 @@ function restrict(options: TurnOptions, revoked: (id: string) => boolean): TurnO
   };
 }
 
-// Authorization is local to this library and conversation. Transient data
-// (web grants, active agents, memories, thought grants) is never written to storage.
+// Draft choices are bound only after the server creates the first question.
+// A thought has no conversation ID and never inherits a chat's permissions.
 export function useToolPermissions(session: string, context: Context) {
-  const [draft, setDraft] = useState<Choices>({});
+  const [draft, setDraft] = useState<{ choices: Choices; settings: Selection }>({
+    choices: {},
+    settings: {},
+  });
   const [error, setError] = useState('');
   const key = chatKey(session);
-  const browser = useSyncExternalStore(subscribe, () => snapshot(defaultsKey()));
-  const defaults = parse(browser);
+  const shared = useSyncExternalStore(subscribe, () => snapshot(defaultsKey()));
+  const defaults = parse(shared);
   const saved = useSyncExternalStore(subscribe, () => (session ? snapshot(key) : '{}'));
-  const source = { key, defaults: browser, saved };
+  const source = { key, defaults: shared, saved };
   const [seen, setSeen] = useState(source);
   const [handoff, setHandoff] = useState<Source>();
-  const [temporary, setTemporary] = useState<Choices>({});
   const [transient, setTransient] = useState<TurnOptions>({});
-  if (seen.key !== key || seen.defaults !== browser || seen.saved !== saved) {
+  if (seen.key !== key || seen.defaults !== shared || seen.saved !== saved) {
     // Saving a new question and moving to its URL may render separately.
     // Only that exact, newly saved session inherits this window's choices.
     const previous = handoff?.key === key ? handoff : seen;
     const revoked = changedTools(previous, source);
     setSeen(source);
-    setTemporary(Object.fromEntries(Object.entries(temporary).filter(([id]) => !revoked(id))));
     setTransient(previous.key === key ? restrict(transient, revoked) : {});
     if (seen.key !== key) {
-      setDraft({});
+      setDraft({ choices: {}, settings: {} });
       setHandoff(undefined);
     }
   }
-  const overrides = session ? parse(saved) : draft;
+  const overrides = session ? parse(saved) : draft.choices;
+  const settings = session ? selection(saved) : draft.settings;
   const allOff = !!(defaults.allOff || overrides.allOff);
   const blocked = (id: string) => !!defaults.allOff || defaults[id] === false;
   const available = catalog.filter(
@@ -280,14 +329,27 @@ export function useToolPermissions(session: string, context: Context) {
     available.filter(
       ([id]) =>
         !choices.allOff &&
-        (id === 'search_web' ? transient.webSearch : (choices[id] ?? (!context.thought && defaults[id]))),
+        (id === 'search_web' ? settings.webSearch : (choices[id] ?? (!context.thought && defaults[id]))),
     );
-  const ids = resolve({ ...overrides, ...temporary }).map(([id]) => id);
+  const ids = resolve(overrides).map(([id]) => id);
+  const bookEnabled = ids.includes('search_book');
+  const webEnabled = ids.includes('search_web');
+  // A restored grant is valid for this session. Search history itself is
+  // short-lived, and must not resume a previous visit's agent conversation.
+  const bookTrail = useMemo(
+    () => (bookEnabled ? freshTrail() : undefined),
+    [key, bookEnabled, settings.bookAgent],
+  );
+  const webTrail = useMemo(
+    () => (webEnabled ? freshTrail() : undefined),
+    [key, webEnabled, settings.webSearch, settings.webAgent],
+  );
   // The very first global turn gets its session ID only after saving the
   // question. Only remember() below can bind this draft to that new ID.
   let destination = source;
   const options: TurnOptions = {
     ...transient,
+    ...settings,
     ...(allOff || context.thought || blocked('search_book') ? { otherBookAgent: undefined } : {}),
     otherBooks:
       allOff || context.thought
@@ -302,11 +364,13 @@ export function useToolPermissions(session: string, context: Context) {
             .filter((book) => book.passages || book.annotations),
     grants: ids.filter((id) => !special.includes(id)),
     useSkills: ids.includes('load_reading_skill'),
-    searchBook: ids.includes('search_book'),
+    searchBook: bookEnabled,
     searchNotes: ids.includes('search_notes'),
-    ...(ids.includes('search_web') ? {} : { webSearch: undefined, webTrail: undefined }),
-    ...(ids.includes('search_book')
-      ? {}
+    ...(webEnabled
+      ? { webTrail: transient.webTrail ?? webTrail }
+      : { webSearch: undefined, webTrail: undefined }),
+    ...(bookEnabled
+      ? { bookTrail: transient.bookTrail ?? bookTrail }
       : { semanticModel: undefined, bookAgent: undefined, bookTrail: undefined }),
     ...(ids.includes('personal_memory') ? {} : { additionalMemories: undefined }),
     verifyTools: (id) => {
@@ -318,6 +382,7 @@ export function useToolPermissions(session: string, context: Context) {
       });
       return (
         !ids.some(revoked) &&
+        !revoked('auto_memory') &&
         !options.otherBooks?.some(
           (book) =>
             (book.passages && revoked('search_book')) || (book.annotations && revoked('search_notes')),
@@ -325,14 +390,14 @@ export function useToolPermissions(session: string, context: Context) {
       );
     },
   };
-  const remember = (id: string, value = overrides, denied: string[] = []) => {
+  const remember = (id: string, value = overrides, selected = settings) => {
     try {
-      if (chatKey(session) !== key || snapshot(defaultsKey()) !== browser) throw Error();
-      if (!id) setDraft(value);
+      if (chatKey(session) !== key || snapshot(defaultsKey()) !== shared) throw Error();
+      if (!id) setDraft({ choices: value, settings: selected });
       else {
         const target = chatKey(id);
         if (snapshot(target) !== (id === session ? saved : '{}')) throw Error();
-        const next = { ...source, key: target, saved: persist(target, value, denied) };
+        const next = { ...source, key: target, saved: persist(target, value, selected) };
         if (!session) {
           destination = next;
           setHandoff(next);
@@ -341,34 +406,34 @@ export function useToolPermissions(session: string, context: Context) {
       setError('');
       return true;
     } catch {
-      setError('对话权限未保存，请检查站点存储并重试。');
+      setError('对话权限未保存，请重新连接云库后核对。');
       return false;
     }
   };
   const change = (next: TurnOptions) => {
     const choices = { ...overrides };
-    const active = { ...temporary };
-    const denied: string[] = [];
+    const selected = { ...settings };
+    let modified = false;
     for (const [id] of available) {
-      if (isChecked(id, options) === isChecked(id, next)) continue;
-      if (isChecked(id, next)) {
-        if (id !== 'search_web') active[id] = true;
-      } else {
-        delete active[id];
-        choices[id] = false;
-        denied.push(id);
+      if (id === 'search_web' || isChecked(id, options) === isChecked(id, next)) continue;
+      choices[id] = isChecked(id, next);
+      modified = true;
+    }
+    const turn = { ...next };
+    delete turn.verifyTools;
+    for (const id of selections) {
+      if (next[id] !== options[id]) {
+        Object.assign(selected, { [id]: next[id] });
+        modified = true;
       }
+      delete turn[id];
     }
-    if (!denied.length || remember(session, choices, denied)) {
-      setTemporary(active);
-      setTransient({ ...next, verifyTools: undefined });
-    }
+    if (!modified || remember(session, choices, selected)) setTransient(turn);
   };
   const setOptions = (next: SetStateAction<TurnOptions>) => {
     if (typeof next !== 'function' && !Object.keys(next).length) {
-      setDraft({});
+      setDraft({ choices: {}, settings: {} });
       setHandoff(undefined);
-      setTemporary({});
     }
     setTransient(next);
   };
@@ -384,38 +449,20 @@ export function useToolPermissions(session: string, context: Context) {
             if (e.target.checked) delete next.allOff;
             else next.allOff = true;
             if (remember(session, next)) {
-              setTemporary({});
-              setTransient((prev) => ({
-                memory: prev.memory,
-                memoryAgent: prev.memoryAgent,
-                memoryEffort: prev.memoryEffort,
-              }));
+              setTransient((prev) => ({ memory: prev.memory }));
             }
           }}
         />
         本对话使用工具与技能
       </label>
       <small>
-        临时授权只在此窗口的当前对话生效。已保存的限制持续有效。子代理模型可跟随默认，联网需另行授权。另选书籍和附带材料不会保存。
+        工具和联网选择随本对话保存。云库禁用的工具始终不可用。另选书籍、附带记忆和讨论授权只用于本轮。
+        关闭工具后，所选检索范围仍会附带相应资料。
       </small>
-      {!!Object.keys(temporary).length && !allOff && (
-        <button
-          type="button"
-          className="justify-self-start rounded-lg border px-2 py-1"
-          onClick={() => {
-            const grants = available.filter(([id]) => temporary[id]);
-            const names = grants.map(([, name]) => name);
-            if (
-              window.confirm('在此浏览器重新打开本对话时，继续允许以下工具？\n' + names.join('、')) &&
-              remember(session, { ...overrides, ...Object.fromEntries(grants.map(([id]) => [id, true])) })
-            )
-              setTemporary({});
-          }}
-        >
-          记住本对话工具选择
-        </button>
-      )}
-      {!!(Object.keys(overrides).length || Object.keys(temporary).length) && (
+      {!!(
+        Object.keys(overrides).length ||
+        selections.some((id) => !id.startsWith('memory') && settings[id] !== undefined)
+      ) && (
         <button
           type="button"
           className="justify-self-start rounded-lg border px-2 py-1"
@@ -425,21 +472,16 @@ export function useToolPermissions(session: string, context: Context) {
               .map(([, name]) => name);
             if (
               window.confirm(
-                '清除本对话的工具选择，恢复跟随浏览器设置。\n恢复后可用的工具\n' + (names.join('、') || '无'),
+                '清除本对话的工具选择，恢复跟随云库设置。\n恢复后可用的工具\n' + (names.join('、') || '无'),
               )
             ) {
-              if (remember(session, {})) {
-                setTemporary({});
-                setTransient((prev) => ({
-                  memory: prev.memory,
-                  memoryAgent: prev.memoryAgent,
-                  memoryEffort: prev.memoryEffort,
-                }));
-              }
+              const { memoryAgent, memoryEffort } = settings;
+              if (remember(session, {}, { memoryAgent, memoryEffort }))
+                setTransient((prev) => ({ memory: prev.memory }));
             }
           }}
         >
-          恢复跟随浏览器设置
+          恢复跟随云库设置
         </button>
       )}
       {error && <p role="alert">{error}</p>}

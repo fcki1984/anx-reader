@@ -317,6 +317,12 @@ try {
   assert.equal(saved.messages[1].content, '工具后的公开回答');
   console.log('PASS concurrent edit preserved with local input retained');
   await page.goto(url + 'ai?session=' + saved.id);
+  if (saved.scope === 'current_chapter') {
+    await page.getByText('「本章」需要书内的阅读位置。', { exact: false }).waitFor();
+    await page.locator('summary[aria-label="对话参数"]').click();
+    await page.getByTestId('ai-scope-select').selectOption('general');
+    await page.locator('summary[aria-label="对话参数"]').click();
+  }
   await answer.waitFor();
   await tools.locator('summary').click();
   assert.match(await tools.innerText(), /752\+159 = 911/);

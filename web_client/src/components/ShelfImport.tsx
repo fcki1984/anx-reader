@@ -56,12 +56,16 @@ export function useShelfImport(
   const client = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState(true);
+  const [lookup, setLookup] = useState<'idle' | 'checking' | 'checked'>('idle');
   const report = useImportReport('shelf');
   const queue = shelfImports(client, (value) => finishImportReport(client, 'shelf', value), shelfError);
-  const { rows, batch, speed, summary } = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const { rows, batch, speed, summary, lookupError } = useSyncExternalStore(
+    queue.subscribe,
+    queue.getSnapshot,
+  );
   const current = rows.filter((row) => row.batch === batch && batch > 0);
   const failures = rows.filter((row) => row.phase === 'failed');
-  const retryable = failures.filter((row) => !row.folderChanged);
+  const retryable = failures.filter((row) => !row.folderChanged && row.file);
   const pending = rows.filter((row) => row.phase === 'select');
   const active = current.filter(inProgress);
   const transmitting = current.filter(canPause);
@@ -74,6 +78,12 @@ export function useShelfImport(
   const ready = current.filter((row) => row.phase === 'imported' || row.phase === 'repaired').length;
   const percent = total ? Math.floor((100 * sent) / total) : 0;
   const destinations = new Set(current.map((row) => shelfViews[row.view] + ' · ' + row.folder));
+
+  async function checkUploads() {
+    setLookup('checking');
+    await queue.refreshUploads();
+    setLookup('checked');
+  }
 
   function upload(
     input: FileList,
@@ -222,10 +232,7 @@ export function useShelfImport(
             )}
           </div>
           <p className="text-xs opacity-75">
-            切换页面后可回书架查看。
-            {current.some((row) => row.task?.persisted === false)
-              ? '当前浏览器无法保存续传信息，请保持此标签页打开。'
-              : '刷新或关闭后需要重新选择原文件，大文件可续传。'}
+            切换页面后可回书架查看。大文件的已收分块在云端保留 24 小时，换浏览器后需重新选择原文件。
             {!!processing.length && '已发送的文件将继续整理。'}
           </p>
         </section>
@@ -248,20 +255,45 @@ export function useShelfImport(
           </button>
         </section>
       )}
+      {lookupError && (
+        <section className="anx-panel mb-3 flex flex-wrap items-center gap-2 p-3" role="alert">
+          {lookupError}
+          <button className={pill} disabled={lookup === 'checking'} onClick={() => void checkUploads()}>
+            重新核对
+          </button>
+        </section>
+      )}
       {!!pending.length && (
         <section className="anx-panel mb-3 space-y-2 p-3" aria-label="待续传清单">
-          <strong>有 {pending.length} 本待续传</strong>
-          <p className="text-xs">重新选择原文件，核对已接收的内容后继续。过期后需要重新上传。</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <strong>云端有 {pending.length} 本待处理</strong>
+            <button className={pill} disabled={lookup === 'checking'} onClick={() => void checkUploads()}>
+              核对云端任务
+            </button>
+            {report.cloudResults}
+          </div>
+          <p className="text-xs">重新选择原文件后会核对已收分块，只上传缺少的部分。过期后需要重新上传。</p>
           <ol className="max-h-64 overflow-auto text-xs [overflow-wrap:anywhere]">
             {pending.map((row) => (
               <li key={row.id} className="flex flex-wrap items-center gap-2 py-1">
                 <span className="min-w-0 flex-1">
                   {row.name} · {shelfViews[row.view]} / {row.folder}
+                  <span className="block opacity-75">
+                    已接收 {fileAmount(row.received)} / {fileAmount(row.size)}
+                    {row.task?.record.state === 'processing' && ' · 正在整理，请稍后核对结果'}
+                    {row.task?.record.state === 'blocked' && ' · 云端保存中断'}
+                    {row.task?.record.expiresAtMs &&
+                      ' · ' + new Date(row.task.record.expiresAtMs).toLocaleString() + ' 到期'}
+                  </span>
                 </span>
-                {choose(row, (file) => queue.retry([row], file))}
-                <button className={pill} onClick={() => queue.cancel([row])}>
-                  取消
-                </button>
+                {row.task?.record.state !== 'processing' && (
+                  <>
+                    {choose(row, (file) => queue.retry([row], file))}
+                    <button className={pill} onClick={() => queue.cancel([row])}>
+                      取消云端任务
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ol>
@@ -293,13 +325,15 @@ export function useShelfImport(
                 {item.name} · {shelfViews[item.view]} / {item.folder} · {item.reason}
                 {!item.folderChanged && (
                   <div className="mt-1 flex flex-wrap gap-2">
-                    <button
-                      className={pill}
-                      aria-label={'重试 ' + item.name}
-                      onClick={() => queue.retry([item])}
-                    >
-                      重试这本
-                    </button>
+                    {item.file && (
+                      <button
+                        className={pill}
+                        aria-label={'重试 ' + item.name}
+                        onClick={() => queue.retry([item])}
+                      >
+                        重试这本
+                      </button>
+                    )}
                     {choose(item, (file) => queue.retry([item], file))}
                     <button
                       className={pill}
@@ -317,5 +351,18 @@ export function useShelfImport(
       )}
     </>
   );
-  return { button, panel, upload, busy: disabled, results: report.results };
+  const results = (
+    <>
+      {report.results}
+      <button className={pill} disabled={lookup === 'checking'} onClick={() => void checkUploads()}>
+        {lookup === 'checking' ? '正在核对…' : '核对云端上传任务'}
+      </button>
+      {lookup === 'checked' && !lookupError && !pending.length && !active.length && (
+        <span className="self-center text-xs opacity-80" role="status">
+          暂无其他待处理的书架上传
+        </span>
+      )}
+    </>
+  );
+  return { button, panel, upload, busy: disabled, results };
 }

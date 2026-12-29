@@ -7,11 +7,13 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import { epub, makeEpub } from './cloud_browser_epub_fixture.mjs';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 const playwright = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const driver = (playwright.default ?? playwright)[engine];
 const evidence = process.env.EVIDENCE;
 const translation = makeEpub('Wave');
+const taps = process.env.EPUB_TAPS ? await import('./cloud_browser_epub_taps.mjs') : null;
 const ruleCheck = process.env.REFERENCE_RULES ? await import('./cloud_browser_epub_rule_refresh.mjs') : null;
 let pdf;
 if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
@@ -47,6 +49,7 @@ try {
   console.log(engine, browser.version());
   for (const [width, height] of [
     [1280, 800],
+    ...(taps ? [[960, 720]] : []),
     [390, 844],
   ]) {
     const books = ['main', 'other'].map((bookKey, i) => ({
@@ -63,15 +66,20 @@ try {
     }));
     if (pdf) books.push({ ...books[0], bookKey: 'pdf', format: 'pdf', title: '引文图册',
       filePath: 'cited.pdf', fileSha256: 'test-pdf' });
+    const mockState = createMockState();
     const notes = [];
     const opened = [];
     const testPrefs = process.env.READER_PREFS ? await import('./cloud_browser_reading_prefs.mjs') : null;
-    const values = testPrefs?.nativeSettings() ?? {};
+    const values = testPrefs?.nativeSettings() ?? taps?.settings(width) ?? {};
     const patches = [];
     let seq = 0;
     const writes = [],
       errors = [];
-    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: testPrefs ? 'no-preference' : 'reduce' });
+    const page = await browser.newPage({
+      viewport: { width, height },
+      reducedMotion: testPrefs ? 'no-preference' : 'reduce',
+      hasTouch: !!taps && width === 390,
+    });
     page.setDefaultTimeout(12000);
     page.on('pageerror', (e) => {
       errors.push(e.message);
@@ -88,13 +96,14 @@ try {
         path = url.pathname;
       if (url.origin !== origin) return route.abort();
       if (!path.startsWith('/api/')) return route.continue();
+      if (path === '/api/web/state') return mockState(route);
       if (path.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
       if (path.endsWith('.epub')) {
         assert.equal(url.searchParams.get('libraryId'), 'demo');
         assert.equal(url.searchParams.get('generation'), '1');
         return route.fulfill({
           contentType: 'application/epub+zip',
-          body: path.endsWith('/other.epub') ? translation : ruleCheck?.pairedBook ?? epub,
+          body: path.endsWith('/other.epub') ? translation : ruleCheck?.pairedBook ?? taps?.book ?? epub,
         });
       }
       if (path === '/api/auth/me')
@@ -111,13 +120,20 @@ try {
       if (path === '/api/books') return route.fulfill({ json: { books } });
       if (path === '/api/notes') return route.fulfill({ json: { notes } });
       if (path.startsWith('/api/notes/')) {
-        const key = path.split('/').pop();
+        const removeMark = path.endsWith('/remove-mark');
+        const key = path.split('/').at(removeMark ? -2 : -1);
         const n = notes.find((n) => n.noteKey === key);
         assert(n);
-        if (req.method() === 'DELETE') {
+        if (removeMark || req.method() === 'DELETE') {
+          if (removeMark) {
+            assert.equal(req.method(), 'POST');
+            assert(!n.readerNote);
+            assert.equal(req.headers()['x-anx-base-seq'], String(n.serverSeq));
+          }
           notes.splice(notes.indexOf(n), 1);
-          n.isDeleted = true;
-        } else Object.assign(n, req.postDataJSON());
+          return route.fulfill({ json: { ok: true, noteKey: key, seq: ++seq } });
+        }
+        Object.assign(n, req.postDataJSON());
         n.serverSeq = ++seq;
         return route.fulfill({ json: n });
       }
@@ -127,6 +143,10 @@ try {
         if (path === base + '/opened') {
           opened.push(book.bookKey);
           return route.fulfill({ json: { lastReadAtIso: req.postDataJSON().readAt } });
+        }
+        if (path === base + '/reading-time') {
+          book.totalReadingSeconds = (book.totalReadingSeconds || 0) + req.postDataJSON().deltaSeconds;
+          return route.fulfill({ json: { ok: true, seq: ++seq, totalReadingSeconds: book.totalReadingSeconds } });
         }
         if (path === base + '/notes') {
           if (req.method() === 'GET')
@@ -218,6 +238,12 @@ try {
     try {
       await page.goto(origin + '/read/main');
       await ready(0);
+      if (taps) {
+        await taps.check({ page, choose, click, shot, notes, writes, width, cfi });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS');
+        continue;
+      }
       if (ruleCheck) {
         console.log(width, 'isolated Vite', origin);
         await ruleCheck.checkRuleRefresh({ page, ready, choose, click, shot, writes, width, cfi, turn, visible });
@@ -457,7 +483,7 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
   await click('参考高亮 · 暖阳黄');
   await mirrored('highlight', '#FFEB3B');
   await clickMark(1);
-  await button('删除标注').click();
+  await button('移除标注').click();
   await mirrored();
   await select(1);
   await button('更多').click();
@@ -469,7 +495,7 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
   await click('划线改色 · 暖阳黄');
   await mirrored('underline', '#FFEB3B');
   assert.equal(notes.length, 1);
-  await button('删除划线').click();
+  await button('移除划线').click();
   await mirrored();
   await button('关闭想法面板').click();
   assert.equal(notes.length, 0);
@@ -499,7 +525,7 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
       await page.getByText('出处 · ' + title + ' · Second').waitFor();
     }
     await button('发送想法').click();
-    await page.getByText('核对' + i, { exact: true }).waitFor();
+    await page.locator('[data-thread-note]').getByText('核对' + i, { exact: true }).waitFor();
     await delay(250);
     const note = notes.find((n) => n.readerNote === '核对' + i);
     assert.equal(JSON.parse(note.referenceJson).bookKey, books[i].bookKey);
@@ -565,13 +591,15 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
   console.log(
     'PASS mark mirroring in both directions, staged references, draft, same/other source preview, version guard',
   );
-  await page.evaluate(() => {
-    for (const key of Object.keys(localStorage))
-      if (key.includes('epub-reference:')) localStorage.removeItem(key);
+  await page.evaluate(async () => {
+    const { cloudState } = await import('/src/api/cloudState.ts');
+    for (const key of cloudState.keys())
+      if (key.includes('epub-reference:')) cloudState.removeItem(key);
+    await cloudState.flush();
   });
 }
 
-// REFERENCE_CLOCK=1 exercises the real Foliate frame and reading outbox.
+// REFERENCE_CLOCK=1 exercises the real Foliate frame and confirmed reading time.
 // Advance only the shell's elapsed time. The iframe and timers stay live.
 async function checkClock({ page, choose, cfi, writes, books, width }) {
   await choose(true);
@@ -607,10 +635,11 @@ async function checkClock({ page, choose, cfi, writes, books, width }) {
   const turn = async () => {
     const before = await cfi(1);
     await page.keyboard.press('ArrowRight');
-    await page.waitForFunction((before) => {
-      const cursor = Object.keys(localStorage).find((key) => key.includes('epub-reference:'));
+    await page.waitForFunction(async (before) => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      const cursor = cloudState.keys().find((key) => key.includes('epub-reference:'));
       const cfi = document.querySelectorAll('iframe')[1].contentWindow.reader.view.lastLocation.cfi;
-      return cfi !== before && localStorage.getItem(cursor) === cfi;
+      return cfi !== before && cloudState.getItem(cursor) === cfi;
     }, before);
   };
   for (let minute = 1; minute <= 4; minute++) {

@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -52,7 +53,7 @@ const config: CloudServicesConfig = {
 };
 
 afterEach(() => {
-  localStorage.clear();
+  resetCloudState();
   document.body.replaceChildren();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -279,6 +280,7 @@ it('uses no recent choice as a grant and keeps direct lookup explicit', async ()
     await choose(input, '跟随默认');
     expect(input.value).toBe('');
     expect(localStorage.length).toBe(0);
+    expect(cloudState.keys()).toEqual([]);
     expect(conversationTools({ searchBook: true }, config)).toContain('未配置');
     expect(conversationTools({ searchBook: true, bookAgent: 'direct' }, config)).toMatchObject({
       searchBook: true,

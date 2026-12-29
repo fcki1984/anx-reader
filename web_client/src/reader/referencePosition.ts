@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { libraryStorageKey } from '../api/client';
 import type { CloudBook } from '../api/types';
 
@@ -16,27 +17,26 @@ export function sameEdition(original: CloudBook, current: CloudBook) {
 
 // Bind to the library at mount so a late frame message cannot move a different library's cursor.
 export function referencePosition(book: CloudBook) {
-  const key = libraryStorageKey(
-    'epub-reference:' + JSON.stringify([book.bookKey, book.filePath, book.fileSha256]),
-  );
+  const name = 'epub-reference:' + JSON.stringify([book.bookKey, book.filePath, book.fileSha256]);
+  const key = libraryStorageKey(name);
   const valid = (cfi?: string | null) => cfi?.startsWith('epubcfi(') && cfi.endsWith(')');
   return {
     key,
     read(fallback: string) {
       try {
-        const cfi = localStorage.getItem(key);
+        const cfi = book.fileSha256 && cloudState.getItem(key);
         if (cfi && valid(cfi)) return cfi;
       } catch {
-        // The reference can still be opened when site storage is disabled.
+        // The formal position is only a starting point for the reference pane.
       }
       return valid(fallback) ? fallback : '';
     },
     save(cfi: string) {
-      if (!valid(cfi)) return;
+      if (!book.fileSha256 || !valid(cfi) || libraryStorageKey(name) !== key) return;
       try {
-        localStorage.setItem(key, cfi);
+        cloudState.setItem(key, cfi);
       } catch {
-        // Never fall back to writing the normal progress queue.
+        // A failed reference update must never change formal reading progress.
       }
     },
   };

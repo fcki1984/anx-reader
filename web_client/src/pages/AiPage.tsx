@@ -15,7 +15,7 @@ import { ChatReferences, useChatReferences } from '../components/ChatReferences'
 import { MessageInput } from '../components/MessageInput';
 import { ChatImage, AttachedImage, useChatImage } from '../components/ChatImage';
 import { useTurnAssistance } from '../components/TurnAssistance';
-import { preparedSummary } from '../api/compaction';
+import { consumePreparedSummary, preparedSummary } from '../api/compaction';
 import { RecalledTurns } from '../components/CompressionSettings';
 import { conversationChange, visibleMessages } from '../api/context';
 import { SessionCompression } from '../components/SessionCompression';
@@ -28,7 +28,7 @@ import {
 import { ChatFeedback } from '../components/ChatFeedback';
 import { ChatBubble } from '../components/ChatBubble';
 import { ReadingTools, conversationTools } from '../components/ReadingTools';
-import { forgetToolPermissions, useToolPermissions } from '../components/ToolPermissions';
+import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
@@ -85,7 +85,7 @@ function Conversation() {
   const composer = useChatDraft(activeSessionId, selectedBookKey);
   const { draft, setDraft, clearSubmitted } = composer;
   const [reset, resetPending] = React.useReducer((i) => i + 1, 0);
-  const [scope, setScope] = useState<string>(() => (selectedBookKey ? 'whole_book' : 'general'));
+  const [defaultScope, setScope] = useState<string>(() => (selectedBookKey ? 'whole_book' : 'general'));
   const assistance = useTurnAssistance();
   const [chosen, setChosen] = useState<
     { sessionId: string; tip: number; revision?: number } | { sessionId: string; review: true }
@@ -155,6 +155,8 @@ function Conversation() {
   );
 
   const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null));
+  const scope = chatModel.scope || activeSession?.scope || defaultScope;
+  const scopeIssue = !SCOPE_OPTIONS.some((o) => o.id === scope);
 
   // The chosen thread and the unsubmitted new-chat draft coexist. Do not
   // open the latter while awaiting history, even if it already contains text.
@@ -266,7 +268,6 @@ function Conversation() {
   const removedSessions = (ids: string[]) => {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
     deleteChatDrafts(ids);
-    forgetToolPermissions(ids);
     if (!ids.includes(lastSessionId.current)) return;
     rememberAiTab('', selectedBookKey);
     setSearchParams({}, { replace: true });
@@ -292,6 +293,7 @@ function Conversation() {
     setStreamCitations([]);
     setErrorMsg(null);
     setRestoring(false);
+    setScope(selectedBookKey ? 'whole_book' : 'general');
     resetPending();
     rememberAiTab('', selectedBookKey);
     rememberChat(selectedBookKey, '');
@@ -422,6 +424,7 @@ function Conversation() {
       turnBusy ||
       role.blocked ||
       !!chatModel.issue ||
+      scopeIssue ||
       unavailable ||
       (!resend && composer.stale) ||
       !content.trim() ||
@@ -528,7 +531,10 @@ function Conversation() {
       reply.update({ revision: turn.seq });
       ownTurn.current = { session: sid, question: retry ? resend?.source.id : userMsg.id };
       if (!retry) setChosen(undefined);
-      if (checkpoint) setNotice('已使用此分支的后台摘要，历史原文已保留。');
+      if (checkpoint) {
+        consumePreparedSummary(sid, activeSession?.revision);
+        setNotice('已使用此分支的后台摘要，历史原文已保留。');
+      }
       setOptions((prev) => ({
         ...prev,
         otherBooks: undefined,
@@ -541,9 +547,10 @@ function Conversation() {
       rememberAiTab(sid, selectedBookKey);
       rememberChat(selectedBookKey, sid);
       if (activeSessionId !== sid) {
-        permissions.remember(sid);
+        chatModel.remember(sid);
         openingTurn.current = sid;
         setSearchParams({ session: sid });
+        if (!permissions.remember(sid)) throw new Error('问题已保存，会话工具权限已变化，请核对后继续。');
       }
 
       setStreamText('');
@@ -557,6 +564,7 @@ function Conversation() {
           roleId,
           ...tools,
           ...chatModel.request,
+          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
           ...assistance.startTurn(),
           discussionGrant:
             (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey
@@ -894,6 +902,7 @@ function Conversation() {
                               staleBranch ||
                               role.blocked ||
                               !!chatModel.issue ||
+                              scopeIssue ||
                               !activeSession?.revision ||
                               !!activeSession.readOnly
                             }
@@ -958,6 +967,12 @@ function Conversation() {
           )}
           {composer.alternatives(streaming, resetPending)}
           {view.status}
+          {scopeIssue && (
+            <p role="alert" className="px-3 py-1 text-sm">
+              {scope === 'current_chapter' ? '「本章」需要书内的阅读位置。' : '此处无法使用原检索范围。'}
+              请在「对话参数」中重新选择检索范围，或回到书内继续。
+            </p>
+          )}
           {role.issue && (
             <p role="alert" className="px-3 py-1 text-sm">
               {role.issue}，请在「对话参数」中核对角色。
@@ -1019,6 +1034,7 @@ function Conversation() {
                   turnBusy ||
                   role.blocked ||
                   !!chatModel.issue ||
+                  scopeIssue ||
                   unavailable ||
                   composer.stale ||
                   attachment.reading ||
@@ -1114,6 +1130,7 @@ function Conversation() {
                     data-testid="ai-scope-select"
                     value={scope}
                     onChange={(e) => {
+                      chatModel.chooseScope(e.target.value);
                       setScope(e.target.value);
                       setOptions((prev) => ({ ...prev, discussionGrant: undefined, replyGrant: undefined }));
                     }}
@@ -1123,6 +1140,7 @@ function Conversation() {
                       borderColor: 'var(--anx-outline-variant)',
                     }}
                   >
+                    {scopeIssue && <option value={scope} disabled>请重新选择检索范围</option>}
                     {SCOPE_OPTIONS.map((opt) => (
                       <option
                         key={opt.id}

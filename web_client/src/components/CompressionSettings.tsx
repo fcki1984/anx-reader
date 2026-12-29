@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
+import { cloudState } from '../api/cloudState';
+import { useAiSettings } from './useAiSettings';
 import type { AiChatMessage } from '../api/types';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { compressionDefaults, compressionOptions, recalledTurns, saveCompression } from '../api/compaction';
+import { compressionDefaults, compressionOptions, compressionKey, recalledTurns, saveCompression, watchCompression, compressionVersion } from '../api/compaction';
 import { hasTaskDefault, optionalChoices, taskDefault } from '../api/optionalModels';
 
 const fields = [
@@ -20,7 +22,7 @@ export function CompressionSettings({
   embedded = false,
   expanded = false,
 }: { embedded?: boolean; expanded?: boolean } = {}) {
-  const [values, set] = useState(compressionOptions);
+  const { values, set, merge, saved } = useAiSettings(compressionKey(), compressionOptions);
   const [notice, report] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
   const targets = optionalChoices(services.data, 'compression');
@@ -39,12 +41,12 @@ export function CompressionSettings({
           {embedded ? '本书库的压缩设置' : '会话压缩'}
         </summary>
         <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--anx-on-surface-variant)' }}>
-          原文始终保留。自动压缩只在此浏览器的当前书库生效。回答完成并达到阈值后会额外调用模型，可能产生费用。下一问无需等待，后台繁忙时会在后续轮次再试。摘要随下一问保存，此前刷新会丢弃临时摘要。不会发送过往图片和工具过程。
+          原文始终保留。自动压缩设置适用于当前云库。回答完成并达到阈值后会额外调用模型，可能产生费用。下一问无需等待，后台繁忙时会在后续轮次再试。已完成的自动摘要保存在云库，供当前分支的下一问使用。不会发送过往图片和工具过程。
         </p>
         <form
           className="mt-3 grid min-w-0 gap-3 text-sm"
           onChange={() => report('')}
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (values.release >= values.trigger) {
@@ -56,14 +58,14 @@ export function CompressionSettings({
               return;
             }
             try {
-              saveCompression(
-                follow
-                  ? { ...values, route: 'default', effort: 'auto', target: '' }
-                  : { ...values, target: unavailable ? values.target : (current?.target ?? '') },
-              );
+              saveCompression(merge(follow
+                ? { ...values, route: 'default', effort: 'auto', target: '' }
+                : { ...values, target: unavailable ? values.target : (current?.target ?? '') }));
+              saved();
+              await cloudState.flush();
               report('已保存');
             } catch {
-              report('浏览器无法保存设置。');
+              report('未能将设置保存到云库。');
             }
           }}
         >
@@ -105,7 +107,7 @@ export function CompressionSettings({
               <option value="">跟随会话模型</option>
               {!follow && values.route && (
                 <option value={values.route} disabled>
-                  原有本机选择 · {unavailable ? '模型或地址已变化，请重新选择' : current?.label}
+                  原有选择 · {unavailable ? '模型或地址已变化，请重新选择' : current?.label}
                 </option>
               )}
             </select>
@@ -179,6 +181,7 @@ export function CompressionSettings({
 }
 
 export function RecalledTurns({ sessionId, messages }: { sessionId: string; messages: AiChatMessage[] }) {
+  useSyncExternalStore(watchCompression, compressionVersion);
   const items = recalledTurns(sessionId, messages);
   if (!items.length) return null;
   return (

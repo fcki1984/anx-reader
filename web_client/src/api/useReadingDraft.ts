@@ -1,44 +1,44 @@
-import { useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { libraryStorageKey } from './client';
-import { storageWarning } from './readingOutbox';
+import { cloudState } from './cloudState';
+import { cloudAvailable, connectionEpoch } from './cloudConnection';
 
-// Write at the keystroke, including on mobile where pagehide is not guaranteed.
-// An async completion belongs to the composer which started the request.
+const localChange = 'anx:reading-draft';
+
+export function subscribeDrafts(onChange: (keys: string[]) => void) {
+  const changed = (event: Event) => onChange((event as CustomEvent<string[]>).detail);
+  window.addEventListener('anx:cloud-state', changed);
+  window.addEventListener(localChange, changed);
+  return () => {
+    window.removeEventListener('anx:cloud-state', changed);
+    window.removeEventListener(localChange, changed);
+  };
+}
+
 export function useReadingDraft(...parts: string[]) {
   return useTextDraft('', ...parts);
 }
 
 export function useTextDraft(initial: string, ...parts: string[]) {
-  const key = libraryStorageKey('draft.' + JSON.stringify(parts));
-  const [values, setValues] = useState<Record<string, string>>({});
-  let value = values[key];
-  if (value === undefined) {
-    try {
-      value = localStorage.getItem(key) ?? initial;
-    } catch {
-      value = initial;
-    }
-  }
+  const name = 'draft.' + JSON.stringify(parts);
+  const key = libraryStorageKey(name);
+  const epoch = connectionEpoch();
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      subscribeDrafts((keys) => {
+        if (keys.includes(key)) notify();
+      }),
+    [key],
+  );
+  const stored = useSyncExternalStore(subscribe, () => cloudState.getItem(key));
   function change(text: string) {
-    setValues((previous) => ({ ...previous, [key]: text }));
-    try {
-      if (text !== initial) localStorage.setItem(key, text);
-      else localStorage.removeItem(key);
-    } catch {
-      storageWarning();
-    }
+    // A save callback can outlive the book, the library or this edit. Apply it
+    // only to the exact draft shown when the operation began.
+    if (!cloudAvailable() || connectionEpoch() !== epoch || libraryStorageKey(name) !== key) return;
+    if (cloudState.getItem(key) !== stored) return;
+    if (text !== initial) cloudState.setItem(key, text);
+    else cloudState.removeItem(key);
+    window.dispatchEvent(new CustomEvent(localChange, { detail: [key] }));
   }
-  function clearSubmitted() {
-    // Only acknowledge the exact draft shown at submit. The same conversation
-    // can remain open in another tab, or accept typing while the request runs.
-    setValues((previous) =>
-      (previous[key] ?? value) === value ? { ...previous, [key]: initial } : previous,
-    );
-    try {
-      if (localStorage.getItem(key) === value) localStorage.removeItem(key);
-    } catch {
-      storageWarning();
-    }
-  }
-  return [value, change, clearSubmitted] as const;
+  return [stored ?? initial, change, () => change(initial)] as const;
 }

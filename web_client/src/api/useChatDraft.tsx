@@ -1,92 +1,75 @@
-import { chatPartSlots, forgetChatParts, moveChatParts } from './chatDraftParts';
+import { chatPartSlots, forgetChatParts, moveChatParts, updateChatPartText } from './chatDraftParts';
 import { useEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from './client';
-import { storageWarning } from './readingOutbox';
+import { cloudState } from './cloudState';
+import { forgetSessionSettings } from './sessionChoice';
+import { cloudAvailable, connectionEpoch } from './cloudConnection';
 
 const acknowledged = 'anx:chat-draft-consumed';
 const rejected = 'anx:chat-draft-rejected';
 const discarded = 'anx:chat-draft-deleted';
-// If storage is blocked, the status banner warns the reader. Switching
-// conversations should still preserve local edits for this page's lifetime.
-const unsaved = new Map<string, string>();
 
-// Keep the original key so existing drafts and both chat entry points agree.
-function primary(session: string, book: string) {
-  return libraryStorageKey('draft.' + JSON.stringify(['ai', session, session ? '' : book]));
+// Both chat entry points address the same cloud draft.
+function chatKey(session: string, book: string, kind = 'ai') {
+  return libraryStorageKey('draft.' + JSON.stringify([kind, session, session ? '' : book]));
 }
 
 function read(key: string) {
-  if (unsaved.has(key)) return unsaved.get(key)!;
-  try {
-    return localStorage.getItem(key) ?? '';
-  } catch {
-    return '';
-  }
+  return cloudState.getItem(key) ?? '';
 }
 
 function copies(base: string) {
+  // Prefer a pending attachment from this page when reopening a conversation.
   const slots = chatPartSlots(base);
-  const keys = new Set([base, ...slots, ...unsaved.keys()]);
-  try {
-    for (const key of Object.keys(localStorage)) keys.add(key);
-  } catch {}
+  const keys = new Set([...slots.keys(), base, ...cloudState.keys()]);
   return [...keys].filter(
     (key) => (key === base || key.startsWith(base + ':')) && (slots.has(key) || read(key)),
   );
 }
 
 function write(key: string, text: string) {
-  try {
-    if (text) localStorage.setItem(key, text);
-    else localStorage.removeItem(key);
-    unsaved.delete(key);
-  } catch {
-    unsaved.set(key, text);
-    storageWarning();
-  }
+  if (text) cloudState.setItem(key, text);
+  else if (cloudState.getItem(key) !== null) cloudState.removeItem(key);
+  updateChatPartText(key, text);
 }
 
 export function deleteChatDrafts(ids: string[]) {
+  if (!cloudAvailable()) return;
   for (const id of ids) {
     if (!id) continue;
-    const base = primary(id, '');
+    const base = chatKey(id, '');
     forgetChatParts(base);
     for (const key of copies(base)) write(key, '');
     // The deleting tab may already have removed the stored text. Clear
     // stale editors in this window even if there are no remaining copies.
     window.dispatchEvent(new CustomEvent(discarded, { detail: base }));
-    try {
-      sessionStorage.removeItem(base);
-      localStorage.removeItem(libraryStorageKey('localChatPins.' + id));
-    } catch {}
+    cloudState.removeItem(chatKey(id, '', 'ai-choice'));
   }
+  forgetSessionSettings(ids);
 }
 
 // Never overwrite another editor's draft. Create a second slot only if the
 // stored text changed underneath this editor. Reopening offers both versions.
 export function useChatDraft(session: string, book: string) {
-  const base = primary(session, book);
+  const base = chatKey(session, book);
+  const choice = chatKey(session, book, 'ai-choice');
+  const epoch = connectionEpoch();
+  const available = cloudAvailable();
+  const active = () =>
+    available && cloudAvailable() && connectionEpoch() === epoch && chatKey(session, book) === base;
   const [, render] = useReducer((n) => n + 1, 0);
   const editor = useMemo(() => {
     const keys = copies(base);
-    let key = keys[0] ?? base;
-    try {
-      const current = sessionStorage.getItem(base);
-      if (current && keys.includes(current)) key = current;
-    } catch {}
-    return { key, keys, text: read(key), edited: false, revision: 0, stale: false };
-  }, [base]);
+    const suffix = cloudState.getItem(choice);
+    const key = suffix && keys.includes(base + suffix) ? base + suffix : (keys[0] ?? base);
+    const text = chatPartSlots(base).get(key) ?? read(key);
+    return { key, keys, text, edited: false, revision: 0, stale: false };
+  }, [base, epoch, available]);
   const slot = editor.key;
   const draft = editor.text;
   const revision = editor.revision;
   function refresh() {
     editor.keys = copies(base);
-    // Session storage holds only the selected key, never another copy of the text.
-    try {
-      if (editor.keys.includes(editor.key)) sessionStorage.setItem(base, editor.key);
-      else if (editor.key === base || sessionStorage.getItem(base) === editor.key)
-        sessionStorage.removeItem(base);
-    } catch {}
     render();
   }
   function fork() {
@@ -94,23 +77,31 @@ export function useChatDraft(session: string, book: string) {
     editor.key = base + ':' + crypto.getRandomValues(new Uint32Array(4)).join('-');
     moveChatParts(previous, editor.key);
   }
-  useEffect(() => {
-    function changed(e: StorageEvent) {
-      if (e.key && e.key !== base && !e.key.startsWith(base + ':')) return;
-      if (read(editor.key) !== editor.text) {
-        if ((editor.edited && editor.text && read(editor.key)) || chatPartSlots(base).has(editor.key)) {
-          fork();
-          write(editor.key, editor.text);
-        } else {
-          // A different tab may have sent or replaced the loaded text. Never
-          // insert its new text under this tab's picture or selected quotes.
-          editor.stale = !!editor.text;
-        }
+  function reconcile() {
+    if (!active()) return;
+    const current = read(editor.key);
+    editor.stale = false;
+    if (current !== editor.text) {
+      if ((editor.edited && editor.text && current) || chatPartSlots(base).has(editor.key)) {
+        // Never put another browser's text under a pending picture or quote.
+        fork();
+        write(editor.key, editor.text);
+      } else if (editor.text) {
+        editor.stale = true;
+      } else {
+        editor.text = current;
+        editor.edited = editor.stale = false;
       }
-      refresh();
     }
-    // storage events are not delivered back to the same window. A pending
-    // write may finish after closing and reopening this composer.
+    refresh();
+  }
+  useEffect(() => {
+    if (read(editor.key) !== editor.text) reconcile();
+    function changed(event: Event) {
+      const keys = (event as CustomEvent<string[]>).detail;
+      if (keys.some((key) => key === base || key.startsWith(base + ':'))) reconcile();
+    }
+    // A pending write may finish after closing and reopening this composer.
     function consumed(event: Event) {
       if ((event as CustomEvent<string>).detail !== editor.key || read(editor.key)) return;
       editor.text = '';
@@ -133,15 +124,19 @@ export function useChatDraft(session: string, book: string) {
     window.addEventListener(discarded, deleted);
     window.addEventListener(rejected, restore);
     window.addEventListener(acknowledged, consumed);
-    window.addEventListener('storage', changed);
+    window.addEventListener('anx:cloud-state', changed);
     return () => {
       window.removeEventListener(discarded, deleted);
       window.removeEventListener(rejected, restore);
       window.removeEventListener(acknowledged, consumed);
-      window.removeEventListener('storage', changed);
+      window.removeEventListener('anx:cloud-state', changed);
     };
   }, [editor]);
+  function clearChoice(key: string) {
+    if (key !== base && cloudState.getItem(choice) === key.slice(base.length)) cloudState.removeItem(choice);
+  }
   function setDraft(text: string) {
+    if (!active()) return;
     const conflict = read(editor.key) !== editor.text;
     if (conflict) fork();
     editor.text = text;
@@ -149,28 +144,30 @@ export function useChatDraft(session: string, book: string) {
     editor.stale = false;
     editor.revision++;
     write(editor.key, text);
+    if (!text) clearChoice(editor.key);
     if (conflict || !text || !editor.keys.includes(editor.key)) refresh();
     else render();
   }
   function clearSubmitted(id: string, continuing = true) {
-    if (primary(session, book) !== base) return;
+    if (!active()) return;
     // During the first write the reader may already be typing a follow-up.
     // Move only this editor's new text, only after the new thread exists.
     if (editor.revision !== revision) {
-      if (continuing && !session && editor.edited && editor.text) {
-        const target = primary(id, '');
+      if (continuing && !session && slot === editor.key && editor.edited && editor.text) {
+        const target = chatKey(id, '');
         if (!read(target) && read(editor.key) === editor.text) {
           write(target, editor.text);
-          if (!unsaved.has(target) || unsaved.has(editor.key)) write(editor.key, '');
+          write(editor.key, '');
         }
       }
       return;
     }
     if (read(editor.key) === draft) {
       write(editor.key, '');
+      clearChoice(editor.key);
       window.dispatchEvent(new CustomEvent(acknowledged, { detail: editor.key }));
     }
-    editor.text = '';
+    editor.text = read(editor.key);
     editor.edited = false;
     editor.stale = false;
     refresh();
@@ -178,8 +175,8 @@ export function useChatDraft(session: string, book: string) {
   // The model can reject the image after the question was committed. Do
   // not replace a follow-up that the reader already started in the meantime.
   function restoreRejected(id: string, restoreParts: (slot: string) => boolean) {
-    if (primary(session, book) !== base || editor.revision !== revision) return false;
-    const target = session ? slot : primary(id, '');
+    if (!active() || editor.revision !== revision) return false;
+    const target = session ? editor.key : chatKey(id, '');
     if (read(target) || !restoreParts(target)) return false;
     if (draft) write(target, draft);
     window.dispatchEvent(new CustomEvent(rejected, { detail: target }));
@@ -187,17 +184,20 @@ export function useChatDraft(session: string, book: string) {
   }
   const others = editor.keys.filter((k) => k !== slot || editor.stale || (!draft && read(k)));
   function choose(key: string) {
+    if (!active()) return;
+    if (key !== base && read(key)) cloudState.setItem(choice, key.slice(base.length));
+    else if (cloudState.getItem(choice) !== null) cloudState.removeItem(choice);
     editor.key = key;
-    editor.text = read(key);
+    editor.text = chatPartSlots(base).get(key) ?? read(key);
     editor.edited = editor.stale = false;
     editor.revision++;
-    refresh();
+    reconcile();
   }
   function alternatives(disabled: boolean, reset: () => void) {
     if (!others.length && !editor.stale) return null;
     return (
       <div role="status" className="mx-3 my-1 max-h-24 shrink-0 overflow-auto text-sm">
-        {editor.stale ? '另一页已修改或发送这份草稿。' : '此对话还有其他草稿。'}
+        {editor.stale ? '其他窗口已修改或发送这份草稿。' : '此对话还有其他草稿。'}
         {editor.stale && (
           <button
             type="button"

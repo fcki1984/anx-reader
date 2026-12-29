@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react';
+import { cloudState } from '../api/cloudState';
 import { useQuery } from '@tanstack/react-query';
 import { libraryStorageKey, requestJson } from '../api/client';
 import { requireScene, useSceneEnabled } from '../api/scenePermissions';
@@ -6,13 +8,29 @@ export type Engine = { name: string; label: string; scope: string };
 export const engineNames = ['rapid', 'vision', 'mineru'];
 export const defaultKey = () => libraryStorageKey('pdf-ocr-default');
 export function defaultEngine() {
-  try {
-    const saved = localStorage.getItem(defaultKey());
-    if (saved && engineNames.includes(saved)) return saved;
-  } catch {
-    /* Unavailable browser storage. */
-  }
-  return 'rapid';
+  const saved = cloudState.getItem(defaultKey());
+  return saved && engineNames.includes(saved) ? saved : 'rapid';
+}
+const engineChanged = 'anx:ocr-default';
+export async function saveDefaultEngine(name: string) {
+  if (!engineNames.includes(name)) return;
+  cloudState.setItem(defaultKey(), name);
+  window.dispatchEvent(new Event(engineChanged));
+  await cloudState.flush();
+}
+function subscribeDefault(notify: () => void) {
+  const shared = (e: Event) => {
+    if ((e as CustomEvent<string[]>).detail.includes(defaultKey())) notify();
+  };
+  window.addEventListener('anx:cloud-state', shared);
+  window.addEventListener(engineChanged, notify);
+  return () => {
+    window.removeEventListener('anx:cloud-state', shared);
+    window.removeEventListener(engineChanged, notify);
+  };
+}
+export function useDefaultEngine() {
+  return useSyncExternalStore(subscribeDefault, defaultEngine);
 }
 export const isRemote = (name: string) => name === 'vision' || name === 'mineru';
 export function engineLabel(engine: Engine) {
@@ -61,6 +79,7 @@ export async function requestOcr<T>(
     area?: number[];
     extract?: 'text' | 'formula';
     proofread?: string;
+    revision?: string;
   },
 ) {
   if (!engineNames.includes(body.engine)) throw new Error('请选择可用的文字识别方式。');

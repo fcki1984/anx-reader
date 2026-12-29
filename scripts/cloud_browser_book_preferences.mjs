@@ -201,7 +201,7 @@ try {
   await button('翻译').click();
   const language = page.getByLabel('选文目标语言', { exact: true });
   await language.scrollIntoViewIfNeeded();
-  await page.getByText(/此前在本机添加过.*跟随云库的设备/).waitFor();
+  await page.getByText(/云库保留了旧版服务列表.*实际翻译使用/).waitFor();
   assert.equal(await language.inputValue(), 'fr');
   assert.equal(await page.getByLabel('全文目标语言', { exact: true }).inputValue(), 'de');
   await snap('translation-settings');

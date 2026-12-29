@@ -21,7 +21,10 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
       const paragraph = element.querySelector('p:last-of-type').getBoundingClientRect();
       const menu = element.querySelector('.anx-message-actions');
       const trigger = menu.querySelector('summary').getBoundingClientRect();
+      const row = element.getBoundingClientRect();
       return {
+        menuGap: trigger.left - bubble.right,
+        endGap: row.right - trigger.right,
         top: paragraph.top - bubble.top,
         bottom: bubble.bottom - paragraph.bottom,
         rect: [bubble.x, bubble.y, bubble.width, bubble.height],
@@ -37,8 +40,12 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
     const panel = item.locator('.anx-message-actions > .anx-chat-menu-panel');
     await item.locator('p').first().waitFor();
     await page.mouse.move(1, 1);
+    // Measure after the reader's opening transition, before hovering the row.
+    await (await item.elementHandle()).waitForElementState('stable');
     const before = await measure(item);
     assert(before.top <= 12 && before.bottom <= 12, JSON.stringify(before));
+    assert(before.menuGap >= 0 && before.menuGap <= 8, 'actions must sit just right of the ' + role + ' bubble');
+    if (role === 'user') assert(Math.abs(before.endGap) <= 1, 'keep the question right-aligned');
     assert.equal(before.visible, touch);
     assert.equal(before.hit, touch);
     if (!touch) {
@@ -46,6 +53,9 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
       const hovered = await measure(item);
       assert(hovered.hit && hovered.visible);
       assert.deepEqual(hovered.rect, before.rect);
+    }
+    if (role === 'user') await snap(ui + (book ? '-book-question' : '-global-question'));
+    if (!touch) {
       await page.mouse.move(1, 1);
       await summary.focus();
       assert((await measure(item)).visible);
@@ -240,6 +250,7 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
   );
   await activate(page.getByTestId('epub-ai-btn'));
   await page.getByLabel('本书对话').selectOption('a1');
+  await action('user', true);
   await action('assistant', true);
   await existing(true);
   await page.getByLabel('本书对话').selectOption('');

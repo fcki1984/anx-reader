@@ -1,10 +1,12 @@
+import { onReaderStateChange } from './readerState';
+import { cloudState } from '../api/cloudState';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
 import { digest } from './useEpubStyle';
-import { ruleEnabled, enableRule, orderedRules, saveRuleOrder, swapRules } from './ruleSelection';
+import { ruleEnabled, enableRule, orderedRules, ruleSelectionChanged, saveRuleOrder, swapRules } from './ruleSelection';
 import type { DisplayRule } from './replaceNodes';
 import { activeDisplayRules, previewEdits } from './displayRules';
 import { OutlinePreview } from './OutlinePreview';
@@ -72,6 +74,9 @@ export function ReadingRulesPanel({
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Outline>();
   const [, refresh] = useState(0);
+  useEffect(() => onReaderStateChange((keys) => {
+    if (ruleSelectionChanged(keys)) refresh((n) => n + 1);
+  }), []);
   const [choice, setChoice] = useState(start === 'chapters' && targetId ? targetId : 'supplement');
   const allItems = query.data?.items ?? [];
   const items = (chapter ? allItems : orderedRules(allItems)).filter(
@@ -95,7 +100,7 @@ export function ReadingRulesPanel({
     try {
       swapRules(allItems, item.id, adjacent.id);
     } catch {
-      setNote('此浏览器未能保存替换顺序，请检查本机存储。');
+      setNote('未能保存替换顺序，请检查云库连接。');
       return;
     }
     setNote('');
@@ -161,8 +166,9 @@ export function ReadingRulesPanel({
         const ids = orderedRules(allItems).map((i) => i.id).filter((key) => key !== id);
         if (!remove) ids.push(id);
         saveRuleOrder(ids);
+        await cloudState.flush();
       } catch {
-        setNote('云端规则已更新，此浏览器未能保存启用状态或顺序。');
+        setNote('规则已更新，启用状态或顺序未能保存到云库。');
       }
     }
     setDraft(undefined);
@@ -288,7 +294,7 @@ export function ReadingRulesPanel({
       )}
       {!chapter && (
         <p className="text-xs leading-relaxed opacity-75">
-          按列表从上到下依次替换，仅修改显示，原书和译文缓存保持原样。规则随库同步，启用状态和顺序只保留在此浏览器的当前云库。
+          按列表从上到下依次替换，仅修改显示，原书和译文缓存保持原样。规则、启用状态和顺序都随云库保存。
         </p>
       )}
       {!chapter && !crypto.subtle && <p>单书规则需要 HTTPS 或本机地址。</p>}
@@ -463,7 +469,7 @@ export function ReadingRulesPanel({
       )}
       {preview && (
         <div className="space-y-2">
-          <p>匹配 {preview.rows.length} 项 · 仅在本机应用</p>
+          <p>匹配 {preview.rows.length} 项 · 应用后随云库保存到这一版书</p>
           <p className="text-xs opacity-75">点标题预览章头，最多 800 字，不改变阅读位置。</p>
           {bridge && <OutlinePreview rows={preview.rows} bridge={bridge} />}
           <button
@@ -499,7 +505,12 @@ export function ReadingRulesPanel({
                 disabled={item.hasConflict}
                 checked={ruleEnabled(item.id)}
                 onChange={(e) => {
-                  enableRule(item.id, e.target.checked);
+                  try {
+                    enableRule(item.id, e.target.checked);
+                  } catch {
+                    setNote('未能保存规则的启用状态，请检查云库连接。');
+                    return;
+                  }
                   setNote('');
                   refresh((n) => n + 1);
                   refreshReaders(item.data);

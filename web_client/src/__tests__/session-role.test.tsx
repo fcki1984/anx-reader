@@ -1,3 +1,4 @@
+import { resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -60,7 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   client.clear();
-  localStorage.clear();
+  resetCloudState();
   HTMLDialogElement.prototype.showModal = originalShow;
   HTMLDialogElement.prototype.close = originalClose;
   vi.restoreAllMocks();
@@ -156,7 +157,9 @@ it('binds a streamed selection to the exact answer, ignores stale updates and dr
   const turn = { sessionId: 'one', revision: 10, messages: [{ role: 'user', content: 'fixture' }] };
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response('event: done\ndata: {"text":"saved","messageId":"a","revision":11}\n\n')),
+    vi.fn()
+      .mockResolvedValueOnce(new Response('event: done\ndata: {"text":"saved","messageId":"a","revision":11}\n\n'))
+      .mockResolvedValueOnce(new Response('event: done\ndata: {"text":"second","messageId":"b","revision":13}\n\n')),
   );
   await api.streamAiChat({ ...turn, memory: { id: '1', text: 'selected-one' } }, {});
   expect(lastUsed('one', 'a')).toEqual(['1']);
@@ -164,12 +167,13 @@ it('binds a streamed selection to the exact answer, ignores stale updates and dr
   expect(lastUsed('one', 'other')).toEqual([]);
   recordLastUse('one', ['2'], 'older', 9);
   expect(lastUsed('one', 'a')).toEqual(['1']);
-  await api.streamAiChat(turn, {});
+  await api.streamAiChat({ ...turn, revision: 12 }, {});
+  expect(lastUsed('one', 'b')).toEqual([]);
   expect(lastUsed('one')).toEqual([]);
   recordLastUse('one', ['2'], 'older', 9);
   expect(lastUsed('one')).toEqual([]);
   recordLastUse('one', ['2']);
-  expect(lastUsed('one', 'a')).toEqual([]);
+  expect(lastUsed('one', 'a')).toEqual(['1']);
   expect(lastUsed('one')).toEqual(['2']);
 });
 it('a direct memory view starts filtered, never shows pending unrelated merges, and does not follow another turn or library', async () => {

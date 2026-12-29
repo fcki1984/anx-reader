@@ -45,7 +45,7 @@ export function FollowUpSettings({
           </option>
           {isSeparate && !shared && (
             <option disabled value={extras.followUp}>
-              原有本机选择 · {legacy?.label ?? '模型或服务已变化，已暂停'}
+              原有选择 · {legacy?.label ?? '模型或服务已变化，已暂停'}
             </option>
           )}
         </select>

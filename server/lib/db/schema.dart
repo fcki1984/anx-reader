@@ -44,6 +44,17 @@ final List<String> cloudSchemaStatements = [
   )
   ''',
   'CREATE INDEX IF NOT EXISTS idx_uploads_expiry ON uploads(expires_at_ms)',
+  'CREATE INDEX IF NOT EXISTS idx_web_uploads ON uploads(upload_id) WHERE via_cookie=1',
+  '''
+  CREATE TABLE IF NOT EXISTS web_import_results (
+    id              INTEGER PRIMARY KEY,
+    source          TEXT NOT NULL,
+    file_name       TEXT NOT NULL,
+    book_key        TEXT,
+    outcome         TEXT NOT NULL,
+    finished_at_ms  INTEGER NOT NULL
+  )
+  ''',
   '''
   CREATE TABLE IF NOT EXISTS blobs (
     sha256        TEXT PRIMARY KEY,
@@ -234,6 +245,16 @@ final List<String> cloudSchemaStatements = [
   ''',
   'CREATE INDEX IF NOT EXISTS idx_ai_sessions_seq ON ai_sessions(server_seq)',
   '''
+  CREATE TABLE IF NOT EXISTS web_state (
+    state_key   TEXT PRIMARY KEY,
+    state_value TEXT NOT NULL,
+    revision    INTEGER NOT NULL,
+    session_id  TEXT
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_web_revision ON web_state(revision)',
+  'CREATE INDEX IF NOT EXISTS idx_web_session ON web_state(session_id) WHERE session_id IS NOT NULL',
+  '''
   CREATE TABLE IF NOT EXISTS reading_data_items (
     kind         TEXT NOT NULL,
     item_key     TEXT NOT NULL,
@@ -297,6 +318,40 @@ final List<String> cloudSchemaStatements = [
     limited INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(kind,id)
   )
+  ''',
+  // A book metadata or progress write uses INSERT OR REPLACE. A foreign key
+  // with ON DELETE CASCADE would drop a paid recognition on every page turn.
+  '''
+  CREATE TABLE IF NOT EXISTS pdf_ocr_work (
+    book_key TEXT PRIMARY KEY, file_sha256 TEXT NOT NULL,
+    revision TEXT NOT NULL, job_json TEXT
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS pdf_ocr_pages (
+    book_key TEXT NOT NULL, file_sha256 TEXT NOT NULL, page INTEGER NOT NULL,
+    revision TEXT NOT NULL, partial INTEGER NOT NULL, data_json TEXT NOT NULL,
+    PRIMARY KEY (book_key, file_sha256, page)
+  )
+  ''',
+  for (final event in ['INSERT', 'UPDATE'])
+    '''
+    CREATE TRIGGER IF NOT EXISTS pdf_ocr_edition_$event AFTER $event ON books
+    WHEN NEW.is_deleted=0 AND NEW.file_sha256 IS NOT NULL AND EXISTS (
+      SELECT 1 FROM pdf_ocr_work WHERE book_key=NEW.book_key AND
+        (file_sha256!=NEW.file_sha256 OR NEW.format!='pdf')
+    )
+    BEGIN
+      DELETE FROM pdf_ocr_pages WHERE book_key=NEW.book_key;
+      DELETE FROM pdf_ocr_work WHERE book_key=NEW.book_key;
+    END
+    ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS pdf_ocr_purge AFTER DELETE ON books
+  BEGIN
+    DELETE FROM pdf_ocr_pages WHERE book_key=OLD.book_key;
+    DELETE FROM pdf_ocr_work WHERE book_key=OLD.book_key;
+  END
   ''',
   '''
   CREATE TABLE IF NOT EXISTS fts_pdf_coverage (

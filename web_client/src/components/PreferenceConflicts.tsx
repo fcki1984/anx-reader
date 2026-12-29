@@ -16,6 +16,7 @@ const groups: Record<Group, string> = {
   appearance: '外观', translation: '翻译', ai: 'AI', narration: '朗读', books: '本书',
 };
 const labels: Record<string, string> = {
+  bookCoverWidth: '网格封面宽度', customCSSEnabled: '启用自定义样式',
   sortField: '排序依据', sortOrder: '排序方向', bookshelfListView: '书架列表视图',
   bottomNavigatorShowStatistics: '显示统计', bottomNavigatorShowAI: '显示 AI',
   bottomNavigatorShowNote: '显示笔记', autoHideBottomBar: '自动隐藏底栏',

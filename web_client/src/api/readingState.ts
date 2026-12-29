@@ -1,5 +1,4 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { Pending } from './readingOutbox';
 import type { CloudBook } from './types';
 
 export const readingUpdateEvent = 'anx:reading-update';
@@ -11,7 +10,6 @@ type Position = Pick<
 type ReadingPatch = {
   progress?: Position & { serverSeq: number };
   lastReadAtIso?: string;
-  correctedReadAt?: string;
   time?: { seq: number; totalReadingSeconds: number };
 };
 type Books = { books: CloudBook[]; latestSeq: number };
@@ -29,8 +27,9 @@ function later(a: string | null | undefined, b: unknown) {
 
 // The same projection is used for list responses, single-book responses and
 // the query cache. A GET started before a write may finish after its receipt.
-export function readingState(scope: () => string | undefined, pending: () => Pending[]) {
+export function readingState(scope: () => string | undefined) {
   const receipts = new Map<string, ReadingPatch>();
+  if (typeof window !== 'undefined') window.addEventListener('anx:cloud-paused', () => receipts.clear());
 
   function notify(key: string, statistics = false) {
     const current = scope();
@@ -42,16 +41,12 @@ export function readingState(scope: () => string | undefined, pending: () => Pen
       );
   }
 
-  function confirm(key: string, data: Partial<CloudBook> & { seq?: number }, submittedAt?: unknown) {
+  function confirm(key: string, data: Partial<CloudBook> & { seq?: number }) {
     const current = scope();
     if (!current) return;
     const id = current + ':' + key;
     const patch = receipts.get(id) ?? {};
     const seq = data.serverSeq ?? data.seq ?? 0;
-    // A cached book can already contain an optimistic offline timestamp.
-    // Replace only that exact value if the server corrected a fast clock.
-    if (typeof submittedAt === 'string' && instant(submittedAt) > instant(data.lastReadAtIso))
-      patch.correctedReadAt = submittedAt;
     patch.lastReadAtIso = later(patch.lastReadAtIso, data.lastReadAtIso) ?? undefined;
     if (
       data.progressHlc &&
@@ -78,23 +73,10 @@ export function readingState(scope: () => string | undefined, pending: () => Pen
 
   function view() {
     const current = scope();
-    const local = new Map<string, { progress?: Pending; recent?: string }>();
-    try {
-      for (const row of pending()) {
-        if (row.kind !== 'progress' && row.kind !== 'opened') continue;
-        const patch = local.get(row.key) ?? {};
-        if (row.kind === 'progress') patch.progress = row;
-        patch.recent = later(patch.recent, row.body?.readAt) ?? undefined;
-        local.set(row.key, patch);
-      }
-    } catch {
-      // The outbox panel reports storage failures. Still apply known receipts.
-    }
     return (book: CloudBook, key = book.bookKey, latestSeq = book.latestSeq ?? 0): CloudBook => {
-      if (!current || book.isDeleted) return book;
+      if (!current || current !== scope() || book.isDeleted) return book;
       const receipt = receipts.get(current + ':' + key);
-      const writes = local.get(key);
-      if (!receipt && !writes) return book;
+      if (!receipt) return book;
       const next = { ...book };
       const progress = receipt?.progress;
       if (progress && progress.serverSeq >= (book.serverSeq ?? 0)) {
@@ -104,33 +86,13 @@ export function readingState(scope: () => string | undefined, pending: () => Pen
       if (receipt?.time && receipt.time.seq >= latestSeq)
         next.totalReadingSeconds = receipt.time.totalReadingSeconds;
       const known =
-        (book.lastReadAtIso === receipt?.correctedReadAt ? undefined : book.lastReadAtIso) ||
+        book.lastReadAtIso ||
         ((book.lastReadPosition || book.readingPercentage > 0) &&
         Number.isFinite(instant(book.progressUpdateTimeIso))
           ? book.progressUpdateTimeIso
           : undefined);
-      const recent = later(later(known, receipt?.lastReadAtIso), writes?.recent);
+      const recent = later(known, receipt.lastReadAtIso);
       if (recent) next.lastReadAtIso = recent;
-      const row = writes?.progress;
-      if (
-        row &&
-        typeof row.body?.lastReadPosition === 'string' &&
-        Number.isFinite(row.body.readingPercentage)
-      ) {
-        const { readAt, baseProgressHlc } = row.body;
-        // A versioned offline write is never silently rebased to a newer
-        // cloud location. Keep showing it until accepted or explicitly resolved.
-        if (
-          row.conflict ||
-          baseProgressHlc ||
-          !Number.isFinite(instant(next.progressUpdateTimeIso)) ||
-          !Number.isFinite(instant(readAt)) ||
-          instant(readAt) > instant(next.progressUpdateTimeIso)
-        ) {
-          next.lastReadPosition = row.body.lastReadPosition;
-          next.readingPercentage = Number(row.body.readingPercentage);
-        }
-      }
       return next;
     };
   }

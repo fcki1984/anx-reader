@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CodeXml, Type } from 'lucide-react';
 import { libraryStorageKey } from '../api/client';
@@ -7,16 +8,16 @@ import './message-input.css';
 const key = () => libraryStorageKey('localChatScene.enterSendsMessage');
 function readPreference() {
   try {
-    return localStorage.getItem(key()) === 'true';
+    return cloudState.getItem(key()) === 'true';
   } catch {
     return false;
   }
 }
 function listen(change: () => void) {
-  window.addEventListener('storage', change);
+  window.addEventListener('anx:cloud-state', change);
   window.addEventListener('anx-enter-key', change);
   return () => {
-    window.removeEventListener('storage', change);
+    window.removeEventListener('anx:cloud-state', change);
     window.removeEventListener('anx-enter-key', change);
   };
 }
@@ -34,7 +35,7 @@ export function MessageInputSetting() {
           回车发送
           <small className="mt-1 block text-sm text-[var(--anx-on-surface-variant)]">
             {enabled ? '按回车发送，Shift + 回车换行。' : '按回车换行，Shift + 回车或点发送按钮发送。'}
-            适用于此浏览器当前书库的 AI 对话和想法。
+            适用于当前云库的 AI 对话和想法。
           </small>
         </span>
         <input
@@ -44,7 +45,7 @@ export function MessageInputSetting() {
           checked={enabled}
           onChange={(e) => {
             try {
-              localStorage.setItem(key(), String(e.target.checked));
+              cloudState.setItem(key(), String(e.target.checked));
               setFailed(false);
               window.dispatchEvent(new Event('anx-enter-key'));
             } catch {
@@ -53,7 +54,7 @@ export function MessageInputSetting() {
           }}
         />
       </label>
-      {failed && <p role="alert">浏览器无法保存此选项，原来的按键设置仍然有效。</p>}
+      {failed && <p role="alert">未能保存到云库，请重新连接后核对。</p>}
     </section>
   );
 }

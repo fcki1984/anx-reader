@@ -39,7 +39,8 @@ it('honours the native finish line, final comic page and unavailable books', () 
   expect(shelfPercent(book)).toBe(97);
   expect(shelfStatus({ ...book, readingPercentage: 0.98 })).toBe('已读完');
   expect(shelfStatus({ ...book, readingPercentage: 0.02 })).toBe('未读');
-  expect(shelfStatus({ ...book, format: 'cbz', lastReadPosition: 'cbz:1:100:100:0' })).toBe('已读完');
+  expect(shelfStatus({ ...book, format: 'cbz', lastReadPosition: 'cbz:1:100:100:0' })).toBe('在读');
+  expect(shelfStatus({ ...book, format: 'cbz', readingPercentage: 1, lastReadPosition: 'cbz:1:100:100:0' })).toBe('已读完');
   expect(
     shelfPercent({ ...book, format: 'cbz', readingPercentage: 1, lastReadPosition: 'cbz:1:99:100:0' }),
   ).toBe(99);

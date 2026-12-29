@@ -1,3 +1,4 @@
+import { onReaderStateChange } from '../reader/readerState';
 import { useEffect, useState } from 'react';
 import { sceneEnabled, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { selectionProfile, translationLabel } from '../reader/translationPreferences';
@@ -19,14 +20,12 @@ export function SelectionSettings({ revision }: { revision?: number }) {
       setValues(saveSelectionPreferences(patch));
       setNotice('');
     } catch {
-      setNotice('浏览器无法保存此设置，请检查网站存储权限。');
+      setNotice('未能保存选文设置，请检查云库连接。');
     }
   };
-  useEffect(() => {
-    const refresh = () => setValues(selectionPreferences());
-    window.addEventListener('storage', refresh);
-    return () => window.removeEventListener('storage', refresh);
-  }, []);
+  useEffect(() => onReaderStateChange((keys) => {
+    if (keys.includes(selectionPreferenceKey())) setValues(selectionPreferences());
+  }), []);
 
   useEffect(() => {
     const saved = selectionPreferences().translation;
@@ -43,7 +42,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
       if (active) setNotice('暂时无法核对已保存的选文翻译服务，核对成功前不会自动发送选文。');
     });
     return () => { active = false; };
-  }, [revision]);
+  }, [revision, values.translation?.destination]);
 
   const authorize = async () => {
     const library = selectionPreferenceKey();
@@ -62,7 +61,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
       }
       const label = translationLabel(target);
       if (window.confirm(
-        '允许本浏览器在此云库自动翻译手动选取的正文？\n\n' +
+        '允许登录此云库的浏览器自动翻译手动选取的正文？\n\n' +
         '已保存的服务 · ' + label + '\n' +
         '服务会收到选文，译名表和翻译要求也可能随请求发送。译文可能被云库缓存，调用可能产生费用。',
       )) save({ translation: { destination: target.destination, label } });
@@ -77,7 +76,7 @@ export function SelectionSettings({ revision }: { revision?: number }) {
     <div className="space-y-2 border-t border-[var(--anx-outline-variant)] pt-3">
       <h3 className="font-semibold">手动选文后</h3>
       <p className="text-xs opacity-75">
-        仅对本浏览器的当前云库生效。适用于 EPUB 和 PDF 正文。图片识别选区仍需手动操作。
+        设置随当前云库保存，适用于 EPUB 和 PDF 正文。图片识别选区仍需手动操作。
       </p>
       <label className="block">
         <input

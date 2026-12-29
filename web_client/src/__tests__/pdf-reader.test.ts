@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pdfPageLayers } from '../reader/pdfSearch';
-import { correctPage, mergeArea, type OcrPage } from '../reader/PdfOcr';
+import { correctPage, type OcrPage } from '../reader/PdfOcr';
 import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
 import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
 
@@ -32,7 +32,7 @@ describe('PDF interoperability', () => {
     }
     expect(rotateBox(native, 90).top).toBe(0.15);
   });
-  it('preserves geometry for unchanged characters only and keeps unaffected lines outside crops', () => {
+  it('preserves geometry for unchanged characters only', () => {
     const source: OcrPage = {
       lines: [
         { text: '甲', box: [0.1, 0.1, 0.3, 0.2], charBoxes: [[0.1, 0.1, 0.3, 0.2]] },
@@ -43,9 +43,6 @@ describe('PDF interoperability', () => {
     expect(result.lines[0]).toEqual(source.lines[0]);
     expect(result.lines[1].charBoxes).toBeUndefined();
     expect(result.lines[1].box).toEqual(source.lines[1].box);
-    const area = { pageNumber: 3, left: 0, top: 0.55, right: 0.35, bottom: 0.75 };
-    expect(mergeArea(source, area, { lines: [result.lines[1]], partial: true })).toEqual(result);
-    expect(mergeArea(undefined, area, { lines: [result.lines[1]] }).partial).toBe(true);
     expect(correctPage('一\n二\n三', source).lines[2].box).toEqual([0, 0, 0, 0]);
   });
 });
@@ -116,4 +113,28 @@ it('uses one whole page for reading and adds a crop only to the searchable layer
   expect(pdfPageLayers('', crop).text).toBe('');
   expect(pdfPageLayers('', crop).search).toContain('江上云影');
   expect(pdfPageLayers('原文', correctPage(' '), machine).text).toBe('原文');
+});
+
+import { pdfPageTap, pdfTapExcluded } from '../reader/pdfPageTap';
+
+it('protects selectable text and limits only default page turns to the narrow edges', () => {
+  const tap = (pointer: string, width: number, x: number) => pdfPageTap({}, pointer, width, 800, x, 400);
+  expect(tap('mouse', 1500, 56)).toBe(2);
+  expect(tap('mouse', 1500, 57)).toBe(0);
+  expect(tap('mouse', 1500, 1444)).toBe(1);
+  expect(tap('mouse', 1500, 1443)).toBe(0);
+  expect(tap('mouse', 500, 30)).toBe(2);
+  expect(tap('mouse', 500, 31)).toBe(0);
+  expect(tap('touch', 500, 90)).toBe(2);
+  expect(tap('touch', 500, 91)).toBe(0);
+  expect(tap('touch', 500, 410)).toBe(1);
+  expect(tap('touch', 500, 409)).toBe(0);
+  expect(tap('touch', 500, 250)).toBe(3);
+  expect(pdfPageTap({ pageTurningType: 1 }, 'mouse', 1000, 800, 200, 400)).toBe(2);
+  expect(pdfPageTap({ pageTurnMode: 'custom', customPageTurnConfig: '0,0,0,1,1,1,0,0,0' },
+    'mouse', 1000, 800, 500, 400)).toBe(1);
+  const el = document.createElement('div');
+  el.innerHTML = '<div class="anx-pdf-text-layer"><span>正文</span></div><button>识别行</button><a>链接</a><canvas></canvas>';
+  for (const selector of ['span', 'button', 'a']) expect(pdfTapExcluded(el.querySelector(selector))).toBe(true);
+  expect(pdfTapExcluded(el.querySelector('canvas'))).toBe(false);
 });

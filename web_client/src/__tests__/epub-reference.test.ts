@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import {
   uniqueSource,
   parseReference,
@@ -22,6 +23,7 @@ const book = {
 const cfi = 'epubcfi(/6/2!/4/2,/1:10,/1:30)';
 
 afterEach(() => {
+  resetCloudState();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -38,7 +40,7 @@ it('limits the reference picker to available EPUBs and rechecks the exact editio
   expect(sameEdition(book, { ...book, title: 'Renamed' })).toBe(true);
 });
 
-it('keeps reference positions local to a single file, library and generation, including late messages', async () => {
+it('shares reference positions by edition, rejecting messages after switching libraries', async () => {
   let libraryId = 'a',
     generation = '1';
   vi.stubGlobal('fetch', async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation }));
@@ -58,20 +60,21 @@ it('keeps reference positions local to a single file, library and generation, in
   await api.me();
   first.save('epubcfi(/6/4)');
   expect(referencePosition(book).read('')).toBe('');
-  expect(first.read('')).toBe('epubcfi(/6/4)');
+  expect(first.read('')).not.toBe('epubcfi(/6/4)');
   await api.logout();
 });
 
 it('ignores malformed cursors, and storage failure never writes reading progress', () => {
   const pos = referencePosition(book);
   const write = vi.spyOn(api, 'updateProgress');
-  localStorage.setItem(pos.key, 'invalid');
+  localStorage.setItem(pos.key, 'epubcfi(/6/10)');
+  cloudState.setItem(pos.key, 'invalid');
   expect(pos.read(cfi)).toBe(cfi);
   pos.save(cfi);
   pos.save('');
   expect(pos.read('')).toBe(cfi);
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-    throw Error('Quota');
+  vi.spyOn(cloudState, 'setItem').mockImplementation(() => {
+    throw Error('Disconnected');
   });
   expect(() => pos.save(cfi)).not.toThrow();
   expect(write).not.toHaveBeenCalled();
@@ -140,7 +143,7 @@ it('accepts available PDF page, text and rectangle sources only in the cited edi
     expect(matchesSource({ ...passage, cfi }, pdf)).toBe(false);
 });
 
-it('distinguishes keeping, replacing and removing a reference in the offline overlay', async () => {
+it('never overlays a saved reference with unacknowledged edits from an obsolete offline queue', async () => {
   const { overlayNotes } = await import('../reader/usePendingThoughts');
   const note = {
     noteKey: 'note',
@@ -162,7 +165,7 @@ it('distinguishes keeping, replacing and removing a reference in the offline ove
         },
       ],
     );
-    expect(result.referenceJson).toBe(referenceJson === undefined ? 'saved' : referenceJson);
+    expect(result.referenceJson).toBe('saved');
     expect(note.referenceJson).toBe('saved');
   }
 });

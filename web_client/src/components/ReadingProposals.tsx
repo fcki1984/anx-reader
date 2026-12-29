@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../api/client';
+import { cloudState } from '../api/cloudState';
 import { finishMerge, localMemory, mergeReceipt, rejectedMerge, saveLocalMemory, settingsKey, type MemoryItem } from '../api/personalMemory';
 
 interface Props {
@@ -138,6 +139,10 @@ function ProposalReview({
       receipt = items && items.length > 1 ? mergeReceipt(items, {
         source:'会话合并', session:sessionId, paused:items.some(i=>localMemory(i.id).paused),
       }) : undefined;
+      if (receipt) {
+        await cloudState.flush();
+        if (scope !== settingsKey()) return;
+      }
       const response = await api.markProposal(
         sessionId,
         item.id,
@@ -154,7 +159,8 @@ function ProposalReview({
           if (target && receipt && response.memoryRevisions) finishMerge(target, receipt, response.memoryRevisions);
           else if (target && !items?.length) saveLocalMemory(target, {session:sessionId, source:'会话建议'});
           else if (!target && items?.length === 1) saveLocalMemory(items[0].id);
-        } catch { setError('已保存更改，但本机未能保存来源与合并前的记录。'); }
+          await cloudState.flush();
+        } catch { setError('已保存更改，但未能在云库保存来源与合并前的记录。'); }
       }
       if (next === 'applied') {
         const keys =

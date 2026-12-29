@@ -6,26 +6,20 @@ import { digest } from '../theme/fonts';
 import { notify } from '../components/Notifications';
 import { activeDisplayRules, previewEdits } from './displayRules';
 import type { DisplayRule } from './replaceNodes';
-import { ruleSelectionEvent } from './ruleSelection';
+import { ruleSelectionChanged, ruleSelectionEvent } from './ruleSelection';
+import { cloudState } from '../api/cloudState';
+import { onReaderStateChange } from './readerState';
 
-// Activation lives on this device. A fresh profile with no enabled rules
-// needs neither a round trip for definitions nor chapter text serialization.
+// Skip the definitions request when no rule is active in this library.
 function hasSelection() {
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith('["display-rule:') || localStorage.getItem(key) !== '1') continue;
-      try {
-        const name = JSON.parse(key)[0];
-        if (typeof name === 'string' && key === libraryStorageKey(name)) return true;
-      } catch {
-        // Ignore an unrelated or malformed key and keep looking.
-      }
+  return cloudState.keys().some((key) => {
+    if (!key.startsWith('["display-rule:') || cloudState.getItem(key) !== '1') return false;
+    try {
+      return key === libraryStorageKey(JSON.parse(key)[0]);
+    } catch {
+      return false;
     }
-  } catch {
-    // When storage is unavailable ruleEnabled also returns false.
-  }
-  return false;
+  });
 }
 
 const empty: ReadingDataItem<DisplayRule>[] = [];
@@ -34,14 +28,13 @@ export function useReaderRules(bookKey: string) {
   const [revision, bump] = useState(0);
   useEffect(() => {
     const changed = () => bump((n) => n + 1);
-    const storage = (e: StorageEvent) => {
-      if (!e.key || e.key.startsWith('["display-rule')) changed();
-    };
+    const unsubscribe = onReaderStateChange((keys) => {
+      if (ruleSelectionChanged(keys)) changed();
+    });
     window.addEventListener(ruleSelectionEvent, changed);
-    window.addEventListener('storage', storage);
     return () => {
       window.removeEventListener(ruleSelectionEvent, changed);
-      window.removeEventListener('storage', storage);
+      unsubscribe();
     };
   }, []);
   const enabled = useMemo(hasSelection, [revision, bookKey]);

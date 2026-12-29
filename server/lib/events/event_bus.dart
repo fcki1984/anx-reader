@@ -50,6 +50,7 @@ class CloudEventBus {
   Stream<List<int>> subscribe({
     List<CloudSyncEvent> replayEvents = const [],
     required int currentSeq,
+    int? webRevision,
     int? resumeFrom,
     String? ignoreDevice,
   }) {
@@ -71,13 +72,22 @@ class CloudEventBus {
         : (resumeFrom ?? replayEvents.first.seq - 1);
     controller.add(
       'id: $resume\nretry: 1000\nevent: ready\ndata: ${jsonEncode({
-            'latestSeq': currentSeq
+            'latestSeq': currentSeq,
+            if (webRevision != null) 'webRevision': webRevision,
           })}\n\n',
     );
     for (final ev in replayEvents) {
       if (ev.sourceDevice != ignoreDevice) controller.add(ev.toSseFrame());
     }
     return controller.stream.map(utf8.encode);
+  }
+
+  // Revision hints contain no draft text and never advance the sync cursor.
+  void publishWebState(int revision, String? sourceTab) {
+    final payload = jsonEncode({'revision': revision, 'sourceTab': sourceTab});
+    for (final client in _clients.keys.toList()) {
+      if (!client.isClosed) client.add('event: web-state\ndata: $payload\n\n');
+    }
   }
 
   void publish(CloudSyncEvent event) {

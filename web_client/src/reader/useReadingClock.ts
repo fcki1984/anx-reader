@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef } from 'react';
-import { inspectProgressEvent } from '../api/readingOutbox';
+import { inspectProgressEvent, storageWarning } from '../api/readingOutbox';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import { api } from '../api/client';
 import { formatLocalDateIso } from './locators';
 
@@ -22,10 +23,11 @@ export function useReadingClock(
   useEffect(() => {
     // All three primary readers set ready only after a readable location.
     // Layout changes and a retried frame remain part of the same visit.
-    if (!active || opened.current === bookKey) return;
+    if (!active || !cloudAvailable() || opened.current === bookKey) return;
+    const epoch = connectionEpoch();
     opened.current = bookKey;
     void api.recordReadingOpen(bookKey).catch(() => {
-      // The outbox reports storage failures and retries network writes.
+      if (epoch === connectionEpoch() && cloudAvailable()) storageWarning();
     });
   }, [bookKey, active]);
 
@@ -35,7 +37,10 @@ export function useReadingClock(
     leave.current = onLeave;
   });
   useEffect(() => {
-    if (!active) return;
+    if (!active || !cloudAvailable()) return;
+    const epoch = connectionEpoch();
+    let disconnected = false;
+    const live = () => !disconnected && epoch === connectionEpoch() && cloudAvailable();
     let activity = Date.now();
     let start: number | undefined;
     let wallStart = 0;
@@ -46,7 +51,7 @@ export function useReadingClock(
       activity = Date.now();
     };
     const resume = () => {
-      if (away || document.hidden || !document.hasFocus() || start !== undefined) return;
+      if (!live() || away || document.hidden || !document.hasFocus() || start !== undefined) return;
       left = false;
       start = performance.now();
       wallStart = Date.now();
@@ -54,7 +59,7 @@ export function useReadingClock(
       touch();
     };
     const checkpoint = (finish: boolean) => {
-      if (start === undefined) return;
+      if (!live() || start === undefined) return;
       const idle = narrating?.current ? 0 : Math.max(0, Date.now() - activity - idleLimit);
       const elapsed = Math.floor((performance.now() - start - idle) / 1000);
       if (elapsed >= 5 && (finish || idle || elapsed - reported >= 30)) {
@@ -66,8 +71,7 @@ export function useReadingClock(
           const count = end - reported;
           const date = formatLocalDateIso(day);
           void api.addReadingTime(bookKey, { deltaSeconds: count, date }).catch(() => {
-            // The outbox already reports storage failures. Unacknowledged
-            // network writes retain their original idempotency key.
+            if (live()) storageWarning();
           });
           reported += count;
         }
@@ -75,7 +79,7 @@ export function useReadingClock(
       if (finish || idle) start = undefined;
     };
     const pause = () => {
-      if (left) return;
+      if (left || !live()) return;
       left = true;
       checkpoint(true);
       leave.current();
@@ -102,8 +106,16 @@ export function useReadingClock(
     // Iframe events don't bubble to the shell. Resume on the actual turn,
     // even if the next timer callback comes more than a second later.
     // A turn may still be inside the debounce window when the user asks
-    // to choose between devices. Commit it before the dialog reads the queue.
-    const savePosition = () => leave.current();
+    // to choose between devices. Capture it before opening the dialog.
+    const savePosition = () => {
+      if (live()) leave.current();
+    };
+    const stop = () => {
+      disconnected = true;
+      start = undefined;
+    };
+    window.addEventListener('anx:cloud-paused', stop);
+    window.addEventListener('offline', stop);
     window.addEventListener(inspectProgressEvent, savePosition);
     frameInput.current = input;
     resume();
@@ -121,6 +133,8 @@ export function useReadingClock(
     window.addEventListener('blur', blur);
     window.addEventListener('focus', resume);
     return () => {
+      window.removeEventListener('anx:cloud-paused', stop);
+      window.removeEventListener('offline', stop);
       window.removeEventListener(inspectProgressEvent, savePosition);
       frameInput.current = null;
       window.clearInterval(tick);

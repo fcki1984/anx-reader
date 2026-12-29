@@ -48,47 +48,62 @@ export function pdfNarration(props: () => Props) {
     props().onHighlight?.(native ? { page, start, end } : null);
     return text;
   }
-  async function load(target: number, step: 1 | -1, offset = 0, last = false) {
-    const request = ++generation;
+  async function findPage(target: number, step: 1 | -1, request: number, signal?: AbortSignal) {
     for (let skipped = 0; skipped < 20 && target >= 1 && target <= props().total; skipped++, target += step) {
       const data = await props().readPage(target);
-      if (request !== generation) return '';
+      if (request !== generation || signal?.aborted) return;
       const lines = splitPdfSentences(typeof data === 'string' ? data : data.text);
-      if (!lines.length) continue;
-      page = target;
-      native = typeof data !== 'string' && data.native;
-      sentences = lines;
-      index = last
-        ? lines.length - 1
-        : skipped
-          ? 0
-          : Math.max(
-              0,
-              lines.findIndex((line) => line.end > offset),
-            );
-      if (props().page !== page) props().goToPage(page);
-      return show();
+      if (lines.length) return { target, lines, native: typeof data !== 'string' && data.native };
     }
-    return '';
+  }
+  async function load(target: number, step: 1 | -1, offset = 0, last = false) {
+    const request = ++generation;
+    const found = await findPage(target, step, request);
+    if (!found || request !== generation) return '';
+    page = found.target;
+    native = found.native;
+    sentences = found.lines;
+    index = last
+      ? sentences.length - 1
+      : page !== target
+        ? 0
+        : Math.max(
+            0,
+            sentences.findIndex((line) => line.end > offset),
+          );
+    if (props().page !== page) props().goToPage(page);
+    return show();
   }
   const here = () => load(props().page, 1);
   return {
     ttsHere: here,
     ttsFromCfi: (offset: string) => load(props().page, 1, Number(offset)),
+    ttsPeekNext: async (signal: AbortSignal) => {
+      if (!sentences.length) return '';
+      if (index + 1 < sentences.length) return sentences[index + 1].text;
+      // Inspect the next readable page without navigating, selecting a range
+      // or initiating OCR. The foreground move revalidates the actual text.
+      return (await findPage(page + 1, 1, generation, signal))?.lines[0].text ?? '';
+    },
     ttsNext: async () => {
       if (!sentences.length) return here();
       if (index + 1 >= sentences.length) return load(page + 1, 1);
+      generation++;
       index++;
       return show();
     },
     ttsPrev: async () => {
       if (!sentences.length) return here();
       if (index === 0) return load(page - 1, -1, 0, true);
+      generation++;
       index--;
       return show();
     },
     ttsNextSection: () => load((page || props().page) + 1, 1),
     ttsPrevSection: () => load((page || props().page) - 1, -1),
+    ttsCancelMove: () => {
+      generation++;
+    },
     ttsStop: async () => {
       generation++;
       page = 0;
@@ -103,7 +118,9 @@ export function PdfTtsControl(props: Props) {
   const current = useRef(props);
   const manuallyMoved = props.page !== current.current.page;
   // Do not continue speaking buffered sentences from a superseded page.
-  const textChanged = !manuallyMoved && current.current.textRevision !== undefined &&
+  const textChanged =
+    !manuallyMoved &&
+    current.current.textRevision !== undefined &&
     props.textRevision !== current.current.textRevision;
   current.current = props;
   const revision = useRef(0);

@@ -129,8 +129,8 @@ try {
       },
       [k, pos],
     );
-  const pending = () =>
-    page.evaluate(async () =>
+  const pending = (p = page) =>
+    p.evaluate(async () =>
       (await import('/src/api/client.ts')).outbox.pending().filter((r) => r.kind === 'progress'),
     );
   const button = (p, name) => p.getByRole('button', { name, exact: true });
@@ -144,67 +144,45 @@ try {
   await leave(tab);
   await delay(800);
   assert.equal(writes.length, 1);
-  assert.equal((await pending())[0].body.lastReadPosition, locate(3));
-  assert.equal((await pending())[0].conflict.lastReadPosition, locate(2));
+  assert.equal((await pending(tab))[0].body.lastReadPosition, locate(3));
+  assert.equal((await pending(tab))[0].conflict.lastReadPosition, locate(2));
+  assert.deepEqual(await pending(), [], 'the other tab cannot adopt a pending choice');
   await warning(tab).click();
-  await tab.getByRole('button', { name: /使用本地位置/ }).click();
+  await tab.getByRole('button', { name: /使用当前页面位置/ }).click();
   await eventually(async () => (await cloud()).lastReadPosition === locate(3));
   await tab.close();
   await eventually(async () => (await pending())[0]?.conflict?.lastReadPosition === locate(3));
   await warning(page).click();
-  await page.getByRole('button', { name: /使用本地位置/ }).click();
+  await page.getByRole('button', { name: /使用当前页面位置/ }).click();
   await eventually(async () => (await cloud()).lastReadPosition === locate(2) && !(await pending()).length);
   console.log('PASS same login PDF retains both positions through pagehide and further turns');
-  // Simulate an interrupted write without taking the server itself offline.
+  // A lost write cannot survive a reload or replace the latest server location.
+  await page.evaluate(() => {
+    window.addEventListener('anx:cloud-paused', () => { window.pausedAfterTurn = true; }, { once: true });
+  });
+  const interrupted = page.waitForEvent('requestfailed', { predicate: (req) => req.url().endsWith('/progress') });
   await page.route('**/progress', (route) => route.abort());
   await jump(1);
-  await eventually(async () => (await pending())[0]?.body.lastReadPosition === locate(1));
-  assert.equal((await pending())[0].body.baseProgressHlc, (await cloud()).progressHlc);
+  assert.equal((await interrupted).postDataJSON().lastReadPosition, locate(1));
+  await page.waitForFunction(() => window.pausedAfterTurn);
   await page.unroute('**/progress');
-  await remote(locate(3));
+  const attempted = writes.length;
   await page.reload();
-  const status = page.getByRole('button', { name: /有修改需核对/ });
-  await status.click();
-  const choose = page.getByRole('button', { name: /使用本地位置/ });
-  await choose.waitFor();
-  if (dir) await page.screenshot({ path: path.join(dir, 'conflict.png') });
-  assert.equal((await pending())[0].conflict.lastReadPosition, locate(3));
+  await page.locator('[data-pdf-page="2"] canvas').waitFor();
+  await delay(800);
+  assert.equal((await cloud()).lastReadPosition, locate(2));
+  assert.equal(writes.length, attempted, 'must not replay the failed PATCH');
+  assert.deepEqual(await pending(), []);
   const seconds = (await cloud()).totalReadingSeconds;
   await page.evaluate(async (key) => {
-    const { api, outbox } = await import('/src/api/client.ts');
+    const { api } = await import('/src/api/client.ts');
     await api.addReadingTime(key, { deltaSeconds: 8, date: '2026-03-01' });
-    await outbox.flush();
-    await outbox.retry();
   }, key);
   assert.equal((await cloud()).totalReadingSeconds, seconds + 8);
-  let release;
-  const blocked = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route('**/block/**', async (route) => {
-    await blocked;
-    await route.continue();
-  });
-  await page.reload();
-  await page.getByText('正在打开 PDF…').waitFor();
-  await status.click();
-  await choose.click();
-  await eventually(async () => !(await pending()).length);
-  release();
-  await page.locator('[data-pdf-page="1"] canvas').waitFor();
-  await page.unroute('**/block/**');
-  assert.equal((await cloud()).lastReadPosition, locate(1));
-  assert.deepEqual(await pending(), []);
-  console.log(
-    'PASS delayed local vs newer cloud, conflict survives two reloads, time exactly once, choose local',
-  );
-  await page.route('**/progress', (route) => route.abort());
-  await jump(2);
-  await eventually(async () => (await pending())[0]?.body.lastReadPosition === locate(2));
-  await page.unroute('**/progress');
+  console.log('PASS failed turn not replayed after reopen, last confirmed progress restored, time exactly once');
   await remote(locate(3));
-  await page.evaluate(async () => (await import('/src/api/client.ts')).outbox.retry());
-  await status.click();
+  await warning(page).click();
+  if (dir) await page.screenshot({ path: path.join(dir, 'conflict.png') });
   const before = writes.length;
   await page.getByRole('button', { name: /使用云端位置/ }).click();
   await page.locator('[data-pdf-page="3"] canvas').waitFor();

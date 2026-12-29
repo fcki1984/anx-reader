@@ -56,7 +56,7 @@ export function ChatBubble({
     <div
       data-chat-row={message.id}
       data-chat-role={message.role}
-      className={'flex min-w-0 items-stretch gap-1 ' + (isUser ? 'flex-row-reverse' : '')}
+      className={'flex min-w-0 items-stretch gap-1 ' + (isUser ? 'justify-end' : '')}
     >
       <div
         data-chat-bubble=""

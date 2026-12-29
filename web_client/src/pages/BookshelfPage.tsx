@@ -823,7 +823,7 @@ export function BookshelfPage() {
           style={
             list
               ? undefined
-              : { gridTemplateColumns: `repeat(auto-fill,minmax(min(100%,max(6rem,${coverWidth()}px)),1fr))` }
+              : { gridTemplateColumns: `repeat(auto-fill,minmax(min(100%,max(6rem,${coverWidth(prefs.values.bookCoverWidth)}px)),1fr))` }
           }
         >
           {cells.slice(0, limit).map((b, i) => 'bookKey' in b ? (

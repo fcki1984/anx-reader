@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, libraryChangeEvent, readingCache } from '../api/client';
-import { readingOutbox, readingTab, type Pending } from '../api/readingOutbox';
+import { readingOutbox, readingTab } from '../api/readingOutbox';
 import { readingState } from '../api/readingState';
 import type { CloudBook } from '../api/types';
 import { useSyncEvents } from '../api/useSyncEvents';
@@ -55,49 +55,23 @@ it('records a visit only after a primary reader is ready, once across reflow and
   }
 });
 
-it('never loses a position when an older server cannot acknowledge an independent visit', async () => {
-  const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-  let live = false;
-  const send = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.endsWith('opened')) {
-      expect(JSON.parse(String(init.body))).toEqual({ readAt: recent });
-      return live ? { lastReadAtIso: recent } : {};
-    }
-    return { ...next, progressHlc: 'v2', serverSeq: 2 };
-  });
+it('rejects an unconfirmed visit without blocking a position or scheduling a retry', async () => {
+  const send = vi.fn(async (url: string) =>
+    url.endsWith('opened') ? {} : { ...next, progressHlc: 'v2', serverSeq: 2 },
+  );
   const queue = readingOutbox(() => 'reading', send);
-  await queue.save({ kind: 'opened', key: 'one', body: { readAt: '2026-01-01T00:00:00Z' } });
-  await queue.save({ kind: 'opened', key: 'one', body: { readAt: recent } });
+  await expect(queue.save({ kind: 'opened', key: 'one', body: { readAt: recent } })).rejects.toThrow(
+    '未确认',
+  );
   await queue.save({ kind: 'progress', key: 'one', body: { ...next, baseProgressHlc: 'v1' } });
-  await queue.flush();
-  expect(queue.pending()).toHaveLength(2);
-  expect(send).not.toHaveBeenCalled();
-  network.mockReturnValue(true);
-  await queue.flush();
-  expect(queue.pending().map((row) => row.kind)).toEqual(['opened']);
-  live = true;
-  await queue.flush();
   expect(queue.pending()).toEqual([]);
-  expect(send.mock.calls.filter(([url]) => url.endsWith('progress'))).toHaveLength(1);
+  expect(send).toHaveBeenCalledTimes(2);
 });
 
-it('overlays offline edits and late receipts without rebasing a position or mixing libraries', () => {
+it('applies only confirmed receipts without rebasing a position or mixing libraries', () => {
   let scope = 'library-1';
-  const pending: Pending[] = [
-    {
-      kind: 'progress',
-      key: 'one',
-      id: 'later',
-      created: 1,
-      body: { ...next, readAt: recent, baseProgressHlc: 'v1' },
-    },
-  ];
-  const cache = readingState(
-    () => scope,
-    () => pending,
-  );
-  expect(cache.view()(book)).toMatchObject({ ...next, progressHlc: 'v1', lastReadAtIso: recent });
-  pending.length = 0;
+  const cache = readingState(() => scope);
+  expect(cache.view()(book)).toBe(book);
   cache.confirm('one', { ...next, serverSeq: 2, progressHlc: 'v2', lastReadAtIso: recent });
   cache.confirm('one', { ...book, lastReadAtIso: '2026-03-01T00:00:00Z' });
   cache.confirm('one', { seq: 3, totalReadingSeconds: 31 });
@@ -111,33 +85,41 @@ it('overlays offline edits and late receipts without rebasing a position or mixi
   expect(cache.view()(book)).toBe(book);
 });
 
-it('replaces only the acknowledged optimistic date when an offline clock ran fast', async () => {
-  const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-  const scope = () => 'fast-offline';
-  const reply = { lastReadAtIso: recent };
-  const queue = readingOutbox(
+it('uses the corrected server clock only after confirmation and drops stale receipts on pause', async () => {
+  const scope = () => 'confirmed';
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const cache = readingState(scope);
+  const writer = readingOutbox(
     scope,
-    async () => reply,
-    (key, receipt, submittedAt) => {
-      if (receipt) cache.confirm(key, receipt, submittedAt);
+    async () => {
+      await gate;
+      return { lastReadAtIso: recent };
     },
+    cache.confirm,
   );
-  const cache = readingState(scope, () => queue.pending());
   const future = '2026-03-02T06:01:00Z';
-  await queue.save({ kind: 'opened', key: book.bookKey, body: { readAt: future } });
-  const optimistic = cache.view()(book);
-  expect(optimistic.lastReadAtIso).toBe(future);
-  network.mockReturnValue(true);
-  await queue.flush();
-  expect(queue.pending()).toEqual([]);
-  expect(cache.view()(optimistic).lastReadAtIso).toBe(recent);
+  const write = writer.save({ kind: 'opened', key: book.bookKey, body: { readAt: future } });
+  expect(cache.view()(book)).toBe(book);
+  release();
+  await write;
+  expect(cache.view()(book).lastReadAtIso).toBe(recent);
   const later = { ...book, lastReadAtIso: '2026-03-01T10:01:00Z' };
   expect(cache.view()(later)).toEqual(later);
+  window.dispatchEvent(new Event('anx:cloud-paused'));
+  expect(cache.view()(book)).toBe(book);
 });
 
 it('applies complete book and time events in place, refreshing only statistics for a confirmed total', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const network = vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId: 'synthetic', generation: '1' }),
+  const network = vi.fn(async (url: string) =>
+    Response.json(
+      url === '/api/auth/logout'
+        ? { ok: true }
+        : { deviceId: 'web', libraryId: 'synthetic', generation: '1' },
+    ),
   );
   vi.stubGlobal('fetch', network);
   await api.me();
@@ -224,7 +206,11 @@ it.each([false, true])(
     let libraryId = 'time-editor';
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation: '1' })),
+      vi.fn(async (url: string) =>
+        Response.json(
+          url === '/api/auth/logout' ? { ok: true } : { deviceId: 'web', libraryId, generation: '1' },
+        ),
+      ),
     );
     await api.me();
     const dialog = HTMLDialogElement.prototype;

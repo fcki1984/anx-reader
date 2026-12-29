@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import React, { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,6 +18,7 @@ afterEach(() => {
   act(() => root.unmount());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetCloudState();
   localStorage.clear();
 });
 const click = async (label: string) => {
@@ -102,7 +104,8 @@ it('keeps a failed mark available for retry and hides anchor actions in footnote
 it('ignores malformed engine IDs, remembers only the selected ID, and opens an encoded query explicitly', async () => {
   const open = vi.spyOn(window, 'open').mockReturnValue(null);
   const key = libraryStorageKey('selection-search-engine');
-  localStorage.setItem(key, 'constructor');
+  localStorage.setItem(key, '必应');
+  cloudState.setItem(key, 'constructor');
   act(() => root.render(<SelectionSearch text="A&B / 1?" labels={false} />));
   const select = host.querySelector('select')!;
   expect(select.value).toBe('Google');
@@ -111,7 +114,8 @@ it('ignores malformed engine IDs, remembers only the selected ID, and opens an e
     select.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect(open).not.toHaveBeenCalled();
-  expect(localStorage.getItem(key)).toBe('DuckDuckGo');
+  expect(cloudState.getItem(key)).toBe('DuckDuckGo');
+  expect(localStorage.getItem(key)).toBe('必应');
   expect(host.querySelector('a')).toBeNull();
   await click('在新标签页搜索');
   expect(open).toHaveBeenCalledWith(

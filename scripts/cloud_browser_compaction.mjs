@@ -10,7 +10,7 @@ const { chromium, webkit } = await import(process.env.PLAYWRIGHT);
 const engine = process.env.WEBKIT ? webkit : chromium;
 const target = process.env.COMPACT_TEST_ORIGIN;
 assert.match(target, /^http:\/\/127\.0\.0\.1:\d+$/);
-assert.ok(process.env.COMPACT_TEST_AUTH);
+assert.ok(process.env.COMPACT_TEST_SESSION);
 const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anx-compact-'));
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -22,9 +22,13 @@ import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AiPage} from '/src/pages/AiPage.tsx';
 import {CompressionSettings} from '/src/components/CompressionSettings.tsx';
 import {InBookAiPanel} from '/src/reader/InBookAiPanel.tsx';
-import {api} from '/src/api/client.ts';
+import {api,libraryUrl} from '/src/api/client.ts';
+import {openWebState,refreshWebState} from '/src/api/webStateApi.ts';
 import '/src/index.css';
-await api.me();
+await openWebState(await api.me());
+const events = new EventSource(libraryUrl('/api/events'));
+events.addEventListener('web-state', () => void refreshWebState());
+window.addEventListener('pagehide', () => events.close());
 const h=React.createElement;
 const panel = location.search==='?settings' ? h(CompressionSettings) : location.search==='?book' ? h(InBookAiPanel,{
   bookKey:(await api.listBooks()).books[0].bookKey,bookTitle:'合成读本',currentCfi:'pos',chapterTitle:'第一章',
@@ -44,7 +48,7 @@ try {
       port: 0,
       hmr: false,
       watch: null,
-      proxy: { '/api': { target, headers: { authorization: process.env.COMPACT_TEST_AUTH } } },
+      proxy: { '/api': { target } },
     },
     plugins: [
       {
@@ -76,6 +80,9 @@ try {
   console.log(engine.name(), browser.version());
   const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: 'block' });
   const errors = [];
+  await ctx.addCookies([{
+    name: 'anx_session', value: process.env.COMPACT_TEST_SESSION, httpOnly: true, url: new URL(url).origin + '/',
+  }]);
   await ctx.route('**/*', (route) => {
     const loc = new URL(route.request().url());
     if (loc.origin !== new URL(url).origin) {
@@ -128,7 +135,7 @@ try {
     };
     const action = (panel, name) => panel.getByRole('button', { name, exact: true }).click();
     const pauseBox = (tab) => dialog(tab).getByLabel('暂停本会话自动压缩');
-    const preview = (tab) => dialog(tab).getByText('临时摘要 · 下一问发送时保存', { exact: true });
+    const preview = (tab) => dialog(tab).getByText('自动摘要 · 下一问发送时使用', { exact: true });
     const draft = page.locator('textarea:visible').first();
     const submit = async (text) => {
       await draft.fill(text);

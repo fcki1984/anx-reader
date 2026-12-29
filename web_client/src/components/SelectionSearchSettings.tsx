@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { onReaderStateChange } from '../reader/readerState';
 import {
-  builtInEngines, chooseEngine, chosenEngine, customEngines, saveCustomEngines, searchTemplateHost,
+  builtInEngines, chooseEngine, chosenEngine, chosenKey, customEngines, customKey, saveCustomEngines, searchTemplateHost,
   type SearchEngine,
 } from '../reader/selectionEngines';
 
@@ -9,19 +10,25 @@ export function SelectionSearchSettings() {
   const [custom, setCustom] = useState(customEngines);
   const engines = [...builtInEngines, ...custom];
   const [selected, setSelected] = useState(() => chosenEngine(engines));
+  useEffect(() => onReaderStateChange((keys) => {
+    if (!keys.includes(customKey()) && !keys.includes(chosenKey())) return;
+    const updated = customEngines();
+    setCustom(updated);
+    setSelected(chosenEngine([...builtInEngines, ...updated]));
+  }), []);
   const [draft, setDraft] = useState(blank);
   const [error, setError] = useState('');
   const host = searchTemplateHost(draft.template.trim());
   const save = (next: SearchEngine[], id = selected) => {
     try {
-      saveCustomEngines(next);
-      chooseEngine(id);
+      if (next !== custom) saveCustomEngines(next);
+      if (id !== selected) chooseEngine(id);
       setSelected(id);
       setCustom(next);
       setDraft(blank);
       setError('');
     } catch {
-      setError('浏览器无法保存词典设置。');
+      setError('未能将词典设置保存到云库。');
     }
   };
   const add = () => {
@@ -36,7 +43,7 @@ export function SelectionSearchSettings() {
   return (
     <div className="space-y-2 border-t border-[var(--anx-outline-variant)] pt-3">
       <h3 className="font-semibold">选文查词与网页搜索</h3>
-      <p className="text-xs opacity-75">词典保存在本浏览器的当前云库。点击搜索后才会在新标签页打开。</p>
+      <p className="text-xs opacity-75">词典和默认搜索引擎随云库保存。点击搜索后才会在新标签页打开。</p>
       <label className="block">
         默认词典或搜索引擎
         <select aria-label="默认词典或搜索引擎" className="anx-field" value={selected} onChange={(e) => save(custom, e.target.value)}>

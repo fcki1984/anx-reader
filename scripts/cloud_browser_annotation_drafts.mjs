@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import { epub } from './cloud_browser_epub_fixture.mjs';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const wk = process.env.ENGINE === 'webkit';
@@ -34,7 +35,7 @@ try {
     root: resolve('web_client'),
     cacheDir: join(root, 'vite'),
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
+    server: { host: '127.0.0.1', port: 0, proxy: false, hmr: false, watch: null },
   });
   await server.listen();
   const url = 'http://127.0.0.1:' + server.httpServer.address().port;
@@ -45,7 +46,10 @@ try {
   console.log(wk ? 'WebKit' : 'Chromium', browser.version());
   page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(12000);
-  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('pageerror', (error) => {
+    errors.push(error.stack ?? error.message);
+    console.error('Page error', page.url(), error.stack ?? error.message);
+  });
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       close() {}
@@ -54,11 +58,20 @@ try {
   let libraryId = 'demo',
     generation = '1',
     fileSha256 = 'same';
+  const mockState = createMockState();
+  let rejectNote = false, interrupted = 0;
   await page.route('**/*', (route) => {
     const req = route.request(),
       { origin, pathname } = new URL(req.url());
     if (origin !== url) return route.abort();
     if (!pathname.startsWith('/api/')) return route.continue();
+    if (pathname === '/api/web/state') {
+      if (req.postData()?.includes('断线时未确认的草稿')) {
+        interrupted++;
+        return route.abort('failed');
+      }
+      return mockState(route);
+    }
     if (pathname === '/api/auth/me')
       return route.fulfill({ json: { deviceId: 'test', libraryId, generation } });
     if (pathname === '/api/pdf/pdf/thumbnail/2')
@@ -83,11 +96,16 @@ try {
         },
       });
     }
+    if (pathname.endsWith('/opened'))
+      return route.fulfill({ json: { lastReadAtIso: new Date().toISOString() } });
+    if (pathname.endsWith('/reading-time'))
+      return route.fulfill({ json: { ok: true, seq: 1, totalReadingSeconds: 30 } });
     if (pathname.endsWith('/progress'))
       return route.fulfill({ json: { ...req.postDataJSON(), progressHlc: 'test' } });
     if (pathname.endsWith('/notes')) {
       const bookKey = pathname.split('/')[3];
       if (req.method() === 'POST') {
+        if (rejectNote) return route.fulfill({ status: 400, json: { error: 'invalid_note', message: '合成拒绝' } });
         const data = req.postDataJSON();
         sent.push(data);
         const note = {
@@ -127,7 +145,9 @@ try {
   const thought = page.getByTestId('thought-input');
   const resume = page.getByRole('button', { name: /^继续想法草稿/ });
   const region = page.getByRole('button', { name: /^继续框选草稿/ });
+  const flush = () => page.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
   const open = async (id = 'epub') => {
+    if (page.url().startsWith(url)) await flush();
     await page.goto(url + '/read/' + id);
     if (id === 'pdf') await page.locator('[data-pdf-page] canvas').waitFor();
     else
@@ -141,7 +161,12 @@ try {
     );
     await btn.click();
     const payload = (await req).postDataJSON();
-    await page.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
+    await page.waitForFunction(async (text) => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      return !cloudState.keys().some((key) =>
+        key.startsWith('["draft.') && cloudState.getItem(key)?.includes(text));
+    }, payload.readerNote);
+    await flush();
     return payload;
   };
   await open();
@@ -157,9 +182,13 @@ try {
     return selection;
   });
   await button('写想法').click();
-  await page.context().setOffline(true);
   await thought.fill('未发的第一楼');
-  await page.context().setOffline(false);
+  await flush();
+  assert(!(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).includes('未发的第一楼'));
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
   await open('other');
   assert.equal(await resume.count(), 0);
   for (const [lib, gen, sha] of [
@@ -181,24 +210,29 @@ try {
   assert.equal(await thought.inputValue(), '未发的第一楼');
   assert((await page.locator('aside').innerText()).includes(expected.text));
   assert.equal(sent.length, 0);
-  await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (key.includes('reading.outbox.v1') && value.includes('未发的第一楼')) {
-        Storage.prototype.setItem = write;
-        throw new DOMException('quota', 'QuotaExceededError');
-      }
-      write.call(this, key, value);
-    };
-  });
+  rejectNote = true;
   await button('发送想法').click();
   await page.getByText('未能保存，文字留在输入框。').waitFor();
   assert.equal(await thought.inputValue(), '未发的第一楼');
   assert.equal(sent.length, 0);
+  rejectNote = false;
   await open();
   await resume.click();
   assert.equal(await thought.inputValue(), '未发的第一楼');
-  console.log('PASS failed outbox write preserved text through reopen without sending');
+  console.log('PASS rejected note did not consume the cloud draft or queue it for later');
+  await thought.fill('断线时未确认的草稿');
+  await page.waitForFunction(async () => !(await import('/src/api/cloudConnection.ts')).cloudAvailable());
+  await thought.waitFor({ state: 'hidden' });
+  assert.equal(interrupted, 1);
+  assert.equal(sent.length, 0);
+  await button('重新连接').click();
+  await resume.click();
+  assert.equal(await thought.inputValue(), '未发的第一楼');
+  assert.equal(interrupted, 1);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await resume.click();
+  assert.equal(await thought.inputValue(), '未发的第一楼');
+  console.log('PASS lost draft write stops editing, reconnect and immediate reopen recover confirmed text without replay');
   await thought.fill('未发的第一楼，继续补写');
   const post = await submit(button('发送想法'));
   assert.equal(post.readerNote, '未发的第一楼，继续补写');
@@ -221,7 +255,7 @@ try {
   assert.equal(await reply.count(), 0);
   console.log('PASS reply resumed with original parent and cleared after submit');
   console.log(
-    'PASS EPUB first post, offline input, library/generation/book/file isolation, original quote and CFI after reload',
+    'PASS EPUB first post, cloud draft, library/generation/book/file isolation, original quote and CFI after reload',
   );
 
   await open('pdf');
@@ -324,38 +358,21 @@ try {
     },
     { cfi: expected.cfi, rect: note.cfi },
   );
-  for (const [id, text] of [
-    ['pdf', '旧框选正文'],
-    ['epub', '旧选文正文'],
-  ]) {
-    generation = '2';
+  for (const id of ['pdf', 'epub']) {
     await open(id);
     assert.equal(await page.locator('summary').filter({ hasText: '取回旧草稿' }).count(), 0);
-    generation = '1';
-    fileSha256 = 'new';
-    await open(id);
-    const old = page.locator('summary').filter({ hasText: '取回旧草稿' });
-    assert.equal(await old.count(), 1);
     assert.equal(await resume.count(), 0);
     assert.equal(await region.count(), 0);
-    await old.click();
-    assert.equal(await page.locator('details textarea[readonly]').inputValue(), text);
-    await snap('legacy-' + id);
-    page.once('dialog', (d) => d.dismiss());
-    await button('丢弃旧草稿').click();
-    await open(id);
-    await old.click();
-    assert.equal(await page.locator('details textarea[readonly]').inputValue(), text);
-    page.once('dialog', (d) => d.accept());
-    await button('丢弃旧草稿').click();
-    await open(id);
-    assert.equal(await old.count(), 0);
+    const entries = await page.evaluate(async () => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      return cloudState.keys().map((key) => cloudState.getItem(key));
+    });
+    assert(!JSON.stringify(entries).match(/旧框选正文|旧选文正文/));
   }
   assert.equal(sent.length, 3);
+  assert.equal(interrupted, 1);
   assert.deepEqual(errors, []);
-  console.log(
-    'PASS legacy thought and region: same library generation and book only, manual recovery, cancel, discard, no automatic reattachment',
-  );
+  console.log('PASS old browser drafts are ignored without recovery prompts or uploads');
 } catch (error) {
   console.error(
     errors,

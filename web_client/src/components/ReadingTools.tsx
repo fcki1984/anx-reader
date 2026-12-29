@@ -13,6 +13,7 @@ import { useMemoryChanges } from './PersonalMemory';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import {
+  freshTrail,
   lookupTools,
   proposalTools,
   missingContext,
@@ -55,7 +56,7 @@ export function toolName(key: string) {
 }
 
 export interface TurnOptions {
-  /** Local authorization checked at dispatch, after asynchronous preparation. */
+  /** Conversation authorization checked at dispatch, after asynchronous preparation. */
   verifyTools?: (sessionId?: string) => boolean;
   otherBooks?: OtherBook[];
   otherBookAgent?: string;
@@ -77,13 +78,6 @@ export interface TurnOptions {
   memoryEffort?: string;
   memory?: { id: string; text: string };
 }
-
-// A new local choice starts a separate search trail, even after reselecting
-// the same agent. getRandomValues is available on plain LAN HTTP as well.
-const freshTrail = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(
-    '',
-  );
 
 export function ReadingTools({
   permissions,
@@ -155,7 +149,7 @@ export function ReadingTools({
       ? '开启 · ' + localMemoryModel.label
       : '已暂停，模型不可用';
   const memoryLabel = !options.memoryAgent
-    ? '本机 · ' + localMemoryLabel
+    ? '云库 · ' + localMemoryLabel
     : options.memoryAgent === 'off'
       ? '本对话关闭'
       : ((options.memoryAgent === 'default'
@@ -171,7 +165,7 @@ export function ReadingTools({
   const controls = (tools: Grant[]) =>
     tools.map(([id, label, scope, hint]) => {
       const reason = permissions.blocked(id)
-        ? '已在浏览器设置中禁用'
+        ? '已在云库设置中禁用'
         : missingContext(scope, { book: hasBook, location: hasLocation, format });
       return (
         <label key={id} className="flex items-start gap-2 py-1">
@@ -212,7 +206,7 @@ export function ReadingTools({
           onChange={(e) => change({ ...options, useSkills: e.target.checked })}
         />{' '}
         允许按需调用阅读技能
-        {permissions.blocked('load_reading_skill') && '（浏览器已禁用）'}
+        {permissions.blocked('load_reading_skill') && '（云库已禁用）'}
       </label>
       {(parametersOpen || (!conversation && open)) && options.useSkills && (
         <TurnSkills ids={options.skillIds} change={(skillIds) => change({ ...options, skillIds })} />
@@ -234,7 +228,7 @@ export function ReadingTools({
             }
           >
             <option value="">
-              跟随本机设置 · {!automatic.enabled ? '关闭' : localMemoryModel ? '开启' : '已暂停'}
+              跟随云库设置 · {!automatic.enabled ? '关闭' : localMemoryModel ? '开启' : '已暂停'}
             </option>
             {defaultMemory && <option value="default">本对话开启 · 跟随默认</option>}
             <option value="off">本对话关闭</option>
@@ -371,7 +365,7 @@ export function ReadingTools({
                 }
               />{' '}
               书内搜索 · 允许模型自行在这本书里查原文
-              {permissions.blocked('search_book') && '（浏览器已禁用）'}
+              {permissions.blocked('search_book') && '（云库已禁用）'}
             </label>
           )}
           {hasBook && (
@@ -390,7 +384,7 @@ export function ReadingTools({
                 }
               />{' '}
               搜索笔记 · 允许模型自行查本书标注和书签
-              {permissions.blocked('search_notes') && '（浏览器已禁用）'}
+              {permissions.blocked('search_notes') && '（云库已禁用）'}
             </label>
           )}
           {open && conversation && !permissions.allOff && (
@@ -484,7 +478,7 @@ export function ReadingTools({
                     }
                   />{' '}
                   允许联网搜索
-                  {permissions.blocked('search_web') && '（浏览器已禁用）'}
+                  {permissions.blocked('search_web') && '（云库已禁用）'}
                 </label>
                 <AgentModelSelect
                   task="webAgent"
@@ -497,7 +491,7 @@ export function ReadingTools({
                 {webIssue && <small role="alert">{webIssue}</small>}
                 <small className="block break-all">
                   {options.webSearch
-                    ? '仅当前会话有效，切换或关闭会话后需重新授权。搜索词会提交到 ' + options.webSearch
+                    ? '仅此对话允许联网，重新打开仍有效。搜索词会提交到 ' + options.webSearch
                     : '选择模型不会自动允许联网。'}
                 </small>
               </>

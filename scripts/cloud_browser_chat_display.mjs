@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export async function checkDisplay({ page, sessions, books, button, snap, url, root, changeGeneration }) {
+export async function checkDisplay({ page, sessions, books, button, snap, url, root, changeGeneration, flush, notifyState }) {
   for (const session of sessions) {
     session.messages = Array.from({ length: 34 }, (_, i) => ({
       role: i % 2 ? 'assistant' : 'user',
@@ -65,7 +65,19 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
     await editor.getByRole('slider', { name: '会话字号' }).waitFor();
   };
   const backToChat = async () => {
+    await flush(editor);
     await page.bringToFront();
+    const expected = await editor.evaluate(async () => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      const { libraryStorageKey } = await import('/src/api/client.ts');
+      return cloudState.getItem(libraryStorageKey('chat.display'));
+    });
+    await notifyState(page);
+    await page.waitForFunction(async (value) => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      const { libraryStorageKey } = await import('/src/api/client.ts');
+      return cloudState.getItem(libraryStorageKey('chat.display')) === value;
+    }, expected);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
   const panel = (layout) => page.locator('aside[data-chat-layout="' + layout + '"]');
@@ -243,12 +255,19 @@ export async function checkDisplay({ page, sessions, books, button, snap, url, r
   await snap('pdf-popup');
   await page.goto(start);
   await firstIs('a1-13');
-  const anchors = await page.evaluate(() =>
-    Object.entries(sessionStorage)
-      .filter(([k]) => k.includes('chat.position.'))
-      .map(([, v]) => JSON.parse(v)),
-  );
-  assert(anchors.length >= 2);
+  await flush(page);
+  const anchors = await page.evaluate(async () => {
+    const { requestJson, currentDeviceId } = await import('/src/api/client.ts');
+    const { readingTab } = await import('/src/api/readingOutbox.ts');
+    const { entries } = await requestJson('/api/web/state', {
+      headers: { 'X-Anx-Device': currentDeviceId(), 'X-Anx-Tab': readingTab },
+    });
+    return Object.entries(entries).filter(([k]) => k.startsWith('chat.position.')).map(([, v]) => JSON.parse(v));
+  });
+  assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some((k) => k.includes('chat.position.'))), false);
+  assert(anchors.some(({ id }) => id === 'a1-13'));
+  assert(anchors.some(({ id }) => id === 'b1-9'));
+  assert(!anchors.some(({ id }) => id.startsWith('a2-')));
   assert(!JSON.stringify(anchors).includes('对话内容'));
   await editor.close();
   changeGeneration();

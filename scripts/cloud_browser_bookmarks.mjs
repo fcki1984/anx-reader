@@ -43,8 +43,7 @@ try {
   const title = (name) => page.getByTitle(name, { exact: true });
   const notes = (key) =>
     page.evaluate(async (key) => {
-      const { api, outbox } = await import('/src/api/client.ts');
-      await outbox.flush();
+      const { api } = await import('/src/api/client.ts');
       return (await api.listBookNotes(key)).notes.filter((n) => n.type === 'bookmark' && !n.isDeleted);
     }, key);
   async function saved(key, predicate) {

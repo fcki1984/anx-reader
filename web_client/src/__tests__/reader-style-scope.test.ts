@@ -1,14 +1,14 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
+import { cloudStyle, stylePatch } from '../reader/useEpubStyle';
 import { expect, it, vi } from 'vitest';
 import { api, libraryStorageKey } from '../api/client';
 import {
   DEFAULT_READER_STYLE,
-  loadReaderStyle,
-  saveReaderStyle,
   toFoliateStylePayload,
 } from '../reader/readerStyle';
 import { enableRule, orderedRules, ruleEnabled, saveRuleOrder } from '../reader/ruleSelection';
 
-it('keeps book paper, local CSS consent and replacement switches in their original library and generation', async () => {
+it('keeps paper and CSS in cloud style, with separate edition-safe replacement switches', async () => {
   let libraryId = 'one',
     generation = 'v1';
   vi.stubGlobal(
@@ -27,16 +27,22 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
       nightImage: 'night.jpg',
       selectedMode: 'night' as const,
     };
-    saveReaderStyle(settings);
+    const payload = await stylePatch({}, settings, settings, '#ffffff', '#111111');
+    const restored = { ...DEFAULT_READER_STYLE, ...await cloudStyle(payload, [], ['day.jpg', 'night.jpg']) };
+    expect(restored.customCSSEnabled).toBe(true);
+    expect(restored.customCSS).toBe(settings.customCSS);
+    expect(restored.fontSize).toBe(settings.fontSize);
+    localStorage.setItem(libraryStorageKey('anx.web.readerStyle.v1'), JSON.stringify({ fontSize: 2.4 }));
+    expect(await cloudStyle({}, [], [])).toEqual({});
     enableRule('rule', true);
     const rules = [{ id: 'a' }, { id: 'b' }];
     saveRuleOrder(['b', 'a']);
     const old = libraryStorageKey('style');
+    expect(cloudState.getItem(libraryStorageKey('anx.web.readerStyle.v1'))).toBeNull();
     const expectOriginal = () => {
-      expect(loadReaderStyle()).toMatchObject(settings);
       expect(ruleEnabled('rule')).toBe(true);
       expect(orderedRules(rules)).toEqual([rules[1], rules[0]]);
-      const payload = toFoliateStylePayload(loadReaderStyle(), {
+      const payload = toFoliateStylePayload(restored, {
         ink: '#000000',
         paper: '#ffffff',
         reduceMotion: true,
@@ -59,11 +65,9 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
       libraryId = lib;
       generation = gen;
       await api.me();
-      expect(loadReaderStyle()).toEqual(DEFAULT_READER_STYLE);
       expect(ruleEnabled('rule')).toBe(false);
       expect(orderedRules(rules)).toEqual(rules);
       saveRuleOrder(['a', 'b']);
-      saveReaderStyle({ ...DEFAULT_READER_STYLE, fontSize: 2 });
     }
     await api.logout();
     libraryId = 'one';
@@ -72,6 +76,7 @@ it('keeps book paper, local CSS consent and replacement switches in their origin
     expectOriginal();
   } finally {
     await api.logout();
+    resetCloudState();
     localStorage.clear();
     vi.unstubAllGlobals();
   }

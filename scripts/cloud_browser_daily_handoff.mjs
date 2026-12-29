@@ -158,61 +158,42 @@ try {
     await visible(quote);
     const anchor = await select('写想法');
     const reader = page.url();
-    // The browser is offline while writing. Reopen this tab online for assets
-    // and auth, with writes still held, and verify the persisted outbox first.
+    // Commit the user's turn and the first foreground time online.
+    await delay(5400);
+    await page.evaluate(() => dispatchEvent(new Event('pagehide')));
+    await wait(async () => (await state()).book.totalReadingSeconds >= 23, 'confirmed reading time');
+    const before = await state();
+    assert.match(before.book.lastReadPosition, /^epubcfi\(\/6\/6/);
+    const queued = () =>
+      page.evaluate(async () => (await import('/src/api/client.ts')).outbox.pending());
     await context.setOffline(true);
     await page.waitForFunction(() => !navigator.onLine);
-    await page.getByTestId('thought-input').fill('网页写下的想法');
-    await button('发送想法').click();
-    const queued = () =>
-      page.evaluate(async () => (await import('/src/api/client.ts')).outbox.pending().map((p) => p.kind));
-    await wait(async () => (await queued()).includes('notes'), 'offline post');
-    await delay(5300);
-    await page.evaluate(() => dispatchEvent(new Event('pagehide')));
-    await wait(async () => (await queued()).includes('reading-time'), 'offline time');
-    const stored = await page.evaluate(async () => {
-      const pending = (await import('/src/api/client.ts')).outbox.pending();
-      return {
-        anchor: pending.find((p) => p.kind === 'notes')?.body.cfi,
-        seconds: pending
-          .filter((p) => p.kind === 'reading-time')
-          .reduce((n, p) => n + p.body.deltaSeconds, 0),
-      };
-    });
-    assert.equal(stored.anchor, anchor);
-    assert(stored.seconds >= 5);
+    await page.waitForFunction(() => !document.querySelector('[data-testid=thought-input]'));
+    assert.deepEqual(await queued(), []);
     await snap('offline');
     await page.close();
-    let hold = true;
-    await context.route('**/api/**', (route) => {
-      if (hold && !['GET', 'HEAD'].includes(route.request().method()))
-        return route.fulfill({ status: 503, body: 'temporarily unavailable' });
-      return route.continue();
-    });
     await context.setOffline(false);
     page = await context.newPage();
     await page.goto(reader);
     await visible(quote);
-    assert((await queued()).includes('notes'));
-    assert.equal((await state()).notes.length, 0);
-    hold = false;
-    await page.evaluate(() => dispatchEvent(new Event('online')));
-    await wait(async () => (await state()).notes.length === 1, 'replayed thought');
-    await wait(async () => (await queued()).length === 0, 'drained queue');
-    const replay = await state();
-    assert.equal(replay.notes[0].cfi, anchor);
-    assert.equal(replay.notes[0].content, quote);
-    assert(replay.book.totalReadingSeconds >= 18 + stored.seconds);
-    assert.match(replay.book.lastReadPosition, /^epubcfi\(\/6\/6/);
-    console.log(
-      'PASS browser reopened with held writes, replayed one offline post, recovered its exact CFI, position and time',
-    );
-    await select('写想法');
-    await page.getByText('网页写下的想法', { exact: true }).waitFor();
+    assert.deepEqual(await queued(), []);
+    const reopened = await state();
+    assert.equal(reopened.notes.length, 0);
+    assert.equal(reopened.book.totalReadingSeconds, before.book.totalReadingSeconds);
+    assert.equal(reopened.book.lastReadPosition, before.book.lastReadPosition);
+    assert.equal(await select('写想法'), anchor);
+    await page.getByTestId('thought-input').fill('网页写下的想法');
+    await button('发送想法').click();
+    await wait(async () => (await state()).notes.length === 1, 'directly committed thought');
+    const saved = await state();
+    assert.equal(saved.notes[0].cfi, anchor);
+    assert.equal(saved.notes[0].content, quote);
+    console.log('PASS disconnect closes the editor, return reads the confirmed CFI and time, one online post');
+    await page.locator('[data-thread-note]').getByText('网页写下的想法', { exact: true }).waitFor();
     await button('邀请 AI 讨论').click();
     await page.getByTestId('thought-input').fill('@AI 灯光还有什么含义');
     await button('发送想法').click();
-    await page.getByText('楼内回声', { exact: true }).waitFor();
+    await page.locator('[data-thread-note]').getByText('楼内回声', { exact: true }).waitFor();
     await snap('discussion');
     const notes = (await state()).notes;
     assert.equal(notes.length, 3);

@@ -54,6 +54,8 @@ abstract final class PreferencePolicy {
     'themeColor',
     'trueDarkMode',
     'interfaceFont',
+    'reduceMotion',
+    'showActionLabels',
     'eInkMode',
     'bookStyle',
     'readStyle',

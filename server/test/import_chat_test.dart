@@ -159,11 +159,13 @@ void main() {
     expect(partial['messages'].last['content'], '写下的前半句');
     expect(prompts, isEmpty);
     if (Platform.environment['IMPORT_CHAT_BROWSER'] == '1') {
+      final web = await app.auth.createWebSession(
+          deviceName: 'Import browser', userAgent: 'synthetic browser');
       final run = await Process.run('node', [
         '../scripts/cloud_browser_import_chat.mjs'
       ], environment: {
         'IMPORT_CHAT_ORIGIN': origin,
-        'IMPORT_CHAT_AUTH': headers['authorization']!
+        'IMPORT_CHAT_SESSION': web.sessionToken
       });
       print(run.stdout);
       expect(run.exitCode, 0, reason: run.stderr.toString());

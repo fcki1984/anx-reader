@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, authChangeKey, libraryChangeEvent, libraryStorageKey } from '../api/client';
 import {
@@ -6,6 +7,7 @@ import {
   compressionPaused,
   compressionStatus,
   compressionTurn,
+  consumePreparedSummary,
   preparedSummary,
   recalledTurns,
   requestCompression,
@@ -36,7 +38,7 @@ afterEach(() => {
   cancelCompression();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  localStorage.clear();
+  resetCloudState();
 });
 it('main answer resolves while the compressor is pending, then the exact revision and branch may use it', async () => {
   saveCompression(settings);
@@ -80,6 +82,20 @@ it('main answer resolves while the compressor is pending, then the exact revisio
   expect(preparedSummary({ ...session, id: 'different' }, 3)).toBeUndefined();
   expect(calls).toEqual(['/api/ai/chat/stream', '/api/ai/compress']);
   expect(JSON.stringify(localStorage)).not.toContain('background summary');
+  consumePreparedSummary('chat', 41);
+  expect(preparedSummary(session, 3)).toBeDefined();
+  consumePreparedSummary('chat', 42);
+  expect(preparedSummary(session, 3)).toBeUndefined();
+  expect(cloudState.getItem(libraryStorageKey('autoCompact-result-v1.chat'))).toBeNull();
+});
+it('rejects a completed summary whose boundary belongs to a sibling branch', async () => {
+  saveCompression(settings);
+  vi.spyOn(api, 'compressAiContext').mockResolvedValue({ ...result, throughId: 'sibling' });
+  compressionTurn('chat', {}, 3).done(receipt);
+  await Promise.resolve();
+  expect(cloudState.getItem(libraryStorageKey('autoCompact-result-v1.chat'))).toContain(result.summary);
+  expect(preparedSummary(session, 3)).toBeUndefined();
+  expect(preparedSummary(session, 4)).toBeUndefined();
 });
 it('an unavailable model leaves the response and previous summary available, retry occurs only on a later reply', async () => {
   saveCompression(settings);
@@ -98,7 +114,7 @@ it('an unavailable model leaves the response and previous summary available, ret
   later.done({ ...receipt, revision: 44 });
   expect(compressor).toHaveBeenCalledTimes(2);
 });
-it('requires local permission, a completed answer and enough older turns', async () => {
+it('requires permission, a completed answer and enough older turns', async () => {
   const send = vi.spyOn(api, 'compressAiContext').mockResolvedValue(result);
   const before = compressionTurn('chat', {});
   expect(before.recall).toBeUndefined();
@@ -153,7 +169,9 @@ for (const event of ['logout', 'generation', 'pagehide', 'settings', 'auth']) {
     await new Promise((resolve) => setTimeout(resolve, 1));
     turn.done(receipt);
     expect(preparedSummary(session, 3)).toBeUndefined();
-    expect(recalledTurns('chat', session.messages.slice(0, 4))).toEqual([]);
+    // The previous recall is a completed turn receipt. Losing the UI or
+    // ending a request does not delete it from this cloud library.
+    expect(recalledTurns('chat', session.messages.slice(0, 4))).toHaveLength(event === 'settings' ? 0 : 1);
     expect(paths.filter((url) => url.endsWith('/compress'))).toHaveLength(1);
   });
 }
@@ -206,9 +224,9 @@ it('clear rejects pending, finished, and delayed results across tabs without cop
   compressionTurn('chat', {}, 3).done(receipt);
   await vi.waitFor(() => expect(preparedSummary(session, 3)).toBeDefined());
   const key = libraryStorageKey('autoCompact-session-v1.chat');
-  localStorage.setItem(key, 'active.otherTab');
+  cloudState.setItem(key, 'active.otherTab');
   expect(preparedSummary(session, 3)).toBeUndefined(); // storage event hasn't run yet
-  window.dispatchEvent(new StorageEvent('storage', { key }));
+  window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
   let finish!: (data: typeof result) => void;
   send.mockImplementationOnce(
     () =>
@@ -243,8 +261,8 @@ it('peer invalidation cancels the exact active job and a delayed manual result c
   const write = vi.spyOn(api, 'upsertAiSession');
   const attempt = compressBranch(session, 3, { rebuild: true, configRevision: 9 });
   const key = libraryStorageKey('autoCompact-session-v1.chat');
-  localStorage.setItem(key, 'active.any-new-token');
-  window.dispatchEvent(new StorageEvent('storage', { key }));
+  cloudState.setItem(key, 'active.any-new-token');
+  window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
   expect(signal.aborted).toBe(true);
   expect(calls).toEqual(['/api/ai/compress', '/api/ai/compress/stop']);
   pending(Response.json(result));
@@ -291,7 +309,7 @@ it('manual generation is explicit, pins the shown configuration and rejects an a
   expect(write).not.toHaveBeenCalled();
 });
 
-it('can clear with storage full, using the new revision to reject a stale peer write', async () => {
+it('clears only a saved summary when browser storage is full and still invalidates the cloud checkpoint', async () => {
   const source = { ...session, contextSummary: { throughId: 'first', text: 'summary' } };
   const write = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -300,7 +318,8 @@ it('can clear with storage full, using the new revision to reject a stale peer w
   await clearBranchSummary(source, 3);
   expect(write).toHaveBeenCalledWith('chat', { ...source, contextSummary: null });
   await clearBranchSummary(session, 3);
-  expect(write).toHaveBeenLastCalledWith('chat', session);
+  expect(write).toHaveBeenCalledOnce();
+  expect(cloudState.getItem(libraryStorageKey('autoCompact-session-v1.chat'))).toMatch(/^active\.clear\./);
 });
 
 it('shows the scene or explicit compression model and the separate conversation budget without fallback', () => {

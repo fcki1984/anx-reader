@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { libraryStorageKey } from '../api/client';
 
 export type SelectionConsent = { destination: string; label: string };
@@ -6,7 +7,7 @@ export const selectionPreferenceKey = () => libraryStorageKey('selection-actions
 
 export function selectionPreferences(): SelectionPreferences {
   try {
-    const saved = JSON.parse(localStorage.getItem(selectionPreferenceKey()) ?? 'null');
+    const saved = JSON.parse(cloudState.getItem(selectionPreferenceKey()) ?? 'null');
     const consent = saved?.translation;
     return {
       mark: saved?.mark === true,
@@ -24,7 +25,7 @@ export function selectionPreferences(): SelectionPreferences {
 
 export function saveSelectionPreferences(patch: Partial<SelectionPreferences>) {
   const updated = { ...selectionPreferences(), ...patch };
-  localStorage.setItem(selectionPreferenceKey(), JSON.stringify(updated));
+  cloudState.setItem(selectionPreferenceKey(), JSON.stringify(updated));
   return updated;
 }
 

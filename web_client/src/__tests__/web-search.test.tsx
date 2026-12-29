@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -41,26 +42,25 @@ const saved: AiSession = {
 };
 
 afterEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
+  resetCloudState();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
 
-async function chat(where: 'library' | 'reader', services = config) {
+async function chat(where: 'library' | 'reader', services = config, original = saved) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
   rememberChat('book', saved.id);
-  vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [saved] });
+  vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [original] });
   vi.spyOn(api, 'listBooks').mockResolvedValue({
     latestSeq: 1,
     books: [{ bookKey: 'book', title: '合成书', format: 'epub' } as CloudBook],
   });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(services);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
-  const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 13, session: saved });
+  const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 13, session: original });
   const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
   const target = document.createElement('main');
   document.body.append(target);
@@ -272,7 +272,7 @@ it('stale service, address, protocol, model or availability cannot silently chan
   }
 });
 
-it('changing conversations clears both the choice and the web grant', async () => {
+it('a new conversation starts without the previous agent or web grant', async () => {
   const c = await chat('reader');
   try {
     await c.choose();
@@ -310,7 +310,7 @@ function controls(target: HTMLElement) {
   return {
     book: () => agent('书内检索'),
     web: () => agent('联网搜索子代理'),
-    memory: () => label('跟随本机设置').querySelector('select')!,
+    memory: () => label('跟随云库设置').querySelector('select')!,
     allowBook: () => label('自行在这本书里查原文').querySelector('input')!,
     allowWeb: () => label('允许联网搜索').querySelector('input')!,
   };
@@ -361,7 +361,7 @@ for (const where of ['reader', 'library'] as const) {
     }
   });
 
-  it(where + ' discards temporary model overrides when opening a different chat', async () => {
+  it(where + ' does not carry over model overrides to a new chat', async () => {
     const view = await chat(where, defaults);
     const ui = controls(view.target);
     try {
@@ -445,6 +445,9 @@ for (const where of ['reader', 'library'] as const) {
       expect(request.bookTrail).toMatch(/^[a-f0-9]{32}$/);
       expect(request.webTrail).toMatch(/^[a-f0-9]{32}$/);
       expect(request.webTrail).not.toBe(request.bookTrail);
+      const cloudValues = cloudState.keys().map((key) => cloudState.getItem(key)).join('');
+      expect(cloudValues).not.toContain(request.bookTrail);
+      expect(cloudValues).not.toContain(request.webTrail);
       expect(JSON.stringify(localStorage)).not.toContain(request.bookTrail);
       expect(JSON.stringify(localStorage)).not.toContain(request.webTrail);
     } finally {
@@ -452,3 +455,33 @@ for (const where of ['reader', 'library'] as const) {
     }
   });
 }
+
+it.each([
+  ['library', 'current_chapter'],
+  ['reader', 'general'],
+  ['reader', 'library'],
+] as const)('%s keeps %s until the reader chooses an available scope', async (where, scope) => {
+  const view = await chat(where, config, { ...saved, scope });
+  try {
+    expect(view.target.textContent).toContain('重新选择检索范围');
+    await view.submit();
+    expect(view.save).not.toHaveBeenCalled();
+    expect(view.stream).not.toHaveBeenCalled();
+    expect(view.input.value).toBe('我的问题');
+    act(() => {
+      if (where === 'library') {
+        const select = view.target.querySelector<HTMLSelectElement>('[data-testid="ai-scope-select"]')!;
+        select.value = 'notes';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        view.target.querySelector<HTMLButtonElement>('[data-testid="inbook-ai-scope-notes"]')!.click();
+      }
+    });
+    expect(view.target.textContent).not.toContain('重新选择检索范围');
+    await view.submit();
+    expect(view.save.mock.calls[0][1].scope).toBe('notes');
+    expect(view.stream.mock.calls[0][0].scope).toBe('notes');
+  } finally {
+    await view.close();
+  }
+});

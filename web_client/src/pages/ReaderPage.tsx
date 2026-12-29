@@ -12,7 +12,7 @@ import { useSharedPreferences } from '../theme/sharedPreferences';
 import { EpubSelectionMenu } from '../reader/EpubSelectionMenu';
 import { useThoughtActions } from '../reader/useThoughtActions';
 import { useReadingMarks } from '../reader/useReadingMarks';
-import { pageTap, tapMap } from '../reader/readingPreferences';
+import { epubPageTap, tapMap } from '../reader/readingPreferences';
 import { ReadingInfoBars } from '../reader/ReadingInfo';
 import { toFoliateAnnotations, useEpubAnnotations } from '../reader/useEpubAnnotations';
 import { notePassage, stagePassage, type NoteReference } from '../reader/noteReference';
@@ -57,8 +57,9 @@ import { captureReadingPage } from '../reader/pageCapture';
 import { ReferencePane, ReferencePicker } from '../reader/ReferencePane';
 import { availableEpub, sameEdition } from '../reader/referencePosition';
 import { useEpubLocation } from '../reader/useEpubLocation';
-import { outlineTree, type Outline } from '../reader/epubOutline';
-import { ApiError, api, bookFileUrl, libraryStorageKey, outbox } from '../api/client';
+import { outlineTree } from '../reader/epubOutline';
+import { useBookOutline } from '../reader/useBookOutline';
+import { ApiError, api, bookFileUrl, outbox } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { ComicReaderView } from '../reader/ComicReaderView';
@@ -260,15 +261,7 @@ function EpubReaderView({
   const [notice, setNotice] = useState('');
   const [externalLink, setExternalLink] = useState('');
   const [zoom, setZoom] = useState(1);
-  const outlineKey = libraryStorageKey('epub-outline:' + JSON.stringify([bookKey, book.fileSha256]));
-  const [outline, setOutline] = useState<Outline | undefined>(() => {
-    try {
-      const o = JSON.parse(localStorage.getItem(outlineKey) ?? 'null');
-      return o?.rows?.length ? o : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const [outline, setOutline] = useBookOutline(book);
   const alternateToc = useMemo(() => outline && outlineTree(outline.rows), [outline]);
   const [translationError, setTranslationError] = useState('');
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
@@ -511,11 +504,11 @@ function EpubReaderView({
     if (!pageReady || !bridgeRef.current) return;
     void bridgeRef.current
       .readingFeatures(
-        { convertChineseMode: styleCfg.convertChineseMode },
+        { convertChineseMode: styleCfg.convertChineseMode, bionicReadingMode: styleCfg.bionicReading },
         (readingPosition.current ?? latestLocationRef.current)?.cfi,
       )
       .catch(() => {});
-  }, [styleCfg.convertChineseMode, pageReady]);
+  }, [styleCfg.convertChineseMode, styleCfg.bionicReading, pageReady]);
 
   const fontUrl = readerFont.url;
   const openingFont = useRef({ fontName: readerFont.name, fontPath: fontUrl });
@@ -563,6 +556,7 @@ function EpubReaderView({
       bookUrl: bookFileUrl(book),
       hostFile: true,
       replaceText: replacements.replaceText,
+      bionicReading: styleCfg.bionicReading,
       initialCfi:
         (reload && (readingPosition.current ?? latestLocationRef.current)?.cfi) ||
         (recovery === 'start' ? '' : initialCfiParam?.startsWith('epubcfi(') ? initialCfiParam : book.lastReadPosition || ''),
@@ -644,7 +638,7 @@ function EpubReaderView({
         }
       },
       onSelectionCleared: () => setSelection(null),
-      onClick: ({ x, y }) => {
+      onClick: (tap) => {
         if (blocked.current || document.querySelector('dialog[open]')) return;
         setShowTranslateMenu(false);
         setSelection(null);
@@ -652,7 +646,7 @@ function EpubReaderView({
           void bridge.clearSelection();
           return;
         }
-        const action = pageTap(tapConfig.current, x, y);
+        const action = epubPageTap(tapConfig.current, tap);
         if (action === 2) {
           void bridge.prevPage();
         } else if (action === 1) {
@@ -699,7 +693,7 @@ function EpubReaderView({
           }
           void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
         } catch {
-          setNotice('未能保存书签变更，请检查浏览器存储后重试。');
+          setNotice('未能确认书签变更，请核对云端书签。');
         }
       },
       onKeyDown: ({ key }) => {
@@ -933,7 +927,7 @@ function EpubReaderView({
                           )}
                         </p>
                       )}
-                      {bilingual.fullService && <p>此前的本机设置 · {bilingual.fullService}</p>}
+                      {bilingual.fullService && <p>云库中的旧版服务选择 · {bilingual.fullService}</p>}
                       <p className="opacity-75">{bilingual.message}</p>
                       <PreferenceConflicts group="books" fields={bilingual.bookConflicts} book={book} />
                       <PreferenceConflicts group="translation" fields={bilingual.conflicts} />
@@ -1153,8 +1147,7 @@ function EpubReaderView({
             <AnnotationDrafts
               book={book}
               onThought={(anchor) => {
-                setSelection(null);
-                void bridgeRef.current?.clearSelection();
+                if (selection) closeSelection();
                 setThoughtAnchor(anchor);
                 setSidePanel('thought');
               }}
@@ -1554,9 +1547,12 @@ function EpubReaderView({
                 selection={ruleSelection}
                 outline={outline}
                 onOutline={(next) => {
-                  if (next) localStorage.setItem(outlineKey, JSON.stringify(next));
-                  else localStorage.removeItem(outlineKey);
-                  setOutline(next);
+                  try {
+                    setOutline(next);
+                  } catch {
+                    setNotice(book.fileSha256 ? '未能保存本书目录，请检查云库连接。' : '尚未核对原件版本，不能保存分章目录。');
+                    return;
+                  }
                   setSidePanel('toc');
                 }}
               />

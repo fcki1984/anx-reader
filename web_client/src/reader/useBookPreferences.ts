@@ -1,9 +1,11 @@
-import { useCallback } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useRef } from 'react';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { requestJson } from '../api/client';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import type { CloudBook } from '../api/types';
 
 type Fields = Record<string, unknown>;
+type Edit = { patch: Fields | null; generation: number };
 interface Snapshot {
   verified: boolean;
   conflict?: boolean;
@@ -11,52 +13,76 @@ interface Snapshot {
   values?: Fields | null;
 }
 
-// A native book preference is one versioned register per original. Keep
-// transport details and browser-only state (zoom, auto-send) out of it.
+// A native book preference is one versioned register per verified original.
+// Keep sparse field patches separate from the library defaults.
 export function useBookPreferences(book: CloudBook) {
   const client = useQueryClient();
+  const epoch = connectionEpoch();
+  const active = () => cloudAvailable() && epoch === connectionEpoch();
   const url =
     '/api/books/' +
     encodeURIComponent(book.bookKey) +
     '/preferences?sha=' +
     encodeURIComponent(book.fileSha256 ?? '');
-  const key = ['preferences', 'books', url];
+  const key = ['preferences', 'books', url, epoch];
   const query = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => requestJson<Snapshot>(url, { signal }),
     refetchOnMount: 'always',
     retry: false,
   });
+  const generation = useRef(0);
+  const pending = useMutationState({
+    filters: { mutationKey: key, exact: true, status: 'pending' },
+    select: (mutation) => (mutation.state.variables as Edit).patch,
+  });
   const mutation = useMutation({
-    scope: { id: url },
-    mutationFn: async (patch: Fields | null) => {
+    mutationKey: key,
+    networkMode: 'always',
+    retry: false,
+    scope: { id: JSON.stringify(key) },
+    mutationFn: async ({ patch, generation: from }: Edit) => {
       // Consecutive slider edits use their predecessor's acknowledged version.
       // An external revision racing a PATCH is rejected by the server.
-      const current = client.getQueryData<Snapshot>(['preferences', 'books', url]);
+      if (!active() || from !== generation.current) throw Error('请先核对云端设置。');
+      const current = client.getQueryData<Snapshot>(key);
       if (!current?.verified || current.conflict) throw Error('无法核对原件或单书设置。');
       const result = await requestJson<Snapshot>(url, {
         method: 'PATCH',
         body: JSON.stringify({ patch, revision: current.revision }),
       });
-      const queryKey = ['preferences', 'books', url];
-      await client.cancelQueries({ queryKey });
-      client.setQueryData(queryKey, result);
+      if (!active() || !result.verified || result.conflict) throw Error('未能确认本书设置。');
+      await client.cancelQueries({ queryKey: key });
+      if (!active()) throw Error('本次连接已结束。');
+      client.setQueryData(key, result);
     },
-    onError: () => void client.invalidateQueries({ queryKey: key }),
+    onError: (_, edit) => {
+      // A newer edit queued during a failed write was based on that same
+      // optimistic view. Do not replay it on top of a different cloud version.
+      if (!active() || edit.generation !== generation.current) return;
+      generation.current++;
+      void client.invalidateQueries({ queryKey: key });
+    },
   });
-  const enabled = !!query.data?.verified && !query.data.conflict && !query.isError;
+  const enabled = query.isFetchedAfterMount && !!query.data?.verified && !query.data.conflict && !query.isError;
   const save = useCallback(
-    (patch: Fields | null) => {
-      if (enabled) mutation.mutate(patch);
+    async (patch: Fields | null): Promise<boolean> => {
+      if (!enabled || !active()) return false;
+      try {
+        await mutation.mutateAsync({ patch, generation: generation.current });
+        return true;
+      } catch {
+        return false;
+      }
     },
-    [enabled, mutation.mutate],
+    [enabled, mutation.mutateAsync, epoch],
   );
   const message = query.data?.conflict
     ? '本书设置有不同版本，核对后可继续同步。'
     : mutation.isError
       ? '本书设置未能保存，请核对后重试。'
       : query.isError || query.data?.verified === false
-        ? '无法核对原件，本次调整仅在此浏览器生效。'
+        ? '无法核对原件，已暂停保存本书设置。'
         : mutation.isPending
           ? '正在同步本书设置…'
           : enabled
@@ -64,12 +90,17 @@ export function useBookPreferences(book: CloudBook) {
             : '正在核对本书设置…';
   return {
     conflicts: query.data?.conflict ? [book.bookKey] : [],
-    values: query.data?.values,
+    values: pending.reduce<Fields | null | undefined>(
+      (values, patch) => patch ? { ...values, ...patch } : null,
+      query.data?.values,
+    ),
     revision: query.data?.revision,
     ready: query.isFetchedAfterMount || query.isError,
     enabled,
     save,
     message,
-    saving: mutation.isPending,
+    saving: pending.length > 0,
+    refresh: query.refetch,
+    unverified: query.isSuccess && query.isFetchedAfterMount && query.data?.verified === false,
   };
 }

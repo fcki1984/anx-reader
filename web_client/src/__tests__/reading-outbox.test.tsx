@@ -1,150 +1,178 @@
 import React, { act } from 'react';
-import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
-import { NotesPage } from '../pages/NotesPage';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { outboxEvent, readingOutbox } from '../api/readingOutbox';
-import { api, outbox } from '../api/client';
+import { noteReceiptEvent, readingOutbox, type ReadingWrite } from '../api/readingOutbox';
+import { api, outbox, shelfChapter } from '../api/client';
+import { resetCloudState } from '../api/cloudState';
+import type { CloudBook } from '../api/types';
 import { useReadingClock } from '../reader/useReadingClock';
-import { useReadingDraft } from '../api/useReadingDraft';
+
+import { endCloudVisit, resumeCloud } from '../api/cloudConnection';
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  resetCloudState();
+  resumeCloud();
+  endCloudVisit();
 });
 const thought = { kind: 'notes', key: 'id/a', body: { readerNote: '草稿', type: 'thought' } } as const;
-it('survives reopening, scopes writes to library and restore, and retries with the original id', async () => {
-  let library: string | undefined = 'old/1';
-  const unavailable = vi.fn(async () => {
-    throw new Error('dropped');
-  });
-  const a = readingOutbox(() => library, unavailable);
-  await a.save(thought);
-  await a.save({ kind: 'reading-time', key: 'id/a', body: { date: '2020-01-01', deltaSeconds: 8 } });
-  for (const n of [1, 2])
-    await a.save({ kind: 'progress', key: 'id/a', body: { lastReadPosition: String(n) } });
-  await a.flush();
-  expect(
-    a
-      .pending()
-      .map((r) => r.kind)
-      .sort(),
-  ).toEqual(['notes', 'progress', 'reading-time']);
-  const ids = a.pending().map((r) => r.id);
-  const sent: string[] = [];
-  const b = readingOutbox(
-    () => library,
-    async (url, init) => {
-      sent.push(new Headers(init.headers).get('X-Anx-Operation')!);
-      expect(url.startsWith('/api/books/id%2Fa/')).toBe(true);
-      if (url.endsWith('reading-time'))
-        expect(JSON.parse(String(init.body)).idempotencyKey).toBe('web-time-' + sent.at(-1));
-      if (url.endsWith('progress')) {
-        expect(JSON.parse(String(init.body)).lastReadPosition).toBe('2');
-        return { lastReadPosition: '2', readingPercentage: 0.4, progressHlc: 'v1' };
-      }
-    },
-  );
-  for (library of ['new/1', 'old/2', undefined]) {
-    expect(b.pending()).toHaveLength(0);
-    await b.flush();
-  }
-  expect(sent).toHaveLength(0);
-  library = 'old/1';
-  await b.flush();
-  expect(sent).toEqual(ids);
-  expect(a.pending()).toHaveLength(0);
-});
-it('does not acknowledge in-flight writes after a library switch or block other books on a conflict', async () => {
-  let scope = 'old';
-  const send = vi.fn(async () => {
-    scope = 'other';
-  });
-  const a = readingOutbox(() => scope, send);
-  await a.save(thought);
-  await a.flush();
-  scope = 'old';
-  expect(a.pending()).toHaveLength(1);
-  const b = readingOutbox(
-    () => scope,
-    async (url) => {
-      if (url.endsWith('notes')) throw { status: 409, code: 'note_changed' };
-    },
-  );
-  await b.save({ kind: 'delete', key: 'other-note', base: 12 });
-  await b.flush();
-  expect(b.pending()).toHaveLength(1);
-  expect(b.rejected.has(b.pending()[0].id)).toBe(true);
-  b.discard(b.pending()[0].id);
-  expect(b.pending()).toHaveLength(0);
-});
-it('retries rejected writes only on request, preserving the original base version', async () => {
-  const send = vi
-    .fn(async (_url: string, init: RequestInit) => {
-      expect(new Headers(init.headers).get('X-Anx-Base-Seq')).toBe('7');
-    })
-    .mockRejectedValueOnce({ status: 409 });
-  const queue = readingOutbox(() => 'retry', send);
-  await queue.save({ kind: 'edit', key: 'note', base: 7, body: { readerNote: '修改' } });
-  await queue.flush();
-  expect(send).toHaveBeenCalledTimes(1);
-  await queue.retry();
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(queue.pending()).toHaveLength(0);
+const progress = {
+  kind: 'progress',
+  key: 'id/a',
+  body: { lastReadPosition: 'first', readingPercentage: 0.1 },
+} as const;
+const cases: ReadingWrite[] = [
+  thought,
+  { kind: 'notes', key: 'id/a', body: { type: 'bookmark' } },
+  { kind: 'notes', key: 'id/a', body: { type: 'highlight' } },
+  { kind: 'edit', key: 'note', base: 7, body: { readerNote: '新文字' } },
+  { kind: 'delete', key: 'note', base: 7 },
+  { kind: 'remove-mark', key: 'note', base: 7 },
+  { kind: 'opened', key: 'id/a', body: { readAt: '2026-03-01T10:00:00Z' } },
+  { kind: 'reading-time', key: 'id/a', body: { date: '2026-03-01', deltaSeconds: 8 } },
+  progress,
+];
+
+it('does not read old browser writes, accept offline edits or replay them on reconnect', async () => {
+  vi.useFakeTimers();
+  localStorage.setItem('reading.outbox.v1:old', JSON.stringify(thought));
+  const read = vi.spyOn(Storage.prototype, 'getItem');
+  const write = vi.spyOn(Storage.prototype, 'setItem');
+  const send = vi.fn();
+  const writer = readingOutbox(() => 'reading.outbox.v1', send);
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  for (const action of cases) await expect(writer.save(action)).rejects.toThrow('未提交');
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event('online'));
+  window.dispatchEvent(new Event('focus'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(65000);
+  expect(writer.pending()).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
 });
 
-it('does not report a saved note or transmit it when browser storage is full', async () => {
-  const send = vi.fn();
-  const notify = vi.fn();
-  window.addEventListener(outboxEvent, notify);
-  try {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw Error('quota');
+it.each(cases)(
+  'rejects a lost $kind receipt and never resends, including after re-opening',
+  async (action) => {
+    const send = vi.fn(async () => {
+      throw TypeError('response lost');
     });
-    await expect(readingOutbox(() => 'lib', send).save(thought)).rejects.toThrow('quota');
-    expect(send).not.toHaveBeenCalled();
-    expect(notify.mock.calls[0][0].detail).toBe('storage');
-  } finally {
-    window.removeEventListener(outboxEvent, notify);
-  }
-});
-it('keeps unsent drafts apart across books, conversations and reply parents without network activity', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const a = readingOutbox(() => 'cloud', send);
+    await expect(a.save(action)).rejects.toThrow('response lost');
+    expect(a.pending()).toEqual([]);
+    resumeCloud();
+    window.dispatchEvent(new Event('online'));
+    expect(readingOutbox(() => 'cloud', send).pending()).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(localStorage.length).toBe(0);
+  },
+);
+
+it('cancels the undo window on disconnect; reconnecting before its deadline never commits', async () => {
+  vi.useFakeTimers();
   const send = vi.fn();
-  vi.stubGlobal('fetch', send);
-  const el = document.createElement('div');
-  const root = createRoot(el);
-  function Draft({ parts }: { parts: string[] }) {
-    const [value, setValue] = useReadingDraft(...parts);
-    return <button onClick={() => setValue('unsent')}>{value}</button>;
-  }
-  const main = ['thought', 'book1', 'cfi', ''];
+  const writer = readingOutbox(() => 'connected', send);
+  const result = expect(
+    writer.save({ kind: 'edit', key: 'note', base: 7, body: { branch: {}, readerNote: 'edit' } }),
+  ).rejects.toThrow('已取消');
+  expect(writer.pending()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(9000);
+  endCloudVisit();
+  await result;
+  window.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(65000);
+  expect(send).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
+  expect(writer.pending()).toEqual([]);
+});
+
+it('discards a late receipt after reconnecting to the same library and cancels unsent turns', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  const send = vi.fn(async () => {
+    await gate;
+    return { ...progress.body, progressHlc: 'old', serverSeq: 5 };
+  });
+  const receive = vi.fn();
+  const writer = readingOutbox(() => 'same', send, receive);
+  const first = writer.save(progress);
+  const second = writer.save({ ...progress, body: { ...progress.body, lastReadPosition: 'second' } });
+  endCloudVisit();
+  release();
+  const results = await Promise.allSettled([first, second]);
+  expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+  expect(receive).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(writer.pending()).toEqual([]);
+});
+
+it('rejects wrong or absent acknowledgements without a fake note receipt', async () => {
+  const receive = vi.fn();
+  window.addEventListener(noteReceiptEvent, receive);
+  const send = vi.fn(async () => ({}));
+  const writer = readingOutbox(() => 'cloud', send, receive);
   try {
-    await act(async () => root.render(<Draft parts={main} />));
-    await act(async () => el.querySelector('button')!.click());
-    for (const parts of [
-      ['thought', 'book1', 'cfi', '1'],
-      ['thought', 'book2', 'cfi', ''],
-      ['ai', 'book1', 'cfi', ''],
-    ]) {
-      await act(async () => root.render(<Draft parts={parts} />));
-      expect(el.textContent).toBe('');
-    }
-    await act(async () => root.render(<Draft key="reopen" parts={main} />));
-    expect(el.textContent).toBe('unsent');
-    expect(send).not.toHaveBeenCalled();
+    for (const action of cases) await expect(writer.save(action)).rejects.toThrow('未确认');
+    expect(receive).not.toHaveBeenCalled();
+    expect(writer.pending()).toEqual([]);
   } finally {
-    await act(async () => root.unmount());
+    window.removeEventListener(noteReceiptEvent, receive);
   }
 });
+
+it('writes an exact chapter label only after an authoritative receipt and uses server-adjusted time', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T10:00:00Z'));
+  const serverTimeMs = Date.parse('2026-01-01T12:00:00Z');
+  const book = {
+    bookKey: 'id/a',
+    fileSha256: 'digest',
+    lastReadPosition: 'first',
+    progressHlc: 'v1',
+    readingPercentage: 0.1,
+    serverSeq: 1,
+  } as CloudBook;
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  const network = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/me'))
+      return Response.json({ deviceId: 'web', libraryId: 'test', generation: '1', serverTimeMs });
+    if (url.endsWith('/progress')) {
+      expect(JSON.parse(String(init.body)).readAt).toBe(new Date(serverTimeMs).toISOString());
+      await gate;
+      return Response.json({ ...book, progressHlc: 'v2', serverSeq: 2 });
+    }
+    return Response.json(book);
+  });
+  vi.stubGlobal('fetch', network);
+  await api.me();
+  await api.getBook(book.bookKey);
+  const change = api.updateProgress(book.bookKey, { ...progress.body, chapterTitle: '第一章' });
+  expect(shelfChapter(book)).toBe('');
+  release();
+  await change;
+  expect(shelfChapter(book)).toBe('第一章');
+  expect(shelfChapter({ ...book, lastReadPosition: 'other' })).toBe('');
+  expect(shelfChapter({ ...book, fileSha256: 'replacement' })).toBe('');
+  expect(localStorage.length).toBe(0);
+  expect(outbox.pending()).toEqual([]);
+});
+
 it('counts active seconds by local day, qualifying before splitting, and closes once', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 1, 1, 23, 59, 53));
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  vi.spyOn(api, 'recordReadingOpen').mockResolvedValue();
   const send = vi.spyOn(api, 'addReadingTime').mockResolvedValue();
   const root = createRoot(document.createElement('div'));
   function Clock() {
@@ -165,132 +193,63 @@ it('counts active seconds by local day, qualifying before splitting, and closes 
   ]);
 });
 
-it('compares pending progress against cloud time when the browser clock is slow', async () => {
+it('stops a foreground clock on connection loss without counting disconnected time or writing on teardown', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-01-01T10:00:00Z'));
-  const serverTimeMs = Date.parse('2026-01-01T12:00:00Z');
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json({ deviceId: 'web', libraryId: 'test', generation: '1', serverTimeMs }))
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce(
-      Response.json({ progressUpdateTimeIso: '2026-01-01T11:59:00Z', lastReadPosition: 'first' }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({ progressUpdateTimeIso: '2026-01-01T12:01:00Z', lastReadPosition: 'third' }),
-    );
-  vi.stubGlobal('fetch', fetch);
-  await api.me();
-  await api.updateProgress('book', { lastReadPosition: 'second', readingPercentage: 0.4 });
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  expect(outbox.pending()[0]?.body?.readAt).toEqual(new Date(serverTimeMs).toISOString());
-  expect((await api.getBook('book')).lastReadPosition).toBe('second');
-  expect((await api.getBook('book')).lastReadPosition).toBe('third');
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const opened = vi.spyOn(api, 'recordReadingOpen').mockResolvedValue();
+  const time = vi.spyOn(api, 'addReadingTime').mockResolvedValue();
+  const leave = vi.fn();
+  const root = createRoot(document.createElement('div'));
+  function Clock() {
+    useReadingClock('book', true, leave);
+    return null;
+  }
+  await act(async () => root.render(<Clock />));
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(time).toHaveBeenCalledTimes(1);
+  endCloudVisit();
+  await vi.advanceTimersByTimeAsync(60000);
+  await act(async () => root.unmount());
+  expect(time).toHaveBeenCalledTimes(1);
+  expect(leave).not.toHaveBeenCalled();
 });
 
-it('a late acknowledgement cannot erase newer typing here or in a second tab', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const el = document.createElement('div');
-  const root = createRoot(el);
-  let ack!: () => void;
-  function Composer() {
-    const [value, set, acknowledge] = useReadingDraft('ai', 'session', '');
-    return (
-      <button
-        onClick={() => {
-          ack = acknowledge;
-          set(value + 'x');
-        }}
-      >
-        {value}
-      </button>
-    );
-  }
-  try {
-    await act(async () => root.render(<Composer />));
-    await act(async () => el.querySelector('button')!.click());
-    await act(async () => el.querySelector('button')!.click());
-    await act(async () => ack());
-    expect(el.textContent).toBe('xx');
-    expect(localStorage.getItem(localStorage.key(0)!)).toBe('xx');
-    await act(async () => el.querySelector('button')!.click());
-    localStorage.setItem(localStorage.key(0)!, 'another tab');
-    await act(async () => ack());
-    expect(localStorage.getItem(localStorage.key(0)!)).toBe('another tab');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-it('saving and deleting from the notes page while offline reaches the durable queue before unmount', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValueOnce(Response.json({ deviceId: 'web', libraryId: 'test', generation: '1' })),
-  );
-  await api.me();
-  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const el = document.createElement('div'),
-    root = createRoot(el);
-  client.setQueryData(['notes', 'all'], {
-    notes: ['n', 'm'].map((noteKey) => ({
-      noteKey,
-      bookKey: 'b',
-      content: '引用',
-      type: 'thought',
-      chapter: '第一章',
-      color: 'cccccc',
-      readerNote: '原想法',
-      serverSeq: 7,
-      cfi: 'cfi',
-      updateTimeIso: '2025-01-01',
-    })),
-  });
-  client.setQueryData(['books', 'lookup'], { books: [] });
-  client.setQueryData(['tags'], { tags: [] });
-  onlineManager.setOnline(false);
-  try {
-    const page = (key: string) => (
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <NotesPage key={key} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
-    const click = async (selector: string) =>
-      act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
-    await act(async () => root.render(page('initial')));
-    await click('[data-testid="note-card-n"] [title="编辑想法与颜色"]');
-    const input = el.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '断线的修改');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+it.each(['edit', 'delete'] as const)(
+  'submits one online %s after ten seconds and waits for its receipt',
+  async (kind) => {
+    vi.useFakeTimers();
+    let confirm!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      confirm = resolve;
     });
-    await act(async () => root.render(page('reopen')));
-    await click('[data-testid="note-card-n"] [title="编辑想法与颜色"]');
-    expect(el.querySelector('textarea')!.value).toBe('断线的修改');
-    await act(async () =>
-      Array.from(el.querySelectorAll('button'))
-        .find((b) => b.textContent === '保存修改')!
-        .click(),
-    );
-    await click('[data-testid="note-card-m"] [title="删除笔记"]');
-    expect(outbox.pending()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: 'edit',
-          key: 'n',
-          base: 7,
-          body: expect.objectContaining({ readerNote: '断线的修改' }),
-        }),
-        expect.objectContaining({ kind: 'delete', key: 'm', base: 7 }),
-      ]),
-    );
-    expect(fetch).toHaveBeenCalledTimes(1);
-  } finally {
-    await act(async () => root.unmount());
-    client.clear();
-    onlineManager.setOnline(true);
-  }
-});
+    const send = vi.fn(async (_url: string, _init: RequestInit) => {
+      await gate;
+      return kind === 'edit' ? { noteKey: 'same', serverSeq: 8 } : { ok: true, noteKey: 'same', seq: 8 };
+    });
+    const writer = readingOutbox(() => 'online', send);
+    const action = {
+      kind,
+      key: 'same',
+      base: 7,
+      body: { branch: {}, ...(kind === 'edit' ? { readerNote: 'new' } : {}) },
+    };
+    const done = vi.fn();
+    const result = writer.save(action).then(done);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(send).not.toHaveBeenCalled();
+    await expect(writer.save(action)).rejects.toThrow('上次修改');
+    expect(writer.pending()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][1].method).toBe(kind === 'edit' ? 'PUT' : 'DELETE');
+    expect(new Headers(send.mock.calls[0][1].headers).get('X-Anx-Base-Seq')).toBe('7');
+    expect(done).not.toHaveBeenCalled();
+    confirm();
+    await result;
+    expect(done).toHaveBeenCalledOnce();
+    expect(writer.pending()).toEqual([]);
+    expect(localStorage.length).toBe(0);
+  },
+);

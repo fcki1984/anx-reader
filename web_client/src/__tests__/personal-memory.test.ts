@@ -1,3 +1,4 @@
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import {
@@ -43,7 +44,7 @@ function mockStream() {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  localStorage.clear();
+  resetCloudState();
 });
 it('defaults off, binds to the chosen endpoint and respects an explicit opt-out', () => {
   expect(memorySettings()).toEqual(memoryDefaults);
@@ -53,11 +54,11 @@ it('defaults off, binds to the chosen endpoint and respects an explicit opt-out'
     memoryTarget: '["http://127.0.0.1:1/v1","openai"]',
   });
   saveMemorySettings(enabled);
-  expect(localStorage.getItem(settingsKey())).not.toContain('never-put');
+  expect(cloudState.getItem(settingsKey())).not.toContain('never-put');
   expect(memoryRequest()).toMatchObject({ memoryRules: enabled.rules, memoryEffort: 'low' });
   expect(memoryRequest('off').memoryAgent).toBeUndefined();
   expect(() => memoryRequest('["agent","extract"]')).toThrow();
-  localStorage.setItem(settingsKey(), 'corrupt');
+  cloudState.setItem(settingsKey(), 'corrupt');
   expect(memoryRequest().memoryAgent).toBeUndefined();
 });
 it('never sends the archive or local sources, skips ineligible turns, and blocks paused selections at send time', async () => {
@@ -148,8 +149,8 @@ it('keeps uncertain merges recoverable, clears conflicts and checks undo storage
   rejectedMerge(pending, new TypeError('network'));
   expect(pendingMerges()[0].originals[0].data.text).toBe('not-yet-merged');
   rejectedMerge(pending, new ApiError(409, 'memory_changed', 'stale'));
-  expect(localStorage.length).toBe(0);
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  expect(cloudState.keys()).toEqual([]);
+  vi.spyOn(cloudState, 'setItem').mockImplementation(() => {
     throw new Error('full');
   });
   expect(() => mergeReceipt(items, {})).toThrow('撤回记录');

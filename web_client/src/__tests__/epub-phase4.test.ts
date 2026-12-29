@@ -2,7 +2,7 @@ import { restoredTranslation } from '../reader/useBookTranslation';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { cloudStyle, readerFonts, stylePatch } from '../reader/useEpubStyle';
-import { DEFAULT_READER_STYLE, safeCss, toFoliateStylePayload } from '../reader/readerStyle';
+import { buildReaderFrameUrl, DEFAULT_READER_STYLE, safeCss, toFoliateStylePayload } from '../reader/readerStyle';
 import { outlineTree, presets } from '../reader/epubOutline';
 import { FoliateBridge } from '../reader/foliateBridge';
 
@@ -99,7 +99,25 @@ describe('EPUB browser preferences', () => {
     });
     expect(await cloudStyle(patch, ['other.ttf'], [])).toEqual({});
   });
-  it('never sends remote resources or automatic local activation through shared CSS', async () => {
+  it('preserves the server reading rule when only changing Chinese conversion or CSS', async () => {
+    const values = {
+      readingRules: JSON.stringify({ convertChineseMode: 'none', bionicReading: true }),
+      customCSSEnabled: true, customCSS: 'p {color: teal}',
+    };
+    const cfg = { ...DEFAULT_READER_STYLE, ...await cloudStyle(values, [], []) };
+    const patch = await stylePatch(values, { ...cfg, convertChineseMode: 's2t' },
+      { convertChineseMode: 's2t' }, '#ffffff', '#111111');
+    expect(JSON.parse(String(patch.readingRules))).toEqual({ convertChineseMode: 's2t', bionicReading: true });
+    const url = new URL(buildReaderFrameUrl({
+      bookUrl: '/book', initialCfi: '', frameToken: 'frame', bionicReading: cfg.bionicReading, stylePayload: {},
+    }), location.origin);
+    expect(JSON.parse(url.searchParams.get('readingRules')!)).toMatchObject({ bionicReadingMode: true });
+    expect(await stylePatch(values, { ...cfg, customCSSEnabled: false },
+      { customCSSEnabled: false }, '#ffffff', '#111111')).toEqual({ customCSSEnabled: false });
+    expect(await stylePatch(values, cfg, {}, '#ffffff', '#111111')).toEqual({});
+  });
+
+  it('shares explicit safe CSS activation without allowing remote resources', async () => {
     for (const css of [
       'p{background:url(https://example.test/a)}',
       '@import "x"',
@@ -112,6 +130,7 @@ describe('EPUB browser preferences', () => {
     }
     expect(await cloudStyle({ customCSS: 'p {color: red}', customCSSEnabled: true }, [], [])).toEqual({
       customCSS: 'p {color: red}',
+      customCSSEnabled: true,
     });
   });
 });
@@ -149,37 +168,27 @@ it('unpacks actual Foliate selection pos and resets focus on an in-frame close',
   bridge.dispose();
 });
 
-it('restores a locally confirmed translation mode only for the same target, language and glossary', () => {
+it('restores the verified book layout only for explicit same-scope cloud grants', () => {
   const target = {
-    scope: 'one',
-    provider: 'ai',
-    model: 'model',
-    host: 'test',
-    sourceLang: 'en',
-    targetLang: 'zh-CN',
+    scope: 'one', provider: 'ai', model: 'model', host: 'test', sourceLang: 'en', targetLang: 'zh-CN',
   };
-  const cached = JSON.stringify({ scope: 'one', resume: 'cached', mode: 'sentence', stacked: true });
-  expect(restoredTranslation(cached, target)).toMatchObject({
-    mode: 'sentence',
-    cachedOnly: true,
-    stacked: true,
+  const cached = JSON.stringify({ scope: 'one', resume: 'cached', active: true });
+  const layout = { mode: 'sentence', stacked: true };
+  expect(restoredTranslation(cached, target, layout)).toMatchObject({
+    mode: 'sentence', cachedOnly: true, stacked: true,
   });
-  expect(restoredTranslation(cached, { ...target, scope: 'changed' })).toMatchObject({
-    mode: 'off',
-    resume: 'manual',
-    stacked: true,
+  expect(restoredTranslation(cached, target, null)).toMatchObject({
+    mode: 'bilingual', cachedOnly: true, stacked: false,
   });
-  expect(restoredTranslation(cached.replace('cached', 'automatic'), target)).toMatchObject({
-    mode: 'sentence',
-    cachedOnly: false,
+  expect(restoredTranslation(cached, { ...target, scope: 'changed' }, layout)).toMatchObject({
+    mode: 'off', resume: 'manual', stacked: true,
+  });
+  expect(restoredTranslation(cached.replace('cached', 'automatic'), target, layout)).toMatchObject({
+    mode: 'sentence', cachedOnly: false,
   });
   for (const value of [
-    null,
-    '{}',
-    'bad',
-    cached.replace('cached', 'manual'),
-    cached.replace('sentence', 'off'),
-    cached.replace('sentence', 'undefined'),
-  ])
-    expect(restoredTranslation(value, target).mode).toBe('off');
+    null, '{}', 'bad', cached.replace('cached', 'manual'), cached.replace('true', 'false'),
+    JSON.stringify({ scope: 'one', resume: 'automatic', mode: 'sentence', stacked: true }),
+  ]) expect(restoredTranslation(value, target, layout).mode).toBe('off');
+  expect(restoredTranslation(cached, target, { mode: 'undefined' }).mode).toBe('off');
 });

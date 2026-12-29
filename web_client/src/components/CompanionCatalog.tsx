@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { cloudState } from '../api/cloudState';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { api } from '../api/client';
@@ -36,12 +37,13 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
     mutationFn: ({ kind, id, data }: { kind: KnowledgeTab; id: string; data: KnowledgeRecord }) =>
       api.upsertReadingData(kind, id, data, editingItem?.revision),
     onError: (_, vars) => void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] }),
-    onSuccess: (saved, vars) => {
+    onSuccess: async (saved, vars) => {
       try {
         if (editingItem) savePrevious(vars.kind, vars.id, saved.revision, editingItem.data);
-        setCatalogNotice(vars.kind === 'skills' ? '已保存。核对新指令后可在此浏览器启用。' : '已保存。');
+        await cloudState.flush();
+        setCatalogNotice(vars.kind === 'skills' ? '已保存。核对新指令后可在当前云库启用。' : '已保存。');
       } catch {
-        setCatalogNotice('已保存，但未能在此浏览器保留上一版。');
+        setCatalogNotice('已保存，但未能在云库保留上一版。');
       }
       setEditingItem(undefined);
       setKName('');
@@ -54,13 +56,14 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
     mutationFn: ({ kind, id, revision }: { kind: KnowledgeTab; id: string; revision?: string }) =>
       api.deleteReadingData(kind, id, revision),
     onError: (_, vars) => void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] }),
-    onSuccess: (_, vars) => {
+    onSuccess: async (_, vars) => {
       try {
         savePrevious(vars.kind, vars.id);
         if (vars.kind === 'skills') enableSkill(vars.id);
+        await cloudState.flush();
         setCatalogNotice('已删除。');
       } catch {
-        setCatalogNotice('已删除，但未能清理此浏览器的上一版。');
+        setCatalogNotice('已删除，但未能清理云库中的上一版。');
       }
       void queryClient.invalidateQueries({ queryKey: ['readingData', vars.kind] });
     },
@@ -73,7 +76,7 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
     >
       {knowledgeTab === 'skills' ? (
         <>
-          <p>在对话参数中允许按需调用技能。自定义技能需先在此浏览器启用，内容变化后要重新确认。</p>
+          <p>在对话参数中允许按需调用技能。自定义技能需先在当前云库启用，内容变化后要重新确认。</p>
           <SkillGuide />
         </>
       ) : (
@@ -152,7 +155,7 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
             onClick={() => {
               setKName(previous.name);
               setKBody(previous.body);
-              setCatalogNotice('已将此浏览器保存的上一版填入草稿。核对后再保存。');
+              setCatalogNotice('已将云库保存的上一版填入草稿。核对后再保存。');
             }}
           >
             恢复上一版到草稿

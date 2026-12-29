@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { cloudState } from '../api/cloudState';
+import { useAiSettings } from './useAiSettings';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { CompanionVersions } from './CompanionVersions';
@@ -9,6 +11,7 @@ import {
   pendingMerges,
   rejectedMerge,
   finishMerge,
+  forgetMemories,
   lastUsed,
   localMemory,
   memoryEvent,
@@ -35,27 +38,17 @@ export function useMemoryChanges() {
   useEffect(() => {
     const update = () => refresh((n) => n + 1);
     window.addEventListener(memoryEvent, update);
-    window.addEventListener('storage', update);
+    window.addEventListener('anx:cloud-state', update);
     return () => {
       window.removeEventListener(memoryEvent, update);
-      window.removeEventListener('storage', update);
+      window.removeEventListener('anx:cloud-state', update);
     };
   }, []);
 }
 
 export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {}) {
   useMemoryChanges();
-  const [values, set] = useState(memorySettings);
-  useEffect(() => {
-    const refresh = (e: StorageEvent) => {
-      if (e.key === settingsKey() || e.key === null) {
-        set(memorySettings());
-        show('设置已在其他标签页更新');
-      }
-    };
-    window.addEventListener('storage', refresh);
-    return () => window.removeEventListener('storage', refresh);
-  }, []);
+  const { values, set, saved, merge } = useAiSettings(settingsKey(), memorySettings);
   const [status, show] = useState('');
   const services = useQuery({ queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig() });
   const models = optionalChoices(services.data, 'memory');
@@ -66,7 +59,7 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
   return (
     <section className="anx-panel p-4">
       <details open={expanded || undefined}>
-        <summary className="cursor-pointer font-semibold">自动记忆 · 仅此浏览器和当前库</summary>
+        <summary className="cursor-pointer font-semibold">自动记忆 · 当前云库</summary>
         <p className="mt-2 text-sm">
           额外请求所选模型，可能产生费用。只提交本次发言的候选原句和筛选规则。最多保存三条原句到当前云库。附图、附带选文或已有记忆时跳过。不会自动把记忆加入其他对话。
         </p>
@@ -76,9 +69,11 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
           onSubmit={async (e) => {
             e.preventDefault();
             try {
-              saveMemorySettings({ ...values, ...(shared && { route: 'default', effort: 'auto' }), rules: values.rules.trim() });
+              saveMemorySettings(merge({ ...values, ...(shared && { route: 'default', effort: 'auto' }), rules: values.rules.trim() }));
+              saved();
+              await cloudState.flush();
             } catch {
-              show('此浏览器无法保存设置');
+              show('未能保存设置，请重新连接云库后核对。');
               return;
             }
             try {
@@ -89,7 +84,7 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
             }
           }}
         >
-          <p>记忆模型 · {shared ? '跟随默认' : '原有本机选择'} · {current?.label ?? '未配置或不可用'}
+          <p>记忆模型 · {shared ? '跟随默认' : '原有选择'} · {current?.label ?? '未配置或不可用'}
           </p>
           <label>
             自动记忆规则
@@ -137,7 +132,7 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
           </p>
         )}
         <p className="text-sm">
-          本机记录的调用 {report.calls} · 输入 {report.inputTokens ?? '未知'} · 输出{' '}
+          当前云库记录的调用 {report.calls} · 输入 {report.inputTokens ?? '未知'} · 输出{' '}
           {report.outputTokens ?? '未知'} · 缓存命中 {report.cacheReadTokens ?? '未知'}
         </p>
       </details>
@@ -218,6 +213,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
     working(true);
     try {
       await action();
+      await cloudState.flush();
       select([]);
       setEdit(undefined);
     } catch (e) {
@@ -255,6 +251,8 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
     const local = { ...localMemory(id), paused: form.paused, source: form.source.trim() };
     if (form.items.length > 1) {
       const receipt = mergeReceipt(form.items, local);
+      await cloudState.flush();
+      if (settingsKey() !== scope) return;
       try {
         const result = await writeMemories([
           { id, data },
@@ -285,7 +283,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
     void run(async () => {
       const scope = settingsKey();
       await writeMemories(items.map((m) => ({ id: m.id, data: null, revision: m.revision })));
-      if (settingsKey() === scope) for (const m of items) saveLocalMemory(m.id);
+      if (settingsKey() === scope) forgetMemories(items.map((m) => m.id));
     });
   };
   return (
@@ -293,16 +291,16 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
       <p>
         {focused
           ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问仍需手动选择。'
-          : '正文和标签保存在当前云库。来源、暂停和合并前的原文仅留此浏览器。清除站点数据会失去撤回记录。只有在对话中明确选择，才会把该记忆交给模型。'}
+          : '正文、标签、来源、暂停状态和合并前的原文保存在当前云库。只有在对话中明确选择，才会把该记忆交给模型。'}
       </p>
       {!focused &&
         !busy &&
         pendingMerges().map(({ key, originals }) => (
           <details key={key}>
             <summary className="cursor-pointer">
-              合并结果待核对，查看本机保留的 {originals.length} 条原记录
+              合并结果待核对，查看云库保留的 {originals.length} 条原记录
             </summary>
-            <p>请刷新后检查云库。需要时可复制下方原文重新添加。移除本机副本不会更改云库。</p>
+            <p>请刷新后检查云库。需要时可复制下方原文重新添加。移除待核对记录不会更改已保存的记忆。</p>
             {originals.map((o) => (
               <div key={o.id} className="whitespace-pre-wrap border-t py-2">
                 {o.data.text}
@@ -316,7 +314,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
                 if (window.confirm('已经核对合并结果并保留了需要的原文？')) clearPending(key);
               }}
             >
-              移除本机副本
+              移除待核对记录
             </button>
           </details>
         ))}
@@ -342,7 +340,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
                 select([]);
               }}
             />{' '}
-            仅看本机最近一轮用过的记忆
+            仅看本对话最近一轮用过的记忆
           </label>
         )}
         {['全部', '已启用', '已暂停'].map((label, i) => {
@@ -433,7 +431,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
             />
           </label>
           <label>
-            本机来源
+            来源
             <input
               className={field}
               maxLength={200}
@@ -447,7 +445,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
               checked={!edit.paused}
               onChange={(e) => setEdit({ ...edit, paused: !e.target.checked })}
             />
-            允许在本机选用
+            允许在当前云库选用
           </label>
           <div className={row}>
             <button className={button} disabled={!edit.text.trim() || edit.text.length > 500}>

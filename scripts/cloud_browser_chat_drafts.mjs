@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import { epub } from './cloud_browser_epub_fixture.mjs';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const root = await mkdtemp(join(tmpdir(), 'anx-chat-drafts-'));
 const errors = [],
@@ -16,7 +17,7 @@ try {
     root: resolve('web_client'),
     cacheDir: join(root, 'vite'),
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
+    server: { host: '127.0.0.1', port: 0, proxy: false, hmr: false, watch: null },
   });
   await server.listen();
   const url = 'http://127.0.0.1:' + server.httpServer.address().port;
@@ -33,7 +34,7 @@ try {
       if (r.status() >= 400) console.log(r.status(), new URL(r.url()).pathname);
     });
   }
-  await context.addInitScript(() => {
+  const mockEvents = () => {
     window.EventSource = class extends EventTarget {
       constructor() {
         super();
@@ -41,7 +42,8 @@ try {
       }
       close() {}
     };
-  });
+  };
+  await context.addInitScript(mockEvents);
   let libraryId = 'demo',
     generation = '1';
   const books = ['a', 'b'].map((bookKey) => ({
@@ -68,7 +70,11 @@ try {
   }));
   let release,
     reject = false;
-  await context.route('**/*', async (route) => {
+  const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==';
+  const savedImages = new Map();
+  let stateRevision = 0;
+  const mockState = createMockState((revision) => { stateRevision = revision; });
+  const handleRequest = async (route) => {
     const req = route.request(),
       u = new URL(req.url()),
       path = u.pathname;
@@ -77,7 +83,21 @@ try {
       return route.abort();
     }
     if (!path.startsWith('/api/')) return route.continue();
-    if (path === '/api/auth/me') return route.fulfill({ json: { deviceId: 'test', libraryId, generation } });
+    if (path === '/api/web/state') {
+      assert(!req.postData()?.includes(bytes), 'draft updates must not contain the pending picture');
+      return mockState(route);
+    }
+    if (path === '/api/ai/attachment') {
+      const key = ['sessionId', 'revision', 'position', 'part'].map((name) => u.searchParams.get(name)).join('/');
+      const image = savedImages.get(key);
+      if (!image || u.searchParams.get('libraryId') !== libraryId || u.searchParams.get('generation') !== generation)
+        return route.fulfill({ status: 404 });
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(image, 'base64') });
+    }
+    if (path === '/api/auth/me') {
+      const deviceId = req.frame().page().context() === context ? 'test' : 'peer';
+      return route.fulfill({ json: { deviceId, libraryId, generation } });
+    }
     if (path === '/api/services/config')
       return route.fulfill({
         json: {
@@ -117,7 +137,14 @@ try {
       await new Promise((resolve) => {
         release = resolve;
       });
-      const saved = { ...payload, id, revision: (payload.revision ?? 0) + 1 };
+      const revision = (payload.revision ?? 0) + 1;
+      const messages = payload.messages.map(({ upload, ...message }, position) => {
+        if (!upload) return message;
+        const ref = { sessionId: id, revision, position, part: 0 };
+        savedImages.set(Object.values(ref).join('/'), upload);
+        return { ...message, images: [ref] };
+      });
+      const saved = { ...payload, id, revision, messages };
       const index = sessions.findIndex((s) => s.id === id);
       if (index < 0) sessions.push(saved);
       else sessions[index] = saved;
@@ -133,6 +160,10 @@ try {
     if (path.endsWith('.epub')) return route.fulfill({ contentType: 'application/epub+zip', body: epub });
     if (/^\/api\/books\/[ab]$/.test(path))
       return route.fulfill({ json: books.find((b) => b.bookKey === path.at(-1)) });
+    if (path.endsWith('/opened'))
+      return route.fulfill({ json: { lastReadAtIso: new Date().toISOString() } });
+    if (path.endsWith('/reading-time'))
+      return route.fulfill({ json: { ok: true, seq: 1, totalReadingSeconds: 30 } });
     if (path.endsWith('/progress'))
       return route.fulfill({ json: { ...req.postDataJSON(), progressHlc: 'test' } });
     return route.fulfill({
@@ -148,7 +179,8 @@ try {
         conflicts: [],
       },
     });
-  });
+  };
+  await context.route('**/*', handleRequest);
   const button = (name, p = page) => p.getByRole('button', { name, exact: true });
   const input = (p = page) => p.getByTestId('ai-chat-input');
   const inside = () => page.getByTestId('inbook-ai-input');
@@ -166,6 +198,12 @@ try {
       return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     }), 'review action should be reachable before scrolling the tools');
   };
+  const flush = (p = page) => p.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
+  const notifyState = (p) => p.evaluate((revision) => {
+    window.events.dispatchEvent(new MessageEvent('web-state', {
+      data: JSON.stringify({ revision, sourceTab: 'other' }),
+    }));
+  }, stateRevision);
   const notifySession = () => page.evaluate(() =>
     window.events.dispatchEvent(
       new MessageEvent('sync', {
@@ -222,7 +260,7 @@ try {
     console.log('PASS checks stayed on loopback with no writes or model requests');
   } else if (process.env.CHECK_DISPLAY) {
     const { checkDisplay } = await import('./cloud_browser_chat_display.mjs');
-    await checkDisplay({ page, sessions, books, button, snap, url, root, changeGeneration: () => { generation = '2'; } });
+    await checkDisplay({ page, sessions, books, button, snap, url, root, flush, notifyState, changeGeneration: () => { generation = '2'; } });
     assert.deepEqual(errors, []);
     assert.deepEqual(sent, []);
     assert.deepEqual(streams, []);
@@ -264,11 +302,13 @@ try {
   await choose('a1');
   console.log('PASS global sync keeps a draft and waits for review before continuing the remote turn');
   await input().fill('在原会话写');
+  await flush();
   await page.goto(url + '/ai');
   await expectText(input(), '在原会话写');
   await page.waitForURL('**/ai?session=a1');
   await blank();
   await expectText(input(), '甲书空稿');
+  await flush();
   await page.reload();
   await expectText(input(), '甲书空稿');
   await chooseBook('b');
@@ -276,6 +316,7 @@ try {
   await chooseBook('');
   await expectText(input(), '全局空稿');
   await choose('a1');
+  await flush();
   for (const [lib, gen] of [
     ['other', '1'],
     ['demo', '2'],
@@ -292,12 +333,25 @@ try {
   console.log(
     'PASS app tab and explicit new, same book title, same IDs across libraries and restore generations',
   );
-  const other = await context.newPage();
-  await other.goto(url + '/ai?session=a1');
+  const freshChat = async (id) => {
+    const peer = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    peer.setDefaultTimeout(12500);
+    await peer.addInitScript(mockEvents);
+    await peer.route('**/*', handleRequest);
+    const other = await peer.newPage();
+    other.on('pageerror', (err) => errors.push(err.message));
+    await other.goto(url + '/ai?session=' + id);
+    return other;
+  };
+  const other = await freshChat('a1');
   await expectText(input(other), '在原会话写');
   await input().fill('甲页正在写');
-  await other.getByText('另一页已修改或发送这份草稿。', { exact: false }).waitFor();
+  await flush();
+  await notifyState(other);
+  await other.getByText('其他窗口已修改或发送这份草稿。', { exact: false }).waitFor();
   await input(other).fill('乙页另写');
+  await flush(other);
+  await notifyState(page);
   await button('切换草稿 · 乙页另写').waitFor();
   await expectText(input(), '甲页正在写');
   await page.reload();
@@ -305,18 +359,20 @@ try {
   await snap('copies');
   await button('切换草稿 · 乙页另写').click();
   await expectText(input(), '乙页另写');
+  await flush();
   await page.reload();
   await expectText(input(), '乙页另写');
   await button('切换草稿 · 甲页正在写').click();
   await expectText(input(), '甲页正在写');
+  await flush();
   await choose('a2', other);
-  await other.close();
+  await flush(other);
+  await other.context().close();
   await page.goto(url + '/ai');
-  await page.waitForURL('**/ai?session=a1');
+  await page.waitForURL('**/ai?session=a2');
+  await choose('a1');
   await expectText(input(), '甲页正在写');
-  console.log(
-    'PASS two tabs, neither version overwritten, reload and explicit recovery, independent selected chat',
-  );
+  console.log('PASS independent browser contexts, two cloud drafts, explicit selection after reload and shared conversation choice');
   await page.evaluate(() => {
     const read = FileReader.prototype.readAsDataURL;
     FileReader.prototype.readAsDataURL = function (file) {
@@ -346,7 +402,6 @@ try {
   await button('移除引用').waitFor();
   const picture = page.getByAltText('待发送的图片');
   assert.equal(await picture.count(), 0);
-  const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==';
   const pickImage = async () => {
     await page.getByLabel('选择对话附图').setInputFiles({
       name: 'single.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
@@ -363,7 +418,17 @@ try {
   await button('移除引用').waitFor();
   assert.equal(sent.length, 0);
   assert.equal(streams.length, 0);
-  assert(!(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).includes(bytes));
+  await flush();
+  assert(!(await page.evaluate(async () => {
+    const { cloudState } = await import('/src/api/cloudState.ts');
+    return JSON.stringify([localStorage, sessionStorage, cloudState.keys().map((key) => cloudState.getItem(key))]);
+  })).includes(bytes));
+  const unsent = await freshChat('a1');
+  await expectText(input(unsent), '甲页正在写');
+  assert.equal(await unsent.getByAltText('待发送的图片').count(), 0);
+  assert.equal(await button('移除引用', unsent).count(), 0);
+  assert.equal(savedImages.size, 0);
+  await unsent.context().close();
   await snap('restored');
   console.log('PASS delayed file read cannot replace a restored attachment, A-B-A keeps the image and reference only in this page');
   sessions[0].messages.push({ role: 'assistant', id: 'sibling', content: '其他设备的分支', parent: 0 });
@@ -542,7 +607,21 @@ try {
   console.log('PASS in-book sync waits with selection, image and text, follows idle updates with the current revision, transcript and tip');
   assert.equal(streams.at(-1).sendImage, true);
   assert(!JSON.stringify(streams).includes(bytes));
-  console.log('PASS image alone is sent once on explicit action, text-only model leaves it untouched, no external traffic');
+  assert.equal(savedImages.size, 1);
+  await flush();
+  const reopened = await freshChat('a2');
+  await reopened.waitForFunction(() => {
+    const image = document.querySelector('img[alt="对话附图"]');
+    return image?.naturalWidth === 1 && image.src.includes('/api/ai/attachment?');
+  });
+  assert.equal(await reopened.getByAltText('待发送的图片').count(), 0);
+  if (process.env.EVIDENCE) await reopened.screenshot({ path: join(process.env.EVIDENCE, 'chat-history-image.png') });
+  assert.equal(streams.length, 2);
+  await flush(reopened);
+  await reopened.context().close();
+  await notifyState(page);
+  await page.waitForFunction(async () => (await import('/src/api/sessionChoice.ts')).aiTabChoice().id === 'a2');
+  console.log('PASS new browser restores the sent image from chat history, never from draft storage');
   await picker.selectOption('a1');
   await expectText(inside(), '甲页正在写');
   await pickImage();
@@ -560,6 +639,8 @@ try {
   await deleted('a1');
   await picture.waitFor({ state: 'detached' });
   assert.equal(await inside().inputValue(), '');
+  await flush();
+  assert.equal(await page.evaluate(async () => (await import('/src/api/sessionChoice.ts')).aiTabChoice().id), 'a2');
   assert.equal(streams.length, 2);
   assert.deepEqual(errors, []);
   console.log('PASS a deletion receipt from another tab clears only the deleted conversation');
@@ -581,6 +662,22 @@ try {
   assert.deepEqual(errors, []);
   console.log('PASS 320x390 book history and nested title editor close one level per Escape');
 
+  await flush();
+  await page.goto(url + '/ai?session=a2');
+  await input().fill('断线前的文字');
+  await flush();
+  await pickImage();
+  await context.setOffline(true);
+  await button('重新连接').waitFor();
+  assert.equal(await input().count(), 0);
+  await context.setOffline(false);
+  await expectText(input(), '断线前的文字');
+  assert.equal(await picture.count(), 0);
+  await page.getByAltText('对话附图').waitFor();
+  assert.equal(streams.length, 2);
+  assert.equal(sent.length, 4);
+  assert.deepEqual(errors, []);
+  console.log('PASS reconnect reads confirmed text and chat history without replaying or reattaching a pending picture');
   }
 } catch (error) {
   console.error(

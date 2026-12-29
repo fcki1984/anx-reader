@@ -24,11 +24,13 @@ class NotesRoutes {
     final r = Router();
     r.get('/api/notes', _listAllNotes);
     r.post('/api/notes/delete-selection', _deleteSelection);
+    r.post('/api/books/<bookKey>/notes/import-preview', _previewNotes);
     r.post('/api/books/<bookKey>/notes/import', _importNotes);
     r.get('/api/books/<bookKey>/notes', _listBookNotes);
     r.post('/api/books/<bookKey>/notes', _createNote);
     r.put('/api/notes/<noteKey>', _upsertNote);
     r.post('/api/notes/<noteKey>/resolve-conflict', _resolveConflict);
+    r.post('/api/notes/<noteKey>/remove-mark', _removeMark);
     r.delete('/api/notes/<noteKey>', _deleteNote);
     return r;
   }
@@ -613,9 +615,85 @@ class NotesRoutes {
     ));
   }
 
-  Future<Response> _importNotes(Request req, String rawBookKey) async {
+  // A distinct route fails closed on older servers. Removing a style must
+  // never fall through to deleting the reader's handwriting.
+  Future<Response> _removeMark(Request req, String rawNoteKey) async {
+    final device = requirePrincipal(req).deviceId;
+    final key = decodePathParam(rawNoteKey);
+    if (!req.headers.containsKey('x-anx-base-seq')) {
+      throw const NoteWriteConflict();
+    }
+    final now = DateTime.now().toUtc().toIso8601String();
+    CloudNoteRow? preserved;
+    final (seq, saved) = await _write(req, const {}, key, (row) {
+      if (row == null) throw const NoteWriteConflict();
+      final mark = row.record;
+      if (!const {'highlight', 'underline'}.contains(mark.type) ||
+          mark.isDeleted ||
+          mark.versions?.pending == true ||
+          db.getBook(mark.bookKey)?.record.isDeleted != false) {
+        throw const NoteWriteConflict();
+      }
+      if (mark.readerNote?.trim().isNotEmpty == true) {
+        // A thought and a mark have different identities. Copy the full text
+        // history, source excerpts and references under the new identity
+        // before removing the old mark, in this same transaction.
+        final type =
+            NoteTypeCodec.buildThoughtType(id: _uuid.v4().replaceAll('-', ''));
+        final thoughtKey = SyncKeyBuilder.noteKey(
+          bookKey: mark.bookKey,
+          type: type,
+          cfi: mark.cfi,
+          createTimeIso: now,
+          content: mark.content,
+        );
+        final thought = SyncNoteRecord.fromJson({
+          ...mark.toJson(),
+          'noteKey': thoughtKey,
+          'type': type,
+          'updateTimeIso': now,
+        });
+        db.upsertMergedNoteInTxn(thought, sourceDevice: device);
+        preserved = db.getNote(thoughtKey)!;
+      }
+      final stamp = _deleteRow(row, device, now);
+      return (stamp, db.getNote(key)!);
+    });
+    if (seq != null) {
+      _notifyBatch(req, seq, [
+        if (preserved != null)
+          {
+            'type': 'note.created',
+            'bookKey': saved.record.bookKey,
+            'noteKey': preserved!.record.noteKey
+          },
+        {
+          'type': 'note.deleted',
+          'bookKey': saved.record.bookKey,
+          'noteKey': key
+        },
+      ]);
+    }
+    return jsonOk({
+      'ok': true,
+      'noteKey': key,
+      'seq': seq ?? saved.serverSeq,
+      if (preserved != null) 'preserved': preserved!.toApiJson(),
+    });
+  }
+
+  Future<Response> _previewNotes(Request req, String rawBookKey) =>
+      _importNotes(req, rawBookKey, preview: true);
+
+  Future<Response> _importNotes(Request req, String rawBookKey,
+      {bool preview = false}) async {
     try {
       final body = await readJsonBody(req);
+      final restore = body['restoreMarks'] ?? const {};
+      if (restore is! Map || (preview && restore.isNotEmpty))
+        throw const FormatException();
+      final recoverable = <Map<String, dynamic>>[];
+      var restored = 0;
       final fingerprint = body['book'],
           items = body['notes'],
           base = body['latestSeq'];
@@ -640,8 +718,10 @@ class NotesRoutes {
         String normalized(String? s) => (s ?? '').trim().toLowerCase();
         final digest = normalized(fingerprint['fileMd5'] as String?);
         final title = normalized(fingerprint['title'] as String?);
-        if (!(digest.isNotEmpty && digest == normalized(book.record.fileMd5)) &&
-            !(body['acceptFuzzy'] == true &&
+        final exact =
+            digest.isNotEmpty && digest == normalized(book.record.fileMd5);
+        if (!exact &&
+            !((preview || body['acceptFuzzy'] == true) &&
                 title.isNotEmpty &&
                 title == normalized(book.record.title) &&
                 normalized(fingerprint['author'] as String?) ==
@@ -664,7 +744,7 @@ class NotesRoutes {
         };
         final seen = <(String, String)>{};
         final now = DateTime.now().toUtc().toIso8601String();
-        for (final item in items) {
+        for (final (index, item) in items.indexed) {
           if (item is! Map ||
               item['hasConflict'] == true ||
               item['isDeleted'] == true) {
@@ -683,18 +763,36 @@ class NotesRoutes {
             continue;
           }
           final id = identity(type, cfi);
-          final row = existing[id];
-          final old = row?.record;
+          var row = existing[id];
+          var old = row?.record;
           if (!seen.add(id) || thought && old != null) {
             duplicates++;
             continue;
           }
           final key = old?.noteKey ??
               SyncKeyBuilder.noteKey(bookKey: bookKey, type: type, cfi: cfi);
-          if (old == null && db.getNote(key) != null) {
-            // A stale archive must never silently resurrect a tombstone.
-            deleted++;
-            continue;
+          // Only an exact edition and an explicit choice of this deleted
+          // revision may restore a mark. Never revive deleted discussions,
+          // invent a restore from a fuzzy title match or trust file keys.
+          final tombstone = old == null ? db.getNote(key) : null;
+          if (tombstone != null) {
+            final canRestore = exact &&
+                tombstone.record.isDeleted &&
+                tombstone.record.bookKey == bookKey &&
+                tombstone.record.type == type &&
+                tombstone.record.cfi.trim() == cfi &&
+                tombstone.record.versions?.pending != true &&
+                const {'highlight', 'underline'}.contains(type) &&
+                item['readerNote'] is String &&
+                (item['readerNote'] as String).trim().isNotEmpty;
+            if (!canRestore || (!preview && !restore.containsKey(key))) {
+              deleted++;
+              continue;
+            }
+            if (!preview && restore[key] != tombstone.serverSeq)
+              throw const NoteWriteConflict();
+            row = tombstone;
+            old = row.record;
           }
           String? field(String name, String? fallback) {
             final value = item[name] as String?;
@@ -726,7 +824,8 @@ class NotesRoutes {
                   if (edition is String && edition.isNotEmpty)
                     'fileSha256': edition,
                 });
-          final textChanged = old == null || text != old.readerNote;
+          final textChanged =
+              old == null || tombstone != null || text != old.readerNote;
           final refChanged = ref != old?.referenceJson;
           if (!textChanged &&
               !refChanged &&
@@ -743,6 +842,19 @@ class NotesRoutes {
                   (textChanged && row.record.excerptSourcesJson != null))) {
             throw const NoteWriteConflict();
           }
+          if (preview) {
+            if (tombstone != null) {
+              // Validate the same fields and revision as a real restore
+              // before offering the checkbox. No server clocks are advanced.
+              recoverable.add(
+                  {'index': index, 'key': key, 'version': tombstone.serverSeq});
+              deleted++;
+            } else {
+              old == null ? added++ : updated++;
+            }
+            continue;
+          }
+          if (tombstone != null) restored++;
           final hlc = db.nextServerHlc(nodeId: device, observe: old?.maxHlc);
           final versions = type == 'bookmark'
               ? null
@@ -769,23 +881,30 @@ class NotesRoutes {
               createTimeIso: old?.createTimeIso ?? date('createTime'),
               updateTimeIso: date('updateTime'),
               isDeleted: false,
-              deleteHlc: old?.deleteHlc ?? hlc,
+              deleteHlc: tombstone != null ? hlc : old?.deleteHlc ?? hlc,
               versions: versions,
               referenceJson: ref,
               referenceHlc:
                   refChanged ? hlc : old?.referenceHlc ?? HlcTimestamp.zero);
           db.upsertMergedNoteInTxn(record, sourceDevice: device);
-          old == null ? added++ : updated++;
+          if (tombstone == null) old == null ? added++ : updated++;
           changes.add({
-            'type': old == null ? 'note.created' : 'note.updated',
+            'type': old == null || tombstone != null
+                ? 'note.created'
+                : 'note.updated',
             'bookKey': bookKey,
             'noteKey': key
           });
         }
+        // A selected tombstone may have been restored, replaced or moved
+        // after preview. Roll back the complete import if the selection drifted.
+        if (restored != restore.length) throw const NoteWriteConflict();
         return db.latestSeq;
       });
       _notifyBatch(req, seq, changes);
       return jsonOk({
+        if (preview) 'recoverable': recoverable,
+        if (restored != 0) 'restored': restored,
         'added': added,
         'updated': updated,
         'duplicates': duplicates,
@@ -826,7 +945,16 @@ class NotesRoutes {
 
     final body = await readJsonBody(req);
     final (seq, saved) = await _write(req, body, noteKey, (existing) {
-      if (existing == null) throw const NoteWriteConflict();
+      if (existing == null || existing.record.versions?.pending == true) {
+        throw const NoteWriteConflict();
+      }
+      final note = existing.record;
+      if (const {'highlight', 'underline'}.contains(note.type) &&
+          note.readerNote?.trim().isNotEmpty == true &&
+          (body['deleteHandwriting'] != true ||
+              !req.headers.containsKey('x-anx-base-seq'))) {
+        throw const NoteWriteConflict();
+      }
       _removeReplies(existing, body['branch'], principal.deviceId, nowIso);
       final newSeq = _deleteRow(existing, principal.deviceId, nowIso);
       return (newSeq, db.getNote(noteKey)!);

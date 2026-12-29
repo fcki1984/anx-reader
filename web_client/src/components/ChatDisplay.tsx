@@ -1,3 +1,4 @@
+import { cloudState } from '../api/cloudState';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { libraryStorageKey } from '../api/client';
 
@@ -21,7 +22,7 @@ const changed = 'anx:chat-display';
 const key = () => libraryStorageKey('chat.display');
 function load(): Display {
   try {
-    const raw = JSON.parse(localStorage.getItem(key()) ?? 'null');
+    const raw = JSON.parse(cloudState.getItem(key()) ?? 'null');
     if (!raw) return defaults;
     const valid = (value: number, min: number, max: number) =>
       Number.isInteger(value) && value >= min && value <= max;
@@ -43,25 +44,24 @@ export function useChatDisplay() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const refresh = (event: Event) => {
-      if (event instanceof StorageEvent && event.key && event.key !== key()) return;
-      setValues(event instanceof CustomEvent ? event.detail : load());
+      if (event.type === changed || (event as CustomEvent<string[]>).detail.includes(key())) setValues(load());
     };
     window.addEventListener(changed, refresh);
-    window.addEventListener('storage', refresh);
+    window.addEventListener('anx:cloud-state', refresh);
     return () => {
       window.removeEventListener(changed, refresh);
-      window.removeEventListener('storage', refresh);
+      window.removeEventListener('anx:cloud-state', refresh);
     };
   }, []);
   const update = (patch: Partial<Display>) => {
-    const next = { ...values, ...patch };
+    const next = { ...load(), ...patch };
     try {
-      localStorage.setItem(key(), JSON.stringify(next));
+      cloudState.setItem(key(), JSON.stringify(next));
       setFailed(false);
     } catch {
       setFailed(true);
     }
-    window.dispatchEvent(new CustomEvent(changed, { detail: next }));
+    window.dispatchEvent(new Event(changed));
   };
   return { values, update, failed };
 }
@@ -128,9 +128,9 @@ export function BookChatDisplaySettings() {
   const display = useChatDisplay();
   return (
     <section className="anx-panel space-y-4 p-4 text-sm">
-      <p>仅应用于此浏览器当前云库的书内对话。</p>
+      <p>适用于当前云库的书内对话。</p>
       <BookLayout display={display} />
-      {display.failed && <p role="alert">浏览器无法保存显示设置，仅本次生效。</p>}
+      {display.failed && <p role="alert">未能保存显示设置，请重新连接云库后核对。</p>}
     </section>
   );
 }
@@ -168,8 +168,8 @@ export function ChatDisplaySettings() {
           </select>
         </label>
         <p>自适应在宽屏并排显示。空间不足时可用「会话列表」切换对话。</p>
-        <p>字号在全局和书内共用。显示设置只保存在本浏览器的当前云库。</p>
-        {failed && <p role="alert">浏览器无法保存显示设置，仅本次生效。</p>}
+        <p>字号在全局和书内共用。显示设置保存在当前云库。</p>
+        {failed && <p role="alert">未能保存显示设置，请重新连接云库后核对。</p>}
       </section>
       <BookChatDisplaySettings />
     </>

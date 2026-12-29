@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import { forgetChatParts } from '../api/chatDraftParts';
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { rememberChat } from '../api/sessionChoice';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { AiPage } from '../pages/AiPage';
@@ -38,8 +39,7 @@ const data =
 
 afterEach(() => {
   forgetChatParts();
-  localStorage.clear();
-  sessionStorage.clear();
+  resetCloudState();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -171,6 +171,10 @@ it('keeps unsent image, selection and text when moving between the open book and
     await view.type('我的追问');
     await view.open('library');
     expect(view.input().value).toBe('我的追问');
+    const stored = cloudState.keys().map((key) => cloudState.getItem(key));
+    expect(stored).toContain('我的追问');
+    expect(JSON.stringify(stored)).not.toContain(data);
+    expect(JSON.stringify(stored)).not.toContain('选中的原句');
     expect(view.target.textContent).toContain('选中的原句');
     expect(view.picture()?.src).toContain(data);
     expect(view.save).not.toHaveBeenCalled();

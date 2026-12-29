@@ -1,3 +1,4 @@
+import { resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -35,6 +36,7 @@ afterEach(async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ok: true }));
   await api.logout();
   vi.unstubAllGlobals();
+  resetCloudState();
   localStorage.clear();
 });
 

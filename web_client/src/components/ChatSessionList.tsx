@@ -2,9 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Copy, Download, Pin, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { aiTabChoice, rememberAiTab } from '../api/sessionChoice';
 import { deleteChatDrafts } from '../api/useChatDraft';
-import { forgetToolPermissions } from './ToolPermissions';
 import { api, libraryStorageKey } from '../api/client';
 import { visibleMessages } from '../api/context';
 import type { AiChatMessage, AiSession, CloudBook, CloudServicesConfig } from '../api/types';
@@ -101,9 +99,6 @@ export function ChatSessionSettings() {
         onSelect={(session) => navigate('/ai?session=' + encodeURIComponent(session.id))}
         onRemoved={(ids) => {
           deleteChatDrafts(ids);
-          forgetToolPermissions(ids);
-          const last = aiTabChoice();
-          if (ids.includes(last.id)) rememberAiTab('', last.bookKey);
         }}
       />
     </section>

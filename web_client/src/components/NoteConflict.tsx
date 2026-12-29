@@ -49,7 +49,7 @@ export function NoteConflict({
     }
   }
   return (
-    <ShelfDialog title="解决离线冲突" close={close} busy={busy}>
+    <ShelfDialog title="核对不同版本" close={close} busy={busy}>
       <fieldset className="space-y-3" disabled={busy}>
         {heads.map((h) => (
           <div key={h.hlc} className="rounded-xl bg-[var(--anx-surface)] p-3 [overflow-wrap:anywhere]">

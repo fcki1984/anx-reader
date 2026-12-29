@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, authChangeKey, libraryChangeEvent, notifyOtherTabs, sessionCheckEvent } from './client';
+import { cloudAvailable, endCloudVisit, reportConnectionLoss } from './cloudConnection';
 import { clearReaderResources } from '../reader/readerResources';
 import { clearShelfImports } from './shelfImports';
 
@@ -38,14 +39,14 @@ export function useWebIdentity() {
     refetchOnWindowFocus: false,
   });
   const release = useCallback(() => {
+    if (cloudAvailable()) endCloudVisit();
     clearShelfImports(qc);
     clearReaderResources();
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
   }, [qc]);
 
   // A cookie change is a new trust boundary. Clear the previous result before
-  // rechecking. A transient background error on the same visit, on the other
-  // hand, must not dismantle a reader or discard an unsent local change.
+  // rechecking. A failed background check pauses the visit without logging out.
   const recheck = useCallback((issued?: typeof login) => {
     setLogin(issued);
     release();
@@ -72,6 +73,9 @@ export function useWebIdentity() {
   const me = check.data;
   const changed = blocked || (check.error instanceof ApiError && check.error.code === 'library_changed') ||
     !!(me && login && (me.libraryId !== login.libraryId || me.generation !== login.generation || me.deviceId !== login.deviceId));
+  useEffect(() => {
+    if (!changed && me && check.isError && !check.isFetching) reportConnectionLoss();
+  }, [changed, me, check.isError, check.isFetching]);
   // If another tab changed the shared cookie while storage notifications
   // were unavailable, unmount the old reader before admitting the new one.
   const [device, setDevice] = useState<string>();

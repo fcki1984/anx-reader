@@ -1,8 +1,18 @@
 import { useState } from 'react';
 import { ApiError, requestJson } from '../api/client';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import type { CloudBook, CloudNote } from '../api/types';
 import { matchNoteFile } from '../utils/notesExport';
 import { pill, primary, ShelfDialog } from './ShelfDialogs';
+
+interface ImportPreview extends ReturnType<typeof matchNoteFile> {
+  targetVersion: string;
+  name: string;
+  epoch: number;
+  deleted: number;
+  unlocated: number;
+  recoverable: Array<{ index: number; key: string; version: number }>;
+}
 
 interface ActionProps {
   books: Map<string, CloudBook>;
@@ -29,7 +39,8 @@ export function ImportNotes({
 }) {
   const [bookKey, setBook] = useState(initial);
   const target = books.get(bookKey);
-  const [preview, setPreview] = useState<ReturnType<typeof matchNoteFile>>();
+  const [preview, setPreview] = useState<ImportPreview>();
+  const [restore, setRestore] = useState<Record<string, number>>({});
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -38,10 +49,28 @@ export function ImportNotes({
     if (!target) return;
     setPreview(undefined);
     setConfirmed(false);
+    setRestore({});
     setMessage('');
     setBusy(true);
     try {
-      setPreview(matchNoteFile(await file.text(), target));
+      const epoch = connectionEpoch();
+      const parsed = matchNoteFile(await file.text(), target);
+      if (epoch !== connectionEpoch() || !cloudAvailable()) return;
+      const result = await requestJson<Pick<ImportPreview, 'deleted' | 'unlocated' | 'recoverable'>>(
+        '/api/books/' + encodeURIComponent(bookKey) + '/notes/import-preview',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            book: parsed.book,
+            version: parsed.version,
+            notes: parsed.notes,
+            latestSeq,
+            metaHlc: target.metaHlc,
+          }),
+        },
+      );
+      if (epoch !== connectionEpoch() || !cloudAvailable()) return;
+      setPreview({ ...parsed, ...result, name: file.name, epoch, targetVersion: target.metaHlc });
     } catch (e) {
       setMessage(
         e instanceof Error && !(e instanceof SyntaxError || e instanceof TypeError)
@@ -53,7 +82,15 @@ export function ImportNotes({
     }
   }
   async function submit() {
-    if (!target || !preview || pending || (!preview.exact && !confirmed)) return;
+    if (busy || !target || !preview || pending || (!preview.exact && !confirmed)) return;
+    if (
+      target.metaHlc !== preview.targetVersion ||
+      preview.epoch !== connectionEpoch() ||
+      !cloudAvailable()
+    ) {
+      setMessage('书目或连接已变化，请重新打开导入并核对。');
+      return;
+    }
     setBusy(true);
     try {
       const result = await requestJson<Record<string, number>>(
@@ -67,14 +104,18 @@ export function ImportNotes({
             latestSeq,
             metaHlc: target.metaHlc,
             acceptFuzzy: confirmed,
+            restoreMarks: restore,
           }),
         },
       );
+      if (preview.epoch !== connectionEpoch() || !cloudAvailable()) return;
       complete(
         '导入完成，新增 ' +
           result.added +
           ' 条，更新 ' +
           result.updated +
+          ' 条，恢复带手记标注 ' +
+          (result.restored ?? 0) +
           ' 条，重复 ' +
           result.duplicates +
           ' 条，跳过无位置 ' +
@@ -112,7 +153,7 @@ export function ImportNotes({
           ))}
         </select>
         {pending ? (
-          <p>请等这本书的本地笔记完成同步。</p>
+          <p>这本书有处于撤销期的修改，请先完成或撤销。</p>
         ) : (
           <input
             className="max-w-full"
@@ -130,9 +171,43 @@ export function ImportNotes({
         )}
         {preview && (
           <>
-            <p>
-              文件中有 {preview.notes.length} 条笔记。{preview.exact && '文件指纹匹配。'}
+            <p className="[overflow-wrap:anywhere]">
+              {preview.name ? '《' + preview.name + '》' : '文件中'}有 {preview.notes.length} 条笔记。
+              {preview.exact && '文件指纹匹配。'}
             </p>
+            {preview.unlocated > 0 && <p>缺少有效位置的 {preview.unlocated} 条笔记会跳过。</p>}
+            {preview.deleted > 0 && (
+              <div className="space-y-2">
+                <p>
+                  云端已删除 {preview.deleted} 条，默认全部跳过。可恢复其中 {preview.recoverable.length}{' '}
+                  条带手记的标注。
+                </p>
+                {preview.recoverable.length > 0 ? (
+                  <p>只恢复下方勾选的标注和手记。已经转为想法的文字会同时保留。</p>
+                ) : (
+                  <p>仅原书指纹匹配时可选择恢复带手记的高亮和划线。</p>
+                )}
+                {preview.recoverable.map(({ index, key, version }) => {
+                  const n = preview.notes[index];
+                  return (
+                    <label className="flex items-start gap-2 [overflow-wrap:anywhere]" key={key}>
+                      <input
+                        type="checkbox"
+                        checked={restore[key] === version}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const next = { ...restore };
+                          if (e.target.checked) next[key] = version;
+                          else delete next[key];
+                          setRestore(next);
+                        }}
+                      />
+                      恢复{n.type === 'highlight' ? '高亮' : '划线'} · {n.chapter} · {n.readerNote}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
             {!preview.exact && (
               <label className="flex items-start gap-2">
                 <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
@@ -180,6 +255,9 @@ export function DeleteSelection({
   return (
     <ShelfDialog title={'删除选中的 ' + selected.length + ' 条笔记？'} busy={busy} close={close}>
       <p>其中包含 {selected.filter((n) => n.replyTo).length} 条回复。操作会同步到其他设备，无法撤销。</p>
+      {selected.some((n) => (n.type === 'highlight' || n.type === 'underline') && n.readerNote?.trim()) && (
+        <p>选中标注的附带手记也会删除。如需保留手记，请取消选择后单独移除标注。</p>
+      )}
       <ul className="my-3 max-h-[45dvh] space-y-2 overflow-auto">
         {selected.map((n) => (
           <li className="[overflow-wrap:anywhere]" key={n.noteKey}>

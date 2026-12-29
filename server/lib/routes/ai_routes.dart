@@ -65,7 +65,7 @@ class AiAndServicesRoutes {
   // Leaving the reader does not cancel generation. Only an explicit stop
   // from the initiating device can interrupt this particular request.
   final _running =
-      <(String, String), ({Completer<void> stop, String sessionId})>{};
+      <(String, String), ({Completer<void> stop, String sessionId, String? thoughtKey})>{};
 
   // A local settings change may cancel pending extraction without stopping
   // the reader's chat, including the interval after the answer was saved.
@@ -578,6 +578,7 @@ class AiAndServicesRoutes {
         entityKey: id,
         sourceDevice: principal.deviceId,
       );
+      db.forgetWebSessionInTxn(id);
       db.db.execute(
         'UPDATE ai_sessions SET is_deleted = 1, server_seq = ? WHERE session_id = ?',
         [s, id],
@@ -1825,10 +1826,27 @@ class AiAndServicesRoutes {
                   current.single['server_seq'] != revision) ||
           current.isEmpty && revision != 0) throw const ConversationConflict();
     }
+    // Preparing a turn can yield. Recheck the exact floor and reserve it
+    // without an await before opening the provider stream, across devices.
+    if (target != null) {
+      final note = target.record;
+      if (_running.values.any((task) => task.thoughtKey == note.noteKey) ||
+          db.getNote(note.noteKey)?.serverSeq != target.serverSeq ||
+          db.listNotes(bookKey: bookKey).any((row) =>
+              row.record.cfi == note.cfi &&
+              row.record.isAiThought &&
+              row.record.replyTo == note.thoughtId)) {
+        throw const NoteWriteConflict();
+      }
+    }
     final controller = StreamController<List<int>>();
     final requestId = const Uuid().v4();
     final task = (principal.deviceId, requestId);
-    _running[task] = (stop: stop, sessionId: sessionId);
+    _running[task] = (
+      stop: stop,
+      sessionId: sessionId,
+      thoughtKey: target?.record.noteKey,
+    );
     if (memoryAgent != null) _memoryTasks[task] = memoryStop;
     final unsubscribe = auth.onCredentialsChanged(authorized);
     // Also cover expiry and external CLI resets during upstream silence.

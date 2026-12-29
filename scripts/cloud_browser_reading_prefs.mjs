@@ -92,15 +92,19 @@ export async function check({
   };
   const waitPatch = async (action, expected) => {
     const count = patches.length;
+    const original = Object.fromEntries(
+      ['readStyle', 'readingInfo', 'readingRules', 'bgimg']
+        .filter((name) => name in expected)
+        .map((name) => [name, values[name] ?? null]),
+    );
     await action();
     for (let i = 0; i < 60 && count === patches.length; i++) await delay(50);
-    assert.deepEqual(patches.slice(count), [expected]);
+    assert.deepEqual(patches.slice(count), [
+      Object.keys(original).length ? { ...expected, _readingBase: original } : expected,
+    ]);
     await delay(200);
   };
-  const paper = () =>
-    page
-      .locator('.anx-reader-header')
-      .evaluate((el) => getComputedStyle(el.parentElement.parentElement).backgroundColor);
+  const paper = () => page.locator('[data-epub-reader]').evaluate((el) => getComputedStyle(el).backgroundColor);
   const tap = async (x, y, i = 0) =>
     page
       .locator('iframe')
@@ -198,7 +202,7 @@ export async function check({
   });
   await button('关闭排版').click();
   const old = await cfi(0);
-  await tap(0.1, 0.45);
+  await tap(0.025, 0.45);
   await page.waitForFunction(
     (cfi) => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi !== cfi,
     old,
@@ -211,8 +215,8 @@ export async function check({
   await page.goto(origin + '/read/pdf');
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
   const pdfTap = async (x) => {
-    const pageBox = await page.locator('[data-pdf-page] canvas').first().boundingBox();
-    await page.mouse.click(pageBox.x + pageBox.width * x, pageBox.y + Math.min(180, pageBox.height * 0.52));
+    const viewport = await page.locator('[data-pdf-viewport]').boundingBox();
+    await page.mouse.click(viewport.x + viewport.width * x, viewport.y + viewport.height * 0.52);
   };
   await delay(950);
   assert.equal(writes.length, 2);
@@ -224,6 +228,10 @@ export async function check({
   await delay(800);
   assert.equal(writes.length, 2);
   await pdfTap(0.12);
+  await delay(200);
+  assert(await page.locator('[data-pdf-page="1"] canvas').isVisible());
+  // Stay inside the page past its 16 px gutter, even on a narrow phone.
+  await pdfTap(Math.min(0.05, 32 / width));
   await page.locator('[data-pdf-page="2"] canvas').waitFor();
   await page
     .locator('[data-pdf-offset]')
@@ -291,7 +299,7 @@ export async function check({
   await select();
   await palette();
   await page.getByTitle('划线 · 当前颜色').waitFor();
-  await tap(0.1, 0.5); // dismiss an active selection, never turn a page
+  await tap(0.025, 0.5); // dismiss an active selection, never turn a page
   await page.getByTitle('划线 · 当前颜色').waitFor({ state: 'hidden' });
   await delay(1750);
   assert.equal(writes.length, 3);

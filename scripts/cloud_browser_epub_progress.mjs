@@ -1,6 +1,7 @@
 // Disposable browser profiles + intercepted API. No library, account or model required.
 import assert from 'node:assert/strict';
 import { epub } from './cloud_browser_epub_fixture.mjs';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -9,6 +10,7 @@ import { createServer } from '../web_client/node_modules/vite/dist/node/index.js
 
 const playwright = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const { chromium } = playwright.default ?? playwright;
+const mockState = createMockState();
 const book = {
   title: 'Progress',
   author: 'Reader',
@@ -56,8 +58,9 @@ const writes = [],
 const cacheDir = await mkdtemp(resolve(tmpdir(), 'anx-epub-progress-'));
 const dev = await createServer({
   root: resolve('web_client'),
+  // Keep late keepalive requests out of the developer's API proxy.
   cacheDir,
-  server: { host: '127.0.0.1', port: 0, hmr: false },
+  server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': { bypass: () => false } } },
   logLevel: 'error',
 });
 let browser;
@@ -91,6 +94,7 @@ try {
         { origin, pathname } = new URL(req.url());
       if (origin !== new URL(url).origin) return route.abort();
       if (!pathname.startsWith('/api/')) return route.continue();
+      if (pathname === '/api/web/state') return mockState(route);
       if (pathname.endsWith('/test.epub'))
         return route.fulfill({ contentType: 'application/epub+zip', body: epub });
       if (pathname === '/api/auth/me')
@@ -140,6 +144,7 @@ try {
           if (expected === undefined || expected === book.progressHlc) commit(data, id);
           return route.fulfill({ json: book });
         }
+        return route.fulfill({ json: { ok: true, seq: book.serverSeq + 1, totalReadingSeconds: data.deltaSeconds } });
       }
       return route.fulfill({
         json: {
@@ -193,18 +198,18 @@ try {
   const recent = await open('recent', 1080, 758);
   const oldVersion = book.progressHlc;
   await recent.getByLabel('返回书架').click();
-  await recent.getByRole('heading', { name: 'Progress', exact: true }).waitFor();
-  assert.equal(await recent.locator('[data-book]').first().getAttribute('data-book'), 'test');
-  assert.equal((await pending(recent)).filter((row) => row.kind === 'opened').length, 1);
+  await recent.getByRole('heading', { name: 'Previous', exact: true }).waitFor();
+  assert.deepEqual(await pending(recent), []);
   assert.equal(progress().length, 0);
   assert.equal(book.progressHlc, oldVersion);
   releaseVisit();
-  await recent.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
-  assert.equal((await pending(recent)).length, 0);
+  await recent.getByRole('heading', { name: 'Progress', exact: true }).waitFor();
+  assert.equal(await recent.locator('[data-book]').first().getAttribute('data-book'), 'test');
+  assert.deepEqual(await pending(recent), []);
   assert.equal(shelfRequests, 1, 'opening and closing does not refetch the whole bookshelf');
   assert.equal(visits.filter((v) => v.id === 'recent').length, 1);
   console.log(
-    'PASS warm shelf and resume card update before the visit receipt, no extra list or position write',
+    'PASS warm shelf and resume card update only after the visit receipt, no extra list or position write',
   );
   await recent.getByRole('button', { name: '立即续读' }).click();
   await ready(recent);
@@ -213,23 +218,20 @@ try {
   await recent.getByLabel('返回书架').click();
   const heading = recent.getByRole('heading', { name: 'Progress', exact: true });
   await heading.waitFor();
+  assert.deepEqual(await pending(recent), []);
+  assert.equal(await heading.locator('..').getByText('已读 ' + pct, { exact: false }).count(), 0);
+  releaseTurn();
   await heading
     .locator('..')
     .getByText('已读 ' + pct, { exact: false })
     .waitFor();
   await recent.locator('[data-book="test"]').getByText(pct, { exact: false }).waitFor();
-  assert.equal(
-    (await pending(recent)).find((row) => row.kind === 'progress')?.body.lastReadPosition,
-    warmTurn.lastReadPosition,
-  );
-  releaseTurn();
-  await recent.evaluate(async () => (await import('/src/api/client.ts')).outbox.flush());
-  assert.equal((await pending(recent)).length, 0);
+  assert.deepEqual(await pending(recent), []);
   assert.equal(shelfRequests, 1, 'a page turn receipt does not refetch the whole bookshelf');
   assert.equal(visits.filter((v) => v.id === 'recent').length, 2);
   await recent.close();
   console.log(
-    'PASS exact pending location and percentage immediately after a turn, delayed receipt, one list total',
+    'PASS exact location and percentage only after the delayed receipt, one list total',
   );
 
   const a = await open('A', 1080, 758);
@@ -244,9 +246,7 @@ try {
   // Go offline before a passive restore could reach the debounce timer.
   const offline = await open('offline', 395, 720);
   await offline.context().setOffline(true);
-  await delay(1800);
-  assert(await visible(offline, original));
-  await offline.getByLabel('返回书架').click();
+  await offline.locator('iframe').waitFor({ state: 'detached' });
   assert.equal((await pending(offline)).filter((row) => row.kind === 'progress').length, 0);
   await offline.close();
   assert.equal(progress().length, 1);
@@ -314,7 +314,7 @@ try {
   const choose = async (page, side) => {
     const detail = page.getByRole('dialog', { name: '同步详情' });
     await warning(page).click();
-    await detail.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用本地位置/ }).click();
+    await detail.getByRole('button', { name: side === 'cloud' ? /使用云端位置/ : /使用当前页面位置/ }).click();
     await detail.waitFor({ state: 'hidden' });
     await warning(page).waitFor({ state: 'hidden' });
     assert.equal((await pending(page)).filter((row) => row.kind === 'progress').length, 0);
@@ -351,25 +351,24 @@ try {
     'PASS SSE waits for choice, cloud and return do not echo, local keeps exact CFI and percentage',
   );
 
-  await b.context().setOffline(true);
-  await b.setViewportSize({ width: 693, height: 807 });
-  await delay(1800);
-  assert(await visible(b, original));
-  assert.equal((await pending(b)).filter((row) => row.kind === 'progress').length, 0);
   const turned = await next(b);
+  await b.context().setOffline(true);
+  await b.locator('iframe').waitFor({ state: 'detached' });
   await b.setViewportSize({ width: 489, height: 689 });
-  await delay(300);
-  assert(await visible(b, turned));
-  await b.getByLabel('返回书架').click();
-  const local = (await pending(b)).filter((row) => row.kind === 'progress');
-  assert.equal(local.length, 1);
-  samePosition(local[0].body, turned);
+  await delay(1800);
+  assert.deepEqual(await pending(b), []);
+  assert.equal(progress().length, 2);
+  assert.notEqual(book.lastReadPosition, turned.lastReadPosition);
   await b.context().setOffline(false);
-  await delay(500);
+  await ready(b);
+  assert(await visible(b, original));
+  assert.equal(progress().length, 2);
+  assert.deepEqual(await pending(b), []);
+  console.log('PASS disconnect before debounce cancels the unsent turn and restores the cloud position');
+  await next(b);
+  await b.getByLabel('返回书架').click();
+  await delay(400);
   assert.equal(progress().length, 3);
-  samePosition(progress().at(-1), turned);
-  assert.equal((await pending(b)).filter((row) => row.kind === 'progress').length, 0);
-  console.log('PASS offline open, page turn, reflow before debounce, return and reconnect');
 
   // A newer position arrives on the server while the detail query is
   // still cached and the reader is unmounted. No simulated SSE this time.

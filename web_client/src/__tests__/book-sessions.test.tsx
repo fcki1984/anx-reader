@@ -1,3 +1,4 @@
+import { resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -40,8 +41,7 @@ const originals = {
 
 afterEach(() => {
   forgetChatParts();
-  localStorage.clear();
-  sessionStorage.clear();
+  resetCloudState();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

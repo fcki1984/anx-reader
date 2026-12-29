@@ -85,3 +85,21 @@ export function pageTap(cfg: Partial<PageTaps>, x: number, y: number) {
   const part = (v: number) => (v < 0.33 ? 0 : v < 0.66 ? 1 : 2);
   return tapMap(cfg)[part(x) + 3 * part(y)];
 }
+
+export type EpubTap = { x: number; y: number; width: number; source?: 'touch' | 'mouse' | 'text' };
+
+export function pageEdgeWidth(width: number, touch: boolean) {
+  return touch ? width * 0.18 : Math.min(width * 0.06, 56);
+}
+
+export function epubPageTap(cfg: Partial<PageTaps>, { x, y, width, source }: EpubTap) {
+  const action = pageTap(cfg, x, y);
+  if (action !== 1 && action !== 2) return action;
+  // A double-click starts with an ordinary click. Let the browser select
+  // the word, even if a narrow margin puts it inside the turn strip.
+  if (source === 'text') return 0;
+  if (cfg.pageTurnMode === 'custom' || cfg.pageTurningType) return action;
+  // Foliate normalizes x over the whole view, never an individual column.
+  const edge = pageEdgeWidth(width, source === 'touch') / width;
+  return x <= edge || x >= 1 - edge ? action : 0;
+}

@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../web_client/', import.meta.url));
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT);
 const target = process.env.MEMORY_TEST_ORIGIN;
 assert.match(target, /^http:\/\/127\.0\.0\.1:\d+$/);
-assert.ok(process.env.MEMORY_TEST_AUTH);
+assert.ok(process.env.MEMORY_TEST_SESSION);
 const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anx-role-'));
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -22,8 +22,9 @@ import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AiPage} from '/src/pages/AiPage.tsx';
 import {InBookAiPanel} from '/src/reader/InBookAiPanel.tsx';
 import {api} from '/src/api/client.ts';
+import {openWebState} from '/src/api/webStateApi.ts';
 import '/src/index.css';
-await api.me();
+await openWebState(await api.me());
 window.fixtureApi = api;
 const params=new URLSearchParams(location.search);
 const bookKey=params.get('book');
@@ -43,7 +44,7 @@ try {
       port: 0,
       hmr: false,
       watch: null,
-      proxy: { '/api': { target, headers: { authorization: process.env.MEMORY_TEST_AUTH } } },
+      proxy: { '/api': { target } },
     },
     plugins: [
       {
@@ -75,6 +76,9 @@ try {
   page.setDefaultTimeout(10500);
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.message));
+  await page.context().addCookies([{
+    name: 'anx_session', value: process.env.MEMORY_TEST_SESSION, httpOnly: true, url: new URL(url).origin + '/',
+  }]);
   await page.route('**/*', (route) => {
     const loc = new URL(route.request().url());
     if (loc.origin !== new URL(url).origin) {
@@ -180,9 +184,10 @@ try {
       const item = (await api.listReadingData('roles')).items.find((r) => r.id === id);
       await api.deleteReadingData('roles', id, item.revision);
     }, custom);
+    if (await role.isVisible()) await parameters.click();
     await send.click();
     await openParameters();
-    await page.getByText('原角色不可用，请重选', { exact: true }).waitFor();
+    await page.getByRole('alert').filter({ hasText: /^原角色不可用，请重选$/ }).waitFor();
     assert(await send.isDisabled());
     assert.equal((await sessions()).find((s) => s.id === session.id).messages.length, 2);
     assert.equal(await input.inputValue(), 'unsubmitted-draft');

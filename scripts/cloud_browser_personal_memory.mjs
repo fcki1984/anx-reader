@@ -10,7 +10,7 @@ const { chromium, webkit } = await import(process.env.PLAYWRIGHT);
 const engine = process.env.WEBKIT ? webkit : chromium;
 const target = process.env.MEMORY_TEST_ORIGIN;
 assert.match(target, /^http:\/\/127\.0\.0\.1:\d+$/);
-assert.ok(process.env.MEMORY_TEST_AUTH);
+assert.ok(process.env.MEMORY_TEST_SESSION);
 const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anx-memory-'));
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -21,10 +21,14 @@ import {MemoryRouter} from 'react-router-dom';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AiPage} from '/src/pages/AiPage.tsx';
 import {AutomaticMemory,PersonalMemory} from '/src/components/PersonalMemory.tsx';
-import {api} from '/src/api/client.ts';
+import {api,libraryUrl} from '/src/api/client.ts';
+import {openWebState,refreshWebState} from '/src/api/webStateApi.ts';
 import {aiTabChoice} from '/src/api/sessionChoice.ts';
 import '/src/index.css';
-await api.me();
+await openWebState(await api.me());
+const events = new EventSource(libraryUrl('/api/events'));
+events.addEventListener('web-state', () => void refreshWebState());
+window.addEventListener('pagehide', () => events.close());
 const h=React.createElement;
 const panel = location.search==='?settings' ? h(AutomaticMemory)
   : location.search==='?memory' ? h(PersonalMemory,{sessionId:aiTabChoice().id}) : h(AiPage);
@@ -42,7 +46,7 @@ try {
       port: 0,
       hmr: false,
       watch: null,
-      proxy: { '/api': { target, headers: { authorization: process.env.MEMORY_TEST_AUTH } } },
+      proxy: { '/api': { target } },
     },
     plugins: [
       {
@@ -74,6 +78,9 @@ try {
   console.log(engine.name(), browser.version());
   const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: 'block' });
   const errors = [];
+  await ctx.addCookies([{
+    name: 'anx_session', value: process.env.MEMORY_TEST_SESSION, httpOnly: true, url: new URL(url).origin + '/',
+  }]);
   await ctx.route('**/*', (route) => {
     const loc = new URL(route.request().url());
     if (loc.origin !== new URL(url).origin) {
@@ -98,7 +105,7 @@ try {
     await button('新增记忆').click();
     await page.getByLabel('记忆内容').fill(text);
     await page.getByLabel('记忆标签').fill(tag);
-    await page.getByLabel('本机来源').fill(source);
+    await page.getByLabel('来源').fill(source);
     await button('保存记忆').click();
     await entry(text).waitFor();
   };
@@ -119,7 +126,7 @@ try {
   await button('全选当前结果').click();
   await button('合并记忆').click();
   assert.deepEqual((await page.getByLabel('记忆标签').inputValue()).split(', ').sort(), ['A','B','C']);
-  assert.equal(await page.getByLabel('允许在本机选用').isChecked(), false);
+  assert.equal(await page.getByLabel('允许在当前云库选用').isChecked(), false);
   await page.getByLabel('记忆内容').fill('joined');
   await button('确认合并').click();
   await entry('joined').waitFor();
@@ -168,7 +175,7 @@ try {
   await button('发送').click();
   await page.getByText('saved answer', { exact: true }).first().waitFor();
   await memory();
-  await page.getByLabel('仅看本机最近一轮用过的记忆').check();
+  await page.getByLabel('仅看本对话最近一轮用过的记忆').check();
   await entry('secret-two').waitFor();
   assert.equal(await entry('secret-one').count(), 0);
   console.log('PASS explicit single memory and filter on last completed turn');
@@ -191,8 +198,11 @@ try {
   if (process.env.EVIDENCE) await page.screenshot({ path: path.join(process.env.EVIDENCE, 'personal.png') });
   await page.goto(url + '?settings');
   await page.locator('summary').click();
-  await page.getByText('本机记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
+  await page.getByText('当前云库记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
   const other = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: 'block' });
+  await other.addCookies([{
+    name: 'anx_session', value: process.env.MEMORY_PEER_SESSION, httpOnly: true, url: new URL(url).origin + '/',
+  }]);
   await other.route('**/*', (route) =>
     new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort(),
   );
@@ -200,7 +210,9 @@ try {
   await second.goto(url + '?settings');
   await second.locator('summary').click();
   await second.getByText('记忆模型 · 跟随默认 · memory').waitFor();
-  assert.equal(await second.getByLabel('开启自动记忆').isChecked(), false);
+  assert.equal(await second.getByLabel('开启自动记忆').isChecked(), true);
+  assert.equal(await second.getByLabel('自动记忆规则').inputValue(), 'Save only durable preferences.');
+  await second.getByText('当前云库记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
   await button('恢复默认规则').click();
   assert.equal(await page.getByLabel('自动记忆规则').inputValue(), '');
   await enabled.uncheck();
@@ -211,7 +223,7 @@ try {
   assert.equal(await enabled.isChecked(), false);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS paused memory unavailable, shared model and local rule, usage and source, reset, no inherited permission',
+    'PASS paused memory unavailable, cloud model, rules, usage and source persist in a fresh browser, reset',
   );
 } finally {
   await browser?.close();

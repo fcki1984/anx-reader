@@ -98,7 +98,7 @@ export function PdfOcrControls({
             disabled={busy}
             onClick={() => {
               if (window.confirm('放弃剩余任务？已完成的识别结果将保留。')) {
-                batch.discard();
+                void batch.discard();
                 setSelecting(false);
               }
             }}
@@ -241,7 +241,7 @@ export function PdfOcrControls({
             </button>
           )}
           <button className="underline" disabled={busy} onClick={() => void batch.clear()}>
-            清除本书识别缓存
+            清除本书识别结果
           </button>
         </div>
       )}

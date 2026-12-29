@@ -141,30 +141,31 @@ it('keeps a stale or revoked device from starting queued files, publishing resul
 it('restores only pending records, never posts on reload, and discards a cancelled task without publishing a book', async () => {
   mockWebLocks();
   const id = 'a'.repeat(32);
-  localStorage.setItem(
-    uploadScope() + id,
-    JSON.stringify({
-      id,
-      fileName: '补件.cbz',
-      sizeBytes: chunkThreshold,
-      updated: Date.now(),
-      target: { purpose: 'import', repairKey: 'md5:original' },
-      folder: '补原件',
-    }),
+  const legacy = uploadScope() + 'corrupt';
+  localStorage.setItem(legacy, 'not json');
+  const saved = {
+    id,
+    fileName: '补件.cbz',
+    sizeBytes: chunkThreshold,
+    receivedBytes: chunkSize,
+    state: 'uploading',
+    target: { purpose: 'import', repairKey: 'md5:original' },
+  };
+  const fetcher = vi.fn(async (url: string) =>
+    Response.json(url === '/api/uploads' ? { records: [saved] } : { cancelled: true }),
   );
-  localStorage.setItem(uploadScope() + 'corrupt', 'not json');
-  const fetcher = vi.fn(async () => Response.json({ cancelled: true }));
   vi.stubGlobal('fetch', fetcher);
   const queue = createQueue();
   await vi.waitFor(() => expect(queue.getSnapshot().rows).toHaveLength(1));
   const [record] = queue.getSnapshot().rows;
   expect(record).toMatchObject({ phase: 'select', repairKey: 'md5:original', view: 'comic' });
   expect(record.file).toBeUndefined();
-  expect(fetcher).not.toHaveBeenCalled();
+  expect(record.received).toBe(chunkSize);
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/uploads', expect.objectContaining({ method: 'GET' }));
   queue.cancel([record]);
-  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
   expect(fetcher).toHaveBeenCalledWith('/api/uploads/' + id, expect.objectContaining({ method: 'DELETE' }));
-  expect(localStorage.getItem(uploadScope() + id)).toBeNull();
+  expect(localStorage.getItem(legacy)).toBe('not json');
   expect(report).not.toHaveBeenCalled();
 });
 
@@ -186,9 +187,9 @@ it.each(['refresh', 'retry'])(
       sizeBytes: file.size,
       target,
       folder: '甲文件夹',
-      updated: Date.now() - 20000,
+      state: 'uploading',
+      receivedBytes: 0,
     };
-    localStorage.setItem(key, JSON.stringify(saved));
     const parts: { index: number; sha256: string }[] = [];
     let secondVisit = false;
     const receipt = () => ({
@@ -201,6 +202,8 @@ it.each(['refresh', 'retry'])(
       received: parts,
     });
     const control = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === '/api/uploads')
+        return Response.json({ records: [{ ...saved, receivedBytes: parts.length * chunkSize }] });
       expect(url.startsWith('/api/uploads/' + id)).toBe(true);
       if (init.method === 'PUT') expect(JSON.parse(String(init.body))).toMatchObject(target);
       if (url.endsWith('/commit'))
@@ -239,8 +242,7 @@ it.each(['refresh', 'retry'])(
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(fresh.getSnapshot().rows).toHaveLength(0);
       expect(control.mock.calls.some(([, init]) => init.method === 'DELETE')).toBe(false);
-      const original = localStorage.getItem(key)!;
-      expect(JSON.parse(original).updated).toBeGreaterThan(saved.updated);
+      expect(localStorage.getItem(key)).toBeNull();
       const previousLocks = new Set(held);
       const requests = control.mock.calls.length;
       const sends = vi.mocked(transport.uploadFile).mock.calls.length;
@@ -255,7 +257,7 @@ it.each(['refresh', 'retry'])(
       expect(held).toEqual(previousLocks);
       expect(control).toHaveBeenCalledTimes(requests);
       expect(transport.uploadFile).toHaveBeenCalledTimes(sends);
-      expect(localStorage.getItem(key)).toBe(original);
+      expect(localStorage.getItem(key)).toBeNull();
       expect(a.getSnapshot().rows[0]).toMatchObject({ phase: 'paused', received: chunkSize });
       report.mockClear();
       a.stop();
@@ -277,3 +279,42 @@ it.each(['refresh', 'retry'])(
     }
   },
 );
+
+it('resumes an older small chunked import, keeping a mismatched selection out of the original task', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  mockWebLocks();
+  const id = 'small-original-pre-upgrade';
+  const file = new NodeFile(['A'], '早期.fb2') as unknown as File;
+  const wrong = new NodeFile(['B'], file.name) as unknown as File;
+  const saved = {
+    id,
+    fileName: file.name,
+    sizeBytes: file.size,
+    receivedBytes: file.size,
+    state: 'uploading',
+    target: { purpose: 'import', groupKey: destination.destination },
+  };
+  const received = [{ index: 0, sha256: '559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd' }];
+  const receipt = { ...saved, purpose: 'import', chunkSize, received };
+  const methods: string[] = [];
+  const direct = vi.spyOn(api, 'importBookFile');
+  const chunks = vi.spyOn(transport, 'uploadFile');
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    methods.push(init.method!);
+    if (url === '/api/uploads') return Response.json({ records: [saved] });
+    expect(url).toContain(id);
+    return Response.json(
+      url.endsWith('/commit') ? { ...receipt, state: 'completed', result: { bookKey: 'accepted' } } : receipt,
+    );
+  });
+  const queue = createQueue();
+  await vi.waitFor(() => expect(queue.getSnapshot().rows).toHaveLength(1));
+  queue.retry(queue.getSnapshot().rows, wrong);
+  await vi.waitFor(() => expect(queue.getSnapshot().rows[0].reason).toBe('chunk_conflict'));
+  expect(methods).toEqual(['GET', 'GET']);
+  queue.retry(queue.getSnapshot().rows, file);
+  await vi.waitFor(() => expect(queue.getSnapshot().rows[0].phase).toBe('imported'));
+  expect(methods).toEqual(['GET', 'GET', 'GET', 'PUT', 'POST']);
+  expect(direct).not.toHaveBeenCalled();
+  expect(chunks).not.toHaveBeenCalled();
+});

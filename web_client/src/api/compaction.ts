@@ -1,6 +1,8 @@
+import { cloudState } from './cloudState';
 import { api, authChangeKey, libraryChangeEvent, libraryStorageKey, requestJson } from './client';
 import type { AiChatMessage, AiSession } from './types';
 import { requireScene, sceneEnabled } from './scenePermissions';
+import { summaryBoundary, visibleMessages } from './context';
 
 export const compressionDefaults = {
   enabled: false,
@@ -21,11 +23,21 @@ export const compressionDefaults = {
   template: '',
 };
 export type CompressionOptions = typeof compressionDefaults;
-const key = () => libraryStorageKey('autoCompact-v1');
+export const compressionKey = () => libraryStorageKey('autoCompact-v1');
+const key = compressionKey;
+const resultKey = (id: string) => libraryStorageKey('autoCompact-result-v1.' + id);
+const token = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+function policyStamp() {
+  try {
+    return JSON.parse(cloudState.getItem(key()) ?? '{}').stamp ?? '';
+  } catch {
+    return '';
+  }
+}
 
 export function compressionOptions(): CompressionOptions {
   try {
-    const data = JSON.parse(localStorage.getItem(key()) ?? '{}');
+    const { stamp: _stamp, ...data } = JSON.parse(cloudState.getItem(key()) ?? '{}');
     return {
       ...compressionDefaults,
       ...data,
@@ -38,12 +50,12 @@ export function compressionOptions(): CompressionOptions {
   }
 }
 export function saveCompression(options: CompressionOptions) {
-  localStorage.setItem(key(), JSON.stringify(options));
+  cloudState.setItem(key(), JSON.stringify({ ...options, stamp: token() }));
   cancelCompression();
 }
 
 export type CompressionModel = {
-  // Missing keeps older libraries' explicit browser settings. False marks a
+  // Missing keeps older libraries' explicit settings. False marks a
   // stopped or unavailable shared model and must never fall back to chat.
   followDefault?: boolean;
   providerId?: string;
@@ -52,17 +64,30 @@ export type CompressionModel = {
   rebuild?: boolean;
 };
 type Checkpoint = NonNullable<AiSession['contextSummary']>;
-type Completed = {
+// A saved checkpoint belongs to a single, already committed answer. No
+// transcript or in-progress network job is copied to another browser.
+type Result = {
   revision: number;
   messageId: string;
-  scope: string;
-  checkpoint: Checkpoint;
-  valid: () => boolean;
+  sessionStamp: string;
+  policyStamp: string;
+  checkpoint?: Checkpoint;
+  recalled?: string[][];
+  failed?: boolean;
 };
-const prepared = new Map<string, Completed>();
-const recalled = new Map<string, { scope: string; messageId: string; ids: string[][] }>();
+function resultFor(id: string): Result | undefined {
+  try {
+    const saved: Result | null = JSON.parse(cloudState.getItem(resultKey(id)) ?? 'null');
+    if (saved && saved.policyStamp === policyStamp() && saved.sessionStamp === sessionStamp(id)) return saved;
+  } catch {}
+}
+function putResult(id: string, value: Result) {
+  const prior = resultFor(id);
+  if (prior && prior.revision > value.revision) return;
+  cloudState.setItem(resultKey(id), JSON.stringify(value));
+  changed();
+}
 const active = new Map<string, { cancel: () => void; automatic: boolean; valid: () => boolean }>();
-const failed = new Map<string, { revision: number; messageId: string }>();
 const generations = new Map<string, number>();
 const sessionKey = (id: string) => libraryStorageKey('autoCompact-session-v1.' + id);
 const listeners = new Set<() => void>();
@@ -81,7 +106,7 @@ export function watchCompression(listen: () => void) {
 }
 function sessionStamp(id: string) {
   try {
-    return localStorage.getItem(sessionKey(id)) ?? '';
+    return cloudState.getItem(sessionKey(id)) ?? '';
   } catch {
     return '';
   }
@@ -90,37 +115,39 @@ export function compressionPaused(id: string) {
   return sessionStamp(id).startsWith('paused.');
 }
 export function compressionStatus(session: AiSession, tip?: number) {
-  const failure = failed.get(session.id);
+  const failure = resultFor(session.id);
   const task = active.get(session.id);
   return {
     automatic: task?.automatic === true,
     manual: task?.automatic === false,
     failed:
-      !!failure &&
+      !!failure?.failed &&
       failure.revision === session.revision &&
       failure.messageId === session.messages[tip ?? session.messages.length - 1]?.id,
   };
 }
-// No transcript or summary in storage. Check the stamp again before using
-// a result, even if a different tab's storage event hasn't run here yet.
+// Recheck stamps at use time, even before an external change event arrives.
 export function compressionGuard(id: string) {
   const scope = key(),
     start = epoch,
     generation = generations.get(id),
     stamp = sessionStamp(id),
-    settings = JSON.stringify(compressionOptions());
+    settings = policyStamp();
   return () =>
     scope === key() &&
     start === epoch &&
     generations.get(id) === generation &&
     stamp === sessionStamp(id) &&
-    settings === JSON.stringify(compressionOptions());
+    settings === policyStamp();
 }
 export function resetSessionCompression(id: string, paused?: boolean) {
-  const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  const previous = resultFor(id);
   const state = (paused ?? compressionPaused(id)) ? 'paused.' : 'active.';
-  localStorage.setItem(sessionKey(id), state + (paused == null ? 'clear.' : 'toggle.') + token);
-  cancelSessionCompression(id, paused == null);
+  cloudState.setItem(sessionKey(id), state + (paused == null ? 'clear.' : 'toggle.') + token());
+  if (paused != null && previous?.recalled?.length) {
+    putResult(id, { ...previous, sessionStamp: sessionStamp(id), checkpoint: undefined, failed: undefined });
+  } else cloudState.removeItem(resultKey(id));
+  cancelSessionCompression(id);
 }
 let epoch = 0;
 let watching = false;
@@ -129,26 +156,20 @@ function watch() {
   watching = true;
   window.addEventListener(libraryChangeEvent, cancelCompression);
   window.addEventListener('pagehide', cancelCompression);
+  window.addEventListener('anx:cloud-paused', cancelCompression);
   window.addEventListener('storage', (event) => {
-    if (!event.key || event.key === key() || event.key === authChangeKey) return cancelCompression();
-    if (!event.key.startsWith('["autoCompact-session-v1.')) return;
-    let id: string;
-    try {
-      id = JSON.parse(event.key)[0].slice('autoCompact-session-v1.'.length);
-    } catch {
-      return;
+    if (!event.key || event.key === authChangeKey) cancelCompression();
+  });
+  window.addEventListener('anx:cloud-state', (event) => {
+    const updates = (event as CustomEvent<string[]>).detail;
+    if (updates.includes(key())) return cancelCompression();
+    for (const [id, task] of active) {
+      if (updates.includes(sessionKey(id)) && !task.valid()) {
+        task.cancel();
+        active.delete(id);
+      }
     }
-    if (event.key !== sessionKey(id)) return;
-    const task = active.get(id),
-      checkpoint = prepared.get(id);
-    if (task && !task.valid()) {
-      task.cancel();
-      active.delete(id);
-    }
-    if (checkpoint && !checkpoint.valid()) prepared.delete(id);
-    if (event.newValue?.includes('.clear.')) recalled.delete(id);
-    failed.delete(id);
-    changed();
+    if (updates.some((name) => name.startsWith('["autoCompact-'))) changed();
   });
 }
 
@@ -156,19 +177,13 @@ export function cancelCompression() {
   epoch++;
   for (const job of active.values()) job.cancel();
   active.clear();
-  prepared.clear();
-  recalled.clear();
   generations.clear();
-  failed.clear();
   changed();
 }
-export function cancelSessionCompression(sessionId: string, forgetRecall = true) {
+export function cancelSessionCompression(sessionId: string) {
   generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1);
   active.get(sessionId)?.cancel();
   active.delete(sessionId);
-  prepared.delete(sessionId);
-  if (forgetRecall) recalled.delete(sessionId);
-  failed.delete(sessionId);
   changed();
 }
 
@@ -206,7 +221,7 @@ export async function requestCompression(
     automatic: !!auto,
     valid: compressionGuard(sessionId),
     cancel: () => {
-      controller.abort();
+      controller.abort(new DOMException('压缩已取消。', 'AbortError'));
       if (scope === key())
         void requestJson('/api/ai/compress/stop', {
           method: 'POST',
@@ -216,7 +231,6 @@ export async function requestCompression(
     },
   };
   active.set(sessionId, task);
-  failed.delete(sessionId);
   changed();
   try {
     const result = await requestJson<{ ok: boolean; skipped?: boolean; throughId: string; summary: string }>(
@@ -249,27 +263,39 @@ export async function requestCompression(
   }
 }
 
-// Background work never writes the session or queues a stale transcript.
-// A foreground turn may use an already completed checkpoint without waiting.
+// The active branch can pick up an already completed cloud checkpoint
+// without waiting. The next question commits it to the conversation.
 export function preparedSummary(session: AiSession | null | undefined, tip?: number) {
   if (!session) return;
-  const entry = prepared.get(session.id);
+  const entry = resultFor(session.id);
   if (
-    !entry ||
-    !entry.valid() ||
-    entry.scope !== key() ||
+    !entry?.checkpoint ||
+    !entry.checkpoint.throughId ||
+    compressionPaused(session.id) ||
     !compressionOptions().enabled ||
     entry.revision !== session.revision ||
-    entry.messageId !== session.messages[tip ?? session.messages.length - 1]?.id
+    entry.messageId !== session.messages[tip ?? session.messages.length - 1]?.id ||
+    summaryBoundary(visibleMessages(session.messages, tip), entry.checkpoint) < 0
   )
     return;
   return entry.checkpoint;
 }
 
+// The next saved question already owns the summary. Do not retain a second
+// copy or clear a newer result prepared in another window.
+export function consumePreparedSummary(id: string, revision?: number) {
+  const prior = resultFor(id);
+  if (!prior?.checkpoint || prior.revision !== revision) return;
+  cloudState.removeItem(resultKey(id));
+  changed();
+}
+
 export function recalledTurns(sessionId: string, messages: AiChatMessage[]) {
-  const match = recalled.get(sessionId);
-  if (!match || match.scope !== key() || match.messageId !== messages.at(-1)?.id) return [];
-  return match.ids.flatMap(([question, answer]) => {
+  const match = resultFor(sessionId);
+  if (!Array.isArray(match?.recalled) || match.messageId !== messages.at(-1)?.id) return [];
+  return match.recalled.flatMap((pair) => {
+    if (!Array.isArray(pair) || pair.length !== 2) return [];
+    const [question, answer] = pair;
     const i = messages.findIndex((m) => m.id === question && m.role === 'user');
     if (i < 0 || messages[i + 1]?.id !== answer || messages[i + 1].role !== 'assistant') return [];
     return [{ question: messages[i], answer: messages[i + 1] }];
@@ -281,8 +307,7 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
   // By this point the foreground question is already committed. Any
   // compressor for the previous revision can no longer produce useful work.
   if (active.has(sessionId)) cancelSessionCompression(sessionId);
-  const scope = key(),
-    valid = compressionGuard(sessionId),
+  const valid = compressionGuard(sessionId),
     settings = compressionOptions();
   let handled = false;
   const recall = settings.recall ? { material: settings.material, release: settings.release } : undefined;
@@ -294,6 +319,18 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
       const { revision, messageId, configRevision } = answer;
       if (!valid() || typeof revision !== 'number' || typeof messageId !== 'string' || answer.interruption)
         return;
+      const previous = resultFor(sessionId);
+      if (
+        previous &&
+        (previous.revision > revision || (previous.revision === revision && previous.checkpoint))
+      )
+        return;
+      const snapshot: Result = {
+        revision,
+        messageId,
+        policyStamp: policyStamp(),
+        sessionStamp: sessionStamp(sessionId),
+      };
       if (recall && Array.isArray(answer.recalled)) {
         const ids = answer.recalled
           .filter(
@@ -301,14 +338,15 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
               Array.isArray(pair) && pair.length === 2 && pair.every((s) => typeof s === 'string'),
           )
           .slice(0, 3);
-        if (ids.length) recalled.set(sessionId, { scope, messageId, ids });
+        if (ids.length) snapshot.recalled = ids;
       }
+      if (snapshot.recalled) putResult(sessionId, snapshot);
+      else if (previous) cloudState.removeItem(resultKey(sessionId));
       if (
         !settings.enabled ||
         (model.followDefault === false && !settings.useConversation) ||
         compressionPaused(sessionId) ||
-        (questionCount != null && questionCount <= settings.recent) ||
-        prepared.get(sessionId)?.revision === revision
+        (questionCount != null && questionCount <= settings.recent)
       )
         return;
       void api
@@ -324,20 +362,15 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
         )
         .then((result) => {
           if (!result.skipped && result.throughId && result.summary?.trim() && valid()) {
-            prepared.set(sessionId, {
-              scope,
-              valid,
-              revision,
-              messageId,
+            putResult(sessionId, {
+              ...snapshot,
               checkpoint: { throughId: result.throughId, text: result.summary },
             });
-            changed();
           }
         })
         .catch(() => {
           if (valid()) {
-            failed.set(sessionId, { revision, messageId });
-            changed();
+            putResult(sessionId, { ...snapshot, failed: true });
           }
         });
     },

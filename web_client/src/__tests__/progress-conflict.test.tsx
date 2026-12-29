@@ -19,52 +19,38 @@ const progress = {
 };
 const cloud = { lastReadPosition: 'remote', readingPercentage: 0.7, progressHlc: 'v1' };
 
-it('preserves a losing progress receipt across reloads, without blocking or replaying time', async () => {
-  const send = vi.fn(async (_url: string, _init: RequestInit) => cloud);
+it('holds a losing progress receipt only for the live connection and protects another device’s newer choice', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit): Promise<unknown> => cloud);
   const open = () => readingOutbox(() => 'session', send);
   const queue = open();
   await queue.save(progress);
-  await queue.flush();
   const saved = queue.pending()[0];
   expect(saved).toMatchObject({ ...progress, conflict: cloud });
   expect(new Headers(send.mock.calls[0][1].headers).get('X-Anx-Tab')).toBe(readingTab);
-  const reopened = open();
-  await reopened.retry();
-  await reopened.save({ ...progress, body: { lastReadPosition: 'unexpected autosave' } });
-  await reopened.save({ kind: 'reading-time', key: 'id/a', body: { deltaSeconds: 8 } });
-  await reopened.flush();
-  expect(reopened.pending()).toEqual([saved]);
-  expect(send.mock.calls.map(([url]) => url)).toEqual([
-    '/api/books/id%2Fa/progress',
-    '/api/books/id%2Fa/reading-time',
-  ]);
+  expect(open().pending()).toEqual([]);
+  send.mockResolvedValueOnce({ ok: true, seq: 2, totalReadingSeconds: 8 });
+  await queue.save({ kind: 'reading-time', key: 'id/a', body: { deltaSeconds: 8 } });
+  expect(queue.pending()).toEqual([saved]);
   const next = { ...cloud, progressHlc: 'v2', lastReadPosition: 'newer' };
   send.mockResolvedValueOnce(next);
-  await expect(reopened.resolveProgress(saved, 'local')).rejects.toThrow('重新选择');
+  await expect(queue.resolveProgress(saved, 'local')).rejects.toThrow('重新选择');
   expect(JSON.parse(String(send.mock.calls[2][1].body))).toEqual({
     ...progress.body,
     resolveProgressHlc: 'v1',
   });
-  expect(queue.pending()[0].conflict).toEqual(next);
+  expect(queue.pending()[0].conflict).toMatchObject(next);
   await queue.resolveProgress(saved, 'local');
   expect(send).toHaveBeenCalledTimes(3);
-  send.mockRejectedValueOnce(Error('lost reply'));
-  const current = queue.pending()[0];
-  await expect(queue.resolveProgress(current, 'local')).rejects.toThrow('lost reply');
-  expect(queue.pending()).toEqual([current]);
   send.mockResolvedValueOnce({ ...cloud, ...progress.body, progressHlc: 'v3' });
-  await queue.resolveProgress(current, 'local');
+  await queue.resolveProgress(queue.pending()[0], 'local');
   expect(queue.pending()).toEqual([]);
-  expect(JSON.parse(String(send.mock.calls[4][1].body)).resolveProgressHlc).toBe('v2');
-  await queue.retry();
-  expect(send).toHaveBeenCalledTimes(5);
+  expect(JSON.parse(String(send.mock.calls[3][1].body)).resolveProgressHlc).toBe('v2');
 });
 
 it('accepting cloud uses the latest server location without sending another PATCH', async () => {
   const send = vi.fn(async (_url: string, _init: RequestInit) => cloud);
   const queue = readingOutbox(() => 'session', send);
   await queue.save(progress);
-  await queue.flush();
   const jump = vi.fn();
   window.addEventListener(resolvedProgressEvent, jump);
   try {
@@ -82,24 +68,21 @@ it('accepting cloud uses the latest server location without sending another PATC
   }
 });
 
-it('a stale response cannot resurrect an already superseded pending position', async () => {
+it('does not blindly rebase another page turn when the earlier one lost to a remote writer', async () => {
   let reply!: (result: typeof cloud) => void;
-  const send = vi
-    .fn()
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          reply = resolve;
-        }),
-    )
-    .mockResolvedValueOnce({ ...cloud, lastReadPosition: 'new' });
+  const send = vi.fn(
+    () =>
+      new Promise<typeof cloud>((resolve) => {
+        reply = resolve;
+      }),
+  );
   const queue = readingOutbox(() => 'session', send);
-  await queue.save(progress);
-  await queue.save({ ...progress, body: { lastReadPosition: 'new' } });
+  const first = queue.save(progress);
+  const second = queue.save({ ...progress, body: { ...progress.body, lastReadPosition: 'new' } });
   reply(cloud);
-  await queue.flush();
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(queue.pending()).toEqual([]);
+  await Promise.all([first, second]);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(queue.pending()[0]).toMatchObject({ body: { lastReadPosition: 'new' }, conflict: cloud });
 });
 
 it('receives another tab’s progress with the same device id and ignores its own SSE echo', async () => {
@@ -146,22 +129,18 @@ it('receives another tab’s progress with the same device id and ignores its ow
   }
 });
 
-it('inherits the last observed version across offline page turns and late GET responses', async () => {
-  const send = vi.fn(async (_url: string, _init: RequestInit) => cloud);
+it('ignores a late GET when a more recent server version is known', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => ({
+    ...cloud,
+    ...progress.body,
+    serverSeq: 4,
+  }));
   const queue = readingOutbox(() => 'session', send);
-  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
   queue.observeProgress('id/a', { ...cloud, progressHlc: 'observed', serverSeq: 3 });
   queue.observeProgress('id/a', { ...cloud, progressHlc: 'stale', serverSeq: 1 });
   await queue.save(progress);
-  await queue.save({ ...progress, body: { ...progress.body, lastReadPosition: 'next' } });
-  online.mockReturnValue(true);
-  await queue.flush();
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(String(send.mock.calls[0][1].body))).toMatchObject({
-    baseProgressHlc: 'observed',
-    lastReadPosition: 'next',
-  });
-  expect(queue.pending()[0].conflict).toEqual(cloud);
+  expect(JSON.parse(String(send.mock.calls[0][1].body))).toMatchObject({ baseProgressHlc: 'observed' });
+  expect(queue.pending()).toEqual([]);
 });
 
 it('advances the version on a rapid page turn only after the previous position was accepted', async () => {
@@ -177,10 +156,11 @@ it('advances the version on a rapid page turn only after the previous position w
     .mockResolvedValueOnce({ ...cloud, progressHlc: 'v3', lastReadPosition: 'next' });
   const queue = readingOutbox(() => 'session', send);
   queue.observeProgress('id/a', cloud);
-  await queue.save(progress);
-  await queue.save({ ...progress, body: { ...progress.body, lastReadPosition: 'next' } });
+  const first = queue.save(progress);
+  const intermediate = queue.save({ ...progress, body: { ...progress.body, lastReadPosition: 'middle' } });
+  const next = queue.save({ ...progress, body: { ...progress.body, lastReadPosition: 'next' } });
   reply({ ...cloud, progressHlc: 'v2', lastReadPosition: 'local' });
-  await queue.flush();
+  await Promise.all([first, intermediate, next]);
   expect(send.mock.calls.map(([, request]) => JSON.parse(request.body).baseProgressHlc)).toEqual([
     'v1',
     'v2',
@@ -211,7 +191,7 @@ it('waits for the reader before applying a choice made while opening', async () 
 });
 
 it.each(['local', 'cloud'] as const)(
-  'keeps 38% and 45% over a reload and uses only the chosen %s progress',
+  'keeps 38% and 45% in the current connection and uses only the chosen %s progress',
   async (choice) => {
     const local = { lastReadPosition: '38', readingPercentage: 0.38 };
     const remote = { lastReadPosition: '45', readingPercentage: 0.45, progressHlc: 'remote', serverSeq: 3 };
@@ -235,8 +215,8 @@ it.each(['local', 'cloud'] as const)(
     await queue.save({ kind: 'progress', key: 'a', body: local });
     queue.observeProgress('a', { ...remote, progressHlc: 'late', serverSeq: 2 });
     exit();
-    const after = open();
-    await after.flush();
+    expect(open().pending()).toEqual([]);
+    const after = queue;
     expect(after.pending()).toHaveLength(1);
     const [record] = after.pending();
     expect(record).toMatchObject({ body: local, conflict: { ...remote, title: '山海来信' } });
@@ -274,12 +254,11 @@ it('ignores a page outside the open PDF and keeps the accepted server version fo
     key: 'a',
     body: { lastReadPosition: 'page:2', readingPercentage: 0.5 },
   });
-  await queue.flush();
   expect(JSON.parse(String(send.mock.calls[0][1].body)).baseProgressHlc).toBe('v2');
   expect(queue.pending()).toHaveLength(0);
 });
 
-it('does not rebase a later write onto a conflict the browser failed to save', async () => {
+it('keeps remote choices in memory even when browser storage is blocked', async () => {
   const send = vi.fn(async (_url: string, _init: RequestInit) => cloud);
   const queue = readingOutbox(() => 'session', send);
   queue.trackReading(progress.key, { ...progress.body, progressHlc: 'original' });
@@ -287,10 +266,10 @@ it('does not rebase a later write onto a conflict the browser failed to save', a
     throw Error('full');
   });
   queue.observeProgress(progress.key, cloud);
+  expect(put).not.toHaveBeenCalled();
   put.mockRestore();
   await queue.save(progress);
-  await queue.flush();
-  expect(JSON.parse(String(send.mock.calls[0][1].body)).baseProgressHlc).toBe('original');
+  expect(send).not.toHaveBeenCalled();
   expect(queue.pending()[0].conflict).toMatchObject(cloud);
 });
 
@@ -315,7 +294,6 @@ it.each(['first', 'write'] as const)(
     expect(queue.pending()).toHaveLength(0);
     if (when === 'first') queue.markPosition(progress.key, progress.body, { first: true });
     else await queue.save(progress);
-    await queue.flush();
     expect(queue.pending()).toHaveLength(1);
     expect(queue.pending()[0]).toMatchObject({
       body: { lastReadPosition: 'local', readingPercentage: 0.4 },
@@ -324,3 +302,35 @@ it.each(['first', 'write'] as const)(
     expect(send).not.toHaveBeenCalled();
   },
 );
+
+it('keeps the final turn when a newer remote position beats a closing reader’s PATCH receipt', async () => {
+  let reply!: (result: typeof cloud & { serverSeq: number }) => void;
+  const send = vi.fn(
+    () =>
+      new Promise<typeof cloud & { serverSeq: number }>((resolve) => {
+        reply = resolve;
+      }),
+  );
+  const writer = readingOutbox(() => 'live', send);
+  const close = writer.trackReading(progress.key, { ...cloud, progressHlc: 'initial', serverSeq: 1 });
+  const first = writer.save(progress);
+  const second = writer.save({ ...progress, body: { ...progress.body, lastReadPosition: 'last-local' } });
+  close();
+  writer.observeProgress(progress.key, { ...cloud, progressHlc: 'remote-3', serverSeq: 3 });
+  reply({ ...cloud, lastReadPosition: 'local', progressHlc: 'mine-2', serverSeq: 2 });
+  await Promise.all([first, second]);
+  expect(send).toHaveBeenCalledOnce();
+  expect(writer.pending()[0]).toMatchObject({
+    body: { lastReadPosition: 'last-local' },
+    conflict: { progressHlc: 'remote-3' },
+  });
+  writer.observeProgress(progress.key, { ...cloud, progressHlc: 'remote-4', serverSeq: 4 });
+  expect(writer.pending()[0].conflict?.progressHlc).toBe('remote-4');
+  writer.observeProgress(progress.key, {
+    ...cloud,
+    lastReadPosition: 'last-local',
+    progressHlc: 'remote-5',
+    serverSeq: 5,
+  });
+  expect(writer.pending()).toEqual([]);
+});

@@ -5,17 +5,16 @@ import type { CloudBook } from '../api/types';
 import { PdfOcr } from '../reader/PdfOcr';
 import { lineCrop, ProofDiff, region } from '../reader/PdfOcrRegion';
 import { useOcrBatch, loadJob, type OcrBatch } from '../reader/pdfOcrBatch';
-import { cacheScope, completePages, readCache, writeCache } from '../reader/pdfOcrCache';
+import { cacheScope, changeJob, readCache, type OcrManifest } from '../reader/pdfOcrCache';
 import { defaultEngine, defaultKey } from '../reader/pdfOcrEngines';
 import { libraryStorageKey } from '../api/client';
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { setSceneEnabled } from '../api/scenePermissions';
 
 vi.mock('../reader/pdfOcrCache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../reader/pdfOcrCache')>()),
-  adoptCache: vi.fn(async () => {}),
-  readCache: vi.fn(async () => undefined),
-  writeCache: vi.fn(async () => {}),
-  completePages: vi.fn(async () => new Set()),
+  readCache: vi.fn(),
+  changeJob: vi.fn(),
 }));
 vi.mock('../reader/pdfOcrEngines', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../reader/pdfOcrEngines')>()),
@@ -37,9 +36,22 @@ const machine = { lines: [{ text: 'A🙂甲', box: [0.1, 0.2, 0.9, 0.3] as [numb
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 const fetcher = vi.fn<typeof fetch>();
 const ask = vi.fn<() => boolean>();
+const records = new Map<string, OcrManifest>();
+const texts = new Map<string, typeof machine>();
+let serial = 0;
+const edition = (sha = 'first') => cacheScope({ ...book, fileSha256: sha });
+const manifest = (scope = edition()): OcrManifest => {
+  if (!records.has(scope)) records.set(scope, { revision: '', pages: [] });
+  return records.get(scope)!;
+};
+const committed = vi.fn();
+let loseReply = false;
 
 function Reader({ sha, edits, show }: { sha: string; edits?: Map<number, unknown>; show?: boolean }) {
-  batch = useOcrBatch({ ...book, fileSha256: sha }, 5, 1, edits ?? new Map(), true);
+  batch = useOcrBatch({ ...book, fileSha256: sha }, 5, 1, edits ?? new Map(), true, {
+    manifest: manifest(edition(sha)),
+    refresh: async () => manifest(edition(sha)),
+  });
   return show ? (
     <PdfOcr
       bookKey={book.bookKey}
@@ -65,14 +77,55 @@ const button = (name: string) =>
 
 beforeEach(() => {
   localReady = true;
+  loseReply = false;
+  serial = 0;
+  records.clear();
+  texts.clear();
+  resetCloudState();
   localStorage.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(host);
-  vi.stubGlobal('fetch', fetcher);
+  vi.mocked(readCache).mockImplementation(async (_scope, _page, revision) => texts.get(revision)!);
+  vi.mocked(changeJob).mockImplementation(async (scope, revision, job) => {
+    const current = manifest(scope);
+    if (revision !== current.revision) throw Error('陈旧识别任务');
+    const work = { revision: String(++serial), job: job ?? undefined };
+    records.set(scope, { ...work, pages: current.pages });
+    return work;
+  });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const reply = await fetcher(url, init);
+    if (!reply.ok || !body.revision) return reply;
+    const data = await reply.json();
+    const scope = edition(body.sha);
+    const current = manifest(scope);
+    if (body.revision !== current.revision || !current.job)
+      return response({ message: '任务已更新' }, 409);
+    const page = Number(url.split('/').at(-1));
+    const remaining = current.job.pages.filter((p) => p !== page);
+    const next = {
+      revision: String(++serial),
+      job: remaining.length ? { ...current.job, pages: remaining } : undefined,
+    };
+    const pages = [...current.pages];
+    if (!data.skipped) {
+      committed();
+      pages.push({ page, revision: next.revision, partial: data.partial });
+      texts.set(next.revision, data);
+    }
+    records.set(scope, { ...next, pages });
+    if (loseReply) {
+      loseReply = false;
+      throw new TypeError('response lost');
+    }
+    return response({ ...data, work: next });
+  });
   vi.stubGlobal('confirm', ask.mockReturnValue(true));
 });
 afterEach(() => {
   act(() => root.unmount());
+  resetCloudState();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -102,7 +155,7 @@ it('binds cached pages and pending tasks to the exact edition, preserves default
   expect(defaultEngine()).toBe('rapid');
   localStorage.setItem(defaultKey(), 'local');
   expect(defaultEngine()).toBe('rapid');
-  localStorage.setItem(defaultKey(), 'vision');
+  cloudState.setItem(defaultKey(), 'vision');
   await render();
   expect(batch.name).toBe('vision');
   fetcher.mockRejectedValueOnce(new TypeError('offline'));
@@ -135,15 +188,17 @@ it('never selects a remote engine when the local model is missing, even with cac
   await act(async () => batch.run([1]));
   expect(ask).not.toHaveBeenCalled();
   expect(fetcher).not.toHaveBeenCalled();
-  expect(writeCache).not.toHaveBeenCalled();
+  expect(committed).not.toHaveBeenCalled();
 });
 
-it('keeps the pages and exact crop of a retired local job until the user confirms RapidOCR', async () => {
+it('ignores old browser tasks and only resumes the exact crop saved by the server after confirmation', async () => {
   localReady = false;
-  localStorage.setItem(defaultKey(), 'vision');
+  cloudState.setItem(defaultKey(), 'vision');
   const key = libraryStorageKey('draft.' + JSON.stringify(['pdf-batch', book.bookKey, 'first']));
   const area = region(1, [0.1, 0.2, 0.5, 0.6]);
-  localStorage.setItem(key, JSON.stringify({ engine: 'local', pages: [1], total: 1, failed: true, area }));
+  localStorage.setItem(key, JSON.stringify({ engine: 'vision', pages: [4], total: 1 }));
+  records.set(edition(), { revision: 'paused', pages: [],
+    job: { engine: 'rapid', pages: [1], total: 1, failed: true, area } });
   await render('first', undefined, true);
   expect(batch.pending).toMatchObject({ engine: 'rapid', pages: [1], area });
   expect(button('重试失败页')?.disabled).toBe(true);
@@ -168,8 +223,8 @@ it('keeps the pages and exact crop of a retired local job until the user confirm
 });
 
 it('skips complete and corrected pages before confirmation and retries isolated errors only', async () => {
+  manifest().pages.push({ page: 3, revision: 'verified' });
   await render('first', new Map([[2, {}]]));
-  vi.mocked(completePages).mockResolvedValueOnce(new Set([3]));
   fetcher
     .mockResolvedValueOnce(response({ error: 'ocr_failed', message: '样例失败' }, 422))
     .mockResolvedValueOnce(response(machine));
@@ -181,7 +236,7 @@ it('skips complete and corrected pages before confirmation and retries isolated 
   await act(async () => batch.resume());
   expect(batch.pending).toBeUndefined();
   expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(writeCache).toHaveBeenCalledTimes(2);
+  expect(committed).toHaveBeenCalledTimes(2);
   expect(batch.machine[1]).toEqual(machine);
 });
 
@@ -193,11 +248,11 @@ it('keeps a completed blank page and retries an empty crop without erasing any p
   expect(batch.pending).toBeUndefined();
   expect(batch.status).toContain('未识别出文字 1 页');
   act(() => batch.setArea(region(1, [0.1, 0.2, 0.5, 0.6])));
-  fetcher.mockResolvedValueOnce(response({ lines: [], partial: true }));
+  fetcher.mockResolvedValueOnce(response({ error: 'empty_crop', message: '请重新框选。' }, 422));
   await act(async () => batch.run([1]));
   expect(batch.pending).toMatchObject({ total: 1, pages: [1], failed: true, area: { pageNumber: 1 } });
   expect(batch.status).toContain('重新框选');
-  expect(writeCache).toHaveBeenCalledTimes(1);
+  expect(committed).toHaveBeenCalledTimes(1);
 });
 
 it('stops submitting after a service change and leaves the unresolved pages resumable', async () => {
@@ -208,8 +263,8 @@ it('stops submitting after a service change and leaves the unresolved pages resu
   expect(batch.pending?.pages).toEqual([1, 2, 3]);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(batch.status).toContain('已变更');
-  expect(writeCache).not.toHaveBeenCalled();
-  act(() => batch.discard());
+  expect(committed).not.toHaveBeenCalled();
+  await act(async () => batch.discard());
   expect(batch.pending).toBeUndefined();
 });
 
@@ -222,7 +277,7 @@ it('keeps unsent pages pending if vision is disabled mid-batch and resumes only 
   });
   await act(async () => batch.run([1, 2]));
   expect(batch.pending?.pages).toEqual([2]);
-  expect(batch.status).toContain('本浏览器已关闭');
+  expect(batch.status).toContain('当前云库已关闭');
   await act(async () => batch.resume());
   expect(fetcher).toHaveBeenCalledTimes(1);
   act(() => setSceneEnabled('ocr', true));
@@ -240,7 +295,7 @@ it('rechecks the OCR scene after proofreading confirmation', async () => {
     return true;
   });
   await act(async () => button('AI 校对本行')!.click());
-  expect(host.textContent).toContain('本浏览器已关闭');
+  expect(host.textContent).toContain('当前云库已关闭');
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -249,22 +304,52 @@ it('a correction received while a page is in flight wins over late machine outpu
   await render('first', edits);
   fetcher.mockImplementationOnce(async () => {
     edits.set(1, {});
-    return response(machine);
+    return response({ skipped: true });
   });
   await act(async () => batch.run([1]));
-  expect(writeCache).not.toHaveBeenCalled();
+  expect(committed).not.toHaveBeenCalled();
   expect(batch.machine[1]).toBeUndefined();
 });
 
-it('retains the page in memory after a storage failure, without pretending that it was committed', async () => {
+it('recovers the committed result when the reply is lost without retrying its paid page', async () => {
   await render();
+  act(() => batch.setName('vision'));
   fetcher.mockResolvedValueOnce(response(machine));
-  vi.mocked(writeCache).mockRejectedValueOnce(new Error('quota'));
+  loseReply = true;
   await act(async () => batch.run([1, 2]));
   expect(batch.machine[1]).toEqual(machine);
-  expect(batch.status).toContain('无法持久保存');
-  expect(batch.pending?.pages).toEqual([1, 2]);
+  expect(batch.pending?.pages).toEqual([2]);
   expect(fetcher).toHaveBeenCalledTimes(1);
+  await render('next');
+  expect(batch.pending).toBeUndefined();
+  expect(batch.machine[1]).toBeUndefined();
+  await render('first');
+  expect(batch.pending?.pages).toEqual([2]);
+  expect(batch.machine[1]).toEqual(machine);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fetcher.mockResolvedValueOnce(response(machine));
+  await act(async () => batch.resume());
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/pdf/sample/ocr/1', '/api/pdf/sample/ocr/2']);
+});
+
+it('does not resubmit when another device completed the pending job', async () => {
+  manifest().job = { engine: 'rapid', pages: [2], total: 1 };
+  await render();
+  records.set(edition(), { revision: 'completed-elsewhere', pages: [] });
+  await act(async () => batch.resume());
+  expect(batch.pending).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('never runs a recognition when the server could not save the selected job', async () => {
+  await render();
+  vi.mocked(changeJob).mockRejectedValueOnce(new Error('保存失败'));
+  await act(async () => batch.run([1, 2]));
+  expect(batch.machine[1]).toBeUndefined();
+  expect(batch.status).toContain('保存失败');
+  expect(batch.pending).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it('does not send an unconfirmed line, hides COPY and only adopts a proposed change into a draft', async () => {
@@ -287,6 +372,51 @@ it('does not send an unconfirmed line, hides COPY and only adopts a proposed cha
   expect(field.value).toBe('A🙂甲');
   act(() => button('采用到草稿')!.click());
   expect(field.value).toBe('A🙂乙');
+  await render('another', undefined, true);
+  expect(host.querySelector('textarea')?.value).toBe('A🙂甲');
+  await render('first', undefined, true);
+  expect(host.querySelector('textarea')?.value).toBe('A🙂乙');
   expect(fetcher).toHaveBeenCalledTimes(1);
-  expect(writeCache).not.toHaveBeenCalled();
+  expect(committed).not.toHaveBeenCalled();
+});
+
+it('loads only displayed text, shares in-flight reads and drops cleared or changed revisions', async () => {
+  records.set(edition(), { revision: 'one', pages: [{ page: 1, revision: 'a' }, { page: 2, revision: 'b' }] });
+  texts.set('a', machine);
+  texts.set('b', machine);
+  await render();
+  expect(readCache).toHaveBeenCalledExactlyOnceWith(edition(), 1, 'a');
+  expect(batch.machine).toEqual({ 1: machine });
+  expect(await Promise.all([batch.read(2), batch.read(2)])).toEqual([machine, machine]);
+  expect(readCache).toHaveBeenCalledTimes(2);
+  records.set(edition(), { revision: 'two', pages: [] });
+  await render();
+  expect(batch.machine).toEqual({});
+  expect(await batch.read(1)).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('does not submit additional OCR pages after the active visit ends', async () => {
+  await render();
+  fetcher.mockImplementationOnce(async () => {
+    window.dispatchEvent(new Event('anx:cloud-paused'));
+    return response(machine);
+  });
+  await act(async () => batch.run([1, 2, 3]));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(manifest().job?.pages).toEqual([2, 3]);
+});
+
+it('allows retrying a failed cloud read without submitting another recognition', async () => {
+  records.set(edition(), { revision: 'unchanged', pages: [{ page: 1, revision: 'existing' }] });
+  texts.set('existing', machine);
+  vi.mocked(readCache).mockRejectedValueOnce(new Error('read interrupted'));
+  await render();
+  expect(batch.machine).toEqual({});
+  expect(batch.status).toContain('未能读取');
+  await act(async () => batch.refresh());
+  expect(readCache).toHaveBeenCalledTimes(2);
+  expect(batch.machine[1]).toEqual(machine);
+  expect(batch.status).toBe('');
+  expect(fetcher).not.toHaveBeenCalled();
 });

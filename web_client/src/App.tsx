@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, useMatch, useLocation, useNavigationType } from 'react-router-dom';
 import { CloudOff, LibraryBig } from 'lucide-react';
 import { ApiError } from './api/client';
+import { useCloudLibrary } from './api/useCloudLibrary';
 import { useWebIdentity } from './api/useWebIdentity';
 import { useSyncEvents } from './api/useSyncEvents';
 import { AppShell } from './components/AppShell';
@@ -24,7 +25,10 @@ const StatisticsPage = onDemand(
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    mutations: { networkMode: 'always', retry: false },
     queries: {
+      networkMode: 'always',
+      refetchOnReconnect: false,
       staleTime: 15_000,
       retry: (count, err) => {
         if (err instanceof ApiError && (err.status === 401 || err.status === 404 || err.status === 409)) {
@@ -48,16 +52,16 @@ function ReaderRoute({ animate }: { animate: boolean }) {
 
 function AuthenticatedApp() {
   const { me, changed, loading, cookieMissing, uncertain, retry, recheck } = useWebIdentity();
-  const authenticated = !!me && !changed;
+  const { ready, paused, reconnect } = useCloudLibrary(changed ? undefined : me, recheck);
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
   const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
   const { connected: sseConnected } = useSyncEvents({
-    enabled: authenticated,
+    enabled: ready,
     currentDeviceId: me?.deviceId,
   });
 
-  if (loading && !changed) {
+  if (!changed && !paused && (loading || (me && !ready))) {
     return (
       <div className="anx-surface flex h-screen items-center justify-center text-[14px] opacity-70">
         正在连接 Anx Cloud…
@@ -82,6 +86,18 @@ function AuthenticatedApp() {
           >
             打开当前书架
           </button>
+        </section>
+      </main>
+    );
+  }
+  if (paused) {
+    return (
+      <main className="anx-surface grid min-h-dvh place-items-center p-6">
+        <section className="anx-panel w-full max-w-sm p-6 shadow-sm" role="alert">
+          <CloudOff aria-hidden className="mb-4" size={28} color="var(--anx-primary)" />
+          <h1 className="text-xl font-semibold">{paused}</h1>
+          <p className="mt-2 mb-6 leading-relaxed">操作已暂停。重新连接后将读取云端保存的内容。</p>
+          <button type="button" className="anx-save w-full" onClick={reconnect}>重新连接</button>
         </section>
       </main>
     );

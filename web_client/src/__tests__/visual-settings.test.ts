@@ -66,10 +66,10 @@ describe('native display settings', () => {
       }
     }
   });
-  it('matches Flutter tonal colors for a custom seed and keeps local controls separate', () => {
+  it('matches Flutter tonal colors while reading Web controls from the library', () => {
     const prefs = appearancePrefs(
-      { showActionLabels: false },
-      { themeColor: 4280369765, themeMode: 'ThemeMode.system' },
+      { showActionLabels: true },
+      { themeColor: 4280369765, themeMode: 'ThemeMode.system', showActionLabels: false },
       { openBookAnimation: false },
     );
     expect(prefs).toMatchObject({
@@ -96,10 +96,13 @@ describe('native display settings', () => {
     expect(resolveThemeTokens({ ...prefs, isDark: true, trueDark: true }).surface).toBe('#000000');
     for (const bad of ['#fb', 0x100000000, -1, 0.3, {}, 'constructor']) {
       expect(appearancePrefs({}, { themeColor: bad, showActionLabels: false }, {}).paletteId).toBe('pine');
-      expect(appearancePrefs({}, { themeColor: bad, showActionLabels: false }, {}).showActionLabels).toBe(
-        true,
-      );
+      expect(appearancePrefs({}, { themeColor: bad, showActionLabels: false }, {}).showActionLabels).toBe(false);
     }
+  });
+  it('keeps the saved motion choice independent of enforced e-ink rendering', () => {
+    const prefs = appearancePrefs({ reduceMotion: true }, { reduceMotion: false, eInkMode: true }, {});
+    expect(prefs.eInk).toBe(true);
+    expect(prefs.reduceMotion).toBe(false);
   });
   it('reads legacy settings but prioritises individual shared keys and excludes grants', () => {
     const result = appearancePrefs(

@@ -7,6 +7,7 @@ import { MessageInput } from '../components/MessageInput';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { threadRows } from '../api/threads';
 import { api, outbox, libraryStorageKey } from '../api/client';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import { sceneEnabled, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadingTools } from '../components/ReadingTools';
@@ -115,13 +116,17 @@ export function ThoughtThreadPanel({
     setCollapsed(next);
   }
 
+  const submitting = useRef(false);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = draft;
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setStatus('');
     const library = libraryStorageKey('thought');
+    const epoch = connectionEpoch();
+    const current = () => cloudAvailable() && connectionEpoch() === epoch && libraryStorageKey('thought') === library;
     const invited = invitesAi(text) && inline && sceneEnabled('inline');
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
     let posted = false;
@@ -140,25 +145,20 @@ export function ThoughtThreadPanel({
           replyTo: replyTo || undefined,
         },
       });
+      if (!current()) return;
       posted = true;
       clearSubmitted();
       if (replyTarget && collapsed.has(replyTarget.rootKey)) toggleFloor(replyTarget.rootKey);
       setReplyTo('');
       void refresh();
-      // A retry or a second tab may deliver a note. Only this live, explicit
-      // submission may call the model, never a later offline outbox replay.
+      // Only this submission may invite AI, after its exact floor was acknowledged.
       if (!invitesAi(text)) return;
       setOptions((prev) => ({ ...prev, memory: undefined, discussionGrant: undefined, replyGrant: undefined }));
       if (!invited || !sceneEnabled('inline')) {
         setStatus('已记录想法。' + sceneOff('inline'));
         return;
       }
-      await outbox.flush();
-      if (libraryStorageKey('thought') !== library) return;
-      if (outbox.pending().some((item) => item.id === operationId)) {
-        setStatus('这次未能邀请 AI。恢复连接后可回复此楼再 @AI，不会自动请求。');
-        return;
-      }
+      if (!current()) return;
       setStatus('AI 正在回复…');
       let outcome = '想法已保存。暂未收到回复，可再次 @AI。';
       await api.streamAiChat(
@@ -179,15 +179,18 @@ export function ThoughtThreadPanel({
           },
         },
       );
+      if (!current()) return;
       setStatus(outcome);
-      if (libraryStorageKey('thought') === library) void refresh();
+      void refresh();
     } catch (e) {
+      if (!current()) return;
       setStatus(
         posted
           ? '已记录想法。' + (e instanceof Error ? e.message : '请检查模型配置。')
           : '未能保存，文字留在输入框。',
       );
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -254,10 +257,10 @@ export function ThoughtThreadPanel({
                   type="button"
                   className="min-h-12 shrink-0 px-1"
                   onClick={() =>
-                    void onDeleteThought(n.noteKey, n.serverSeq).catch(() => setStatus('删除标注失败。'))
+                    void onDeleteThought(n.noteKey, n.serverSeq).catch(() => setStatus('未能确认移除标注，请核对云端笔记。'))
                   }
                 >
-                  删除{n.type === 'highlight' ? '高亮' : '划线'}
+                  移除{n.type === 'highlight' ? '高亮' : '划线'}{n.readerNote?.trim() ? '，保留手记为想法' : ''}
                 </button>
                 {onRecolorMark && (
                   <MarkSwatches
@@ -368,13 +371,15 @@ export function ThoughtThreadPanel({
                       </button>
                       <button
                         type="button"
+                        disabled={!!note.pendingId}
                         onClick={async () => {
                           try {
                             const nextSource =
                               editSource === (editing.referenceJson ?? '') ? undefined : editSource || null;
                             if (editDraft !== (editing.readerNote ?? '') || nextSource !== undefined)
                               await onUpdateThought(note.noteKey, editDraft, editing.serverSeq, nextSource);
-                          } catch {
+                          } catch (error) {
+                            if (error instanceof Error && error.message === '已取消') { setEditing(null); return; }
                             setStatus('未能保存，文字和出处仍留在编辑框。');
                             return;
                           }
@@ -426,7 +431,7 @@ export function ThoughtThreadPanel({
                   <div className="mt-3 rounded-xl border border-amber-500/60 bg-amber-500/10 p-2.5 text-[12px]">
                     <div className="mb-2 flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
                       <AlertTriangle size={14} />
-                      检测到跨端离线并发修改，请选择保留版本：
+                      这条想法有多个版本，请选择要保留的内容。
                     </div>
                     <div className="space-y-1.5">
                       {note.conflictHeads.map((head) => (

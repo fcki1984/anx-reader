@@ -19,6 +19,7 @@ import '../storage/pdf_tools.dart';
 import '../import/book_importer.dart';
 import 'api_helpers.dart';
 import 'book_trash.dart';
+import 'import_results.dart';
 import 'scan_import.dart';
 import 'taxonomy_routes.dart';
 import 'upload_body.dart';
@@ -143,9 +144,8 @@ class LibraryRoutes {
     final contentType = req.headers['content-type'] ?? '';
     final group = req.url.queryParameters['groupKey'] ?? 'group:root';
     final expected = req.url.queryParameters['groupCreatedAt'];
-    final created = group == 'group:root'
-        ? null
-        : BookImporter.folderCreatedAt(db, group);
+    final created =
+        group == 'group:root' ? null : BookImporter.folderCreatedAt(db, group);
     if (group != 'group:root' &&
         (created == null || expected != null && expected != created)) {
       return jsonError(409, 'group_changed', 'Folder has changed.');
@@ -153,6 +153,16 @@ class LibraryRoutes {
     final CloudBookRow saved;
     final bool repaired;
     BookForm? form;
+    String? acceptedName;
+    // Resumable uploads record their own receipt in the commit transaction.
+    // The scan endpoint and older single-POST clients have no upload row.
+    void record(Map<String, dynamic> result) {
+      if (principal.viaCookie && onCommitted == null && acceptedName != null) {
+        ImportResults.save(db, acceptedName, result,
+            source: scanned ? 'scan' : 'shelf');
+      }
+    }
+
     try {
       final String fileName;
       final Stream<List<int>> input;
@@ -179,6 +189,7 @@ class LibraryRoutes {
                 limit: max,
                 expected: uploadSize(req.headers['x-anx-file-size'], max));
       }
+      acceptedName = fileName;
       final result = await _importer.add(
         fileName: fileName,
         upload: timed(input),
@@ -186,32 +197,34 @@ class LibraryRoutes {
         device: principal.deviceId,
         groupKey: group,
         groupCreatedAt: created,
-        onCommitted: onCommitted == null
-            ? null
-            : (previous, book, repaired) {
-                if (repairVersion != null &&
-                    previous?.serverSeq != repairVersion) {
-                  throw const ImportTargetChanged.book();
-                }
-                onCommitted(
-                    {...book.toApiJson(), if (repaired) 'repaired': true});
-              },
+        onCommitted: (previous, book, repaired) {
+          if (repairVersion != null && previous?.serverSeq != repairVersion) {
+            throw const ImportTargetChanged.book();
+          }
+          final result = {...book.toApiJson(), if (repaired) 'repaired': true};
+          onCommitted?.call(result);
+          record(result);
+        },
       );
       saved = result.book;
       repaired = result.repaired;
       if (!result.added) {
-        return jsonOk({...saved.toApiJson(), 'alreadyExists': true},
-            headers: timing());
+        final duplicate = {...saved.toApiJson(), 'alreadyExists': true};
+        record(duplicate);
+        return jsonOk(duplicate, headers: timing());
       }
     } on UploadFailure catch (e) {
+      if (scanned) record({'error': e.code});
       return e.response();
     } on FileSystemException {
       return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
     } on IOException {
       return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
     } on ImportTargetChanged catch (e) {
+      record({'error': e.code});
       return jsonError(409, e.code, e.message);
     } on FormatException catch (e) {
+      record({'error': 'invalid_book'});
       return jsonError(
           400,
           e.message == 'Different edition'

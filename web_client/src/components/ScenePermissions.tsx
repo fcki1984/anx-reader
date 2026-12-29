@@ -20,7 +20,7 @@ function SceneSwitch({ scene }: { scene: AiScene }) {
         }}
       />
       {sceneLabels[scene]}
-      {failed && <span role="alert">未能保存，请检查浏览器存储。</span>}
+      {failed && <span role="alert">未能保存到云库，请重新连接后核对。</span>}
     </label>
   );
 }
@@ -28,7 +28,7 @@ function SceneSwitch({ scene }: { scene: AiScene }) {
 export function ScenePermissions() {
   return (
     <fieldset className="anx-panel min-w-0 p-4 text-sm">
-      <legend className="font-semibold">允许使用 AI · 仅此浏览器和当前书库</legend>
+      <legend className="font-semibold">允许使用 AI · 当前云库</legend>
       <div className="grid gap-x-3 sm:grid-cols-2 lg:grid-cols-3">
         {(Object.keys(sceneLabels) as AiScene[]).map((scene) => (
           <SceneSwitch key={scene} scene={scene} />

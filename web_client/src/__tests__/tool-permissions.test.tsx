@@ -1,10 +1,12 @@
+import { forgetSessionSettings } from '../api/sessionChoice';
+import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { libraryStorageKey } from '../api/client';
 import type { AiProviderConfig, CloudServicesConfig } from '../api/types';
 import { conversationTools } from '../components/ReadingTools';
-import { forgetToolPermissions, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
+import { useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
 import { testDraft } from '../components/ProviderDetails';
 
 const provider: AiProviderConfig = {
@@ -23,7 +25,7 @@ const provider: AiProviderConfig = {
 };
 
 afterEach(() => {
-  localStorage.clear();
+  resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -74,16 +76,16 @@ it('book retrieval pins the selected model, address and effective protocol, with
     expect(conversationTools(selected, stale)).toEqual(expect.stringContaining('子代理'));
 });
 
-it('a browser denial overrides saved or transient choices and thoughts never inherit positive defaults', () => {
+it('a library denial overrides saved or draft choices and thoughts never inherit positive defaults', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('main'));
   const defaults = libraryStorageKey('tool-defaults-v1');
   const session = libraryStorageKey('chat-tools-v1.test');
-  localStorage.setItem(
+  cloudState.setItem(
     defaults,
     JSON.stringify({ calculator: true, search_book: true, search_web: true, current_time: false }),
   );
-  localStorage.setItem(session, JSON.stringify({ calculator: false, current_time: true, search_web: true }));
+  cloudState.setItem(session, JSON.stringify({ calculator: false, current_time: true, search_web: true }));
   let state!: ToolPermissions;
   function Reader({ thought = false }: { thought?: boolean }) {
     state = useToolPermissions(thought ? '' : 'test', { book: true, thought });
@@ -98,18 +100,19 @@ it('a browser denial overrides saved or transient choices and thoughts never inh
       state.change({ ...state.options, grants: ['calculator'], webSearch: 'https://search.invalid' }),
     );
     expect(state.options.grants).toEqual(['calculator']);
-    expect(localStorage.getItem(session)).not.toContain('search.invalid');
+    expect(cloudState.getItem(session)).toContain('search.invalid');
+    expect(localStorage.getItem(session)).toBeNull();
     act(() => {
-      localStorage.setItem(
+      cloudState.setItem(
         defaults,
         JSON.stringify({ calculator: false, search_web: false, search_book: true }),
       );
-      window.dispatchEvent(new Event('storage'));
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: cloudState.keys() }));
     });
     expect(state.options.grants).toEqual(['current_time']);
     expect(state.options.webSearch).toBeUndefined();
-    act(() => forgetToolPermissions(['test']));
-    expect(localStorage.getItem(session)).toBeNull();
+    act(() => forgetSessionSettings(['test']));
+    expect(cloudState.getItem(session)).toBeNull();
     expect(state.options.grants).toEqual([]);
     act(() => root.render(<Reader key="thought" thought />));
     expect(state.options.searchBook).toBe(false);
@@ -117,8 +120,8 @@ it('a browser denial overrides saved or transient choices and thoughts never inh
     act(() => state.change({ ...state.options, searchBook: true }));
     expect(state.options.searchBook).toBe(true);
     act(() => {
-      localStorage.setItem(defaults, 'broken');
-      window.dispatchEvent(new Event('storage'));
+      cloudState.setItem(defaults, 'broken');
+      window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: cloudState.keys() }));
     });
     expect(state.allOff).toBe(true);
     expect(state.options.searchBook).toBe(false);

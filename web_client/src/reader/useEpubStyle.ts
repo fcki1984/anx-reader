@@ -9,8 +9,6 @@ import { useSharedPreferences } from '../theme/sharedPreferences';
 import { resolveThemeTokens } from '../theme/readerPalette';
 import {
   DEFAULT_READER_STYLE,
-  loadReaderStyle,
-  saveReaderStyle,
   safeCss,
   type ReaderStyleConfig,
 } from './readerStyle';
@@ -78,7 +76,10 @@ export async function cloudStyle(
   const info = readingInfo(parse(values.readingInfo));
   if (info) part.readingInfo = info;
   if (typeof values.customCSS === 'string' && safeCss(values.customCSS)) part.customCSS = values.customCSS;
-  const mode = parse(values.readingRules).convertChineseMode;
+  if (typeof values.customCSSEnabled === 'boolean') part.customCSSEnabled = values.customCSSEnabled;
+  const rules = parse(values.readingRules);
+  if (typeof rules.bionicReading === 'boolean') part.bionicReading = rules.bionicReading;
+  const mode = rules.convertChineseMode;
   if (mode === 's2t' || mode === 't2s' || mode === 'none') part.convertChineseMode = mode;
   const theme = parse(values.readTheme);
   if (webColor(theme.backgroundColor) && webColor(theme.textColor)) {
@@ -139,10 +140,11 @@ export async function stylePatch(
   }
   if ('readingInfo' in edits) result.readingInfo = JSON.stringify(cfg.readingInfo);
   if ('customCSS' in edits && safeCss(cfg.customCSS)) result.customCSS = cfg.customCSS;
-  if ('convertChineseMode' in edits)
+  if ('customCSSEnabled' in edits && safeCss(cfg.customCSS)) result.customCSSEnabled = cfg.customCSSEnabled;
+  if ('convertChineseMode' in edits || 'bionicReading' in edits)
     result.readingRules = JSON.stringify({
       convertChineseMode: cfg.convertChineseMode,
-      bionicReading: parse(values.readingRules).bionicReading === true,
+      bionicReading: 'bionicReading' in edits ? cfg.bionicReading : parse(values.readingRules).bionicReading === true,
     });
   if ('customPaperColor' in edits || 'customInkColor' in edits || 'paper' in edits)
     result.readTheme = JSON.stringify({
@@ -193,7 +195,7 @@ export function syncableEdits(edits: Partial<ReaderStyleConfig>, conflicts: stri
   const fields: Record<string, string> = {
     ...simple,
     ...Object.fromEntries(Object.keys(dimensions).map((key) => [key, 'readStyle'])),
-    convertChineseMode: 'readingRules', fontName: 'font', fontPath: 'font',
+    bionicReading: 'readingRules', convertChineseMode: 'readingRules', fontName: 'font', fontPath: 'font',
     customPaperColor: 'readTheme', customInkColor: 'readTheme', paper: 'readTheme',
     bgimgOpacity: 'bgimg', bgimgBlur: 'bgimg', selectedMode: 'bgimg', nightImage: 'bgimg',
   };
@@ -204,11 +206,11 @@ export function syncableEdits(edits: Partial<ReaderStyleConfig>, conflicts: stri
 
 export function useEpubStyle() {
   const { tokens, prefs } = useAnxTheme();
-  const { values, ready, failed, save, conflicts } = useSharedPreferences('reading');
+  const { values, checked: ready, failed, saveSnapshot: save, conflicts, refresh } = useSharedPreferences('reading');
   const fonts = useFontAssets();
   const fontOptions = useMemo(() => fonts.data?.options ?? [], [fonts.data]);
   const images = useQuery({ queryKey: ['assets', 'bgimg'], queryFn: () => api.listAssets('bgimg') });
-  const [base, setBase] = useState(loadReaderStyle);
+  const [base, setBase] = useState(DEFAULT_READER_STYLE);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const pending = useRef<Partial<ReaderStyleConfig>>({});
@@ -230,47 +232,73 @@ export function useEpubStyle() {
       images.data?.items.map((f) => f.name) ?? [],
     ).then((part) => {
       if (!live) return;
-      const next = { ...last.current, ...part, ...pending.current };
-      if (last.current.customCSS !== next.customCSS) next.customCSSEnabled = false;
+      // A remote reset must clear the old fields too. Never upload a missing
+      // font, a system fallback, or a stale snapshot as a user selection.
+      const next = { ...DEFAULT_READER_STYLE, ...part, ...pending.current };
       last.current = next;
       setBase(next);
-      saveReaderStyle(next);
       setLoaded(true);
     });
     return () => {
       live = false;
     };
-  }, [snapshot, ready, fontOptions, images.data]);
+  }, [snapshot, ready, fontOptions, images.data, error]);
 
+  const sending = useRef(false);
   const flush = async () => {
     window.clearTimeout(timer.current);
     const draft = pending.current;
-    if (!Object.keys(draft).length) return;
+    if (!Object.keys(draft).length || sending.current) return;
+    sending.current = true;
     const { values, save, tokens } = latest.current;
     try {
       const patch = await stylePatch(values, last.current, draft, tokens.paper, tokens.ink);
-      if (draft !== pending.current) return;
-      if (Object.keys(patch).length) await save(patch);
-      if (draft === pending.current) pending.current = {};
+      const before = Object.fromEntries(
+        ['readStyle', 'readingInfo', 'readingRules', 'bgimg']
+          .filter((key) => key in patch)
+          .map((key) => [key, values[key] ?? null]),
+      );
+      if (Object.keys(before).length) patch._readingBase = before;
+      if (Object.keys(patch).length) {
+        const confirmed = await save(patch);
+        latest.current = { ...latest.current, values: confirmed.values, conflicts: confirmed.conflicts };
+      }
+      // A newer drag may have arrived while this write was in flight. Drop
+      // acknowledged fields only. Build its patch against the new snapshot.
+      pending.current = Object.fromEntries(Object.entries(pending.current)
+        .filter(([key, value]) => !(key in draft) || draft[key as keyof ReaderStyleConfig] !== value));
       setError('');
     } catch (e) {
-      setError('已在本机应用，云端未保存。' + (e as Error).message);
+      // A stale or uncertain request must not be replayed automatically on
+      // unmount. Only fresh edits can create a new outgoing patch.
+      pending.current = {};
+      setError('排版未保存，请核对云库设置后重试。' + (e as Error).message);
+    } finally {
+      sending.current = false;
+      if (Object.keys(pending.current).length) void flush();
     }
   };
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const finish = () => {
+      if (document.visibilityState === 'hidden') void flush();
+    };
+    document.addEventListener('visibilitychange', finish);
+    return () => {
+      document.removeEventListener('visibilitychange', finish);
       void flush();
-    },
-    [],
-  );
+    };
+  }, []);
   const change = (patch: Partial<ReaderStyleConfig>) => {
     const next = { ...last.current, ...patch };
     last.current = next;
     setBase(next);
-    saveReaderStyle(next);
     pending.current = { ...pending.current, ...syncableEdits(patch, latest.current.conflicts) };
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(flush, 350);
+    // Coalesce typing and dragging. A discrete switch should already be on
+    // its way to the library when the reader immediately closes the panel.
+    if ('customCSS' in patch || Object.values(patch).some((value) => typeof value === 'number'))
+      timer.current = window.setTimeout(flush, 200);
+    else void flush();
   };
   const themes = useQuery({
     queryKey: ['themes'],
@@ -303,8 +331,7 @@ export function useEpubStyle() {
       };
     return base;
   }, [base, prefs.paletteId, tokens.isDark, factoryPair]);
-  // A reload can restore a local filename before the library returns its
-  // version. Keep reading available and draw the paper once it is known.
+  // Resolve the version from the library's asset list, never a saved URL.
   const cfg = useMemo(
     () => ({
       ...themed,
@@ -324,7 +351,11 @@ export function useEpubStyle() {
     reloadFonts: () => { void fonts.refetch(); },
     images,
     loaded: loaded && ready,
-    error: failed ? '读取云端排版失败，已保留本机排版。' : error,
+    error: error || (failed ? '无法读取云端排版，请检查连接后重试。' : ''),
     flush,
+    reloadPreferences: async () => {
+      const result = await refresh();
+      if (result.isSuccess) setError('');
+    },
   };
 }
