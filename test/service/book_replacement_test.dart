@@ -24,6 +24,7 @@ import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,11 +64,22 @@ void main() {
   const cfi = 'epubcfi(/6/2!/4/2/1:2)';
   const model = 'local-test';
   const originalNote = '这是读者自己的想法';
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     root = await Directory.systemTemp.createTemp('anx-replacement-');
+    // PDF indexing also reads the edition's OCR edits in application support.
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method != 'getApplicationSupportDirectory') {
+        throw MissingPluginException(call.method);
+      }
+      return root.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
     testDocumentsPathOverride = root.path;
     testCacheDirOverride = root;
     testTempDirOverride = await root.createTemp('tmp');

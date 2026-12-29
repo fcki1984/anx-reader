@@ -11,12 +11,14 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import '../../integration_test/pdf_fixture.dart';
@@ -183,6 +185,9 @@ void main() {
   testWidgets('Android PDF clears navigation once and keeps status changes out of layout',
       (t) async {
     await fixture.mountReader(t, const Size(400, 800));
+    final scope =
+        ProviderScope.containerOf(navigatorKey.currentContext!, listen: false);
+    final position = fixture.book.lastReadPosition;
     t.view.viewPadding = t.view.padding = const FakeViewPadding(bottom: 24);
     navigatorKey.currentState!.push(ReaderRoute<void>(
         cover: null,
@@ -207,6 +212,41 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
     expect(viewer, findsNothing);
+    await disposePdfReader(t);
+    final saved =
+        (await t.runAsync(() => bookDao.selectBookById(fixture.book.id)))!;
+    expect(saved.lastReadAt, isNotNull);
+    expect(saved.lastReadPosition, position);
+    expect(scope.exists(bookListProvider), isFalse,
+        reason: 'Opening a PDF without a shelf should not create a shelf query');
+  });
+
+  testWidgets(
+      'a visible PDF refreshes an observed shelf even without a page turn',
+      (t) async {
+    await fixture.mountReader(t, const Size(400, 800));
+    final scope =
+        ProviderScope.containerOf(navigatorKey.currentContext!, listen: false);
+    final book = fixture.book;
+    final subscription = scope.listen(bookListProvider, (_, next) {});
+    addTearDown(subscription.close);
+    await waitForPdf(t, () => subscription.read().hasValue);
+    DateTime? lastVisit() => subscription.read().requireValue
+        .expand((group) => group)
+        .firstWhere((b) => b.id == book.id)
+        .lastReadAt;
+    final before = lastVisit();
+    navigatorKey.currentState!.push(ReaderRoute<void>(
+        cover: null,
+        paper: Colors.white,
+        builder: (_) => PdfReadingPage(book: book, initialThemes: const [])));
+    await waitForPdf(
+        t, () => subscription.read().hasValue && lastVisit() != before);
+    expect(lastVisit(), isNotNull);
+    expect(lastVisit()!.isAtSameMomentAs(book.lastReadAt!), isTrue);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
     await disposePdfReader(t);
   });
 

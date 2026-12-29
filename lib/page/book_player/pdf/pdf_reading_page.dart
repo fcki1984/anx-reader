@@ -144,7 +144,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   late Book _book;
   late PdfConfig _pdfConfig;
   late final PdfProgressSaveGuard _progressGuard;
-  late final BookList _bookListNotifier;
+  // Writes may finish after the reader or its original shelf has gone away.
+  // Invalidate only the current shelf in the scope that opened this PDF.
+  late final ProviderContainer _libraryScope;
 
   PdfDocument? _document;
   bool _isDocumentReady = false;
@@ -264,7 +266,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           pendingProgress?.lastReadPosition ?? widget.book.lastReadPosition,
       targetedCfi: widget.cfi,
     );
-    _bookListNotifier = ref.read(bookListProvider.notifier);
+    _libraryScope = ProviderScope.containerOf(context, listen: false);
     _currentPage = _progressGuard.initialPageNumber;
     _aiChatWidth = Prefs().aiPanelWidth;
     _aiChatHeight = Prefs().aiPanelHeight;
@@ -428,9 +430,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         onCommitted: () {
           _sessionPersistedData = true;
           _progressGuard.markSaveSucceeded(pageToSave);
-          try {
-            _bookListNotifier.refresh();
-          } catch (_) {}
+          _libraryScope.invalidate(bookListProvider);
         },
       );
     }
@@ -578,7 +578,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     try {
       if (!await bookDao.recordReadingOpen(_book, DateTime.now())) return;
       _sessionPersistedData = true;
-      _bookListNotifier.scheduleProgressRefresh();
+      _libraryScope.invalidate(bookListProvider);
     } catch (e, s) {
       AnxLog.warning('PdfReadingPage: last read update failed: $e', s);
     }
