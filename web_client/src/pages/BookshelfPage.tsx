@@ -482,7 +482,7 @@ export function BookshelfPage() {
         imports.upload(e.dataTransfer.files, target);
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 py-4">
+      <header className="anx-shelf-header flex flex-wrap items-center justify-between gap-2 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold">{trash ? '回收站' : '书架'}</h1>
           {narrow && <div className="anx-shelf-connection"><ReadingAlert home /></div>}
@@ -788,18 +788,18 @@ export function BookshelfPage() {
         </button>
       )}
       {!waiting && resume && (
-        <section className="anx-panel mb-4 flex items-center gap-4 p-3">
+        <section className="anx-panel mb-4 flex flex-wrap items-center gap-3 p-3">
           <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg">
             <ShelfCover book={resume} small display={prefs.values} />
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-[1_1_7rem]">
             <small className="text-[var(--anx-primary)]">继续阅读</small>
             <h2 className="truncate text-base font-semibold">{resume.title}</h2>
             <p className="line-clamp-3 text-xs opacity-70 [overflow-wrap:anywhere]">
               {pageLabel(resume)}已读 {shelfPercent(resume)}% · {formatDuration(resume.totalReadingSeconds)}
             </p>
           </div>
-          <button className={primary} onClick={() => open(resume)}>
+          <button className={primary + ' grow whitespace-nowrap sm:grow-0'} onClick={() => open(resume)}>
             <BookOpen size={16} />
             立即续读
           </button>

@@ -138,6 +138,14 @@ export async function handoff(a, waitFor, screenshot, network) {
   await screenshot(a, 'cloud-offline-shelf');
   const point = await a.run(`(() => {
     const alert = document.querySelector('.anx-home [data-reading-alert="warning"]');
+    const notice = document.querySelector('[aria-label="关闭通知"]')?.closest('[role="status"]');
+    if (!notice?.innerText.includes('查看详情')) return null;
+    const banner = notice.getBoundingClientRect();
+    for (const button of document.querySelectorAll('.anx-shelf-header button')) {
+      const bounds = button.getBoundingClientRect();
+      if (bounds.bottom > banner.top && bounds.top < banner.bottom &&
+          bounds.right > banner.left && bounds.left < banner.right) return null;
+    }
     const rect = alert.getBoundingClientRect();
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
     return alert.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
@@ -267,10 +275,23 @@ export async function handoff(a, waitFor, screenshot, network) {
   await delay(1100);
   assert.equal(await position(), original);
   assert(await visible('网页新想法'));
-  const invoke = (name, ...args) =>
-    a.run(
-      `document.querySelector('iframe').contentWindow.flutter_inappwebview.callHandler(${JSON.stringify(name)},...${JSON.stringify(args)})`,
-    );
+  const invoke = async (name, ...args) => {
+    // CDP cannot resolve a promise from a detached reader frame. Bound the
+    // wait on the driver, outside the page's own 35-second bridge timeout.
+    let timer;
+    try {
+      return await Promise.race([
+        a.run(
+          `document.querySelector('iframe').contentWindow.flutter_inappwebview.callHandler(${JSON.stringify(name)},...${JSON.stringify(args)})`,
+        ),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Reader bridge timed out: ' + name)), 40_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   // An idle frame may not authorize a model. Select the narrow tap-to-translate
   // mode first, so only our two explicit sentences reach the local fixture.
   assert.equal(await invoke('translateText', 'Alpha. Beta.', ['Alpha.', 'Beta.']), null);
@@ -284,6 +305,10 @@ export async function handoff(a, waitFor, screenshot, network) {
   await a.run(
     "import('/src/reader/ruleSelection.ts').then(m=>{m.enableRule('demo',true);m.enableRule('source',true)})",
   );
+  // Changing an original-text rule replaces the frame. Check the actual
+  // passage and restored translation mode before calling the new bridge.
+  await waitFor(() => visible('Web网页新想法的原文。'));
+  await waitFor(() => a.run(`document.querySelector('iframe').contentWindow.reader.view.getTranslationMode() === 'parallel'`));
   assert.deepEqual(await invoke('translateParallel', ['Alpha.', 'Beta.']), ['修改甲。', '乙。']);
   assert.deepEqual(await invoke('replaceChapterText', ['😀网页']), [[0, '😀Web网页', [[2, 4, 2, 7]]]]);
   console.log(

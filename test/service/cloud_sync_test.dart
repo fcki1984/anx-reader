@@ -2562,12 +2562,13 @@ void main() {
       android.client.resetTrafficMetrics();
       windows.client.resetTrafficMetrics();
 
+      final turnedAt = DateTime.now().toUtc().toIso8601String();
       await android.db.update(
         'tb_books',
         {
           'last_read_position': 'epubcfi(/6/42!/4/6/1:12)',
           'reading_percentage': 0.64,
-          'update_time': DateTime.now().toUtc().toIso8601String(),
+          'update_time': turnedAt,
         },
         where: 'title = ?',
         whereArgs: ['Benchmark Book #123'],
@@ -2620,6 +2621,18 @@ void main() {
       );
       expect(updated.first['reading_percentage'], closeTo(0.64, 1e-6));
       expect(updated.first['last_read_position'], 'epubcfi(/6/42!/4/6/1:12)');
+      // This write did not include last_read_at. Both copies must still
+      // reflect the time supplied by the cloud in the original receipt.
+      expect(updated.single['last_read_at'], turnedAt);
+      final origin = await android.db.query(
+        'tb_books',
+        where: 'title = ?',
+        whereArgs: ['Benchmark Book #123'],
+      );
+      expect(origin.single['last_read_at'], turnedAt);
+      expect(origin.single['last_read_position'],
+          updated.single['last_read_position']);
+      expect(pushRes.lastSeq, pullRes.lastSeq);
     } finally {
       await destroyDevice(android);
       await destroyDevice(windows);

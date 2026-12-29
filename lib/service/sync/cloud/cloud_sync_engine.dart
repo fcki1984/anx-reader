@@ -20,6 +20,7 @@ import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show DioException;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:uuid/uuid.dart';
@@ -425,11 +426,23 @@ class CloudSyncEngine {
     var serverLibraryId = client.libraryId;
     final pulledBooks = <String, SyncBookRecord>{};
     final readingReceipts = <String, SyncBookRecord>{};
+    var onlyTimeReceipts = true;
     for (final remote
         in initialPushRes?.mergedBooks ?? const <SyncBookRecord>[]) {
       final key = remote.bookKey;
       final base = initialPush.baseProgress[key];
       final pending = localState.books[key];
+      // The server can supply a missing last-read time on a page turn.
+      // Its receipt already carries the complete accepted record. Reuse it
+      // only if every other field (including all three clocks) is identical.
+      if (base != null &&
+          pending != null &&
+          _sameExceptReadingTimes(pending, remote)) {
+        readingReceipts[key] = remote;
+        pulledBooks[key] = remote;
+        continue;
+      }
+      onlyTimeReceipts = false;
       if (pending != null && _correctedReadingTimes(pending, remote)) {
         // The server can clamp an offline device's fast clock. Keep this
         // receipt even when the pull cursor already covers that book.
@@ -471,7 +484,7 @@ class CloudSyncEngine {
         sameLibrary &&
         initialPushRes.prevSeq == lastSeq &&
         initialPush.groups.isEmpty &&
-        initialPushRes.mergedBooks.isEmpty &&
+        onlyTimeReceipts &&
         initialPushRes.mergedNotes.isEmpty;
 
     if (skipRedundantPull) {
@@ -1066,6 +1079,14 @@ class CloudSyncEngine {
           filePath: assign('file', book.filePath),
           coverPath: assign('cover', book.coverPath));
     }
+  }
+
+  static bool _sameExceptReadingTimes(
+      SyncBookRecord sent, SyncBookRecord receipt) {
+    Map<String, dynamic> fields(SyncBookRecord book) => book.toJson()
+      ..remove('lastReadAtIso')
+      ..remove('progressUpdateTimeIso');
+    return mapEquals(fields(sent), fields(receipt));
   }
 
   static bool _correctedReadingTimes(
