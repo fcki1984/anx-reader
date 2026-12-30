@@ -120,9 +120,8 @@ body,
   top: 0;
 }
 
-/* Allow for history controls and the book menu before they appear so a
-   chapter jump never adds a toolbar row and repaginates the current page. */
-.anx-reader-header :is([aria-label="返回书架"], [aria-label="返回笔记"]) { flex-shrink: 0; }
+/* Use the main book's width even when a reference or chat takes half the
+   window. History and connection status share the title row at every width. */
 @container (max-width: 719px) {
   .anx-reader-header {
     flex-direction: column;
@@ -131,13 +130,11 @@ body,
   }
   .anx-reader-actions {
     display: grid;
-    grid-template-columns: repeat(9, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 0;
   }
-  .anx-reader-actions:has([data-reading-alert]) {
-    grid-template-columns: repeat(10, minmax(0, 1fr));
-  }
-  .anx-reader-actions > button { width: 100%; }
+  .anx-reader-actions > button { width: 100%; height: 40px; }
 }
 
 :focus-visible {

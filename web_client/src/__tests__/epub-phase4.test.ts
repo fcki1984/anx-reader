@@ -2,7 +2,13 @@ import { restoredTranslation } from '../reader/useBookTranslation';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { cloudStyle, readerFonts, stylePatch } from '../reader/useEpubStyle';
-import { buildReaderFrameUrl, DEFAULT_READER_STYLE, safeCss, toFoliateStylePayload } from '../reader/readerStyle';
+import {
+  buildReaderFrameUrl,
+  DEFAULT_READER_STYLE,
+  paneColumnCount,
+  safeCss,
+  toFoliateStylePayload,
+} from '../reader/readerStyle';
 import { outlineTree, presets } from '../reader/epubOutline';
 import { FoliateBridge } from '../reader/foliateBridge';
 
@@ -10,6 +16,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('EPUB browser preferences', () => {
+  it.each([[0, 1], [1, 1], [2, 2]])('maps %i to %i columns only while paired', (maxColumnCount, expected) => {
+    expect(paneColumnCount(maxColumnCount, true)).toBe(expected);
+    expect(paneColumnCount(maxColumnCount, false)).toBe(maxColumnCount);
+  });
+
   it('distinguishes auto columns and forced spreads, uses absolute images in blob documents', () => {
     const opts = { ink: '#121212', paper: '#ffffff', reduceMotion: true };
     for (const count of [0, 1, 2]) {

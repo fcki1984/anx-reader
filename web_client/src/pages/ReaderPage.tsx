@@ -27,8 +27,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
-  Bookmark,
-  BookmarkCheck,
   BookMarked,
   Columns2,
   ChevronLeft,
@@ -77,7 +75,7 @@ import { InBookAiPanel } from '../reader/InBookAiPanel';
 import { bookmarkFraction, bookmarkLabel, compareBookmarks } from '../reader/bookmarkProgress';
 import { EpubProgressSlider } from '../reader/EpubProgressSlider';
 import { onDemand } from '../components/onDemand';
-import { buildReaderFrameUrl, toFoliateStylePayload } from '../reader/readerStyle';
+import { buildReaderFrameUrl, paneColumnCount, toFoliateStylePayload } from '../reader/readerStyle';
 import { AnnotationDrafts, draftVersion, type ThoughtAnchor } from '../reader/AnnotationDrafts';
 import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
 import { TtsControlBar } from '../reader/TtsControlBar';
@@ -237,9 +235,16 @@ function EpubReaderView({
     style.fontLoading,
     style.reloadFonts,
   );
+  const [reference, setReference] = useState<CloudBook>();
+  const paired = !!reference;
   const readerStyleCfgRef = useRef(styleCfg);
   const readerStyleCfg = useMemo(() => {
-    const next = { ...styleCfg, fontName: readerFont.name, fontPath: readerFont.path };
+    const next = {
+      ...styleCfg,
+      maxColumnCount: paneColumnCount(styleCfg.maxColumnCount, paired),
+      fontName: readerFont.name,
+      fontPath: readerFont.path,
+    };
     const current = readerStyleCfgRef.current;
     if (
       Object.keys(next).length === Object.keys(current).length &&
@@ -247,7 +252,7 @@ function EpubReaderView({
     ) return current;
     readerStyleCfgRef.current = next;
     return next;
-  }, [styleCfg, readerFont.name, readerFont.path]);
+  }, [styleCfg, readerFont.name, readerFont.path, paired]);
   const [ruleSelection, setRuleSelection] = useState('');
   const [rulesTab, setRulesTab] = useState<'chapters' | 'replacements'>('replacements');
   const [ruleTarget, setRuleTarget] = useState<string>();
@@ -257,7 +262,7 @@ function EpubReaderView({
   // A reply to a previous frame's replacement request must not satisfy a
   // request with the same sequence number in its newly loaded chapter.
   const frameToken = frameTokenRef.current + ':' + reload;
-  const [currentBookmark, setCurrentBookmark] = useState('');
+  const [savingBookmark, setSavingBookmark] = useState(false);
   const [notice, setNotice] = useState('');
   const [externalLink, setExternalLink] = useState('');
   const [zoom, setZoom] = useState(1);
@@ -267,10 +272,9 @@ function EpubReaderView({
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chromeVisible = toolbar !== 'hidden';
   const [choosingReference, setChoosingReference] = useState(false);
-  const [reference, setReference] = useState<CloudBook>();
   const [source, setSource] = useState<{ passage: NoteReference; revision: number }>();
   const [requestedPanel, setSidePanel] = useState<SidePanel>('none');
-  const chatPanel = useReaderChatLayout(requestedPanel === 'ai', !!reference);
+  const chatPanel = useReaderChatLayout(requestedPanel === 'ai', paired);
   const overlay = useReaderOverlay(requestedPanel, 840, chatPanel.layout === 'popup', closePanel);
   const { panel: sidePanel, blocked } = overlay;
   const noteView = useBookNotesView();
@@ -340,6 +344,23 @@ function EpubReaderView({
   const narrating = useRef(false);
   const referenceBack = useRef<() => void>(null);
   const [footnote, setFootnote] = useState(false);
+  const notesQuery = useQuery({
+    queryKey: ['bookNotes', bookKey],
+    queryFn: () => api.listBookNotes(bookKey),
+    enabled: Boolean(bookKey),
+  });
+
+  const locateBookmark = useCallback(async () => {
+    const bridge = bridgeRef.current;
+    if (!bridge || !pageReady || !location?.cfi) throw Error();
+    const data = notesQuery.data ?? (await notesQuery.refetch({ throwOnError: true })).data;
+    if (!data) throw Error();
+    const bookmarks = data.notes.filter((n) => n.type === 'bookmark' && !n.isDeleted);
+    if (!bookmarks.length) return;
+    const cfi = await bridge.call<string>('__anxBookmark', bookmarks.map((n) => n.cfi));
+    if (typeof cfi !== 'string') throw Error();
+    return bookmarks.find((n) => n.cfi === cfi);
+  }, [pageReady, location?.cfi, notesQuery.data, notesQuery.refetch]);
   const currentChapter = pageReady && bridgeRef.current
     ? (limit?: number) => epubChapter(bridgeRef.current!, location?.chapterHref, alternateToc ?? toc, limit)
     : undefined;
@@ -347,7 +368,49 @@ function EpubReaderView({
     location ? { ...book, lastReadPosition: location.cfi, readingPercentage: location.percentage } : book,
     currentChapter && (() => currentChapter()),
     () => setSidePanel('notes'),
+    true,
+    {
+      locate: locateBookmark,
+      busy: savingBookmark,
+      change: async (existing) => {
+        const bridge = bridgeRef.current;
+        if (!bridge || savingBookmark) return;
+        try {
+          if (!existing) {
+            // Foliate supplies the actual range, excerpt and fraction to onBookmark.
+            await bridge.addBookmarkHere();
+            return;
+          }
+          // A frame relocation may be in flight when the user confirms removal.
+          if ((await bridge.call('__anxBookmark', [existing.cfi])) !== existing.cfi) {
+            setNotice('当前页已变化，请重新查看书签。');
+            return;
+          }
+          if (bridgeRef.current === bridge) void removeBookmark(existing);
+        } catch {
+          setNotice('暂时无法读取书签位置，请翻页后重试。');
+        }
+      },
+    },
   );
+
+  async function saveBookmark(remove: boolean, write: () => Promise<void>) {
+    const failure = '未能确认书签变更，请核对云端书签后重试。';
+    setSavingBookmark(true);
+    try {
+      await write();
+      setNotice((message) => message === failure ? '' : message);
+      bookMenu.showReceipt(remove ? '已移除书签' : '已添加书签');
+      void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+    } catch {
+      setNotice(failure);
+    } finally {
+      setSavingBookmark(false);
+    }
+  }
+  function removeBookmark(note: CloudNote) {
+    return saveBookmark(true, () => api.deleteNote(note.noteKey, note.serverSeq, notesRef.current));
+  }
   const closeLayer = useReaderBack(
     bookMenu.dismiss,
     choosingReference && (() => setChoosingReference(false)),
@@ -372,12 +435,6 @@ function EpubReaderView({
     reference && (() => referenceBack.current?.()),
     toolbar === 'open' && (() => setToolbar('hidden')),
   );
-
-  const notesQuery = useQuery({
-    queryKey: ['bookNotes', bookKey],
-    queryFn: () => api.listBookNotes(bookKey),
-    enabled: Boolean(bookKey),
-  });
 
   const replacements = useReaderRules(bookKey);
   const { rules } = replacements;
@@ -484,24 +541,6 @@ function EpubReaderView({
 
   useEffect(() => {
     if (!pageReady || !bridgeRef.current) return;
-    let live = true;
-    const cfi = notes.filter((n) => n.type === 'bookmark' && !n.isDeleted).map((n) => n.cfi);
-    if (!cfi.length) {
-      setCurrentBookmark('');
-      return;
-    }
-    void bridgeRef.current
-      .call<string>('__anxBookmark', cfi)
-      .then((val) => {
-        if (live) setCurrentBookmark(val);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [notes, location?.cfi, pageReady]);
-  useEffect(() => {
-    if (!pageReady || !bridgeRef.current) return;
     void bridgeRef.current
       .readingFeatures(
         { convertChineseMode: styleCfg.convertChineseMode, bionicReadingMode: styleCfg.bionicReading },
@@ -513,20 +552,6 @@ function EpubReaderView({
   const fontUrl = readerFont.url;
   const openingFont = useRef({ fontName: readerFont.name, fontPath: fontUrl });
   openingFont.current = { fontName: readerFont.name, fontPath: fontUrl };
-
-  // Keep foliate style synchronized without reloading iframe
-  useEffect(() => {
-    if (!pageReady || !bridgeRef.current) return;
-    const payload = toFoliateStylePayload(readerStyleCfg, {
-      fontUrl,
-      paper: tokens.paper,
-      ink: tokens.ink,
-      reduceMotion,
-      isDark: tokens.isDark,
-      eInk: prefs.eInk,
-    });
-    void bridgeRef.current.changeStyle(payload).catch(() => {});
-  }, [readerStyleCfg, fontUrl, tokens.paper, tokens.ink, reduceMotion, tokens.isDark, prefs.eInk, pageReady]);
 
   const [mountedRules, setMountedRules] = useState<string>();
   React.useLayoutEffect(() => {
@@ -671,30 +696,25 @@ function EpubReaderView({
           setSearchResults((prev) => [...prev, res]);
         }
       },
-      onBookmark: async ({ remove, detail }) => {
+      onBookmark: ({ remove, detail }) => {
         if (!bookKey) return;
-        try {
-          if (remove) {
-            const existing = notesRef.current.find((n) => n.type === 'bookmark' && n.cfi === detail.cfi);
-            if (existing) await api.deleteNote(existing.noteKey, existing.serverSeq, notesRef.current);
-          } else {
-            const fraction = bookmarkFraction(detail.percentage);
-            if (fraction === undefined || !detail.cfi) {
-              setNotice('暂时无法读取书签位置，请翻页后重试。');
-              return;
-            }
-            await api.createNote(bookKey, {
-              type: 'bookmark',
-              cfi: detail.cfi,
-              content: detail.content || '书签',
-              chapter: latestLocationRef.current?.chapterTitle ?? '',
-              color: String(fraction),
-            });
-          }
-          void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-        } catch {
-          setNotice('未能确认书签变更，请核对云端书签。');
+        if (remove) {
+          const existing = notesRef.current.find((n) => n.type === 'bookmark' && !n.isDeleted && n.cfi === detail.cfi);
+          if (existing) void removeBookmark(existing);
+          return;
         }
+        const fraction = bookmarkFraction(detail.percentage);
+        if (fraction === undefined || !detail.cfi) {
+          setNotice('暂时无法读取书签位置，请翻页后重试。');
+          return;
+        }
+        void saveBookmark(false, () => api.createNote(bookKey, {
+          type: 'bookmark',
+          cfi: detail.cfi,
+          content: detail.content || '书签',
+          chapter: latestLocationRef.current?.chapterTitle ?? '',
+          color: String(fraction),
+        }));
       },
       onKeyDown: ({ key }) => {
         if (key !== 'Escape' && (blocked.current || document.querySelector('dialog[open]'))) return;
@@ -756,6 +776,20 @@ function EpubReaderView({
     translate,
     setStacked,
   ]);
+
+  // Queue the column change as the panes resize. Keep the existing frame and its anchor.
+  React.useLayoutEffect(() => {
+    if (!pageReady || !bridgeRef.current) return;
+    const payload = toFoliateStylePayload(readerStyleCfg, {
+      fontUrl,
+      paper: tokens.paper,
+      ink: tokens.ink,
+      reduceMotion,
+      isDark: tokens.isDark,
+      eInk: prefs.eInk,
+    });
+    void bridgeRef.current.changeStyle(payload).catch(() => {});
+  }, [readerStyleCfg, fontUrl, tokens.paper, tokens.ink, reduceMotion, tokens.isDark, prefs.eInk, pageReady]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -869,7 +903,7 @@ function EpubReaderView({
                     flushProgress();
                     exit.leave();
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                  className="flex size-10 shrink-0 items-center justify-center rounded-full hover:opacity-75"
                   aria-label={exit.label}
                 >
                   <ArrowLeft size={20} />
@@ -883,21 +917,21 @@ function EpubReaderView({
                 {pageReady && (
                   <HistoryButtons {...history} go={(direction) => void bridgeRef.current?.call(direction)} />
                 )}
+                <ReadingAlert />
+              </div>
+
+              <div className="anx-reader-actions relative flex shrink-0 items-center gap-1">
                 {availableEpub(book) && (
                   <button
                     type="button"
                     title="并排阅读"
                     disabled={!pageReady}
-                    className="ml-auto grid size-10 shrink-0 place-items-center rounded-full hover:opacity-75"
+                    className="grid size-10 shrink-0 place-items-center rounded-full hover:opacity-75"
                     onClick={() => setChoosingReference(true)}
                   >
                     <Columns2 size={19} />
                   </button>
                 )}
-                {bookMenu.button}
-              </div>
-
-              <div className="anx-reader-actions relative flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   data-testid="epub-translate-btn"
@@ -1026,64 +1060,6 @@ function EpubReaderView({
                 )}
                 <button
                   type="button"
-                  data-testid="epub-tts-btn"
-                  onClick={() => {
-                    setShowTtsBar((v) => !v);
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
-                  style={{
-                    color: showTtsBar ? 'var(--anx-primary)' : undefined,
-                    backgroundColor: showTtsBar ? 'var(--anx-primary-container)' : undefined,
-                  }}
-                  title="TTS 语音朗读"
-                >
-                  <Volume2 size={19} />
-                </button>
-                <button
-                  type="button"
-                  data-testid="epub-ai-btn"
-                  onClick={() => {
-                    setAiQuote(null);
-                    setSidePanel((p) => (p === 'ai' ? 'none' : 'ai'));
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
-                  style={{
-                    color: sidePanel === 'ai' ? 'var(--anx-primary)' : undefined,
-                    backgroundColor: sidePanel === 'ai' ? 'var(--anx-primary-container)' : undefined,
-                  }}
-                  title="书内 AI 对话"
-                >
-                  <Sparkles size={19} />
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const existing = notes.find(
-                      (n) => n.type === 'bookmark' && !n.isDeleted && n.cfi === currentBookmark,
-                    );
-                    try {
-                      if (!existing) {
-                        await bridgeRef.current?.addBookmarkHere();
-                        return;
-                      }
-                      await api.deleteNote(existing.noteKey, existing.serverSeq, notesRef.current);
-                      void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
-                    } catch {
-                      setNotice('未能保存书签变更，请重试。');
-                    }
-                  }}
-                  aria-pressed={!!currentBookmark}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
-                  title="添加/移除书签"
-                >
-                  {currentBookmark ? (
-                    <BookmarkCheck size={20} style={{ color: 'var(--anx-primary)' }} />
-                  ) : (
-                    <Bookmark size={20} />
-                  )}
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     const next = !readingFocus;
                     void bridgeRef.current
@@ -1105,21 +1081,28 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSidePanel((p) => (p === 'style' ? 'none' : 'style'))}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
-                  title="排版与主题"
-                >
-                  <SlidersHorizontal size={19} />
-                </button>
-                <button
-                  type="button"
                   onClick={() => setSidePanel((p) => (p === 'search' ? 'none' : 'search'))}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="书内搜索"
                 >
                   <Search size={19} />
                 </button>
-                <ReadingAlert />
+                <button
+                  type="button"
+                  data-testid="epub-ai-btn"
+                  onClick={() => {
+                    setAiQuote(null);
+                    setSidePanel((p) => (p === 'ai' ? 'none' : 'ai'));
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                  style={{
+                    color: sidePanel === 'ai' ? 'var(--anx-primary)' : undefined,
+                    backgroundColor: sidePanel === 'ai' ? 'var(--anx-primary-container)' : undefined,
+                  }}
+                  title="书内 AI 对话"
+                >
+                  <Sparkles size={19} />
+                </button>
                 <button
                   type="button"
                   onClick={() => setSidePanel((p) => (p === 'notes' ? 'none' : 'notes'))}
@@ -1133,12 +1116,36 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
+                  data-testid="epub-tts-btn"
+                  onClick={() => {
+                    setShowTtsBar((v) => !v);
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                  style={{
+                    color: showTtsBar ? 'var(--anx-primary)' : undefined,
+                    backgroundColor: showTtsBar ? 'var(--anx-primary-container)' : undefined,
+                  }}
+                  title="TTS 语音朗读"
+                >
+                  <Volume2 size={19} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidePanel((p) => (p === 'style' ? 'none' : 'style'))}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                  title="排版与主题"
+                >
+                  <SlidersHorizontal size={19} />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSidePanel((p) => (p === 'toc' ? 'none' : 'toc'))}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="目录与书签"
                 >
                   <List size={20} />
                 </button>
+                {bookMenu.button}
               </div>
             </header>
           )}

@@ -173,29 +173,28 @@ try {
   assert.equal(mark.readerNote, '已有想法');
   console.log('PASS selecting a second color sends one versioned color-only update');
   const pending = () => page.evaluate(async () => (await import('/src/api/client.ts')).outbox.pending());
-  const bookmark = page.getByTitle('添加/移除书签');
-  const pressed = (value) =>
-    page.waitForFunction(
-      (val) => document.querySelector('[title="添加/移除书签"]')?.getAttribute('aria-pressed') === val,
-      value,
-    );
+  const openBookmarkAction = async () => {
+    await page.getByTitle('更多阅读操作').click();
+    return page.getByRole('dialog', { name: '更多' });
+  };
   // Guard the moment navigator changes before the offline event is delivered.
   const posts = () => writes.filter((w) => w.pathname.endsWith('/notes') || w.method === 'DELETE');
   await page.evaluate(() => { window.simulateOffline = true; });
-  await bookmark.click();
+  let menu = await openBookmarkAction();
+  await menu.getByRole('button', { name: '添加书签', exact: true }).click();
   await page.getByText(/未能.*书签变更/).waitFor();
-  await pressed('false');
   assert.deepEqual(await pending(), []);
   assert.equal(posts().length, 0);
   await page.evaluate(() => { window.simulateOffline = false; });
   await page.reload();
   await ready();
-  await pressed('false');
   assert.equal(posts().length, 0);
-  await bookmark.click();
-  await pressed('true');
-  await bookmark.click();
-  await pressed('false');
+  menu = await openBookmarkAction();
+  await menu.getByRole('button', { name: '添加书签', exact: true }).click();
+  await page.getByText('已添加书签', { exact: true }).waitFor();
+  menu = await openBookmarkAction();
+  await menu.getByRole('button', { name: '移除书签', exact: true }).click();
+  await page.getByText('已移除书签', { exact: true }).waitFor();
   assert.equal(posts().length, 2);
   assert.equal(posts()[1].base, '39');
   assert.deepEqual(await pending(), []);

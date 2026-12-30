@@ -130,7 +130,7 @@ export function ReadingInfoSettings({
       <details className="space-y-3">
         <summary className="cursor-pointer py-2 font-medium">点击翻页区域</summary>
         <p className="text-sm">
-          {!custom && !cfg.pageTurningType && '预设 1 只在阅读区左右边缘翻页，点中间可开关工具栏。'}
+          {!custom && !cfg.pageTurningType && '预设 1 可用鼠标点击左右页边留白翻页，点击中间开关工具栏。'}
           鼠标点到文字不会翻页。
         </p>
         <select

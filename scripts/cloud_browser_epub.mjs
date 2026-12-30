@@ -195,7 +195,8 @@ sys.stdout.buffer.write(buf.getvalue())
   await screenshot('04-image');
   await btn('关闭插图').click();
   console.log('PASS focus, sentence toggle, footnote, illustration zoom');
-  await title('添加/移除书签').click();
+  await title('更多阅读操作').click();
+  await button('添加书签').click();
   await delay(700);
   console.log(
     'Bookmark state',
@@ -204,10 +205,11 @@ sys.stdout.buffer.write(buf.getvalue())
     await get('w.__anxBookmark([v.lastLocation.cfi])'),
   );
   await poll(
-    async () => (await title('添加/移除书签').getAttribute('aria-pressed')) === 'true',
+    async () => (await api('listBookNotes', [keys[0]])).notes.some((n) => n.type === 'bookmark' && !n.isDeleted),
     'add bookmark',
   );
-  await title('添加/移除书签').click();
+  await title('更多阅读操作').click();
+  await button('移除书签').click();
   await poll(
     async () => (await api('listBookNotes', [keys[0]])).notes.filter((n) => !n.isDeleted).length === 0,
     'remove bookmark',

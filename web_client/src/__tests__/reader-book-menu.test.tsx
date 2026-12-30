@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CloudBook } from '../api/types';
+import type { CloudBook, CloudNote } from '../api/types';
 import type { FoliateBridge, TocItem } from '../reader/foliateBridge';
 import { epubChapter, pdfChapter } from '../reader/readerChapter';
 import { useReaderBookMenu } from '../reader/ReaderBookMenu';
@@ -79,11 +79,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('never writes denied, empty, failed or abandoned chapters, and ignores repeated clicks', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const writeText = vi.fn(async (_text: string) => {});
-  vi.stubGlobal('navigator', { clipboard: { writeText } });
-  const modal = Object.assign(document.createElement('dialog').constructor.prototype, {
+function stubDialog() {
+  return Object.assign(document.createElement('dialog').constructor.prototype, {
     showModal(this: HTMLDialogElement) {
       this.open = true;
     },
@@ -91,6 +88,70 @@ it('never writes denied, empty, failed or abandoned chapters, and ignores repeat
       this.open = false;
     },
   });
+}
+
+it('checks only the open menu, drops late page matches and restores focus after a bookmark action', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const modal = stubDialog();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const change = vi.fn();
+  const note = { noteKey: 'on-first-page', serverSeq: 13 } as CloudNote;
+  const first = vi.fn(async () => note);
+  let resolve!: (note: CloudNote) => void;
+  const slow = vi.fn(() => new Promise<CloudNote>((done) => { resolve = done; }));
+  const next = vi.fn(async () => undefined);
+  const retry = vi.fn(async () => note).mockRejectedValueOnce(Error('read failed'));
+  type Props = { locate: () => Promise<CloudNote | undefined>; busy?: boolean };
+  function Reader({ locate, busy = false }: Props) {
+    const menu = useReaderBookMenu({} as CloudBook, undefined, () => {}, true, { locate, change, busy });
+    return <>{menu.button}{menu.layer}</>;
+  }
+  const render = (props: Props) => act(async () => root.render(<Reader {...props} />));
+  const open = () => act(async () => host.querySelector('button')!.click());
+  const button = (text: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find((b) => b.textContent === text)!;
+  try {
+    await render({ locate: first });
+    expect(first).not.toHaveBeenCalled();
+    await open();
+    expect(button('移除书签').disabled).toBe(false);
+    expect(button('复制本章内容')).toBeDefined();
+    expect(button('书籍详情')).toBeDefined();
+    await render({ locate: slow });
+    expect(button('移除书签')).toBeUndefined();
+    expect(button('正在读取书签…').disabled).toBe(true);
+    await render({ locate: next });
+    await act(async () => resolve(note));
+    expect(button('移除书签')).toBeUndefined();
+    await act(async () => button('添加书签').click());
+    expect(change).toHaveBeenLastCalledWith(undefined);
+    expect(host.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('button'));
+    await render({ locate: retry });
+    await open();
+    expect(button('添加书签')).toBeUndefined();
+    await act(async () => button('重试读取书签').click());
+    await render({ locate: retry, busy: true });
+    expect(button('正在保存书签…').disabled).toBe(true);
+    await render({ locate: retry });
+    await act(async () => button('移除书签').click());
+    expect(change).toHaveBeenLastCalledWith(note);
+    expect(change).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete modal.showModal;
+    delete modal.close;
+  }
+});
+
+it('never writes denied, empty, failed or abandoned chapters, and ignores repeated clicks', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const writeText = vi.fn(async (_text: string) => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const modal = stubDialog();
   const host = document.createElement('div');
   const root = createRoot(host);
   const load = vi.fn(async () => ({ text: 'data' }));
@@ -116,6 +177,7 @@ it('never writes denied, empty, failed or abandoned chapters, and ignores repeat
     await click(host.querySelector('button')!);
     expect(action()).toBeUndefined();
     expect(host.textContent).toContain('未授予复制权限');
+    expect(host.textContent).not.toContain('书签');
     expect(host.textContent).toContain('书籍详情');
     expect(load).not.toHaveBeenCalled();
     await act(async () => root.render(<Reader />));

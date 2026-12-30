@@ -6,7 +6,7 @@ import { dragChapter } from './cloud_browser_reader_fixture.mjs';
 
 // Narrow margins deliberately put some glyphs inside the page-turn strip.
 export const settings = width => ({
-  readStyle: JSON.stringify({ sideMargin: 2, ...(width === 960 && { maxColumnCount: 1, columnThreshold: 1200 }) }),
+  readStyle: JSON.stringify({ sideMargin: width >= 1920 ? 16 : 2, ...(width === 960 && { maxColumnCount: 1, columnThreshold: 1200 }) }),
 });
 export const book = makeEpub('Line', '<p><a id="link" href="https://example.invalid/path">Source</a></p>' +
   '<p>' + 'Silver waves glide over the quiet crossing. '.repeat(380) + '</p>');
@@ -45,6 +45,7 @@ function targets(frame) {
 
 export async function check({ page, choose, click, shot, notes, writes, width, cfi }) {
   const frame = i => page.locator('iframe').nth(i);
+  if (width >= 1920) return checkMargins({ page, width, click, shot, choose, frame, cfi });
   const main = await frame(0).evaluate(targets);
   console.log(width, main);
   assert.equal(main.lineWidth < main.width * .6, width === 1280, 'expected actual two-column or one-column layout');
@@ -189,4 +190,118 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
   assert.equal(await cfi(0), primary);
   await click('结束并排阅读');
   console.log(width, 'PASS independent reference pane, text, 350ms double-click, center TOC, edge');
+}
+
+// EPUB_TAPS=wide exercises the blank margins of the actual rendered chapter,
+// including short lines and panels with independent coordinates.
+async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
+  const panel = async (i = 0) => frame(i).evaluate((f) => {
+    const renderer = f.contentWindow.reader.view.renderer;
+    const doc = renderer.getContents()[0].doc;
+    const outer = f.getBoundingClientRect();
+    const root = getComputedStyle(doc.documentElement);
+    const body = getComputedStyle(doc.body);
+    return {
+      x: outer.x, y: outer.y + outer.height / 2, width: outer.width,
+      left: parseFloat(root.paddingLeft), right: parseFloat(root.paddingRight),
+      em: parseFloat(body.fontSize) + (parseFloat(body.letterSpacing) || 0),
+      columns: renderer.heads?.length, page: renderer.page,
+    };
+  });
+  const clickAt = (box, distance, right = false) =>
+    page.mouse.click(box.x + (right ? box.width - distance : distance), box.y);
+  const waitTurn = async (i, expected) => {
+    await page.waitForFunction(([i, expected]) =>
+      document.querySelectorAll('iframe')[i].contentWindow.reader.view.renderer.page === expected, [i, expected]);
+    await delay(240);
+    assert.equal((await panel(i)).page, expected, 'one turn per click');
+  };
+  const exercise = async (i, columns, label) => {
+    const box = await panel(i);
+    const original = await cfi(i);
+    assert.equal(box.columns, columns);
+    assert(box.right - 2.5 * box.em > 56, 'measurable page turn space beyond previous 56px limit');
+    await clickAt(box, box.right - 2.5 * box.em, true);
+    await waitTurn(i, box.page + 1);
+    const after = await cfi(i);
+    assert.notEqual(after, original);
+    await clickAt(box, box.left - box.em);
+    await delay(300);
+    assert.equal(await cfi(i), after, 'left buffer');
+    await clickAt(box, 72);
+    await waitTurn(i, box.page);
+    assert.equal(await cfi(i), original);
+    await clickAt(box, box.right - box.em, true);
+    await delay(300);
+    assert.equal(await cfi(i), original, 'right buffer');
+    console.log(width, 'PASS', label, JSON.stringify(box));
+  };
+  const header = page.locator('.anx-reader-header');
+  await exercise(0, 2, 'two columns');
+  const first = await cfi(0);
+  const layout = await panel();
+  const content = await frame(0).evaluate(targets);
+  await page.mouse.click(layout.x + layout.left + 195, content.link.y);
+  await delay(300);
+  assert.equal(await cfi(0), first, 'short line should not expand the active area');
+  await clickAt(layout, layout.width / 2);
+  await header.waitFor({ state: 'hidden' });
+  await clickAt(layout, layout.width / 2);
+  await header.waitFor();
+  assert.equal(await cfi(0), first, 'the spine toggles the menu');
+  await shot('spread-margins');
+  await click('排版与主题');
+  await page.getByText('文字、边距与分栏', { exact: true }).click();
+  await page.getByLabel('分栏', { exact: true }).selectOption('1');
+  await page.getByLabel('字号', { exact: true }).press('ArrowRight');
+  await page.getByLabel('左右边距', { exact: true }).press('ArrowRight');
+  await page.getByRole('button', { name: '关闭排版' }).click();
+  await delay(750);
+  const single = await panel();
+  assert(single.left > layout.left && single.em > layout.em, 'changed both margin and font');
+  await exercise(0, 1, 'one column after resizing font and margins');
+  await shot('single-margins');
+  if (width === 3840) {
+    await choose(true);
+    const main = await cfi(0);
+    await exercise(1, 1, 'right reference pane');
+    assert.equal(await cfi(0), main, 'turn in reference leaves main untouched');
+    const other = await cfi(1);
+    await exercise(0, 1, 'left main pane');
+    assert.equal(await cfi(1), other, 'turn in main leaves reference untouched');
+    await click('结束并排阅读');
+    await delay(500);
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: 2560, height: 720, deviceScaleFactor: 1.5, mobile: false,
+        });
+        await delay(600);
+        assert.equal(await page.evaluate(() => window.devicePixelRatio), 1.5);
+        assert.equal((await panel()).width, 2560);
+        await exercise(0, 1, '150% device scale and smaller CSS viewport');
+      } finally { await session.detach(); }
+    } else {
+      await page.setViewportSize({ width: 2560, height: 720 });
+      await delay(600);
+      await exercise(0, 1, 'smaller CSS viewport');
+    }
+  } else {
+    await page.setViewportSize({ width: 3840, height: 1060 });
+    await click('排版与主题');
+    await page.getByRole('button', { name: '滚动', exact: true }).click();
+    await page.getByRole('button', { name: '关闭排版' }).click();
+    await delay(700);
+    const box = await panel();
+    assert(await frame(0).evaluate(f => f.contentWindow.reader.view.renderer.scrolled));
+    const original = await cfi(0);
+    await clickAt(box, 1400, true);
+    await waitTurn(0, box.page + 1);
+    assert.notEqual(await cfi(0), original);
+    await clickAt(box, 1400);
+    await waitTurn(0, box.page);
+    assert(await header.isVisible());
+    console.log('PASS scrolling margins beyond the old middle third');
+  }
 }

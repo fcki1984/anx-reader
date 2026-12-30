@@ -86,13 +86,31 @@ export function pageTap(cfg: Partial<PageTaps>, x: number, y: number) {
   return tapMap(cfg)[part(x) + 3 * part(y)];
 }
 
-export type EpubTap = { x: number; y: number; width: number; source?: 'touch' | 'mouse' | 'text' };
+export type EpubTap = {
+  x: number;
+  y: number;
+  width: number;
+  source?: 'touch' | 'mouse' | 'text';
+  margins?: { left: number; right: number; em: number };
+};
 
 export function pageEdgeWidth(width: number, touch: boolean) {
   return touch ? width * 0.18 : Math.min(width * 0.06, 56);
 }
 
-export function epubPageTap(cfg: Partial<PageTaps>, { x, y, width, source }: EpubTap) {
+export function epubPageTap(cfg: Partial<PageTaps>, { x, y, width, source, margins }: EpubTap) {
+  // The actual margins can extend into the middle third in scrolling mode.
+  // Reserve two characters next to the text, or half of a narrow margin.
+  if (source === 'mouse' && margins && cfg.pageTurnMode !== 'custom' && !cfg.pageTurningType) {
+    const right = x >= 0.5;
+    const margin = right ? margins.right : margins.left;
+    // A pane can start on a half-pixel while mouse positions are integers.
+    const active = Math.max(Math.ceil(margin / 2), margin - 2 * margins.em);
+    const edge = Math.min(margin, active) / width;
+    if (edge > 0 && (right ? x >= 1 - edge : x <= edge)) return pageTap(cfg, right ? 1 : 0, y);
+    if (right ? x > 1 - margin / width : x < margin / width) return 0;
+    return pageTap(cfg, x, y) === 3 ? 3 : 0;
+  }
   const action = pageTap(cfg, x, y);
   if (action !== 1 && action !== 2) return action;
   // A double-click starts with an ordinary click. Let the browser select

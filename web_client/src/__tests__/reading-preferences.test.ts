@@ -24,7 +24,7 @@ it('matches all native tap presets, swaps only simple maps, keeps no-op and menu
   expect(pageTap(cfg, 0.1, 0.66)).toBe(0);
   expect(tapMap({ ...cfg, customPageTurnConfig: '3,2' })).toEqual(tapMap({}));
 });
-it('keeps the default EPUB turn strips at the outside of the entire viewport', () => {
+it('keeps touch areas and the fallback for layouts without reflowable margins', () => {
   const at = (px: number, width: number, source: 'mouse' | 'touch' | 'text' = 'mouse') =>
     epubPageTap({}, { x: px / width, y: 0.5, width, source });
   expect([56, 57, 300, 800, 1300, 1543, 1544].map(x => at(x, 1600))).toEqual([2, 0, 0, 3, 0, 0, 1]);
@@ -33,6 +33,40 @@ it('keeps the default EPUB turn strips at the outside of the entire viewport', (
   expect(at(15, 390, 'text')).toBe(0);
   expect(at(375, 390, 'text')).toBe(0);
   expect(at(195, 390, 'text')).toBe(3);
+});
+it('uses the margins of the current pane, protecting two character widths and the spine', () => {
+  const tap = { width: 1920, y: 0.6, source: 'mouse' as const, margins: { left: 180, right: 152, em: 22 } };
+  const at = (px: number) => epubPageTap({}, { ...tap, x: px / tap.width });
+  expect([0, 88, 136, 137, 170, 190, 711, 960, 1180, 1770, 1811, 1812, 1850].map(at))
+    .toEqual([2, 2, 2, 0, 0, 0, 3, 3, 3, 0, 0, 1, 1]);
+  expect(epubPageTap({}, { ...tap, x: 90 / 1920, source: 'text' })).toBe(0);
+  expect(epubPageTap({ swapPageTurnArea: true }, { ...tap, x: 90 / 1920 })).toBe(1);
+  expect(epubPageTap({ pageTurningType: 1 }, { ...tap, x: 0.22 })).toBe(2);
+  expect(epubPageTap({ pageTurnMode: 'custom' }, { ...tap, x: 0.72 })).toBe(1);
+  expect(epubPageTap({}, { ...tap, x: 0.17, source: 'touch' })).toBe(2);
+  expect(epubPageTap({}, { ...tap, x: 0.21, source: 'touch' })).toBe(0);
+  expect(epubPageTap({}, { ...tap, x: 0, margins: { left: 0, right: 0, em: 20 } })).toBe(0);
+  expect(epubPageTap({}, { ...tap, x: 1, margins: { left: 0, right: 0, em: 20 } })).toBe(0);
+});
+it('uses wide scrolling margins before testing the middle-third menu', () => {
+  const at = (px: number, swapPageTurnArea = false) => epubPageTap({ swapPageTurnArea }, {
+    width: 3840, y: 0.5, x: px / 3840, source: 'mouse', margins: { left: 1560, right: 1560, em: 22.4 },
+  });
+  expect([1400, 1538, 1920, 2302, 2440].map(x => at(x))).toEqual([2, 0, 3, 0, 1]);
+  expect(at(1400, true)).toEqual(1);
+});
+it('leaves half of a narrow margin usable without letting taps spill onto text', () => {
+  const at = (px: number) => epubPageTap({}, { width: 1280, y: 0.5, x: px / 1280,
+    source: 'mouse', margins: { left: 40, right: 12, em: 22.4 } });
+  expect([20, 21, 40, 45, 1268, 1273, 1274].map(at)).toEqual([2, 0, 0, 0, 0, 0, 1]);
+});
+it('recomputes the turn target after a font, margin or pane size change', () => {
+  const at = (width: number, left: number, em: number) =>
+    epubPageTap({}, { x: 94 / width, y: 0.5, width, source: 'mouse', margins: { left, right: left, em } });
+  expect(at(1920, 150, 21)).toBe(2);
+  expect(at(1920, 150, 31)).toBe(0);
+  expect(at(1920, 210, 31)).toBe(2);
+  expect(at(960, 90, 21)).toBe(0);
 });
 it('preserves swapped directions and explicit grids without turning on mouse text clicks', () => {
   const tap = { x: 0.5, y: 0.1, width: 1280 };

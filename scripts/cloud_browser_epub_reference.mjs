@@ -13,8 +13,12 @@ const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const driver = (playwright.default ?? playwright)[engine];
 const evidence = process.env.EVIDENCE;
 const translation = makeEpub('Wave');
+const wideTaps = process.env.EPUB_TAPS === 'wide';
 const taps = process.env.EPUB_TAPS ? await import('./cloud_browser_epub_taps.mjs') : null;
 const ruleCheck = process.env.REFERENCE_RULES ? await import('./cloud_browser_epub_rule_refresh.mjs') : null;
+const columnCheck = process.env.EPUB_COLUMNS ? await import('./cloud_browser_epub_columns.mjs') : null;
+const columnBaselineCheck = process.env.EPUB_COLUMNS_BASELINE ? await import('./cloud_browser_epub_columns.mjs') : null;
+const columnRecoveryCheck = process.env.EPUB_COLUMNS_RECOVERY ? await import('./cloud_browser_epub_columns.mjs') : null;
 let pdf;
 if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
   const temp = await mkdtemp(resolve(tmpdir(), 'anx-actions-'));
@@ -28,7 +32,7 @@ if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
 }
 if (evidence) await mkdir(evidence, { recursive: true });
 const dev = await createServer({
-  root: resolve('web_client'),
+  root: resolve(process.env.REFERENCE_WEB_ROOT || 'web_client'),
   ...(process.env.REFERENCE_CACHE ? { cacheDir: process.env.REFERENCE_CACHE } : {}),
   // Late reading-time keepalives can outlive page.route on navigation.
   // Never send this synthetic session to the developer's API proxy.
@@ -47,11 +51,14 @@ try {
     args: engine === 'webkit' ? [] : ['--disable-gpu', '--no-sandbox'],
   });
   console.log(engine, browser.version());
-  for (const [width, height] of [
-    [1280, 800],
-    ...(taps ? [[960, 720]] : []),
-    [390, 844],
-  ]) {
+  for (const [width, height] of columnRecoveryCheck
+    ? [[1920, 1000]]
+    : columnBaselineCheck
+    ? [[3840, 1200]]
+    : columnCheck
+      ? [[1920, 1000], [3840, 1200], [390, 844]]
+    : wideTaps ? [[1920, 940], [3840, 1060]]
+    : [[1280, 800], ...(taps ? [[960, 720]] : []), [390, 844]]) {
     const books = ['main', 'other'].map((bookKey, i) => ({
       title: i ? '对照译本' : '海上见闻',
       author: i ? '另一位作者' : '作者',
@@ -90,7 +97,7 @@ try {
         close() {}
       };
     });
-    await page.route('**/*', (route) => {
+    const routeHandler = (route) => {
       const req = route.request(),
         url = new URL(req.url()),
         path = url.pathname;
@@ -187,7 +194,24 @@ try {
           books: [],
         },
       });
-    });
+    };
+    await page.route('**/*', routeHandler);
+    const makeFreshPage = async () => {
+      const fresh = await browser.newPage({
+        viewport: { width, height },
+        reducedMotion: 'reduce',
+      });
+      fresh.setDefaultTimeout(12000);
+      fresh.on('pageerror', (e) => {
+        errors.push(e.message);
+        console.error(e.stack || e.message);
+      });
+      await fresh.addInitScript(() => {
+        window.EventSource = class extends EventTarget { close() {} };
+      });
+      await fresh.route('**/*', routeHandler);
+      return fresh;
+    };
     const shot = async (name) => {
       if (evidence) await page.screenshot({ path: resolve(evidence, width + '-' + name + '.png') });
     };
@@ -242,6 +266,24 @@ try {
         await taps.check({ page, choose, click, shot, notes, writes, width, cfi });
         assert.deepEqual(errors, []);
         console.log(width, 'PASS');
+        continue;
+      }
+      if (columnCheck) {
+        await columnCheck.checkColumns({ page, ready, click, shot, cfi, width, values, patches });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS parallel columns');
+        continue;
+      }
+      if (columnBaselineCheck) {
+        await columnBaselineCheck.checkLegacyColumns({ page, ready, click, shot, width });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS legacy four-column reproduction');
+        continue;
+      }
+      if (columnRecoveryCheck) {
+        await columnRecoveryCheck.checkFreshBrowserRecovery({ page, ready, click, shot, cfi, makeFreshPage, width, values, patches, books });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS fresh browser recovery');
         continue;
       }
       if (ruleCheck) {

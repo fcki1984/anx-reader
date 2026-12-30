@@ -85,7 +85,8 @@ try {
     return { cfi, fraction };
   });
   assert(position.fraction > 0.4 && position.fraction < 1);
-  await title('添加/移除书签').click();
+  await title('更多阅读操作').click();
+  await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '添加书签', exact: true }).click();
   const created = await saved(epub, (n) => n.cfi === position.cfi);
   assert.equal(+created.color, position.fraction);
   assert.equal((await notes(epub)).find((n) => n.content === '无法还原的旧书签').color, '66CCFF');
@@ -232,7 +233,8 @@ try {
   }, position.cfi);
   await delay(450);
   const next = await page.locator('iframe').evaluate((f) => f.contentWindow.reader.view.lastLocation.cfi);
-  await title('添加/移除书签').click();
+  await title('更多阅读操作').click();
+  await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '添加书签', exact: true }).click();
   const temp = await saved(epub, (n) => n.cfi === next);
   await page.waitForFunction((cfi) => {
     const r = document.querySelector('iframe').contentWindow.reader;

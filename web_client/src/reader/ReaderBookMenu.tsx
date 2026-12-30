@@ -1,14 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Copy, MoreVertical } from 'lucide-react';
+import { Bookmark, BookmarkMinus, BookOpen, Copy, MoreVertical } from 'lucide-react';
 import { api } from '../api/client';
-import type { CloudBook } from '../api/types';
+import type { CloudBook, CloudNote } from '../api/types';
 import { BookDetail } from '../components/ShelfDialogs';
 import { root } from '../utils/shelf';
 import { ReferenceDialog } from './ReferenceDialog';
 import type { ChapterText } from './readerChapter';
 
 type Chapter = (signal: AbortSignal) => Promise<ChapterText>;
+type PageBookmark = {
+  locate: () => Promise<CloudNote | undefined>;
+  change: (note?: CloudNote) => void;
+  busy: boolean;
+};
+
 const action =
   'flex min-h-12 items-center gap-3 rounded-xl px-3 text-left hover:bg-[var(--anx-surface-container)] disabled:opacity-50';
 
@@ -17,9 +23,18 @@ export function useReaderBookMenu(
   chapter: Chapter | undefined,
   openNotes: () => void,
   allowCopy = true,
+  bookmark?: PageBookmark,
 ) {
   const [view, setView] = useState<'menu' | 'details'>();
   const [receipt, setReceipt] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!view && restoreFocus.current) {
+      restoreFocus.current = false;
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }, [view]);
   useEffect(() => {
     if (!receipt) return;
     const timeout = window.setTimeout(() => setReceipt(''), 4000);
@@ -32,15 +47,18 @@ export function useReaderBookMenu(
   };
   return {
     dismiss: view && close,
+    showReceipt: setReceipt,
     button: (
       <button
         type="button"
+        ref={trigger}
         title="更多阅读操作"
         aria-label="更多阅读操作"
         aria-haspopup="dialog"
         aria-expanded={!!view}
         className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/5"
         onClick={() => {
+          restoreFocus.current = !!bookmark;
           setReceipt('');
           setView('menu');
         }}
@@ -51,6 +69,7 @@ export function useReaderBookMenu(
     layer:
       view === 'menu' ? (
         <ReferenceDialog title="更多" onClose={close} guardReaderTouch>
+          {bookmark && <BookmarkAction {...bookmark} close={close} />}
           {allowCopy ? (
             <CopyChapter chapter={chapter} done={done} />
           ) : (
@@ -83,6 +102,42 @@ export function useReaderBookMenu(
         )
       ),
   };
+}
+
+// A page can change while the dialog is open, including during reflow.
+// Never offer the previous page's action while checking the new range.
+function BookmarkAction({ locate, change, busy, close }: PageBookmark & { close: () => void }) {
+  const [result, setResult] = useState<{ note?: CloudNote } | 'failed'>();
+  const [retry, setRetry] = useState(0);
+  useLayoutEffect(() => {
+    let live = true;
+    setResult(undefined);
+    void locate().then(
+      (note) => { if (live) setResult({ note }); },
+      () => { if (live) setResult('failed'); },
+    );
+    return () => { live = false; };
+  }, [locate, retry]);
+  if (result === 'failed') {
+    return <button type="button" className={action} onClick={() => setRetry(retry + 1)}>
+      <Bookmark size={18} />
+      重试读取书签
+    </button>;
+  }
+  return (
+    <button
+      type="button"
+      className={action}
+      disabled={!result || busy}
+      onClick={() => {
+        close();
+        change(result?.note);
+      }}
+    >
+      {result?.note ? <BookmarkMinus size={18} /> : <Bookmark size={18} />}
+      {busy ? '正在保存书签…' : !result ? '正在读取书签…' : result.note ? '移除书签' : '添加书签'}
+    </button>
+  );
 }
 
 type DialogActions = { close: () => void; done: (message: string) => void };

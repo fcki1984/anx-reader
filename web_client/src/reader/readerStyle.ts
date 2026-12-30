@@ -105,6 +105,12 @@ export const HIGHLIGHT_COLORS = [
   { hex: 'CE93D8', label: '丁香紫' },
 ];
 
+// Only the two live reading panes share this override. Leave the user's
+// preference and standalone source previews on their own automatic layout.
+export function paneColumnCount(preference: number, paired: boolean): number {
+  return paired && preference === 0 ? 1 : preference;
+}
+
 export function toFoliateStylePayload(
   cfg: ReaderStyleConfig,
   opts: {

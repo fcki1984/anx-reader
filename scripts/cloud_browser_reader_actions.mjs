@@ -243,7 +243,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
     .click();
   await page.getByTestId('thought-input').fill('核对原书');
   await button('发送想法').click();
-  await page.getByText('核对原书', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('核对原书', { exact: true }).waitFor();
   await delay(1000);
   const originalCount = writes.length;
   const source = page.getByText(/出处 · 海上见闻/);
@@ -254,12 +254,12 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   assert.equal(await page.getByText(/未能核对这段原文/).count(), 0);
   await shot('from-pdf');
   await click('结束并排阅读');
-  await page.getByText('核对原书', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('核对原书', { exact: true }).waitFor();
   assert.equal(await jump.inputValue(), '2');
   await button('回复').click();
   await page.getByTestId('thought-input').fill('保留这条回复');
   await button('发送想法').click();
-  await page.getByText('保留这条回复', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('保留这条回复', { exact: true }).waitFor();
   await delay(350);
   await page.getByTitle('编辑', { exact: true }).first().click();
   await button('更换出处').click();
@@ -268,7 +268,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
     .getByRole('button', { name: /引文图册/ })
     .click();
   await button('保存').click();
-  await page.getByText('保留这条回复', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('保留这条回复', { exact: true }).waitFor();
   await delay(400);
   const thought = notes.find((n) => n.readerNote === '核对原书');
   assert.equal(JSON.parse(thought.referenceJson).cfi, underline.cfi);
@@ -290,7 +290,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await button('保存').click();
   await delay(450);
   assert.equal(thought.referenceJson, null);
-  await page.getByText('保留这条回复', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('保留这条回复', { exact: true }).waitFor();
   console.log('PASS PDF thought opens EPUB and PDF, replacement/removal preserves replies, no progress');
   notes.push({
     ...underline,
@@ -312,7 +312,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
     .click();
   await page.getByTestId('thought-input').fill('参阅图册');
   await button('发送想法').click();
-  await page.getByText('参阅图册', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('参阅图册', { exact: true }).waitFor();
   await delay(1750);
   const count = writes.length;
   await pdfSource.click();
@@ -325,7 +325,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await shot('from-epub');
   await page.goBack();
   await dialog.waitFor({ state: 'hidden' });
-  await page.getByText('参阅图册', { exact: true }).waitFor();
+  await page.locator('[data-thread-note]').getByText('参阅图册', { exact: true }).waitFor();
   assert.equal(writes.length, count);
   await page.getByTitle('编辑', { exact: true }).first().click();
   await button('更换出处').click();

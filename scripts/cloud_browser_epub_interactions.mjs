@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 
 const markup = [
   '<h1 id="title">翻页与互动练习</h1>',
@@ -156,6 +157,7 @@ try {
   const errors = [],
     writes = [],
     notes = [];
+  const mockState = createMockState();
   const shared = new Map();
   let library = 'one',
     loads = 0;
@@ -187,6 +189,7 @@ try {
     if (!pathname.startsWith('/api/')) return route.continue();
     if (pathname.endsWith('/test.epub'))
       return route.fulfill({ contentType: 'application/epub+zip', body: epub });
+    if (pathname === '/api/web/state') return mockState(route);
     if (pathname === '/api/auth/me')
       return route.fulfill({ json: { deviceId: 'desk', libraryId: library, generation: '1' } });
     if (pathname === '/api/services/config')
@@ -680,20 +683,23 @@ try {
       await control.click({ trial: true, timeout: 1400 });
     }
   };
-  await controls(9);
+  await controls(10);
+  const readerBeforeWarning = await page.locator('[data-epub-reader] iframe').boundingBox();
+  // A real disconnect pauses the cloud library and removes the reader. Keep
+  // this layout check on an unconfirmed write warning instead.
   await page.evaluate(() => {
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new CustomEvent('anx:reading-outbox', { detail: 'storage' }));
   });
   const warning = toolbar.locator('[data-reading-alert=warning]');
   await warning.waitFor();
   const alertTone = await warning.locator('svg').evaluate((icon) => getComputedStyle(icon).stroke);
   assert.equal(alertTone, 'rgb(186, 26, 26)');
-  console.log('PASS offline alert stroke', alertTone);
+  console.log('PASS unconfirmed-write warning stroke', alertTone);
+  assert.deepEqual(await page.locator('[data-epub-reader] iframe').boundingBox(), readerBeforeWarning);
   await controls(10);
   assert.deepEqual(
-    await actions.evaluateAll((items) => items.slice(-6).map((b) => b.dataset.readingAlert || b.title)),
-    ['聚焦阅读', '排版与主题', '书内搜索', 'warning', '笔记与想法', '目录与书签'],
+    await actions.evaluateAll((items) => items.map((b) => b.title)),
+    ['并排阅读', '双语翻译与平行对照', '聚焦阅读', '书内搜索', '书内 AI 对话', '笔记与想法', 'TTS 语音朗读', '排版与主题', '目录与书签', '更多阅读操作'],
   );
   assert.deepEqual(await snapshot(), narrow);
   await image('03-narrow-warning');

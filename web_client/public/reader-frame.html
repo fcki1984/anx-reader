@@ -420,6 +420,26 @@
         return Array.from(range.getClientRects()).some(r =>
           x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
       }
+      // The active chapter is a strip of pages. Its iframe moves on every
+      // turn, but the root padding always describes the two outer margins of
+      // the visible spread. Reading these styles avoids walking every line
+      // or treating the end of a short paragraph as page-turn space.
+      function pageMargins() {
+        const view = window.reader?.view;
+        const renderer = view?.renderer;
+        if (!renderer || view.isFixedLayout || renderer.vertical || renderer.hasAttribute('parallel')) return;
+        const doc = renderer.getContents()[0]?.doc;
+        if (!doc?.body || !doc.defaultView) return;
+        const body = doc.defaultView.getComputedStyle(doc.body);
+        const em = parseFloat(body.fontSize) + (parseFloat(body.letterSpacing) || 0);
+        if (!(em > 0)) return;
+        if (renderer.scrolled) {
+          const box = doc.body.getBoundingClientRect();
+          return { left: box.left, right: doc.defaultView.innerWidth - box.right, em };
+        }
+        const page = doc.defaultView.getComputedStyle(doc.documentElement);
+        return { left: parseFloat(page.paddingLeft), right: parseFloat(page.paddingRight), em };
+      }
       // Observe only the next linear section approved by the paginator's own
       // local-resource check. Do not fetch a chapter or create another frame.
       function watchSpeechNeighbor(view) {
@@ -552,7 +572,8 @@
         if (name === 'onRelocated') visibleLocation = args[0];
         if (name === 'onSelectionEnd' || name === 'onRelocated') clearTimeout(pendingTextClick);
         if (name === 'onClick') {
-          args[0] = { ...args[0], source: tapSource, width: window.innerWidth };
+          args[0] = { ...args[0], source: tapSource, width: window.innerWidth,
+            margins: tapSource === 'mouse' ? pageMargins() : undefined };
           // A first click must not open the reference TOC over a word
           // before the second press has a chance to select it.
           if (tapSource === 'text') {

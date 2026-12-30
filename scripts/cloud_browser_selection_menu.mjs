@@ -298,20 +298,23 @@ export async function disableActionLabels(page, readerUrl) {
       },
     }),
   );
+  const values = {};
   const settingsWrites = [];
-  page.on('request', (request) => {
-    if (new URL(request.url()).pathname.startsWith('/api/preferences/') && request.method() !== 'GET')
-      settingsWrites.push(request.url());
+  await page.route(/\/api\/preferences\/(values\/)?appearance$/, (route) => {
+    const req = route.request();
+    if (req.method() === 'PATCH') {
+      settingsWrites.push(req.postDataJSON());
+      Object.assign(values, settingsWrites.at(-1));
+    }
+    return route.fulfill({ json: { values, conflicts: [] } });
   });
   await page.goto(new URL('/settings?section=appearance', readerUrl).href);
   const labels = page.getByLabel('选文操作标签', { exact: true });
   assert(await labels.isChecked());
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/preferences/appearance') &&
+    r.request().method() === 'PATCH' && r.ok());
   await labels.uncheck();
-  await page.waitForFunction(
-    () =>
-      JSON.parse(localStorage.getItem(JSON.stringify(['anx.web.appearance.v1', 'demo', '1'])) || '{}')
-        .showActionLabels === false,
-  );
+  await saved;
+  assert.deepEqual(settingsWrites, [{ showActionLabels: false }]);
   await page.goto(readerUrl);
-  assert.deepEqual(settingsWrites, []);
 }
