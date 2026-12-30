@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/main.dart' show LibraryRestartGate, navigatorKey;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/sync.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -76,6 +77,7 @@ void main() {
 
   Future<L10n> show(WidgetTester tester,
       {ValueNotifier<bool>? visible,
+      bool restartGate = false,
       Locale locale = const Locale('zh', 'CN')}) async {
     await tester.binding.setSurfaceSize(const Size(340, 670));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -83,6 +85,9 @@ void main() {
       container: container,
       child: MaterialApp(
         navigatorKey: navigatorKey,
+        builder: restartGate
+            ? (_, child) => LibraryRestartGate(child: child!)
+            : null,
         localizationsDelegates: L10n.localizationsDelegates,
         supportedLocales: L10n.supportedLocales,
         locale: locale,
@@ -175,6 +180,83 @@ void main() {
     expect(LibraryWorkspace.transferBlocked, isFalse);
     expect(await tester.runAsync(current), 'Saved');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cloud login fields live until the restart transition finishes',
+      (tester) async {
+    final original = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = original);
+    final requests = <String>[];
+    final server = (await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final data = jsonDecode(await utf8.decoder.bind(req).join());
+        requests.add('${req.uri.path} ${data['mode']}');
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'libraryId': 'shelf',
+            'generation': 'first',
+            if (data['mode'] == 'preview') ...{
+              'supportsOnlineVisit': true,
+              'bookCount': 1,
+              'fileBytes': 123,
+              'sampleTitles': ['Trial'],
+            } else ...{
+              'token': 'synthetic',
+              'deviceId': data['deviceId'],
+            },
+          }));
+        await req.response.close();
+      });
+      return server;
+    }))!;
+    addTearDown(() => server.close(force: true));
+
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 670);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final t = await show(tester, restartGate: true);
+    await tap(tester, find.text(t.cloudConnect));
+    await waitFor(tester, find.text(t.cloudPreview));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.first, 'http://127.0.0.1:${server.port}');
+    await tester.enterText(fields.last, 'synthetic');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 360);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(fields.last.hitTestable(), findsOneWidget);
+    expect(find.byTooltip(t.settingsSyncWebdavTestConnection), findsOneWidget);
+    expect(find.text(t.cloudPreview).hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text(t.cloudPreview));
+    // The form's loading indicator keeps animating behind the preview.
+    Future<void> waitForDialog(String label) async {
+      for (var i = 0; i < 100 && find.text(label).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text(label), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await waitForDialog(t.cloudOpenNext);
+    expect(requests, ['/api/auth/login preview']);
+    await tester.tap(find.text(t.cloudOpenNext));
+    await waitForDialog(t.cloudReopen);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(requests, ['/api/auth/login preview', '/api/auth/login device']);
+    expect(find.byType(TextField, skipOffstage: false), findsNothing);
+    expect(LibraryWorkspace.restartRequired.value, isTrue);
+    expect(LibraryWorkspace.cloud, isFalse);
+    expect(await tester.runAsync(current), 'Saved');
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('empty list closes without creating a backup', (tester) async {

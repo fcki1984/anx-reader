@@ -316,27 +316,34 @@ Future<bool> showAnxCloudLoginDialog(
   final existing = LibraryWorkspace.cloud
       ? Prefs().cloudSyncConfig
       : const <String, dynamic>{};
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final deviceName = LibraryWorkspace.cloud
+      ? await LibraryWorkspace.deviceName(LibraryWorkspace.scope!) ??
+          AnxPlatform.type.name
+      : await ref.read(syncProvider.notifier).getLocalDeviceName();
+  if (!context.mounted || !navigator.mounted) return false;
+
   final urlController =
       TextEditingController(text: existing['url']?.toString() ?? '');
   final passwordController = TextEditingController();
-  final deviceNameController = TextEditingController(
-    text: LibraryWorkspace.cloud
-        ? await LibraryWorkspace.deviceName(LibraryWorkspace.scope!) ??
-            AnxPlatform.type.name
-        : await ref.read(syncProvider.notifier).getLocalDeviceName(),
-  );
-  if (!context.mounted) return false;
+  final deviceNameController = TextEditingController(text: deviceName);
 
   String? statusText;
   var statusOk = false;
   var busy = false;
 
-  final loggedIn = await showDialog<bool>(
+  final dialog = DialogRoute<bool>(
     barrierDismissible: false,
     context: context,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+    barrierColor: DialogTheme.of(context).barrierColor ??
+        Theme.of(context).dialogTheme.barrierColor ??
+        Colors.black54,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialogState) {
         Future<void> testServer() async {
+          if (busy) return;
+          FocusScope.of(ctx).unfocus();
           final url = urlController.text.trim();
           if (!CloudSyncClient.isOnlineServerUrl(url)) {
             setDialogState(() {
@@ -373,6 +380,7 @@ Future<bool> showAnxCloudLoginDialog(
         Future<void> connect() async {
           final url = urlController.text.trim();
           if (busy) return;
+          FocusScope.of(ctx).unfocus();
           final password = passwordController.text;
           final devName = deviceNameController.text.trim();
           if (!CloudSyncClient.isOnlineServerUrl(url)) {
@@ -597,10 +605,19 @@ Future<bool> showAnxCloudLoginDialog(
           }
         }
 
+        final availableHeight =
+            MediaQuery.sizeOf(ctx).height - MediaQuery.viewInsetsOf(ctx).bottom;
+        final compact = availableHeight < 380;
         return PopScope(
             canPop: !busy,
             child: AlertDialog(
-              title: const Text('Anx Cloud'),
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              title: compact ? null : const Text('Anx Cloud'),
+              contentPadding: compact ? const EdgeInsets.all(16) : null,
+              actionsPadding: compact
+                  ? const EdgeInsets.only(left: 12, right: 12, bottom: 12)
+                  : null,
               scrollable: true,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -610,16 +627,23 @@ Future<bool> showAnxCloudLoginDialog(
                     controller: urlController,
                     enabled: !busy,
                     keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       border: const OutlineInputBorder(),
                       labelText: t.settingsSyncWebdavUrl,
                       hintText: 'https://read.example.com',
+                      suffixIcon: IconButton(
+                        onPressed: busy ? null : testServer,
+                        tooltip: t.settingsSyncWebdavTestConnection,
+                        icon: const Icon(Icons.wifi_find),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: deviceNameController,
                     enabled: !busy,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       border: const OutlineInputBorder(),
                       labelText: t.syncV2DeviceNameTitle,
@@ -650,11 +674,6 @@ Future<bool> showAnxCloudLoginDialog(
                 ],
               ),
               actions: [
-                TextButton.icon(
-                  onPressed: busy ? null : testServer,
-                  icon: const Icon(Icons.wifi_find),
-                  label: Text(t.settingsSyncWebdavTestConnection),
-                ),
                 TextButton(
                   onPressed: busy ? null : () => Navigator.pop(ctx, false),
                   child: Text(t.commonCancel),
@@ -675,11 +694,17 @@ Future<bool> showAnxCloudLoginDialog(
     ),
   );
 
-  urlController.dispose();
-  passwordController.dispose();
-  deviceNameController.dispose();
-
-  return loggedIn == true;
+  try {
+    final loggedIn = await navigator.push(dialog);
+    // The restart gate can rebuild the form during its exit transition.
+    // Pop returns before the text fields have actually left the overlay.
+    await dialog.completed;
+    return loggedIn == true;
+  } finally {
+    urlController.dispose();
+    passwordController.dispose();
+    deviceNameController.dispose();
+  }
 }
 
 Future<bool> runBackupStep(
