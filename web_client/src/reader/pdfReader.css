@@ -1,3 +1,8 @@
+/* The retryable PDF import loads JavaScript only. Keep the dialog and
+   page styles with the rest of the reader, including on a failed first load. */
+@import "./pdfProofSheet.css";
+@import "./pdfReview.css";
+
 /* pdf.js v6 computes glyph positions using these variables. Keep them scoped
    to PDF pages so its viewer stylesheet doesn't affect the EPUB reader. */
 .anx-pdf-text-layer {

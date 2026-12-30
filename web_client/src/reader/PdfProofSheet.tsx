@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { OcrPage } from './PdfOcr';
 import { waitForPdf } from './pdfData';
-import './pdfProofSheet.css';
 
 type Props = {
   doc: PDFDocumentProxy;

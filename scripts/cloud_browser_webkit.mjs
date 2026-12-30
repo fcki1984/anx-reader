@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pdfTool } from './cloud_browser_pdf_tools.mjs';
 import { makePdf } from './cloud_browser_pdf_fixture.mjs';
 import {
   crossing,
@@ -207,6 +208,29 @@ try {
   assert.equal(new URL(page.url()).pathname, '/read/' + pdf);
   assert.equal(await page.evaluate(() => performance.timeOrigin), marker, 'reloaded instead of retrying');
   await shot('pdf-after-retry');
+  // The dev server injects component CSS. Check the actual release layout,
+  // including the case where a retry loaded only the PDF JavaScript.
+  await pdfTool(page, '识别与校正');
+  await page.getByRole('button', { name: '对照校正', exact: true }).click();
+  const proof = page.getByRole('dialog', { name: '对照校正' });
+  await proof.getByRole('button', { name: '编辑整页', exact: true }).waitFor();
+  await proof.locator('canvas').first().waitFor();
+  for (const width of [1324, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await until('PDF proof layout ' + width, () => proof.evaluate((el) => {
+      const paper = el.querySelector('.pdf-review-paper').getBoundingClientRect();
+      const text = el.querySelector('.pdf-review-text').getBoundingClientRect();
+      return el.clientWidth >= innerWidth * 0.9 && el.scrollWidth <= el.clientWidth + 1 &&
+        paper.width > 200 && text.width > 200 && paper.height > 120 && text.height > 160 &&
+        (innerWidth > 760 ? paper.right <= text.left + 1 : paper.bottom <= text.top + 1);
+    }));
+    await shot('proof-after-retry-' + width);
+  }
+  await proof.getByRole('button', { name: '返回阅读', exact: true }).click();
+  await proof.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: '关闭 PDF 面板', exact: true }).click();
+  await page.setViewportSize({ width: 1324, height: 968 });
+  console.log('PASS production PDF proof paper and text, side by side and stacked, after retry');
   await page.goBack();
   await page.locator('[aria-label="打开Progress"]').waitFor();
   console.log('PASS shelf skips PDF and statistics, both recover from HTTP 503 without a page reload');

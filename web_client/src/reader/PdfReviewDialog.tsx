@@ -17,7 +17,6 @@ import {
 } from './pdfReview';
 import { useReviewQueue } from './pdfReviewQueue';
 import { rangeSummary, runProof } from './pdfProofRun';
-import './pdfReview.css';
 
 type Props = {
   context: ProofContext;
