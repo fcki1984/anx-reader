@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bookmark, BookmarkMinus, BookOpen, Copy, MoreVertical } from 'lucide-react';
 import { api } from '../api/client';
@@ -24,6 +24,7 @@ export function useReaderBookMenu(
   openNotes: () => void,
   allowCopy = true,
   bookmark?: PageBookmark,
+  extra?: (close: () => void) => ReactNode,
 ) {
   const [view, setView] = useState<'menu' | 'details'>();
   const [receipt, setReceipt] = useState('');
@@ -71,6 +72,7 @@ export function useReaderBookMenu(
     layer:
       view === 'menu' ? (
         <ReferenceDialog title="更多" onClose={close} guardReaderTouch>
+          {extra?.(close)}
           {bookmark && <BookmarkAction {...bookmark} close={close} />}
           {allowCopy ? (
             <CopyChapter chapter={chapter} done={done} />

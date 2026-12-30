@@ -7,11 +7,15 @@ import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/service_vault.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
+import 'package:anx_cloud_server/storage/pdf_recognition.dart';
+import 'package:anx_cloud_server/storage/pdf_review.dart';
 import 'package:crypto/crypto.dart';
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+
+import 'pdf_fixture.dart';
 
 void main() {
   late Directory root;
@@ -95,6 +99,55 @@ void main() {
   tearDown(() async {
     await app.close();
     root.deleteSync(recursive: true);
+  });
+  test(
+      'restore machine text, its reading preference and protected PDF edits together',
+      () async {
+    final bytes = pdfFixture();
+    final added = await BookImporter(app.db, app.blobStore, app.comics)
+        .add(fileName: '校对.pdf', bytes: bytes, device: 'browser');
+    final key = added.book.record.bookKey;
+    final hash = sha256.convert(bytes).toString();
+    final ocr = PdfRecognition(app.db, key, hash);
+    final draft = await app.db.writeTxn(() {
+      final work = ocr.plan('', {
+        'engine': 'rapid',
+        'scope': 'test',
+        'pages': [2],
+        'total': 1,
+        'preferOcr': true,
+      });
+      ocr.finish(
+          work['revision'] as String,
+          2,
+          [
+            {
+              'text': '校对前',
+              'box': [0.1, 0.1, 0.9, 0.3]
+            }
+          ],
+          null);
+      return PdfReview(ocr).draft(2, {
+        'source': 'ocr:${ocr.state()['revision']}',
+        'revision': '',
+        'base': '校对前',
+        'text': '未提交的修改',
+        'choices': {},
+      });
+    });
+    await LibraryBackup.create(app.db, recovery);
+    await LibraryBackup.restore(recovery, target);
+    final recovered = AnxCloudApp(dataDir: target);
+    try {
+      final restored = PdfRecognition(recovered.db, key, hash);
+      expect(restored.current, isTrue);
+      expect(restored.state()['preferOcr'], isTrue);
+      expect(restored.read(2)!['lines'][0]['text'], '校对前');
+      expect(PdfReview(restored).read(2), draft);
+      expect(restored.manifest()['protectedPages'], [2]);
+    } finally {
+      await recovered.close();
+    }
   });
   test(
       'restore twice without original data, recover services and assets, revoke old sign-ins',

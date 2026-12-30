@@ -347,6 +347,7 @@ export type OptionalModels = Partial<Record<OptionalTask, { id: string; model: s
 export type SceneRoutes = Partial<Record<AiScene, { id: string; model: string } | null>>;
 export interface CloudServicesConfig {
   revision?: number;
+  rapidOcr?: { threads: 1 | 2 | 4 };
   mineru?: { baseUrl: string; hasApiKey?: boolean; apiKey?: string; clearApiKey?: boolean };
   search?: { baseUrl: string; hasApiKey?: boolean; apiKey?: string; clearApiKey?: boolean };
   semanticModel?: string;

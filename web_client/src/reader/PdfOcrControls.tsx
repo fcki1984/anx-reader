@@ -5,6 +5,62 @@ import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { parsePages, formatPages, type OcrBatch } from './pdfOcrBatch';
 import { engineOptions, isRemote } from './pdfOcrEngines';
 import { OcrRegionPicker, QuickExtract, pageImage } from './PdfOcrRegion';
+import type { PdfRegionAnchor } from './locators';
+
+export type PdfPageRangeMode = 'page' | 'range' | 'all';
+
+export function PdfPageRange({
+  page,
+  total,
+  mode,
+  setMode,
+  value,
+  setValue,
+  disabled,
+  label = '识别范围',
+}: {
+  page: number;
+  total: number;
+  mode: PdfPageRangeMode;
+  setMode: (mode: PdfPageRangeMode) => void;
+  value: string;
+  setValue: (value: string) => void;
+  disabled: boolean;
+  label?: string;
+}) {
+  return (
+    <div className="min-w-0 space-y-2">
+      <label className="block text-sm">
+        {label}
+        <select
+          aria-label={label}
+          className="mt-1 w-full min-h-10 rounded border p-2"
+          value={mode}
+          disabled={disabled}
+          onChange={(event) => setMode(event.target.value as PdfPageRangeMode)}
+        >
+          <option value="page">本页 · {page}</option>
+          <option value="range">指定页码</option>
+          <option value="all">全书</option>
+        </select>
+      </label>
+      {mode === 'range' && (
+        <label className="block text-sm">
+          指定页码
+          <input
+            aria-label="指定页码"
+            className="mt-1 w-full min-w-0 min-h-10 rounded border p-2"
+            placeholder="例如 1,3–5,12"
+            disabled={disabled}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        </label>
+      )}
+      <p className="text-xs opacity-80">按 PDF 实际页码处理。可输入 1,3–5,12。</p>
+    </div>
+  );
+}
 
 // ReaderRoutes keeps the current PDF, range and progress mounted beneath
 // this settings dialog. A browser can still keep the two tabs side by side.
@@ -45,6 +101,7 @@ export function PdfOcrControls({
   setBusy,
   allowCopy,
   jump,
+  askAi,
 }: {
   batch: OcrBatch;
   page: number;
@@ -57,25 +114,45 @@ export function PdfOcrControls({
   setBusy: (busy: boolean) => void;
   allowCopy: boolean;
   jump: (page: number) => void;
+  askAi?: (text: string, area: PdfRegionAnchor) => void;
 }) {
+  const [mode, setMode] = useState<PdfPageRangeMode>('page');
   const [range, setRange] = useState(String(page));
-  const [selecting, setSelecting] = useState(!!batch.area);
-  const { progress, pending, area } = batch;
-  const crop = selecting || !!area;
-  const pages = crop ? (area ? [page] : []) : parsePages(range, total);
-  const engine = batch.engines.find((e) => e.name === batch.name);
-  const vision = batch.engines.find((e) => e.name === 'vision');
-  const current = pages.length === 1 && pages[0] === page;
-  const url = pageImage(bookKey, page, sha);
+  const [area, setArea] = useState<PdfRegionAnchor>();
+  const [opened, setOpened] = useState(false);
+  const { progress, pending } = batch;
+  const pages =
+    mode === 'page'
+      ? [page]
+      : mode === 'all'
+        ? Array.from({ length: total }, (_, i) => i + 1)
+        : parsePages(range, total);
+  const engine = batch.engines.find((candidate) => candidate.name === batch.name);
   const selected = pending?.engine ?? batch.name;
-  const unavailable = !batch.engines.some((e) => e.name === selected);
+  const unavailable = !batch.engines.some((candidate) => candidate.name === selected);
   const aiEnabled = useSceneEnabled('ocr');
+  const chatEnabled = useSceneEnabled('chat');
+  const url = pageImage(bookKey, page, sha);
+  const selectedPages = new Set(pages);
+  const protectedPages = (batch.protectedPages ?? []).filter((protectedPage) => selectedPages.has(protectedPage));
+  const hasPending = !!pending;
+  const oldRegionJob = !!pending?.area;
+  const isBatch = mode !== 'page';
+  const canStart =
+    !busy &&
+    !progress &&
+    !hasPending &&
+    pages.length > 0 &&
+    !!engine &&
+    !((saved || protectedPages.length) && mode === 'page');
+
   return (
-    <section className="space-y-2" aria-label="识别范围和方式">
-      <div className="flex flex-wrap gap-3">
+    <section className="min-w-0 space-y-3" aria-label="识别范围和方式">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <OcrSettingsLink />
         <button
-          className="underline"
+          type="button"
+          className="min-h-10 underline"
           disabled={busy || !!progress || batch.checking}
           onClick={() => void batch.refresh()}
         >
@@ -86,185 +163,184 @@ export function PdfOcrControls({
       {!aiEnabled && <p role="status">{sceneOff('ocr')}</p>}
       {!batch.checking && unavailable && selected === 'rapid' && (
         <p role="status">
-          RapidOCR 尚未就绪。已有识别结果和校正仍可查看。
-          <OcrSettingsLink rapid />
+          RapidOCR 尚未就绪。已有识别结果和校正仍可查看。 <OcrSettingsLink rapid />
         </p>
       )}
       {!batch.checking && unavailable && selected !== 'rapid' && (aiEnabled || selected !== 'vision') && (
         <p role="alert">原识别方式暂不可用，请在文字识别设置中检查模型和服务。</p>
       )}
+
+      <label className="block text-sm">
+        识别服务
+        <select
+          aria-label="识别服务"
+          className="mt-1 w-full min-h-10 rounded border p-2"
+          value={batch.name}
+          disabled={busy || !!progress || hasPending}
+          onChange={(event) => batch.setName(event.target.value)}
+        >
+          {engineOptions(batch.engines, batch.name, batch.checking).map((candidate) => (
+            <option key={candidate.name} value={candidate.name} disabled={candidate.disabled}>
+              {candidate.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="text-xs opacity-80">
+        {isRemote(batch.name)
+          ? '确认后才会发送图像给所选服务，可能产生费用。'
+          : '由云库服务器处理，图像不会发往外部识别服务。'}
+      </p>
+
+      <PdfPageRange
+        page={page}
+        total={total}
+        mode={mode}
+        setMode={setMode}
+        value={range}
+        setValue={setRange}
+        disabled={busy || !!progress || hasPending}
+      />
+      {mode === 'range' && !pages.length && <p role="alert">请输入 1 至 {total} 之间的页码，例如 1,3–5。</p>}
+      {protectedPages.length > 0 && (
+        <p role="status">
+          本次范围内有 {protectedPages.length} 页已有校正、草稿或待处理建议，将跳过第 {formatPages(protectedPages)}{' '}
+          页。
+        </p>
+      )}
+      {saved && mode === 'page' && page === pages[0] && (
+        <p className="text-xs">本页已有校正。如需重新识别，请先撤销本页校正。</p>
+      )}
+
       {progress ? (
-        <button className="rounded border p-2" onClick={batch.stop}>
+        <button type="button" className="min-h-10 rounded border px-3 py-2" onClick={batch.stop}>
           暂停 · {progress}
         </button>
       ) : pending ? (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded border p-3">
           <p>
-            待继续 · {batch.engines.find((e) => e.name === pending.engine)?.label ?? '请检查识别配置'} · 第{' '}
-            {formatPages(pending.pages)} 页{pending.area ? '（框选区域）' : ''}
+            待继续 ·{' '}
+            {batch.engines.find((candidate) => candidate.name === pending.engine)?.label ?? '请检查识别配置'} · 第{' '}
+            {formatPages(pending.pages)} 页{pending.area ? '（旧版框选任务）' : ''}
           </p>
-          <p>
-            剩余 {pending.pages.length} / {pending.total} 页
+          <p className="text-sm">
+            剩余 {pending.pages.length} / {pending.total} 页。已完成结果会保留。
           </p>
+          {oldRegionJob ? (
+            <p>旧版框选任务不能继续，请放弃剩余任务后重新选择区域。</p>
+          ) : (
+            <button
+              type="button"
+              className="min-h-10 rounded border px-3 py-2"
+              disabled={busy || unavailable}
+              onClick={() => void batch.resume()}
+            >
+              {pending.failed ? '重试失败页' : '继续识别'}
+            </button>
+          )}
           <button
-            className="rounded border p-2"
-            disabled={busy || unavailable}
-            onClick={() => void batch.resume()}
-          >
-            {pending.failed ? '重试失败页' : '继续识别'}
-          </button>
-          <button
-            className="ml-3 underline"
+            type="button"
+            className="min-h-10 rounded border px-3 py-2"
             disabled={busy}
             onClick={() => {
-              if (window.confirm('放弃剩余任务？已完成的识别结果将保留。')) {
-                void batch.discard();
-                setSelecting(false);
-              }
+              if (window.confirm('放弃剩余任务？已完成的识别结果将保留。')) void batch.discard();
             }}
           >
             放弃剩余任务
           </button>
-          {pending.pages[0] !== page && (
-            <button className="underline" onClick={() => jump(pending.pages[0])}>
+          {!pending.pages.includes(page) && (
+            <button type="button" className="min-h-10 underline" onClick={() => jump(pending.pages[0])}>
               查看第 {pending.pages[0]} 页
             </button>
           )}
         </div>
       ) : (
-        <div className="space-y-2">
-          <select
-            aria-label="识别服务"
-            className="w-full border rounded p-2"
-            value={batch.name}
-            disabled={busy}
-            onChange={(e) => batch.setName(e.target.value)}
-          >
-            {engineOptions(batch.engines, batch.name, batch.checking).map((e) => (
-              <option key={e.name} value={e.name} disabled={e.disabled}>
-                {e.label}
-              </option>
-            ))}
-          </select>
-          <p className="text-xs opacity-80">
-            {isRemote(batch.name)
-              ? '仅在你确认后发送所选页面或区域图像，可能产生费用。'
-              : '在云库服务器处理，图像不会发往外部识别服务。'}
-          </p>
-          <div className="flex flex-wrap gap-2 items-center">
-            <button
-              className="rounded border p-2"
-              disabled={busy}
-              aria-pressed={!crop && current}
-              onClick={() => {
-                setRange(String(page));
-                setSelecting(false);
-                batch.setArea(undefined);
-              }}
-            >
-              本页
-            </button>
-            <button
-              className="rounded border p-2"
-              disabled={busy}
-              aria-pressed={!crop && pages.length === total}
-              onClick={() => {
-                setRange('1–' + total);
-                setSelecting(false);
-                batch.setArea(undefined);
-              }}
-            >
-              全书
-            </button>
-            <button
-              className="rounded border p-2"
-              disabled={busy}
-              aria-pressed={crop}
-              onClick={() => {
-                setSelecting(!crop);
-                batch.setArea(undefined);
-              }}
-            >
-              {crop ? '取消框选' : '框选区域'}
-            </button>
+        <button
+          type="button"
+          className="min-h-10 rounded border px-3 py-2"
+          disabled={!canStart}
+          onClick={() => void batch.run(pages, isBatch)}
+        >
+          {mode === 'page'
+            ? machine
+              ? '重新识别本页'
+              : '识别本页'
+            : mode === 'range'
+              ? '识别指定页码'
+              : '识别全书'}
+        </button>
+      )}
+
+      <details
+        className="space-y-2 rounded-xl border p-3"
+        onToggle={(e) => {
+          if (e.currentTarget.open) setOpened(true);
+        }}
+      >
+        <summary className="cursor-pointer font-medium min-h-9">框选提取 · 第 {page} 页</summary>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs opacity-80">
+              独立临时操作，不加入批量任务，不写入识别结果或校正，也不进入索引。
+            </p>
           </div>
-          {crop ? (
-            <>
-              <OcrRegionPicker url={url} page={page} area={area} onChange={batch.setArea} disabled={busy} />
-              {vision && batch.name !== 'vision' && (
-                <button className="underline" disabled={busy} onClick={() => batch.setName('vision')}>
-                  用 AI 临时提取文字或公式
-                </button>
-              )}
-              {aiEnabled && !vision && !batch.checking && (
-                <p className="text-xs">
-                  如需临时提取文字或公式，请先在文字识别设置中配置支持图像的 AI 模型。
-                </p>
-              )}
-            </>
-          ) : (
-            <>
-              <label className="flex items-center gap-2">
-                页码范围
-                <input
-                  className="min-w-0 flex-1 rounded border p-2"
-                  placeholder="1,3–5"
-                  disabled={busy}
-                  value={range}
-                  onChange={(e) => setRange(e.target.value)}
-                />
-              </label>
-              {!pages.length ? (
-                <p role="alert">请输入 1 至 {total} 之间的页码，例如 1,3–5。</p>
-              ) : (
-                <p className="text-xs">已选 {pages.length} 页。批量识别跳过已校正和完整识别的页面。</p>
-              )}
-            </>
-          )}
-          {crop && batch.name === 'vision' ? (
-            area &&
-            vision && (
-              <QuickExtract
-                key={JSON.stringify([area, vision.scope])}
-                area={area}
-                url={url}
-                bookKey={bookKey}
-                sha={sha}
-                engine={vision}
-                allowCopy={allowCopy}
-                busy={busy}
-                setBusy={setBusy}
-                refresh={batch.refresh}
-              />
-            )
-          ) : (
-            <>
-              {saved && current && <p className="text-xs">本页已经校正。机器识别不会覆盖人工校正。</p>}
-              <button
-                className="rounded border px-3 py-2"
-                disabled={busy || !pages.length || !engine || (saved && current)}
-                onClick={() => {
-                  void batch.run(pages).then(() => setSelecting(false));
-                }}
-              >
-                {crop ? '识别框选区域' : current ? (machine ? '重新识别本页' : '识别本页') : '开始识别'}
-              </button>
-            </>
+          {area && (
+            <button
+              type="button"
+              className="min-h-10 underline"
+              disabled={busy}
+              onClick={() => setArea(undefined)}
+            >
+              清空框选
+            </button>
           )}
         </div>
-      )}
+        {opened && (
+          <OcrRegionPicker url={url} page={page} area={area} onChange={setArea} disabled={busy || !!progress} />
+        )}
+        {area && engine && (
+          <QuickExtract
+            key={JSON.stringify([area, engine.name, engine.scope])}
+            area={area}
+            url={url}
+            bookKey={bookKey}
+            sha={sha}
+            engine={engine}
+            allowCopy={allowCopy}
+            aiEnabled={chatEnabled}
+            askAi={askAi}
+            busy={busy || !!progress}
+            setBusy={setBusy}
+            refresh={batch.refresh}
+          />
+        )}
+        {area && !engine && <p role="alert">当前识别服务不可用，无法提取所选区域。</p>}
+      </details>
+
       {!progress && (
-        <div className="flex flex-wrap gap-3 text-xs">
+        <div className="flex flex-wrap gap-3 text-sm">
           {machine && (
-            <button className="underline" disabled={busy} onClick={() => void batch.clear(page)}>
-              清除本页识别结果
+            <button
+              type="button"
+              className="min-h-10 underline"
+              disabled={busy || hasPending}
+              onClick={() => void batch.clear(page)}
+            >
+              清除本页机器识别结果
             </button>
           )}
-          <button className="underline" disabled={busy} onClick={() => void batch.clear()}>
-            清除本书识别结果
+          <button
+            type="button"
+            className="min-h-10 underline"
+            disabled={busy || hasPending}
+            onClick={() => void batch.clear()}
+          >
+            清除全书机器识别结果
           </button>
         </div>
       )}
+      <p className="text-xs opacity-75">清除只移除机器结果。校正、草稿和批注都会保留。</p>
+      {batch.status && <p role="status">{batch.status}</p>}
     </section>
   );
 }

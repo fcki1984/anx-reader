@@ -15,16 +15,33 @@ import numpy as np
 import onnxruntime as ort
 
 
-def models(path):
+def thread_count(raw=1):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError('Invalid thread count') from error
+    if str(value) != str(raw) or value not in (1, 2, 4):
+        raise ValueError('Invalid thread count')
+    return value
+
+
+def session_options(threads=1):
+    threads = thread_count(threads)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.enable_cpu_mem_arena = False
+    return options
+
+
+def models(path, threads=1):
+    options = session_options(threads)
     with open(path, 'rb') as file:
         data = file.read(14915193)
     if len(data) != 14915192 or hashlib.sha256(data).hexdigest() != (
         '971d7d5f223a7a808662229df1ef69893809d8457d834e6373d3854bc1782cbf'
     ):
         raise ValueError('Invalid RapidOCR package')
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = options.inter_op_num_threads = 1
-    options.enable_cpu_mem_arena = False
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for name in ('det', 'rec'):
             graph = archive.read(f'rapidocr_onnxruntime/models/ch_PP-OCRv4_{name}_infer.onnx')
@@ -122,7 +139,10 @@ def read_page(detector, recognizer, image):
 if __name__ == '__main__':
     if len(sys.argv) == 1:  # Runtime probe. No model download.
         sys.exit(0)
-    det, rec = models(sys.argv[1])
+    threads = 1
+    if len(sys.argv) >= 3 and sys.argv[2] != 'read':
+        threads = thread_count(sys.argv[2])
+    det, rec = models(sys.argv[1], threads)
     if len(sys.argv) == 2:  # Verify both graphs before activating an installation.
         sys.exit(0)
     stream = sys.stdin.buffer

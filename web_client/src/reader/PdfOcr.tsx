@@ -1,28 +1,34 @@
-import { useState } from 'react';
+import { type RefObject, useEffect, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { PdfRegionAnchor } from './locators';
+import { readPdfText } from './pdfData';
+import { pdfText } from './pdfText';
+import { ocrText, pdfPageLayers } from './pdfSearch';
+import { PdfReviewDialog } from './PdfReviewDialog';
+import { reviewBatch, reviewSnapshot } from './pdfReview';
 import { useQuery } from '@tanstack/react-query';
-import { api, ApiError, requestJson } from '../api/client';
+import { api, requestJson } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
 import { useReadingDraft } from '../api/useReadingDraft';
 import type { OcrManifest } from './pdfOcrCache';
 import type { OcrBatch } from './pdfOcrBatch';
 import { PdfOcrControls } from './PdfOcrControls';
-import { requestOcr } from './pdfOcrEngines';
-import { OcrCrop, ProofDiff, lineCrop, pageImage } from './PdfOcrRegion';
 
 type Box = [number, number, number, number];
 type OcrLine = { text: string; box: Box; charBoxes?: Box[] };
 export type OcrPage = { lines: OcrLine[]; partial?: boolean };
-type Correction = ReadingDataItem<OcrPage> & { versions?: (OcrPage | null)[] };
+export type Correction = ReadingDataItem<OcrPage> & { versions?: (OcrPage | null)[] };
 type Corrections = { id: string; items: Correction[]; recognition?: OcrManifest };
-import { ocrText } from './pdfSearch';
 export { ocrText };
 
 export function usePdfCorrections(bookKey: string, sha?: string | null) {
   return useQuery({
     queryKey: ['pdf-corrections', bookKey, sha],
-    queryFn: ({ signal }) => requestJson<Corrections>(
-      '/api/pdf/' + encodeURIComponent(bookKey) + '/corrections?sha=' + encodeURIComponent(sha ?? ''), { signal },
-    ),
+    queryFn: ({ signal }) =>
+      requestJson<Corrections>(
+        '/api/pdf/' + encodeURIComponent(bookKey) + '/corrections?sha=' + encodeURIComponent(sha ?? ''),
+        { signal },
+      ),
     retry: false,
     refetchOnMount: 'always',
     gcTime: 0,
@@ -54,6 +60,11 @@ function readDraft(raw: string): { text: string; revision?: string } | null {
 }
 
 interface Props {
+  doc: PDFDocumentProxy;
+  edits: Map<number, Correction>;
+  visiblePages: number[];
+  readingViewport: RefObject<HTMLDivElement | null>;
+  askAi: (text: string, area: PdfRegionAnchor) => void;
   bookKey: string;
   page: number;
   total: number;
@@ -68,157 +79,194 @@ interface Props {
   jump: (page: number) => void;
 }
 
-export function PdfOcr({
-  bookKey,
-  page,
-  total,
-  id,
-  saved,
-  machine,
-  original,
-  refresh,
-  batch,
-  sha,
-  allowCopy,
-  jump,
-}: Props) {
+export function PdfOcr(props: Props) {
+  const { page, visiblePages, doc, edits, batch, original } = props;
+  const [reviewPage, setReviewPage] = useState<number>();
+  const [picked, setPicked] = useState<number>();
+  const target = picked && visiblePages.includes(picked) ? picked : page;
+  const [alternate, setAlternate] = useState<{ page: number; text: string }>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (target === page) return;
+    let active = true;
+    void readPdfText(doc, target)
+      .then((content) => {
+        if (active) setAlternate({ page: target, text: pdfText(content) });
+      })
+      .catch(() => {
+        if (active) setAlternate(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [doc, page, target]);
+  return (
+    <div className="space-y-3 text-sm">
+      {visiblePages.length > 1 && (
+        <div role="group" aria-label="选择原页" className="flex items-center gap-2">
+          {visiblePages.map((p) => (
+            <button
+              className="flex-1 rounded-xl border min-h-11 aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]"
+              key={p}
+              aria-pressed={p === target}
+              disabled={busy || !!batch.progress}
+              onClick={() => setPicked(p)}
+            >
+              第 {p} 页
+            </button>
+          ))}
+        </div>
+      )}
+      <OcrPagePanel
+        key={target}
+        {...props}
+        busy={busy}
+        setBusy={setBusy}
+        page={target}
+        onReview={() => setReviewPage(target)}
+        saved={edits.get(target) ?? (target === page ? props.saved : undefined)}
+        machine={batch.machine[target] ?? (target === page ? props.machine : undefined)}
+        original={target === page ? original : alternate?.page === target ? alternate.text : ''}
+      />
+      {reviewPage && props.sha && (
+        <PdfReviewDialog
+          context={{ ...props, sha: props.sha }}
+          readingViewport={props.readingViewport}
+          readingPage={page}
+          initial={reviewPage}
+          total={props.total}
+          allowCopy={props.allowCopy}
+          refresh={props.refresh}
+          onClose={() => {
+            setReviewPage(undefined);
+            void props.refresh();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function OcrPagePanel(props: Props & { onReview: () => void; busy: boolean; setBusy: (busy: boolean) => void }) {
+  const {
+    bookKey,
+    page,
+    total,
+    id,
+    saved,
+    machine,
+    original,
+    refresh,
+    batch,
+    sha,
+    allowCopy,
+    jump,
+    askAi,
+    busy,
+    setBusy,
+  } = props;
   const key = id + '/' + page;
   const [draft, setDraft, clear] = useReadingDraft('pdf-ocr', bookKey, sha ?? '', key);
+  const old = readDraft(draft);
+  const changed = !!old && old.revision !== saved?.revision;
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const { progress } = batch;
   const source = saved?.data ?? machine;
-  const persisted = readDraft(draft);
-  const changed = persisted != null && persisted.revision !== saved?.revision;
-  const text = persisted?.text ?? (saved || machine?.lines.length ? ocrText(source) : original);
-  const [requestedLine, setLine] = useState(0);
-  const line = Math.min(requestedLine, Math.max(0, (source?.lines.length ?? 1) - 1));
-  const [proposal, setProposal] = useState<{ before: string; after: string; line: number }>();
-  const row = source?.lines[line];
-  const parts = text.split('\n');
-  const vision = batch.engines.find((e) => e.name === 'vision');
-  const located = !!row && row.box[2] > row.box[0] && row.box[3] > row.box[1];
-  const edit = (value: string) => {
-    setDraft(JSON.stringify({ text: value, revision: persisted ? persisted.revision : saved?.revision }));
-    setProposal(undefined);
-    setMessage('');
-  };
-  const changeLine = (index: number) => {
-    setLine(index);
-    setProposal(undefined);
-    setMessage('');
-  };
-  const proofread = async () => {
-    if (!vision || !located || !parts[line]?.trim()) return;
-    if (
-      !window.confirm(
-        '将向 ' +
-          vision.label +
-          ' 发送第 ' +
-          page +
-          ' 页第 ' +
-          (line + 1) +
-          ' 行的图像和该行文字，可能产生费用。继续吗？',
-      )
-    )
-      return;
-    setBusy(true);
-    setMessage('');
-    setProposal(undefined);
-    try {
-      const answer = await requestOcr<OcrPage>(bookKey, page, {
-        engine: 'vision',
-        scope: vision.scope,
-        sha,
-        area: lineCrop(row.box),
-        proofread: parts[line],
-      });
-      const after = answer.lines[0]?.text;
-      if (!after || after === parts[line]) setMessage('未发现需要改动的文字。');
-      else setProposal({ before: text, after, line });
-    } catch (error) {
-      setMessage(error instanceof ApiError ? error.message : '未取得校对建议，请检查 OCR 模型和页面。');
-      void batch.refresh();
-    } finally {
-      setBusy(false);
-    }
+  const active = pdfPageLayers(original, saved?.data, machine, batch.preferOcr);
+  const text = old?.text ?? (source?.partial ? ocrText(source) : active.text);
+  const copyLabel = source?.partial ? '局部文字' : old ? '草稿' : '本页文字';
+  const legacy = !!old || !!saved?.hasConflict;
+  const context = { ...props, sha: sha ?? '' };
+  const permission = (event: { preventDefault: () => void }) => {
+    if (!allowCopy) event.preventDefault();
   };
   const write = async (remove = false) => {
-    if (busy || changed) return;
+    if (busy || changed || !sha) return;
     if (
       saved?.hasConflict &&
       !window.confirm(remove ? '确认舍弃本页所有校正版本并删除？' : '确认以编辑框中的内容合并本页所有版本？')
     )
       return;
-    if (remove && !saved?.hasConflict && !window.confirm('删除本页人工校正？其他设备同步后也会移除。'))
+    if (
+      remove &&
+      !saved?.hasConflict &&
+      !window.confirm('撤销本页人工校正？保留原 PDF 和机器结果，之后可以重新识别。')
+    )
       return;
     setBusy(true);
     setMessage('');
     try {
-      const chosen = saved?.versions?.find((v) => v && ocrText(v) === text) ?? source;
-      if (saved?.hasConflict)
+      if (saved?.hasConflict) {
+        const chosen = saved.versions?.find((v) => v && ocrText(v) === text) ?? source;
         await requestJson('/api/pdf/' + encodeURIComponent(bookKey) + '/resolve/' + page, {
           method: 'POST',
           body: JSON.stringify({ sha, revision: saved.revision, delete: remove, data: correctPage(text, chosen) }),
         });
-      else if (remove) await api.deleteReadingData('corrections', key, saved?.revision);
-      else await api.upsertReadingData('corrections', key, correctPage(text, source), saved?.revision);
+      } else if (remove) {
+        const row = (await reviewSnapshot(context)).get(page);
+        if (row?.dirty || row?.status === 'pending' || row?.status === 'checking')
+          throw Error('请先处理本页校对草稿和待处理建议。');
+        const result = await reviewBatch(context, 'undo', [
+          { page, revision: row?.revision ?? '', source: 'edit:' + saved?.revision },
+        ]);
+        if (!result.pages.includes(page)) throw Error('本页校正已更新，请核对后重试。');
+      } else {
+        // Only a draft created by the old reader reaches this path.
+        await api.upsertReadingData('corrections', key, correctPage(text, source), saved?.revision);
+      }
       clear();
       await refresh();
-      setMessage(remove ? '已删除校正' : '校正已保存');
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : '操作未完成，请联网后重试。');
+      setMessage(remove ? '已撤销本页校正。' : '校正已保存。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '操作未完成，请联网后重试。');
       await refresh();
     } finally {
       setBusy(false);
     }
   };
   return (
-    <div
-      className="space-y-3 text-sm"
-      onCopy={(e) => {
-        if (!allowCopy) e.preventDefault();
-      }}
-      onCut={(e) => {
-        if (!allowCopy) e.preventDefault();
-      }}
-    >
-      <strong>
-        第 {page} 页 · {saved ? '已校正' : machine ? '识别结果' : original ? '原生文本' : '扫描页'}
-        {source?.partial ? '（局部）' : ''}
-      </strong>
-      <p className="text-xs opacity-75">
-        识别结果和人工校正分别保存在云库。整页校正优先用于搜索、朗读和重排。框选内容可单独搜索。
-      </p>
-      {source?.partial && <p className="text-xs">局部识别只补充框选区域，不会代替整页朗读或重排。</p>}
-      {!saved && machine?.lines.length === 0 && (
-        <p className="text-xs">本页未识别出文字。批量识别会跳过此页，可单独重试。</p>
+    <div className="space-y-3" onCopy={permission} onCut={permission}>
+      <div className="flex items-center gap-2 flex-wrap justify-between">
+        <strong>
+          第 {page} 页 ·{' '}
+          {saved ? '已校正' : active.native ? 'PDF 自带文字' : machine?.lines.length ? '识别结果' : '扫描页'}
+          {source?.partial ? '（历史局部）' : ''}
+        </strong>
+        {!legacy && !saved?.data.partial && (
+          <button
+            className="rounded-xl px-3 min-h-11 bg-[var(--anx-primary)] text-[var(--anx-on-primary)]"
+            disabled={!sha || busy || !!batch.progress}
+            onClick={props.onReview}
+          >
+            对照校正
+          </button>
+        )}
+      </div>
+      {source?.partial && (
+        <p>
+          历史局部只在这里保留，不进入整页正文。{saved ? '请先留存需要的文字，撤销局部校正后可重识整页。' : ''}
+        </p>
       )}
-      <PdfOcrControls
-        {...{ batch, page, total, bookKey, sha, allowCopy, busy, setBusy, jump }}
-        saved={!!saved}
-        machine={!!machine}
-      />
-      {batch.status && <p role="status">{batch.status}</p>}
-      {allowCopy && text.trim() && (
-        <button
-          className="underline"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(text);
-              setMessage('已复制本页文字。');
-            } catch {
-              setMessage('复制失败，请从编辑框选择文字后复制。');
-            }
-          }}
-        >
-          复制本页文字
-        </button>
+      {!legacy && !saved && active.native && machine && !machine.partial && ocrText(machine).trim() && (
+        <details>
+          <summary className="cursor-pointer">查看整页识别文字</summary>
+          <pre className="whitespace-pre-wrap max-h-40 overflow-auto">{ocrText(machine)}</pre>
+        </details>
       )}
-      {!allowCopy && <p>此 PDF 不允许复制文字。</p>}
+      {machine && !machine.lines.length && <p>本页未识别出文字，可单独重试。</p>}
+      {original.trim() && (batch.pages?.some((p) => !p.partial && !p.empty) || batch.preferOcr) ? (
+        <label className="flex items-center gap-2 min-h-10">
+          <input
+            type="checkbox"
+            checked={batch.preferOcr}
+            disabled={!!batch.progress || busy}
+            onChange={(e) => void batch.setPreference(e.target.checked)}
+          />
+          本书优先使用识别文字
+        </label>
+      ) : null}
       {saved?.hasConflict && (
         <section className="space-y-2">
-          <p role="alert">本页有多个版本，可选用任一版本再编辑合并。</p>
+          <p role="alert">本页有多个版本，选择一个版本后可继续编辑。</p>
           {saved.versions?.map((version, i) => (
             <div key={i} className="border rounded p-2">
               <pre className="whitespace-pre-wrap break-words max-h-36 overflow-auto">
@@ -226,10 +274,8 @@ export function PdfOcr({
               </pre>
               {version && (
                 <button
-                  className="underline"
-                  onClick={() =>
-                    setDraft(JSON.stringify({ text: ocrText(version), revision: saved.revision }))
-                  }
+                  className="underline min-h-10"
+                  onClick={() => setDraft(JSON.stringify({ text: ocrText(version), revision: saved.revision }))}
                 >
                   选用版本 {i + 1}
                 </button>
@@ -238,145 +284,93 @@ export function PdfOcr({
           ))}
         </section>
       )}
-      <textarea
-        aria-label="PDF 校正文字"
-        value={text}
-        rows={10}
-        disabled={busy}
-        onChange={(e) => edit(e.target.value)}
-        className="block rounded-xl border p-3 w-full leading-relaxed"
-        placeholder="识别本页或手动录入文字"
-      />
-      {row && parts.length !== source?.lines.length && (
-        <p className="text-xs">行数已改变，暂时无法对照原图。保存后这些文字不再关联原有行框。</p>
-      )}
-      {row && parts.length === source?.lines.length && !saved?.hasConflict && !changed && (
-        <section className="rounded-lg border p-3 space-y-2" aria-label="逐行校正">
-          <div className="flex flex-wrap items-center gap-2">
-            <label>
-              校对第{' '}
-              <input
-                type="number"
-                min={1}
-                max={parts.length}
-                value={line + 1}
+      {legacy ? (
+        <>
+          <textarea
+            aria-label="PDF 校正文字"
+            className="block rounded-xl border p-3 w-full leading-relaxed"
+            rows={6}
+            value={text}
+            disabled={busy}
+            onChange={(e) =>
+              setDraft(JSON.stringify({ text: e.target.value, revision: old ? old.revision : saved?.revision }))
+            }
+          />
+          {changed && (
+            <>
+              <p role="alert">本页已有其他修改，请核对后再保存。</p>
+              <pre className="whitespace-pre-wrap">当前版本 · {ocrText(saved?.data) || '已删除'}</pre>
+              <button
+                className="underline min-h-10"
+                onClick={() => setDraft(JSON.stringify({ text, revision: saved?.revision }))}
+              >
+                已核对，继续编辑草稿
+              </button>
+            </>
+          )}
+          <div className="flex gap-3 flex-wrap">
+            {draft && (
+              <button
                 disabled={busy}
-                className="w-16 border rounded p-1"
-                onChange={(e) => {
-                  const i = e.target.valueAsNumber - 1;
-                  if (Number.isInteger(i) && i >= 0 && i < parts.length) changeLine(i);
+                className="underline min-h-10"
+                onClick={() => {
+                  if (window.confirm('放弃本页旧草稿？')) clear();
                 }}
-              />{' '}
-              行
-            </label>
-            <button disabled={busy || line === 0} className="underline" onClick={() => changeLine(line - 1)}>
-              上一行
-            </button>
+              >
+                放弃本页草稿
+              </button>
+            )}
             <button
-              disabled={busy || line + 1 === parts.length}
-              className="underline"
-              onClick={() => changeLine(line + 1)}
+              className="rounded-xl border px-3 min-h-10"
+              disabled={busy || changed || !text.trim()}
+              onClick={() => void write()}
             >
-              下一行
+              {saved?.hasConflict ? '合并校正' : '保存旧草稿'}
             </button>
           </div>
-          {located ? (
-            <>
-              <OcrCrop
-                url={pageImage(bookKey, page, sha)}
-                box={lineCrop(row.box)}
-                alt={'第 ' + (line + 1) + ' 行原图'}
-              />
-              <p className="text-xs">
-                {row.charBoxes?.length === Array.from(parts[line]).length && row.text === parts[line]
-                  ? '已有字符位置，可在原页逐字选择。'
-                  : '字符位置将根据行框估算。'}
-              </p>
-            </>
-          ) : (
-            <p className="text-xs">本行没有原图坐标，可手动修改。</p>
-          )}
-          <label className="block">
-            本行文字
-            <input
-              className="w-full rounded border p-2"
-              disabled={busy}
-              value={parts[line]}
-              onChange={(e) => {
-                const next = [...parts];
-                next[line] = e.target.value;
-                edit(next.join('\n'));
-              }}
-            />
-          </label>
-          {located &&
-            (vision ? (
-              <button
-                className="underline"
-                onClick={() => void proofread()}
-                disabled={busy || !!progress || !parts[line].trim() || parts[line].length > 8192}
-              >
-                AI 校对本行
-              </button>
-            ) : (
-              <p className="text-xs">如需 AI 校对，请在文字识别设置中选择支持图像的模型。</p>
-            ))}
-          {proposal && proposal.before === text && proposal.line === line && (
-            <div className="rounded border p-2 space-y-2">
-              <ProofDiff before={parts[line]} after={proposal.after} />
-              <button
-                className="underline"
-                onClick={() => {
-                  const next = [...parts];
-                  next[line] = proposal.after;
-                  edit(next.join('\n'));
-                }}
-              >
-                采用到草稿
-              </button>
-              <button className="ml-3" onClick={() => setProposal(undefined)}>
-                忽略
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-      {changed && <p role="alert">本页已有其他修改，请核对当前版本和草稿。</p>}
-      {changed && <pre className="whitespace-pre-wrap">当前版本 · {ocrText(saved?.data) || '已删除'}</pre>}
-      {changed && (
-        <button
-          className="underline"
-          onClick={() => setDraft(JSON.stringify({ text, revision: saved?.revision }))}
-        >
-          已核对，继续编辑草稿
-        </button>
-      )}
-      {draft && (
-        <button
-          className="underline"
-          onClick={() => {
-            if (window.confirm('放弃本页草稿并重新读取？')) clear();
-          }}
-        >
-          放弃本页草稿
-        </button>
-      )}
+        </>
+      ) : text.trim() ? (
+        <textarea
+          readOnly
+          aria-label={'PDF ' + copyLabel}
+          className="w-full rounded-xl p-3 bg-[var(--anx-surface-container)] leading-relaxed"
+          value={text}
+          rows={4}
+        />
+      ) : null}
       <div className="flex flex-wrap gap-3">
-        <button
-          className="rounded-xl px-3 py-2"
-          style={{ background: 'var(--anx-primary)', color: 'var(--anx-on-primary)' }}
-          disabled={busy || changed || !text.trim()}
-          onClick={() => void write()}
-        >
-          {saved?.hasConflict ? '合并校正' : '保存校正'}
-        </button>
+        {allowCopy && text.trim() && (
+          <button
+            className="underline min-h-10"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(text);
+                setMessage('已复制' + copyLabel + '。');
+              } catch {
+                setMessage('复制失败，请选择文字后复制。');
+              }
+            }}
+          >
+            复制{copyLabel}
+          </button>
+        )}
+        {!allowCopy && <p>此 PDF 不允许复制文字。</p>}
         {saved && (
-          <button disabled={busy || changed} onClick={() => void write(true)}>
-            删除校正
+          <button
+            className="underline min-h-10"
+            disabled={busy || changed || (!!draft && !saved.hasConflict)}
+            onClick={() => void write(true)}
+          >
+            {saved.hasConflict ? '删除冲突校正' : '撤销本页校正'}
           </button>
         )}
       </div>
       {message && <p role="status">{message}</p>}
+      <PdfOcrControls
+        {...{ batch, page, total, bookKey, sha, allowCopy, busy, setBusy, jump, askAi }}
+        saved={!!saved}
+        machine={!!machine}
+      />
     </div>
   );
 }

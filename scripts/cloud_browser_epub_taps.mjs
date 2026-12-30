@@ -74,32 +74,82 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
     await delay(550);
     assert.equal(await cfi(i), expected, label);
   };
+  const handle = page.locator('[data-epub-main] .reader-toolbar-handle');
+  const pin = async (target = handle) => {
+    if (await target.getAttribute('aria-pressed') !== 'true') await target.click();
+  };
+  const word = async (pt, i = 0) => {
+    await page.mouse.dblclick(pt.x, pt.y, { delay: 50 });
+    await delay(700);
+    const selected = await frame(i).evaluate(f =>
+      f.contentWindow.reader.view.renderer.getContents()[0].doc.getSelection().toString().trim());
+    assert.equal(selected, pt.word, 'browser retains the selected word');
+    assert.equal(await button('复制').count(), 0, 'no selection menu on double-click');
+    assert.equal(await page.evaluate(() => window.copied), undefined, 'no automatic copy');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  };
+  const drag = p => dragChapter(page, p.x - p.width / 2 + 1, p.x + p.width / 2 - 1, p.y);
+  await pin();
   await shot('reader');
   await mouse(main.right);
-  await stayed('right-hand text must not turn');
   await mouse(main.left);
-  await stayed('left-hand text must not turn');
+  await mouse(main.middle);
+  await stayed('body and center cannot turn');
+  assert(await reader.isVisible(), 'center keeps toolbar pinned');
+  await handle.click();
+  await reader.waitFor({ state: 'hidden' });
+  await mouse(main.middle);
+  await stayed('center cannot show the toolbar');
+  assert(!await reader.isVisible());
+  await page.mouse.move(width / 2, 5);
+  await reader.waitFor();
+  await page.mouse.move(width / 2, main.root.y);
+  await reader.waitFor({ state: 'hidden' });
+  assert.equal(await cfi(0), original, 'toolbar does not move the page');
   const { left, right } = main;
-  await page.mouse.dblclick(right.x, right.y);
-  await copy(right.word);
-  await stayed('double-click copies a word');
-  await page.mouse.dblclick(main.middle.x, main.middle.y, { delay: 65 });
-  await copy(main.middle.word);
-  await stayed('center double click');
-  assert(await reader.isVisible(), 'center double click should keep toolbar unchanged');
-  await dragChapter(page, left.x - left.width / 2 + 1, left.x + left.width / 2 - 1, left.y);
+  await word(right);
+  if (width === 1280) {
+    await frame(0).evaluate(f => {
+      const doc = f.contentWindow.reader.view.renderer.getContents()[0].doc;
+      doc.addEventListener('copy', e => {
+        // Observe the browser shortcut without writing the system clipboard.
+        f.copyEvent = doc.getSelection().toString().trim();
+        e.preventDefault();
+      }, { once: true });
+      doc.defaultView.addEventListener('contextmenu', e => {
+        setTimeout(() => { f.contextAllowed = !e.defaultPrevented; }, 0);
+      }, { capture: true, once: true });
+    });
+    await page.keyboard.press('Control+c');
+    assert.equal(await frame(0).evaluate(f => f.copyEvent), right.word, 'browser copy shortcut');
+    await page.mouse.click(right.x, right.y, { button: 'right' });
+    await delay(250);
+    assert.equal(await frame(0).evaluate(f => f.contextAllowed), true, 'native right-click is not cancelled');
+    assert.equal(await button('复制').count(), 0);
+    await page.keyboard.press('Escape');
+    await delay(150);
+    await word(right);
+    console.log(width, 'PASS browser copy shortcut and native right-click');
+  }
+  await mouse(main.link);
+  await delay(250);
+  assert.equal(await page.getByText('打开书中的外部链接？').count(), 0, 'link only dismisses selected text');
+  await mouse(main.left);
+  await word(main.middle);
+  await arrow(page, 0, 'right');
+  await page.mouse.move(width / 2, main.root.y);
+  await stayed('first arrow click dismisses a native selection without turning');
+  await mouse(main.right);
+  await stayed('double-click has no reader action');
+  await drag(left);
   await copy(left.word);
+  await page.evaluate(() => { delete window.copied; });
   await stayed('drag copies a word');
   await mouse(main.link);
   await page.getByText('打开书中的外部链接？').waitFor();
   await button('取消').click();
   await stayed('link prompt');
-  await mouse(point(main, .5));
-  await reader.waitFor({ state: 'hidden' });
-  await mouse(point(main, .5));
-  await reader.waitFor();
-  await stayed('center toggles only the toolbar');
-  await page.mouse.dblclick(left.x, left.y);
+  await drag(left);
   await button('标记').click();
   await page.waitForFunction(() =>
     document.querySelector('iframe').contentWindow.reader.view.renderer.getContents()[0].overlayer.element.childElementCount > 0);
@@ -108,48 +158,54 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
   await mouse(left);
   await button('关闭想法面板').click();
   await stayed('clicking the highlight');
-  await page.mouse.dblclick(right.x, right.y);
+  await drag(right);
   await button('复制').waitFor();
   await mouse(point(main, 1 - 2 / main.width));
   await button('复制').waitFor({ state: 'hidden' });
-  await stayed('a first edge click only dismisses the selection');
+  await stayed('an outside click only dismisses the selection');
   assert.deepEqual(writes, []);
-  console.log(width, 'PASS clicks, double-click, drag, copy, link, toolbar, highlight, dismiss selection, no progress writes');
+  console.log(width, 'PASS body, center, double-click, drag, copy, link, toolbar, highlight, dismiss selection, no progress writes');
 
+  await page.mouse.move(main.width / 2, main.root.y);
+  await page.mouse.move(main.width - 22, main.root.y, { steps: 10 });
+  const shifted = page.locator('[data-epub-main] .reader-page-arrow[data-side="right"][data-visible="true"]');
+  await shifted.waitFor();
+  assert((await shifted.boundingBox()).y > main.root.y, 'the arrow appears without covering the word under the pointer');
   await mouse(point(main, 1 - 2 / main.width));
+  await stayed('empty margin is not a button');
+  await arrow(page, 0, 'right');
   await changed(original);
   const second = await cfi(0);
   const next = await frame(0).evaluate(targets);
   const glyph = next.edge.x - next.edge.width / 2 + 2;
-  assert(glyph > 0 && glyph <= Math.min(56, .06 * width), 'actual text inside left turn strip');
   await page.mouse.click(glyph, next.edge.y);
-  await stayed('mouse on a glyph inside the turn strip', 0, second);
-  await page.mouse.dblclick(glyph, next.edge.y);
-  await copy(next.edge.word);
-  await stayed('double click inside left strip', 0, second);
-  await mouse(point(main, 2 / main.width));
+  await stayed('mouse on a glyph near the edge', 0, second);
+  await word(next.edge);
+  await mouse(next.middle);
+  await stayed('double click near left edge', 0, second);
+  await arrow(page, 0, 'left');
   await changed(second);
   assert.equal(await cfi(0), original);
+  await mouse(main.middle);
   await page.keyboard.press('ArrowRight');
   await changed(original);
   await page.keyboard.press('ArrowLeft');
   await changed(second);
   assert.equal(await cfi(0), original);
-  console.log(width, 'PASS both physical edges, narrow-margin text, keyboard');
+  console.log(width, 'PASS explicit arrows, narrow-margin text, keyboard');
 
   if (width === 390) {
     await page.touchscreen.tap(width / 2, main.root.y);
-    await reader.waitFor({ state: 'hidden' });
-    await page.touchscreen.tap(width / 2, main.root.y);
-    await reader.waitFor();
-    await page.touchscreen.tap(width * .75, main.root.y);
-    await stayed('touch outside the narrower edge');
     await page.touchscreen.tap(width * .88, main.root.y);
+    await stayed('touching text never turns');
+    await handle.tap();
+    await page.getByTitle('下一页 (→)').tap();
     await changed(original);
-    await page.touchscreen.tap(width * .12, main.root.y);
+    await page.getByTitle('上一页 (←)').tap();
     await changed(second);
     assert.equal(await cfi(0), original);
-    console.log(width, 'PASS touch edge taps and body');
+    await handle.tap();
+    console.log(width, 'PASS touch toolbar arrows and body');
     if (page.context().browser().browserType().name() === 'chromium') {
       const session = await page.context().newCDPSession(page);
       const touch = (type, x) => session.send('Input.dispatchTouchEvent', {
@@ -166,30 +222,42 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
     }
   }
 
+  await pin();
   await choose(true);
   const reference = await frame(1).evaluate(targets);
   const here = await cfi(1);
   await mouse(reference.right);
   await stayed('reference text', 1, here);
-  await page.mouse.dblclick(reference.right.x, reference.right.y);
-  await copy(reference.right.word);
-  await stayed('reference double click', 1, here);
-  await page.mouse.click(reference.middle.x, reference.middle.y);
-  await delay(350);
-  await page.mouse.click(reference.middle.x, reference.middle.y, { clickCount: 2 });
-  await copy(reference.middle.word);
-  await stayed('reference center double click', 1, here);
-  assert.equal(await page.getByRole('dialog').count(), 0, 'center double click must not open the TOC');
+  await word(reference.middle, 1);
+  await mouse(reference.right);
+  await stayed('reference center and double click', 1, here);
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no reference TOC on click');
+  const primary = await cfi(0);
+  await arrow(page, 1, 'right');
+  await changed(here, 1);
+  assert.equal(await cfi(0), primary);
+  const refNext = await cfi(1);
   await mouse(reference.middle);
+  await page.keyboard.press('ArrowLeft');
+  await changed(refNext, 1);
+  assert.equal(await cfi(0), primary);
+  assert.equal(await cfi(1), here);
+  await pin(page.locator('[aria-label="参考阅读"] .reader-toolbar-handle'));
+  await click('参考目录');
   await page.getByRole('dialog').getByText('Second').waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
-  const primary = await cfi(0);
-  await mouse(point(reference, 1 - 2 / reference.width));
-  await changed(here, 1);
-  assert.equal(await cfi(0), primary);
   await click('结束并排阅读');
-  console.log(width, 'PASS independent reference pane, text, 350ms double-click, center TOC, edge');
+  console.log(width, 'PASS independent reference pane, text, double-click, explicit TOC, arrow and keyboard');
+}
+
+async function arrow(page, index, side) {
+  const box = await page.locator('iframe').nth(index).boundingBox();
+  await page.mouse.move(box.x + (side === 'left' ? 8 : box.width - 8), box.y + box.height * .70);
+  const selector = index ? '[aria-label="参考阅读"]' : '[data-epub-main]';
+  const arrow = page.locator(selector + ' .reader-page-arrow[data-side="' + side + '"][data-visible="true"]');
+  await arrow.waitFor();
+  await arrow.click();
 }
 
 // EPUB_TAPS=wide exercises the blank margins of the actual rendered chapter,
@@ -222,13 +290,16 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
     assert.equal(box.columns, columns);
     assert(box.right - 2.5 * box.em > 56, 'measurable page turn space beyond previous 56px limit');
     await clickAt(box, box.right - 2.5 * box.em, true);
+    await delay(300);
+    assert.equal(await cfi(i), original, 'wide empty margins do not turn');
+    await arrow(page, i, 'right');
     await waitTurn(i, box.page + 1);
     const after = await cfi(i);
     assert.notEqual(after, original);
     await clickAt(box, box.left - box.em);
     await delay(300);
     assert.equal(await cfi(i), after, 'left buffer');
-    await clickAt(box, 72);
+    await arrow(page, i, 'left');
     await waitTurn(i, box.page);
     assert.equal(await cfi(i), original);
     await clickAt(box, box.right - box.em, true);
@@ -237,6 +308,7 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
     console.log(width, 'PASS', label, JSON.stringify(box));
   };
   const header = page.locator('.anx-reader-header');
+  await page.locator('[data-epub-main] .reader-toolbar-handle').click();
   await exercise(0, 2, 'two columns');
   const first = await cfi(0);
   const layout = await panel();
@@ -245,10 +317,9 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
   await delay(300);
   assert.equal(await cfi(0), first, 'short line should not expand the active area');
   await clickAt(layout, layout.width / 2);
-  await header.waitFor({ state: 'hidden' });
-  await clickAt(layout, layout.width / 2);
-  await header.waitFor();
-  assert.equal(await cfi(0), first, 'the spine toggles the menu');
+  await delay(300);
+  assert(await header.isVisible());
+  assert.equal(await cfi(0), first, 'the spine has no action');
   await shot('spread-margins');
   await click('排版与主题');
   await page.getByText('文字、边距与分栏', { exact: true }).click();
@@ -263,6 +334,7 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
   await shot('single-margins');
   if (width === 3840) {
     await choose(true);
+    await page.locator('[aria-label="参考阅读"] .reader-toolbar-handle').click();
     const main = await cfi(0);
     await exercise(1, 1, 'right reference pane');
     assert.equal(await cfi(0), main, 'turn in reference leaves main untouched');
@@ -297,9 +369,12 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
     assert(await frame(0).evaluate(f => f.contentWindow.reader.view.renderer.scrolled));
     const original = await cfi(0);
     await clickAt(box, 1400, true);
+    await delay(350);
+    assert.equal(await cfi(0), original, 'scrolling margins also stay passive');
+    await arrow(page, 0, 'right');
     await waitTurn(0, box.page + 1);
     assert.notEqual(await cfi(0), original);
-    await clickAt(box, 1400);
+    await arrow(page, 0, 'left');
     await waitTurn(0, box.page);
     assert(await header.isVisible());
     console.log('PASS scrolling margins beyond the old middle third');

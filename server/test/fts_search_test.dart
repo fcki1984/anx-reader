@@ -223,20 +223,25 @@ void main() {
     expect(crop.statusCode, 200, reason: crop.body);
     final native = (await search('中文检索', key: 'p'))['hits'].single;
     expect(native['preview'], isNot(contains('局部红印')));
-    expect((await search('局部红印', key: 'p'))['hits'].single['preview'], '局部红印');
+    expect((await search('局部红印', key: 'p'))['hits'], isEmpty);
+    expect(await app.fts.searchBook('p', '局部红印'), isEmpty);
+    final visible = jsonDecode(
+        (await http.get(url('pdf/p/corrections'), headers: headers)).body);
+    expect(visible['items'].single['data']['lines'].single['text'], '局部红印');
     expect((await search('第三节 局部红印', scope: 'passages', exact: true))['hits'],
         isEmpty);
 
     // Updating the old crop format invalidates only affected PDF editions.
     book('stable', await store('txt', utf8.encode('普通旧书')));
     await app.fts.indexBookIfNeeded('stable');
-    app.db.setMeta('fts_sources_version', '4');
+    app.db.setMeta('fts_sources_version', '5');
     final upgraded = FtsSearchService(db: app.db, blobStore: app.blobStore);
     try {
       expect(upgraded.search(query: '局部红印'), isEmpty);
       expect(upgraded.search(query: '普通旧书').single.bookKey, 'stable');
       await upgraded.indexBookIfNeeded('p');
-      expect(upgraded.search(query: '局部红印').single.preview, '局部红印');
+      expect(upgraded.search(query: '局部红印'), isEmpty);
+      expect(upgraded.search(query: '中文检索').single.locator, 'epubcfi(/6/4)');
     } finally {
       await upgraded.close();
     }
@@ -339,8 +344,8 @@ void main() {
     expect((await gaps())[0]['ranges'], [
       [1, 273, 'empty']
     ]);
-    await put(2, '局部校正也能被关键词检索', partial: true);
-    expect((await search('局部校正'))['hits'].single['locator'], 'epubcfi(/6/4)');
+    await put(2, '局部校正仍可在原记录中查看', partial: true);
+    expect((await search('局部校正'))['hits'], isEmpty);
     expect((await gaps())[0]['ranges'], [
       [1, 1, 'empty'],
       [2, 2, 'partial'],
@@ -764,7 +769,7 @@ void main() {
     expect(upgraded.search(query: 'Голубая бухта').single.preview,
         'Голубая бухта');
     expect((await upgraded.reindexLibrary())['booksProcessed'], 0);
-    expect(app.db.getMeta('fts_sources_version'), '5');
+    expect(app.db.getMeta('fts_sources_version'), '6');
   });
 
   test(

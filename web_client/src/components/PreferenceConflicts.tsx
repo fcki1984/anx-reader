@@ -36,7 +36,7 @@ const labels: Record<string, string> = {
   excerptShareTemplate: '摘录模板', excerptShareFont: '摘录字体',
   excerptShareColorIndex: '摘录颜色', excerptShareBgimgIndex: '摘录背景',
   comicDefaultMode: '漫画阅读方向', comicDefaultLayout: '漫画版式',
-  comicDefaultTrim: '漫画裁边', comicDefaultWidth: '漫画宽度', pdfConfig: 'PDF 阅读设置',
+  comicDefaultTrim: '漫画裁边', comicDefaultWidth: '漫画宽度', comicAutoFlipSeconds: '漫画自动翻页间隔', pdfConfig: 'PDF 阅读设置',
   aiReadingPersona: '伴读角色', aiCustomSystemPrompt: '自定义全局系统指令',
   'localReadingSkill.selectedRole': '自定义角色', ttsRate: '语速', ttsPitch: '音调',
   translationRequirements: '翻译要求', translateFrom: '选文翻译源语言', translateTo: '选文翻译目标语言',

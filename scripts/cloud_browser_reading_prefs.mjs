@@ -1,4 +1,5 @@
 // READER_PREFS=1 node scripts/cloud_browser_epub_reference.mjs
+import { pinPdfToolbar } from './cloud_browser_pdf_tools.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -186,6 +187,9 @@ export async function check({
   );
   const current = await cfi(0);
   await tap(0.12, 0.2);
+  await delay(350);
+  assert.equal(await cfi(0), current, 'custom native tap regions are passive');
+  await click('下一页 (←)');
   await page.waitForFunction(
     (cfi) => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi !== cfi,
     current,
@@ -193,16 +197,18 @@ export async function check({
   await delay(1850);
   assert.equal(writes.length, 1);
   await click('排版与主题');
-  await page.getByText('点击翻页区域', { exact: true }).click();
-  await waitPatch(() => label('点击区域 1').selectOption('0'), { customPageTurnConfig: '0,0,2,1,3,2,2,0,1' });
-  await shot('zones');
-  await waitPatch(() => label('点击翻页区域').selectOption('0'), {
-    pageTurnMode: 'simple',
-    pageTurningType: 0,
-  });
+  assert.equal(await page.getByText('点击翻页区域', { exact: true }).count(), 0);
+  await waitPatch(() => label('交换左右翻页方向').uncheck(), { swapPageTurnArea: false });
+  await shot('direction');
+  await waitPatch(() => label('交换左右翻页方向').check(), { swapPageTurnArea: true });
+  assert.equal(values.customPageTurnConfig, nativeSettings().customPageTurnConfig);
+  assert.equal(values.pageTurnMode, 'custom');
   await button('关闭排版').click();
   const old = await cfi(0);
   await tap(0.025, 0.45);
+  await delay(350);
+  assert.equal(await cfi(0), old);
+  await click('下一页 (←)');
   await page.waitForFunction(
     (cfi) => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi !== cfi,
     old,
@@ -210,28 +216,25 @@ export async function check({
   await delay(1750);
   assert.equal(writes.length, 2);
   console.log(
-    'PASS custom top-left next, saved one cell, preset with swapped previous and next, one write per page',
+    'PASS native zones ignored and preserved, swapped explicit arrows, one write per page',
   );
   await page.goto(origin + '/read/pdf');
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
+  await pinPdfToolbar(page);
   const pdfTap = async (x) => {
     const viewport = await page.locator('[data-pdf-viewport]').boundingBox();
     await page.mouse.click(viewport.x + viewport.width * x, viewport.y + viewport.height * 0.52);
   };
   await delay(950);
-  assert.equal(writes.length, 2);
+  const beforePdf = writes.length;
   await pdfTap(0.5);
-  await page.getByTitle('返回书架').waitFor({ state: 'hidden' });
-  await delay(200);
-  await pdfTap(0.5);
-  await page.getByTitle('返回书架').waitFor();
-  await delay(800);
-  assert.equal(writes.length, 2);
   await pdfTap(0.12);
-  await delay(200);
-  assert(await page.locator('[data-pdf-page="1"] canvas').isVisible());
-  // Stay inside the page past its 16 px gutter, even on a narrow phone.
   await pdfTap(Math.min(0.05, 32 / width));
+  await delay(800);
+  assert.equal(writes.length, beforePdf);
+  assert(await page.locator('[data-pdf-page="1"] canvas').isVisible());
+  assert(await page.getByTitle('返回书架').isVisible());
+  await page.getByTitle('下一页', { exact: true }).click();
   await page.locator('[data-pdf-page="2"] canvas').waitFor();
   await page
     .locator('[data-pdf-offset]')
@@ -253,7 +256,7 @@ export async function check({
   assert.equal(writes.length, 3);
   assert.equal(patches.length, 8);
   console.log(
-    'PASS PDF inherited tap map and annotation defaults, toggling menus and saving a highlight did not cause an additional progress update',
+    'PASS PDF ignored old tap maps and retained annotation defaults without an extra progress update',
   );
   const app = JSON.stringify({
     paper: 'app',

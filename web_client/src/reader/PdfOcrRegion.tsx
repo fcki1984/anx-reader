@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { ApiError, libraryUrl } from '../api/client';
 import type { PdfRegionAnchor } from './locators';
 import { requestOcr, type Engine } from './pdfOcrEngines';
@@ -84,6 +84,9 @@ export function OcrRegionPicker({
   const [failed, setFailed] = useState(false);
   const start = useRef<{ id: number; point: number[] } | null>(null);
   const [box, setBox] = useState<Box>(area ? [area.left, area.top, area.right, area.bottom] : [0, 0, 1, 1]);
+  useEffect(() => {
+    setBox(area ? [area.left, area.top, area.right, area.bottom] : [0, 0, 1, 1]);
+  }, [page, area?.left, area?.top, area?.right, area?.bottom]);
   const move = (e: PointerEvent<HTMLDivElement>) => {
     if (start.current?.id !== e.pointerId || disabled) return;
     const [x, y] = start.current.point;
@@ -186,7 +189,7 @@ export function ProofDiff({ before, after }: { before: string; after: string }) 
     end++;
   const line = (chars: string[], added: boolean) => (
     <p className="whitespace-pre-wrap break-words">
-      {added ? '建议' : '原文'} · {chars.slice(0, start).join('')}
+      {added ? 'AI 建议' : '当前文字'} · {chars.slice(0, start).join('')}
       <mark className={added ? 'bg-emerald-200 text-black' : 'bg-rose-200 text-black'}>
         {chars.slice(start, chars.length - end).join('')}
       </mark>
@@ -208,6 +211,8 @@ export function QuickExtract({
   sha,
   engine,
   allowCopy,
+  aiEnabled,
+  askAi,
   busy,
   setBusy,
   refresh,
@@ -218,6 +223,8 @@ export function QuickExtract({
   sha?: string | null;
   engine: Engine;
   allowCopy: boolean;
+  aiEnabled: boolean;
+  askAi?: (text: string, area: PdfRegionAnchor) => void;
   busy: boolean;
   setBusy: (busy: boolean) => void;
   refresh: () => unknown;
@@ -227,28 +234,27 @@ export function QuickExtract({
   const [preview, setPreview] = useState(false);
   const { left, top, right, bottom, pageNumber } = area;
   const box: Box = [left, top, right, bottom];
-  const extract = async (mode: 'text' | 'formula') => {
-    if (
-      !window.confirm(
-        '将向 ' +
-          engine.label +
-          ' 发送第 ' +
-          pageNumber +
-          ' 页的框选图像，提取' +
-          (mode === 'formula' ? '公式' : '文字') +
-          '，可能产生费用。继续吗？',
-      )
-    )
+  const extract = async (mode?: 'text' | 'formula' | 'table') => {
+    const visualExtract = engine.name === 'vision';
+    if (visualExtract && !mode) return;
+    const remoteWarning = isRemoteEngine(engine.name) ? '可能产生费用。' : '图像只在云库服务器处理。';
+    const action = visualExtract ? '提取' + modeLabel(mode!) : '识别框选区域文字';
+    if (!window.confirm('确认使用 ' + engine.label + action + '（第 ' + pageNumber + ' 页）？' + remoteWarning))
       return;
     setBusy(true);
     setResult('');
     setMessage('正在提取…');
     try {
-      const answer = await requestOcr<{ text: string }>(bookKey, pageNumber, {
-        sha, scope: engine.scope, engine: 'vision', area: box, extract: mode,
+      const answer = await requestOcr<{ text?: string; lines?: Array<{ text: string }> }>(bookKey, pageNumber, {
+        sha,
+        scope: engine.scope,
+        engine: engine.name,
+        area: box,
+        ...(visualExtract && mode ? { extract: mode } : {}),
       });
-      setResult(answer.text);
-      setMessage(mode === 'formula' ? '公式 · LaTeX' : '提取的文字');
+      const text = answer.text ?? answer.lines?.map((line) => line.text).join('\n') ?? '';
+      setResult(text);
+      setMessage(visualExtract ? modeLabel(mode!) + '提取完成' : '框选识别完成');
     } catch (error) {
       setMessage(error instanceof ApiError ? error.message : '提取失败，请检查网络和文字识别模型。');
       void refresh();
@@ -263,25 +269,55 @@ export function QuickExtract({
         <OcrCrop url={url} box={box} alt="将发送的框选区域" />
       </div>
       <div className="flex flex-wrap gap-2">
-        <button
-          className="border rounded p-2"
-          disabled={busy || !preview}
-          onClick={() => void extract('text')}
-        >
-          提取文字
-        </button>
-        <button
-          className="border rounded p-2"
-          disabled={busy || !preview}
-          onClick={() => void extract('formula')}
-        >
-          提取公式
-        </button>
+        {engine.name === 'vision' ? (
+          <>
+            <button
+              type="button"
+              className="min-h-10 rounded border p-2"
+              disabled={busy || !preview}
+              onClick={() => void extract('text')}
+            >
+              提取文字
+            </button>
+            <button
+              type="button"
+              className="min-h-10 rounded border p-2"
+              disabled={busy || !preview}
+              onClick={() => void extract('formula')}
+            >
+              提取公式
+            </button>
+            <button
+              type="button"
+              className="min-h-10 rounded border p-2"
+              disabled={busy || !preview}
+              onClick={() => void extract('table')}
+            >
+              提取表格
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="min-h-10 rounded border p-2"
+            disabled={busy || !preview}
+            onClick={() => void extract()}
+          >
+            识别框选区域
+          </button>
+        )}
       </div>
       {message && <p role="status">{message}</p>}
       {result && (
         <>
-          <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words">{result}</pre>
+          <pre
+            className="max-h-52 overflow-auto whitespace-pre-wrap break-words"
+            onCopy={(event) => {
+              if (!allowCopy) event.preventDefault();
+            }}
+          >
+            {result}
+          </pre>
           {allowCopy && (
             <button
               className="underline"
@@ -297,8 +333,21 @@ export function QuickExtract({
               复制提取结果
             </button>
           )}
+          {allowCopy && aiEnabled && askAi && (
+            <button type="button" className="min-h-10 underline" onClick={() => askAi(result, area)}>
+              带入 AI 对话
+            </button>
+          )}
         </>
       )}
     </div>
   );
+}
+
+function modeLabel(mode: 'text' | 'formula' | 'table') {
+  return mode === 'formula' ? '公式' : mode === 'table' ? '表格' : '文字';
+}
+
+function isRemoteEngine(name: string) {
+  return name === 'vision' || name === 'mineru';
 }

@@ -33,6 +33,8 @@ export interface ReaderStyleConfig extends PageTaps {
   headingFontSize: number;
   paper?: PaletteId | 'app';
   bgimg: string;
+  // Older cloud records have the image pair but no visibility flag.
+  bgimgEnabled?: boolean;
   nightImage?: string;
   // A null version means this library has no matching asset yet.
   // Never send content versions to preferences on other clients.
@@ -94,7 +96,7 @@ export const PAPER_PRESETS: PaperPreset[] = [
   { id: 'sepia', label: '护眼米黄', bg: '#F5ECD7', fg: '#433422' },
   { id: 'green', label: '豆沙青', bg: '#E3EDCD', fg: '#1F3A2C' },
   { id: 'night', label: '深夜', bg: '#161A1D', fg: '#D8DEE4' },
-  { id: 'oled', label: '纯黑', bg: '#040404', fg: '#FEFFEB' },
+  { id: 'oled', label: '纯黑', bg: '#000000', fg: '#FEFFEB' },
 ];
 
 export const HIGHLIGHT_COLORS = [
@@ -153,7 +155,7 @@ export function toFoliateStylePayload(
     writingMode: cfg.writingMode,
     textAlign: cfg.textAlign,
     backgroundImage:
-      image && !opts.eInk && (builtIn || version !== null)
+      image && cfg.bgimgEnabled !== false && !opts.eInk && (builtIn || version !== null)
         ? new URL(background, location.origin).href.replaceAll('(', '%28').replaceAll(')', '%29')
         : 'none',
     bgimgBlur: cfg.bgimgBlur,

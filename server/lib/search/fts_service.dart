@@ -55,6 +55,7 @@ class SearchHit {
     this.coverSha256,
     this.format,
     this.preview,
+    this.pdfRevision,
   });
 
   final String entityType; // book | passage | note | ai_session
@@ -70,6 +71,7 @@ class SearchHit {
   final int sectionTotal;
   final double rank;
   final String? fileSha256, coverSha256, format, preview;
+  final String? pdfRevision;
 
   Map<String, dynamic> toJson() => {
         'entityType': entityType,
@@ -363,10 +365,10 @@ class FtsSearchService {
   // Initialize once, keeping the pending list across restarts and hot backups.
   void _initialize() {
     final version = db.getMeta('fts_sources_version');
-    if (version == '5') return;
-    if (version == '3' || version == '4') {
-      // Only editions with saved crops can contain the old concatenation
-      // of native text and a partial correction. Leave other rows in place.
+    if (version == '6') return;
+    if (version == '3' || version == '4' || version == '5') {
+      // Older versions either concatenated historical crops with the original
+      // or indexed them separately. Neither layer is reading text now.
       final affected = db.db.select(r'''
         SELECT x.id FROM fts_sources x
         WHERE x.kind='passage' AND x.format='pdf' AND EXISTS (
@@ -379,8 +381,8 @@ class FtsSearchService {
         db.db.execute('DELETE FROM fts_book_status WHERE book_key=?', [key]);
         semantics.discardDeletedBook(key);
       }
-      if (version == '4') {
-        db.setMeta('fts_sources_version', '5');
+      if (version != '3') {
+        db.setMeta('fts_sources_version', '6');
         return;
       }
     }
@@ -393,7 +395,7 @@ class FtsSearchService {
         )
       """);
       if (version == '3') {
-        db.setMeta('fts_sources_version', '5');
+        db.setMeta('fts_sources_version', '6');
         return;
       }
     }
@@ -415,7 +417,7 @@ class FtsSearchService {
         )
       ''');
       }
-      db.setMeta('fts_sources_version', '5');
+      db.setMeta('fts_sources_version', '6');
       return;
     }
     db.db.execute('BEGIN IMMEDIATE');
@@ -426,7 +428,7 @@ class FtsSearchService {
         DELETE FROM fts_sources;
       ''');
       _queueAllMetadata();
-      db.setMeta('fts_sources_version', '5');
+      db.setMeta('fts_sources_version', '6');
       db.db.execute('COMMIT');
     } catch (_) {
       db.db.execute('ROLLBACK');
@@ -562,6 +564,9 @@ class FtsSearchService {
   static const _eligible =
       "b.is_deleted=0 AND $_formats AND COALESCE(b.file_sha256,'')!=''";
   final _running = <String, Future<int>>{};
+  final _pendingPdfs = <String>{};
+  Timer? _pdfTimer;
+  Future<void>? _pdfRefresh;
   bool _closed = false;
   Future<Map<String, dynamic>>? _library;
   bool _forcing = false;
@@ -569,16 +574,58 @@ class FtsSearchService {
 
   Future<void> close() async {
     _closed = true;
+    _pdfTimer?.cancel();
+    _pendingPdfs.clear();
+    await _pdfRefresh;
     await semantics.close();
     await _metadata;
     await _library;
     await Future.wait(_running.values);
   }
 
+  /// Notify after a batch is paused or complete, a source switch, or a clear.
+  /// Ordinary page commits just make stale rows invisible via fts_current.
+  /// Only refresh books that already participated in full-text indexing.
+  void refreshPdf(String bookKey) {
+    if (_closed) return;
+    _pendingPdfs.add(bookKey);
+    if (_pdfRefresh != null || _pdfTimer != null) return;
+    _pdfTimer = Timer(const Duration(milliseconds: 250), () {
+      _pdfTimer = null;
+      _pdfRefresh = _refreshPdfs().whenComplete(() {
+        _pdfRefresh = null;
+        if (_pendingPdfs.isNotEmpty) refreshPdf(_pendingPdfs.first);
+      });
+    });
+  }
+
+  Future<void> _refreshPdfs() async {
+    while (!_closed && _pendingPdfs.isNotEmpty) {
+      final key = _pendingPdfs.first;
+      _pendingPdfs.remove(key);
+      try {
+        // A prior extraction may still be parsing the old layer. Wait for
+        // that snapshot to be rejected before starting its replacement.
+        await _running[key];
+        if (_closed) return;
+        if (db.db.select('''
+          SELECT 1 FROM fts_sources x JOIN books b ON b.book_key=x.id
+          WHERE x.kind='passage' AND x.id=? AND b.is_deleted=0
+          AND lower(b.format)='pdf'
+          AND NOT EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=x.id)
+        ''', [key]).isNotEmpty) {
+          await indexBookIfNeeded(key);
+        }
+      } catch (_) {
+        _error = true;
+      }
+    }
+  }
+
   // One batch in flight. Ack only after SQLite has committed it, so a long
   // book never builds a second full copy of the text in either isolate.
-  static Future<_PassageBatch> _produce(String path, String format,
-          Map<int, String> edits, Set<int> partial, SendPort send) =>
+  static Future<_PassageBatch> _produce(
+          String path, String format, PdfReadingText pdf, SendPort send) =>
       Isolate.run(() async {
         final batch = <List<Object>>[];
         final gaps = format == 'pdf' ? _PdfGaps() : null;
@@ -586,8 +633,7 @@ class FtsSearchService {
         await for (final p in BookTextExtractor.passages(
           filePath: path,
           format: format,
-          pdfCorrections: edits,
-          partialPages: partial,
+          pdfText: pdf,
           onLimit: () => limited = true,
           onPdfGap: gaps?.add,
         )) {
@@ -643,10 +689,11 @@ class FtsSearchService {
     if (row == null) return 0;
     final sha = row['file_sha256'] as String, format = row['format'] as String;
     final md5 = row['file_md5'] as String?;
-    final pdf = format == 'pdf' ? PdfCorrections.read(db, md5) : null;
+    final pdf =
+        format == 'pdf' ? PdfReadingText.read(db, bookKey, sha, md5) : null;
     final inbox = ReceivePort();
     final work = _produce(blobStore.absolutePath(row['rel_path']), format,
-        pdf?.pages ?? const {}, pdf?.partialPages ?? const {}, inbox.sendPort);
+        pdf ?? const PdfReadingText(), inbox.sendPort);
     final done = work.then<void>(inbox.sendPort.send,
         onError: (Object _) => inbox.sendPort.send(null));
     int? first, last;
@@ -699,8 +746,7 @@ class FtsSearchService {
             ]);
             // Ranges remain private until the final batch is committed.
             if (batch?.next == null) {
-              if (pdf != null &&
-                  PdfCorrections.read(db, md5).revision != pdf.revision)
+              if (pdf != null && !pdf.current(db, bookKey, sha, md5))
                 return false;
               db.db.execute('''
                 INSERT OR REPLACE INTO fts_book_status(book_key,file_sha256,passage_count,indexed_at_ms)
@@ -854,10 +900,29 @@ class FtsSearchService {
       'pdfGapPages': row['pdf_pages'] ?? 0,
       'totalPassages': row['passages'] ?? 0,
       'lastIndexedAtMs': row['stamp'] ?? 0,
-      'indexing': _library != null || _running.isNotEmpty || _metadata != null,
+      'indexing': _library != null ||
+          _running.isNotEmpty ||
+          _metadata != null ||
+          _pendingPdfs.isNotEmpty ||
+          _pdfRefresh != null,
       'metadataPending': _dirty,
       'indexError': _error,
     };
+  }
+
+  /// OCR writes do not advance the library sync sequence. Check PDF hits
+  /// returned by the ranking isolate against the current source, once per book.
+  bool pdfHitsCurrent(List<SearchHit> hits) {
+    final checked = <String>{};
+    for (final hit in hits) {
+      if (hit.pdfRevision == null || !checked.add(hit.bookKey)) continue;
+      if (db.db.select('''
+        SELECT 1 FROM fts_current
+        WHERE book_key=? AND file_sha256=? AND revision=?
+      ''', [hit.bookKey, hit.fileSha256, hit.pdfRevision]).isEmpty)
+        return false;
+    }
+    return true;
   }
 
   /// Runs a full-library or per-book FTS5 search.
@@ -997,6 +1062,9 @@ class FtsSearchService {
       CASE WHEN EXISTS (SELECT 1 FROM blobs bl WHERE bl.sha256=b.file_sha256)
            THEN b.file_sha256 END AS file_sha256,b.format,
       CASE WHEN entity_type='book' THEN b.cover_sha256 END AS cover_sha256,
+      CASE WHEN entity_type='passage' AND lower(b.format)='pdf' THEN
+        (SELECT x.revision FROM fts_sources x WHERE x.kind='passage' AND x.id=p.book_key)
+      END AS pdf_revision,
       CASE WHEN entity_type='ai_session' THEN title_raw ELSE b.title END AS title_raw,
       CASE WHEN entity_type='ai_session' THEN COALESCE(b.title,'全局伴读') ELSE chapter_raw END AS chapter_raw,
       locator, body_raw, section_index, section_total
@@ -1052,6 +1120,7 @@ class FtsSearchService {
         SearchHit(
           entityType: eType,
           fileSha256: r['file_sha256'],
+          pdfRevision: r['pdf_revision'],
           coverSha256: r['cover_sha256'],
           format: r['format'],
           preview: bodyRaw.length <= 1600 ? bodyRaw : _preview(bodyRaw, query),

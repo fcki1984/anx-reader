@@ -5,9 +5,6 @@ import {
   type ReadingInfo,
   type InfoRow,
   infoLabels,
-  tapActions,
-  tapMap,
-  tapPresets,
 } from './readingPreferences';
 import type { ReaderStyleConfig } from './readerStyle';
 
@@ -123,74 +120,16 @@ export function ReadingInfoSettings({
   cfg: ReaderStyleConfig;
   change: (patch: Partial<ReaderStyleConfig>) => void;
 }) {
-  const custom = cfg.pageTurnMode === 'custom';
-  const actions = tapMap(cfg);
   return (
     <>
-      <details className="space-y-3">
-        <summary className="cursor-pointer py-2 font-medium">点击翻页区域</summary>
-        <p className="text-sm">
-          {!custom && !cfg.pageTurningType && '预设 1 可用鼠标点击左右页边留白翻页，点击中间开关工具栏。'}
-          鼠标点到文字不会翻页。
-        </p>
-        <select
-          aria-label="点击翻页区域"
-          className="rounded-lg border p-2"
-          value={custom ? 'custom' : cfg.pageTurningType}
-          onChange={(e) =>
-            change(
-              e.target.value === 'custom'
-                ? { pageTurnMode: 'custom' }
-                : { pageTurnMode: 'simple', pageTurningType: Number(e.target.value) },
-            )
-          }
-        >
-          {tapPresets.map((_, i) => (
-            <option key={i} value={i}>
-              预设 {i + 1}
-            </option>
-          ))}
-          <option value="custom">自定义</option>
-        </select>
-        {!custom && (
-          <label className="ml-3">
-            <input
-              type="checkbox"
-              checked={cfg.swapPageTurnArea}
-              onChange={(e) => change({ swapPageTurnArea: e.target.checked })}
-            />{' '}
-            交换前后页
-          </label>
-        )}
-        <div className="grid grid-cols-3 gap-1 text-center text-xs">
-          {actions.map((action, i) =>
-            custom ? (
-              <select
-                key={i}
-                aria-label={'点击区域 ' + (i + 1)}
-                className="min-w-0 rounded-lg border py-3"
-                value={action}
-                onChange={(e) => {
-                  const next = [...actions];
-                  next[i] = Number(e.target.value);
-                  change({ customPageTurnConfig: next.join(',') });
-                }}
-              >
-                {tapActions.map((text, n) => (
-                  <option key={n} value={n}>
-                    {text}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="rounded-lg bg-[var(--anx-surface)] py-3" key={i}>
-                {tapActions[action]}
-              </span>
-            ),
-          )}
-        </div>
-        {!actions.includes(3) && <p>当前未设置菜单区域，阅读时可用右上角按钮显示工具栏。</p>}
-      </details>
+      <label className="flex min-h-11 items-center gap-2">
+        <input
+          type="checkbox"
+          checked={cfg.swapPageTurnArea}
+          onChange={(e) => change({ swapPageTurnArea: e.target.checked })}
+        />
+        交换左右翻页方向
+      </label>
       <details className="space-y-3">
         <summary className="cursor-pointer py-2 font-medium">页眉与页脚</summary>
         {sections.map((name) => {

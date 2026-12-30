@@ -28,7 +28,11 @@ export function useReaderBack(...layers: Layer[]) {
       if (field instanceof HTMLTextAreaElement &&
           field.closest(':is([data-reader-overlay="sheet"], [data-reader-discussion])[data-keyboard="true"]')) {
         field.blur();
-      } else close.current?.();
+      } else {
+        const collapse = document.querySelector<HTMLButtonElement>('[data-book-chat-collapse]');
+        if (collapse) collapse.click();
+        else close.current?.();
+      }
     }
   }, []);
 

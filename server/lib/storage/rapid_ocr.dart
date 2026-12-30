@@ -96,8 +96,11 @@ class RapidOcr {
     if (await _package.exists()) await _package.delete();
   }
 
-  Future<List<OcrLine>> recognize(Uint8List ppm) async {
-    final output = await _worker(model: _package, ppm: ppm);
+  Future<List<OcrLine>> recognize(Uint8List ppm, {int threads = 1}) async {
+    if (!const {1, 2, 4}.contains(threads)) {
+      throw ArgumentError.value(threads, 'threads', 'Use 1, 2 or 4.');
+    }
+    final output = await _worker(model: _package, ppm: ppm, threads: threads);
     Rect bounds(List box) => Rect.fromLTRB(box[0], box[1], box[2], box[3]);
     return (jsonDecode(output) as List)
         .map((line) => OcrLine(
@@ -109,7 +112,7 @@ class RapidOcr {
         .toList();
   }
 
-  Future<String> _worker({File? model, Uint8List? ppm}) async {
+  Future<String> _worker({File? model, Uint8List? ppm, int threads = 1}) async {
     final env = Platform.environment;
     final path = p.join(
         p.dirname(env['ANX_LOCAL_WORKER'] ?? 'tool/semantic_search.py'),
@@ -120,6 +123,7 @@ class RapidOcr {
           '-B',
           path,
           if (model != null) model.path,
+          if (ppm != null) '$threads',
           if (ppm != null) 'read',
         ],
         includeParentEnvironment: false,

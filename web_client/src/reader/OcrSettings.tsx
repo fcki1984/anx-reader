@@ -8,7 +8,17 @@ import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 type Model = { version: string; size: number; installed: boolean; valid: boolean; available: boolean };
 const size = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MiB' : Math.ceil(n / 1024) + ' KiB');
 
-export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mineru') => void }) {
+export function OcrSettings({
+  configure,
+  threads = 1,
+  saveThreads,
+  savingThreads = false,
+}: {
+  configure: (service: 'vision' | 'mineru') => void;
+  threads?: 1 | 2 | 4;
+  saveThreads?: (threads: 1 | 2 | 4) => Promise<void>;
+  savingThreads?: boolean;
+}) {
   const { engines, providers } = useOcrEngines(true);
   const aiEnabled = useSceneEnabled('ocr');
   const name = useDefaultEngine();
@@ -97,8 +107,7 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
           模型不可用时不会自动改用远程服务。
         </p>
         <p>
-          AI 文字识别和 MinerU 会在确认后接收所选页面或区域图像，可能产生费用。AI
-          校对还会发送待校对的那一行文字。
+          AI 文字识别和 MinerU 会在确认后接收所选页面或区域图像，可能产生费用。AI 校对会逐页发送 PDF 原页图像和当前文字，保存校正前不改正文。
         </p>
         {providers.isError && (
           <p role="alert">
@@ -125,6 +134,29 @@ export function OcrSettings({ configure }: { configure: (service: 'vision' | 'mi
       <section id="rapidocr" className="anx-panel scroll-mt-20 space-y-3 p-5">
         <h3 className="font-semibold">RapidOCR · 云库本机模型</h3>
         <p>PP-OCRv4 中英文检测与识别，Apache-2.0。模型由当前云库的所有浏览器共用。</p>
+        <label className="flex flex-wrap items-center gap-3">
+          <span>识别线程</span>
+          <select
+            aria-label="RapidOCR 识别线程"
+            className="anx-field w-24"
+            value={threads}
+            disabled={!saveThreads || savingThreads}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              if (next === 1 || next === 2 || next === 4) {
+                void saveThreads?.(next).catch(() => {
+                  setNotice('线程设置保存失败，请检查云库连接后重试。');
+                });
+              }
+            }}
+          >
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="4">4</option>
+          </select>
+          <span>1 核选 1，2–3 核选 2，4 核以上可选 4。</span>
+        </label>
+        <p>同一时间仍处理一页。从下一页起对当前云库的 RapidOCR 生效，不增加远程请求数。</p>
         {state && (
           <>
             <p>

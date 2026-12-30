@@ -13,7 +13,9 @@ import { useSharedPreferences } from '../theme/sharedPreferences';
 import { EpubSelectionMenu } from '../reader/EpubSelectionMenu';
 import { useThoughtActions } from '../reader/useThoughtActions';
 import { useReadingMarks } from '../reader/useReadingMarks';
-import { epubPageTap, tapMap } from '../reader/readingPreferences';
+import { PageArrows } from '../reader/readerChrome';
+import { acceptsPageKey, useEpubNavigation } from '../reader/useEpubNavigation';
+import '../reader/epubNavigation.css';
 import { ReadingInfoBars } from '../reader/ReadingInfo';
 import { toFoliateAnnotations, useEpubAnnotations } from '../reader/useEpubAnnotations';
 import { notePassage, stagePassage, type NoteReference } from '../reader/noteReference';
@@ -272,8 +274,6 @@ function EpubReaderView({
   const [outline, setOutline] = useBookOutline(book);
   const alternateToc = useMemo(() => outline && outlineTree(outline.rows), [outline]);
   const [translationError, setTranslationError] = useState('');
-  const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
-  const chromeVisible = toolbar !== 'hidden';
   const [choosingReference, setChoosingReference] = useState(false);
   const [source, setSource] = useState<{ passage: NoteReference; revision: number }>();
   const [requestedPanel, setSidePanel] = useState<SidePanel>('none');
@@ -315,8 +315,6 @@ function EpubReaderView({
     setSelection(null);
     void bridgeRef.current?.clearSelection();
   };
-  const tapConfig = useRef(styleCfg);
-  tapConfig.current = styleCfg;
   const [thoughtAnchor, setThoughtAnchor] = useState<(ThoughtAnchor & { fromNotes?: boolean }) | null>(null);
   function closePanel() {
     setSidePanel(requestedPanel === 'thought' && thoughtAnchor?.fromNotes ? 'notes' : 'none');
@@ -414,6 +412,15 @@ function EpubReaderView({
   function removeBookmark(note: CloudNote) {
     return saveBookmark(true, () => api.deleteNote(note.noteKey, note.serverSeq, notesRef.current));
   }
+  const nav = useEpubNavigation({
+    bridge: bridgeRef,
+    swap: styleCfg.swapPageTurnArea,
+    locked: !!(!pageReady || showTranslateMenu || bookMenu.dismiss || requestedPanel !== 'none' || choosingReference || showGlossary),
+    blocked: !pageReady || blocked.current || footnote,
+    dismissSelection: selection ? closeSelection : undefined,
+    dismiss: showTranslateMenu ? () => setShowTranslateMenu(false) : undefined,
+  });
+  const { visible: chromeVisible, keyDown, prev, next } = nav;
   const closeLayer = useReaderBack(
     bookMenu.dismiss,
     choosingReference && (() => setChoosingReference(false)),
@@ -436,7 +443,6 @@ function EpubReaderView({
       void bridgeRef.current?.setReadingFocus(false);
     }),
     reference && (() => referenceBack.current?.()),
-    toolbar === 'open' && (() => setToolbar('hidden')),
   );
 
   const replacements = useReaderRules(bookKey);
@@ -605,6 +611,7 @@ function EpubReaderView({
     seekId.current = 0;
     let loaded = false;
     const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameToken, {
+      ...nav.events,
       onOpenBookFile: async () => {
         const result = await opening.take(book, () => openingFont.current);
         const passage = exit.passage;
@@ -667,22 +674,10 @@ function EpubReaderView({
         }
       },
       onSelectionCleared: () => setSelection(null),
-      onClick: (tap) => {
+      onClick: () => {
         if (blocked.current || document.querySelector('dialog[open]')) return;
         setShowTranslateMenu(false);
-        setSelection(null);
-        if (hasSelection.current) {
-          void bridge.clearSelection();
-          return;
-        }
-        const action = epubPageTap(tapConfig.current, tap);
-        if (action === 2) {
-          void bridge.prevPage();
-        } else if (action === 1) {
-          void bridge.nextPage();
-        } else if (action === 3) {
-          setToolbar((v) => v === 'hidden' ? 'open' : 'hidden');
-        }
+        if (hasSelection.current) closeSelection();
       },
       onImageClick: (base64) => {
         setZoom(1);
@@ -722,10 +717,9 @@ function EpubReaderView({
         }));
       },
       onKeyDown: ({ key }) => {
-        if (key !== 'Escape' && (blocked.current || document.querySelector('dialog[open]'))) return;
-        if (key === 'ArrowRight' || key === ' ') void bridge.nextPage();
-        else if (key === 'ArrowLeft') void bridge.prevPage();
-        else if (key === 'Escape') closeLayer();
+        if (key !== 'Escape') keyDown(key);
+        else if (window.history.state?.anxReaderLayer) closeLayer();
+        else nav.hide();
       },
       onFrameError: (failure) => {
         loaded = false;
@@ -754,7 +748,7 @@ function EpubReaderView({
         }
       },
       onParallelMenu: () => {
-        setToolbar((v) => v === 'hidden' ? 'open' : v);
+        nav.show();
         setShowTranslateMenu((v) => !v);
       },
       onParallelReturnTap: () => {
@@ -798,20 +792,14 @@ function EpubReaderView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (blocked.current || document.querySelector('dialog[open]')) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' && e.key === ' ') return;
-      if (e.key === 'ArrowRight' || e.key === ' ') {
-        e.preventDefault();
-        void bridgeRef.current?.nextPage();
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        void bridgeRef.current?.prevPage();
-      }
+      if (!acceptsPageKey(e) || document.querySelector('dialog[open]')) return;
+      if (e.target instanceof Element && e.target !== document.body &&
+          !e.target.closest('[data-epub-main]')) return;
+      if (keyDown(e.key)) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [keyDown]);
 
   const handleHighlightSelection = async (selection: SelectionPayload, hexColor: string, automatic = false) => {
     if (automatic && !notesQuery.isSuccess) throw Error('尚未核对已有笔记');
@@ -880,8 +868,6 @@ function EpubReaderView({
     exit.leave();
   };
   const traverse = (direction: 'back' | 'forward') => void bridgeRef.current?.call(direction);
-  const prev = () => void bridgeRef.current?.prevPage();
-  const next = () => void bridgeRef.current?.nextPage();
   const compare = () => setChoosingReference(true);
   const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
   const tools = {
@@ -907,7 +893,9 @@ function EpubReaderView({
   };
   const { native, onDrafts } = useNativeReader({
     format: 'epub', title: book.title, subtitle: location?.chapterTitle || book.author || '',
-    visible: chromeVisible, busy: savingBookmark,
+    // Only the browser has a collapsible handle. The separate host draws
+    // its own controls and cannot re-open them from the web toolbar.
+    visible: true, busy: savingBookmark,
     progress: location?.percentage ?? book.readingPercentage ?? 0,
     page: location?.chapterCurrentPage ?? 0, pages: location?.chapterTotalPages ?? 0,
     canBack: history.back, canForward: history.forward,
@@ -929,15 +917,18 @@ function EpubReaderView({
       {bookMenu.layer}
       {/* Main Reading Viewport */}
       <div
+        {...nav.rootProps}
+        data-epub-main
         inert={overlay.active}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
         style={{ containerType: 'inline-size' }}
       >
         {/* Chrome floats over the same paginated viewport in both states. */}
-        <div className="absolute inset-x-0 top-0 z-20">
+        <div className="epub-topbar absolute inset-x-0 top-0 z-20">
+          {!native && nav.handle}
           {chromeVisible && !native && (
             <header
-              onClickCapture={selection ? closeSelection : undefined}
+              {...nav.toolbarProps}
               className="anx-reader-header z-20 flex min-h-14 shrink-0 items-center justify-between border-b px-3 backdrop-blur-md"
               style={{
                 backgroundColor: 'var(--anx-surface-container)',
@@ -1226,6 +1217,7 @@ function EpubReaderView({
           {initialFrameUrl && (
             <iframe
               ref={iframeRef}
+              data-epub-controls
               key={reload}
               src={initialFrameUrl}
               onLoad={(event) => {
@@ -1242,14 +1234,8 @@ function EpubReaderView({
           {pageReady && !footnote && (
             <ReadingInfoBars info={styleCfg.readingInfo} location={location} title={book.title} />
           )}
-          {!chromeVisible && !tapMap(styleCfg).includes(3) && (
-            <button
-              type="button"
-              className="absolute right-2 top-1 rounded bg-[var(--anx-surface)] p-2 text-xs"
-              onClick={() => setToolbar('open')}
-            >
-              显示工具栏
-            </button>
+          {pageReady && !native && !footnote && !selection && !showTranslateMenu && (
+            <PageArrows label="页边 · " edge={nav.edge} rtl={nav.rtl} onPrevious={prev} onNext={next} />
           )}
           {selection && (
             <EpubSelectionMenu
@@ -1294,7 +1280,7 @@ function EpubReaderView({
         {/* Bottom Progress & Page Turn Bar */}
         {chromeVisible && !native && (
           <footer
-            onClickCapture={selection ? closeSelection : undefined}
+            {...nav.toolbarProps}
             className="absolute inset-x-0 bottom-0 z-20 flex h-14 items-center gap-3 border-t px-4"
             style={{
               backgroundColor: 'var(--anx-surface-container)',
@@ -1304,18 +1290,18 @@ function EpubReaderView({
           >
             <button
               type="button"
-              onClick={prev}
-              className="flex h-9 w-9 items-center justify-center rounded-full hover:opacity-75"
-              title="上一页 (←)"
+              onClick={nav.rtl ? next : prev}
+              className="flex size-11 shrink-0 items-center justify-center rounded-full hover:opacity-75"
+              title={nav.rtl ? '下一页 (←)' : '上一页 (←)'}
             >
               <ChevronLeft size={20} />
             </button>
             <EpubProgressSlider location={location} initial={book.readingPercentage ?? 0} seek={seek} />
             <button
               type="button"
-              onClick={next}
-              className="flex h-9 w-9 items-center justify-center rounded-full hover:opacity-75"
-              title="下一页 (→)"
+              onClick={nav.rtl ? prev : next}
+              className="flex size-11 shrink-0 items-center justify-center rounded-full hover:opacity-75"
+              title={nav.rtl ? '上一页 (→)' : '下一页 (→)'}
             >
               <ChevronRight size={20} />
             </button>

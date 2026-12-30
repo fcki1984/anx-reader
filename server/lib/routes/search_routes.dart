@@ -100,7 +100,7 @@ class SearchRoutes {
           exact: exact,
           bookKey: bookKey,
           limit: limit);
-      if (fts.db.latestSeq == seq) break;
+      if (fts.db.latestSeq == seq && fts.pdfHitsCurrent(hits)) break;
       if (attempt == 1) return jsonError(409, 'search_changed', '书库正在更新，请重试。');
     }
     return jsonOk({

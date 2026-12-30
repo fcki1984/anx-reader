@@ -72,7 +72,11 @@ try {
   });
   const shot = async (name) => { if (out) await page.screenshot({ path: resolve(out, name + '.png') }); };
   const title = (name) => page.getByTitle(name, { exact: true });
-  const ready = () => page.waitForFunction(() => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi);
+  const handle = page.locator('[data-epub-main] .reader-toolbar-handle');
+  const ready = async () => {
+    await page.waitForFunction(() => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi);
+    if (!process.env.BASELINE_ONLY && await handle.getAttribute('aria-pressed') !== 'true') await handle.click();
+  };
   await page.goto(origin + '/read/main');
   await ready();
   const expected = ['并排阅读', '双语翻译与平行对照', '聚焦阅读', '书内搜索', '书内 AI 对话', '笔记与想法', 'TTS 语音朗读', '排版与主题', '目录与书签', '更多阅读操作'];
@@ -103,8 +107,7 @@ try {
     else if (name === 'TTS 语音朗读') await page.keyboard.press('Escape');
     else if (['书内搜索', '书内 AI 对话', '笔记与想法', '排版与主题', '目录与书签'].includes(name)) await page.keyboard.press('Escape');
     if (!(await title('更多阅读操作').isVisible().catch(() => false))) {
-      const frame = await page.locator('iframe').boundingBox();
-      if (frame) await page.mouse.click(frame.x + frame.width / 2, frame.y + frame.height / 2);
+      await handle.click();
       await title('更多阅读操作').waitFor({ state: 'visible' });
     }
   }
@@ -156,6 +159,7 @@ try {
   await delay(350);
   const narrow = await actions.evaluateAll((items) => items.map((b) => { const r = b.getBoundingClientRect(); return { title: b.title, x: Math.round(r.x), right: Math.round(r.right), y: Math.round(r.y), bottom: Math.round(r.bottom) }; }));
   assert.equal(narrow.length, 10); assert(narrow.every((r) => r.x >= 0 && r.right <= 390));
+  assert(narrow.every(r => r.right - r.x >= 44 && r.bottom - r.y >= 44));
   await shot('05-history-narrow');
   const narrowReaderBox = await page.locator('iframe').boundingBox();
   await title('更多阅读操作').click(); await page.getByRole('dialog', { name: '更多' }).waitFor();

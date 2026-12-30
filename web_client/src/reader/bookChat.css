@@ -1,0 +1,115 @@
+/* The placeholder aside retains its measured size, even in a two-book view.
+   Keeping the conversation below notifications preserves undo and error actions. */
+.anx-book-chat[data-book-chat-expanded] {
+  position: fixed;
+  inset: var(--anx-keyboard-top, 0) 0 auto;
+  z-index: 45;
+  width: 100%;
+  height: var(--anx-keyboard-height, 100dvh);
+  max-width: none;
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  margin: 0;
+  border: 0;
+  background: var(--anx-surface-container);
+  color: var(--anx-on-surface);
+  overscroll-behavior: contain;
+}
+
+.anx-book-chat-heading {
+  --control: 44px;
+  grid-template-columns: var(--control) minmax(0, 1fr) repeat(5, var(--control));
+  padding: 2px 6px;
+}
+[data-reader-overlay='sheet'] .anx-book-chat-heading[data-reader-grip] {
+  position: relative;
+  padding-top: 12px;
+}
+[data-reader-overlay='sheet'] .anx-book-chat-heading[data-reader-grip]::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  inset-inline: 0;
+  margin: auto;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--anx-outline-variant);
+}
+.anx-book-chat-heading > button,
+.anx-book-chat-heading > .anx-chat-menu > summary {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: var(--control);
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.anx-book-chat-heading > button:disabled {
+  opacity: 0.4;
+}
+.anx-book-chat-heading > button:enabled:hover,
+.anx-book-chat-heading > button:focus-visible {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+@container (width < 365px) {
+  .anx-book-chat-heading {
+    --control: 38px;
+    padding-inline: 3px;
+  }
+}
+@container (width < 310px) {
+  .anx-book-chat-heading {
+    --control: 36px;
+  }
+  .anx-book-chat-heading select {
+    padding-inline: 2px;
+  }
+}
+
+.anx-book-chat-divider {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--anx-on-surface-variant);
+}
+.anx-book-chat-divider::before {
+  content: '';
+  border-radius: 6px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.anx-book-chat-divider:is(:hover, :focus-visible, :active) {
+  background: color-mix(in srgb, var(--anx-primary) 14%, transparent);
+  color: var(--anx-primary);
+}
+[data-chat-layout='right'] .anx-book-chat-divider {
+  display: flex;
+  inset: 52px auto 0 0;
+  width: 11px;
+  cursor: col-resize;
+}
+[data-chat-layout='right'] .anx-book-chat-divider::before {
+  width: 3px;
+  height: 48px;
+}
+[data-chat-layout='bottom'] .anx-book-chat-divider {
+  display: flex;
+  inset: 0 0 auto;
+  height: 12px;
+  cursor: row-resize;
+}
+[data-chat-layout='bottom'] .anx-book-chat-divider::before {
+  width: 48px;
+  height: 3px;
+}
+[data-chat-layout='bottom'] .anx-book-chat:not([data-book-chat-expanded]) > .anx-book-chat-heading {
+  padding-top: 12px;
+}

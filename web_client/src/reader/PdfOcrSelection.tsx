@@ -2,9 +2,13 @@ import { useMemo, useRef, useState, type PointerEvent } from 'react';
 import { encodePdfRegionAnchor, type PdfRegionAnchor } from './locators';
 import { rotateBox } from './pdfText';
 import type { OcrPage } from './PdfOcr';
+import { ocrText, pdfMatches } from './pdfSearch';
 
 export function glyphs(pageNumber: number, ocr: OcrPage) {
+  let nextLine = 0;
   return ocr.lines.flatMap(({ text, box: [left, top, right, bottom], charBoxes }, line) => {
+    let offset = nextLine;
+    nextLine += text.length + 1;
     if (right <= left || bottom <= top) return [];
     const letters = Array.from(text);
     const vertical = bottom - top > 2 * (right - left);
@@ -17,7 +21,9 @@ export function glyphs(pageNumber: number, ocr: OcrPage) {
           : vertical
             ? [left, top + (bottom - top) * a, right, top + (bottom - top) * b]
             : [left + (right - left) * a, top, left + (right - left) * b, bottom];
-      return { line, text, box: { pageNumber, left: l, top: t, right: r, bottom: d } };
+      const start = offset;
+      offset += text.length;
+      return { line, text, start, box: { pageNumber, left: l, top: t, right: r, bottom: d } };
     });
   });
 }
@@ -55,6 +61,7 @@ export function PdfOcrSelection({
   selection?: string;
 }) {
   const letters = useMemo(() => glyphs(pageNumber, ocr), [pageNumber, ocr]);
+  const fullText = useMemo(() => ocrText(ocr), [ocr]);
   const [picked, setPicked] = useState<{ start: number; end: number; cfi: string }>();
   const drag = useRef<{
     start: number;
@@ -68,12 +75,12 @@ export function PdfOcrSelection({
   const root = useRef<HTMLDivElement>(null);
   function range(start: number, end: number) {
     const boxes = new Map<number, PdfRegionAnchor>();
-    let text = '';
+    // Use page offsets rather than rejoining only positioned glyphs. A line
+    // without a trustworthy box can still lie inside a multi-line selection.
+    const text = fullText.slice(letters[start].start, letters[end].start + letters[end].text.length);
     for (const glyph of letters.slice(start, end + 1)) {
       const old = boxes.get(glyph.line);
-      if (!old && text) text += '\n';
       boxes.set(glyph.line, old ? bounds(old, glyph.box) : glyph.box);
-      text += glyph.text;
     }
     const marks = [...boxes.values()];
     return { text, marks, anchor: marks.length ? marks.reduce(bounds) : undefined };
@@ -168,7 +175,7 @@ export function PdfOcrSelection({
       {ocr.lines.map(({ text, box: [left, top, right, bottom] }, line) => {
         if (!text.trim() || right <= left || bottom <= top) return null;
         const rect = rotateBox({ pageNumber, left, top, right, bottom }, rotation);
-        const match = query && text.toLowerCase().includes(query.trim().toLowerCase());
+        const match = !pdfMatches(text, query.trim()).next().done;
         return (
           <button
             key={line}

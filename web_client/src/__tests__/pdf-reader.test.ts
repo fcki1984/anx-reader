@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pdfPageLayers } from '../reader/pdfSearch';
+import { emptySearch, pdfPageLayers, readPdfPage, scanPdf } from '../reader/pdfSearch';
 import { correctPage, type OcrPage } from '../reader/PdfOcr';
 import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
 import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
@@ -99,42 +99,107 @@ it('uses provider character boxes and counts Unicode scalars for rotated selecti
   expect(text[3].box.top).toBeCloseTo(0.5);
 });
 
-it('uses one whole page for reading and adds a crop only to the searchable layer', () => {
+it('resolves a single whole page for rendering, reading, copying and searching with no crop offsets', async () => {
   const machine = correctPage('机器识别');
   const fixed = correctPage('江上云影清晰可见');
   const crop = { ...fixed, partial: true };
-  expect(pdfPageLayers('原文', fixed, machine)).toMatchObject({ text: '江上云影清晰可见', search: '江上云影清晰可见' });
-  expect(pdfPageLayers('原文', undefined, machine)).toMatchObject({ text: '原文', search: '原文' });
-  expect(pdfPageLayers('原文', crop, machine)).toMatchObject({ text: '原文', search: '原文\n江上云影清晰可见' });
-  expect(pdfPageLayers('', undefined, machine).text).toBe('机器识别');
-  expect(pdfPageLayers('', crop, machine)).toMatchObject({
-    text: '机器识别', search: '机器识别\n江上云影清晰可见', crop, full: machine,
-  });
-  expect(pdfPageLayers('', crop).text).toBe('');
-  expect(pdfPageLayers('', crop).search).toContain('江上云影');
-  expect(pdfPageLayers('原文', correctPage(' '), machine).text).toBe('原文');
+  const blank = correctPage('  \n ');
+  const sources = [undefined, crop, blank];
+  for (const edit of [...sources, fixed]) {
+    for (const recognized of [...sources, machine]) {
+      for (const prefer of [true, false]) {
+        for (const native of ['原文', '']) {
+          const selected = edit === fixed ? fixed : recognized === machine && (prefer || !native) ? machine : undefined;
+          const expected = {
+            full: selected,
+            native: !selected && !!native,
+            text: selected === fixed ? '江上云影清晰可见' : selected === machine ? '机器识别' : native,
+          };
+          const reads: string[] = [];
+          const result = await readPdfPage(edit, prefer,
+            async () => { reads.push('pdf'); return native; },
+            async () => { reads.push('ocr'); return recognized; });
+          expect(result).toEqual({ ...expected, search: expected.text });
+          expect(pdfPageLayers(native, edit, recognized, prefer)).toEqual(result);
+          if (edit === fixed) expect(reads).toEqual([]);
+          else if (prefer && recognized === machine) expect(reads).toEqual(['ocr']);
+          else if (!prefer && native) expect(reads).toEqual(['pdf']);
+        }
+      }
+    }
+  }
+  expect(pdfPageLayers('原文', undefined, machine).text).toBe('原文');
 });
 
-import { pdfPageTap, pdfTapExcluded } from '../reader/pdfPageTap';
+it('matches only effective text after changing preference and preserves UTF-16 hit geometry', async () => {
+  const fixed = correctPage('😀校正命中');
+  const machine = correctPage('识别命中');
+  const crop = { ...correctPage('局部命中'), partial: true };
+  const scan = async (preference: boolean) => {
+    let output = emptySearch;
+    await scanPdf('命中', 5, async page => (await readPdfPage(
+      page === 1 ? fixed : page === 3 ? crop : undefined, preference,
+      async () => page <= 3 ? '隐藏层命中' : '',
+      async () => page === 3 || page === 5 ? crop : machine,
+    )).text, () => true, value => { output = value; });
+    return output.hits.map(hit => [hit.pageNumber, hit.matchIndex, hit.snippet]);
+  };
+  expect(await scan(true)).toEqual([[1, 4, '😀校正命中'], [2, 2, '识别命中'], [3, 3, '隐藏层命中'], [4, 2, '识别命中']]);
+  expect(await scan(false)).toEqual([[1, 4, '😀校正命中'], [2, 3, '隐藏层命中'], [3, 3, '隐藏层命中'], [4, 2, '识别命中']]);
+  const located = glyphs(1, { lines: [
+    { text: '😀', box: [0, 0, 1, 0.1] },
+    { text: '无定位', box: [0, 0, 0, 0] },
+    { text: '命中', box: [0, 0.8, 1, 1] },
+  ] });
+  expect(located.map(g => g.start)).toEqual([0, 7, 8]);
+});
 
-it('protects selectable text and limits only default page turns to the narrow edges', () => {
-  const tap = (pointer: string, width: number, x: number) => pdfPageTap({}, pointer, width, 800, x, 400);
-  expect(tap('mouse', 1500, 56)).toBe(2);
-  expect(tap('mouse', 1500, 57)).toBe(0);
-  expect(tap('mouse', 1500, 1444)).toBe(1);
-  expect(tap('mouse', 1500, 1443)).toBe(0);
-  expect(tap('mouse', 500, 30)).toBe(2);
-  expect(tap('mouse', 500, 31)).toBe(0);
-  expect(tap('touch', 500, 90)).toBe(2);
-  expect(tap('touch', 500, 91)).toBe(0);
-  expect(tap('touch', 500, 410)).toBe(1);
-  expect(tap('touch', 500, 409)).toBe(0);
-  expect(tap('touch', 500, 250)).toBe(3);
-  expect(pdfPageTap({ pageTurningType: 1 }, 'mouse', 1000, 800, 200, 400)).toBe(2);
-  expect(pdfPageTap({ pageTurnMode: 'custom', customPageTurnConfig: '0,0,0,1,1,1,0,0,0' },
-    'mouse', 1000, 800, 500, 400)).toBe(1);
-  const el = document.createElement('div');
-  el.innerHTML = '<div class="anx-pdf-text-layer"><span>正文</span></div><button>识别行</button><a>链接</a><canvas></canvas>';
-  for (const selector of ['span', 'button', 'a']) expect(pdfTapExcluded(el.querySelector(selector))).toBe(true);
-  expect(pdfTapExcluded(el.querySelector('canvas'))).toBe(false);
+it('reports a failed preferred text fetch instead of silently indexing the superseded layer', async () => {
+  const failed = async () => { throw Error('failed to fetch'); };
+  await expect(readPdfPage(undefined, true, async () => '旧原文', failed)).rejects.toThrow('failed to fetch');
+  expect((await readPdfPage(undefined, false, async () => '原文', failed)).text).toBe('原文');
+});
+
+import { pdfStep, pdfShortcutBlocked, pdfArrowPosition } from '../reader/pdfPageTap';
+
+it('places arrows beside the outermost clipped page or in footer clearance, never in the gutter', () => {
+  expect(pdfArrowPosition(1440, 360, 1080)).toEqual({ footer: false, inset: 306 });
+  expect(pdfArrowPosition(1440, 110, 1354)).toEqual({ footer: false, inset: 32 });
+  expect(pdfArrowPosition(440, 48, 392)).toEqual({ footer: false, inset: 2 });
+  expect(pdfArrowPosition(440, 48, 393).footer).toBe(true);
+  expect(pdfArrowPosition(320, 16, 304).footer).toBe(true);
+  expect(pdfArrowPosition(320, -200, 604).footer).toBe(true);
+});
+
+it('steps from either member to the next spread, clamping at the first and last groups', () => {
+  for (const [cover, groups] of [
+    [true, [[1], [2, 3], [4, 5], [6]]],
+    [false, [[1, 2], [3, 4], [5, 6]]],
+  ] as const) {
+    groups.forEach((group, i) => {
+      for (const page of group) {
+        expect(pdfStep(page, 6, 1, true, cover)).toBe(groups[i + 1]?.[0] ?? page);
+        expect(pdfStep(page, 6, -1, true, cover)).toBe(groups[i - 1]?.[0] ?? page);
+      }
+    });
+  }
+  expect(pdfStep(4, 5, 1, true, true)).toBe(4);
+  expect(pdfStep(3, 5, 1, false, false)).toBe(4);
+});
+
+it('defers PDF shortcuts to dialogs, editors, panel controls and already handled keys', () => {
+  const target = document.createElement('div');
+  target.innerHTML = '<div class="anx-pdf-panel"><button>工具</button></div><div contenteditable="true"><span>输入</span></div><input type="range"><canvas></canvas>';
+  for (const selector of ['button', 'span', 'input', 'canvas']) {
+    const event = new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true });
+    target.querySelector(selector)!.dispatchEvent(event);
+    expect(pdfShortcutBlocked(event)).toBe(selector !== 'canvas');
+    event.preventDefault();
+    expect(pdfShortcutBlocked(event)).toBe(true);
+  }
+  const dialog = document.createElement('dialog');
+  dialog.open = true;
+  document.body.append(dialog);
+  try { expect(pdfShortcutBlocked(new KeyboardEvent('keydown'))).toBe(true); }
+  finally { dialog.remove(); }
 });

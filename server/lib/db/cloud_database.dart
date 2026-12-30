@@ -164,6 +164,13 @@ class CloudDatabase {
     for (final sql in cloudSchemaStatements) {
       db.execute(sql);
     }
+    final ocrColumns = db.select('PRAGMA table_info(pdf_ocr_work)');
+    if (!ocrColumns.any((c) => c['name'] == 'prefer_ocr')) {
+      db.execute('ALTER TABLE pdf_ocr_work ADD COLUMN prefer_ocr INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!ocrColumns.any((c) => c['name'] == 'text_revision')) {
+      db.execute("ALTER TABLE pdf_ocr_work ADD COLUMN text_revision TEXT NOT NULL DEFAULT ''");
+    }
     if (!db.select('PRAGMA table_info(books)').any((c) => c['name'] == 'last_read_at_iso')) {
       db.execute('ALTER TABLE books ADD COLUMN last_read_at_iso TEXT');
     }
@@ -184,6 +191,11 @@ class CloudDatabase {
       'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
       ['latest_seq', '0'],
     );
+
+    if (getMeta('fts_sources_version') != '6') {
+      db.execute('DROP VIEW IF EXISTS fts_current');
+    }
+    db.execute(ftsCurrentView);
 
     // A snapshot can be restored multiple times to the same URL. Mint an
     // incarnation at first open, not only when the snapshot was created.

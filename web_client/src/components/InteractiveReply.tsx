@@ -9,15 +9,17 @@ const action =
   'min-h-10 rounded-full border border-[var(--anx-outline-variant)] px-3 py-2 text-sm enabled:cursor-pointer disabled:opacity-45 enabled:hover:bg-black/5';
 const actions = 'mt-2 flex flex-wrap items-center gap-2';
 
-export function InteractiveReply({ message, onPick, onCite }: Controls & { message: AiChatMessage }) {
+export function InteractiveReply({
+  message, onPick, onCite, book,
+}: Controls & { message: AiChatMessage; book?: boolean }) {
   const interactive = message.role === 'assistant' && !message.interruption;
   const blocks = useMemo(
     () => (interactive ? replyBlocks(message.content) : []),
     [interactive, message.content],
   );
-  if (!interactive) return <ReadingMarkdown text={message.content} />;
+  if (!interactive) return <ReadingMarkdown text={message.content} book={book} />;
   return blocks.map((block, i) => {
-    if (block.kind === 'markdown') return <ReadingMarkdown key={i} text={block.text} />;
+    if (block.kind === 'markdown') return <ReadingMarkdown key={i} text={block.text} book={book} />;
     if (block.kind === 'text')
       return (
         <div key={i} className="whitespace-pre-wrap">

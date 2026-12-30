@@ -77,7 +77,8 @@ export async function requestOcr<T>(
     engine: string;
     scope: string;
     area?: number[];
-    extract?: 'text' | 'formula';
+    extract?: 'text' | 'formula' | 'table';
+    proofPage?: { source: string; revision: string; base?: string; boxes?: number[][]; single: boolean };
     proofread?: string;
     revision?: string;
   },

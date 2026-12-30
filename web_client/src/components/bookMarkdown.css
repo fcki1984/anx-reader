@@ -1,0 +1,49 @@
+.anx-book-block {
+  margin-block: 0.4em;
+  min-width: 0;
+  max-width: 100%;
+}
+.anx-book-block-scroll {
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  min-height: 0;
+  max-width: 100%;
+  font-family: var(--font-mono, monospace);
+  font-variant-ligatures: none;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.anx-book-block-scroll > :is(pre, table) {
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  font: inherit;
+  font-variant-ligatures: none;
+}
+.anx-book-block-scroll > table {
+  display: table;
+  border-collapse: collapse;
+}
+.anx-book-block-scroll > table :is(td, th) {
+  padding: 0.3em 0.6em;
+}
+.anx-book-block-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: var(--anx-surface);
+  color: var(--anx-on-surface);
+  font: inherit;
+  overflow: hidden;
+}
+.anx-book-block-dialog > .anx-book-block-scroll {
+  flex: 1;
+  overscroll-behavior: contain;
+}

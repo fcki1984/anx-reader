@@ -4,6 +4,7 @@ import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:crypto/crypto.dart';
 
 import '../db/cloud_database.dart';
+import '../db/schema.dart';
 
 /// Mirrors PdfOcrSession.open(fileMd5) and OcrStore's per-page file names.
 /// Only human edits are shared. Do not mix machine caches into reading data.
@@ -61,5 +62,90 @@ class PdfCorrections {
     }
     result.revision = 'pdf-v2:$seq';
     return result;
+  }
+}
+
+/// One immutable snapshot of the reading layers for a particular PDF edition.
+/// Keep the public correction record (including legacy crops and conflicts)
+/// intact. Only nonempty whole-page text can become the page's body.
+class PdfReadingText {
+  const PdfReadingText({
+    this.id = '',
+    this.revision = '',
+    this.corrections = const {},
+    this.partialPages = const {},
+    this.machine = const {},
+    this.preferOcr = false,
+  });
+
+  final String id, revision;
+  final Map<int, String> corrections, machine;
+  final Set<int> partialPages;
+  final bool preferOcr;
+
+  String page(int number, String original) {
+    final corrected = corrections[number]?.trim();
+    if (!partialPages.contains(number) &&
+        corrected != null &&
+        corrected.isNotEmpty) {
+      return corrected;
+    }
+    final native = original.trim();
+    final ocr = machine[number]?.trim();
+    if ((preferOcr || native.isEmpty) && ocr != null && ocr.isNotEmpty) {
+      return ocr;
+    }
+    return native;
+  }
+
+  // Use exactly the expression checked by fts_current, including tombstones.
+  static const _state = '''
+    SELECT $pdfReadingRevisionSql AS revision,w.prefer_ocr
+    FROM books b CROSS JOIN (SELECT ? AS ocr_id) x
+    $pdfReadingJoinSql
+    WHERE b.book_key=? AND b.file_sha256=? AND b.file_md5 IS ?
+      AND lower(b.format)='pdf' AND b.is_deleted=0
+  ''';
+
+  bool current(CloudDatabase db, String key, String sha, String? md5) =>
+      db.db.select(_state, [id, key, sha, md5]).firstOrNull?['revision'] ==
+      revision;
+
+  static PdfReadingText read(
+      CloudDatabase db, String key, String sha, String? md5) {
+    final edits = PdfCorrections.read(db, md5);
+    final state = db.db.select(_state, [edits.id, key, sha, md5]).single;
+    final machine = <int, String>{};
+    if (state['prefer_ocr'] != null) {
+      // Discard line geometry as each page is read. A long scan shouldn't
+      // materialize the whole JSON archive in memory just to get its text.
+      final stmt = db.db.prepare('''
+        SELECT page,data_json FROM pdf_ocr_pages
+        WHERE book_key=? AND file_sha256=? AND partial=0
+      ''');
+      try {
+        final rows = stmt.selectCursor([key, sha]);
+        while (rows.moveNext()) {
+          final row = rows.current;
+          final page = row['page'] as int;
+          final data = jsonDecode(row['data_json'] as String) as Map;
+          if (data['partial'] == true) continue;
+          final lines = data['lines'] as List;
+          final text =
+              lines.map((line) => line['text'] as String).join('\n').trim();
+          if (text.isNotEmpty) machine[page] = text;
+        }
+      } finally {
+        stmt.dispose();
+      }
+    }
+    return PdfReadingText(
+      id: edits.id,
+      revision: state['revision'] as String,
+      corrections: edits.pages,
+      partialPages: edits.partialPages,
+      machine: machine,
+      preferOcr: state['prefer_ocr'] == 1,
+    );
   }
 }

@@ -186,6 +186,11 @@ try {
   assert.deepEqual(Object.keys(JSON.parse(values.font)), ['name']);
   assert.match(JSON.parse(values.bgimg).nightPath, /^[a-f0-9]{64}$/);
   const book = url + '/read/' + encodeURIComponent(key);
+  if (process.env.EPUB_PAPER === '1') {
+    const { checkPaper } = await import('./cloud_browser_epub_paper.mjs');
+    await checkPaper({ page, login: async () => (page = await login()), book, values, writes, images, out, submit });
+    assert.deepEqual(errors, []);
+  } else {
   await page.goto(book);
   const observe = async (p) =>
     p.evaluate(() => {
@@ -582,6 +587,7 @@ try {
   assert.deepEqual(await progress(), formal);
   assert.deepEqual(errors, []);
   console.log('PASS another browser reopens the reference on chapter two, independently of formal reading progress');
+  }
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error((await page.locator('body').innerText()).slice(-1800), errors);

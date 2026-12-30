@@ -8,6 +8,7 @@ import { useChatModel } from '../api/chatModel';
 import { ChatSessionList, SessionExports } from '../components/ChatSessionList';
 import { ReferenceDialog } from './ReferenceDialog';
 import { useChatDisplay } from '../components/ChatDisplay';
+import { BookChatControls, BookChatDivider } from './BookChatControls';
 import { useChatScroll } from '../components/useChatScroll';
 import { SaveReplyNote } from '../components/SaveReplyNote';
 import { TurnActions, type Resend } from '../components/TurnActions';
@@ -193,6 +194,7 @@ function BookConversation({
     }
   }
   const display = useChatDisplay();
+  const [expanded, setExpanded] = useState(false);
 
   const role = useSessionRole(current, applySessionUpdate, (before) => {
     if (openSession.current === before.id && revision.current === before.revision) setReady(false);
@@ -625,7 +627,16 @@ function BookConversation({
   };
 
   return (
-    <div className="anx-book-chat @container flex h-full min-h-0 flex-col overflow-y-auto">
+    <div
+      data-book-chat-expanded={expanded || undefined}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '].includes(event.key))
+          event.stopPropagation();
+      }}
+      className="anx-book-chat @container relative flex h-full min-h-0 flex-col overflow-y-auto"
+    >
+      {!expanded && <BookChatDivider display={display} />}
       {preview && (
         <CitationPreview
           citation={preview.citation}
@@ -681,9 +692,9 @@ function BookConversation({
         </ReferenceDialog>
       )}
       <div
-        data-reader-grip
+        data-reader-grip={expanded ? undefined : true}
         style={{ borderColor: 'var(--anx-outline-variant)' }}
-        className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-1 border-b px-2 py-1"
+        className="anx-book-chat-heading grid shrink-0 items-center border-b"
       >
         <button
           type="button"
@@ -775,6 +786,7 @@ function BookConversation({
         ) : (
           <span />
         )}
+        <BookChatControls display={display} expanded={expanded} setExpanded={setExpanded} />
         <button
           type="button"
           aria-label="关闭书内 AI 对话"
@@ -785,6 +797,9 @@ function BookConversation({
         </button>
       </div>
 
+      {display.failed && (
+        <small role="alert" className="px-3">未能保存显示设置，请重新连接云库后核对。</small>
+      )}
       <RecalledTurns sessionId={sessionId} messages={displayedMessages} />
       {notice && (
         <small className="block px-4 py-1" role="status">

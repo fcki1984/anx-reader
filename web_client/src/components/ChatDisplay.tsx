@@ -7,7 +7,7 @@ type Display = {
   sessions: 'adaptive' | 'side' | 'single';
   mode: 'adaptive' | 'popup' | 'split';
   edge: 'right' | 'bottom';
-  width: number;
+  width?: number;
   height: number;
 };
 const defaults: Display = {
@@ -15,28 +15,32 @@ const defaults: Display = {
   sessions: 'adaptive',
   mode: 'adaptive',
   edge: 'right',
-  width: 320,
   height: 400,
 };
 const changed = 'anx:chat-display';
 const key = () => libraryStorageKey('chat.display');
-function load(): Display {
+function saved(): Partial<Display> {
   try {
-    const raw = JSON.parse(cloudState.getItem(key()) ?? 'null');
-    if (!raw) return defaults;
-    const valid = (value: number, min: number, max: number) =>
-      Number.isInteger(value) && value >= min && value <= max;
-    return {
-      font: valid(raw.font, 10, 24) ? raw.font : defaults.font,
-      width: valid(raw.width, 280, 800) ? raw.width : defaults.width,
-      height: valid(raw.height, 320, 800) ? raw.height : defaults.height,
-      sessions: ['side', 'single'].includes(raw.sessions) ? raw.sessions : 'adaptive',
-      mode: ['popup', 'split'].includes(raw.mode) ? raw.mode : 'adaptive',
-      edge: raw.edge === 'bottom' ? 'bottom' : 'right',
-    };
+    const value = JSON.parse(cloudState.getItem(key()) ?? 'null');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {
-    return defaults;
+    /* An invalid old setting can be replaced by a new choice. */
   }
+  return {};
+}
+function load(): Display {
+  const raw = saved();
+  const valid = (value: number | undefined, min: number, max: number): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+  return {
+    font: valid(raw.font, 10, 24) ? raw.font : defaults.font,
+    // Older records lack an auto flag. Keep every saved width, including 320.
+    width: valid(raw.width, 280, 800) ? raw.width : undefined,
+    height: valid(raw.height, 320, 800) ? raw.height : defaults.height,
+    sessions: raw.sessions === 'side' || raw.sessions === 'single' ? raw.sessions : 'adaptive',
+    mode: raw.mode === 'popup' || raw.mode === 'split' ? raw.mode : 'adaptive',
+    edge: raw.edge === 'bottom' ? 'bottom' : 'right',
+  };
 }
 
 export function useChatDisplay() {
@@ -44,7 +48,8 @@ export function useChatDisplay() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const refresh = (event: Event) => {
-      if (event.type === changed || (event as CustomEvent<string[]>).detail.includes(key())) setValues(load());
+      if (event.type === changed || (event as CustomEvent<string[]>).detail.includes(key()))
+        setValues(load());
     };
     window.addEventListener(changed, refresh);
     window.addEventListener('anx:cloud-state', refresh);
@@ -54,7 +59,9 @@ export function useChatDisplay() {
     };
   }, []);
   const update = (patch: Partial<Display>) => {
-    const next = { ...load(), ...patch };
+    // Send only intentional fields. Two profiles can choose a first font and
+    // a first width concurrently without overwriting each other's defaults.
+    const next = { ...saved(), ...patch };
     try {
       cloudState.setItem(key(), JSON.stringify(next));
       setFailed(false);
@@ -66,13 +73,24 @@ export function useChatDisplay() {
   return { values, update, failed };
 }
 
+// The setting records a deliberate size, never a clamped value from another screen.
+export function automaticChatWidth(screen: number) {
+  return Math.max(280, Math.min(800, Math.round(screen / 30) * 10));
+}
+
 function BookLayout({ display }: { display: ReturnType<typeof useChatDisplay> }) {
   const { values: v, update } = display;
+  const [suggested, setSuggested] = useState(() => automaticChatWidth(innerWidth));
+  useEffect(() => {
+    const resize = () => setSuggested(automaticChatWidth(innerWidth));
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   const slider = (field: 'width' | 'height', label: string, min: number, max: number) => (
     <label className="block">
       <span className="flex items-center justify-between">
         {label}
-        <output>{v[field]} px</output>
+        <output>{v[field] === undefined ? '自动' : v[field] + ' px'}</output>
       </span>
       <input
         className="mt-2 w-full"
@@ -81,7 +99,7 @@ function BookLayout({ display }: { display: ReturnType<typeof useChatDisplay> })
         max={max}
         step={10}
         aria-label={label}
-        value={v[field]}
+        value={v[field] ?? suggested}
         onChange={(e) => update({ [field]: Number(e.target.value) })}
       />
     </label>
@@ -115,12 +133,28 @@ function BookLayout({ display }: { display: ReturnType<typeof useChatDisplay> })
               <option value="bottom">底部</option>
             </select>
           </label>
-          {v.edge === 'bottom'
-            ? slider('height', '分屏高度', 320, 800)
-            : slider('width', '分屏宽度', 280, 800)}
+          {v.edge === 'bottom' ? (
+            slider('height', '分屏高度', 320, 800)
+          ) : (
+            <div className="space-y-2">
+              {slider('width', '分屏宽度', 280, 800)}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>自动宽度约为屏幕的三分之一，范围为 280 至 800 px。</span>
+                {v.width !== undefined && (
+                  <button
+                    type="button"
+                    className="min-h-10 rounded-full border border-[var(--anx-outline-variant)] px-3"
+                    onClick={() => update({ width: undefined })}
+                  >
+                    恢复自动宽度
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
-      <p>自适应模式在窄屏时弹出对话。分屏会按屏幕大小缩放，空间不足或同时打开参考书时自动改为弹出。</p>
+      <p>分屏时可拖动分隔线。空间不足或同时打开参考书时自动弹出，可在对话顶部展开至全屏。</p>
     </>
   );
 }
@@ -209,12 +243,13 @@ export function useReaderChatLayout(active: boolean, reference = false) {
           position: 'relative',
           inset: 'auto',
           width: '100%',
-          height: 'min(' + v.height + 'px, 60%, 100% - 260px)',
+          height: 'min(var(--anx-chat-size, ' + v.height + 'px), 60%, 100% - 260px)',
         }
       : {
           position: 'relative',
           inset: 'auto',
-          width: 'min(' + v.width + 'px, 65%, 100% - 320px)',
+          width:
+            'min(var(--anx-chat-size, ' + (v.width ?? automaticChatWidth(width)) + 'px), 65%, 100% - 320px)',
           height: '100%',
         };
   return {

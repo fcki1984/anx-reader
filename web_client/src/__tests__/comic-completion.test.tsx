@@ -25,6 +25,7 @@ afterEach(() => {
   resetCloudState();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   localStorage.clear();
 });
 
@@ -85,7 +86,9 @@ it('only the two displayed scans finish the final pair, not a loaded preload', a
     expect(shelfPercent({ ...book, ...saved })).toBe(100);
     expect(host.textContent).toContain('4–5 / 5 · 100%');
     await act(async () => { host.querySelector<HTMLButtonElement>('[title="上一页"]')!.click(); });
+    await load(image(2, true));
     await load(image(3));
+    await load(image(2));
     expect(save.mock.calls.at(-1)?.[1].lastReadPosition).toBe('cbz:1:3:5:0');
   } finally {
     await close();
@@ -233,7 +236,7 @@ it('stores only display preferences for the exact edition, without cloning defau
   const first = await reader(1);
   try {
     await act(async () => first.host.querySelector<HTMLButtonElement>('[title="漫画阅读设置"]')!.click());
-    const select = first.host.querySelector('select')!;
+    const select = first.host.querySelector<HTMLSelectElement>('select:not([aria-label="漫画自动翻页间隔"])')!;
     expect(select.value).toBe('contain');
     await act(async () => {
       select.value = 'width';
@@ -254,18 +257,126 @@ it('stores only display preferences for the exact edition, without cloning defau
     await fresh.load(fresh.image(1), 300);
     expect(fresh.host.textContent).toContain('前半页');
     await act(async () => fresh.host.querySelector<HTMLButtonElement>('[title="漫画阅读设置"]')!.click());
-    expect(fresh.host.querySelector('select')!.value).toBe('width');
+    expect(fresh.host.querySelector<HTMLSelectElement>('select:not([aria-label="漫画自动翻页间隔"])')!.value).toBe('width');
     act(() => {
       cloudState.setItem(key, JSON.stringify({ fit: 'height' }));
       window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [key] }));
     });
-    expect(fresh.host.querySelector('select')!.value).toBe('height');
+    expect(fresh.host.querySelector<HTMLSelectElement>('select:not([aria-label="漫画自动翻页间隔"])')!.value).toBe('height');
     await act(async () => {
       [...fresh.host.querySelectorAll('button')].find((b) => b.textContent === '恢复书库默认设置')!.click();
     });
     expect(cloudState.getItem(key)).toBeNull();
     expect(savePreference).toHaveBeenCalledWith(null);
   } finally { await fresh.close(); }
+});
+
+it('keeps the previous page visible until the requested page is displayed', async () => {
+  defaults = { comicDefaultLayout: 'single' };
+  const { host, image, load, close } = await reader(1, 4);
+  try {
+    const original = image(1);
+    await load(original);
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="下一页"]')!.click());
+    expect(host.querySelector('[data-comic-held] img')).toBe(original);
+    const stage = host.querySelector('[data-testid="comic-viewport"] > div:last-of-type') as HTMLElement;
+    expect(stage.querySelector('img')?.style.visibility).toBe('hidden');
+    expect(host.querySelector('[aria-hidden] [alt="第 1 页"]')).not.toBeNull();
+    await load(image(2));
+    expect(stage.querySelector('img')?.style.visibility).toBe('visible');
+    expect(host.querySelector('[aria-hidden] [alt="第 1 页"]')).toBeNull();
+  } finally { await close(); }
+});
+
+it('keeps the whole old spread until both pages in the next spread load', async () => {
+  defaults = { comicDefaultLayout: 'pair' };
+  const { host, image, load, close } = await reader(3, 7);
+  try {
+    await load(image(2, true));
+    await load(image(3));
+    await load(image(2));
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="下一页"]')!.click());
+    const stage = host.querySelector('[data-testid="comic-viewport"] > div:last-of-type') as HTMLElement;
+    await load(image(4));
+    expect(stage.querySelector('img')?.style.visibility).toBe('hidden');
+    expect(host.querySelector('[aria-hidden] [alt="第 2 页"]')).not.toBeNull();
+    await load(image(5, true));
+    await load(image(5));
+    expect(stage.querySelector('img')?.style.visibility).toBe('visible');
+  } finally { await close(); }
+});
+
+it.each(['ltr', 'rtl'])('starts timed page turns only when requested and waits for each displayed page in %s mode', async (mode) => {
+  defaults = { comicDefaultLayout: 'single', comicDefaultMode: mode, comicAutoFlipSeconds: 5 };
+  vi.useFakeTimers();
+  const { host, image, load, close } = await reader(1, 3);
+  try {
+    await load(image(1));
+    const toggle = host.querySelector<HTMLButtonElement>('[title="开始自动翻页"]')!;
+    expect(toggle.disabled).toBe(false);
+    await act(async () => { toggle.click(); });
+    await act(async () => { vi.advanceTimersByTime(4999); });
+    expect(host.querySelector('[data-comic-page="1"]')).not.toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(host.querySelector('[data-comic-page="2"]')).not.toBeNull();
+    await act(async () => { vi.advanceTimersByTime(10000); });
+    expect(host.querySelector('[data-comic-page="2"]')).not.toBeNull();
+    await load(image(2));
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(host.querySelector('[data-comic-page="3"]')).not.toBeNull();
+    await load(image(3));
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => { vi.advanceTimersByTime(15000); });
+    expect(host.querySelector('[data-comic-page="3"]')).not.toBeNull();
+  } finally { await close(); }
+});
+
+it('pauses the timer during zoom and scrubbing, then grants a full new interval', async () => {
+  defaults = { comicDefaultLayout: 'single', comicAutoFlipSeconds: 5 };
+  vi.useFakeTimers();
+  const { host, image, load, close } = await reader(1, 4);
+  const control = (label: string) => host.querySelector<HTMLButtonElement>('[title="' + label + '"]')!;
+  const tick = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+  const scrub = (type: string) => act(async () => {
+    host.querySelector('input[type="range"]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 }));
+  });
+  try {
+    await load(image(1));
+    await act(async () => control('开始自动翻页').click());
+    await tick(4500);
+    await act(async () => control('放大').click());
+    await tick(15000);
+    expect(image(1)).toBeTruthy();
+    await act(async () => control('缩小').click());
+    await tick(4000);
+    await scrub('pointerdown');
+    await tick(8000);
+    expect(image(1)).toBeTruthy();
+    await scrub('pointercancel');
+    await tick(4999);
+    expect(image(1)).toBeTruthy();
+    await tick(1);
+    expect(image(2)).toBeTruthy();
+  } finally { await close(); }
+});
+
+it('stores a user selected timer interval and validates custom values', () => {
+  expect(comicPrefs({ comicAutoFlipSeconds: 15 }).comicAutoFlipSeconds).toBe(15);
+  expect(comicPrefs({ comicAutoFlipSeconds: 2 }).comicAutoFlipSeconds).toBe(0);
+  expect(comicPrefs({ comicAutoFlipSeconds: 120 }).comicAutoFlipSeconds).toBe(120);
+});
+
+it('saves the chosen timer interval to the current edition preferences', async () => {
+  const { host, close } = await reader(1, 3);
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="漫画阅读设置"]')!.click());
+    const timer = host.querySelector<HTMLSelectElement>('[aria-label="漫画自动翻页间隔"]')!;
+    await act(async () => {
+      timer.value = '15';
+      timer.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(savePreference).toHaveBeenCalledWith({ comicAutoFlipSeconds: 15 });
+  } finally { await close(); }
 });
 
 it('accepts a remote fractional position without writing back a normalized whole page', async () => {

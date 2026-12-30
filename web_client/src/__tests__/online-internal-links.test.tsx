@@ -84,7 +84,13 @@ it.each(['', '#rapidocr'])('opens OCR settings%s above the same PDF and returns 
     </ReaderRoutes>,
     '/read/test?anxClient=1',
   );
-  const input = target.querySelector<HTMLInputElement>('input[placeholder]')!;
+  const range = target.querySelector<HTMLSelectElement>('select[aria-label="识别范围"]')!;
+  const rangeSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+  await act(async () => {
+    rangeSetter.call(range, 'range');
+    range.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const input = target.querySelector<HTMLInputElement>('input[aria-label="指定页码"]')!;
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
   await act(async () => {
     setter.call(input, '3-7');
@@ -214,7 +220,14 @@ it('keeps browser OCR tabs, authenticated image link, inline draft and source UR
     '/settings?section=ocr', '/settings?section=ocr#rapidocr', expect.stringContaining('/api/ai/attachment?'),
   ]);
   expect(tabs.every(a => a.rel.includes('noopener') && a.rel.includes('noreferrer'))).toBe(true);
-  expect(target.querySelectorAll('img')).toHaveLength(2);
+  expect(target.querySelector('img[alt="第 2 页框选原图"]')).toBeNull();
+  await act(async () => {
+    const details = target.querySelector<HTMLDetailsElement>('details')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+  });
+  expect(target.querySelectorAll('img')).toHaveLength(3);
+  expect(target.querySelector('img[alt="第 2 页框选原图"]')).toBeTruthy();
   expect(find('img[src^="data:"]').closest('a,button')).toBeNull();
   expect(find('article a').getAttribute('href')).toBe(source);
   expect(find('dialog')).toBeNull();

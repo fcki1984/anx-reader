@@ -346,6 +346,15 @@ void main() {
   }
 
   if (Platform.environment['ANX_PREFERENCE_BROWSER'] == '1') {
+    test('comic timer in a fresh browser uses the actual cloud library', () async {
+      final result = await Process.run('node', ['../scripts/cloud_browser_comic_preferences.mjs'],
+          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_PASSWORD': browserPassword});
+      print(result.stdout);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      final defaults = await read('preferences/values/comicPdf');
+      expect(defaults['values']['comicAutoFlipSeconds'], 15);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
     test('web home, explicit category, other browsers and returning from a book', () async {
       final result = await Process.run('node', ['../scripts/cloud_browser_shelf_home.mjs'],
           environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_PASSWORD': browserPassword});
@@ -447,6 +456,63 @@ void main() {
     final updated = (await read('preferences/values/reading'))['values'] as Map;
     expect(updated['annotationType'], 'highlight');
     expect(updated.containsKey('annotationColor'), false);
+  });
+
+  test('paper hides an image without losing its day and night references',
+      () async {
+    Future<Map> saved() async {
+      final result = await read('preferences/values/reading');
+      return jsonDecode(result['values']['bgimg']) as Map;
+    }
+
+    final old = {
+      'type': 'assets',
+      'path': 'paper_amber.jpg',
+      'nightPath': 'paper_amber_night.jpg',
+      'selectedMode': 'night',
+      'alignment': 'right',
+      'blur': 1.5,
+      'opacity': .7,
+    };
+    await patch('reading', {'bgimg': jsonEncode(old)});
+    expect(await saved(), old);
+
+    // Another browser adjusts the blur while this one switches to plain paper.
+    await patch('reading', {
+      'bgimg': jsonEncode({...old, 'blur': 2})
+    });
+    await patch('reading', {
+      'bgimg': jsonEncode({...old, 'enabled': false}),
+      '_readingBase': {'bgimg': jsonEncode(old)},
+    });
+    final hidden = {...old, 'blur': 2, 'enabled': false};
+    expect(await saved(), hidden);
+    for (final invalid in ['false', null, 0, 1]) {
+      await patch(
+          'reading',
+          {
+            'bgimg': jsonEncode({...hidden, 'enabled': invalid}),
+          },
+          status: 400);
+    }
+    await patch(
+        'reading',
+        {
+          'bgimg': jsonEncode({...hidden, 'path': 'unavailable.jpg'}),
+        },
+        status: 400);
+    expect(await saved(), hidden);
+    final restored = {...hidden, 'enabled': true};
+    await patch('reading', {'bgimg': jsonEncode(restored)});
+    expect(await saved(), restored);
+    final uploaded = {
+      ...hidden,
+      'type': 'localFile',
+      'path': 'a' * 64,
+      'nightPath': 'b' * 64,
+    };
+    await patch('reading', {'bgimg': jsonEncode(uploaded)});
+    expect(await saved(), uploaded);
   });
 
   test('reading controls keep native wire values and reject malformed rows',
@@ -648,6 +714,43 @@ void main() {
         jsonEncode('medium'));
     expect((await read('preferences')).toString(),
         isNot(contains('test-private')));
+  });
+
+  test(
+      'timer interval persists in cloud defaults and per comic, playback never does',
+      () async {
+    final imported = await http.post(base.resolve('books/import'),
+        headers: {...headers, 'x-filename': 'sample.cbz'}, body: comic(1));
+    expect(imported.statusCode, 201, reason: imported.body);
+    final key = jsonDecode(imported.body)['bookKey'] as String;
+    final path = 'books/${Uri.encodeComponent(key)}/preferences'
+        '?sha=${app.db.getBook(key)!.fileSha256}';
+    var revision = '';
+    for (final value in [5, 10, 37, 3600, 0, -1, 4, 3601, '12', 5.5, true]) {
+      final status =
+          value is int && [0, 5, 10, 37, 3600].contains(value) ? 200 : 400;
+      final data = {'comicAutoFlipSeconds': value};
+      await patch('comicPdf', data, status: status);
+      final result = await http.patch(base.resolve(path),
+          headers: headers,
+          body: jsonEncode({'revision': revision, 'patch': data}));
+      expect(result.statusCode, status, reason: result.body);
+      final defaults = await read('preferences/values/comicPdf');
+      final saved = await read(path);
+      expect(defaults['values']['comicAutoFlipSeconds'],
+          status == 200 ? value : 0);
+      expect(
+          saved['values']['comicAutoFlipSeconds'], status == 200 ? value : 0);
+      revision = saved['revision'];
+    }
+    await patch('comicPdf', {'autoFlip': true}, status: 400);
+    final running = await http.patch(base.resolve(path),
+        headers: headers,
+        body: jsonEncode({
+          'revision': revision,
+          'patch': {'autoFlip': true}
+        }));
+    expect(running.statusCode, 400);
   });
 
   test('comic width has the same 20–100 range for defaults and books', () async {

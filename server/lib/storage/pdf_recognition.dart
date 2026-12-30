@@ -43,11 +43,14 @@ class PdfRecognition {
 
   Map<String, dynamic> state() {
     final row = cloud.db.select('''
-      SELECT revision, job_json FROM pdf_ocr_work
+      SELECT revision, job_json, prefer_ocr, text_revision FROM pdf_ocr_work
       WHERE book_key=? AND file_sha256=?
     ''', [key, sha]).firstOrNull;
     return {
       'revision': row?['revision'] ?? '',
+      if (row?['prefer_ocr'] == 1) 'preferOcr': true,
+      if (row != null && row['text_revision'] != '')
+        'textRevision': row['text_revision'],
       if (row?['job_json'] != null)
         'job': jsonDecode(row!['job_json'] as String),
     };
@@ -55,18 +58,28 @@ class PdfRecognition {
 
   Map<String, dynamic> manifest() => {
         ...state(),
+        'protectedPages': _protected().toList()..sort(),
         'pages': [
-          for (final row in cloud.db.select('''
-        SELECT page, revision, partial FROM pdf_ocr_pages
+          for (final row in cloud.db.select(r'''
+        SELECT page, revision, partial,
+               substr(json_extract(data_json,'$.lines[0].text'),1,8) AS sample
+        FROM pdf_ocr_pages
         WHERE book_key=? AND file_sha256=? ORDER BY page
       ''', [key, sha]))
             {
               'page': row['page'],
               'revision': row['revision'],
               if (row['partial'] == 1) 'partial': true,
+              if (_emptyPage(row['page'], row['sample'])) 'empty': true,
             }
         ],
       };
+
+  // Whole-page writes normalize whitespace-only results to an empty list.
+  // Only legacy rows beginning with blank text need the remaining lines.
+  bool _emptyPage(int page, String? sample) =>
+      sample == null ||
+      (sample.trim().isEmpty && !_hasText(read(page)!['lines'] as List));
 
   Map<String, dynamic>? read(int page, {String? revision}) {
     final row = cloud.db.select('''
@@ -80,6 +93,9 @@ class PdfRecognition {
 
   static Map<String, dynamic> validateJob(Object? raw) {
     if (raw is! Map ||
+        raw.containsKey('area') ||
+        raw['batch'] is! bool? ||
+        raw['preferOcr'] is! bool? ||
         !const ['rapid', 'vision', 'mineru'].contains(raw['engine']) ||
         raw['scope'] is! String ||
         (raw['scope'] as String).isEmpty ||
@@ -99,28 +115,13 @@ class PdfRecognition {
         throw const FormatException();
       previous = p;
     }
-    final area = raw['area'];
-    if (area != null) {
-      if (area is! Map ||
-          total != 1 ||
-          area['pageNumber'] != pages.single ||
-          area.length != 5 ||
-          !['left', 'top', 'right', 'bottom'].every((side) =>
-              area[side] is num &&
-              area[side].isFinite &&
-              area[side] >= 0 &&
-              area[side] <= 1) ||
-          area['left'] >= area['right'] ||
-          area['top'] >= area['bottom']) {
-        throw const FormatException();
-      }
-    }
     return {
       'engine': raw['engine'],
       'scope': raw['scope'],
       'total': total,
       'pages': pages,
-      if (area != null) 'area': area,
+      if (raw['batch'] == true) 'batch': true,
+      if (raw['preferOcr'] == true) 'preferOcr': true,
       if (raw['failed'] == true) 'failed': true,
     };
   }
@@ -133,117 +134,196 @@ class PdfRecognition {
     return saved;
   }
 
-  Map<String, dynamic> _save(Map? job) {
+  Map<String, dynamic> _save(Map<String, dynamic> saved, Map? job,
+      {bool? preferOcr, bool changed = false}) {
     final revision = const Uuid().v4();
+    final previous = saved['preferOcr'] == true;
+    final prefer = preferOcr ?? previous;
+    final textRevision =
+        changed || previous != prefer ? revision : saved['textRevision'] ?? '';
     cloud.db.execute('''
-      INSERT OR REPLACE INTO pdf_ocr_work(book_key,file_sha256,revision,job_json)
-      VALUES(?,?,?,?)
-    ''', [key, sha, revision, job == null ? null : jsonEncode(job)]);
-    return {'revision': revision, if (job != null) 'job': job};
+      INSERT OR REPLACE INTO pdf_ocr_work
+        (book_key,file_sha256,revision,job_json,prefer_ocr,text_revision)
+      VALUES(?,?,?,?,?,?)
+    ''', [
+      key,
+      sha,
+      revision,
+      job == null ? null : jsonEncode(job),
+      prefer ? 1 : 0,
+      textRevision
+    ]);
+    return {
+      'revision': revision,
+      if (job != null) 'job': job,
+      if (prefer) 'preferOcr': true,
+      if (textRevision != '') 'textRevision': textRevision,
+    };
   }
 
   Map<String, dynamic> plan(String revision, Map<String, dynamic>? job) {
-    _check(revision);
-    return _save(job);
+    final saved = _check(revision);
+    if (job?.containsKey('area') == true) throw const FormatException();
+    return _save(saved, job);
+  }
+
+  Map<String, dynamic> preference(String revision, bool preferOcr) {
+    final saved = _check(revision);
+    // A deliberate switch also supersedes a pending automatic first use.
+    final job = saved['job'] as Map?;
+    job?.remove('preferOcr');
+    return _save(saved, job, preferOcr: preferOcr);
   }
 
   Map<String, dynamic> clear(String revision, int? page) {
     final saved = _check(revision);
+    final drafts = _protected(page: page, draftsOnly: true);
+    if (drafts.isNotEmpty && cloud.db.select('''
+      SELECT page FROM pdf_ocr_pages WHERE book_key=? AND file_sha256=?
+      AND (? IS NULL OR page=?)
+    ''', [key, sha, page, page]).any((r) => drafts.contains(r['page']))) {
+      throw const OcrDraftProtected();
+    }
     cloud.db.execute('''
       DELETE FROM pdf_ocr_pages WHERE book_key=? AND file_sha256=?
       AND (? IS NULL OR page=?)
     ''', [key, sha, page, page]);
-    return _save(saved['job'] as Map?);
+    final changed = cloud.db.updatedRows != 0;
+    if (changed) {
+      cloud.db.execute("""
+        DELETE FROM pdf_review_pages WHERE book_key=? AND file_sha256=?
+        AND (? IS NULL OR page=?) AND source LIKE 'ocr:%' AND dirty=0
+        AND status NOT IN ('checking','pending')
+      """, [key, sha, page, page]);
+    }
+    return _save(saved, saved['job'] as Map?, changed: changed);
   }
 
-  bool corrected(int page) {
-    final md5 = cloud.getBook(key)?.record.fileMd5;
-    if (md5 == null || md5.isEmpty) return false;
-    return cloud.db.select('''
-      SELECT 1 FROM reading_data_items
-      WHERE kind='corrections' AND item_key=? AND is_deleted=0
-    ''', ['${PdfCorrections.bookId(md5)}/$page']).isNotEmpty;
+  String get _id =>
+      PdfCorrections.bookId(cloud.getBook(key)?.record.fileMd5 ?? '');
+
+  // Conflicted or historical partial corrections are also live records.
+  // Read just the keys, without decoding the contents of every corrected page.
+  Iterable<int> _corrections(String id, int? page) sync* {
+    final rows = page == null ? cloud.db.select('''
+            SELECT item_key FROM reading_data_items
+            WHERE kind='corrections' AND is_deleted=0 AND item_key>=? AND item_key<?
+          ''', ['$id/', '${id}0']) : cloud.db.select('''
+            SELECT item_key FROM reading_data_items
+            WHERE kind='corrections' AND is_deleted=0 AND item_key=?
+          ''', ['$id/$page']);
+    for (final row in rows) {
+      final number =
+          int.tryParse((row['item_key'] as String).substring(id.length + 1));
+      if (number != null && number > 0) yield number;
+    }
+  }
+
+  bool corrected(int page) => _corrections(_id, page).isNotEmpty;
+
+  Set<int> _protected({int? page, bool draftsOnly = false}) {
+    final id = _id;
+    final protected = <int>{
+      if (!draftsOnly) ..._corrections(id, page),
+      for (final row in cloud.db.select('''
+        SELECT page FROM pdf_review_pages
+        WHERE book_key=? AND file_sha256=? AND (dirty=1 OR status IN ('checking','pending'))
+        ${page == null ? '' : 'AND page=?'}
+      ''', [key, sha, if (page != null) page])) row['page'] as int,
+    };
+    // 2.1.5 stored drafts under draft.["pdf-ocr",bookKey,sha,"id/page"].
+    // Keep the lookup bounded to the current edition, including unusual keys.
+    final empty = jsonEncode(['pdf-ocr', key, sha, '$id/']);
+    final prefix = 'draft.${empty.substring(0, empty.length - 2)}';
+    final rows = page == null
+        ? cloud.db.select('''
+            SELECT state_key FROM web_state WHERE state_key>=? AND state_key<?
+          ''', [prefix, '$prefix:'])
+        : cloud.db.select('SELECT state_key FROM web_state WHERE state_key=?',
+            ['$prefix$page"]']);
+    for (final row in rows) {
+      final name = row['state_key'] as String;
+      if (!name.endsWith('"]') || name.length <= prefix.length + 2) continue;
+      final number =
+          int.tryParse(name.substring(prefix.length, name.length - 2));
+      if (number != null && number > 0) protected.add(number);
+    }
+    return protected;
   }
 
   Map<String, dynamic> checkPage(String revision, int page, String engine,
       String scope, List<double>? box) {
     final job = _check(revision)['job'] as Map<String, dynamic>?;
-    if (job == null ||
+    if (box != null ||
+        job == null ||
+        job['area'] != null ||
         job['engine'] != engine ||
         job['scope'] != scope ||
         !(job['pages'] as List).contains(page)) throw const OcrChanged();
-    final area = job['area'] as Map?;
-    if (area == null
-        ? box != null
-        : box == null ||
-            area['left'] != box[0] ||
-            area['top'] != box[1] ||
-            area['right'] != box[2] ||
-            area['bottom'] != box[3]) {
-      throw const OcrChanged();
-    }
     return job;
   }
 
   bool skipPage(int page, Map<String, dynamic> job) =>
-      corrected(page) || (job['total'] > 1 && cloud.db.select('''
+      _protected(page: page).isNotEmpty ||
+      ((job['total'] > 1 || job['batch'] == true) && cloud.db.select('''
         SELECT 1 FROM pdf_ocr_pages
         WHERE book_key=? AND file_sha256=? AND page=? AND partial=0
       ''', [key, sha, page]).isNotEmpty);
 
+  static bool _hasText(List lines) =>
+      lines.any((line) => (line['text'] as String).trim().isNotEmpty);
+
   Map<String, dynamic> finish(String revision, int page,
       List<Map<String, dynamic>> lines, List<double>? area) {
-    final job = _check(revision)['job'] as Map<String, dynamic>?;
-    if (job == null || !(job['pages'] as List).contains(page))
-      throw const OcrChanged();
+    final saved = _check(revision);
+    final job = saved['job'] as Map<String, dynamic>?;
+    if (area != null ||
+        job == null ||
+        job['area'] != null ||
+        !(job['pages'] as List).contains(page)) throw const OcrChanged();
+    // A second device may have edited the page while OCR was running.
     final skip = skipPage(page, job);
-    if (!skip && area != null && lines.isEmpty) throw const EmptyOcrCrop();
     final remaining = (job['pages'] as List)..remove(page);
-    final next = _save(remaining.isEmpty ? null : job);
-    if (skip) return {'work': next, 'skipped': true};
-    final result =
-        area == null ? {'lines': lines} : merge(read(page), area, lines);
+    final pending = remaining.isEmpty ? null : job;
+    if (skip) return {'work': _save(saved, pending), 'skipped': true};
+
+    final previous = cloud.db.select('''
+      SELECT data_json, partial FROM pdf_ocr_pages
+      WHERE book_key=? AND file_sha256=? AND page=?
+    ''', [key, sha, page]).firstOrNull;
+    final old = previous?['data_json'] as String?;
+    final hasText = _hasText(lines);
+    if (!hasText && old != null && _hasText(jsonDecode(old)['lines'] as List)) {
+      return {'work': _save(saved, pending), 'skipped': true, 'kept': true};
+    }
+
+    // Consume this request once. Empty, skipped and failed pages leave it
+    // pending for the first successful whole page of this job.
+    final activate = hasText && job.remove('preferOcr') == true;
+    final result = {'lines': hasText ? lines : const <Map<String, dynamic>>[]};
+    final data = jsonEncode(result);
+    final next = _save(saved, pending,
+        preferOcr: activate ? true : null,
+        changed: old != data || previous?['partial'] != 0);
     cloud.db.execute('''
       INSERT OR REPLACE INTO pdf_ocr_pages(book_key,file_sha256,page,revision,partial,data_json)
-      VALUES(?,?,?,?,?,?)
-    ''', [
-      key,
-      sha,
-      page,
-      next['revision'],
-      result['partial'] == true ? 1 : 0,
-      jsonEncode(result)
-    ]);
+      VALUES(?,?,?,?,0,?)
+    ''', [key, sha, page, next['revision'], data]);
+    // A previous decision or clean check belongs to that text only.
+    // Pending proposals and human edits were protected by skipPage.
+    if (hasText && old == data && previous?['partial'] == 0) {
+      cloud.db.execute("""
+        UPDATE pdf_review_pages SET source=?
+        WHERE book_key=? AND file_sha256=? AND page=? AND source LIKE 'ocr:%'
+      """, ["ocr:${next['revision']}", key, sha, page]);
+    } else if (hasText) {
+      cloud.db.execute("""
+        DELETE FROM pdf_review_pages WHERE book_key=? AND file_sha256=? AND page=?
+        AND dirty=0 AND status NOT IN ('checking','pending')
+        AND (source='native' OR source LIKE 'ocr:%')
+      """, [key, sha, page]);
+    }
     return {'work': next, ...result};
-  }
-
-  static Map<String, dynamic> merge(
-      Map? previous, List<double> area, List<Map<String, dynamic>> lines) {
-    final merged = <Map>[
-      for (final line in previous?['lines'] as List? ?? const [])
-        if (_outside(line['box'] as List, area)) line as Map,
-      ...lines,
-    ];
-    merged.sort((a, b) {
-      final order = (a['box'][1] as num).compareTo(b['box'][1] as num);
-      return order != 0
-          ? order
-          : (a['box'][0] as num).compareTo(b['box'][0] as num);
-    });
-    return {
-      'lines': merged,
-      if (previous == null || previous['partial'] == true) 'partial': true
-    };
-  }
-
-  static bool _outside(List box, List<double> area) {
-    final x = (box[0] + box[2]) / 2, y = (box[1] + box[3]) / 2;
-    return box[0] == box[2] ||
-        box[1] == box[3] ||
-        x < area[0] ||
-        x > area[2] ||
-        y < area[1] ||
-        y > area[3];
   }
 }
 
@@ -251,6 +331,6 @@ class OcrChanged implements Exception {
   const OcrChanged();
 }
 
-class EmptyOcrCrop implements Exception {
-  const EmptyOcrCrop();
+class OcrDraftProtected implements Exception {
+  const OcrDraftProtected();
 }

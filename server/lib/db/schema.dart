@@ -1,5 +1,36 @@
 const int cloudSchemaVersion = 1;
 
+// The job revision changes even for a pause or a skipped page. Only the
+// published layers belong to the search key. Pre-upgrade machine pages
+// have no text_revision yet, but can fill in otherwise blank pages.
+const pdfReadingRevisionSql = '''
+  'pdf-v2:' || COALESCE((
+    SELECT MAX(server_seq) FROM reading_data_items
+    WHERE kind='corrections' AND item_key>=x.ocr_id||'/' AND item_key<x.ocr_id||'0'
+  ),0) || CASE WHEN w.text_revision!='' OR (w.book_key IS NOT NULL AND EXISTS (
+    SELECT 1 FROM pdf_ocr_pages p WHERE p.book_key=w.book_key
+      AND p.file_sha256=w.file_sha256 AND p.partial=0
+  )) THEN ':' || w.prefer_ocr || ':' || w.text_revision ELSE '' END
+''';
+
+const pdfReadingJoinSql = '''
+  LEFT JOIN pdf_ocr_work w ON w.book_key=b.book_key AND w.file_sha256=b.file_sha256
+''';
+
+// Installed after migrations so even a pre-OCR database can add the columns
+// above before SQLite resolves this view.
+const ftsCurrentView = '''
+  CREATE VIEW IF NOT EXISTS fts_current AS
+  SELECT b.book_key,s.passage_count,s.indexed_at_ms,s.file_sha256,
+         x.first_row,x.last_row,x.revision,x.limited
+  FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+  JOIN fts_book_status s ON s.book_key=b.book_key AND s.file_sha256=b.file_sha256
+  JOIN fts_sources x ON x.kind='passage' AND x.id=b.book_key
+    AND x.format=lower(b.format) AND x.md5 IS b.file_md5
+  $pdfReadingJoinSql
+  WHERE b.is_deleted=0 AND (x.format!='pdf' OR x.revision=($pdfReadingRevisionSql))
+''';
+
 final List<String> cloudSchemaStatements = [
   '''
   CREATE TABLE IF NOT EXISTS server_meta (
@@ -324,7 +355,8 @@ final List<String> cloudSchemaStatements = [
   '''
   CREATE TABLE IF NOT EXISTS pdf_ocr_work (
     book_key TEXT PRIMARY KEY, file_sha256 TEXT NOT NULL,
-    revision TEXT NOT NULL, job_json TEXT
+    revision TEXT NOT NULL, job_json TEXT,
+    prefer_ocr INTEGER NOT NULL DEFAULT 0, text_revision TEXT NOT NULL DEFAULT ''
   )
   ''',
   '''
@@ -333,6 +365,22 @@ final List<String> cloudSchemaStatements = [
     revision TEXT NOT NULL, partial INTEGER NOT NULL, data_json TEXT NOT NULL,
     PRIMARY KEY (book_key, file_sha256, page)
   )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS pdf_review_pages (
+    book_key TEXT NOT NULL, file_sha256 TEXT NOT NULL, page INTEGER NOT NULL,
+    revision TEXT NOT NULL, source TEXT NOT NULL, data_json TEXT NOT NULL,
+    dirty INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft',
+    PRIMARY KEY (book_key, file_sha256, page)
+  )
+  ''',
+  // Drafts belong to an edition, including when a replacement races a
+  // save. Keep them separate until the book is permanently removed.
+  '''
+  CREATE TRIGGER IF NOT EXISTS pdf_review_purge AFTER DELETE ON books
+  BEGIN
+    DELETE FROM pdf_review_pages WHERE book_key=OLD.book_key;
+  END
   ''',
   for (final event in ['INSERT', 'UPDATE'])
     '''
@@ -381,23 +429,6 @@ final List<String> cloudSchemaStatements = [
           ON CONFLICT DO NOTHING;
       END
       ''',
-  // Keep the content digest intact for semantic retrieval. A PDF edit (or
-  // tombstone) changes its own revision even if the original file is unchanged.
-  '''
-  CREATE VIEW IF NOT EXISTS fts_current AS
-  SELECT b.book_key,s.passage_count,s.indexed_at_ms,s.file_sha256,
-         x.first_row,x.last_row,x.revision,x.limited
-  FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
-  JOIN fts_book_status s ON s.book_key=b.book_key AND s.file_sha256=b.file_sha256
-  JOIN fts_sources x ON x.kind='passage' AND x.id=b.book_key
-    AND x.format=lower(b.format) AND x.md5 IS b.file_md5
-  WHERE b.is_deleted=0 AND (
-    x.format!='pdf' OR x.revision='pdf-v2:' || COALESCE((
-      SELECT MAX(server_seq) FROM reading_data_items
-      WHERE kind='corrections' AND item_key>=x.ocr_id||'/' AND item_key<x.ocr_id||'0'
-    ),0)
-  )
-  ''',
   '''
   CREATE TABLE IF NOT EXISTS translation_cache (
     cache_key       TEXT PRIMARY KEY,

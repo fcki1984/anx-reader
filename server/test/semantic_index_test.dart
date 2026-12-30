@@ -280,7 +280,7 @@ void main() {
           : 'Requires the two pinned ANX_TEST_MODELS pairs without a mount',
       timeout: const Timeout(Duration(minutes: 2)));
   test(
-      'PDF correction invalidates the index before either search can see obsolete text',
+      'PDF OCR and correction invalidate the index before either search can see obsolete text',
       () async {
     final key = await add('sample.pdf', pdfFixture());
     await upload(SemanticModel.bge);
@@ -289,6 +289,36 @@ void main() {
     await app.fts.semantics.idle;
     final result = await search('海上明月', key: key, model: bge);
     expect(result.first['locator'], 'epubcfi(/6/4)');
+    final sha = app.db.getBook(key)!.fileSha256!;
+    app.db.db.execute('''
+      INSERT INTO pdf_ocr_work
+        (book_key,file_sha256,revision,text_revision,prefer_ocr)
+      VALUES(?,?,'done','recognized',1)
+    ''', [key, sha]);
+    app.db.db.execute('''
+      INSERT INTO pdf_ocr_pages
+        (book_key,file_sha256,page,revision,partial,data_json)
+      VALUES(?,?,2,'recognized',0,?)
+    ''', [
+      key,
+      sha,
+      jsonEncode({
+        'lines': [
+          {
+            'text': '机器识别得到的完整页面',
+            'box': [0.0, 0.0, 1.0, 1.0]
+          }
+        ]
+      })
+    ]);
+    await search('海上明月', key: key, model: bge, code: 409);
+    expect(await search('海上明月', key: key), isEmpty);
+    expect((await search('机器识别', key: key)).single['locator'], 'epubcfi(/6/4)');
+    expect(app.fts.semantics.running, false);
+    await change('build', bge, key: key);
+    await app.fts.semantics.idle;
+    final ocr = await search('机器识别', key: key, model: bge);
+    expect(ocr.first['preview'], contains('机器识别'));
     final id = jsonDecode(
         (await http.get(url('pdf/$key/corrections'), headers: headers))
             .body)['id'];
@@ -307,12 +337,14 @@ void main() {
         }));
     expect(edit.statusCode, 200, reason: edit.body);
     await search('海上明月', key: key, model: bge, code: 409);
+    expect((await search('机器识别', key: key)), isEmpty);
     expect((await search('海上明月', key: key)), isEmpty);
     await change('build', bge, key: key);
     await app.fts.semantics.idle;
     final hits = await search('描绘蝴蝶', key: key, model: bge);
     expect(hits.first['preview'], contains('蝴蝶'));
     expect(hits.every((h) => !h['preview'].contains('海上明月')), isTrue);
+    expect(hits.every((h) => !h['preview'].contains('机器识别')), isTrue);
   },
       skip: actual && Platform.environment['ANX_PDF_TEST'] == '1'
           ? false

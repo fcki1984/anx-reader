@@ -1,5 +1,5 @@
 import type { BookFileResult } from './bookFile';
-import type { EpubTap } from './readingPreferences';
+export type EpubPointer = { top: boolean; edge: 'left' | 'right' | null; shifted?: boolean };
 
 export interface TocItem {
   label: string;
@@ -79,7 +79,10 @@ export interface FoliateEventHandlers {
   onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }) => void;
   onSelectionEnd?: (sel: SelectionPayload) => void;
   onSelectionCleared?: () => void;
-  onClick?: (pos: EpubTap) => void;
+  onClick?: () => void;
+  onReaderPointer?: (position: EpubPointer) => void;
+  onBookDirection?: (rtl: boolean) => void;
+  onWordSelection?: (selected: boolean) => void;
   onImageClick?: (base64: string) => void;
   onSearch?: (res: SearchResultPayload) => void;
   onBookmark?: (data: {
@@ -233,7 +236,16 @@ export class FoliateBridge {
         this.handlers.onSelectionCleared?.();
         break;
       case 'onClick':
-        this.handlers.onClick?.(data as EpubTap);
+        this.handlers.onClick?.();
+        break;
+      case 'onReaderPointer':
+        this.handlers.onReaderPointer?.(data as EpubPointer);
+        break;
+      case 'onBookDirection':
+        this.handlers.onBookDirection?.(!!data);
+        break;
+      case 'onWordSelection':
+        this.handlers.onWordSelection?.(!!data);
         break;
       case 'onImageClick':
         this.handlers.onImageClick?.(String(data ?? ''));

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_sync_core/anx_sync_core.dart';
@@ -13,11 +14,24 @@ import '../db/cloud_database.dart';
 import '../storage/blob_store.dart';
 import '../storage/pdf_corrections.dart';
 import '../storage/pdf_recognition.dart';
+import '../storage/pdf_review.dart';
 import '../storage/pdf_tools.dart';
 import 'api_helpers.dart';
 
 class PdfRoutes {
-  PdfRoutes(this.db, this.blobStore, this.configStore, this.events);
+  PdfRoutes(
+      this.db, this.blobStore, this.configStore, this.events, this.refreshPdf);
+  final void Function(String) refreshPdf;
+  final _pendingRefresh = <String, Timer>{};
+
+  void _refresh(String key, {bool later = false}) {
+    _pendingRefresh.remove(key)?.cancel();
+    if (!later) return refreshPdf(key);
+    // Unmounting the reader after a page should also flush a partial job.
+    _pendingRefresh[key] =
+        Timer(const Duration(seconds: 3), () => _refresh(key));
+  }
+
   final CloudServicesConfigStore configStore;
   final CloudEventBus events;
   final CloudDatabase db;
@@ -34,6 +48,10 @@ class PdfRoutes {
     ..delete('/api/pdf/rapid', _updateModel)
     ..post('/api/pdf/<bookKey>/resolve/<page>', _resolve)
     ..get('/api/pdf/<bookKey>/corrections', _corrections)
+    ..get('/api/pdf/<bookKey>/review', _review)
+    ..post('/api/pdf/<bookKey>/review', _review)
+    ..put('/api/pdf/<bookKey>/review/<page>', _review)
+    ..delete('/api/pdf/<bookKey>/review/<page>', _review)
     ..get('/api/pdf/recognition',
         (Request request) => jsonOk({'books': PdfRecognition.inventory(db)}))
     ..get('/api/pdf/<bookKey>/recognition/<page>', _readRecognition)
@@ -143,6 +161,7 @@ class PdfRoutes {
           }
         ],
         timestampMs: DateTime.now().millisecondsSinceEpoch));
+    _refresh(decodePathParam(raw));
     return jsonOk({'ok': true, 'seq': seq});
   }
 
@@ -168,6 +187,102 @@ class PdfRoutes {
       if (sha != null)
         'recognition': PdfRecognition(db, book.record.bookKey, sha).manifest(),
     });
+  }
+
+  Future<Response> _review(Request req, String raw, [String? number]) async {
+    final store = PdfRecognition(
+        db, decodePathParam(raw), req.url.queryParameters['sha'] ?? '');
+    if (!store.current) return _changedRecognition();
+    final work = PdfReview(store);
+    final owner = requirePrincipal(req);
+    if (req.method == 'GET') return jsonOk({'items': work.pages()});
+    try {
+      final body = await readJsonBody(req, maxBytes: 4 << 20);
+      final result = await db.writeTxn(() {
+        if (number == null) {
+          if (body['action'] is! String || body['pages'] is! List)
+            throw const FormatException();
+          return work.batch(
+              body['action'] as String, body['pages'] as List, owner.deviceId);
+        }
+        final page = PdfReview.number(int.tryParse(number));
+        if (req.method == 'DELETE') {
+          if (body['confirm'] != true) throw const FormatException();
+          work.discard(page, body['revision']);
+          return <String, dynamic>{'ok': true};
+        }
+        return work.draft(page, body);
+      });
+      if (result['seq'] != null) {
+        _refresh(store.key);
+        events.publish(CloudSyncEvent(
+          seq: result['seq'] as int,
+          sourceDevice: owner.deviceId,
+          sourceName: owner.deviceName,
+          changes: [
+            {
+              'type': 'reading_data.updated',
+              'kind': 'corrections',
+              'bookKey': store.key
+            }
+          ],
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ));
+      }
+      return jsonOk(result);
+    } on OcrChanged {
+      return jsonError(409, 'changed_review', '原件、文字或草稿已更新，请核对云端版本。');
+    } on FormatException {
+      return jsonError(400, 'invalid_review', '请核对页码、行号和校正内容。');
+    }
+  }
+
+  /// Persist the claim before dispatch. A response lost on the last hop can
+  /// be read back without billing the page again. Interrupted attempts stay
+  /// visible and require separate confirmation to retry.
+  Future<Response> _proof(PdfRecognition store, String path, int page,
+      PdfOcrEngine engine, Map body) async {
+    final review = PdfReview(store);
+    Map<String, dynamic>? claim;
+    var finished = false;
+    try {
+      final item = await db.writeTxn(() => review.begin(page, body));
+      claim = item;
+      final lines = (item['base'] as String).split('\n');
+      final indices = [
+        for (var i = 0; i < lines.length; i++)
+          if (lines[i].trim().isNotEmpty) i
+      ];
+      late List<Map<String, dynamic>> suggestions;
+      await PdfTools.recognize(path, page, null, external: (png) async {
+        review.confirm(page, item);
+        if (_visionOff) throw const _SceneOff();
+        final configured = PdfOcrEngine.read(configStore, 'vision');
+        if (configured == null || configured.scope != engine.scope)
+          throw const _ServiceChanged();
+        suggestions = await configured
+            .proofPage(png, [for (final i in indices) lines[i]]);
+        for (final change in suggestions) {
+          change['line'] = indices[change['line'] as int];
+        }
+        return [];
+      });
+      final result =
+          await db.writeTxn(() => review.complete(page, item, suggestions));
+      finished = true;
+      return jsonOk(result);
+    } on FormatException {
+      return jsonError(422, 'unverified_page', '本页未能可靠核对，可能漏行或错位。请查看原页。');
+    } finally {
+      final started = claim;
+      if (!finished && started != null) {
+        try {
+          await db.writeTxn(() => review.complete(page, started, null));
+        } on OcrChanged {
+          // A replacement or an explicit discard invalidated this claim.
+        }
+      }
+    }
   }
 
   Response _changedRecognition() =>
@@ -207,15 +322,25 @@ class PdfRoutes {
           }
           return store.clear(revision, page as int?);
         }
+        if (body.containsKey('preferOcr')) {
+          if (body['preferOcr'] is! bool || body.length != 2)
+            throw const FormatException();
+          return store.preference(revision, body['preferOcr'] as bool);
+        }
         if (!body.containsKey('job')) throw const FormatException();
         final job = body['job'];
         return store.plan(
             revision, job == null ? null : PdfRecognition.validateJob(job));
       });
+      if (body['job'] == null || (body['job'] as Map)['failed'] == true) {
+        _refresh(store.key);
+      }
       _emitRecognition(req, store.key);
       return jsonOk(result);
     } on OcrChanged {
       return _changedRecognition();
+    } on OcrDraftProtected {
+      return jsonError(409, 'protected_review', '有校对草稿或待处理建议，请先保存或放弃相应页面。');
     } on FormatException {
       return jsonError(400, 'invalid_recognition', '请核对识别范围和原件。');
     }
@@ -312,6 +437,13 @@ class PdfRoutes {
     }
   }
 
+  bool get _visionOff => db.db
+      .select("SELECT 1 FROM web_state WHERE state_key='ai-scene-off-v1.ocr'")
+      .isNotEmpty;
+
+  Response _sceneOff() =>
+      jsonError(403, 'scene_disabled', '当前云库已关闭 AI 文字识别与校对。');
+
   Future<Response> _ocr(Request request, String raw, String number) async {
     final path = _path(raw), page = int.tryParse(number);
     if (path == null || page == null || page < 1 || page > 999999) {
@@ -325,11 +457,12 @@ class PdfRoutes {
     Response serviceChanged() =>
         jsonError(409, 'changed_service', '识别服务已变更，请重新确认。');
     String? proofread, extract, transcription, revision;
+    Map? proof;
     final store = PdfRecognition(db, decodePathParam(raw), sha ?? '');
     late String requestedEngine, requestedScope;
     var rapid = false;
     try {
-      final body = await readJsonBody(request);
+      final body = await readJsonBody(request, maxBytes: 4 << 20);
       if ((body['sha'] != null && sha != body['sha']) || changed())
         return stale();
       final box = body['area'];
@@ -339,6 +472,7 @@ class PdfRoutes {
         return jsonError(
             400, 'invalid_engine', '请选择 RapidOCR、AI 文字识别或 MinerU。');
       }
+      if (name == 'vision' && _visionOff) return _sceneOff();
       rapid = name == 'rapid';
       if (rapid) {
         if (body['scope'] != RapidOcr.description['scope'] ||
@@ -359,13 +493,21 @@ class PdfRoutes {
               body['proofread'] != null ||
               body['extract'] != null ||
               revision.isEmpty)) throw const FormatException();
+      proof = body['proofPage'] as Map?;
+      if (proof != null &&
+          (body['sha'] != sha ||
+              revision != null ||
+              name != 'vision' ||
+              box != null ||
+              body['extract'] != null ||
+              body['proofread'] != null)) throw const FormatException();
       proofread = body['proofread'] as String?;
       extract = body['extract'] as String?;
       if (extract != null &&
           (name != 'vision' ||
               box == null ||
               proofread != null ||
-              !['text', 'formula'].contains(extract)))
+              !['text', 'formula', 'table'].contains(extract)))
         throw const FormatException();
       if (proofread != null &&
           (name != 'vision' ||
@@ -390,15 +532,16 @@ class PdfRoutes {
       return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
     _recognizing = true;
     _activeOcrBook = store.key;
+    var committed = false;
     Future<Response> finish(List<Map<String, dynamic>> lines) async {
       try {
         final result =
             await db.writeTxn(() => store.finish(revision!, page, lines, area));
+        committed = true;
+        _refresh(store.key, later: (result['work'] as Map)['job'] != null);
         _emitRecognition(request, store.key);
         return jsonOk(result);
       } on OcrChanged {
-        rethrow;
-      } on EmptyOcrCrop {
         rethrow;
       } on Object {
         return jsonError(503, 'ocr_not_saved', '识别结果未确认保存，请先核对云库和任务记录。');
@@ -406,13 +549,18 @@ class PdfRoutes {
     }
 
     try {
+      if (proof != null) return await _proof(store, path, page, engine!, proof);
       if (revision != null) {
         final job = store.checkPage(
             revision, page, requestedEngine, requestedScope, area);
         if (store.skipPage(page, job)) return await finish([]);
+        _pendingRefresh.remove(store.key)?.cancel();
       }
+      final rapidThreads = rapid ? configStore.rapidOcrThreads : 1;
       final lines = await PdfTools.recognize(path, page, area,
-          localPpm: rapid ? _rapid.recognize : null,
+          localPpm: rapid
+              ? (ppm) => _rapid.recognize(ppm, threads: rapidThreads)
+              : null,
           external: engine == null
               ? null
               : (png) async {
@@ -422,6 +570,8 @@ class PdfRoutes {
                         revision, page, requestedEngine, requestedScope, area);
                     if (store.skipPage(page, job)) return [];
                   }
+                  if (requestedEngine == 'vision' && _visionOff)
+                    throw const _SceneOff();
                   final confirmed =
                       PdfOcrEngine.read(configStore, engine!.name);
                   if (confirmed == null || confirmed.scope != engine.scope) {
@@ -429,7 +579,8 @@ class PdfRoutes {
                   }
                   if (extract != null) {
                     transcription = await confirmed.extract(png,
-                        formula: extract == 'formula');
+                        formula: extract == 'formula',
+                        table: extract == 'table');
                     return [];
                   }
                   return confirmed.recognize(png, proofread: proofread);
@@ -440,8 +591,8 @@ class PdfRoutes {
       return jsonOk({'lines': lines, if (area != null) 'partial': true});
     } on OcrChanged {
       return _changedRecognition();
-    } on EmptyOcrCrop {
-      return jsonError(422, 'empty_crop', '框选区域未识别出文字。可重试，或结束任务后重新框选。');
+    } on _SceneOff {
+      return _sceneOff();
     } on _ServiceChanged {
       return serviceChanged();
     } on ServicesChanged {
@@ -455,10 +606,15 @@ class PdfRoutes {
         return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
       return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
     } finally {
+      if (revision != null && !committed) _refresh(store.key);
       _recognizing = false;
       _activeOcrBook = null;
     }
   }
+}
+
+class _SceneOff implements Exception {
+  const _SceneOff();
 }
 
 class _ServiceChanged implements Exception {

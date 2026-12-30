@@ -9,13 +9,16 @@ export type Job = {
   total: number;
   area?: PdfRegionAnchor;
   failed?: boolean;
+  preferOcr?: boolean;
+  batch?: boolean;
   scope?: string;
 };
-export type OcrWork = { revision: string; job?: Job };
+export type OcrWork = { revision: string; job?: Job; preferOcr?: boolean; textRevision?: string };
 export type OcrManifest = OcrWork & {
-  pages: { page: number; revision: string; partial?: boolean }[];
+  pages: { page: number; revision: string; partial?: boolean; empty?: boolean }[];
+  protectedPages?: number[];
 };
-export type OcrReceipt = { work: OcrWork } & ({ skipped: true } | (OcrPage & { skipped?: false }));
+export type OcrReceipt = { work: OcrWork } & ({ skipped: true; kept?: boolean } | (OcrPage & { skipped?: false }));
 
 // The manifest accompanies the usual per-book correction lookup. Fetch
 // recognized text only for actual pages, never as part of the app snapshot.

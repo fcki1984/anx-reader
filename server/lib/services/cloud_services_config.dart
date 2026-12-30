@@ -244,7 +244,11 @@ class CloudServicesConfigStore {
 
   static const scenes = ['chat', 'inline', 'translate', 'ocr', 'title'];
   static const optionalTasks = {
-    'bookAgent', 'webAgent', 'followUp', 'memory', 'compression'
+    'bookAgent',
+    'webAgent',
+    'followUp',
+    'memory',
+    'compression'
   };
   static const efforts = ['', 'auto', 'low', 'medium', 'high'];
 
@@ -264,6 +268,7 @@ class CloudServicesConfigStore {
   final CloudDatabase db;
 
   static Map<String, dynamic> defaultConfig() => {
+        'rapidOcr': {'threads': 1},
         'ai': {
           'activeProviderId': '',
           'providers': <Map<String, dynamic>>[],
@@ -289,6 +294,18 @@ class CloudServicesConfigStore {
           'speed': 1.0,
         },
       };
+
+  /// Server-local RapidOCR CPU parallelism. This is a cloud-library setting,
+  /// read for each page so a change applies to the next page without restarting
+  /// a worker or touching remote OCR engines.
+  int get rapidOcrThreads {
+    try {
+      final value = (loadRawConfig()['rapidOcr'] as Map?)?['threads'];
+      return value is int && const {1, 2, 4}.contains(value) ? value : 1;
+    } on ServiceKeyUnavailable {
+      return 1;
+    }
+  }
 
   Map<String, dynamic> loadRawConfig() {
     final stored = db.getPreferenceGroup(prefGroup);
@@ -374,6 +391,12 @@ class CloudServicesConfigStore {
 
     return {
       'revision': revision,
+      'rapidOcr': {
+        'threads': switch ((raw['rapidOcr'] as Map?)?['threads']) {
+          1 || 2 || 4 => (raw['rapidOcr'] as Map)['threads'] as int,
+          _ => 1,
+        }
+      },
       'ai': {
         'rpm': ai['rpm'] ?? 0,
         if (ai['optionalModels'] case Map choices when choices.isNotEmpty)
@@ -422,6 +445,23 @@ class CloudServicesConfigStore {
     final merged = Map<String, dynamic>.from(existing);
 
     final changes = <String, String>{};
+    if (incoming.containsKey('rapidOcr')) {
+      final settings = incoming['rapidOcr'];
+      if (settings is! Map ||
+          settings.keys.any((key) => key != 'threads') ||
+          settings['threads'] is! int ||
+          !const {1, 2, 4}.contains(settings['threads'])) {
+        throw const FormatException('Invalid RapidOCR thread count');
+      }
+      merged['rapidOcr'] = {'threads': settings['threads']};
+    } else {
+      final stored = existing['rapidOcr'];
+      merged['rapidOcr'] = {
+        'threads': stored is Map && const {1, 2, 4}.contains(stored['threads'])
+            ? stored['threads']
+            : 1
+      };
+    }
     if (incoming['ai'] is Map) {
       final inAi = (incoming['ai'] as Map).cast<String, dynamic>();
       final exAi = (existing['ai'] as Map).cast<String, dynamic>();
@@ -487,7 +527,8 @@ class CloudServicesConfigStore {
                 pMap['modelContextLimits'] ?? prev?['modelContextLimits'],
                 models,
                 limit: true),
-            'temperature': switch (pMap['temperature'] ?? prev?['temperature']) {
+            'temperature': switch (
+                pMap['temperature'] ?? prev?['temperature']) {
               num value when value.isFinite && value >= 0 && value <= 2 =>
                 value.toDouble(),
               null => 0.4,
@@ -964,7 +1005,9 @@ class CloudServicesConfigStore {
     if (ai['providers'] case final List providers) {
       ai['providers'] = [
         for (final p in providers)
-          if (p is Map && p['maxTokens'] == 2048 && p['maxTokensExplicit'] != true)
+          if (p is Map &&
+              p['maxTokens'] == 2048 &&
+              p['maxTokensExplicit'] != true)
             Map<String, dynamic>.from(p)..remove('maxTokens')
           else
             p,
@@ -980,7 +1023,13 @@ class CloudServicesConfigStore {
       if (input['tts'] is Map)
         ...Map<String, dynamic>.from(input['tts'] as Map),
     };
+    final rapid = input['rapidOcr'];
+    final threads = rapid is Map ? rapid['threads'] : null;
     return {
+      'rapidOcr': {
+        'threads':
+            threads is int && const {1, 2, 4}.contains(threads) ? threads : 1,
+      },
       'ai': ai,
       'mineru': input['mineru'] is Map ? input['mineru'] : def['mineru'],
       'search': input['search'] is Map ? input['search'] : def['search'],

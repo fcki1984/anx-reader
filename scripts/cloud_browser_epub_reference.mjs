@@ -232,6 +232,13 @@ try {
         i,
       );
       await delay(450);
+      // These flows use visible toolbar controls over multiple steps. The
+      // pointer suite separately exercises auto-hide, hover, pin and touch.
+      if (!taps && !await page.locator('dialog[open]').count()) {
+        const pane = i ? '[aria-label="参考阅读"]' : '[data-epub-main]';
+        const handle = page.locator(pane + ' .reader-toolbar-handle');
+        if (await handle.getAttribute('aria-pressed') !== 'true') await handle.click();
+      }
     };
     const turn = async (i) => {
       const before = await cfi(i);

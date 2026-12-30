@@ -2,15 +2,34 @@ import type { OcrPage } from './PdfOcr';
 
 export const ocrText = (page?: OcrPage) => page?.lines.map((line) => line.text).join('\n') ?? '';
 
-/** Only a nonempty whole-page edit can supersede usable native text.
- * Keep crop offsets separate from the page read aloud or shown in reflow. */
-export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage) {
-  const full = edit && !edit.partial && ocrText(edit).trim()
-    ? edit
-    : !native.trim() && machine && !machine.partial && ocrText(machine).trim() ? machine : undefined;
-  const crop = edit?.partial ? edit : !edit && machine?.partial ? machine : undefined;
+// A crop has no page-wide offsets. Keep it in the recognition panel only,
+// even on a scan with no other text.
+export function wholeOcr(page?: OcrPage) {
+  return page && !page.partial && page.lines.some((line) => line.text.trim()) ? page : undefined;
+}
+
+export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage, preferOcr = false) {
+  const full = wholeOcr(edit) ?? (preferOcr || !native.trim() ? wholeOcr(machine) : undefined);
   const text = full ? ocrText(full) : native;
-  return { text, full, crop, search: crop && ocrText(crop).trim() ? text + '\n' + ocrText(crop) : text };
+  return { text, full, search: text, native: !full && !!text.trim() };
+}
+
+// Search, speech, chapter copy and AI all resolve the same source. Avoid
+// fetching the other layer when the first one already supplies the page.
+export async function readPdfPage(
+  edit: OcrPage | undefined,
+  preferOcr: boolean,
+  readNative: () => Promise<string>,
+  readMachine: () => Promise<OcrPage | undefined>,
+) {
+  if (wholeOcr(edit)) return pdfPageLayers('', edit);
+  if (preferOcr) {
+    const machine = await readMachine();
+    if (wholeOcr(machine)) return pdfPageLayers('', undefined, machine, true);
+    return pdfPageLayers(await readNative());
+  }
+  const native = await readNative();
+  return pdfPageLayers(native, undefined, native.trim() ? undefined : await readMachine());
 }
 
 type Hit = { pageNumber: number; snippet: string; snippetOffset: number; matchIndex: number };

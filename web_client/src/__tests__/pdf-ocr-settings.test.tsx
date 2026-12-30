@@ -102,6 +102,46 @@ it('keeps RapidOCR selected across installation when only remote providers were 
   }
 });
 
+it('offers only RapidOCR thread counts and saves each explicit choice once', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/pdf/rapid') return Response.json({
+      version: '1.4.4', size: 14915192, installed: true, valid: true, available: true,
+    });
+    if (url === '/api/pdf/engines') return Response.json({ engines: [] });
+    if (url === '/api/pdf/recognition') return Response.json({ books: [] });
+    throw Error('Unexpected request ' + url);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const save = vi.fn(async (_threads: 1 | 2 | 4) => {});
+  const client = new QueryClient();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <OcrSettings configure={vi.fn()} threads={1} saveThreads={save} />
+      </QueryClientProvider>,
+    ));
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="RapidOCR 识别线程"]')!;
+    await vi.waitFor(() => expect(select.disabled).toBe(false));
+    expect([...select.options].map((option) => option.value)).toEqual(['1', '2', '4']);
+    expect(select.value).toBe('1');
+    await act(async () => {
+      select.value = '4';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith(4);
+    expect(fetcher.mock.calls.map(([url]) => url)).not.toContain('/api/services/test-ai');
+    expect(fetcher.mock.calls.filter(([url]) => url === '/api/pdf/rapid')).toHaveLength(1);
+    expect(fetcher.mock.calls.filter(([url]) => url === '/api/pdf/engines')).toHaveLength(1);
+  } finally {
+    act(() => root.unmount());
+    client.clear();
+  }
+});
+
 it('loads only the summary and clears a single edition after a cross-device warning', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const ask = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);

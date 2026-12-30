@@ -1,4 +1,5 @@
 // Only called by test/service/cloud_book_preferences_test.dart for a disposable loopback library.
+import { pinPdfToolbar, pdfTool } from './cloud_browser_pdf_tools.mjs';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -85,6 +86,7 @@ try {
     await snap('epub-' + mode);
   }
   await goto(3);
+  await pinPdfToolbar(page);
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
   assert.equal(await page.getByTitle('切换单页/双页/连续滚动').innerText(), '双页');
   // At phone widths the filter label collapses to an icon. Confirm the
@@ -94,13 +96,13 @@ try {
     await page.locator('[data-pdf-page="1"] canvas').evaluate((c) => getComputedStyle(c).filter),
     /sepia\(0\.28\)/,
   );
-  await page.getByTitle('阅读设置', { exact: true }).click();
+  await pdfTool(page, '阅读设置');
   await page.getByText('从右向左', { exact: false }).first().waitFor();
   await snap('pdf');
   await button('关闭 PDF 面板').click();
   await button('关闭 PDF 面板').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
-  const pdf = await patch(() => page.getByTitle('顺时针旋转 90°').click());
+  const pdf = await patch(() => pdfTool(page, '顺时针旋转 90°'));
   assert.equal(pdf.rotationQuarterTurns, 2);
   assert.equal(pdf.columnOrder, 'rightFirst');
   for (let i = 4; i < 7; i++) {

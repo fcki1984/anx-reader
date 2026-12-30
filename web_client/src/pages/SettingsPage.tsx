@@ -161,7 +161,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   // Secret fields are write-only. Pin the version the reader was editing.
   // SSE/refocus must never replace a half-entered key or rebase it onto a
   // different destination. A save for one section leaves the others intact.
-  type Section = 'ai' | 'translate' | 'search' | 'tts' | 'mineru';
+  type Section = 'ai' | 'translate' | 'search' | 'tts' | 'mineru' | 'rapidOcr';
   const [aiEditor, setAiEditor] = useState<AiItem>();
   const dirty = useRef(new Set<Section>());
   const [basis, setBasis] = useState<CloudServicesConfig>();
@@ -249,7 +249,9 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         (current?.revision ?? 0) > (config.revision ?? 0) ? current : { ...current, ...config },
       );
       setServiceNotice(null);
-      notify('已保存。跟随此云库的手机和电脑下次同步后生效。');
+      notify(patch.rapidOcr
+        ? `RapidOCR 已设为 ${patch.rapidOcr.threads} 线程，从下一页任务生效。`
+        : '已保存。跟随此云库的手机和电脑下次同步后生效。');
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === 'services_changed') {
@@ -812,6 +814,12 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {section === 'scan' && <ScanImportPanel />}
             {section === 'ocr' && !route.mineru && (
               <OcrSettings
+                threads={basis?.rapidOcr?.threads ?? 1}
+                savingThreads={saveServicesMut.isPending || cannotSave}
+                saveThreads={async (threads) => {
+                  mark('rapidOcr');
+                  await saveServicesMut.mutateAsync({ rapidOcr: { threads } });
+                }}
                 configure={(service) =>
                   service === 'vision' ? route.open('ai', 'models', 'ocr') : route.open('ocr', 'mineru')
                 }

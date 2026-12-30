@@ -36,41 +36,103 @@
 /* The bar dimensions depend only on the space available to the book. A
    delayed sync warning, jump history or long title must not add another row.
    The book and its sidebar each own their controls, including split chat. */
-.anx-pdf-top,
-.anx-pdf-book > [data-speech-bar],
-.anx-pdf-viewport {
+.anx-pdf-book {
   --pdf-bar-height: calc(56px + env(safe-area-inset-top));
+  --reader-toolbar-height: var(--pdf-bar-height);
+  --pdf-handle: 20px;
+}
+.anx-pdf-book[data-pdf-rows='2'] {
+  --pdf-bar-height: calc(96px + env(safe-area-inset-top));
+}
+@media (any-pointer: coarse) {
+  .anx-pdf-book { --pdf-handle: 44px; }
+}
+.anx-pdf-book .reader-toolbar-handle[aria-expanded='false'] {
+  top: env(safe-area-inset-top);
+}
+.anx-pdf-book .reader-page-arrow {
+  --reader-arrow-height: 76px;
+}
+.anx-pdf-book[data-arrow-footer] .reader-page-arrow {
+  --reader-arrow-top: calc(100% - 25px - env(safe-area-inset-bottom));
+  --reader-arrow-height: 44px;
 }
 .anx-pdf-toolbar {
   display: grid;
-  grid-template-columns: minmax(36px, 1fr) max-content max-content;
-  grid-template-areas: 'title adjust actions';
+  align-content: center;
   height: var(--pdf-bar-height);
-  padding: env(safe-area-inset-top) 12px 0;
-  gap: 8px;
+  padding: env(safe-area-inset-top) 4px 0;
+  background: var(--anx-surface-container);
+  border-bottom: 1px solid var(--anx-outline-variant);
+}
+.anx-pdf-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  justify-content: space-evenly;
 }
 .anx-pdf-title {
-  grid-area: title;
-}
-.anx-pdf-actions {
-  grid-area: actions;
-}
-.anx-pdf-adjust {
-  grid-area: adjust;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
-.anx-pdf-adjust > button {
-  flex-shrink: 0;
+.anx-pdf-row button,
+.anx-pdf-extra button,
+.anx-pdf-footer button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 13px;
+  border-radius: 12px;
+}
+.anx-pdf-row button {
+  width: 44px;
+  white-space: nowrap;
+}
+.anx-pdf-row [data-pdf-tool='fit'] { font-variant-numeric: tabular-nums; }
+.anx-pdf-row [data-caption] { width: auto; padding-inline: 8px; }
+.anx-pdf-row button:hover,
+.anx-pdf-extra button:hover,
+.anx-pdf-row button:is([aria-expanded='true'], [aria-pressed='true']),
+.anx-pdf-extra button:is([aria-expanded='true'], [aria-pressed='true']) {
+  color: var(--anx-on-primary-container);
+  background: var(--anx-primary-container);
+}
+.anx-pdf-row button:focus-visible,
+.anx-pdf-extra button:focus-visible {
+  outline: 2px solid var(--anx-primary);
+  outline-offset: -2px;
+}
+.anx-pdf-extra {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-y: auto;
+  min-height: 44px;
+  border-block: 1px solid var(--anx-outline-variant);
+}
+.anx-pdf-extra button {
+  justify-content: start;
+  padding-inline: 8px;
+  text-align: left;
 }
 .anx-pdf-footer {
   height: calc(48px + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
 }
+.anx-pdf-footer input {
+  min-height: 44px;
+}
 .anx-pdf-viewport {
-  /* Allow the first and last lines to scroll clear of both overlays. These
-     values also apply to page links, text reflow and continuous scrolling. */
-  padding-block: calc(var(--pdf-bar-height) + 10px) calc(58px + env(safe-area-inset-bottom));
-  scroll-padding-block: calc(var(--pdf-bar-height) + 10px) calc(58px + env(safe-area-inset-bottom));
+  /* Keep the fallback arrows outside the scroller even halfway down a tall
+     page. The clearances never change with visibility or focus. */
+  margin-bottom: calc(48px + env(safe-area-inset-bottom));
+  padding-block: calc(var(--pdf-bar-height) + var(--pdf-handle) + 4px) 10px;
+  scroll-padding-block: calc(var(--pdf-bar-height) + var(--pdf-handle) + 4px) 10px;
 }
 .anx-pdf-notices {
   position: absolute;
@@ -89,77 +151,13 @@
   display: none;
 }
 .anx-pdf-viewport[data-unlock] {
+  margin-bottom: 0;
   padding-block: 16px;
   scroll-padding-block: 16px;
 }
-@container (max-width: 1039px) {
-  .anx-pdf-top,
-  .anx-pdf-book > [data-speech-bar],
-  .anx-pdf-viewport {
-    --pdf-bar-height: calc(84px + env(safe-area-inset-top));
-  }
-  .anx-pdf-toolbar {
-    grid-template-columns: minmax(36px, 1fr) max-content;
-    grid-template-areas:
-      'title actions'
-      'adjust adjust';
-    grid-template-rows: 36px 36px;
-    gap: 3px 6px;
-    padding: calc(4px + env(safe-area-inset-top)) 8px 3px;
-  }
-  .anx-pdf-adjust {
-    justify-content: safe center;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-}
 @container (max-width: 569px) {
-  .anx-pdf-toolbar {
-    grid-template-columns: 32px minmax(0, 1fr);
-    gap: 3px 0;
-    padding-inline: 4px;
-  }
-  .anx-pdf-title > div {
-    display: none;
-  }
-  .anx-pdf-title > button {
-    width: 32px;
-  }
-  .anx-pdf-actions {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-  .anx-pdf-actions > button {
-    width: 100%;
-  }
-  .anx-pdf-adjust {
-    gap: 2px;
-    justify-content: space-evenly;
-  }
-  .anx-pdf-adjust > button {
-    justify-content: center;
-    padding-inline: 5px;
-  }
-  .anx-pdf-adjust > [role='group'] > button {
-    width: 30px;
-  }
-  .anx-pdf-footer {
-    padding-inline: 6px;
-    gap: 4px;
-  }
-}
-@container (max-width: 449px) {
-  .anx-pdf-tone-label,
-  .anx-pdf-adjust > div:not([role='group']) {
-    display: none;
-  }
-}
-@container (max-width: 379px) {
-  .anx-pdf-adjust:has([role='group']) .anx-pdf-region-label {
-    display: none;
-  }
+  .anx-pdf-title { display: none; }
+  .anx-pdf-footer { padding-inline: 4px; gap: 4px; }
 }
 @container (max-width: 720px) {
   .anx-pdf-panel {

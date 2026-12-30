@@ -97,6 +97,7 @@ class SharedPreferences {
       'comicDefaultLayout',
       'comicDefaultTrim',
       'comicDefaultWidth',
+      'comicAutoFlipSeconds',
       'pdfConfig'
     },
     'notes': {
@@ -278,6 +279,8 @@ class SharedPreferences {
         return value is int && value >= 80 && value <= 260 && value % 10 == 0;
       case 'comicDefaultWidth':
         return value is int && value >= 20 && value <= 100;
+      case 'comicAutoFlipSeconds':
+        return _validFlipInterval(value);
       case 'interfaceFont':
         return value is String &&
             (value == 'system' ||
@@ -406,12 +409,14 @@ class SharedPreferences {
               'type',
               'path',
               'nightPath',
+              'enabled',
               'alignment',
               'selectedMode',
               'blur',
               'opacity'
             }) &&
             resource(data['path']) &&
+            (!data.containsKey('enabled') || data['enabled'] is bool) &&
             (data['nightPath'] == null || resource(data['nightPath'])) &&
             {null, 'day', 'night'}.contains(data['selectedMode']) &&
             {'center', 'top', 'bottom', 'left', 'right'}
@@ -472,6 +477,9 @@ class SharedPreferences {
     };
   }
 
+  static bool _validFlipInterval(Object? value) =>
+      value is int && (value == 0 || (value >= 5 && value <= 3600));
+
   static bool _validBook(String kind, Map data) {
     if (data.isEmpty) return false;
     return switch (kind) {
@@ -484,6 +492,7 @@ class SharedPreferences {
             'mode' => _choices['comicDefaultMode']!.contains(e.value),
             'layout' => _choices['comicDefaultLayout']!.contains(e.value),
             'trim' => e.value is bool,
+            'comicAutoFlipSeconds' => _validFlipInterval(e.value),
             'width' => e.value is int && e.value >= 20 && e.value <= 100,
             _ => false,
           }),

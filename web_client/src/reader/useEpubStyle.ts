@@ -96,6 +96,7 @@ export async function cloudStyle(
   }
   const bg = parse(values.bgimg);
   if (bg.type) {
+    if (typeof bg.enabled === 'boolean') part.bgimgEnabled = bg.enabled;
     if (bg.selectedMode === 'day' || bg.selectedMode === 'night' || bg.selectedMode === null)
       part.selectedMode = bg.selectedMode ?? undefined;
     const hashes =
@@ -163,26 +164,31 @@ export async function stylePatch(
     );
   }
   const currentBg = parse(values.bgimg);
-  if ('bgimg' in edits || 'bgimgOpacity' in edits || 'bgimgBlur' in edits || 'selectedMode' in edits) {
+  if ('bgimg' in edits || 'bgimgOpacity' in edits || 'bgimgBlur' in edits || 'selectedMode' in edits ||
+      ('bgimgEnabled' in edits && !!currentBg.type)) {
+    if (!('bgimg' in edits) && currentBg.type) {
+      // Changing visibility or mode must preserve both image references,
+      // including files not yet available in this browser.
+      result.bgimg = JSON.stringify({
+        ...currentBg,
+        ...('bgimgEnabled' in edits && { enabled: cfg.bgimgEnabled }),
+        ...('selectedMode' in edits && { selectedMode: cfg.selectedMode ?? null }),
+        ...('bgimgBlur' in edits && { blur: cfg.bgimgBlur }),
+        ...('bgimgOpacity' in edits && { opacity: cfg.bgimgOpacity }),
+      });
+      return result;
+    }
     const ref = async (n: string) => (n.startsWith('assets:') ? n.slice(7) : digest(n));
     result.bgimg = JSON.stringify({
       type: !cfg.bgimg ? 'none' : cfg.bgimg.startsWith('assets:') ? 'assets' : 'localFile',
       path: cfg.bgimg ? await ref(cfg.bgimg) : 'none',
       nightPath: cfg.nightImage ? await ref(cfg.nightImage) : null,
+      enabled: cfg.bgimgEnabled,
       alignment: currentBg.alignment ?? 'center',
       selectedMode: cfg.selectedMode ?? null,
       blur: cfg.bgimgBlur,
       opacity: cfg.bgimgOpacity,
     });
-    if (!('bgimg' in edits) && currentBg.type) {
-      // Changing day/night must not discard a native asset that is unavailable here.
-      result.bgimg = JSON.stringify({
-        ...currentBg,
-        ...('selectedMode' in edits && { selectedMode: cfg.selectedMode ?? null }),
-        ...('bgimgBlur' in edits && { blur: cfg.bgimgBlur }),
-        ...('bgimgOpacity' in edits && { opacity: cfg.bgimgOpacity }),
-      });
-    }
   }
   return result;
 }
@@ -197,7 +203,7 @@ export function syncableEdits(edits: Partial<ReaderStyleConfig>, conflicts: stri
     ...Object.fromEntries(Object.keys(dimensions).map((key) => [key, 'readStyle'])),
     bionicReading: 'readingRules', convertChineseMode: 'readingRules', fontName: 'font', fontPath: 'font',
     customPaperColor: 'readTheme', customInkColor: 'readTheme', paper: 'readTheme',
-    bgimgOpacity: 'bgimg', bgimgBlur: 'bgimg', selectedMode: 'bgimg', nightImage: 'bgimg',
+    bgimgOpacity: 'bgimg', bgimgBlur: 'bgimg', selectedMode: 'bgimg', nightImage: 'bgimg', bgimgEnabled: 'bgimg',
   };
   if (blocked.has('pageCurlEnabled')) blocked.add('pageTurnStyle');
   return Object.fromEntries(Object.entries(edits)
@@ -214,6 +220,8 @@ export function useEpubStyle() {
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const pending = useRef<Partial<ReaderStyleConfig>>({});
+  // An upload may outlive the controls and a later paper choice in the same reader.
+  const backgroundEdit = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const last = useRef(base);
   const latest = useRef({ values, save, tokens, conflicts });
@@ -285,6 +293,7 @@ export function useEpubStyle() {
     document.addEventListener('visibilitychange', finish);
     return () => {
       document.removeEventListener('visibilitychange', finish);
+      backgroundEdit.current++;
       void flush();
     };
   }, []);
@@ -318,6 +327,10 @@ export function useEpubStyle() {
     );
   const themed = useMemo(() => {
     const night = base.autoAdjustReadingTheme ? tokens.isDark : base.selectedMode === 'night';
+    // A user-selected manual day/night pair is separate from the live app
+    // theme. Following the app includes pure black and custom seed colors.
+    if (base.paper === 'app' && (base.autoAdjustReadingTheme || !base.selectedMode))
+      return { ...base, customPaperColor: tokens.paper, customInkColor: tokens.ink };
     const paletteId = base.paper === 'app' ? prefs.paletteId : base.paper;
     if (paletteId) {
       const pair = resolveThemeTokens({ paletteId, isDark: night, trueDark: false, eInk: false });
@@ -330,7 +343,7 @@ export function useEpubStyle() {
         customInkColor: night ? '#FEFFEB' : '#343434',
       };
     return base;
-  }, [base, prefs.paletteId, tokens.isDark, factoryPair]);
+  }, [base, prefs.paletteId, tokens.isDark, tokens.paper, tokens.ink, factoryPair]);
   // Resolve the version from the library's asset list, never a saved URL.
   const cfg = useMemo(
     () => ({
@@ -342,6 +355,7 @@ export function useEpubStyle() {
   );
   return {
     cfg,
+    backgroundEdit,
     conflicts,
     unknownPair: !base.paper && base.autoAdjustReadingTheme && !factoryPair,
     change,

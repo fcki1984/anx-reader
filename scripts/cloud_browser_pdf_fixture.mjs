@@ -1,10 +1,12 @@
-export function makePdf() {
+export function makePdf({ twoSpreads = false } = {}) {
   const page = (content, extra = '') =>
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 740] /Contents ${content} 0 R /Resources << /Font << /F1 7 0 R >> >> ${extra} >>`;
   const stream = (text) => `<< /Length ${text.length} >>\nstream\n${text}\nendstream`;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>',
-    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    twoSpreads
+      ? '<< /Type /Pages /Count 4 /Kids [3 0 R 4 0 R 13 0 R 14 0 R] >>'
+      : '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
     page(5, '/Annots [11 0 R 12 0 R]'),
     page(6),
     stream('BT /F1 16 Tf 40 690 Td (Internal destination) Tj 0 -60 Td (External site) Tj ET'),
@@ -15,6 +17,7 @@ export function makePdf() {
     '<< /Title (Second) /Parent 8 0 R /Prev 9 0 R /Dest [4 0 R /Fit] >>',
     '<< /Type /Annot /Subtype /Link /Rect [35 680 230 710] /Dest [4 0 R /Fit] >>',
     '<< /Type /Annot /Subtype /Link /Rect [35 620 230 650] /A << /Type /Action /S /URI /URI (https://example.invalid/confirm) >> >>',
+    ...(twoSpreads ? [page(5), page(6)] : []),
   ];
   let pdf = '%PDF-1.6\n';
   const lines = ['0000000000 65535 f '];

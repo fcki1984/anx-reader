@@ -100,7 +100,7 @@ export function ComicPageImage({ url, page, active, strip, preview, style, loade
     return (
       <div
         ref={errorPanel}
-        className="sticky top-0 flex min-h-28 flex-wrap items-center justify-center gap-x-1 gap-y-0 p-1.5 text-sm"
+        className="sticky top-1/3 mx-auto flex min-h-16 w-fit max-w-full flex-wrap items-center justify-center gap-x-1 rounded-xl bg-black/85 p-2 text-sm text-white shadow-lg"
         onClick={(event) => event.stopPropagation()}
       >
         <span role="status">第 {page} 页{failure.message ? ' · ' + failure.message : retrying ? '正在重新加载…' : '加载失败'}</span>

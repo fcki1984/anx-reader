@@ -50,6 +50,10 @@ Uint8List pdfFixture(
 // The browser uses a genuinely image-only third page. Rasterize the synthetic
 // text locally, then embed a grayscale bitmap with no searchable text layer.
 void main(List<String> args) {
+  if (args.length == 2) {
+    File(args.first).writeAsBytesSync(pdfFixture(pages: int.parse(args.last)));
+    return;
+  }
   final file = File(args.single)..writeAsBytesSync(pdfFixture());
   final raster = Process.runSync(
       'pdftoppm',

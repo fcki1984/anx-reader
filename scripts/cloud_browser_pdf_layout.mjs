@@ -1,18 +1,21 @@
-// Disposable browser, local Vite and a two-page synthetic PDF. No real library or service.
+// Disposable browser, local Vite and a four-page synthetic PDF. No real library or service.
+import { pinPdfToolbar, pdfTool } from './cloud_browser_pdf_tools.mjs';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
+import { createMockState } from './cloud_browser_mock_state.mjs';
 import { makePdf } from './cloud_browser_pdf_fixture.mjs';
-const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
+const playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const evidence = process.env.EVIDENCE;
 const dev = await createServer({
   root: resolve('web_client'),
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': { bypass: () => false } } },
   logLevel: 'error',
 });
-const pdf = makePdf();
+const pdf = makePdf({ twoSpreads: true });
 const book = {
   title: 'Synthetic PDF • Long unbroken title '.repeat(8),
   format: 'pdf',
@@ -32,11 +35,11 @@ try {
   if (evidence) await mkdir(evidence, { recursive: true });
   await dev.listen();
   const origin = 'http://127.0.0.1:' + dev.httpServer.address().port;
-  browser = await chromium.launch({
+  browser = await (playwright.default ?? playwright)[engine].launch({
     executablePath: process.env.CHROME,
-    args: ['--disable-gpu', '--no-sandbox'],
+    args: engine === 'webkit' ? [] : ['--disable-gpu', '--no-sandbox'],
   });
-  console.log('Chromium', browser.version());
+  console.log(engine, browser.version());
   page = await browser.newPage({
     viewport: { width: 390, height: 844 },
     reducedMotion: 'reduce',
@@ -53,6 +56,11 @@ try {
       close() {}
     };
   });
+  const state = createMockState();
+  const prefs = {};
+  const bookmarks = [];
+  let notesUnavailable = false;
+  let seq = 0;
   await page.route('**/*', (route) => {
     const req = route.request(),
       u = new URL(req.url()),
@@ -70,6 +78,24 @@ try {
       });
     if (p === '/api/auth/me')
       return route.fulfill({ json: { deviceId: 'mock', libraryId: 'temp', generation: 'first' } });
+    if (p === '/api/web/state') return state(route);
+    if (p === '/api/books/pdf/preferences') {
+      if (req.method() === 'PATCH') Object.assign(prefs, req.postDataJSON().patch);
+      return route.fulfill({ json: { verified: true, values: prefs, revision: String(++seq) } });
+    }
+    if (p === '/api/books/pdf/opened') return route.fulfill({ json: { lastReadAtIso: new Date().toISOString() } });
+    if (p === '/api/books/pdf/reading-time') return route.fulfill({ json: { ok: true, seq: ++seq, totalReadingSeconds: 1 } });
+    if (p === '/api/books/pdf/notes') {
+      if (req.method() === 'GET' && notesUnavailable) return route.fulfill({ status: 404, json: { error: 'missing' } });
+      if (req.method() === 'GET') return route.fulfill({ json: { notes: bookmarks } });
+      const note = { ...req.postDataJSON(), bookKey: 'pdf', noteKey: 'mark', serverSeq: ++seq, createTimeIso: new Date().toISOString() };
+      bookmarks.push(note);
+      return route.fulfill({ json: note });
+    }
+    if (p === '/api/notes/mark' && req.method() === 'DELETE') {
+      bookmarks.length = 0;
+      return route.fulfill({ json: { ok: true, noteKey: 'mark', seq: ++seq } });
+    }
     if (p === '/api/books/pdf') return route.fulfill({ json: book });
     if (p === '/api/pdf/pdf/corrections') return route.fulfill({ json: { id: 'pdf', items: [] } });
     if (p.endsWith('/progress')) return route.fulfill({ json: { ...book, ...req.postDataJSON() } });
@@ -113,10 +139,18 @@ try {
     );
     assert.deepEqual(blocked, [], 'Covered controls: ' + blocked.join(', '));
   };
+  const expected = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts', 'ocr',
+    'ai', 'notes', 'search', 'display', 'thumbs', 'toc'];
   const bars = async () => {
     assert((await header.isVisible()) && (await footer.isVisible()));
     await ensureHit(page.locator('.anx-pdf-toolbar button, .anx-pdf-footer :is(input,button)'));
     assert(await header.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    const visible = await header.locator('[data-pdf-tool]').evaluateAll((els) => els.map(el => el.dataset.pdfTool));
+    assert.deepEqual(visible, expected.filter((key) => visible.includes(key)));
+    for (const id of ['zoomOut', 'fit', 'zoomIn', 'ocr', 'search', 'toc']) assert(visible.includes(id));
+    assert(await header.locator('button').evaluateAll((els) => els.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+    assert.equal(await header.locator('[title*="书签"]').count(), 0);
+    assert.equal(await header.locator('button').last().getAttribute('title'), '更多阅读操作');
   };
   const geometry = () =>
     frame.evaluate((el) => [
@@ -127,11 +161,15 @@ try {
         return [p.dataset.pdfPage, x, y, width, height];
       }),
     ]);
+  const handle = page.locator('.anx-pdf-book > .reader-toolbar-handle');
   async function toggle(hidden) {
-    // The center may be the gutter of a two-page spread.
+    await handle.tap();
+    // A click in the text, central blank area or spine must be inert.
     const { x, y, width, height } = await frame.boundingBox();
     if (width <= 720) await page.touchscreen.tap(x + width / 2, y + height / 2);
     else await page.mouse.click(x + width / 2, y + height / 2);
+    await delay(50);
+    assert.equal(await header.isHidden(), hidden);
     await header.waitFor({ state: hidden ? 'hidden' : 'visible' });
     await footer.waitFor({ state: hidden ? 'hidden' : 'visible' });
     await delay(100);
@@ -146,8 +184,38 @@ try {
     await bars();
     console.log('PASS', label, JSON.stringify(before));
   }
+  const rightArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="right"]');
+  const leftArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="left"]');
+
+  async function checkFooterArrows(next) {
+    await frame.evaluate((el) => { el.scrollTop = 90; });
+    await toggle(true);
+    await rightArrow.waitFor();
+    const view = await frame.boundingBox();
+    const arrow = await rightArrow.boundingBox();
+    assert(arrow.y >= view.y + view.height, 'the footer arrow must not overlap a scrolled page');
+    await rightArrow.tap();
+    await pageNumber(next);
+    await leftArrow.tap();
+    await pageNumber(1);
+    await pinPdfToolbar(page);
+    console.log('PASS fit-width arrows outside the scroller, 1 →', next, '→ 1');
+  }
   await page.goto(origin + '/read/pdf');
   await pageNumber(1);
+  await pinPdfToolbar(page);
+  await handle.tap();
+  await header.waitFor({ state: 'hidden' });
+  await page.mouse.move(72, 4);
+  await header.waitFor();
+  await page.keyboard.press('Tab');
+  await title('缩小').focus();
+  await page.mouse.move(240, 450);
+  await delay(550);
+  assert(await header.isVisible(), 'keyboard focus locks the toolbar');
+  await page.keyboard.press('Escape');
+  await header.waitFor({ state: 'hidden' });
+  await pinPdfToolbar(page);
   await firstLink.click();
   await pageNumber(2);
   await title('书内后退').click();
@@ -165,22 +233,21 @@ try {
     assert.equal(await go.inputValue(), '1', 'tapping the outer margin turned a page');
     const before = await geometry();
     await toggle(true);
-    await page.context().setOffline(true);
+    // A real disconnect pauses the entire cloud library. A missing write
+    // acknowledgement keeps the reader open and shows the warning in place.
+    await page.evaluate(async () => (await import('/src/api/readingOutbox.ts')).storageWarning());
     await warning.waitFor({ state: 'attached' });
     assert(await warning.isHidden());
     assert.equal(await page.locator('dialog[open]').count(), 0);
     await toggle(false);
     await bars();
-    assert.equal(await warning.evaluate((el) => el.previousElementSibling?.title), '搜索');
     assert.deepEqual(await geometry(), before);
     await snap('warning-' + width);
     await warning.click();
     await page.getByRole('dialog', { name: '同步详情' }).waitFor();
     await page.keyboard.press('Escape');
-    await page.context().setOffline(false);
-    await warning.waitFor({ state: 'detached' });
     assert.deepEqual(await geometry(), before);
-    await title('朗读').click();
+    await pdfTool(page, '朗读');
     const speech = page.locator('[data-speech-bar="pdf"]');
     await speech.waitFor();
     await title('搜索').click();
@@ -280,27 +347,122 @@ try {
   page.once('dialog', (d) => d.accept());
   await button('丢弃草稿').click();
   await draft.waitFor({ state: 'hidden' });
-  await title('阅读设置').click();
+  await pdfTool(page, '阅读设置');
   await button('重排本页文字').click();
   await ensureHit(button('返回原页'));
   await button('返回原页').click();
   await pageNumber(1);
   console.log('PASS region overlay coordinates, cancel, draft form, resume and reflow');
   await page.setViewportSize({ width: 1360, height: 820 });
+  await delay(220);
+  await checkFooterArrows(2);
   await title('切换适宽/适页').click();
   await stationary('fit page');
-  await title('阅读设置').click();
-  await page.getByLabel('双页时封面单独显示').uncheck();
+  await rightArrow.waitFor();
+  const arrow = await rightArrow.boundingBox();
+  const paper = await page.locator('[data-pdf-slot="1"]').boundingBox();
+  assert(arrow.x >= paper.x + paper.width);
+  await page.mouse.click(arrow.x + arrow.width + 20, arrow.y + 20);
+  assert.equal(await go.inputValue(), '1', 'blank space beyond the arrow must be inert');
+  await rightArrow.click();
+  await pageNumber(2);
+  await leftArrow.tap();
+  await pageNumber(1);
+  await title('更多阅读操作').click();
+  await button('添加书签').click();
+  await page.getByText('已添加书签', { exact: true }).waitFor();
+  assert.equal(bookmarks.length, 1);
+  await title('更多阅读操作').click();
+  const removing = page.waitForResponse(r => r.request().method() === 'DELETE' && r.url().endsWith('/api/notes/mark'));
+  await button('移除书签').click();
+  await page.getByText('已移除书签', { exact: true }).waitFor();
+  await removing;
+  assert.equal(bookmarks.length, 0);
+  await snap('fit-page-arrows');
+  console.log('PASS visible side controls, inert margins and bookmark add/remove');
+
+  // Paint synthetic scan pixels into this test canvas. Sampling a compositor
+  // screenshot checks the actual filter, while getImageData verifies that the
+  // backing pixels used to identify the original remain untouched.
+  const canvas = page.locator('[data-pdf-page="1"] canvas');
+  const paint = async (label, expected) => {
+    const original = [[255, 255, 255], [0, 0, 0], [128, 128, 128], [225, 32, 100], [97, 181, 65], [36, 125, 254]];
+    await canvas.evaluate((el, colors) => {
+      const ctx = el.getContext('2d');
+      colors.forEach((value, i) => {
+        ctx.fillStyle = 'rgb(' + value.join(',') + ')';
+        ctx.fillRect(0, i * 60, 120, 60);
+      });
+    }, original);
+    const pixels = await canvas.screenshot({ path: evidence ? resolve(evidence, label + '.png') : undefined });
+    const [raw, displayed] = await canvas.evaluate(async (el, png) => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + png;
+      await image.decode();
+      const clipped = document.createElement('canvas');
+      clipped.width = image.width;
+      clipped.height = image.height;
+      clipped.getContext('2d').drawImage(image, 0, 0);
+      return [el, clipped].map((source) => Array.from({ length: 6 }, (_, i) =>
+        [...source.getContext('2d').getImageData(30, 30 + i * 60, 1, 1).data].slice(0, 3)));
+    }, pixels.toString('base64'));
+    assert.deepEqual(raw, original);
+    assert.deepEqual(displayed.slice(3), original.slice(3));
+    assert.deepEqual(displayed.slice(0, 2), expected);
+    console.log('PASS', label, JSON.stringify(displayed));
+  };
+  const filter = title('切换护眼/深色滤镜');
+  for (const [mode, pattern] of [['护眼', /sepia/], ['深色', /invert/], ['随主题', /url/]]) {
+    await filter.click();
+    await page.locator('[data-pdf-tool="filter"][aria-label$="' + mode + '"]').waitFor();
+    assert.match(await canvas.evaluate((el) => getComputedStyle(el).filter), pattern);
+  }
+  await paint('paper-day', [[241, 245, 237], [32, 62, 50]]);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await paint('paper-night', [[21, 35, 30], [220, 234, 223]]);
+  await filter.click();
+  await page.locator('[data-pdf-tool="filter"][aria-label$="原色"]').waitFor();
+  await paint('paper-original', [[255, 255, 255], [0, 0, 0]]);
+  await page.emulateMedia({ colorScheme: 'light' });
+  // A checkbox backed by a server mutation can have a transient controlled
+  // render before its new value arrives. Wait for the actual saved value.
+  const option = async (name, checked) => {
+    await page.getByLabel(name).click();
+    await page.waitForFunction(({ name, checked }) => [...document.querySelectorAll('label')]
+      .some((label) => label.innerText.includes(name) && label.querySelector('input')?.checked === checked),
+      { name, checked });
+  };
+  await pdfTool(page, '阅读设置');
+  await option('双页从右向左阅读', true);
+  await button('关闭 PDF 面板').click();
+  await leftArrow.click();
+  await pageNumber(2);
+  await page.keyboard.press('ArrowRight');
+  await pageNumber(1);
+  await pdfTool(page, '阅读设置');
+  await option('双页从右向左阅读', false);
+  await option('双页时封面单独显示', false);
   await button('关闭 PDF 面板').click();
   const layout = title('切换单页/双页/连续滚动');
   await layout.click();
   await pageNumber(2);
   await stationary('spread');
-  await layout.click();
+  await rightArrow.tap();
+  await pageNumber(3);
+  await pageNumber(4);
+  assert.equal(await go.inputValue(), '3');
+  await leftArrow.click();
+  await pageNumber(1);
+  await pageNumber(2);
   await title('切换适宽/适页').click();
+  await delay(220);
+  await checkFooterArrows(3);
+  await layout.click();
   await delay(350);
   await frame.evaluate((el) => (el.scrollTop = 312));
   await stationary('continuous, scrolled');
+  assert.equal(await page.locator('.anx-pdf-book > .reader-page-arrow').count(), 0);
   assert((await geometry())[1] > 0);
   await title('放大').click();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -311,6 +473,23 @@ try {
   });
   await stationary('manual zoom, panned');
   assert((await geometry())[0] > 0);
+  notesUnavailable = true;
+  await page.reload();
+  await pageNumber(1);
+  await pinPdfToolbar(page);
+  await title('更多阅读操作').click();
+  await button('重试读取书签').waitFor();
+  assert.equal(await button('添加书签').count(), 0);
+  await page.keyboard.press('PageDown');
+  assert.equal(await go.inputValue(), '1', 'a dialog must consume shortcuts before they turn pages');
+  notesUnavailable = false;
+  await button('重试读取书签').click();
+  await button('添加书签').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+  assert(await header.isVisible());
+  assert.equal(bookmarks.length, 0);
+  console.log('PASS failed bookmark lookup, retry, dialog keyboard isolation and Escape');
   assert.deepEqual(errors, []);
 } catch (error) {
   if (page && evidence) await page.screenshot({ path: resolve(evidence, 'failed.png') });

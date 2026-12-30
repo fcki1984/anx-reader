@@ -121,7 +121,7 @@ class AnxCloudApp {
         .add(libraryRoutes.router.call)
         .add(_editions.router.call)
         .add(comicRoutes.router.call)
-        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus).router.call)
+        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus, fts.refreshPdf).router.call)
         .add(notesRoutes.router.call)
         .add(WebStateRoutes(db, eventBus).router.call)
         .add(taxonomyRoutes.router.call)

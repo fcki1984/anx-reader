@@ -69,9 +69,9 @@ export function ChatBubble({
       >
         <div data-chat-answer={(!isUser && !streaming) || undefined}>
           {streaming ? (
-            <ReadingMarkdown text={message.content} />
+            <ReadingMarkdown text={message.content} book={book} />
           ) : (
-            <InteractiveReply message={message} onPick={onPick} onCite={onJumpCitation} />
+            <InteractiveReply message={message} book={book} onPick={onPick} onCite={onJumpCitation} />
           )}
         </div>
         <MessageExtras message={message} live={streaming} imagePreview={imagePreview} />

@@ -1,0 +1,55 @@
+.reader-toolbar-handle, .reader-page-arrow {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  color: var(--anx-on-surface);
+  background: var(--anx-surface-container);
+  border: 1px solid var(--anx-outline-variant);
+  box-shadow: 0 2px 6px #0002;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+.reader-toolbar-handle {
+  z-index: 21;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 52px;
+  height: 20px;
+  border-radius: 0 0 12px 12px;
+}
+.reader-toolbar-handle[aria-expanded=true] { top: var(--reader-toolbar-height, 52px); }
+.reader-toolbar-handle > span {
+  width: 24px;
+  height: 3px;
+  background: currentColor;
+  opacity: .65;
+  border-radius: 4px;
+}
+.reader-page-arrow {
+  z-index: 10;
+  top: var(--reader-arrow-top, 50%);
+  transform: translateY(-50%);
+  width: var(--reader-arrow-width, 44px);
+  height: var(--reader-arrow-height, 52px);
+  border-radius: 16px;
+  pointer-events: none;
+  opacity: 0;
+}
+.reader-page-arrow:is([data-visible=true], :focus-visible) {
+  pointer-events: auto;
+  opacity: 1;
+}
+.reader-page-arrow:disabled {
+  cursor: default;
+  color: var(--anx-on-surface-variant);
+}
+.reader-page-arrow:disabled svg { opacity: .45; }
+.reader-toolbar-handle:hover, .reader-page-arrow:enabled:hover {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+@media (any-pointer: coarse) {
+  .reader-toolbar-handle { height: 44px; }
+}

@@ -7,30 +7,34 @@ export interface ComicPrefs {
   comicDefaultLayout: 'single' | 'split' | 'pair';
   comicDefaultTrim: boolean;
   comicDefaultWidth: number;
+  comicAutoFlipSeconds: number;
 }
 
 export function comicPrefs(p: Record<string, unknown>): ComicPrefs {
   return {
-    comicDefaultMode:
-      p.comicDefaultMode === 'rtl' || p.comicDefaultMode === 'strip' ? p.comicDefaultMode : 'ltr',
+    comicDefaultMode: p.comicDefaultMode === 'rtl' || p.comicDefaultMode === 'strip' ? p.comicDefaultMode : 'ltr',
     comicDefaultLayout:
       p.comicDefaultLayout === 'pair' || p.comicDefaultLayout === 'split' ? p.comicDefaultLayout : 'single',
     comicDefaultTrim: p.comicDefaultTrim === true,
     comicDefaultWidth:
-      typeof p.comicDefaultWidth === 'number'
-        ? Math.min(100, Math.max(20, Math.round(p.comicDefaultWidth)))
-        : 100,
+      typeof p.comicDefaultWidth === 'number' ? Math.min(100, Math.max(20, Math.round(p.comicDefaultWidth))) : 100,
+    comicAutoFlipSeconds:
+      Number.isFinite(Number(p.comicAutoFlipSeconds)) &&
+      Number(p.comicAutoFlipSeconds) >= 5 &&
+      Number(p.comicAutoFlipSeconds) <= 3600
+        ? Math.round(Number(p.comicAutoFlipSeconds))
+        : 0,
   };
 }
 
-export function ComicSettings({
-  prefs,
-  edit,
-}: {
-  prefs: ComicPrefs;
-  edit: (patch: Partial<ComicPrefs>) => void;
-}) {
+export function ComicSettings({ prefs, edit }: { prefs: ComicPrefs; edit: (patch: Partial<ComicPrefs>) => void }) {
   const [width, setWidth] = useState<number>();
+  const [custom, setCustom] = useState(false);
+  const [seconds, setSeconds] = useState<string>();
+  const customMode = custom || ![0, 5, 10, 15, 30].includes(prefs.comicAutoFlipSeconds);
+  const validSeconds =
+    seconds === undefined ||
+    (Number.isInteger(Number(seconds)) && Number(seconds) >= 5 && Number(seconds) <= 3600);
   const button =
     'flex-1 rounded-xl py-2 text-sm aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]';
   return (
@@ -100,6 +104,64 @@ export function ComicSettings({
         />
         {width ?? prefs.comicDefaultWidth}%
       </label>
+      {prefs.comicDefaultMode !== 'strip' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>自动翻页间隔</span>
+          <div className="flex items-center gap-1">
+            <select
+              aria-label="漫画自动翻页间隔"
+              value={customMode ? 'custom' : prefs.comicAutoFlipSeconds}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSeconds(undefined);
+                setCustom(next === 'custom');
+                if (next !== 'custom') edit({ comicAutoFlipSeconds: Number(next) });
+              }}
+              className="rounded-lg bg-[var(--anx-surface)] p-2"
+            >
+              <option value="0">关闭</option>
+              {[5, 10, 15, 30].map((n) => (
+                <option key={n} value={n}>
+                  {n} 秒
+                </option>
+              ))}
+              <option value="custom">自定义</option>
+            </select>
+            {customMode && (
+              <>
+                <input
+                  aria-label="自定义翻页秒数"
+                  type="number"
+                  min="5"
+                  max="3600"
+                  step="1"
+                  aria-invalid={!validSeconds}
+                  value={seconds ?? (prefs.comicAutoFlipSeconds || '')}
+                  placeholder="秒数"
+                  onChange={(e) => setSeconds(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && validSeconds) e.currentTarget.blur();
+                  }}
+                  onBlur={() => {
+                    if (validSeconds && seconds !== undefined) {
+                      edit({ comicAutoFlipSeconds: Number(seconds) });
+                      setSeconds(undefined);
+                      setCustom(false);
+                    }
+                  }}
+                  className="w-20 rounded-lg bg-[var(--anx-surface)] p-2"
+                />
+                秒
+              </>
+            )}
+          </div>
+          {customMode && (
+            <p className="w-full text-xs" role="status">
+              {validSeconds ? '可输入 5–3600 秒。' : '未保存，请输入 5–3600 之间的整数。'}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
   function commit() {

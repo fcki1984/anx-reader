@@ -5,7 +5,7 @@ import { stripBookmark, useComicGestures, type StripFocus } from './useComicGest
 import { useReaderBack } from './useReaderBack';
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Settings2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Pause, Settings2, Timer, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, comicPageUrl, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
@@ -78,6 +78,7 @@ function Comic({
     comicDefaultLayout: shared?.layout ?? defaults.comicDefaultLayout,
     comicDefaultWidth: shared?.width ?? defaults.comicDefaultWidth,
     comicDefaultTrim: shared?.trim ?? defaults.comicDefaultTrim,
+    comicAutoFlipSeconds: shared?.comicAutoFlipSeconds ?? defaults.comicAutoFlipSeconds,
   };
   const prefs = comicPrefs(remotePrefs);
   const {
@@ -109,6 +110,14 @@ function Comic({
   const { page, fraction, second } = loc;
   const [solo, setSolo] = useState<number>();
   const [whole, setWhole] = useState(false);
+  // Change slots only after a readable screen. A slow turn reuses the actual
+  // decoded image elements, including those recovered from a failed request.
+  const [slot, setSlot] = useState(0);
+  const [held, setHeld] = useState<ReturnType<typeof spread> | null>(null);
+  const [screenReady, setScreenReady] = useState(false);
+  const [autoFlip, setAutoFlip] = useState(false);
+  const [turnEpoch, setTurnEpoch] = useState(0);
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden');
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chrome = toolbar !== 'hidden';
   const [drawer, setDrawer] = useState<'settings' | 'thumb' | null>(null);
@@ -116,6 +125,7 @@ function Comic({
   const [jump, setJump] = useState('');
   const [scans, setScans] = useState<Map<number, Scan>>(() => new Map());
   const failedPreloads = useRef(new Set<number>());
+  const [, preloadFailed] = useReducer((version) => version + 1, 0);
   const [size, setSize] = useState({ w: 1, h: 1 });
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -177,9 +187,10 @@ function Comic({
     const paired = !!(
       maybePair &&
       first &&
-      other &&
       first.width <= first.height &&
-      other.width <= other.height
+      // If the size probe failed, mount the other tile for real recovery.
+      // Do not silently advance or save just the first half of a spread.
+      (other ? other.width <= other.height : failedPreloads.current.has(partner))
     );
     const half = !strip && layout === 'split' && !full && first && first.width > first.height;
     const side = !half ? 'full' : back !== rtl ? 'right' : 'left';
@@ -235,6 +246,7 @@ function Comic({
         ...(patch.comicDefaultLayout !== undefined && { layout: patch.comicDefaultLayout }),
         ...(patch.comicDefaultWidth !== undefined && { width: patch.comicDefaultWidth }),
         ...(patch.comicDefaultTrim !== undefined && { trim: patch.comicDefaultTrim }),
+        ...(patch.comicAutoFlipSeconds !== undefined && { comicAutoFlipSeconds: patch.comicAutoFlipSeconds }),
       };
       if (Object.keys(changes).length) void override.save(changes);
       const fit = !strip && patch.comicDefaultWidth !== undefined && display.fit === 'height'
@@ -248,6 +260,16 @@ function Comic({
   }
   useEffect(() => { setScans(new Map()); }, [trim]);
   function showPosition(location: ComicLocation, skipPair = false) {
+    if (location.page !== page || location.second !== second) {
+      if (!strip && held?.pages.includes(location.page)) {
+        setSlot(1 - slot);
+        setHeld(null);
+      } else if (!strip && screenReady && !visible.pages.includes(location.page)) {
+        setSlot(1 - slot);
+        setHeld(visible);
+      }
+      setScreenReady(false);
+    }
     zoomFocus.current = undefined;
     setSlider(null);
     setSolo(skipPair ? location.page : undefined);
@@ -263,12 +285,18 @@ function Comic({
     if (split && !whole && second === delta < 0) return page;
     return paired ? (delta > 0 ? start + 2 : start - 1) : page + delta;
   }
+  const right = rtl ? -1 : 1;
   function step(delta: number) {
+    setTurnEpoch((value) => value + 1);
     const next = target(delta);
-    if (next === page) setLoc({ page, fraction: second ? 0 : 0.5, second: !second });
+    if (next === page) showPosition({ page, fraction: second ? 0 : 0.5, second: !second });
     else visit(next, 0, layout === 'split' && delta < 0);
   }
-  const right = rtl ? -1 : 1;
+  useEffect(() => {
+    const update = () => setPageVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
   const { offset, edge, adjustZoom } = useComicGestures({
     root,
     stage,
@@ -297,6 +325,24 @@ function Comic({
       setMagnification({ width, zoom });
     },
   });
+  const interval = prefs.comicAutoFlipSeconds;
+  useEffect(() => {
+    if (strip) setHeld(null);
+    if (strip || !interval) setAutoFlip(false);
+  }, [strip, interval]);
+  useEffect(() => {
+    if (!autoFlip || strip || !interval || !screenReady || drawer || slider !== null ||
+        offset || zoom !== 1 || !pageVisible) return;
+    // The logical next page is the same in LTR and RTL. Only manual turns
+    // translate the physical edge into the reading direction.
+    if (target(1) > count) {
+      setAutoFlip(false);
+      return;
+    }
+    const timer = window.setTimeout(() => step(1), interval * 1000);
+    return () => window.clearTimeout(timer);
+  }, [autoFlip, interval, screenReady, drawer, slider, zoom, offset, pageVisible, turnEpoch,
+    page, second, whole, split, paired, start, mode, layout, strip, count]);
   const delta = -Math.sign(offset) * right;
   const next = target(delta);
   const preview =
@@ -407,12 +453,21 @@ function Comic({
   const [started, setStarted] = useState(false);
   useReadingClock(bookKey, started, flush, undefined, fileSha256 || undefined);
   useLayoutEffect(() => {
-    if (!scan || !stage.current) return;
+    if (!scan || !stage.current) {
+      setScreenReady(false);
+      return;
+    }
     const displayed = (n: number) => {
       const image = stage.current?.querySelector<HTMLImageElement>(`[data-comic-page="${n}"] img`);
       return image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0;
     };
-    if (!displayed(page) || (paired && !displayed(partner))) return;
+    if (!displayed(page) || (maybePair && scan.width <= scan.height && !scans.has(partner)) ||
+        (paired && !displayed(partner))) {
+      setScreenReady(false);
+      return;
+    }
+    setScreenReady(true);
+    setHeld(null);
     if (finalPair && accepted.current !== loc) {
       setLoc({ page: count, fraction: 0, second: false });
       return;
@@ -436,7 +491,7 @@ function Comic({
     }
     const timer = window.setTimeout(flush, 250);
     return () => window.clearTimeout(timer);
-  }, [loc, scan, split, strip, paired, partner, finalPair, paint, size, zoom, width]);
+  }, [loc, scan, split, strip, paired, maybePair, partner, scans, finalPair, paint, size, zoom, width]);
 
   function loaded(n: number, img: HTMLImageElement) {
     failedPreloads.current.delete(n);
@@ -496,7 +551,7 @@ function Comic({
             height: (original.height / h) * 100 + '%',
             left: (-left / w) * 100 + '%',
             top: (-original.top / h) * 100 + '%',
-            visibility: info ? 'visible' : 'hidden',
+            visibility: info && (strip || !held || view !== visible) ? 'visible' : 'hidden',
           }}
         />
       </div>
@@ -538,6 +593,21 @@ function Comic({
             </button>
           )}
           <ReadingAlert />
+          {!strip && (
+            <button
+              className={button}
+              title={autoFlip ? '停止自动翻页' : interval ? '开始自动翻页' : '设置自动翻页间隔'}
+              aria-pressed={autoFlip}
+              onClick={() => {
+                if (!interval) return setDrawer('settings');
+                setTurnEpoch((value) => value + 1);
+                setAutoFlip((value) => !value);
+              }}
+            >
+              {autoFlip ? <Pause size={18} /> : <Timer size={18} />}
+              <span className="ml-1 text-xs max-sm:hidden">{autoFlip ? '暂停' : '自动翻页'}</span>
+            </button>
+          )}
           <button
             title="缩小"
             className={button}
@@ -585,33 +655,42 @@ function Comic({
         onClick={drawer ? () => setDrawer(null) : undefined}
         onScroll={strip ? scroll : undefined}
       >
-        <div
-          ref={stage}
-          className={
-            'relative flex min-h-full w-max min-w-full items-center ' +
-            (strip ? 'flex-col' : 'justify-center')
-          }
-          style={{ transform: offset ? 'translateX(' + offset + 'px)' : undefined }}
-        >
-          {pages.map((n) => tile(n))}
-          {strip && pages.at(-1) === count && (
+        {(held && !strip ? [held, visible] : [visible]).map((view) => {
+          const active = view === visible;
+          return (
             <div
-              aria-hidden
-              className="shrink-0"
-              style={{ height: Math.max(0, size.h - stripHeight(count, zoom)) }}
-            />
-          )}
-          {preview && (
-            <div
-              aria-hidden
-              inert
-              className="pointer-events-none absolute top-0 flex h-full w-full items-center justify-center"
-              style={{ left: offset > 0 ? '-100%' : '100%' }}
+              key={active ? slot : 1 - slot}
+              ref={active ? stage : undefined}
+              data-comic-held={!active || undefined}
+              aria-hidden={active ? undefined : true}
+              className={
+                'flex min-h-full w-max min-w-full items-center ' +
+                (strip ? 'flex-col ' : 'justify-center ') +
+                (active ? 'relative z-[2]' : 'pointer-events-none absolute left-0 top-0 z-[1]')
+              }
+              style={{ transform: active && offset ? 'translateX(' + offset + 'px)' : undefined }}
             >
-              {preview.pages.map((n) => tile(n, preview))}
+              {view.pages.map((n) => tile(n, view))}
+              {strip && pages.at(-1) === count && (
+                <div
+                  aria-hidden
+                  className="shrink-0"
+                  style={{ height: Math.max(0, size.h - stripHeight(count, zoom)) }}
+                />
+              )}
+              {active && preview && (
+                <div
+                  aria-hidden
+                  inert
+                  className="pointer-events-none absolute top-0 flex h-full w-full items-center justify-center"
+                  style={{ left: offset > 0 ? '-100%' : '100%' }}
+                >
+                  {preview.pages.map((n) => tile(n, preview))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          );
+        })}
         {edge !== 0 && (
           <div
             aria-hidden
@@ -632,6 +711,7 @@ function Comic({
                 onLoad={(e) => loaded(n, e.currentTarget)}
                 onError={() => {
                   failedPreloads.current.add(n);
+                  preloadFailed();
                 }}
               />
             ))}

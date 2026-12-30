@@ -198,6 +198,9 @@ class AiAndServicesRoutes {
         sourceDevice: principal.deviceId,
       );
     } on FormatException {
+      if (body.containsKey('rapidOcr')) {
+        return jsonError(400, 'invalid_rapid_ocr', 'RapidOCR 线程数只能设置为 1、2 或 4。');
+      }
       if (body.containsKey('translate') || body.containsKey('selectionTranslate')) {
         return jsonError(400, 'bad_translation', '请检查翻译引擎和接口地址，密钥请单独填写。');
       }

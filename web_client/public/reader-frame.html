@@ -291,16 +291,33 @@
         }
       });
 
-      // Forward keyboard navigation shortcuts from inside the iframe to the host shell.
-      document.addEventListener('keydown', (e) => {
-        if (['ArrowLeft', 'ArrowRight', 'Space', ' ', 'Escape'].includes(e.key)) {
-          if(e.key==='Escape' && window.isFootNoteOpen?.()){window.closeFootNote(); return;}
-          window.parent.postMessage(
-            { __anxFoliate: true, frameToken, type: 'event', name: 'onKeyDown', data: { key: e.key, code: e.code } },
-            window.location.origin,
-          );
+      // Capture above the chapter's WebView key handler. A keyboard
+      // shortcut belongs to its own pane, and only the shell knows which
+      // menu or selection currently has priority over turning the page.
+      function readerKey(e) {
+        if (e.isComposing || e.defaultPrevented) return;
+        const escape = e.key === 'Escape';
+        if (!escape && !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '].includes(e.key)) return;
+        const chapter = e.currentTarget !== window;
+        if (chapter && !window.frameElement?.hasAttribute('data-epub-controls')) return;
+        if (!escape && (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+            e.target?.closest?.('input,textarea,select,button,a,[contenteditable=true],[role=slider]') ||
+            window.isFootNoteOpen?.())) {
+          // Keep the browser's selection, scrolling and activation defaults.
+          if (chapter) e.stopPropagation();
+          return;
         }
-      });
+        e.preventDefault();
+        e.stopPropagation();
+        if (escape && window.isFootNoteOpen?.()) return window.closeFootNote();
+        if (escape && wordPress?.doc.getSelection()?.isCollapsed === false) {
+          wordPress.doc.getSelection().removeAllRanges();
+          clearWordPress();
+          return;
+        }
+        origCallHandler('onKeyDown', { key: e.key, code: e.code });
+      }
+      window.addEventListener('keydown', readerKey, true);
 
       // A relocate describes the visible range, including passive reflow. The
       // renderer still knows what caused it, while the public view event does
@@ -315,7 +332,12 @@
       // A mouse drag inside the chapter can leave a live range without
       // Foliate seeing pointerup. Recheck after release, never during a drag
       // or a programmatic selection (search, citation or range expansion).
-      let mouseSelection;
+      let mouseSelection, wordPress;
+      function clearWordPress() {
+        if (!wordPress) return;
+        wordPress = null;
+        origCallHandler('onWordSelection', false);
+      }
       const mouseDocuments = new WeakSet();
       // Foliate reports both real selections and programmatic ranges. Only
       // a released, trusted gesture can authorize automatic selection actions.
@@ -355,13 +377,31 @@
           return releasedSelection.id;
       }
       function watchMouseSelection(doc) {
+        let dismissPress;
+        // A link or image can have its own click handler before the
+        // engine's document-level selection dismissal. Consume that first
+        // click in capture, leaving ordinary text drags and right-click alone.
+        doc.addEventListener('click', e => {
+          const press = dismissPress;
+          dismissPress = null;
+          if (!press || e.button !== 0 || !e.detail ||
+              Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          doc.getSelection()?.removeAllRanges();
+          origCallHandler('onSelectionCleared');
+        }, true);
         doc.addEventListener('pointerdown', e => {
           if (!e.isTrusted) return;
+          dismissPress = e.isPrimary && e.button === 0 && doc.getSelection()?.isCollapsed === false
+            ? { x: e.clientX, y: e.clientY } : null;
+          if (e.button !== 2) clearWordPress();
           if (e.isPrimary && e.button === 0) beginSelection(doc);
           else selectionPress = releasedSelection = null;
         }, true);
         doc.addEventListener('pointerup', e => {
           if (e.isTrusted && e.isPrimary && e.button === 0) releaseSelection(doc);
+          if (wordPress?.doc === doc && e.pointerType === 'mouse') e.stopPropagation();
         }, true);
         doc.addEventListener('touchend', e => {
           if (e.isTrusted && !e.touches.length) releaseSelection(doc);
@@ -369,7 +409,31 @@
         doc.addEventListener('touchcancel', () => { selectionPress = null; }, true);
         doc.addEventListener('mousedown', e => {
           if (e.isTrusted) mouseDocuments.add(doc);
+          if (e.isTrusted && e.button === 0 && e.detail === 2) {
+            // The browser selects on the *second mousedown*. Waiting for
+            // dblclick would already have let pointerup open the menu.
+            wordPress = { doc, x: e.clientX, y: e.clientY };
+            selectionPress = releasedSelection = mouseSelection = null;
+            return;
+          }
           mouseSelection = e.isTrusted && e.button === 0 && doc.getSelection()?.isCollapsed ? { doc } : null;
+        }, true);
+        doc.addEventListener('mousemove', e => {
+          if (wordPress?.doc === doc && e.buttons === 1 &&
+              Math.hypot(e.clientX - wordPress.x, e.clientY - wordPress.y) > 5) {
+            clearWordPress();
+            mouseSelection = { doc };
+          }
+        }, true);
+        doc.addEventListener('selectionchange', () => {
+          if (wordPress?.doc !== doc) return;
+          if (doc.getSelection()?.isCollapsed) clearWordPress();
+          else origCallHandler('onWordSelection', true);
+        });
+        doc.addEventListener('contextmenu', e => {
+          // The packaged WebView suppresses desktop context menus. A Web
+          // browser owns right-click; retain the touch long-press path.
+          if (e.pointerType === 'mouse' || e.button === 2 && !e.pointerType) e.stopImmediatePropagation();
         }, true);
         const finish = e => {
           const pending = mouseSelection;
@@ -407,38 +471,30 @@
         }
         requestAnimationFrame(release);
       }
-      // The chapter knows which glyph was pressed. A paragraph's box can
-      // cover several columns, including empty space between lines.
-      function hitsText(doc, x, y) {
-        const caret = doc.caretPositionFromPoint?.(x, y);
-        const range = caret ? doc.createRange() : doc.caretRangeFromPoint?.(x, y);
-        const node = caret?.offsetNode ?? range?.startContainer;
-        if (node?.nodeType !== Node.TEXT_NODE) return false;
-        const offset = caret?.offset ?? range.startOffset;
-        range.setStart(node, Math.max(0, offset - 1));
-        range.setEnd(node, Math.min(node.length, offset + 1));
-        return Array.from(range.getClientRects()).some(r =>
-          x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
-      }
-      // The active chapter is a strip of pages. Its iframe moves on every
-      // turn, but the root padding always describes the two outer margins of
-      // the visible spread. Reading these styles avoids walking every line
-      // or treating the end of a short paragraph as page-turn space.
-      function pageMargins() {
-        const view = window.reader?.view;
-        const renderer = view?.renderer;
-        if (!renderer || view.isFixedLayout || renderer.vertical || renderer.hasAttribute('parallel')) return;
-        const doc = renderer.getContents()[0]?.doc;
-        if (!doc?.body || !doc.defaultView) return;
-        const body = doc.defaultView.getComputedStyle(doc.body);
-        const em = parseFloat(body.fontSize) + (parseFloat(body.letterSpacing) || 0);
-        if (!(em > 0)) return;
-        if (renderer.scrolled) {
-          const box = doc.body.getBoundingClientRect();
-          return { left: box.left, right: doc.defaultView.innerWidth - box.right, em };
-        }
-        const page = doc.defaultView.getComputedStyle(doc.documentElement);
-        return { left: parseFloat(page.paddingLeft), right: parseFloat(page.paddingRight), em };
+      // Neither pointer events nor CSS hover coordinates cross an iframe.
+      // Report only zone transitions, relative to the visible spread (the
+      // chapter's own document can be thousands of CSS pixels wide).
+      let pointerZone;
+      function watchPointer(doc) {
+        doc.addEventListener('pointermove', e => {
+          if (e.pointerType === 'touch' || e.buttons) return;
+          const frame = doc === document ? null : doc.defaultView?.frameElement;
+          const rect = frame?.getBoundingClientRect();
+          const x = rect ? rect.left + e.clientX * (rect.width / frame.offsetWidth) : e.clientX;
+          const y = rect ? rect.top + e.clientY * (rect.height / frame.offsetHeight) : e.clientY;
+          const top = y <= 20;
+          const edge = top ? null : x <= 78 ? 'left' : x >= innerWidth - 78 ? 'right' : null;
+          if (pointerZone?.top === top && pointerZone.edge === edge) return;
+          // A narrow margin may still contain selectable text. Place the
+          // button away from the mouse on entry, then keep it still while
+          // the reader moves towards it, even on a horizontal approach.
+          const shifted = !!edge && Math.abs(y - innerHeight / 2) <= 28;
+          origCallHandler('onReaderPointer', pointerZone = { top, edge, shifted });
+        }, { passive: true, capture: true });
+        // WebKit can move the pointer into a host popup without sending
+        // pointerleave to its chapter. A fresh press ends that hover too.
+        doc.addEventListener('pointerdown', () => { pointerZone = null; }, true);
+        doc.addEventListener('pointerleave', () => { pointerZone = null; });
       }
       // Observe only the next linear section approved by the paginator's own
       // local-resource check. Do not fetch a chapter or create another frame.
@@ -487,11 +543,11 @@
           return new TTS(doc, null, null, null, rect => renderer.pageForRect(rect)).next(false) ?? '';
         };
       }
-      let tapSource, pendingTextClick;
       function watchNavigation() {
         window.reader.view.addEventListener('animationstart', watchChapterPress);
         const { renderer, history, isFixedLayout } = window.reader.view;
         watchSpeechNeighbor(window.reader.view);
+        origCallHandler('onBookDirection', window.reader.view.book?.dir === 'rtl');
         let section = isFixedLayout ? renderer.index : renderer.getContents()[0]?.index;
         let scrolling = false;
         const markScroll = event => {
@@ -500,12 +556,11 @@
         };
         function listen(doc) {
           if (!doc) return;
-          doc.addEventListener('pointerdown', e => {
-            clearTimeout(pendingTextClick);
-            tapSource = e.pointerType === 'touch' ? 'touch' :
-              doc !== document && hitsText(doc, e.clientX, e.clientY) ? 'text' : 'mouse';
-          }, true);
-          if (doc !== document) watchMouseSelection(doc);
+          watchPointer(doc);
+          if (doc !== document) {
+            doc.defaultView?.addEventListener('keydown', readerKey, true);
+            watchMouseSelection(doc);
+          }
           for (const type of ['wheel', 'touchmove'])
             doc.addEventListener(type, markScroll, { passive: true, capture: true });
         }
@@ -570,17 +625,9 @@
           if(chapter) args[0]={...args[0],originalTitle:args[0].chapterTitle,originalHref:args[0].chapterHref,...chapter};
         }
         if (name === 'onRelocated') visibleLocation = args[0];
-        if (name === 'onSelectionEnd' || name === 'onRelocated') clearTimeout(pendingTextClick);
-        if (name === 'onClick') {
-          args[0] = { ...args[0], source: tapSource, width: window.innerWidth,
-            margins: tapSource === 'mouse' ? pageMargins() : undefined };
-          // A first click must not open the reference TOC over a word
-          // before the second press has a chance to select it.
-          if (tapSource === 'text') {
-            pendingTextClick = setTimeout(() => origCallHandler(name, ...args), 450);
-            return Promise.resolve(null);
-          }
-        }
+        if (name === 'onSelectionEnd' && wordPress &&
+            args[0]?.range?.startContainer?.ownerDocument === wordPress.doc) return Promise.resolve(null);
+        if (name === 'onSelectionCleared') clearWordPress();
         if (name === 'onThoughtClick') args[0] = aliases.get(args[0]) ?? args[0];
         if (name === 'onSelectionEnd' || name === 'onSelectionCleared') mouseSelection = null;
         if (name === 'onSelectionCleared') releasedSelection = null;

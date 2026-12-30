@@ -230,7 +230,7 @@ export function resolveThemeTokens(opts: {
       onSurface: hexFromArgb(scheme.onSurface),
       onSurfaceVariant: hexFromArgb(scheme.onSurfaceVariant),
       outlineVariant: hexFromArgb(scheme.outlineVariant),
-      paper: hexFromArgb(scheme.surface),
+      paper: dark && opts.trueDark ? '#000000' : hexFromArgb(scheme.surface),
       ink: hexFromArgb(scheme.onSurface),
     };
   }

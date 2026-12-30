@@ -7,7 +7,9 @@ import { draftVersion } from './AnnotationDrafts';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { MarkSwatches } from './MarkSwatches';
 import { useReadingMarks } from './useReadingMarks';
-import { epubPageTap } from './readingPreferences';
+import { PageArrows } from './readerChrome';
+import { acceptsPageKey, useEpubNavigation } from './useEpubNavigation';
+import './epubNavigation.css';
 import { ReadingInfoBars } from './ReadingInfo';
 import { useImperativeHandle, type Ref, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -35,7 +37,7 @@ import {
 import { buildReaderFrameUrl, toFoliateStylePayload, type ReaderStyleConfig } from './readerStyle';
 import { availableEpub, referencePosition, sameEdition } from './referencePosition';
 
-const control = 'grid size-10 shrink-0 place-items-center rounded-full hover:bg-black/5 disabled:opacity-40';
+const control = 'grid size-11 shrink-0 place-items-center rounded-full hover:bg-black/5 disabled:opacity-40';
 const row = 'w-full rounded-xl p-3 text-left hover:bg-black/5 disabled:opacity-60';
 const unavailable = '参考书已删除、原件有变化或暂时无法访问。请重新选择。';
 
@@ -191,13 +193,7 @@ function ReferenceReader({
   const [passage] = useState(() => (anchor.current ? undefined : initialPassage));
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<FoliateBridge | null>(null);
-  const footnote = useRef(false);
-  useImperativeHandle(backRef, () => () => {
-    if (footnote.current) {
-      footnote.current = false;
-      void bridge.current?.call('closeFootNote');
-    } else onClose();
-  });
+  const [footnote, setFootnote] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -209,8 +205,6 @@ function ReferenceReader({
   const [replacement, setReplacement] = useState<string>();
   const [selectedId, setSelectedId] = useState<string>();
   const marks = useReadingMarks();
-  const tapConfig = useRef(cfg);
-  tapConfig.current = cfg;
   const [staged, setStaged] = useState(false);
   const [verified, setVerified] = useState(!passage);
   const bookNotes = useQuery({
@@ -226,6 +220,19 @@ function ReferenceReader({
     selected?.type === 'highlight' || selected?.type === 'underline' ? selected.type : marks.markType;
   const markColor = selected?.color?.replace(/^#/, '').toUpperCase() || marks.color;
   const [dialog, setDialog] = useState<'toc' | 'search'>();
+  const nav = useEpubNavigation({
+    bridge, swap: cfg.swapPageTurnArea, reference: true,
+    locked: !!(!ready || dialog || selected || selection || thought || share || replacement),
+    blocked: !ready || !!inert || footnote,
+  });
+  useImperativeHandle(backRef, () => () => {
+    if (footnote) {
+      setFootnote(false);
+      void bridge.current?.call('closeFootNote');
+    } else if (nav.word) nav.clearWord();
+    else if (nav.visible) nav.hide();
+    else onClose();
+  });
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResultPayload[]>();
   const [searching, setSearching] = useState(false);
@@ -264,6 +271,7 @@ function ReferenceReader({
   const checkingPassage = useRef(!!passage);
   useLayoutEffect(() => {
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, source.token, {
+      ...nav.events,
       onOpenBookFile: () => opening.take(book, () => openingFont.current),
       onOpeningStage: setStage,
       onLoadEnd: ({ initialTarget }) => {
@@ -325,22 +333,11 @@ function ReferenceReader({
       },
 
       onSetToc: setToc,
-      onFootnote: (open) => {
-        footnote.current = open;
-      },
+      onFootnote: setFootnote,
       onReplaceChapterText: replacements.edit,
-      onClick: (tap) => {
-        if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
-        const action = epubPageTap(tapConfig.current, tap);
-        if (action === 2) void reader.prevPage();
-        else if (action === 1) void reader.nextPage();
-        else if (action === 3) setDialog('toc');
-      },
       onKeyDown: ({ key }) => {
         if (key === 'Escape') onBack();
-        if (frame.current?.closest('[inert]') || document.querySelector('dialog[open]')) return;
-        if (key === 'ArrowLeft') void reader.prevPage();
-        if (key === 'ArrowRight' || key === ' ') void reader.nextPage();
+        else nav.keyDown(key);
       },
       onSearch: (item) => {
         if (item.subitems?.length) setResults((old) => [...(old ?? []), item]);
@@ -411,17 +408,18 @@ function ReferenceReader({
   };
   return (
     <section
+      {...nav.rootProps}
       aria-label="参考阅读"
       inert={inert}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col border-[var(--anx-outline-variant)] border-t min-[640px]:landscape:border-l min-[640px]:landscape:border-t-0 min-[900px]:border-l min-[900px]:border-t-0"
       onKeyDown={(e) => {
+        if (e.key === 'Escape') return;
         e.stopPropagation();
-        if (dialog || (e.target as Element).closest('dialog')) return;
-        if (e.key === 'ArrowRight') void bridge.current?.nextPage();
-        if (e.key === 'ArrowLeft') void bridge.current?.prevPage();
+        if (acceptsPageKey(e.nativeEvent) && nav.keyDown(e.key)) e.preventDefault();
       }}
     >
-      <div className="flex shrink-0 items-center bg-[var(--anx-surface-container)] px-1 text-sm text-[var(--anx-on-surface)]">
+      {nav.handle}
+      {nav.visible && <div {...nav.toolbarProps} className="absolute inset-x-0 top-0 z-20 flex h-12 items-center bg-[var(--anx-surface-container)] px-1 text-sm text-[var(--anx-on-surface)]">
         <button className="flex h-12 min-w-0 flex-1 items-center px-1" title="更换参考书" onClick={onChange}>
           <span className="shrink-0 text-[var(--anx-primary)]">参考</span>
           <span className="ml-1 truncate">{book.title}</span>
@@ -436,9 +434,9 @@ function ReferenceReader({
         <button className={control} title="结束并排阅读" onClick={onClose}>
           <X size={19} />
         </button>
-      </div>
+      </div>}
       {ready && (error || marks.error) && (
-        <div role="alert" className="p-2 text-sm">
+        <div role="alert" className="absolute inset-x-0 top-12 z-20 bg-[var(--anx-surface-container)] p-2 text-sm">
           {error || marks.error}
         </div>
       )}
@@ -447,6 +445,7 @@ function ReferenceReader({
           exit={{ label: '关闭参考书', leave: onClose }} />}
         <iframe
           ref={frame}
+          data-epub-controls
           src={source.url}
           onLoad={(event) => {
             if (!frameStarted(event.currentTarget)) {
@@ -457,14 +456,17 @@ function ReferenceReader({
           title={'参考 · ' + book.title}
           className="h-full w-full border-0"
         />
+        {ready && !footnote && (
+          <PageArrows label="参考页边 · " edge={nav.edge} rtl={nav.rtl} onPrevious={nav.prev} onNext={nav.next} />
+        )}
         {ready && <ReadingInfoBars info={cfg.readingInfo} location={location} title={book.title} />}
       </div>
-      <div className="flex shrink-0 items-center gap-1 bg-[var(--anx-surface-container)] px-1 text-sm text-[var(--anx-on-surface)]">
+      {nav.visible && <div {...nav.toolbarProps} className="absolute inset-x-0 bottom-0 z-20 flex min-h-12 items-center gap-1 bg-[var(--anx-surface-container)] px-1 text-sm text-[var(--anx-on-surface)]">
         <button
           className={control}
-          title="参考上一页"
+          title={nav.rtl ? '参考下一页' : '参考上一页'}
           disabled={!ready}
-          onClick={() => void bridge.current?.prevPage()}
+          onClick={nav.rtl ? nav.next : nav.prev}
         >
           <ChevronLeft size={20} />
         </button>
@@ -472,9 +474,9 @@ function ReferenceReader({
         {location && <span className="shrink-0 text-xs">{Math.round(location.percentage * 100)}%</span>}
         <button
           className={control}
-          title="参考下一页"
+          title={nav.rtl ? '参考上一页' : '参考下一页'}
           disabled={!ready}
-          onClick={() => void bridge.current?.nextPage()}
+          onClick={nav.rtl ? nav.prev : nav.next}
         >
           <ChevronRight size={20} />
         </button>
@@ -485,7 +487,7 @@ function ReferenceReader({
         >
           从这里继续读
         </button>
-      </div>
+      </div>}
       {staged && (
         <button
           className="absolute bottom-12 right-1 rounded-xl bg-[var(--anx-surface)] p-2 text-sm"

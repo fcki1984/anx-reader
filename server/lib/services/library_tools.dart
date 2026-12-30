@@ -523,14 +523,12 @@ class _Library {
       }
       passages = await extractEpub(path, spineIndex: step ~/ 2 - 1);
     } else if (book.format == 'pdf') {
-      final edits = PdfCorrections.read(db, book.record.fileMd5);
+      final pdf = PdfReadingText.read(db, bookKey!, sha!, book.record.fileMd5);
       final pages = await BookTextExtractor.extractFile(
-          filePath: path,
-          format: 'pdf',
-          pdfCorrections: edits.pages,
-          partialPages: edits.partialPages);
-      if (PdfCorrections.read(db, book.record.fileMd5).revision !=
-          edits.revision) throw const FormatException('PDF has changed');
+          filePath: path, format: 'pdf', pdfText: pdf);
+      if (!pdf.current(db, bookKey!, sha!, book.record.fileMd5)) {
+        throw const FormatException('PDF has changed');
+      }
       passages = [
         for (final page in pages)
           BookPassage(

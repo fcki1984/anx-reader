@@ -1,4 +1,5 @@
 // Driven by the isolated Flutter peers in cloud_sync_test.dart.
+import { pinPdfToolbar, pdfTool } from './cloud_browser_pdf_tools.mjs';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -254,8 +255,11 @@ try {
   console.log('PASS deliberate Foliate pull-down commit deleted only the temporary bookmark once');
   await page.goto(origin + '/read/' + encodeURIComponent(pdf));
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
-  await title('取消本页书签').waitFor();
-  await title('笔记与批注').click();
+  await pinPdfToolbar(page);
+  await title('更多阅读操作').click();
+  await page.getByRole('button', { name: '移除书签', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await pdfTool(page, '笔记与批注');
   await page
     .getByText(/书签.*33\.33%/)
     .first()
@@ -268,15 +272,16 @@ try {
   await saved(pdf, (n) => n.cfi === 'epubcfi(/6/6)' && +n.color === 1);
   // At phone width the sheet deliberately makes the book and its toolbar
   // inert. Use the actual close action, then verify the toolbar is usable.
-  assert(await title('笔记与批注').evaluate((node) => !!node.closest('[inert]')));
+  assert(await page.locator('[data-pdf-viewport]').evaluate((node) => !!node.closest('[inert]')));
   await page.getByRole('button', { name: '关闭 PDF 面板', exact: true }).click();
   const jump = page.getByLabel('跳转页码');
   await jump.fill('2');
   await jump.press('Enter');
   await page.locator('[data-pdf-page="2"] canvas').waitFor();
-  await title('添加本页书签').click();
+  await title('更多阅读操作').click();
+  await page.getByRole('button', { name: '添加书签', exact: true }).click();
   await saved(pdf, (n) => n.cfi === 'epubcfi(/6/4)' && +n.color === 2 / 3);
-  await title('笔记与批注').click();
+  await pdfTool(page, '笔记与批注');
   await page
     .getByText(/书签.*66\.67%/)
     .first()

@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
+import 'pdf_corrections.dart';
 import 'pdf_tools.dart';
 
 class ExtractedPassage {
@@ -44,21 +45,18 @@ abstract final class BookTextExtractor {
   static Future<List<ExtractedPassage>> extractFile({
     required String filePath,
     required String format,
-    Map<int, String> pdfCorrections = const {},
-    Set<int> partialPages = const {},
+    PdfReadingText pdfText = const PdfReadingText(),
   }) =>
       passages(
         filePath: filePath,
         format: format,
-        pdfCorrections: pdfCorrections,
-        partialPages: partialPages,
+        pdfText: pdfText,
       ).toList();
 
   static Stream<ExtractedPassage> passages({
     required String filePath,
     required String format,
-    Map<int, String> pdfCorrections = const {},
-    Set<int> partialPages = const {},
+    PdfReadingText pdfText = const PdfReadingText(),
     void Function()? onLimit,
     void Function(int page, int total, String reason)? onPdfGap,
   }) async* {
@@ -67,8 +65,8 @@ abstract final class BookTextExtractor {
     if (stat.size <= 0) return;
     final fmt = format.toLowerCase().trim();
     if (fmt == 'pdf') {
-      for (final p in _extractPdf(await PdfTools.text(filePath), pdfCorrections,
-          partialPages, onPdfGap)) {
+      for (final p
+          in _extractPdf(await PdfTools.text(filePath), pdfText, onPdfGap)) {
         yield p;
       }
       return;
@@ -550,8 +548,7 @@ abstract final class BookTextExtractor {
 
   static List<ExtractedPassage> _extractPdf(
       List<String> pagesText,
-      Map<int, String> corrections,
-      Set<int> partial,
+      PdfReadingText pdfText,
       void Function(int page, int total, String reason)? onGap) {
     final out = <ExtractedPassage>[];
     final totalPages = pagesText.length;
@@ -560,34 +557,23 @@ abstract final class BookTextExtractor {
     for (var i = 0; i < pagesText.length; i++) {
       final pageNum = i + 1;
       final locator = 'epubcfi(/6/${pageNum * 2})';
-      final source = pagesText[i].trim();
-      final edit = corrections[pageNum];
-      final text =
-          edit == null || edit.trim().isEmpty || partial.contains(pageNum)
-              ? source
-              : edit.trim();
-      // A crop can supply a searchable phrase without describing the rest of
-      // the page. A saved whole-page correction replaces the original layer.
-      final crop = partial.contains(pageNum) && edit?.trim().isNotEmpty == true;
+      final text = pdfText.page(pageNum, pagesText[i]);
       final chars = _letterOrNumber.allMatches(text).take(10).length;
       if (chars < 10) {
-        final croppedText = crop && _letterOrNumber.hasMatch(edit!);
         onGap?.call(
             pageNum,
             totalPages,
-            croppedText
+            chars == 0 && pdfText.partialPages.contains(pageNum)
                 ? 'partial'
                 : chars == 0
                     ? 'empty'
                     : 'sparse');
-        if (chars == 0 && !croppedText) continue;
+        // The coverage report counts letters and numbers. A page may still
+        // have readable content such as math symbols for literal search.
+        if (text.isEmpty) continue;
       }
       if (totalChars >= maxTotalChars) continue;
-      // Preserve source boundaries in previews, exact queries and evidence.
-      // No phrase can begin in a native footer and end in a cropped region.
-      final layers = [if (text.isNotEmpty) text, if (crop) edit!.trim()];
-      for (final chunk
-          in layers.expand((layer) => _splitChunks(layer, chunkChars))) {
+      for (final chunk in _splitChunks(text, chunkChars)) {
         if (totalChars >= maxTotalChars) break;
         totalChars += chunk.length;
         out.add(
