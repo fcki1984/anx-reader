@@ -1,6 +1,6 @@
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
-import type { useChatDisplay } from '../components/ChatDisplay';
+import { ChatFontButtons, type useChatDisplay } from '../components/ChatDisplay';
 import './bookChat.css';
 
 type Display = ReturnType<typeof useChatDisplay>;
@@ -16,31 +16,10 @@ export function BookChatControls({
   expanded: boolean;
   setExpanded: (expanded: boolean) => void;
 }) {
-  const {
-    values: { font },
-    update,
-  } = display;
   const label = expanded ? '收起书内对话' : '展开书内对话';
   return (
     <>
-      <button
-        type="button"
-        aria-label="减小会话字号"
-        title={'减小会话字号 · ' + font + ' px'}
-        disabled={font <= 10}
-        onClick={() => update({ font: font - 1 })}
-      >
-        A−
-      </button>
-      <button
-        type="button"
-        aria-label="增大会话字号"
-        title={'增大会话字号 · ' + font + ' px'}
-        disabled={font >= 24}
-        onClick={() => update({ font: font + 1 })}
-      >
-        A+
-      </button>
+      <ChatFontButtons display={display} />
       <button
         type="button"
         aria-label={label}

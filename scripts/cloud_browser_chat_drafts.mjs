@@ -1,5 +1,6 @@
 // Temporary Vite only. No account, model, or existing service required.
 import assert from 'node:assert/strict';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -227,6 +228,8 @@ try {
     await button('会话列表').click();
     await page.getByTestId('ai-new-session-btn').click();
     await page.waitForURL('**/ai');
+    // React may commit the new draft after the navigation event.
+    await page.locator('.anx-conversation-heading .anx-chat-title').filter({ hasText: '新对话' }).waitFor();
   };
   const expectText = async (locator, text) => {
     await locator.evaluate(
@@ -258,6 +261,12 @@ try {
     assert.deepEqual(sent, []);
     assert.deepEqual(streams, []);
     console.log('PASS checks stayed on loopback with no writes or model requests');
+  } else if (process.env.CHECK_CONVERSATION) {
+    const { checkConversation } = await import('./cloud_browser_conversation.mjs');
+    await checkConversation({ page, sessions, books, button, snap, url, root, flush, sent, save: () => release() });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(streams, []);
+    console.log('PASS all questions and stream events were synthetic and stayed on loopback');
   } else if (process.env.CHECK_DISPLAY) {
     const { checkDisplay } = await import('./cloud_browser_chat_display.mjs');
     await checkDisplay({ page, sessions, books, button, snap, url, root, flush, notifyState, changeGeneration: () => { generation = '2'; } });
@@ -536,6 +545,7 @@ try {
   await picker.selectOption('a2');
   await expectText(inside(), '另一个话题');
   await page.reload();
+  await revealReaderToolbar(page);
   await page.getByTitle('书内 AI 对话', { exact: true }).click();
   await expectText(inside(), '另一个话题');
   release = undefined;
@@ -546,6 +556,7 @@ try {
   const toggle = page.getByTestId('epub-ai-btn');
   await button('关闭书内 AI 对话').click();
   await inside().waitFor({ state: 'detached' });
+  await revealReaderToolbar(page);
   await toggle.click();
   await expectText(inside(), '另一个话题');
   await picker.selectOption('a1');

@@ -1,19 +1,20 @@
-import { ChatAdd, ChatMore, LatestMessage } from '../components/ChatMenu';
+import { ChatMore } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
 import { PanelLeft } from 'lucide-react';
 import { ChatModelPicker } from '../components/ChatModelPicker';
 import { useChatModel } from '../api/chatModel';
-import { useChatDisplay } from '../components/ChatDisplay';
+import { ChatFontButtons, useChatDisplay } from '../components/ChatDisplay';
 import { useChatScroll } from '../components/useChatScroll';
 import { SaveReplyNote } from '../components/SaveReplyNote';
 import { ChatSessionList, SessionExports } from '../components/ChatSessionList';
 import { UsedMemories } from '../components/PersonalMemory';
 import { useSessionRole } from '../components/SessionRole';
 import { TurnActions, type Resend } from '../components/TurnActions';
-import { ChatReferences, useChatReferences } from '../components/ChatReferences';
-import { MessageInput } from '../components/MessageInput';
-import { ChatImage, AttachedImage, useChatImage } from '../components/ChatImage';
+import { useChatReferences } from '../components/ChatReferences';
+import { Composer } from '../components/Composer';
+import { TurnNavigator, TurnReturn } from '../components/TurnNavigator';
+import { useChatImage } from '../components/ChatImage';
 import { useTurnAssistance } from '../components/TurnAssistance';
 import { consumePreparedSummary, preparedSummary } from '../api/compaction';
 import { RecalledTurns } from '../components/CompressionSettings';
@@ -34,7 +35,7 @@ import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Send, Sparkles, Square, X } from 'lucide-react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, rememberAiTab, rememberChat } from '../api/sessionChoice';
@@ -260,8 +261,6 @@ function Conversation() {
     }
   }, [activeSession?.id, activeSession?.bookKey, restoring]);
 
-  const scroll = useChatScroll(activeSession?.id ?? '', tip, streaming);
-
   const checkChatLibrary = () => {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) throw new Error('书库已切换，请刷新。');
   };
@@ -335,6 +334,56 @@ function Conversation() {
     () => refresh(activeSessionId),
   );
   const displayedMessages = view.rows;
+  // A finished stream keeps its temporary row while the saved transcript is read.
+  const scroll = useChatScroll(
+    activeSession?.id ?? '',
+    tip,
+    streaming || displayedMessages.at(-1)?.id === 'streaming',
+  );
+  // A memory links to one question. Inspect a historical branch locally
+  // without publishing a branch switch or replacing the reader's active tip.
+  const sourceId = searchParams.get('message');
+  const handled = useRef<URLSearchParams | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !sourceId ||
+      !activeSession ||
+      unavailable ||
+      sessionsQuery.isFetching ||
+      streaming ||
+      handled.current === searchParams
+    )
+      return;
+    if (!displayedMessages.some((row) => row.id === sourceId)) {
+      const leaf = activeSession.leaves
+        ?.slice()
+        .reverse()
+        .find((index) => visibleMessages(activeSession.messages, index).some((row) => row.id === sourceId));
+      if (leaf !== undefined && leaf !== tip) {
+        setChosen({ sessionId: activeSession.id, tip: leaf, revision: activeSession.revision });
+        setNotice('正在查看记忆来源所在的历史分支。');
+        return;
+      }
+      setNotice('此会话中找不到原消息。');
+    } else {
+      scroll.jump(sourceId);
+    }
+    handled.current = searchParams;
+    const next = new URLSearchParams(searchParams);
+    next.delete('message');
+    setSearchParams(next, { replace: true });
+  }, [
+    sourceId,
+    activeSession,
+    unavailable,
+    sessionsQuery.isFetching,
+    streaming,
+    searchParams,
+    displayedMessages,
+    tip,
+    scroll.jump,
+    setSearchParams,
+  ]);
   const branches = useChatBranches(
     activeSession,
     tip,
@@ -735,13 +784,16 @@ function Conversation() {
 
       {/* Main Streaming Chat Area */}
       <main
+        style={{ '--anx-chat-size-px': display.values.font + 'px' } as React.CSSProperties}
         className={
-          (showSessions ? 'hidden' : 'flex') + ' min-w-0 flex-1 flex-col overflow-hidden ' + split.chat
+          (showSessions ? 'hidden' : 'flex') +
+          ' anx-conversation @container min-w-0 flex-1 flex-col overflow-hidden ' +
+          split.chat
         }
       >
         <header
           style={{ borderColor: 'var(--anx-outline-variant)' }}
-          className="grid shrink-0 grid-cols-[auto_1fr_auto] items-center gap-2 border-b px-3 py-1.5"
+          className="anx-conversation-heading shrink-0 items-center border-b"
         >
           <button
             type="button"
@@ -761,9 +813,14 @@ function Conversation() {
           >
             <PanelLeft size={18} />
           </button>
-          <strong className="truncate text-center text-sm">
+          <strong
+            title={activeSession?.customTitle || activeSession?.title || '新对话'}
+            className="anx-chat-title truncate text-center"
+          >
             {activeSession?.customTitle || activeSession?.title || '新对话'}
           </strong>
+          <TurnNavigator scroll={scroll} messages={displayedMessages} />
+          <ChatFontButtons display={display} />
           {activeSession && (
             <ChatMore key={activeSessionId}>
               <SessionDetails
@@ -821,6 +878,11 @@ function Conversation() {
           )}
         </header>
 
+        {display.failed && (
+          <small role="alert" className="px-3">
+            未能保存显示设置，请重新连接云库后核对。
+          </small>
+        )}
         {unavailable && !streaming && (
           <small role="status" className="block px-4 py-1">
             {sessionsQuery.isError ? (
@@ -949,22 +1011,7 @@ function Conversation() {
           </div>
         </div>
 
-        {/* Bottom Input Composer */}
-        <div
-          className="border-t px-4 py-3"
-          style={{
-            backgroundColor: 'var(--anx-surface-container)',
-            borderColor: 'var(--anx-outline-variant)',
-          }}
-        >
-          {quote && (
-            <div className="mx-3 flex items-center gap-2 rounded-xl bg-[var(--anx-surface-container)] p-3 text-sm">
-              <span className="line-clamp-3 flex-1">「{quote.text}」</span>
-              <button type="button" aria-label="移除选文" onClick={() => parts.update({ quote: undefined })}>
-                ×
-              </button>
-            </div>
-          )}
+        <div className="anx-composer-dock">
           {composer.alternatives(streaming, resetPending)}
           {view.status}
           {scopeIssue && (
@@ -997,121 +1044,90 @@ function Conversation() {
             }}
           />
           {staleBranch && <ConversationReview onContinue={() => setChosen(undefined)} />}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSend();
+          <TurnReturn scroll={scroll} messages={displayedMessages} />
+          <Composer
+            commands={commands}
+            input={{
+              scope: composer.slot,
+              'data-testid': 'ai-chat-input',
+              value: draft,
+              onChange: setDraft,
+              disabled: activeSession?.readOnly,
+              placeholder: activeSession?.readOnly
+                ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
+                : '输入你的阅读问题…',
             }}
-            className="mx-auto flex max-w-3xl items-end gap-2"
+            sessionId={activeSessionId}
+            permissions={permissions}
+            quote={quote?.text}
+            removeQuote={() => parts.update({ quote: undefined })}
+            refs={refs}
+            referencesDisabled={
+              unavailable || turnBusy || compressing || staleBranch || !!activeSession?.readOnly
+            }
+            image={{
+              draft: attachment,
+              disabled: unavailable || turnBusy || compressing || !!activeSession?.readOnly,
+            }}
+            imageScope={refs.scope}
+            imageBusy={turnBusy || compressing}
+            associated={!!selectedBookKey}
+            association={
+              <>
+                <label>
+                  关联书籍
+                  <select
+                    aria-label="关联书籍"
+                    data-testid="ai-book-select"
+                    disabled={!!activeSessionId || turnBusy}
+                    title={activeSession ? '如需换书，请新开对话。' : undefined}
+                    value={selectedBookKey}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      rememberChat(nextKey, '');
+                      rememberAiTab('', nextKey);
+                      setSelectedBookKey(nextKey);
+                      setOptions({});
+                      chatModel.reset();
+                      if (nextKey && scope === 'general') setScope('whole_book');
+                      if (!nextKey && (scope === 'whole_book' || scope === 'notes')) {
+                        setScope('general');
+                      }
+                    }}
+                    className="h-8 max-w-[200px] rounded-xl border px-2.5 text-[12.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--anx-surface)',
+                      borderColor: 'var(--anx-outline-variant)',
+                    }}
+                  >
+                    <option value="">全局自由对话</option>
+                    {books.map((b) => (
+                      <option key={b.bookKey} value={b.bookKey}>
+                        《{b.title}》
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {activeSessionId && <small>如需换书，请新开对话。</small>}
+              </>
+            }
+            streaming={streaming}
+            send={() => void handleSend()}
+            stop={requestId ? stopReply : undefined}
+            disabled={
+              turnBusy ||
+              role.blocked ||
+              !!chatModel.issue ||
+              scopeIssue ||
+              unavailable ||
+              composer.stale ||
+              attachment.reading ||
+              (!draft.trim() && !refs.hasItems && !attachment.image) ||
+              staleBranch ||
+              compressing ||
+              !!activeSession?.readOnly
+            }
           >
-            <MessageInput
-              scope={composer.slot}
-              data-testid="ai-chat-input"
-              value={draft}
-              onChange={setDraft}
-              disabled={activeSession?.readOnly}
-              placeholder={
-                activeSession?.readOnly
-                  ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
-                  : '输入你的阅读问题…'
-              }
-            />
-            {streaming ? (
-              <button
-                type="button"
-                disabled={!requestId}
-                onClick={() => void stopReply()}
-                className="flex h-10 items-center gap-1.5 rounded-2xl bg-red-500 px-4 text-[13px] font-medium text-white"
-              >
-                <Square size={14} />
-                停止
-              </button>
-            ) : (
-              <button
-                type="submit"
-                data-testid="ai-chat-send-btn"
-                disabled={
-                  turnBusy ||
-                  role.blocked ||
-                  !!chatModel.issue ||
-                  scopeIssue ||
-                  unavailable ||
-                  composer.stale ||
-                  attachment.reading ||
-                  (!draft.trim() && !refs.hasItems && !attachment.image) ||
-                  staleBranch ||
-                  compressing ||
-                  activeSession?.readOnly
-                }
-                className="flex h-10 items-center gap-1.5 rounded-2xl px-4 text-[13px] font-medium disabled:opacity-45"
-                style={{
-                  backgroundColor: 'var(--anx-primary)',
-                  color: 'var(--anx-on-primary)',
-                }}
-              >
-                <Send size={14} />
-                发送
-              </button>
-            )}
-          </form>
-          <div
-            ref={commands}
-            className="anx-chat-commands mx-auto mt-1 flex max-w-3xl items-center gap-1 text-xs"
-          >
-            <LatestMessage latest={scroll.latest} />
-            <AttachedImage draft={attachment} disabled={turnBusy || compressing} />
-            <ChatReferences
-              key={refs.scope}
-              refs={refs}
-              disabled={unavailable || turnBusy || compressing || staleBranch || !!activeSession?.readOnly}
-              add={(picker, attached) => (
-                <ChatAdd attached={attached || !!attachment.image || !!selectedBookKey}>
-                  {picker}
-                  <div className="anx-chat-menu-row">
-                    <ChatImage
-                      key={refs.scope}
-                      draft={attachment}
-                      disabled={unavailable || turnBusy || compressing || !!activeSession?.readOnly}
-                    />
-                  </div>
-                  <label>
-                    关联书籍
-                    <select
-                      aria-label="关联书籍"
-                      data-testid="ai-book-select"
-                      disabled={!!activeSessionId || turnBusy}
-                      title={activeSession ? '如需换书，请新开对话。' : undefined}
-                      value={selectedBookKey}
-                      onChange={(e) => {
-                        const nextKey = e.target.value;
-                        rememberChat(nextKey, '');
-                        rememberAiTab('', nextKey);
-                        setSelectedBookKey(nextKey);
-                        setOptions({});
-                        chatModel.reset();
-                        if (nextKey && scope === 'general') setScope('whole_book');
-                        if (!nextKey && (scope === 'whole_book' || scope === 'notes')) {
-                          setScope('general');
-                        }
-                      }}
-                      className="h-8 max-w-[200px] rounded-xl border px-2.5 text-[12.5px] outline-none"
-                      style={{
-                        backgroundColor: 'var(--anx-surface)',
-                        borderColor: 'var(--anx-outline-variant)',
-                      }}
-                    >
-                      <option value="">全局自由对话</option>
-                      {books.map((b) => (
-                        <option key={b.bookKey} value={b.bookKey}>
-                          《{b.title}》
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {activeSessionId && <small>如需换书，请新开对话。</small>}
-                </ChatAdd>
-              )}
-            />
             <ReadingTools
               associate={associate}
               newForBook={!!activeSessionId}
@@ -1176,7 +1192,7 @@ function Conversation() {
               format={bookMap.get(selectedBookKey)?.format}
               disabled={turnBusy || staleBranch || !!activeSession?.readOnly}
             />
-          </div>
+          </Composer>
         </div>
       </main>
     </div>

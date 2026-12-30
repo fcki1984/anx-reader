@@ -1,5 +1,6 @@
 // CHECK_DISPLAY=1 node scripts/cloud_browser_chat_drafts.mjs
 import assert from 'node:assert/strict';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -226,6 +227,7 @@ export async function checkDisplay({
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url + '/read/a');
+  await revealReaderToolbar(page);
   await page.getByTestId('epub-ai-btn').click();
   await panel('popup').waitFor();
   const picker = page.getByLabel('本书对话');
@@ -385,6 +387,7 @@ export async function checkDisplay({
   await picker.selectOption('a1');
   await firstIs('a1-13');
   await button('关闭书内 AI 对话').click();
+  await revealReaderToolbar(page);
   await page.getByTestId('epub-ai-btn').click();
   await firstIs('a1-13');
   console.log(
@@ -399,6 +402,7 @@ export async function checkDisplay({
   Object.assign(books[1], { format: 'pdf', filePath: 'book.pdf' });
   await page.goto(url + '/read/b');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
+  await revealReaderToolbar(page);
   await page.getByTitle('AI 对话', { exact: true }).click();
   await panel('bottom').waitFor();
   await picker.selectOption('b1');

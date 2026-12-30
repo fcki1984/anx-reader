@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_cloud_server/db/schema.dart' show ftsCurrentView;
 import 'package:anx_cloud_server/search/fts_service.dart';
+import 'package:anx_cloud_server/services/other_book_tools.dart';
+import 'package:anx_cloud_server/storage/pdf_recognition.dart';
 import 'package:anx_cloud_server/search/semantic_model.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/library_tools.dart';
@@ -34,12 +37,12 @@ void main() {
     return blob;
   }
 
-  void work({bool prefer = false, String revision = '', String? job}) {
+  void work({String revision = '', String? job}) {
     db.execute('''
       INSERT OR REPLACE INTO pdf_ocr_work
-        (book_key,file_sha256,revision,job_json,prefer_ocr,text_revision)
-      VALUES (?,?,?, ?,?,?)
-    ''', [key, pdf.sha256, job ?? 'done', job, prefer ? 1 : 0, revision]);
+        (book_key,file_sha256,revision,job_json,text_revision)
+      VALUES (?,?,?,?,?)
+    ''', [key, pdf.sha256, job == null ? 'done' : 'active', job, revision]);
   }
 
   Map<String, dynamic> data(String text, {bool partial = false}) => {
@@ -147,59 +150,58 @@ void main() {
       expect(cover.sectionIndex, 0);
       expect(cover.sectionTotal, 3);
       expect(cover.preview, await read(1));
-      expect(hits('中文检索').single.preview, await read(2));
+      expect(hits('机器整页').single.preview, await read(2));
       expect(hits('LOCAL READER').single.preview, await read(3));
-      for (final excluded in ['局部机器', '局部人工', '不同原件', '超出原页', '机器整页']) {
+      for (final excluded in ['局部机器', '局部人工', '不同原件', '超出原页', '中文检索']) {
         expect(hits(excluded), isEmpty, reason: excluded);
       }
       expect(PdfCorrections.read(app.db, pdf.md5).pages[1], '局部人工');
       expect(app.fts.pdfGaps(0)['books'], isEmpty);
       final old = await FtsSearchService.searchPage(app.db.dbPath,
-          query: '中文检索',
+          query: '机器整页',
           scope: 'passages',
           bookKey: key,
           offset: 0,
           limit: 1,
           exact: true);
       expect(app.fts.pdfHitsCurrent(old), true);
-      work(prefer: true, revision: 'new');
+      expect(old, hasLength(1));
+      machine(2, '机器整页重新识别来源可检索');
+      work(revision: 'new');
       expect(app.fts.pdfHitsCurrent(old), false);
-      expect(hits('中文检索'), isEmpty);
-      expect(await read(2), '机器整页优先来源可检索');
-      await app.fts.prepare('passages', null);
+      expect(hits('机器整页'), isEmpty);
+      expect(await read(2), '机器整页重新识别来源可检索');
+      expect(app.fts.search(query: '机器整页', scope: 'passages'), isEmpty);
+      expect(await app.fts.searchBook(key, '机器整页'), isEmpty);
+      expect(revision(), isNull);
+      await app.fts.indexBookIfNeeded(key);
       expect(app.fts.pdfHitsCurrent(old), false);
       expect((await app.fts.searchBook(key, '机器整页')).single.preview,
           await read(2));
       expect(hits('机器整页').single.sectionIndex, 1);
-      work(revision: 'new');
-      expect(hits('机器整页'), isEmpty);
-      await app.fts.prepare('passages', key);
-      expect(hits('中文检索').single.preview, await read(2));
-      expect(hits('扫描封面').single.preview, await read(1));
-      work(prefer: true, revision: 'new');
-      expect(hits('中文检索'), isEmpty);
-      await app.fts.prepare('passages', key);
-      expect(hits('机器整页').single.preview, await read(2));
       await correct(2, '人工整页最高优先来源可检索');
       expect(hits('机器整页'), isEmpty);
-      await app.fts.prepare('passages', key);
+      await app.fts.indexBookIfNeeded(key);
       expect(hits('人工整页').single.preview, await read(2));
       await correct(2, null);
-      await app.fts.prepare('passages', key);
+      expect(await read(2), '机器整页重新识别来源可检索');
+      expect(hits('人工整页'), isEmpty);
+      expect(hits('机器整页'), isEmpty);
+      await app.fts.indexBookIfNeeded(key);
       expect(hits('机器整页').single.preview, await read(2));
       machine(2, '∑ × ≈');
-      work(prefer: true, revision: 'symbols');
-      await app.fts.prepare('passages', key);
+      work(revision: 'symbols');
+      await app.fts.indexBookIfNeeded(key);
       expect(await read(2), '∑ × ≈');
       expect(hits('中文检索'), isEmpty);
       machine(2, '  \n ');
-      work(prefer: true, revision: 'blank');
-      await app.fts.prepare('passages', key);
+      work(revision: 'blank');
+      await app.fts.indexBookIfNeeded(key);
       expect(hits('中文检索').single.preview, await read(2));
       db.execute('DELETE FROM pdf_ocr_pages WHERE book_key=?', [key]);
-      work(prefer: true, revision: 'cleared');
+      work(revision: 'cleared');
       expect(hits('扫描封面'), isEmpty);
-      await app.fts.prepare('passages', key);
+      await app.fts.indexBookIfNeeded(key);
       await expectLater(read(1), throwsFormatException);
       expect(hits('中文检索').single.locator, 'epubcfi(/6/4)');
       expect(app.fts.pdfGaps(0)['books'].single['ranges'], [
@@ -207,7 +209,8 @@ void main() {
       ]);
     });
 
-    test('a batch refreshes only an existing index once and creates no vectors',
+    test(
+        'OCR leaves current, stale and missing books distinct until an explicit build',
         () async {
       await store('untouched', pdfFixture(pages: 4));
       await store('no-index', pdfFixture(pages: 5));
@@ -223,23 +226,32 @@ void main() {
       expect(revision(), before, reason: 'planning alone must not change text');
       for (var i = 1; i <= 3; i++) {
         machine(i, '完成第$i页的整页识别文字');
-        work(prefer: true, revision: 'page-$i');
+        work(revision: 'page-$i');
         expect(revision(), isNull);
         expect(db.select('SELECT * FROM refreshed'), isEmpty);
       }
-      for (var i = 0; i < 20; i++) {
-        app.fts.refreshPdf(key);
-      }
-      app.fts.refreshPdf('no-index');
+      expect(app.fts.search(query: '完成第'), isEmpty);
+      expect(app.fts.search(query: '完成第', scope: 'passages', bookKey: key),
+          isEmpty);
+      expect(await app.fts.searchBook(key, '完成第'), isEmpty);
+      expect(await app.fts.searchBook('no-index', '中文检索'), isEmpty);
       await idle();
+      expect(db.select('SELECT * FROM refreshed'), isEmpty);
+      expect(app.fts.bookStatuses(),
+          {key: 'stale', 'untouched': 'current', 'no-index': 'missing'});
+      final summary = app.fts.getStatus();
+      expect(summary['unindexedBooks'], 1);
+      expect(summary['staleBooks'], 1);
+      expect(summary['pendingBooks'], 2);
+      expect(summary['indexedBooks'], 1);
+      await app.fts.indexBookIfNeeded(key);
       expect(db.select('SELECT * FROM refreshed').single['book'], key);
       expect(hits('完成第'), hasLength(3));
       expect(app.fts.getStatus()['indexedBooks'], 2);
       expect(File('${app.db.dbPath}.semantic').existsSync(), false);
       final published = revision();
-      work(prefer: true, revision: 'page-3', job: '{"pages":[3]}');
+      work(revision: 'page-3', job: '{"pages":[3]}');
       expect(revision(), published);
-      app.fts.refreshPdf(key);
       await idle();
       expect(db.select('SELECT * FROM refreshed'), hasLength(1));
     });
@@ -247,17 +259,18 @@ void main() {
     test('a delayed extractor cannot publish the previous OCR snapshot',
         () async {
       machine(1, '旧文字层');
-      work(prefer: true, revision: 'old');
+      work(revision: 'old');
       final inFlight = app.fts.indexBookIfNeeded(key);
       machine(1, '当前文字层');
-      work(prefer: true, revision: 'new');
-      app.fts.refreshPdf(key);
+      work(revision: 'new');
       expect(await inFlight, 0);
       expect(hits('旧文字层'), isEmpty);
       await idle();
+      expect(hits('当前文字层'), isEmpty);
+      await app.fts.indexBookIfNeeded(key);
       expect(hits('当前文字层').single.preview, await read(1));
       final stale = read(1);
-      work(prefer: true, revision: 'newer');
+      work(revision: 'newer');
       await expectLater(stale, throwsFormatException);
     });
 
@@ -267,7 +280,6 @@ void main() {
       await store('unaffected', pdfFixture(pages: 4));
       await app.fts.reindexLibrary();
       db.execute('DROP VIEW fts_current');
-      db.execute('ALTER TABLE pdf_ocr_work DROP COLUMN prefer_ocr');
       db.execute('ALTER TABLE pdf_ocr_work DROP COLUMN text_revision');
       db.execute('''
         CREATE VIEW fts_current AS SELECT * FROM fts_book_status;
@@ -283,9 +295,94 @@ void main() {
       expect(app.fts.getStatus()['indexedBooks'], 1);
       expect((await app.fts.reindexLibrary())['booksProcessed'], 1);
       expect(hits('升级前扫描封面').single.preview, await read(1));
-      expect(hits('中文检索').single.preview, await read(2));
-      expect(hits('升级前整页文字'), isEmpty);
+      expect(hits('升级前整页文字').single.preview, await read(2));
+      expect(hits('中文检索'), isEmpty);
       expect((await app.fts.reindexLibrary())['booksProcessed'], 0);
+    });
+
+    test('a 2.1.6 native-first index expires while OCR-first books stay usable',
+        () async {
+      final already = await store('already', pdfFixture(pages: 4));
+      db.execute(
+          'ALTER TABLE pdf_ocr_work ADD COLUMN prefer_ocr INTEGER NOT NULL DEFAULT 0');
+      db.execute('''
+        INSERT INTO pdf_ocr_work(book_key,file_sha256,revision,text_revision,prefer_ocr)
+        VALUES('already',?,'job','published',1)
+      ''', [already.sha256]);
+      db.execute('''
+        INSERT INTO pdf_ocr_pages(book_key,file_sha256,page,revision,partial,data_json)
+        VALUES('already',?,2,'ocr',0,?)
+      ''', [already.sha256, jsonEncode(data('原本就优先使用机器文字'))]);
+      await app.fts.reindexLibrary();
+      // The old native-first index contains page 2's native text even though
+      // the machine layer was available on the server.
+      work(
+          revision: 'old',
+          job:
+              '{"engine":"rapid","scope":"local","pages":[3],"total":3,"preferOcr":true}');
+      machine(2, '旧库保留的机器文字');
+      db.execute(
+          "UPDATE fts_sources SET revision='pdf-v2:0:0:old' WHERE kind='passage' AND id=?",
+          [key]);
+      db.execute('DROP VIEW fts_current');
+      db.execute(
+          ftsCurrentView.replaceFirst("':1:'", "':' || w.prefer_ocr || ':'"));
+      app.db.setMeta('fts_sources_version', '6');
+      expect(hits('中文检索'), isNotEmpty);
+      expect(app.fts.bookStatuses()['already'], 'current');
+      await app.close();
+      app = AnxCloudApp(dataDir: dir.path);
+      db = app.db.db;
+      expect(app.db.getMeta('fts_sources_version'), '7');
+      expect(app.fts.bookStatuses(), {key: 'stale', 'already': 'current'});
+      expect(await read(2), '旧库保留的机器文字');
+      expect(hits('中文检索'), isEmpty);
+      expect(hits('旧库保留'), isEmpty);
+      expect((await app.fts.searchBook('already', '原本就优先')).single.preview,
+          '原本就优先使用机器文字');
+      final recognition = PdfRecognition(app.db, key, pdf.sha256);
+      expect(recognition.state()['job']['pages'], [3]);
+      expect(jsonEncode(recognition.manifest()), isNot(contains('preferOcr')));
+      expect(recognition.read(2)!['lines'].single['text'], '旧库保留的机器文字');
+      expect((await app.fts.reindexLibrary())['booksProcessed'], 1);
+      expect(hits('旧库保留').single.preview, await read(2));
+      expect((await app.fts.reindexLibrary())['booksProcessed'], 0);
+    });
+
+    test(
+        'a selection in flight cannot return a superseded citation or adjacent page',
+        () async {
+      await app.fts.indexBookIfNeeded(key);
+      const second = 'epubcfi(/6/4)';
+      expect(app.fts.adjacentPassage(key, second, -1), isNull,
+          reason: 'page 1 is blank');
+      expect(app.fts.adjacentPassage(key, second, 1)!.preview,
+          contains('LOCAL READER'));
+      expect(app.fts.adjacentPassage(key, second, 2), isNull);
+      final citations = <Map<String, dynamic>>[];
+      final tool = passageTool(
+          fts: app.fts,
+          key: key,
+          model: null,
+          citations: citations,
+          abort: Future.value(),
+          verify: () {},
+          select: (query, lookup, verify) async {
+            final previous = await lookup(query);
+            expect(previous.single['excerpt'], contains('中文检索'));
+            machine(2, '另一浏览器更新的识别文字');
+            work(revision: 'changed');
+            return previous;
+          });
+      final result = await tool.invoke({'query': '中文检索'});
+      expect(result['indexStatus'], 'stale');
+      expect(result['passages'], isEmpty);
+      expect(citations, isEmpty);
+      expect(app.fts.adjacentPassage(key, second, 1), isNull);
+      expect(await read(2), '另一浏览器更新的识别文字');
+      await app.fts.indexBookIfNeeded(key);
+      expect(app.fts.adjacentPassage(key, 'epubcfi(/6/6)', -1)!.preview,
+          await read(2));
     });
 
     test('changing OCR retires previous vectors without requesting a model',
@@ -320,7 +417,7 @@ void main() {
           (await app.fts.semantics.status(key))['models'].first;
       expect((await status())['readyBooks'], 1);
       machine(2, '语义复用必须依据当前页');
-      work(prefer: true, revision: 'changed');
+      work(revision: 'changed');
       expect((await status())['readyBooks'], 0);
       await app.fts.indexBookIfNeeded(key);
       expect((await status())['readyBooks'], 0);

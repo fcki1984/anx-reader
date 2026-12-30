@@ -88,6 +88,7 @@ class SharedPreferences {
       'customCSSEnabled',
       'readingRules',
       'autoAdjustReadingTheme',
+      'followReadingAppearance',
       'pageCurlEnabled',
       'annotationType',
       'annotationColor'

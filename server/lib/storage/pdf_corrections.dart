@@ -75,13 +75,11 @@ class PdfReadingText {
     this.corrections = const {},
     this.partialPages = const {},
     this.machine = const {},
-    this.preferOcr = false,
   });
 
   final String id, revision;
   final Map<int, String> corrections, machine;
   final Set<int> partialPages;
-  final bool preferOcr;
 
   String page(int number, String original) {
     final corrected = corrections[number]?.trim();
@@ -90,17 +88,13 @@ class PdfReadingText {
         corrected.isNotEmpty) {
       return corrected;
     }
-    final native = original.trim();
     final ocr = machine[number]?.trim();
-    if ((preferOcr || native.isEmpty) && ocr != null && ocr.isNotEmpty) {
-      return ocr;
-    }
-    return native;
+    return ocr != null && ocr.isNotEmpty ? ocr : original.trim();
   }
 
   // Use exactly the expression checked by fts_current, including tombstones.
   static const _state = '''
-    SELECT $pdfReadingRevisionSql AS revision,w.prefer_ocr
+    SELECT $pdfReadingRevisionSql AS revision,w.book_key AS work
     FROM books b CROSS JOIN (SELECT ? AS ocr_id) x
     $pdfReadingJoinSql
     WHERE b.book_key=? AND b.file_sha256=? AND b.file_md5 IS ?
@@ -116,7 +110,7 @@ class PdfReadingText {
     final edits = PdfCorrections.read(db, md5);
     final state = db.db.select(_state, [edits.id, key, sha, md5]).single;
     final machine = <int, String>{};
-    if (state['prefer_ocr'] != null) {
+    if (state['work'] != null) {
       // Discard line geometry as each page is read. A long scan shouldn't
       // materialize the whole JSON archive in memory just to get its text.
       final stmt = db.db.prepare('''
@@ -145,7 +139,6 @@ class PdfReadingText {
       corrections: edits.pages,
       partialPages: edits.partialPages,
       machine: machine,
-      preferOcr: state['prefer_ocr'] == 1,
     );
   }
 }

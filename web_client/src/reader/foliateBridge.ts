@@ -1,5 +1,6 @@
 import type { BookFileResult } from './bookFile';
-export type EpubPointer = { top: boolean; edge: 'left' | 'right' | null; shifted?: boolean };
+import type { PageWheel } from './pageGestures';
+export type EpubPointer = { x: number; y: number; left: number; right: number; width: number; em: number; touch?: boolean };
 
 export interface TocItem {
   label: string;
@@ -79,7 +80,8 @@ export interface FoliateEventHandlers {
   onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }) => void;
   onSelectionEnd?: (sel: SelectionPayload) => void;
   onSelectionCleared?: () => void;
-  onClick?: () => void;
+  onClick?: (position?: EpubPointer) => void;
+  onReaderWheel?: (wheel: PageWheel) => void;
   onReaderPointer?: (position: EpubPointer) => void;
   onBookDirection?: (rtl: boolean) => void;
   onWordSelection?: (selected: boolean) => void;
@@ -236,7 +238,10 @@ export class FoliateBridge {
         this.handlers.onSelectionCleared?.();
         break;
       case 'onClick':
-        this.handlers.onClick?.();
+        this.handlers.onClick?.(data as EpubPointer);
+        break;
+      case 'onReaderWheel':
+        this.handlers.onReaderWheel?.(data as PageWheel);
         break;
       case 'onReaderPointer':
         this.handlers.onReaderPointer?.(data as EpubPointer);

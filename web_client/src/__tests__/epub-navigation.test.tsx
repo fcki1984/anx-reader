@@ -1,7 +1,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { PageArrows } from '../reader/readerChrome';
+import { isPageWheel, pageStrip, pageWheel } from '../reader/pageGestures';
+import { EpubEdge } from '../reader/readerChrome';
 import { acceptsPageKey, epubPageKey, useEpubNavigation } from '../reader/useEpubNavigation';
 import type { FoliateBridge } from '../reader/foliateBridge';
 
@@ -29,7 +30,7 @@ it('maps physical arrows for RTL but leaves logical controls and browser shortcu
   }
 });
 
-it('keeps marks, navigation and pinned controls local to their own pane', async () => {
+it('keeps marks, navigation and transient toolbars local to their own pane', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
   const fake = () => ({
@@ -43,9 +44,9 @@ it('keeps marks, navigation and pinned controls local to their own pane', async 
       bridge, swap: false, locked, blocked: false, reference: !!index,
     });
     return <section {...nav.rootProps}>
-      {nav.handle}
+      {nav.reveal}
       {nav.visible && <header {...nav.toolbarProps}>Tools</header>}
-      <PageArrows edge={nav.edge} rtl={nav.rtl} onPrevious={nav.prev} onNext={nav.next} />
+      <EpubEdge pointerRef={nav.pointer} />
     </section>;
   }
   const render = (locked: boolean) => root.render(<><Pane index={0} locked={locked} /><Pane index={1} locked={false} /></>);
@@ -56,26 +57,59 @@ it('keeps marks, navigation and pinned controls local to their own pane', async 
     await advance(3200);
     expect(state.map(nav => nav.visible)).toEqual([true, false]);
     await run(() => render(false));
-    await run(() => state[1].events.onReaderPointer({ top: true, edge: null }));
-    expect(state[1].visible).toBe(true);
-    const handle = container.querySelectorAll<HTMLButtonElement>('.reader-toolbar-handle')[1];
-    await run(() => handle.click());
-    await run(() => state[1].events.onReaderPointer({ top: false, edge: 'right' }));
+    const point = { x: 400, y: 12, width: 800, left: 80, right: 100, em: 20 };
+    const right = { ...point, x: 741, y: 460 };
+    await run(() => state[1].events.onReaderPointer(point));
     await advance(3200);
     expect(state.map(nav => nav.visible)).toEqual([false, true]);
-    expect(handle.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.reader-toolbar-handle')).toBeNull();
+    await run(() => state[1].events.onReaderPointer(right));
+    await advance(300);
+    await run(() => state[1].events.onReaderPointer({ ...right, y: 500 }));
+    await advance(200);
+    expect(state[1].visible).toBe(false);
+    const arrow = state[1].pointer.current!;
+    expect(arrow.dataset.side).toBe('right');
+    expect(arrow.style.width).toBe('60px');
+    expect(arrow.style.getPropertyValue('--reader-pointer-y')).toBe('500px');
+    expect(state[0].pointer.current!.dataset.side).toBeUndefined();
+    await run(() => state[1].events.onReaderPointer({ ...right, x: 739 }));
+    expect(arrow.dataset.side).toBeUndefined();
     await run(() => state[1].events.onBookDirection(true));
-    const arrow = container.querySelector<HTMLButtonElement>('[data-visible=true]')!;
-    expect(arrow.title).toBe('上一页');
     await run(() => state[1].events.onWordSelection(true));
-    await run(() => arrow.click());
+    await run(() => state[1].events.onReaderWheel({ deltaMode: 0, deltaY: 100 }));
+    expect(calls[1].nextPage).not.toHaveBeenCalled();
+    await run(() => state[1].events.onClick(right));
     expect(calls[1].clearSelection).toHaveBeenCalledOnce();
     expect(calls[1].prevPage).not.toHaveBeenCalled();
-    await run(() => arrow.click());
+    await run(() => state[1].events.onClick(right));
     expect(calls[1].prevPage).toHaveBeenCalledOnce();
     expect(calls[0].prevPage).not.toHaveBeenCalled();
-    await run(() => handle.click());
+    await run(() => state[1].events.onClick({ ...point, touch: true }));
+    expect(state[1].visible).toBe(true);
+    await run(() => state[1].events.onClick({ ...point, y: 400, touch: true }));
     expect(state[1].visible).toBe(false);
-    expect(state[1].pinned).toBe(false);
   } finally { await run(() => root.unmount()); }
+});
+
+it('keeps two character widths or half a narrow margin beside the text', () => {
+  expect(pageStrip(200, 21)).toBe(158);
+  expect(pageStrip(60, 21)).toBe(30);
+  expect(pageStrip(-5, 21)).toBe(0);
+});
+
+it('counts trackpad momentum once, accepts wheel notches and ignores modified or horizontal scroll', () => {
+  const turn = pageWheel();
+  const input = (deltaY: number, now: number, deltaMode = 0) => turn({ deltaMode, deltaY }, now);
+  expect([10, 13, 26, 17, 7, 3].map((delta, i) => input(delta, i * 18))).toEqual([0, 0, 1, 0, 0, 0]);
+  expect(input(42, 300)).toBe(1);
+  expect(input(-39, 320)).toBe(-1);
+  expect(input(100, 550)).toBe(1);
+  expect(input(100, 584)).toBe(1);
+  expect(input(-1, 670, 1)).toBe(-1);
+  expect(turn({ deltaMode: 0, deltaY: 9 }, 900, true)).toBe(0);
+  expect(input(30, 923)).toBe(0);
+  expect(input(36, 1150)).toBe(1);
+  for (const options of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true }, { deltaX: 120 }])
+    expect(isPageWheel(new WheelEvent('wheel', { deltaY: 100, ...options }))).toBe(false);
 });

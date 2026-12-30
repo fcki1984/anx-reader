@@ -43,16 +43,16 @@ class PdfRecognition {
 
   Map<String, dynamic> state() {
     final row = cloud.db.select('''
-      SELECT revision, job_json, prefer_ocr, text_revision FROM pdf_ocr_work
+      SELECT revision, job_json, text_revision FROM pdf_ocr_work
       WHERE book_key=? AND file_sha256=?
     ''', [key, sha]).firstOrNull;
     return {
       'revision': row?['revision'] ?? '',
-      if (row?['prefer_ocr'] == 1) 'preferOcr': true,
       if (row != null && row['text_revision'] != '')
         'textRevision': row['text_revision'],
       if (row?['job_json'] != null)
-        'job': jsonDecode(row!['job_json'] as String),
+        'job': (jsonDecode(row!['job_json'] as String) as Map<String, dynamic>)
+          ..remove('preferOcr'), // Old resumable jobs used to carry this flag.
     };
   }
 
@@ -95,7 +95,6 @@ class PdfRecognition {
     if (raw is! Map ||
         raw.containsKey('area') ||
         raw['batch'] is! bool? ||
-        raw['preferOcr'] is! bool? ||
         !const ['rapid', 'vision', 'mineru'].contains(raw['engine']) ||
         raw['scope'] is! String ||
         (raw['scope'] as String).isEmpty ||
@@ -121,7 +120,6 @@ class PdfRecognition {
       'total': total,
       'pages': pages,
       if (raw['batch'] == true) 'batch': true,
-      if (raw['preferOcr'] == true) 'preferOcr': true,
       if (raw['failed'] == true) 'failed': true,
     };
   }
@@ -135,44 +133,32 @@ class PdfRecognition {
   }
 
   Map<String, dynamic> _save(Map<String, dynamic> saved, Map? job,
-      {bool? preferOcr, bool changed = false}) {
+      {bool changed = false}) {
     final revision = const Uuid().v4();
-    final previous = saved['preferOcr'] == true;
-    final prefer = preferOcr ?? previous;
-    final textRevision =
-        changed || previous != prefer ? revision : saved['textRevision'] ?? '';
+    final textRevision = changed ? revision : saved['textRevision'] ?? '';
     cloud.db.execute('''
-      INSERT OR REPLACE INTO pdf_ocr_work
-        (book_key,file_sha256,revision,job_json,prefer_ocr,text_revision)
-      VALUES(?,?,?,?,?,?)
+      INSERT INTO pdf_ocr_work
+        (book_key,file_sha256,revision,job_json,text_revision)
+      VALUES(?,?,?,?,?)
+      ON CONFLICT(book_key) DO UPDATE SET file_sha256=excluded.file_sha256,
+        revision=excluded.revision,job_json=excluded.job_json,text_revision=excluded.text_revision
     ''', [
       key,
       sha,
       revision,
       job == null ? null : jsonEncode(job),
-      prefer ? 1 : 0,
       textRevision
     ]);
     return {
       'revision': revision,
       if (job != null) 'job': job,
-      if (prefer) 'preferOcr': true,
       if (textRevision != '') 'textRevision': textRevision,
     };
   }
 
   Map<String, dynamic> plan(String revision, Map<String, dynamic>? job) {
     final saved = _check(revision);
-    if (job?.containsKey('area') == true) throw const FormatException();
-    return _save(saved, job);
-  }
-
-  Map<String, dynamic> preference(String revision, bool preferOcr) {
-    final saved = _check(revision);
-    // A deliberate switch also supersedes a pending automatic first use.
-    final job = saved['job'] as Map?;
-    job?.remove('preferOcr');
-    return _save(saved, job, preferOcr: preferOcr);
+    return _save(saved, job == null ? null : validateJob(job));
   }
 
   Map<String, dynamic> clear(String revision, int? page) {
@@ -297,13 +283,9 @@ class PdfRecognition {
       return {'work': _save(saved, pending), 'skipped': true, 'kept': true};
     }
 
-    // Consume this request once. Empty, skipped and failed pages leave it
-    // pending for the first successful whole page of this job.
-    final activate = hasText && job.remove('preferOcr') == true;
     final result = {'lines': hasText ? lines : const <Map<String, dynamic>>[]};
     final data = jsonEncode(result);
     final next = _save(saved, pending,
-        preferOcr: activate ? true : null,
         changed: old != data || previous?['partial'] != 0);
     cloud.db.execute('''
       INSERT OR REPLACE INTO pdf_ocr_pages(book_key,file_sha256,page,revision,partial,data_json)

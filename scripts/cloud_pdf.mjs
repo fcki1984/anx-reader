@@ -116,6 +116,7 @@ try {
   };
   const title = (name) => page.getByTitle(name, { exact: true });
   const jump = async (n) => {
+    await pinPdfToolbar(page);
     const input = page.getByLabel('跳转页码');
     await input.fill(String(n));
     await input.press('Enter');
@@ -193,7 +194,8 @@ try {
               ? []
               : [
                   { text: '海上明月海上明月', box: [62, 88, 465, 129] },
-                  { text: '中文检索第三节', box: [62, 181, 417, 223] },
+                  // Deliberately different from the synthetic native layer.
+                  { text: '机器识别正文', box: [62, 181, 417, 223] },
                 ],
         );
       } else if (prompt.includes('LaTeX')) result = 'x^2 + y^2';
@@ -422,7 +424,8 @@ try {
   await page.getByText(/已识别 1 页/).waitFor();
   assert.equal(requests.length, resumeCount + 2);
   assert.equal((await snapshot()).recognition.pages.length, 3);
-  assert.equal((await snapshot()).recognition.preferOcr, true);
+  assert(!('preferOcr' in (await snapshot()).recognition));
+  assert.equal(await page.getByLabel('本书优先使用识别文字').count(), 0);
   await select.selectOption('vision');
   await page.getByLabel('识别范围', { exact: true }).selectOption('all');
   await button('识别全书').click();
@@ -430,6 +433,15 @@ try {
   assert.equal(requests.length, resumeCount + 2);
   console.log('PASS pause/reload and explicit continuation, blank page skipped, native layer not skipped');
   await page.setViewportSize({ width: 1280, height: 840 });
+  await jump(2);
+  await page.waitForFunction(() =>
+    document.querySelector('[aria-label="PDF 本页文字"]')?.value.includes('机器识别正文'),
+  );
+  await page.getByLabel('识别行 · 机器识别正文', { exact: true }).waitFor();
+  assert(await page.locator('[data-pdf-offset]').filter({ hasText: '中文检索第三节' }).isHidden());
+  await jump(3);
+  await page.waitForFunction(() => document.querySelector('[aria-label="PDF 本页文字"]')?.value.includes('READ'));
+  console.log('PASS complete OCR replaces existing native text in the panel and selection layer');
   await button('对照校正').click();
   const proof = page.getByRole('dialog', { name: '对照校正' });
   const inside = (name) => proof.getByRole('button', { name, exact: true });
@@ -559,6 +571,7 @@ try {
   console.log('PASS crop from a corrected page does not change any recognition or correction');
   await consent('撤销本页校正');
   await page.getByText('已撤销本页校正。').waitFor();
+  assert.equal(await page.getByLabel('PDF 本页文字').inputValue(), 'READ THIS PAGE\nLOCAL READER');
   await button('对照校正').click();
   await button('编辑整页').click();
   await page.getByLabel('编辑整页文字').fill('校正稿海棠');

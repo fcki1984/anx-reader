@@ -1,5 +1,6 @@
 // Focused Web 2.1.5 toolbar and current-page bookmark regression.
 import assert from 'node:assert/strict';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +17,8 @@ const notes = [];
 let seq = 0;
 let failNextNoteWrite = false;
 const server = await createServer({
-  root: resolve('web_client'),
+  root: resolve(process.env.REFERENCE_WEB_ROOT || 'web_client'),
+  ...(process.env.REFERENCE_CACHE ? { cacheDir: process.env.REFERENCE_CACHE } : {}),
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': { bypass: () => false } } },
   logLevel: 'error',
 });
@@ -72,10 +74,10 @@ try {
   });
   const shot = async (name) => { if (out) await page.screenshot({ path: resolve(out, name + '.png') }); };
   const title = (name) => page.getByTitle(name, { exact: true });
-  const handle = page.locator('[data-epub-main] .reader-toolbar-handle');
+  const handle = page.locator('.reader-toolbar-handle');
   const ready = async () => {
     await page.waitForFunction(() => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi);
-    if (!process.env.BASELINE_ONLY && await handle.getAttribute('aria-pressed') !== 'true') await handle.click();
+    if (!process.env.BASELINE_ONLY) await revealReaderToolbar(page);
   };
   await page.goto(origin + '/read/main');
   await ready();
@@ -91,6 +93,7 @@ try {
     process.exit(0);
   }
   assert.deepEqual(actual, expected);
+  assert.equal(await handle.count(), 0);
   // Tab through the controls and compare focus order to the rendered DOM order.
   await actions.first().focus();
   const tabOrder = [await page.evaluate(() => document.activeElement?.getAttribute('title'))];
@@ -107,7 +110,7 @@ try {
     else if (name === 'TTS 语音朗读') await page.keyboard.press('Escape');
     else if (['书内搜索', '书内 AI 对话', '笔记与想法', '排版与主题', '目录与书签'].includes(name)) await page.keyboard.press('Escape');
     if (!(await title('更多阅读操作').isVisible().catch(() => false))) {
-      await handle.click();
+      await revealReaderToolbar(page);
       await title('更多阅读操作').waitFor({ state: 'visible' });
     }
   }
@@ -157,6 +160,7 @@ try {
   await page.getByRole('button', { name: '关闭目录与书签', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await delay(350);
+  await revealReaderToolbar(page);
   const narrow = await actions.evaluateAll((items) => items.map((b) => { const r = b.getBoundingClientRect(); return { title: b.title, x: Math.round(r.x), right: Math.round(r.right), y: Math.round(r.y), bottom: Math.round(r.bottom) }; }));
   assert.equal(narrow.length, 10); assert(narrow.every((r) => r.x >= 0 && r.right <= 390));
   assert(narrow.every(r => r.right - r.x >= 44 && r.bottom - r.y >= 44));

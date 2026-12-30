@@ -458,6 +458,40 @@ void main() {
     expect(updated.containsKey('annotationColor'), false);
   });
 
+  test('following appearance keeps manual colors and both images intact',
+      () async {
+    final manual = {
+      'readTheme': jsonEncode({
+        'paper': 'clay',
+        'backgroundColor': 'FFFAEEE5',
+        'textColor': 'FF563126',
+      }),
+      'autoAdjustReadingTheme': false,
+      'bgimg': jsonEncode({
+        'type': 'localFile',
+        'path': 'a' * 64,
+        'nightPath': 'b' * 64,
+        'alignment': 'right',
+        'selectedMode': 'night',
+        'blur': 1.5,
+        'opacity': .7,
+      }),
+    };
+    Future<Map> settings() async =>
+        (await read('preferences/values/reading'))['values'] as Map;
+    await patch('reading', manual);
+    final original = await settings();
+    expect(original.containsKey('followReadingAppearance'), isFalse);
+    for (final follow in [true, false]) {
+      await patch('reading', {'followReadingAppearance': follow});
+      expect(await settings(), {...original, 'followReadingAppearance': follow});
+    }
+    for (final invalid in ['true', 1, null]) {
+      await patch('reading', {'followReadingAppearance': invalid}, status: 400);
+    }
+    expect(await settings(), {...original, 'followReadingAppearance': false});
+  });
+
   test('paper hides an image without losing its day and night references',
       () async {
     Future<Map> saved() async {

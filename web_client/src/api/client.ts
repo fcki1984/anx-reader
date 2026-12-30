@@ -28,6 +28,9 @@ import type {
   PdfTextGaps,
   SearchHit,
   SearchIndexStatus,
+  IndexPlan,
+  IndexSchedule,
+  PendingBook,
   SemanticStatus,
   SemanticAction,
 } from './types';
@@ -656,6 +659,16 @@ export const api = {
     }),
 
   getSearchStatus: () => requestJson<SearchIndexStatus>('/api/search/status'),
+
+  getIndexSchedule: () => requestJson<IndexSchedule>('/api/search/schedule'),
+  saveIndexSchedule: (plan: IndexPlan) =>
+    requestJson<IndexSchedule>('/api/search/schedule', { method: 'POST', body: JSON.stringify(plan) }),
+  getPendingBooks: () => requestJson<{ books: PendingBook[] }>('/api/search/pending'),
+  startKeywordIndex: (force = false, book?: PendingBook) =>
+    requestJson<SearchIndexStatus>('/api/search/reindex', {
+      method: 'POST',
+      body: JSON.stringify({ background: true, force, bookKey: book?.bookKey, fileSha256: book?.fileSha256 }),
+    }),
 
   getPdfTextGaps: (offset: number, signal?: AbortSignal) =>
     requestJson<{ books: PdfTextGaps[]; hasMore: boolean }>(`/api/search/pdf-gaps?offset=${offset}`, { signal }),

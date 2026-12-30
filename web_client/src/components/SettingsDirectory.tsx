@@ -28,7 +28,7 @@ const categories = [
   ['translation', '翻译', Languages, '翻译服务、选文翻译、全文翻译、缓存'],
   ['ocr', '文字识别（OCR）', FileScan, 'RapidOCR、AI 文字识别、MinerU'],
   ['ai', 'AI 设置', Sparkles, 'AI 服务、伴读体验、技能与工具'],
-  ['index', '书籍索引与检索', Search, '关键词、语义索引、单书管理'],
+  ['index', '书籍索引与检索', Search, '关键词、语义索引、定时更新'],
   ['storage', '存储', HardDrive, '云库空间、数据库备份、浏览器缓存'],
   ['advanced', '高级', Settings2, '分章设置、替换规则'],
   ['scan', '扫描导入', FolderInput, '从云库服务器选择书籍与漫画'],

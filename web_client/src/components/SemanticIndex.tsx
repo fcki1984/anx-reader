@@ -86,7 +86,7 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
     <section aria-label="语义索引管理" className="space-y-2 break-words text-sm">
       <strong>本地嵌入模型</strong>
       <p className="text-xs opacity-80">
-        当前云库共用这个选择。只在云库服务器处理 EPUB 和 PDF 原件。下载模型需单独确认，检索不请求外部服务。
+        当前云库共用这个选择。云端本地处理 EPUB 和 PDF。建立语义索引时会先准备所需的 PDF 文字索引。下载模型需单独确认，检索不请求外部服务。
       </p>
       {!status.runtime && <p role="alert">服务器未配置本地编码程序，当前仅可用关键词。</p>}
       <button
@@ -121,7 +121,11 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
           </div>
           <p className="text-xs">
             {m.key === status.selected ? '已选 · ' : ''}版本 {m.key.split('-').at(-1)} · {m.readyBooks}/
-            {status.books} 本就绪{m.total > 0 && ` · ${m.done}/${m.total} 段`}
+            {status.books} 本就绪
+            {!!m.unindexedBooks && ` · ${m.unindexedBooks} 本未建`}
+            {!!m.staleBooks && ` · ${m.staleBooks} 本已过期`}
+            {!!m.partialBooks && ` · ${m.partialBooks} 本待继续`}
+            {m.total > 0 && ` · ${m.done}/${m.total} 段`}
           </p>
           {m.source === 'missing' && !m.imported && status.runtime && (
             <>

@@ -54,7 +54,7 @@ async function until(done: () => boolean) {
   }
   throw Error('Reader did not settle. ' + style.error + ' ' + JSON.stringify(values));
 }
-const button = (text: string) => Array.from(target.querySelectorAll('button')).find(b => b.textContent === text)!;
+const button = (text: string) => Array.from(target.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === text || b.textContent === text)!;
 const select = (name: string) => target.querySelector<HTMLSelectElement>('select[aria-label="' + name + '"]')!;
 async function edit(action: () => void) {
   const count = writes.length;
@@ -109,25 +109,28 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
-it('hides an old opaque texture on a theme click and restores both images from a fresh browser', async () => {
+it('uses the appearance texture without overwriting an old image pair and restores it in a fresh browser', async () => {
   await render();
   expect(payload().backgroundImage).toContain('paper_amber.jpg');
   expect(writes).toEqual([]);
-  expect(button('跟随主题').getAttribute('aria-pressed')).toBe('false');
-  await edit(() => button('跟随主题').click());
-  expect(payload().backgroundImage).toBe('none');
-  expect(select('纸张背景').value).toBe('');
-  expect(current()).toEqual({ ...old, enabled: false });
-  expect(writes[0]._readingBase).toEqual({ bgimg: JSON.stringify(old) });
-  expect(button('跟随主题').getAttribute('aria-pressed')).toBe('true');
+  expect(button('跟随外观').getAttribute('aria-pressed')).toBe('false');
+  await edit(() => button('跟随外观').click());
+  expect(payload()).toMatchObject({ bgimgBlur: 0, bgimgOpacity: 1, bgimgFit: 'cover' });
+  expect(payload().backgroundImage).toContain('paper_indigo.jpg');
+  expect(select('纸张背景').selectedOptions[0].disabled).toBe(true);
+  expect(select('日夜用纸')).toBeNull();
+  expect(current()).toEqual(old);
+  expect(writes[0]).toEqual({ followReadingAppearance: true });
+  expect(button('跟随外观').getAttribute('aria-pressed')).toBe('true');
   close();
   browser();
   theme.isDark = true;
   await render();
-  expect(payload().backgroundImage).toBe('none');
+  expect(payload().backgroundImage).toContain('paper_indigo_night.jpg');
   expect(writes).toHaveLength(1);
   await edit(() => button('恢复上次背景').click());
-  expect(current()).toEqual({ ...old, enabled: true });
+  expect(current()).toEqual(old);
+  expect(writes[1]).toEqual({ followReadingAppearance: false });
   expect(payload().backgroundImage).toContain('paper_amber_night.jpg');
   theme.isDark = false;
   await render();
@@ -137,7 +140,7 @@ it('hides an old opaque texture on a theme click and restores both images from a
 
 it('uses the live application paper and ink in day, night, pure black and e-ink without persisting switches', async () => {
   values.bgimg = JSON.stringify({ ...old, enabled: false });
-  for (const id of ['indigo', 'sea', '#214265'] as const) {
+  for (const id of ['pine', 'indigo', 'clay', 'sea', 'violet', 'amber', '#214265'] as const) {
     theme.paletteId = id;
     for (const [isDark, trueDark, eInk] of [[false, false, false], [true, false, false], [true, true, false], [true, true, true]]) {
       Object.assign(theme, { isDark, trueDark, eInk });
@@ -145,7 +148,9 @@ it('uses the live application paper and ink in day, night, pure black and e-ink 
       const tokens = resolveThemeTokens(theme);
       expect(payload()).toMatchObject({
         backgroundColor: eInk ? '#FFFFFF' : trueDark ? '#000000' : tokens.paper,
-        fontColor: tokens.ink, backgroundImage: 'none',
+        fontColor: tokens.ink,
+        backgroundImage: trueDark || eInk || id.startsWith('#')
+          ? 'none' : expect.stringContaining('paper_' + id + (isDark ? '_night' : '') + '.jpg'),
       });
       expect(style.cfg.customPaperColor ?? tokens.paper).toBe(tokens.paper);
       expect(style.cfg.customInkColor ?? tokens.ink).toBe(tokens.ink);
@@ -169,18 +174,19 @@ it('turns the image off for an individual paper or ink edit and keeps the origin
   expect(payload().backgroundImage).toBe('none');
   expect(JSON.parse(String(values.readTheme)).textColor).toBe('FF181A20');
   await edit(() => button('恢复上次背景').click());
+  const saved = current();
   vi.stubGlobal('confirm', () => true);
   await edit(() => button('恢复默认排版').click());
-  expect(payload()).toMatchObject({ backgroundColor: '#EFF2FB', backgroundImage: 'none' });
-  expect(current()).toMatchObject({ path: old.path, nightPath: old.nightPath, enabled: false });
+  expect(payload()).toMatchObject({ backgroundColor: '#EFF2FB', backgroundImage: expect.stringContaining('paper_indigo.jpg') });
+  expect(current()).toEqual(saved);
   await edit(() => button('恢复上次背景').click());
-  expect(payload().backgroundImage).toContain(old.path);
+  expect(payload().backgroundImage).toContain(old.nightPath);
 });
 
 it('keeps fixed paper independent of night and e-ink, including after reloading cloud settings', async () => {
   await render();
   await edit(() => button('护眼米黄').click());
-  expect(select('固定用纸')).toBeNull();
+  expect(select('日夜用纸')).toBeNull();
   const fixed = { backgroundColor: '#F5ECD7', fontColor: '#433422', backgroundImage: 'none' };
   expect(payload()).toMatchObject(fixed);
   theme.isDark = true;
@@ -202,15 +208,15 @@ it('preserves a missing file pair while choosing plain paper before the asset li
   const uploaded = { ...old, type: 'localFile', path: await digest('day.jpg'), nightPath: await digest('night.jpg') };
   values.bgimg = JSON.stringify(uploaded);
   await render();
-  await edit(() => button('跟随主题').click());
-  expect(current()).toEqual({ ...uploaded, enabled: false });
+  await edit(() => button('跟随外观').click());
+  expect(current()).toEqual(uploaded);
   images = [{ name: 'day.jpg', sha256: 'v-day' }, { name: 'night.jpg', sha256: 'v-night' }];
   await act(async () => { await style.images.refetch(); });
-  await until(() => style.cfg.bgimg === 'day.jpg');
-  expect(payload().backgroundImage).toBe('none');
+  await until(() => !!button('恢复上次背景'));
+  expect(payload().backgroundImage).toContain('paper_indigo.jpg');
   await edit(() => button('恢复上次背景').click());
   expect(payload().backgroundImage).toContain('v-day');
-  expect(current()).toEqual({ ...uploaded, enabled: true });
+  expect(current()).toEqual(uploaded);
 });
 
 it('does not reapply a late upload over a newer color after closing and reopening the panel', async () => {
@@ -253,7 +259,7 @@ it('keeps a separately selected manual night pair even when the app is light', a
   expect(payload().backgroundImage).toContain('paper_amber_night.jpg');
   await choose('纸张背景', '');
   expect(current()).toEqual({ ...old, enabled: false });
-  await choose('固定用纸', 'day');
+  await choose('日夜用纸', 'day');
   expect(current()).toEqual({ ...old, selectedMode: 'day', enabled: false });
   expect(payload()).toMatchObject({ backgroundColor: READER_PALETTES.clay.paperDay, backgroundImage: 'none' });
   theme.isDark = true;
@@ -286,4 +292,62 @@ it('keeps the previous uploaded pair and adjustments when choosing a saved color
 
 it('does not send a disputed image toggle when a style draft flushes', () => {
   expect(syncableEdits({ bgimgEnabled: false, bgimgBlur: 1, fontSize: 1.5 }, ['bgimg'])).toEqual({ fontSize: 1.5 });
+});
+
+it('uses appearance on a new library and keeps an explicit plain choice independent of the app', async () => {
+  values = {};
+  await render();
+  expect(payload().backgroundImage).toContain('paper_indigo.jpg');
+  expect(writes).toEqual([]);
+  await choose('纸张背景', '');
+  expect(button('跟随外观').getAttribute('aria-pressed')).toBe('false');
+  theme.paletteId = 'sea';
+  theme.isDark = true;
+  await render();
+  expect(payload()).toMatchObject({ backgroundColor: '#EFF2FB', fontColor: '#273957', backgroundImage: 'none' });
+  await edit(() => button('跟随外观').click());
+  expect(payload().backgroundImage).toContain('paper_sea_night.jpg');
+  await edit(() => button('恢复手选纸张').click());
+  expect(payload()).toMatchObject({ backgroundColor: '#EFF2FB', fontColor: '#273957', backgroundImage: 'none' });
+});
+
+it('restores a pinned manual palette across appearance changes and never writes colors when following', async () => {
+  values = { readTheme: JSON.stringify({ paper: 'clay', textColor: 'FFE0D0C0', backgroundColor: 'FF221122' }),
+    bgimg: JSON.stringify({ ...old, enabled: false }), autoAdjustReadingTheme: false };
+  await render();
+  expect(payload().backgroundColor).toBe(READER_PALETTES.clay.paperNight);
+  await edit(() => button('跟随外观').click());
+  expect(writes).toEqual([{ followReadingAppearance: true }]);
+  close();
+  browser();
+  theme.paletteId = 'violet';
+  await render();
+  expect(payload().backgroundImage).toContain('paper_violet.jpg');
+  await edit(() => button('恢复手选纸张').click());
+  expect(writes[1]).toEqual({ followReadingAppearance: false });
+  expect(payload()).toMatchObject({ backgroundColor: READER_PALETTES.clay.paperNight, backgroundImage: 'none' });
+  expect(select('日夜用纸').value).toBe('night');
+});
+
+it('selects matched ink for a new manual texture and keeps the selected palette when the app changes', async () => {
+  values = {};
+  await render();
+  await choose('纸张背景', 'assets:paper_amber.jpg');
+  expect(payload().fontColor).toBe(READER_PALETTES.amber.inkDay);
+  expect(button('跟随外观').getAttribute('aria-pressed')).toBe('false');
+  theme.paletteId = 'sea';
+  theme.isDark = true;
+  await render();
+  expect(payload()).toMatchObject({ fontColor: READER_PALETTES.amber.inkNight,
+    backgroundImage: expect.stringContaining('paper_amber_night.jpg') });
+  await choose('日夜用纸', 'day');
+  expect(payload().fontColor).toBe(READER_PALETTES.amber.inkDay);
+  expect(payload().backgroundImage).toContain('paper_amber.jpg');
+  await choose('日夜用纸', 'auto');
+  expect(payload().backgroundImage).toContain('paper_amber_night.jpg');
+  await edit(() => button('护眼米黄').click());
+  expect(payload().backgroundImage).toBe('none');
+  await choose('纸张背景', 'assets:paper_amber.jpg');
+  expect(payload()).toMatchObject({ fontColor: READER_PALETTES.amber.inkNight,
+    backgroundImage: expect.stringContaining('paper_amber_night.jpg') });
 });

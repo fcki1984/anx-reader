@@ -7,6 +7,8 @@ export type TextAlignment = 'auto' | 'justify' | 'left' | 'right' | 'center';
 
 export interface ReaderStyleConfig extends PageTaps {
   readingInfo: ReadingInfo;
+  // Absent on older libraries. The appearance mode leaves the manual pair intact.
+  followReadingAppearance?: boolean;
   autoAdjustReadingTheme: boolean;
   selectedMode?: 'day' | 'night';
   fontSize: number;
@@ -91,7 +93,6 @@ export interface PaperPreset {
 }
 
 export const PAPER_PRESETS: PaperPreset[] = [
-  { id: 'theme', label: '跟随主题', bg: '', fg: '' },
   { id: 'warm', label: '羊皮纸', bg: '#FBFBF3', fg: '#343434' },
   { id: 'sepia', label: '护眼米黄', bg: '#F5ECD7', fg: '#433422' },
   { id: 'green', label: '豆沙青', bg: '#E3EDCD', fg: '#1F3A2C' },

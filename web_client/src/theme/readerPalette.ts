@@ -172,6 +172,22 @@ export const READER_PALETTES: Record<PaletteId, PaletteSpec> = {
   },
 };
 
+// Only the six named palettes ship matching artwork. A custom seed has
+// its own paper and ink, and true black must stay black under the text.
+export function appearancePaper(
+  prefs: { paletteId: AppPaletteId; eInk: boolean; trueDark: boolean },
+  isDark: boolean,
+) {
+  const palette = READER_PALETTES[prefs.paletteId as PaletteId];
+  const label = palette?.label ?? '自定义';
+  if (prefs.eInk) return { image: '', label: '墨水屏 · 黑字白底' };
+  if (isDark && prefs.trueDark) return { image: '', label: label + ' · 纯黑' };
+  return {
+    image: palette ? 'assets:paper_' + palette.id + (isDark ? '_night.jpg' : '.jpg') : '',
+    label: label + (isDark ? ' · 深色' : ' · 浅色') + (palette ? '纸纹' : ''),
+  };
+}
+
 export interface ResolvedThemeTokens {
   isDark: boolean;
   primary: string;

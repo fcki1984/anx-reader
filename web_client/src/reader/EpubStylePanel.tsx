@@ -4,7 +4,7 @@ import { useReadingMarks, markColors } from './useReadingMarks';
 import { ReadingInfoSettings } from './ReadingInfo';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Upload, X } from 'lucide-react';
+import { Check, Upload, X } from 'lucide-react';
 import { api, requestJson } from '../api/client';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { READER_PALETTES } from '../theme/readerPalette';
@@ -126,29 +126,55 @@ export function StyleControls({
   const client = useQueryClient();
   const [message, setMessage] = useState('');
   const themes = useQuery({ queryKey: ['themes'], queryFn: api.listThemes });
-  const night = cfg.autoAdjustReadingTheme ? tokens.isDark : cfg.selectedMode === 'night';
+  const { manual = cfg, backgroundEdit, appearance } = style;
+  const following = !!cfg.followReadingAppearance;
+  const night = manual.autoAdjustReadingTheme ? tokens.isDark : manual.selectedMode === 'night';
   const paper = cfg.customPaperColor || tokens.paper;
   const ink = cfg.customInkColor || tokens.ink;
-  const image = cfg.bgimgEnabled === false ? '' : cfg.bgimg;
-  const legacyNight = papers.find((p) => cfg.bgimg === 'assets:paper_' + p.id + '_night.jpg');
-  const pairLabel = cfg.nightImage && (night
-    ? '夜间 ' + cfg.nightImage + ' · 日间 ' + cfg.bgimg
-    : '日间 ' + cfg.bgimg + ' · 夜间 ' + cfg.nightImage);
-  const { backgroundEdit } = style;
-  const choosePaper = (colors: Parameters<typeof change>[0]) => {
+  const image = following || manual.bgimgEnabled === false ? '' : manual.bgimg;
+  const legacyNight = papers.find((p) => manual.bgimg === 'assets:paper_' + p.id + '_night.jpg');
+  const pairLabel = manual.nightImage && (night
+    ? '夜间 ' + manual.nightImage + ' · 日间 ' + manual.bgimg
+    : '日间 ' + manual.bgimg + ' · 夜间 ' + manual.nightImage);
+  const hasManualPaper = !!manual.customPaperColor ||
+    (!manual.paper && manual.autoAdjustReadingTheme) ||
+    (manual.paper === 'app' && !manual.autoAdjustReadingTheme && !!manual.selectedMode);
+  const automaticPair = following || !manual.paper || manual.autoAdjustReadingTheme || !manual.selectedMode;
+  const pairNight = automaticPair ? tokens.isDark : night;
+  const selectPaper = (patch: Parameters<typeof change>[0]) => {
     backgroundEdit.current++;
-    change({ ...colors, bgimgEnabled: false });
+    change(patch);
   };
+  const choosePaper = (colors: Parameters<typeof change>[0]) =>
+    selectPaper({ ...colors, followReadingAppearance: false, bgimgEnabled: false });
+  const restoreImage = () => selectPaper({
+    followReadingAppearance: false,
+    ...(manual.bgimgEnabled === false && { bgimgEnabled: true }),
+  });
   const chooseImage = (bgimg: string) => {
-    backgroundEdit.current++;
-    if (!bgimg || bgimg === cfg.bgimg) {
-      change({ bgimgEnabled: !!bgimg });
+    if (!bgimg) {
+      // Removing an appearance texture explicitly turns this into a fixed color.
+      choosePaper(following
+        ? { paper: undefined, autoAdjustReadingTheme: false, customPaperColor: paper, customInkColor: ink }
+        : {});
       return;
     }
-    change({
+    const pair = papers.find((p) => bgimg === 'assets:paper_' + p.id + '.jpg');
+    // Choosing a named texture again must also select its own ink. The
+    // dedicated restore action keeps any older custom color combination.
+    if (!pair && bgimg === manual.bgimg) return restoreImage();
+    selectPaper({
+      followReadingAppearance: false,
       bgimg,
       bgimgEnabled: true,
-      nightImage: bgimg.startsWith('assets:paper_') ? bgimg.replace('.jpg', '_night.jpg') : undefined,
+      nightImage: pair ? bgimg.replace('.jpg', '_night.jpg') : undefined,
+      ...(pair ? {
+        paper: pair.id, autoAdjustReadingTheme: automaticPair,
+        customPaperColor: pairNight ? pair.paperNight : pair.paperDay,
+        customInkColor: pairNight ? pair.inkNight : pair.inkDay,
+      } : following ? {
+        paper: undefined, autoAdjustReadingTheme: false, customPaperColor: paper, customInkColor: ink,
+      } : {}),
     });
   };
   const updateTheme = async (key?: string) => {
@@ -274,29 +300,42 @@ export function StyleControls({
         )}
         {!crypto.subtle && <p>请使用 HTTPS 或本机地址匹配云端字体和背景。</p>}
         <fieldset disabled={!loaded} className="min-w-0 space-y-3 text-sm disabled:opacity-60">
-          <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            aria-label="跟随外观"
+            aria-pressed={following}
+            className="flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left"
+            style={{
+              color: tokens.ink,
+              backgroundColor: tokens.paper,
+              borderColor: following ? tokens.primary : tokens.outlineVariant,
+            }}
+            onClick={() => selectPaper({ followReadingAppearance: true })}
+          >
+            <span>跟随外观<small className="ml-2 opacity-80">{appearance?.label}</small></span>
+            {following && <Check size={17} aria-hidden />}
+          </button>
+          <div className="grid grid-cols-5 gap-1">
             {PAPER_PRESETS.map((p) => {
-              const selected = !image && (p.bg
-                ? !cfg.paper && cfg.customPaperColor?.toUpperCase() === p.bg && cfg.customInkColor?.toUpperCase() === p.fg
-                : !cfg.customPaperColor || (cfg.paper === 'app' && (cfg.autoAdjustReadingTheme || !cfg.selectedMode)));
+              const selected = !following && !image && !cfg.paper &&
+                cfg.customPaperColor?.toUpperCase() === p.bg && cfg.customInkColor?.toUpperCase() === p.fg;
               return (
                 <button
                   key={p.id}
                   className="min-h-10 rounded-xl border text-xs"
                   aria-pressed={selected}
                   style={{
-                    color: p.fg || tokens.ink,
-                    background: p.bg || tokens.paper,
+                    color: p.fg,
+                    background: p.bg,
                     borderColor: selected ? tokens.primary : tokens.outlineVariant,
+                    boxShadow: selected ? 'inset 0 0 0 1px ' + tokens.primary : undefined,
                   }}
-                  onClick={() =>
-                    choosePaper({
-                      paper: p.bg ? undefined : 'app',
-                      autoAdjustReadingTheme: !p.bg,
-                      customPaperColor: p.bg || null,
-                      customInkColor: p.fg || null,
-                    })
-                  }
+                  onClick={() => choosePaper({
+                    paper: undefined,
+                    autoAdjustReadingTheme: false,
+                    customPaperColor: p.bg,
+                    customInkColor: p.fg,
+                  })}
                 >
                   {p.label}
                 </button>
@@ -307,11 +346,12 @@ export function StyleControls({
             <select
               aria-label="纸张背景"
               className={field}
-              value={image}
+              value={following ? 'appearance' : image}
               onChange={(e) => chooseImage(e.target.value)}
             >
+              {following && <option value="appearance" disabled>手选背景图</option>}
               <option value="">无背景图</option>
-              {legacyNight && <option value={cfg.bgimg}>{legacyNight.label} · 夜间纸纹</option>}
+              {legacyNight && <option value={manual.bgimg}>{legacyNight.label} · 夜间纸纹</option>}
               {papers.map((p) => (
                 <option key={p.id} value={'assets:paper_' + p.id + '.jpg'}>
                   {p.label} · 日夜纸纹
@@ -324,49 +364,45 @@ export function StyleControls({
               ))}
               {images.data?.items.map((f) => (
                 <option key={f.name} value={f.name}>
-                  {f.name === cfg.bgimg && pairLabel ? pairLabel : f.name}
+                  {f.name === manual.bgimg && pairLabel ? pairLabel : f.name}
                 </option>
               ))}
             </select>
             {upload('bgimg')}
           </div>
-          {!image && cfg.bgimg && (
-            <button type="button" className={action} onClick={() => chooseImage(cfg.bgimg)}>
+          {following && hasManualPaper && (!manual.bgimg || manual.bgimgEnabled === false) && (
+            <button type="button" className={action + ' mr-2'}
+              onClick={() => selectPaper({ followReadingAppearance: false })}>
+              恢复手选纸张
+            </button>
+          )}
+          {!image && manual.bgimg && (
+            <button type="button" className={action} onClick={restoreImage}>
               恢复上次背景
             </button>
           )}
           {images.isError && <p>读取背景图失败。</p>}
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={cfg.autoAdjustReadingTheme}
-              onChange={(e) =>
-                change(
-                  e.target.checked
-                    ? { autoAdjustReadingTheme: true }
-                    : { autoAdjustReadingTheme: false, selectedMode: tokens.isDark ? 'night' : 'day' },
-                )
-              }
-            />
-            纸张与背景自动跟随日夜
-          </label>
-          {!cfg.autoAdjustReadingTheme && (cfg.paper || (image && cfg.nightImage)) && (
+          {!following && (manual.paper || (image && manual.nightImage)) && (
             <label className="flex items-center gap-2">
-              <span className="shrink-0">固定用纸</span>
+              <span className="shrink-0">日夜用纸</span>
               <select
-                aria-label="固定用纸"
+                aria-label="日夜用纸"
                 className={field}
-                value={cfg.selectedMode ?? 'day'}
-                onChange={(e) => change({ selectedMode: e.target.value === 'night' ? 'night' : 'day' })}
+                value={manual.autoAdjustReadingTheme ? 'auto' : manual.selectedMode ?? 'day'}
+                onChange={(e) => selectPaper(e.target.value === 'auto' ? { autoAdjustReadingTheme: true } : {
+                  ...(manual.autoAdjustReadingTheme && { autoAdjustReadingTheme: false }),
+                  selectedMode: e.target.value === 'night' ? 'night' : 'day',
+                })}
               >
-                <option value="day">日间</option>
-                <option value="night">夜间</option>
+                <option value="auto">随外观明暗切换</option>
+                <option value="day">固定日间</option>
+                <option value="night">固定夜间</option>
               </select>
             </label>
           )}
           {style.unknownPair && (
             <p className="text-xs opacity-70">
-              无法确认自定义配色的日夜顺序，保留原色。选择跟随主题或下方的日夜纸张可自动换色。
+              无法确认自定义配色的日夜顺序，保留原色。选择跟随外观或下方的日夜纸张可自动换色。
             </p>
           )}
           {prefs.eInk && <p>墨水屏模式使用黑字白底，保留原来的颜色与背景。</p>}
@@ -462,15 +498,20 @@ export function StyleControls({
             <summary className="cursor-pointer py-2 font-medium">自定义主题与背景</summary>
             <div className="grid grid-cols-3 gap-2">
               {papers.map((p) => {
-                const bg = night ? p.paperNight : p.paperDay,
-                  fg = night ? p.inkNight : p.inkDay;
+                const bg = pairNight ? p.paperNight : p.paperDay,
+                  fg = pairNight ? p.inkNight : p.inkDay;
+                const selected = !following && !image && cfg.paper === p.id;
                 return (
                   <button
                     key={p.id}
                     className="rounded-xl py-2"
-                    style={{ background: bg, color: fg }}
-                    aria-pressed={!image && cfg.paper === p.id}
-                    onClick={() => choosePaper({ paper: p.id, customPaperColor: bg, customInkColor: fg })}
+                    style={{ background: bg, color: fg, boxShadow: selected ? 'inset 0 0 0 2px ' + tokens.primary : undefined }}
+                    aria-pressed={selected}
+                    onClick={() => choosePaper({
+                      paper: p.id,
+                      autoAdjustReadingTheme: automaticPair,
+                      customPaperColor: bg, customInkColor: fg,
+                    })}
                   >
                     {p.label}
                   </button>
@@ -588,16 +629,12 @@ export function StyleControls({
                 customPageTurnConfig,
                 swapPageTurnArea,
                 customCSS,
-                bgimg,
+                bgimg, bgimgBlur, bgimgOpacity, bgimgFit, customPaperColor, customInkColor,
+                autoAdjustReadingTheme,
                 bionicReading,
                 ...typography
               } = DEFAULT_READER_STYLE;
-              choosePaper({
-                ...typography,
-                paper: 'app',
-                autoAdjustReadingTheme: true,
-                selectedMode: undefined,
-              });
+              selectPaper({ ...typography, followReadingAppearance: true });
             }}
           >
             恢复默认排版

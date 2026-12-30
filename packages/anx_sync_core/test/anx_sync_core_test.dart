@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:test/test.dart';
 
@@ -15,6 +17,32 @@ void main() {
       raw.replaceFirst('"book":null,', '')
     ]) {
       expect(() => ReadingRecord.fromWeb('replacements', 'demo', invalid),
+          throwsFormatException);
+    }
+  });
+
+  test('memory sources are optional, bounded and strictly validated', () {
+    const legacy = '{"text":"I prefer examples.","tags":[]}';
+    final old = ReadingRecord.fromWeb('memories', '1', legacy);
+    expect(old, legacy);
+    ReadingRecord.validate('memories', '1', old);
+
+    const sourced =
+        '{"text":"I prefer examples.","tags":[],"sources":[{"sessionId":"session-1","messageId":"question-1"}]}';
+    final encoded = ReadingRecord.fromWeb('memories', '2', sourced);
+    ReadingRecord.validate('memories', '2', encoded);
+    expect(jsonDecode(encoded), jsonDecode(sourced));
+
+    for (final invalid in [
+      '{"text":"x","tags":[],"sources":[{"sessionId":"","messageId":"q"}]}',
+      '{"text":"x","tags":[],"sources":[{"sessionId":"s","messageId":"q","extra":true}]}',
+      '{"text":"x","tags":[],"sources":null}',
+      '{"text":"x","tags":[],"sources":${jsonEncode(List.generate(21, (i) => {
+            'sessionId': 's$i',
+            'messageId': 'q$i'
+          }))}}',
+    ]) {
+      expect(() => ReadingRecord.fromWeb('memories', '3', invalid),
           throwsFormatException);
     }
   });

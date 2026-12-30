@@ -77,6 +77,7 @@ void main() {
       expect(result['notes'].first['index'], offset + 1);
     }
     expect(items, hasLength(161));
+    await app.fts.indexBookIfNeeded(b);
     final tools = <String, ReaderTool>{};
     addOtherBookTools(tools,
         fts: app.fts,

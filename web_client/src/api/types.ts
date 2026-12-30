@@ -238,6 +238,9 @@ export interface SemanticModelStatus {
   imported: boolean;
   available: boolean;
   readyBooks: number;
+  unindexedBooks?: number;
+  partialBooks?: number;
+  staleBooks?: number;
   total: number;
   done: number;
   stored: number;
@@ -256,7 +259,39 @@ export interface SemanticStatus {
 }
 export type SemanticAction = 'batch' | 'download' | 'pauseDownload' | 'clearDownload' | 'select' | 'build' | 'rebuild' | 'clear' | 'pause' | 'remove';
 
+export interface PendingBook {
+  bookKey: string;
+  title: string;
+  fileSha256: string;
+  state: 'missing' | 'stale';
+}
+
+export interface IndexPlan {
+  revision: number;
+  enabled: boolean;
+  time: string;
+  utcOffsetMinutes: number;
+  mode: 'keywords' | 'semantic' | 'both';
+}
+
+export interface IndexSchedule extends IndexPlan {
+  nextRunMs?: number;
+  last?: {
+    atMs: number;
+    mode: IndexPlan['mode'];
+    state: 'running' | 'complete' | 'interrupted' | 'partial' | 'failed' | 'busy' | 'modelUnavailable';
+    keywords?: number;
+    semantic?: number;
+    keywordError?: boolean;
+  };
+}
+
 export interface SearchIndexStatus {
+  unindexedBooks?: number;
+  staleBooks?: number;
+  pendingBooks?: number;
+  unavailableBooks?: number;
+  emptyBooks?: number;
   pdfGapBooks?: number;
   pdfGapPages?: number;
   failedBooks?: number;
@@ -401,6 +436,12 @@ export interface ToolReceipt {
   characters?: number;
 }
 
+export interface RequestUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+}
+
 export interface AiChatMessage {
   toolSteps?: ToolReceipt[];
   quotedSelection?: boolean;
@@ -413,7 +454,14 @@ export interface AiChatMessage {
   internal?: boolean;
   images?: { sessionId: string; revision: number; position: number; part: number }[];
   missingImage?: boolean;
-  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number };
+  usage?: RequestUsage & {
+    requestCount?: number;
+    firstInputTokens?: number;
+    firstCacheReadTokens?: number;
+    lastInputTokens?: number;
+    lastOutputTokens?: number;
+    requests?: (RequestUsage & { request: number })[];
+  };
   interruption?: 'stopped' | 'interrupted';
   id: string;
   role: 'user' | 'assistant' | 'system';

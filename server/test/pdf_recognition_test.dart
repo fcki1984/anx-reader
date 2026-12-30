@@ -59,13 +59,12 @@ void main() {
       ];
 
   Future<Map<String, dynamic>> start(List<int> pages,
-      {int? total, bool batch = false, bool prefer = false}) {
+      {int? total, bool batch = false}) {
     final request = PdfRecognition.validateJob({
       ...job(),
       'pages': pages,
       'total': total ?? pages.length,
       'batch': batch,
-      'preferOcr': prefer,
     });
     return app.db.writeTxn(() => store.plan(currentRevision(), request));
   }
@@ -131,7 +130,6 @@ void main() {
     for (final invalid in [
       {...job(), 'engine': 'local'},
       {...job(), 'batch': 1},
-      {...job(), 'preferOcr': 'true'},
       {...job(), 'area': null},
       {
         ...job(),
@@ -281,10 +279,8 @@ void main() {
     expect(store.read(1), isNull);
   });
 
-  test(
-      'only the first nonempty page activates OCR and advances the text revision',
-      () async {
-    final planned = await start([1, 2, 3], prefer: true);
+  test('OCR updates the text revision only for changed page data', () async {
+    final planned = await start([1, 2, 3]);
     expect(planned, store.state());
     expect(planned['preferOcr'], isNull);
     expect(planned['textRevision'], isNull);
@@ -293,44 +289,32 @@ void main() {
     final work = empty['work'] as Map;
     expect(work, store.state());
     expect(work['preferOcr'], isNull);
-    expect(work['job']['preferOcr'], true);
+    expect(work['job']['preferOcr'], isNull);
     expect(work['textRevision'], isNotEmpty);
     expect((await manifest())['pages'].single['empty'], true);
     final result = await finish(2, '第一份有效文字');
     final active = result['work'] as Map;
     expect(active, store.state());
-    expect(active['preferOcr'], true);
+    expect(active['preferOcr'], isNull);
     expect(active['job']['preferOcr'], isNull);
     expect(active['textRevision'], isNot(work['textRevision']));
-    expect((await manifest())['preferOcr'], true);
-    expect(() => store.preference(work['revision'], false),
-        throwsA(isA<OcrChanged>()));
-    final original =
-        await app.db.writeTxn(() => store.preference(currentRevision(), false));
-    expect(original['preferOcr'], isNull);
-    expect(original['textRevision'], isNot(active['textRevision']));
+    expect((await manifest())['preferOcr'], isNull);
     final done = (await finish(3, '另一页'))['work'] as Map;
     expect(done['job'], isNull);
     expect(done['preferOcr'], isNull);
-    expect(done['textRevision'], isNot(original['textRevision']));
+    expect(done['textRevision'], isNot(active['textRevision']));
     final rev = done['textRevision'];
     expect((await start([2]))['textRevision'], rev);
     expect((await finish(2, '第一份有效文字'))['work']['textRevision'], rev);
     expect((await clearPage(9))['textRevision'], rev);
-    final same =
-        await app.db.writeTxn(() => store.preference(currentRevision(), false));
-    expect(same['textRevision'], rev);
     final cleared = await clearPage(2);
     expect(cleared['textRevision'], isNot(rev));
     expect(cleared, store.state());
-    final enabled =
-        await app.db.writeTxn(() => store.preference(currentRevision(), true));
-    expect(enabled['preferOcr'], true);
     await start([2]);
     final cancelled =
         await app.db.writeTxn(() => store.plan(currentRevision(), null));
-    expect(cancelled['preferOcr'], true);
-    expect(cancelled['textRevision'], enabled['textRevision']);
+    expect(cancelled['preferOcr'], isNull);
+    expect(cancelled['textRevision'], cleared['textRevision']);
   });
 
   test(
@@ -342,8 +326,7 @@ void main() {
     final before = await manifest();
     for (final fields in [(1, true), (2, false)]) {
       for (final page in [1, 2]) {
-        final next = await start([page],
-            total: fields.$1, batch: fields.$2, prefer: true);
+        final next = await start([page], total: fields.$1, batch: fields.$2);
         expect(store.skipPage(page, next['job']), true);
         final skipped = await finish(page, '批量不应覆盖');
         expect(skipped['skipped'], true);
@@ -352,7 +335,7 @@ void main() {
         expect(skipped['work']['textRevision'], before['textRevision']);
       }
     }
-    await start([1], prefer: true);
+    await start([1]);
     final kept = await finish(1, ' \n ');
     expect(kept['kept'], true);
     expect(kept['skipped'], true);
@@ -360,11 +343,11 @@ void main() {
     expect(kept['work']['textRevision'], before['textRevision']);
     expect((await manifest())['pages'], before['pages']);
     expect(store.read(1)!['lines'], lines('旧的有效正文'));
-    final retry = await start([2], prefer: true);
+    final retry = await start([2]);
     expect(store.skipPage(2, retry['job']), false);
     await finish(2, '单独重识空白页');
     final restored = await manifest();
-    expect(restored['preferOcr'], true);
+    expect(restored['preferOcr'], isNull);
     expect(restored['pages'].last['empty'], isNull);
     expect(store.read(2)!['lines'], lines('单独重识空白页'));
   });
@@ -418,24 +401,28 @@ void main() {
     expect((await manifest())['pages'].single['partial'], isNull);
   });
 
-  test('clean proof decisions follow identical OCR but not a changed or removed source', () async {
-    Future<void> checked(int page) => app.db.writeTxn(() => app.db.db.execute('''
+  test(
+      'clean proof decisions follow identical OCR but not a changed or removed source',
+      () async {
+    Future<void> checked(int page) =>
+        app.db.writeTxn(() => app.db.db.execute('''
       INSERT INTO pdf_review_pages (book_key,file_sha256,page,revision,source,data_json,dirty,status)
       VALUES(?,?,?,'checked',?,'{}',0,'checked')
-    ''',[key,sha,page,'ocr:${currentRevision()}']));
-    List<Map> decisions() => app.db.db.select('SELECT source FROM pdf_review_pages');
+    ''', [key, sha, page, 'ocr:${currentRevision()}']));
+    List<Map> decisions() =>
+        app.db.db.select('SELECT source FROM pdf_review_pages');
     await start([1]);
-    await finish(1,'旧文字');
+    await finish(1, '旧文字');
     await checked(1);
     await start([1]);
-    await finish(1,'旧文字');
-    expect(decisions().single['source'],'ocr:${currentRevision()}');
+    await finish(1, '旧文字');
+    expect(decisions().single['source'], 'ocr:${currentRevision()}');
     await start([1]);
-    await finish(1,'不同文字');
-    expect(decisions(),isEmpty);
+    await finish(1, '不同文字');
+    expect(decisions(), isEmpty);
     await checked(1);
     await clearPage(1);
-    expect(decisions(),isEmpty);
+    expect(decisions(), isEmpty);
   });
 
   test(
@@ -449,7 +436,7 @@ void main() {
     await review(3, 'pending', version: 'another-edition');
     await review(3, 'done');
     expect((await manifest())['protectedPages'], isEmpty);
-    final plan = await start([1], prefer: true);
+    final plan = await start([1]);
     final sent =
         store.checkPage(plan['revision'], 1, 'mineru', 'service', null);
     expect(store.skipPage(1, sent), false);
@@ -550,7 +537,7 @@ void main() {
   });
 
   test(
-      'HTTP source switches reject stale or mixed work and protected clears are atomic',
+      'obsolete source switches are rejected without changing work and protected clears are atomic',
       () async {
     await start([1, 2]);
     await finish(1, '第一页');
@@ -562,14 +549,10 @@ void main() {
     expect((await setPreference(before, true, extra: {'page': 1})).statusCode,
         400);
     expect(currentRevision(), before);
-    final enabled = await setPreference(before, true);
-    expect(enabled.statusCode, 200);
-    expect(jsonDecode(enabled.body), store.state());
-    expect((await manifest())['preferOcr'], true);
-    expect((await setPreference(before, false)).statusCode, 409);
-    final disabled = await setPreference(currentRevision(), false);
-    expect(disabled.statusCode, 200);
-    expect(jsonDecode(disabled.body).containsKey('preferOcr'), false);
+    expect((await setPreference(before, true)).statusCode, 400);
+    expect((await setPreference(before, false)).statusCode, 400);
+    expect(currentRevision(), before);
+    expect(store.state().containsKey('preferOcr'), false);
     expect((await manifest())['pages'], hasLength(2));
     await review(2, 'pending');
     final protected = await manifest();
@@ -641,7 +624,7 @@ void main() {
     canRead = Process.runSync('pdftotext', ['-v']).exitCode == 0;
   } on ProcessException {/* optional on CI */}
 
-  test('HTTP source switches refresh the existing PDF index without searching',
+  test('clearing OCR does not extract native text until an explicit build',
       () async {
     List<int> pages(String q) => app.fts
         .search(query: q, scope: 'passages', bookKey: key)
@@ -652,34 +635,27 @@ void main() {
     await finish(1, '合成机器结果第一页');
     await finish(2, '合成机器结果第二页');
     await app.fts.indexBookIfNeeded(key);
-    expect(pages('合成机器结果'), [1]);
-    expect(pages('中文检索'), [2]);
-    expect((await setPreference(currentRevision(), true)).statusCode, 200);
-    await idle();
     expect(pages('合成机器结果'), [1, 2]);
     expect(pages('中文检索'), isEmpty);
-    expect((await setPreference(currentRevision(), false)).statusCode, 200);
-    await idle();
-    expect(pages('合成机器结果'), [1]);
-    expect(pages('中文检索'), [2]);
     final clear = await http.delete(api('$pdf/recognition?sha=$sha'),
         headers: a,
         body: jsonEncode({'revision': currentRevision(), 'confirm': true}));
     expect(clear.statusCode, 200);
     await idle();
     expect(pages('合成机器结果'), isEmpty);
+    expect(pages('中文检索'), isEmpty);
+    expect(app.fts.bookStatuses()[key], 'stale');
+    await app.fts.indexBookIfNeeded(key);
     expect(pages('中文检索'), [2]);
     expect(app.fts.semantics.running, false);
   }, skip: canRead ? false : 'Requires pdftotext');
 
-  test('a slow batch refreshes once on pause and once on completion', () async {
+  test(
+      'OCR pause and completion leave the existing index stale until an explicit build',
+      () async {
     var calls = 0;
     final scope = await mockProvider(() async {
       calls++;
-      // Longer than the reader-disconnect flush timeout. While another
-      // request is active the preceding page must not reindex the book.
-      if (calls == 2)
-        await Future<void>.delayed(const Duration(milliseconds: 3600));
     });
     await app.fts.indexBookIfNeeded(key);
     app.db.db.execute('''
@@ -695,25 +671,29 @@ void main() {
       'preferOcr': true,
     });
     expect(planned.statusCode, 200);
+    expect(jsonEncode(await manifest()), isNot(contains('preferOcr')));
     for (final page in [1, 2]) {
       final result = await runPage(scope, page, currentRevision());
       expect(result.statusCode, 200, reason: result.body);
     }
     expect(publications(), 0);
     expect(store.state()['job']['pages'], [3]);
-    // No next request arrives while paused. The pending pages remain
-    // resumable and already recognized pages become searchable.
-    for (var i = 0; i < 160 && publications() == 0; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // Wait beyond the former three-second disconnect timer.
+    await Future<void>.delayed(const Duration(milliseconds: 3700));
     await idle();
-    expect(publications(), 1);
+    expect(publications(), 0);
+    expect(app.fts.bookStatuses()[key], 'stale');
     expect(app.fts.search(query: '合成结果', scope: 'passages', bookKey: key),
-        hasLength(2));
+        isEmpty);
     final last = await runPage(scope, 3, currentRevision());
     expect(last.statusCode, 200, reason: last.body);
     await idle();
-    expect(publications(), 2);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(publications(), 0);
+    expect(await app.fts.searchBook(key, '合成结果'), isEmpty);
+    expect(publications(), 0);
+    await app.fts.indexBookIfNeeded(key);
+    expect(publications(), 1);
     expect(app.fts.search(query: '合成结果', scope: 'passages', bookKey: key),
         hasLength(3));
     expect(store.state()['job'], isNull);

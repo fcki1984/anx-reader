@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, requestJson } from '../api/client';
+import { ApiError } from '../api/client';
 import { cloudAvailable } from '../api/cloudConnection';
 import type { CloudBook } from '../api/types';
 import type { OcrPage } from './PdfOcr';
@@ -63,7 +63,9 @@ export function loadJob(value: string, total: number): Job | undefined {
       )
         return;
     }
-    return job;
+    // Resume only job parameters, never a retired reading-source setting.
+    const { engine, pages, total: count, area, batch, failed, scope } = job;
+    return { engine, pages, total: count, area, batch, failed, scope };
   } catch {
     return;
   }
@@ -84,7 +86,8 @@ export function useOcrBatch(
 ) {
   const { bookKey, fileSha256: sha } = book;
   const scope = cacheScope(book);
-  const [snapshot, setSnapshot] = useState(source.manifest);
+  const [localSnapshot, setSnapshot] = useState(source.manifest);
+  const snapshot = localSnapshot ?? source.manifest;
   const pending = useMemo(
     () => snapshot?.job && loadJob(JSON.stringify(snapshot.job), total),
     [snapshot?.job, total],
@@ -275,9 +278,7 @@ export function useOcrBatch(
         (isRemote(engine.name)
           ? '将向 ' + engine.label + ' 发送' + description + '，可能产生费用。'
           : '由 ' + engine.label + ' 处理' + description + '，图像不会发往外部服务。') +
-        '识别结果自动保存在云库。' +
-        (job.preferOcr ? '识别成功后，本书优先使用完整识别文字，已保存的校正始终优先。' : '') +
-        '继续吗？';
+        '识别结果自动保存在云库。有整页校正时使用校正，否则使用完整的识别文字。继续吗？';
       if (active.current !== id || pausing.current || !window.confirm(notice)) return;
       let work: OcrWork = await changeJob(scope, fresh.revision, {
         ...job,
@@ -365,30 +366,8 @@ export function useOcrBatch(
     engines,
     name,
     setName,
-    preferOcr: !!snapshot?.preferOcr,
     textRevision: snapshot?.textRevision ?? '',
     protectedPages: snapshot?.protectedPages ?? [],
-    setPreference: async (preferOcr: boolean) => {
-      if (!snapshot || locked.current || !cloudAvailable()) return;
-      locked.current = true;
-      const id = ++active.current;
-      try {
-        const receipt = await requestJson<OcrWork>(scope, {
-          method: 'PUT',
-          body: JSON.stringify({ revision: snapshot.revision, preferOcr }),
-        });
-        if (id !== active.current) return;
-        setSnapshot({ ...receipt, pages: snapshot.pages, protectedPages: snapshot.protectedPages });
-        setStatus(preferOcr ? '已优先使用识别文字。' : '已优先使用 PDF 自带文字。');
-      } catch {
-        if (id === active.current) setStatus('切换未确认，请刷新核对。');
-      } finally {
-        if (id === active.current) {
-          locked.current = false;
-          void sourceRef.current.refresh().catch(() => {});
-        }
-      }
-    },
     checking: providers.isFetching,
     unavailable: providers.isError || !!providers.data?.locked,
     refresh: async () => {
@@ -411,7 +390,6 @@ export function useOcrBatch(
         engine: name,
         total: pages.length,
         batch,
-        preferOcr: true,
       }),
     resume: () => pending && run(pending, true),
     discard: () => manage(true),

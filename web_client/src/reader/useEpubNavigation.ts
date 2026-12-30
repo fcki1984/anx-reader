@@ -1,6 +1,15 @@
 import { useCallback, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { type FoliateBridge, type EpubPointer } from './foliateBridge';
 import { useReaderChrome } from './readerChrome';
+import { pageWheel, pageStrip, type PageWheel } from './pageGestures';
+
+export function epubEdge(point: EpubPointer) {
+  const { x, left, right, width, em } = point;
+  const side = x < width / 2 ? 'left' : 'right';
+  const size = pageStrip(side === 'left' ? left : right, em);
+  if (size > 0 && (side === 'left' ? x : width - x) <= size) return { side, size };
+}
+
 
 export function epubPageKey(key: string, rtl: boolean) {
   switch (key) {
@@ -33,7 +42,8 @@ export function useEpubNavigation(options: {
   const chrome = useReaderChrome({ blocked: locked, label: reference ? '参考' : '' });
   const [bookRtl, setBookRtl] = useState(false);
   const rtl = swap !== bookRtl;
-  const [pointer, setPointer] = useState<EpubPointer>();
+  const pointer = useRef<HTMLDivElement>(null);
+  const [wheel] = useState(pageWheel);
   const [word, setWord] = useState(false);
   const ui = useRef({ ...options, chrome, rtl, word });
   ui.current = { ...options, chrome, rtl, word };
@@ -56,29 +66,54 @@ export function useEpubNavigation(options: {
     turn(direction);
     return true;
   }, [turn]);
+  const clearEdge = useCallback(() => {
+    if (pointer.current) delete pointer.current.dataset.side;
+  }, []);
   const onReaderPointer = useCallback((position: EpubPointer) => {
     const current = ui.current;
-    if (current.blocked) return;
-    setPointer(position);
-    if (position.top) current.chrome.enter();
+    const edge = epubEdge(position);
+    const indicator = pointer.current;
+    if (current.blocked) return clearEdge();
+    if (indicator && edge && !current.word && !current.dismiss && !current.dismissSelection) {
+      indicator.dataset.side = edge.side;
+      indicator.style.width = edge.size + 'px';
+      indicator.style.setProperty('--reader-pointer-y', position.y + 'px');
+    } else clearEdge();
+    if (!edge && position.y <= 24) current.chrome.enter();
     else current.chrome.leave();
-  }, []);
+  }, [clearEdge]);
+  const onClick = useCallback((position?: EpubPointer) => {
+    const current = ui.current;
+    if (current.blocked || document.querySelector('dialog[open]')) return;
+    if (current.word) return clearWord();
+    if (current.dismissSelection) return current.dismissSelection();
+    if (current.dismiss) return current.dismiss();
+    const edge = position && epubEdge(position);
+    if (edge) turn((edge.side === 'left') !== current.rtl ? 'prev' : 'next');
+    else if (position?.touch && position.y <= 44) current.chrome.show();
+    else if (position?.touch && !current.locked) current.chrome.hide();
+  }, [clearWord, turn]);
+  const onReaderWheel = useCallback((sample: PageWheel) => {
+    const current = ui.current;
+    const direction = wheel(sample);
+    if (direction && !current.word && !current.dismissSelection && !current.dismiss)
+      turn(direction > 0 ? 'next' : 'prev');
+  }, [wheel, turn]);
   return {
-    ...chrome, rtl, word, clearWord, keyDown, edge: pointer?.edge ?? null,
-    events: { onReaderPointer, onBookDirection: setBookRtl, onWordSelection: setWord },
+    ...chrome, rtl, word, clearWord, keyDown, pointer,
+    events: { onReaderPointer, onReaderWheel, onClick, onBookDirection: setBookRtl, onWordSelection: setWord },
     rootProps: {
       ...chrome.rootProps,
-      'data-epub-arrow-shifted': pointer?.shifted || undefined,
       onClickCapture(e: MouseEvent<HTMLElement>) {
         const clear = word ? clearWord : options.dismissSelection;
-        if (!clear || !(e.target as Element).closest('.reader-toolbar-handle,.reader-page-arrow,[data-reader-toolbar]')) return;
+        if (!clear || !(e.target as Element).closest('[data-reader-toolbar]')) return;
         e.preventDefault();
         e.stopPropagation();
         clear();
       },
       onPointerLeave() {
         chrome.leave();
-        setPointer(undefined);
+        clearEdge();
       },
     },
     prev: () => turn('prev'),

@@ -11,7 +11,8 @@ const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const evidence = process.env.EVIDENCE;
 const dev = await createServer({
-  root: resolve('web_client'),
+  root: resolve(process.env.REFERENCE_WEB_ROOT || 'web_client'),
+  ...(process.env.REFERENCE_CACHE ? { cacheDir: process.env.REFERENCE_CACHE } : {}),
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': { bypass: () => false } } },
   logLevel: 'error',
 });
@@ -46,6 +47,7 @@ try {
     hasTouch: true,
   });
   page.setDefaultTimeout(7500);
+  page.setDefaultNavigationTimeout(30000);
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
@@ -161,15 +163,21 @@ try {
         return [p.dataset.pdfPage, x, y, width, height];
       }),
     ]);
-  const handle = page.locator('.anx-pdf-book > .reader-toolbar-handle');
   async function toggle(hidden) {
-    await handle.tap();
-    // A click in the text, central blank area or spine must be inert.
     const { x, y, width, height } = await frame.boundingBox();
-    if (width <= 720) await page.touchscreen.tap(x + width / 2, y + height / 2);
-    else await page.mouse.click(x + width / 2, y + height / 2);
-    await delay(50);
-    assert.equal(await header.isHidden(), hidden);
+    if (hidden) {
+      await page.mouse.move(x + width / 2, y + height / 2);
+      if (await header.isVisible()) await page.keyboard.press('Escape');
+      await header.waitFor({ state: 'hidden' });
+      await page.touchscreen.tap(x + width / 2, y + height / 2);
+    } else {
+      // A scrolled or zoomed page may place a live PDF link at the top.
+      const tapX = await page.evaluate(([x, y, width]) => [0.5, 0.8, 0.2]
+        .map(ratio => x + width * ratio)
+        .find(cx => !document.elementFromPoint(cx, y + 6)?.closest('button,a')), [x, y, width]);
+      assert(tapX, 'a non-interactive top edge is available');
+      await page.touchscreen.tap(tapX, y + 6);
+    }
     await header.waitFor({ state: hidden ? 'hidden' : 'visible' });
     await footer.waitFor({ state: hidden ? 'hidden' : 'visible' });
     await delay(100);
@@ -187,24 +195,37 @@ try {
   const rightArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="right"]');
   const leftArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="left"]');
 
-  async function checkFooterArrows(next) {
+  async function checkWidthEdges(next) {
     await frame.evaluate((el) => { el.scrollTop = 90; });
     await toggle(true);
     await rightArrow.waitFor();
     const view = await frame.boundingBox();
     const arrow = await rightArrow.boundingBox();
-    assert(arrow.y >= view.y + view.height, 'the footer arrow must not overlap a scrolled page');
-    await rightArrow.tap();
+    const last = await page.locator('[data-pdf-slot]').last().boundingBox();
+    const edge = view.x + await frame.evaluate(el => el.clientWidth);
+    const space = edge - last.x - last.width;
+    assert(Math.abs(arrow.width - space / 2) <= 1, 'narrow margin leaves half the gutter for text');
+    const scrolled = await frame.evaluate(el => el.scrollTop);
+    if (scrolled) {
+      await page.mouse.move(edge - 2, view.height * .55);
+      await page.mouse.wheel(0, 100);
+      await page.waitForFunction(top => document.querySelector('[data-pdf-viewport]').scrollTop > top, scrolled);
+      assert.equal(await go.inputValue(), '1', 'a wheel over the margin still scrolls tall pages');
+    }
+    await page.mouse.click(edge - space * .75, view.height * .6);
+    assert.equal(await go.inputValue(), '1', 'inner half does not turn');
+    await page.touchscreen.tap(edge - 2, view.height * .32);
     await pageNumber(next);
     await leftArrow.tap();
     await pageNumber(1);
     await pinPdfToolbar(page);
-    console.log('PASS fit-width arrows outside the scroller, 1 →', next, '→ 1');
+    console.log('PASS fit-width side margin, 1 →', next, '→ 1');
   }
   await page.goto(origin + '/read/pdf');
   await pageNumber(1);
   await pinPdfToolbar(page);
-  await handle.tap();
+  assert.equal(await page.locator('.reader-toolbar-handle').count(), 0);
+  await page.keyboard.press('Escape');
   await header.waitFor({ state: 'hidden' });
   await page.mouse.move(72, 4);
   await header.waitFor();
@@ -215,10 +236,14 @@ try {
   assert(await header.isVisible(), 'keyboard focus locks the toolbar');
   await page.keyboard.press('Escape');
   await header.waitFor({ state: 'hidden' });
+  await page.locator('.reader-keyboard-tools').focus();
+  await header.waitFor();
+  await page.keyboard.press('Tab');
+  assert(await header.evaluate(el => el.contains(document.activeElement)), 'keyboard entry leads into toolbar');
   await pinPdfToolbar(page);
   await firstLink.click();
   await pageNumber(2);
-  await title('书内后退').click();
+  await pdfTool(page, '书内后退');
   await pageNumber(1);
   for (const [width, height] of [
     [320, 520],
@@ -229,8 +254,13 @@ try {
     await page.setViewportSize({ width, height });
     await stationary('single ' + width + 'x' + height);
     await ensureHit(firstLink);
-    await page.touchscreen.tap(width - 3, height / 2);
-    assert.equal(await go.inputValue(), '1', 'tapping the outer margin turned a page');
+    const edge = await rightArrow.boundingBox();
+    assert(edge && edge.width > 0);
+    await page.touchscreen.tap(edge.x + edge.width / 2, height / 2);
+    await pageNumber(2);
+    await leftArrow.tap();
+    await pageNumber(1);
+    await delay(150);
     const before = await geometry();
     await toggle(true);
     // A real disconnect pauses the entire cloud library. A missing write
@@ -250,7 +280,7 @@ try {
     await pdfTool(page, '朗读');
     const speech = page.locator('[data-speech-bar="pdf"]');
     await speech.waitFor();
-    await title('搜索').click();
+    await pdfTool(page, '搜索');
     const close = button('关闭 PDF 面板');
     const input = page.getByPlaceholder('输入页内关键词…');
     await input.waitFor();
@@ -273,7 +303,7 @@ try {
     await close.click();
     await title('关闭朗读').click();
     await speech.waitFor({ state: 'hidden' });
-    await title('目录').click();
+    await pdfTool(page, '目录');
     await ensureHit(close);
     await page.getByText('Second', { exact: true }).click();
     await pageNumber(2);
@@ -281,6 +311,7 @@ try {
     await aside.waitFor({ state: 'hidden' });
     await title('上一页').click();
     await pageNumber(1);
+    await page.waitForFunction(() => document.querySelector('[aria-label=跳转页码]').value === '1');
     await go.fill('2');
     await go.press('Enter');
     await pageNumber(2);
@@ -355,31 +386,48 @@ try {
   console.log('PASS region overlay coordinates, cancel, draft form, resume and reflow');
   await page.setViewportSize({ width: 1360, height: 820 });
   await delay(220);
-  await checkFooterArrows(2);
-  await title('切换适宽/适页').click();
+  await checkWidthEdges(2);
+  await pdfTool(page, '切换适宽/适页');
   await stationary('fit page');
   await rightArrow.waitFor();
   const arrow = await rightArrow.boundingBox();
   const paper = await page.locator('[data-pdf-slot="1"]').boundingBox();
   assert(arrow.x >= paper.x + paper.width);
-  await page.mouse.click(arrow.x + arrow.width + 20, arrow.y + 20);
-  assert.equal(await go.inputValue(), '1', 'blank space beyond the arrow must be inert');
-  await rightArrow.click();
+  const em = await frame.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+  assert(Math.abs(arrow.x - (paper.x + paper.width) - em * 2) < 1);
+  await page.mouse.click(paper.x + paper.width + em, arrow.height * .5);
+  assert.equal(await go.inputValue(), '1', 'two-character buffer should not turn');
+  for (const fraction of [.35, .7]) {
+    const y = arrow.height * fraction;
+    await page.mouse.move(arrow.x + 8, y);
+    const icon = await rightArrow.locator('svg').boundingBox();
+    assert(icon && Math.abs(icon.y + icon.height / 2 - y) < 2, 'PDF arrow follows vertical position');
+  }
+  await page.mouse.click(arrow.x + arrow.width - 3, arrow.height * .74);
   await pageNumber(2);
   await leftArrow.tap();
   await pageNumber(1);
+  await pinPdfToolbar(page);
   await title('更多阅读操作').click();
   await button('添加书签').click();
   await page.getByText('已添加书签', { exact: true }).waitFor();
   assert.equal(bookmarks.length, 1);
+  await pinPdfToolbar(page);
   await title('更多阅读操作').click();
   const removing = page.waitForResponse(r => r.request().method() === 'DELETE' && r.url().endsWith('/api/notes/mark'));
   await button('移除书签').click();
   await page.getByText('已移除书签', { exact: true }).waitFor();
   await removing;
   assert.equal(bookmarks.length, 0);
+  await page.mouse.move(paper.x + paper.width / 2, paper.y + paper.height / 2);
+  await page.mouse.wheel(0, 100);
+  await pageNumber(2);
+  await page.mouse.wheel(0, -100);
+  await pageNumber(1);
+  console.log('PASS PDF fit-page wheel moves one page');
+  await pinPdfToolbar(page);
   await snap('fit-page-arrows');
-  console.log('PASS visible side controls, inert margins and bookmark add/remove');
+  console.log('PASS full-height page strips, text buffer and bookmark add/remove');
 
   // Paint synthetic scan pixels into this test canvas. Sampling a compositor
   // screenshot checks the actual filter, while getImageData verifies that the
@@ -455,16 +503,16 @@ try {
   await leftArrow.click();
   await pageNumber(1);
   await pageNumber(2);
-  await title('切换适宽/适页').click();
+  await pdfTool(page, '切换适宽/适页');
   await delay(220);
-  await checkFooterArrows(3);
+  await checkWidthEdges(3);
   await layout.click();
   await delay(350);
   await frame.evaluate((el) => (el.scrollTop = 312));
   await stationary('continuous, scrolled');
   assert.equal(await page.locator('.anx-pdf-book > .reader-page-arrow').count(), 0);
   assert((await geometry())[1] > 0);
-  await title('放大').click();
+  await pdfTool(page, '放大');
   await page.setViewportSize({ width: 390, height: 844 });
   await delay(350);
   await frame.evaluate((el) => {

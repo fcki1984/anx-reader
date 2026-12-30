@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/search/semantic_model.dart';
+import 'package:anx_cloud_server/search/index_schedule.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_sync_core/epub_extractor.dart';
 import 'package:http/http.dart' as http;
@@ -279,6 +280,75 @@ void main() {
           ? false
           : 'Requires the two pinned ANX_TEST_MODELS pairs without a mount',
       timeout: const Timeout(Duration(minutes: 2)));
+  test('daily semantic and combined builds process only pending editions',
+      () async {
+    final a = await add('first.txt', utf8.encode('第一章 春晓\n微风吹过校园里的桂花树。'));
+    await upload(SemanticModel.bge);
+    await change('select', bge);
+    var now = DateTime.utc(2026, 12, 31, 1, 0);
+    final schedule = IndexSchedule(app.fts, clock: () => now);
+    addTearDown(schedule.stop);
+    void configure(String mode) => schedule.configure({
+          'revision': schedule.status['revision'],
+          'mode': mode,
+          'time': '01:15',
+          'utcOffsetMinutes': 0,
+          'enabled': true
+        });
+    Future<void> run(int semantic, int? keywords) async {
+      now = DateTime.fromMillisecondsSinceEpoch(schedule.status['nextRunMs'],
+          isUtc: true);
+      await schedule.check();
+      final last = schedule.status['last'];
+      expect(last['state'], 'complete', reason: last.toString());
+      expect(last['semantic'], semantic);
+      expect(last['keywords'], keywords);
+    }
+
+    configure('semantic');
+    await run(1, null);
+    expect(app.fts.bookStatuses()[a], 'missing');
+    await run(0, null);
+    await add('second.txt', utf8.encode('第一章 夜雨\n春日细雨落在海面上。'));
+    configure('both');
+    await run(1, 2);
+    expect(app.fts.bookStatuses().values, everyElement('current'));
+    expect((await status())['models'].first['readyBooks'], 2);
+    await run(0, 0);
+    await change('clear', bge, key: a);
+    await run(1, 0);
+    expect((await status())['models'].first['readyBooks'], 2);
+  }, skip: actual ? false : 'Requires the pinned BGE test files');
+  test(
+      'adjacent EPUB ranges use only the authorized completed semantic edition',
+      () async {
+    final key = await add(
+        'chapters.txt',
+        utf8.encode(
+            '第一章 风景\n远方海上明月照着故乡。\n第二章 工具\n机器识别得到的完整页面。\n第三章 花园\n画家描绘蝴蝶和花朵。'));
+    await upload(SemanticModel.bge);
+    await change('select', bge);
+    await change('build', bge, key: key);
+    await app.fts.semantics.idle;
+    expect(app.fts.bookStatuses()[key], 'missing');
+    final found = await app.fts.searchBook(key, '机器识别', model: bge);
+    final locator =
+        found.firstWhere((h) => h.preview!.contains('机器识别')).locator;
+    expect(locator, startsWith('epubcfi('));
+    expect(app.fts.adjacentPassage(key, locator, -1, model: bge)!.preview,
+        contains('海上明月'));
+    expect(app.fts.adjacentPassage(key, locator, 1, model: bge)!.preview,
+        contains('蝴蝶'));
+    expect(app.fts.adjacentPassage(key, locator, 1, model: e5), isNull);
+    expect(app.fts.adjacentPassage(key, locator, 1), isNull);
+    expect(app.fts.bookStatuses()[key], 'missing');
+    final replacement =
+        await add('other.txt', utf8.encode('第一章 新版\n这里没有前一版的段落。'));
+    app.db.db.execute('UPDATE books SET file_sha256=? WHERE book_key=?',
+        [app.db.getBook(replacement)!.fileSha256, key]);
+    expect(app.fts.adjacentPassage(key, locator, 1, model: bge), isNull);
+  }, skip: actual ? false : 'Requires ANX_TEST_MODELS');
+
   test(
       'PDF OCR and correction invalidate the index before either search can see obsolete text',
       () async {
@@ -292,8 +362,8 @@ void main() {
     final sha = app.db.getBook(key)!.fileSha256!;
     app.db.db.execute('''
       INSERT INTO pdf_ocr_work
-        (book_key,file_sha256,revision,text_revision,prefer_ocr)
-      VALUES(?,?,'done','recognized',1)
+        (book_key,file_sha256,revision,text_revision)
+      VALUES(?,?,'done','recognized')
     ''', [key, sha]);
     app.db.db.execute('''
       INSERT INTO pdf_ocr_pages
@@ -313,12 +383,17 @@ void main() {
     ]);
     await search('海上明月', key: key, model: bge, code: 409);
     expect(await search('海上明月', key: key), isEmpty);
-    expect((await search('机器识别', key: key)).single['locator'], 'epubcfi(/6/4)');
+    expect(await search('机器识别', key: key), isEmpty);
+    expect(await app.fts.searchBook(key, '海上明月', model: bge), isEmpty);
+    expect(app.fts.bookStatuses()[key], 'stale');
     expect(app.fts.semantics.running, false);
     await change('build', bge, key: key);
     await app.fts.semantics.idle;
     final ocr = await search('机器识别', key: key, model: bge);
     expect(ocr.first['preview'], contains('机器识别'));
+    expect((await search('机器识别', key: key)).single['locator'], 'epubcfi(/6/4)');
+    expect((await app.fts.searchBook(key, '机器识别', model: bge)).first.preview,
+        contains('机器识别'));
     final id = jsonDecode(
         (await http.get(url('pdf/$key/corrections'), headers: headers))
             .body)['id'];
@@ -339,6 +414,8 @@ void main() {
     await search('海上明月', key: key, model: bge, code: 409);
     expect((await search('机器识别', key: key)), isEmpty);
     expect((await search('海上明月', key: key)), isEmpty);
+    expect(await app.fts.searchBook(key, '机器识别', model: bge), isEmpty);
+    expect(app.fts.bookStatuses()[key], 'stale');
     await change('build', bge, key: key);
     await app.fts.semantics.idle;
     final hits = await search('描绘蝴蝶', key: key, model: bge);

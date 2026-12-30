@@ -14,7 +14,11 @@ export function ChatModelPicker({
   book?: boolean;
 }) {
   return (
-    <div className={'flex min-w-0 items-center gap-1 ' + (book ? 'flex-1' : 'max-w-[min(100%,16rem)]')}>
+    <div
+      className={
+        'anx-model-picker flex min-w-0 items-center gap-1 ' + (book ? 'flex-1' : 'max-w-[min(100%,16rem)]')
+      }
+    >
       <ResolvedSelect
         display={model.issue || model.label || '未配置'}
         aria-label="本次对话模型"

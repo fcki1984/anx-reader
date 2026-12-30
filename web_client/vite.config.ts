@@ -111,6 +111,25 @@ function retryFailedImports(): Plugin {
 
 export default defineConfig({
   plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), readerEngine(), serveRepoFoliateJs(), retryFailedImports()],
+  build: {
+    rollupOptions: {
+      output: {
+        // Retrying a page with a fresh URL cannot retry failed static imports
+        // in WebKit. Keep small shared helpers in the entry and both PDF
+        // views together, so each lazy page needs only its own request.
+        manualChunks: {
+          index: [
+            'index.html',
+            './src/components/NotePreview.tsx',
+            './src/reader/EpubSourcePreview.tsx',
+            './src/reader/pdfOcrCache.ts',
+            './src/reader/pdfOcrEngines.ts',
+          ],
+          PdfReaderView: ['./src/reader/PdfReaderView.tsx', './src/reader/PdfReferencePreview.tsx'],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       '/api': {

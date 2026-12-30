@@ -471,30 +471,103 @@
         }
         requestAnimationFrame(release);
       }
-      // Neither pointer events nor CSS hover coordinates cross an iframe.
-      // Report only zone transitions, relative to the visible spread (the
-      // chapter's own document can be thousands of CSS pixels wide).
-      let pointerZone;
+      // A chapter can span hundreds of columns. Translate the pointer to
+      // the visible spread and use its real outer padding, never the end of
+      // a short line or the gutter between columns. The shell only paints
+      // an arrow, so links, text selection and swipes still reach Foliate.
+      let readerPress, pointerMessage, marginTap;
+      const interactive = 'input,textarea,select,button,a,[contenteditable=true],[role=slider]';
+      function readerPoint(doc, e) {
+        const view = window.reader.view;
+        const { renderer } = view;
+        const frame = doc === document ? null : doc.defaultView?.frameElement;
+        const rect = frame?.getBoundingClientRect();
+        const x = rect ? rect.left + e.clientX * (rect.width / frame.offsetWidth) : e.clientX;
+        const y = rect ? rect.top + e.clientY * (rect.height / frame.offsetHeight) : e.clientY;
+        const point = { x, y, width: innerWidth, left: 0, right: 0, em: 0, touch: e.pointerType === 'touch' };
+        if (renderer.scrolled || renderer.flow === 'scrolled' || renderer.hasAttribute('parallel') ||
+            window.isFootNoteOpen?.() || e.target?.closest?.(interactive)) return point;
+        if (view.isFixedLayout) {
+          // A fixed page can contain arbitrary artwork. Only use the space
+          // outside the actual fitted page(s), never an internal white area.
+          if (frame) return point;
+          const pages = renderer.getContents().map(({ doc }) =>
+            doc?.defaultView?.frameElement?.getBoundingClientRect()).filter(rect => rect?.width > 0);
+          if (!pages.length) return point;
+          return { ...point, left: Math.min(...pages.map(r => r.left)),
+            right: innerWidth - Math.max(...pages.map(r => r.right)), em: parseFloat(getComputedStyle(renderer).fontSize) || 16 };
+        }
+        const chapter = frame ? doc : renderer.getContents()[0]?.doc;
+        if (!chapter?.body || !chapter.defaultView) return point;
+        const page = chapter.defaultView.getComputedStyle(chapter.documentElement);
+        const left = parseFloat(page.paddingLeft), right = parseFloat(page.paddingRight);
+        if (x > left && x < innerWidth - right) return point;
+        const body = chapter.defaultView.getComputedStyle(chapter.body);
+        const em = parseFloat(body.fontSize) + (parseFloat(body.letterSpacing) || 0);
+        if (!(em > 0) || !Number.isFinite(left + right)) return point;
+        // A publisher can pull artwork or text into a normal page margin.
+        if (frame && e.target?.closest?.('img,svg,video,canvas')) return point;
+        if (frame) {
+          const caret = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+          const range = caret ? doc.createRange() : doc.caretRangeFromPoint?.(e.clientX, e.clientY);
+          const node = caret?.offsetNode ?? range?.startContainer;
+          if (node?.nodeType === Node.TEXT_NODE) {
+            const offset = caret?.offset ?? range.startOffset;
+            range.setStart(node, Math.max(0, offset - 1));
+            range.setEnd(node, Math.min(node.length, offset + 1));
+            if ([...range.getClientRects()].some(r => e.clientX >= r.left && e.clientX <= r.right &&
+                e.clientY >= r.top && e.clientY <= r.bottom)) return point;
+          }
+        }
+        return { ...point, left, right, em };
+      }
       function watchPointer(doc) {
+        if (!window.frameElement?.hasAttribute('data-epub-controls')) return;
         doc.addEventListener('pointermove', e => {
+          if (marginTap && Math.hypot(e.clientX - marginTap.x, e.clientY - marginTap.y) > 8) marginTap = null;
           if (e.pointerType === 'touch' || e.buttons) return;
-          const frame = doc === document ? null : doc.defaultView?.frameElement;
-          const rect = frame?.getBoundingClientRect();
-          const x = rect ? rect.left + e.clientX * (rect.width / frame.offsetWidth) : e.clientX;
-          const y = rect ? rect.top + e.clientY * (rect.height / frame.offsetHeight) : e.clientY;
-          const top = y <= 20;
-          const edge = top ? null : x <= 78 ? 'left' : x >= innerWidth - 78 ? 'right' : null;
-          if (pointerZone?.top === top && pointerZone.edge === edge) return;
-          // A narrow margin may still contain selectable text. Place the
-          // button away from the mouse on entry, then keep it still while
-          // the reader moves towards it, even on a horizontal approach.
-          const shifted = !!edge && Math.abs(y - innerHeight / 2) <= 28;
-          origCallHandler('onReaderPointer', pointerZone = { top, edge, shifted });
+          const point = readerPoint(doc, e);
+          const zone = point.left || point.right ? 'margin' : point.y <= 24 ? 'top' : 'body';
+          if (zone === pointerMessage && zone !== 'margin') return;
+          pointerMessage = zone;
+          origCallHandler('onReaderPointer', point);
         }, { passive: true, capture: true });
-        // WebKit can move the pointer into a host popup without sending
-        // pointerleave to its chapter. A fresh press ends that hover too.
-        doc.addEventListener('pointerdown', () => { pointerZone = null; }, true);
-        doc.addEventListener('pointerleave', () => { pointerZone = null; });
+        doc.addEventListener('pointerdown', e => {
+          pointerMessage = null;
+          readerPress = e.isPrimary && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey &&
+            !e.target?.closest?.(interactive) ? readerPoint(doc, e) : null;
+          // WebKit can omit click entirely on the bare HTML padding. Only
+          // fall back there, never on a link, image or selectable body text.
+          marginTap = readerPress?.touch && e.target === doc.documentElement
+            ? { x: e.clientX, y: e.clientY, time: e.timeStamp } : null;
+        }, true);
+        doc.addEventListener('pointerup', e => {
+          const tap = marginTap;
+          marginTap = null;
+          if (!tap || e.timeStamp - tap.time > 500 || Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) return;
+          const point = readerPress;
+          setTimeout(() => {
+            if (point && readerPress === point) {
+              readerPress = null;
+              origCallHandler('onClick', point);
+            }
+          }, 0);
+        }, true);
+        doc.addEventListener('pointerleave', () => { pointerMessage = null; });
+        doc.addEventListener('pointercancel', () => { marginTap = readerPress = null; }, true);
+        doc.addEventListener('wheel', e => {
+          const view = window.reader.view;
+          if (view.renderer.scrolled || view.renderer.flow === 'scrolled' || window.isFootNoteOpen?.() ||
+              e.defaultPrevented || e.buttons || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+              !e.deltaY || Math.abs(e.deltaY) <= Math.abs(e.deltaX) ||
+              e.target?.closest?.(interactive) || doc.getSelection()?.isCollapsed === false) return;
+          for (let node = e.target; node && node !== doc.body; node = node.parentElement) {
+            if (node.scrollHeight > node.clientHeight &&
+                /auto|scroll/.test(doc.defaultView.getComputedStyle(node).overflowY)) return;
+          }
+          e.preventDefault();
+          origCallHandler('onReaderWheel', { deltaY: e.deltaY, deltaMode: e.deltaMode });
+        }, { passive: false, capture: true });
       }
       // Observe only the next linear section approved by the paginator's own
       // local-resource check. Do not fetch a chapter or create another frame.
@@ -625,6 +698,10 @@
           if(chapter) args[0]={...args[0],originalTitle:args[0].chapterTitle,originalHref:args[0].chapterHref,...chapter};
         }
         if (name === 'onRelocated') visibleLocation = args[0];
+        if (name === 'onClick') {
+          args[0] = readerPress;
+          readerPress = null;
+        }
         if (name === 'onSelectionEnd' && wordPress &&
             args[0]?.range?.startContainer?.ownerDocument === wordPress.doc) return Promise.resolve(null);
         if (name === 'onSelectionCleared') clearWordPress();

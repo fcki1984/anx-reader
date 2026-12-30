@@ -3,12 +3,15 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../search/fts_service.dart';
+import '../search/index_schedule.dart';
 import '../search/semantic_index.dart';
 import '../search/semantic_model.dart';
 import 'api_helpers.dart';
 
 class SearchRoutes {
-  SearchRoutes({required this.fts});
+  SearchRoutes({required this.fts, required this.schedule});
+
+  final IndexSchedule schedule;
 
   final FtsSearchService fts;
 
@@ -16,6 +19,10 @@ class SearchRoutes {
     final r = Router();
     r.get('/api/search', _search);
     r.get('/api/search/status', _status);
+    r.get('/api/search/pending',
+        (Request request) => jsonOk({'books': fts.pendingBooks()}));
+    r.get('/api/search/schedule', (Request request) => jsonOk(schedule.status));
+    r.post('/api/search/schedule', _schedule);
     r.get('/api/search/semantic', _semanticStatus);
     r.post('/api/search/semantic', _semanticChange);
     r.post('/api/search/semantic/import/<id>', _importModel);
@@ -65,7 +72,7 @@ class SearchRoutes {
           'count': hits.length,
           'hasMore': false,
           'hits': hits.map((h) => h.toJson()).toList(),
-          'status': fts.getStatus(),
+          'status': fts.getStatus(bookKey: bookKey),
           'semanticModel': model
         });
       } on SemanticUnavailable catch (e) {
@@ -81,18 +88,15 @@ class SearchRoutes {
         'query': '',
         'scope': scope,
         'hits': const <dynamic>[],
-        'status': fts.getStatus(),
+        'status': fts.getStatus(bookKey: bookKey),
       });
     }
 
     // A deletion or a file change can commit while the read-only isolate
     // is ranking a common word. Discard its old snapshot in that case.
     late List<SearchHit> hits;
-    late Map<String, dynamic> status;
     for (var attempt = 0;; attempt++) {
-      await fts.prepare(scope, bookKey);
       final seq = fts.db.latestSeq;
-      status = fts.getStatus();
       hits = await FtsSearchService.searchPage(fts.db.dbPath,
           offset: offset,
           query: q,
@@ -109,7 +113,7 @@ class SearchRoutes {
       'count': hits.length.clamp(0, limit),
       'hasMore': hits.length > limit,
       'hits': hits.take(limit).map((h) => h.toJson()).toList(),
-      'status': status,
+      'status': fts.getStatus(bookKey: bookKey),
     });
   }
 
@@ -236,6 +240,9 @@ class SearchRoutes {
       return jsonError(400, 'invalid_search', '索引操作无效。');
     }
     try {
+      if ((action == 'build' || action == 'rebuild') && fts.building) {
+        return jsonError(409, 'index_busy', '请等待当前关键词索引完成。');
+      }
       await fts.semantics.change(action, model,
           book: book,
           batch: batch,
@@ -249,13 +256,44 @@ class SearchRoutes {
 
   Response _status(Request req) => jsonOk(fts.getStatus());
 
-  Future<Response> _reindex(Request req) async {
-    var force = false;
+  Future<Response> _schedule(Request req) async {
     try {
-      final body = await readJsonBody(req);
-      force = body['force'] == true;
-    } catch (_) {}
-    final report = await fts.reindexLibrary(force: force);
-    return jsonOk({'ok': true, ...report});
+      return jsonOk(
+          schedule.configure(await readJsonBody(req, maxBytes: 1024)));
+    } on FormatException {
+      return jsonError(400, 'invalid_schedule', '请检查定时索引的时间和选项。');
+    } on SemanticUnavailable catch (e) {
+      return jsonError(409, 'schedule_changed', e.message);
+    }
+  }
+
+  Future<Response> _reindex(Request req) async {
+    try {
+      final body = await readJsonBody(req, maxBytes: 1024);
+      final force = body['force'] ?? false;
+      final background = body['background'] ?? false;
+      if (force is! bool || background is! bool) throw const FormatException();
+      if (fts.semantics.running || (background && fts.building)) {
+        return jsonError(409, 'index_busy', '已有建索引任务正在运行。');
+      }
+      final key = body['bookKey'], sha = body['fileSha256'];
+      if (key != null || sha != null) {
+        if (key is! String || sha is! String || !background || force) {
+          throw const FormatException();
+        }
+        final row = fts.db.getBook(key);
+        if (row == null || row.record.isDeleted || row.fileSha256 != sha) {
+          return jsonError(409, 'source_changed', '原件已变化，请刷新后重试。');
+        }
+      }
+      if (background) {
+        fts.startBuild(force: force, bookKey: key);
+        return jsonOk({'ok': true, ...fts.getStatus()}, status: 202);
+      }
+      final report = await fts.reindexLibrary(force: force);
+      return jsonOk({'ok': true, ...report});
+    } on FormatException {
+      return jsonError(400, 'invalid_search', '索引操作无效。');
+    }
   }
 }

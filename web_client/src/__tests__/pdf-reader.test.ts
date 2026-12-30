@@ -107,45 +107,41 @@ it('resolves a single whole page for rendering, reading, copying and searching w
   const sources = [undefined, crop, blank];
   for (const edit of [...sources, fixed]) {
     for (const recognized of [...sources, machine]) {
-      for (const prefer of [true, false]) {
-        for (const native of ['原文', '']) {
-          const selected = edit === fixed ? fixed : recognized === machine && (prefer || !native) ? machine : undefined;
-          const expected = {
-            full: selected,
-            native: !selected && !!native,
-            text: selected === fixed ? '江上云影清晰可见' : selected === machine ? '机器识别' : native,
-          };
-          const reads: string[] = [];
-          const result = await readPdfPage(edit, prefer,
-            async () => { reads.push('pdf'); return native; },
-            async () => { reads.push('ocr'); return recognized; });
-          expect(result).toEqual({ ...expected, search: expected.text });
-          expect(pdfPageLayers(native, edit, recognized, prefer)).toEqual(result);
-          if (edit === fixed) expect(reads).toEqual([]);
-          else if (prefer && recognized === machine) expect(reads).toEqual(['ocr']);
-          else if (!prefer && native) expect(reads).toEqual(['pdf']);
-        }
+      for (const native of ['原文', '']) {
+        const selected = edit === fixed ? fixed : recognized === machine ? machine : undefined;
+        const expected = {
+          full: selected,
+          native: !selected && !!native,
+          text: selected === fixed ? '江上云影清晰可见' : selected === machine ? '机器识别' : native,
+        };
+        const reads: string[] = [];
+        const result = await readPdfPage(edit,
+          async () => { reads.push('pdf'); return native; },
+          async () => { reads.push('ocr'); return recognized; });
+        expect(result).toEqual({ ...expected, search: expected.text });
+        expect(pdfPageLayers(native, edit, recognized)).toEqual(result);
+        expect(reads).toEqual(selected === fixed ? [] : selected === machine ? ['ocr'] : ['ocr', 'pdf']);
       }
     }
   }
-  expect(pdfPageLayers('原文', undefined, machine).text).toBe('原文');
 });
 
-it('matches only effective text after changing preference and preserves UTF-16 hit geometry', async () => {
+it('matches only effective text after undo and clearing recognition, preserving UTF-16 hit geometry', async () => {
   const fixed = correctPage('😀校正命中');
   const machine = correctPage('识别命中');
   const crop = { ...correctPage('局部命中'), partial: true };
-  const scan = async (preference: boolean) => {
+  const scan = async (edit?: OcrPage, recognized?: OcrPage) => {
     let output = emptySearch;
-    await scanPdf('命中', 5, async page => (await readPdfPage(
-      page === 1 ? fixed : page === 3 ? crop : undefined, preference,
-      async () => page <= 3 ? '隐藏层命中' : '',
-      async () => page === 3 || page === 5 ? crop : machine,
+    await scanPdf('命中', 3, async page => (await readPdfPage(
+      page === 1 ? edit : crop,
+      async () => page <= 2 ? '隐藏层命中' : '',
+      async () => page === 1 ? recognized : crop,
     )).text, () => true, value => { output = value; });
     return output.hits.map(hit => [hit.pageNumber, hit.matchIndex, hit.snippet]);
   };
-  expect(await scan(true)).toEqual([[1, 4, '😀校正命中'], [2, 2, '识别命中'], [3, 3, '隐藏层命中'], [4, 2, '识别命中']]);
-  expect(await scan(false)).toEqual([[1, 4, '😀校正命中'], [2, 3, '隐藏层命中'], [3, 3, '隐藏层命中'], [4, 2, '识别命中']]);
+  expect(await scan(fixed, machine)).toEqual([[1, 4, '😀校正命中'], [2, 3, '隐藏层命中']]);
+  expect(await scan(undefined, machine)).toEqual([[1, 2, '识别命中'], [2, 3, '隐藏层命中']]);
+  expect(await scan()).toEqual([[1, 3, '隐藏层命中'], [2, 3, '隐藏层命中']]);
   const located = glyphs(1, { lines: [
     { text: '😀', box: [0, 0, 1, 0.1] },
     { text: '无定位', box: [0, 0, 0, 0] },
@@ -154,21 +150,20 @@ it('matches only effective text after changing preference and preserves UTF-16 h
   expect(located.map(g => g.start)).toEqual([0, 7, 8]);
 });
 
-it('reports a failed preferred text fetch instead of silently indexing the superseded layer', async () => {
+it('reports a failed recognition read without silently using the superseded native layer', async () => {
   const failed = async () => { throw Error('failed to fetch'); };
-  await expect(readPdfPage(undefined, true, async () => '旧原文', failed)).rejects.toThrow('failed to fetch');
-  expect((await readPdfPage(undefined, false, async () => '原文', failed)).text).toBe('原文');
+  await expect(readPdfPage(undefined, async () => '旧原文', failed)).rejects.toThrow('failed to fetch');
+  expect((await readPdfPage(undefined, async () => '原文', async () => undefined)).text).toBe('原文');
 });
 
 import { pdfStep, pdfShortcutBlocked, pdfArrowPosition } from '../reader/pdfPageTap';
 
-it('places arrows beside the outermost clipped page or in footer clearance, never in the gutter', () => {
-  expect(pdfArrowPosition(1440, 360, 1080)).toEqual({ footer: false, inset: 306 });
-  expect(pdfArrowPosition(1440, 110, 1354)).toEqual({ footer: false, inset: 32 });
-  expect(pdfArrowPosition(440, 48, 392)).toEqual({ footer: false, inset: 2 });
-  expect(pdfArrowPosition(440, 48, 393).footer).toBe(true);
-  expect(pdfArrowPosition(320, 16, 304).footer).toBe(true);
-  expect(pdfArrowPosition(320, -200, 604).footer).toBe(true);
+it('uses independent margins outside clipped pages, never the gutter or paper', () => {
+  expect(pdfArrowPosition(1440, 360, 1080)).toEqual({ left: 328, right: 328 });
+  expect(pdfArrowPosition(1440, 110, 1354)).toEqual({ left: 78, right: 54 });
+  expect(pdfArrowPosition(440, 48, 393)).toEqual({ left: 24, right: 23.5 });
+  expect(pdfArrowPosition(320, 16, 304)).toEqual({ left: 8, right: 8 });
+  expect(pdfArrowPosition(320, -200, 604)).toEqual({ left: 0, right: 0 });
 });
 
 it('steps from either member to the next spread, clamping at the first and last groups', () => {

@@ -122,7 +122,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
     return () => clearTimeout(id);
   }, [query, byMeaning]);
   const rebuild = useMutation({
-    mutationFn: () => api.reindexSearch(true),
+    mutationFn: () => api.startKeywordIndex(),
     onSettled: () => {
       void client.invalidateQueries({ queryKey: ['searchStatus'] });
       void client.invalidateQueries({ queryKey: ['globalSearch'] });
@@ -223,12 +223,10 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
       ? context.data?.cfi && !context.isError && searchDestination({ ...active, locator: context.data.cfi })
       : searchDestination(active));
   const partial =
-    status?.indexing ||
-    status?.indexError ||
-    (status?.metadataPending && scope !== 'passages' && !byMeaning) ||
-    ((scope === 'all' || scope === 'passages' || byMeaning) &&
-      status &&
-      (status.indexedBooks < status.totalBooks || !!status.limitedBooks || !!status.pdfGapBooks));
+    (scope === 'all' || scope === 'passages' || byMeaning) &&
+    status &&
+    (status.indexing || status.indexError || status.indexedBooks < status.totalBooks ||
+      !!status.limitedBooks || !!status.pdfGapBooks);
   const pending = rebuild.isPending || status?.indexing;
   const changePage = (offset: number) => {
     setPage((p) => p + offset);
@@ -363,12 +361,12 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 data-testid="global-search-reindex-btn"
-                disabled={pending}
+                disabled={pending || semantic.status?.running}
                 onClick={() => rebuild.mutate()}
                 className="flex items-center gap-1 rounded-full px-2 py-2 text-[var(--anx-primary)] disabled:opacity-70"
               >
                 <RefreshCw size={13} className={pending ? 'animate-spin' : ''} />
-                {pending ? '更新中' : '重建关键词索引'}
+                {pending ? '更新中' : '更新关键词索引'}
               </button>
             </div>
           )}
@@ -402,7 +400,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           {byMeaning && !ready ? (
             <p className="p-3">输入问题，按回车或点击搜索。</p>
           ) : !query.trim() ? (
-            <p className="p-6 text-center opacity-75">输入关键词查找当前云库。首次搜索会在后台整理正文。</p>
+            <p className="p-6 text-center opacity-75">可直接查书名、笔记和会话。要查新书或改过的正文，请先更新关键词索引。</p>
           ) : !ready || search.isLoading ? (
             <p className="p-5 text-center">正在查找…</p>
           ) : search.isError && !similar.length ? (
@@ -422,12 +420,12 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             <>
               {partial && (
                 <p className="pb-2 text-xs opacity-80">
-                  当前只显示已索引的结果。
+                  仅检索已更新的正文。
                   {pending
                     ? '完成后会自动更新。'
                     : status?.pdfGapBooks
                       ? 'PDF 缺少文字的部分可能漏搜。'
-                      : '可检查原件、文字层或重建索引。'}
+                      : status?.pendingBooks ? '有未建或过期的索引，请手动更新。' : '请检查原件、文字层或提取上限。'}
                 </p>
               )}
               {exact && (

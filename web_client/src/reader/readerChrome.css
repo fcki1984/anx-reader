@@ -1,55 +1,50 @@
-.reader-toolbar-handle, .reader-page-arrow {
+.reader-keyboard-tools {
   position: absolute;
-  display: grid;
-  place-items: center;
-  color: var(--anx-on-surface);
-  background: var(--anx-surface-container);
-  border: 1px solid var(--anx-outline-variant);
-  box-shadow: 0 2px 6px #0002;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
-}
-.reader-toolbar-handle {
-  z-index: 21;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 52px;
-  height: 20px;
-  border-radius: 0 0 12px 12px;
-}
-.reader-toolbar-handle[aria-expanded=true] { top: var(--reader-toolbar-height, 52px); }
-.reader-toolbar-handle > span {
-  width: 24px;
-  height: 3px;
-  background: currentColor;
-  opacity: .65;
-  border-radius: 4px;
-}
-.reader-page-arrow {
-  z-index: 10;
-  top: var(--reader-arrow-top, 50%);
-  transform: translateY(-50%);
-  width: var(--reader-arrow-width, 44px);
-  height: var(--reader-arrow-height, 52px);
-  border-radius: 16px;
+  clip-path: inset(50%);
   pointer-events: none;
-  opacity: 0;
+  width: 1px;
+  height: 1px;
 }
-.reader-page-arrow:is([data-visible=true], :focus-visible) {
-  pointer-events: auto;
-  opacity: 1;
+.reader-keyboard-tools:focus-visible {
+  clip-path: none;
+  width: auto;
+  height: auto;
+  z-index: 25;
+  background: var(--anx-surface-container);
+  color: var(--anx-on-surface);
+  padding: .5rem;
 }
-.reader-page-arrow:disabled {
-  cursor: default;
-  color: var(--anx-on-surface-variant);
+.reader-page-arrow, .reader-edge-indicator {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 10;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
 }
-.reader-page-arrow:disabled svg { opacity: .45; }
-.reader-toolbar-handle:hover, .reader-page-arrow:enabled:hover {
-  background: var(--anx-primary-container);
-  color: var(--anx-on-primary-container);
+.reader-page-arrow:enabled { cursor: pointer; }
+.reader-page-arrow:enabled:is(:hover, :focus-visible), .reader-edge-indicator[data-side] {
+  background: color-mix(in srgb, currentColor 7%, transparent);
 }
-@media (any-pointer: coarse) {
-  .reader-toolbar-handle { height: 44px; }
+.reader-edge-indicator { display: none; pointer-events: none; }
+.reader-edge-indicator[data-side] { display: block; }
+.reader-edge-indicator[data-side=left] { left: 0; }
+.reader-edge-indicator[data-side=right] { right: 0; }
+.reader-page-arrow svg, .reader-edge-indicator svg {
+  display: none;
+  pointer-events: none;
+  position: absolute;
+  width: min(100%, 28px);
+  height: 28px;
+  top: clamp(16px, var(--reader-pointer-y, 50%), calc(100% - 16px));
+  left: 50%;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 1px 3px var(--anx-surface));
 }
+.reader-page-arrow:enabled:is(:hover, :focus-visible) svg,
+.reader-edge-indicator[data-side=left] svg:first-child,
+.reader-edge-indicator[data-side=right] svg:last-child { display: block; }

@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, Pin, ChevronUp } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type FocusEvent } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type FocusEvent, type MouseEvent, type RefObject } from 'react';
 import './readerChrome.css';
 
 // A transient toolbar isn't a navigation layer. Let useReaderBack handle
@@ -10,11 +10,15 @@ export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: 
   label?: string;
 }) {
   const [visible, setVisible] = useState(defaultVisible);
-  const [pinned, setPinned] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const active = useRef(false);
   const timer = useRef<number | undefined>(undefined);
-  const cancel = useCallback(() => window.clearTimeout(timer.current), []);
+  const leaving = useRef(false);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    leaving.current = false;
+  }, []);
   const show = useCallback(() => {
     cancel();
     setVisible(true);
@@ -22,15 +26,16 @@ export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: 
   const hide = useCallback(() => {
     cancel();
     setVisible(false);
-    setPinned(false);
     setFocused(false);
     active.current = false;
   }, [cancel]);
-  const locked = blocked || pinned || focused;
+  const locked = blocked || focused || dragging;
   const leave = useCallback(() => {
     active.current = false;
+    if (leaving.current || locked || !visible) return;
     cancel();
-    if (!locked && visible) timer.current = window.setTimeout(hide, 380);
+    leaving.current = true;
+    timer.current = window.setTimeout(hide, 450);
   }, [cancel, hide, locked, visible]);
   const enter = useCallback(() => {
     active.current = true;
@@ -42,6 +47,18 @@ export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: 
     return cancel;
   }, [locked, visible, hide, cancel]);
   useEffect(() => {
+    if (!dragging) return;
+    const end = () => setDragging(false);
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
+    window.addEventListener('blur', end);
+    return () => {
+      window.removeEventListener('pointerup', end, true);
+      window.removeEventListener('pointercancel', end, true);
+      window.removeEventListener('blur', end);
+    };
+  }, [dragging]);
+  useEffect(() => {
     if (!visible || blocked) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
@@ -52,88 +69,86 @@ export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: 
     return () => window.removeEventListener('keydown', escape);
   }, [visible, blocked, hide]);
 
+  const touch = useRef(false);
   const rootProps = {
     onPointerMove(e: PointerEvent<HTMLElement>) {
-      if (e.pointerType === 'touch' || e.buttons || (e.target as Element).closest('.reader-toolbar-handle')) return;
-      if (e.clientY - e.currentTarget.getBoundingClientRect().top <= 20) enter();
+      if (e.pointerType === 'touch' || e.buttons || (e.target as Element).closest('.reader-page-arrow')) return;
+      if (e.clientY - e.currentTarget.getBoundingClientRect().top <= 24) enter();
       else if (!(e.target as Element).closest('[data-reader-toolbar]') && active.current) leave();
+    },
+    onPointerDownCapture(e: PointerEvent<HTMLElement>) {
+      touch.current = e.isPrimary && e.pointerType === 'touch';
+    },
+    onClickCapture(e: MouseEvent<HTMLElement>) {
+      if (!touch.current || !e.detail || blocked ||
+          (e.target as Element).closest('button,input,textarea,select,a,dialog,[data-reader-toolbar],[data-pdf-selection]')) return;
+      if (!visible && e.clientY - e.currentTarget.getBoundingClientRect().top <= 44) show();
+      else if (visible) hide();
     },
     onPointerLeave: leave,
   };
   const toolbarProps = {
     'data-reader-toolbar': '',
-    onPointerEnter: enter,
-    onPointerLeave: leave,
-    onFocusCapture(e: FocusEvent<HTMLElement>) {
-      setFocused(e.target.matches(':focus-visible'));
-    },
+    onPointerEnter(e: PointerEvent<HTMLElement>) { if (e.pointerType !== 'touch') enter(); },
+    onPointerLeave(e: PointerEvent<HTMLElement>) { if (e.pointerType !== 'touch') leave(); },
+    onPointerDownCapture() { setDragging(true); },
+    onFocusCapture(e: FocusEvent<HTMLElement>) { setFocused(e.target.matches(':focus-visible')); },
     onBlurCapture() { setFocused(false); },
   };
-  const title = label + (pinned ? '收起工具栏' : visible ? '固定工具栏' : '显示并固定工具栏');
-  const handle = (
-    <button
-      type="button" className="reader-toolbar-handle" title={title} aria-label={title}
-      aria-expanded={visible} aria-pressed={pinned}
-      onPointerEnter={e => {
-        if (e.pointerType === 'touch') return;
-        if (visible) enter();
-        else {
-          // A quick click should still hit the handle before it moves.
-          cancel();
-          timer.current = window.setTimeout(enter, 180);
-        }
-      }}
-      onPointerLeave={visible ? leave : cancel}
-      onClick={() => {
-        if (pinned) hide();
-        else {
-          setPinned(true);
-          show();
-        }
-      }}
-    >
-      {visible ? pinned ? <ChevronUp size={16} /> : <Pin size={13} /> : <span />}
-    </button>
+
+  // A keyboard-only entry remains in the tab order. There is no permanent
+  // visual or pointer target over the page.
+  const reveal = (
+    <button type="button" className="reader-keyboard-tools" tabIndex={visible ? -1 : 0}
+      onFocus={() => { setFocused(true); show(); }} onBlur={() => setFocused(false)}
+      onClick={show} aria-expanded={visible}>{label}显示阅读工具栏</button>
   );
-  return { visible, pinned, show, hide, rootProps, toolbarProps, handle, enter, leave };
+  return { visible, show, hide, rootProps, toolbarProps, reveal, enter, leave };
 }
 
 type Side = 'left' | 'right';
+export type EdgeSize = { left: number; right: number; scrollbar?: number };
 export function PageArrows({
-  onPrevious, onNext, rtl, previousDisabled, nextDisabled,
-  alwaysVisible, leftInset = 6, rightInset = 6, edge, label = '',
+  onPrevious, onNext, rtl, previousDisabled, nextDisabled, sizes, label = '',
 }: {
   onPrevious: () => void;
   onNext: () => void;
   rtl?: boolean;
   previousDisabled?: boolean;
   nextDisabled?: boolean;
-  alwaysVisible?: boolean;
-  leftInset?: number | string;
-  rightInset?: number | string;
-  edge?: Side | null;
+  sizes: EdgeSize;
   label?: string;
 }) {
-  return (['left', 'right'] as const).map(side => {
+  const move = (e: PointerEvent<HTMLButtonElement>) => {
+    const button = e.currentTarget;
+    button.style.setProperty('--reader-pointer-y', (e.clientY - button.getBoundingClientRect().top) + 'px');
+  };
+  return (['left', 'right'] as Side[]).map(side => {
+    if (!sizes[side]) return null;
     const isLeft = side === 'left';
     const previous = isLeft !== !!rtl;
     const title = label + (previous ? '上一页' : '下一页');
     return (
-      <button
-        key={side}
-        type="button" aria-label={title} title={title}
-        className="reader-page-arrow" data-side={side}
-        data-visible={!!alwaysVisible || edge === side}
-        style={isLeft ? { left: leftInset } : { right: rightInset }}
+      <button key={side} type="button" aria-label={title} className="reader-page-arrow" data-side={side}
+        style={{ width: sizes[side], [side]: isLeft ? 0 : sizes.scrollbar ?? 0 }}
         disabled={previous ? previousDisabled : nextDisabled}
+        onPointerMove={move} onPointerEnter={move}
         onClick={(event) => {
           event.stopPropagation();
           if (previous) onPrevious();
           else onNext();
         }}
       >
-        {isLeft ? <ChevronLeft size={24} /> : <ChevronRight size={24} />}
+        {isLeft ? <ChevronLeft size={28} /> : <ChevronRight size={28} />}
       </button>
     );
   });
+}
+
+
+// The EPUB chapter owns clicks and swipes. This overlay only paints the arrow.
+export function EpubEdge({ pointerRef }: { pointerRef: RefObject<HTMLDivElement | null> }) {
+  return <div ref={pointerRef} className="reader-edge-indicator" aria-hidden="true">
+    <ChevronLeft size={28} /><ChevronRight size={28} />
+  </div>;
 }

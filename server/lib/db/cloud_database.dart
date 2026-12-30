@@ -165,9 +165,6 @@ class CloudDatabase {
       db.execute(sql);
     }
     final ocrColumns = db.select('PRAGMA table_info(pdf_ocr_work)');
-    if (!ocrColumns.any((c) => c['name'] == 'prefer_ocr')) {
-      db.execute('ALTER TABLE pdf_ocr_work ADD COLUMN prefer_ocr INTEGER NOT NULL DEFAULT 0');
-    }
     if (!ocrColumns.any((c) => c['name'] == 'text_revision')) {
       db.execute("ALTER TABLE pdf_ocr_work ADD COLUMN text_revision TEXT NOT NULL DEFAULT ''");
     }
@@ -192,7 +189,7 @@ class CloudDatabase {
       ['latest_seq', '0'],
     );
 
-    if (getMeta('fts_sources_version') != '6') {
+    if (getMeta('fts_sources_version') != ftsSourcesVersion) {
       db.execute('DROP VIEW IF EXISTS fts_current');
     }
     db.execute(ftsCurrentView);
@@ -765,6 +762,11 @@ class CloudDatabase {
     );
     onChange?.call(summary);
 
+    // REPLACE fires the insert trigger even when only the reading position
+    // changed. Preserve a pending rename, but do not queue every page turn.
+    final alreadyIndexed = progressOnly &&
+        db.select("SELECT 1 FROM fts_dirty WHERE kind='book' AND id=?",
+            [finalRec.bookKey]).isEmpty;
     db.execute(
       '''
       INSERT OR REPLACE INTO books (
@@ -802,6 +804,10 @@ class CloudDatabase {
         finalRec.lastReadAtIso,
       ],
     );
+    if (alreadyIndexed) {
+      db.execute("DELETE FROM fts_dirty WHERE kind='book' AND id=?",
+          [finalRec.bookKey]);
+    }
 
     if (resolvedFileSha?.isNotEmpty == true)
       _markFileAvailable(finalRec.bookKey);

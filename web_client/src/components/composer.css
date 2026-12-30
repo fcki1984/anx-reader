@@ -1,0 +1,335 @@
+.anx-conversation-heading {
+  position: relative;
+  display: flex;
+  padding: 6px 12px;
+}
+.anx-conversation-heading > button,
+.anx-conversation-heading > .anx-chat-menu:not(.anx-turn-nav) > summary {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  font-size: 15px;
+  font-weight: 600;
+  border-radius: 12px;
+}
+.anx-conversation-heading > button:enabled:is(:hover, :focus-visible) {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-conversation-heading > button:disabled {
+  opacity: 0.4;
+}
+.anx-conversation-heading .anx-chat-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 460px);
+}
+.anx-conversation-heading > .anx-turn-nav {
+  margin-inline-start: auto;
+}
+.anx-turn-nav > summary {
+  padding: 0 8px;
+  color: var(--anx-on-surface-variant);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.anx-turn-nav [aria-current='true'] {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-turn-nav .anx-chat-menu-panel {
+  gap: 3px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.anx-turn-matches {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.anx-turn-matches > button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  border-radius: 10px;
+  padding: 5px 10px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.anx-turn-matches > button:hover {
+  background: var(--anx-surface-container);
+}
+.anx-turn-matches small {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--anx-primary);
+}
+.anx-turn-return {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--anx-primary);
+  padding-inline: 6px;
+}
+.anx-turn-return button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-inline: 6px;
+  border-radius: 10px;
+}
+.anx-turn-return button:hover {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+@container (width < 560px) {
+  .anx-conversation-heading {
+    padding: 3px 4px;
+  }
+  .anx-conversation-heading > button,
+  .anx-conversation-heading > .anx-chat-menu:not(.anx-turn-nav) > summary {
+    width: 36px;
+  }
+  .anx-conversation-heading .anx-chat-title {
+    max-width: calc(100% - 240px);
+    font-size: 14px;
+  }
+  .anx-conversation-heading > .anx-turn-nav {
+    margin-inline-start: 0;
+  }
+  .anx-conversation-heading > .anx-turn-nav > summary {
+    padding-inline: 3px;
+  }
+  .anx-conversation-heading > button:nth-of-type(2) {
+    margin-inline-start: auto;
+  }
+}
+
+.anx-composer-dock {
+  flex: none;
+  margin-inline: auto;
+  width: min(100%, 808px);
+  padding: 6px 20px 16px;
+}
+.anx-book-chat > .anx-composer {
+  flex: none;
+  margin: 6px 9px 10px;
+}
+.anx-composer {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'memory memory memory memory memory memory'
+    'references references references references references references'
+    'input input input input input input'
+    'add tools web model parameters send';
+  align-items: center;
+  column-gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--anx-surface);
+  border: 1px solid var(--anx-outline-variant);
+  border-radius: 23px;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--anx-on-surface) 6%, transparent);
+}
+.anx-composer:focus-within {
+  border-color: color-mix(in srgb, var(--anx-primary) 62%, var(--anx-outline-variant));
+}
+.anx-composer-memory {
+  grid-area: memory;
+  min-width: 0;
+}
+.anx-composer-references {
+  grid-area: references;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  font-size: 13px;
+  scrollbar-width: thin;
+}
+/* Leave room inside the horizontal strip for the picture's corner control. */
+.anx-composer-references > button:has(img) {
+  margin-block-start: 4px;
+}
+.anx-composer-references:empty,
+.anx-composer-memory:empty {
+  display: none;
+}
+.anx-composer-quote {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 10px 4px;
+  border-radius: 13px;
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+  overflow-wrap: anywhere;
+  max-width: min(100%, 32rem);
+}
+.anx-composer-quote > button {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+}
+.anx-composer-form {
+  display: contents;
+}
+.anx-composer .anx-message-input:has(textarea:focus-visible) {
+  box-shadow: none;
+}
+.anx-composer .anx-message-input {
+  grid-area: input;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  font-size: var(--anx-chat-size-px);
+  line-height: 1.55;
+  margin-bottom: 4px;
+}
+.anx-composer .anx-message-input :is(textarea, .anx-message-format) {
+  min-height: max(41px, 1lh + 10px);
+  max-height: min(6lh + 10px, var(--anx-keyboard-height, 100dvh) * 0.34);
+  padding-block: 5px;
+  padding-inline-start: 7px;
+}
+.anx-composer .anx-message-input textarea::placeholder {
+  font-size: inherit;
+}
+.anx-composer .anx-message-input[data-heading='1'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.65);
+}
+.anx-composer .anx-message-input[data-heading='2'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.4);
+}
+.anx-composer .anx-message-input[data-heading='3'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.25);
+}
+.anx-composer .anx-message-input[data-heading='4'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.15);
+}
+.anx-composer .anx-message-input[data-heading='5'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.1);
+}
+.anx-composer .anx-message-input[data-heading='6'] {
+  font-size: calc(var(--anx-chat-size-px) * 1.05);
+}
+[data-chat-scroll] [data-chat-bubble] h1 {
+  font-size: 1.25em;
+}
+[data-chat-scroll] [data-chat-bubble] h2 {
+  font-size: 1.125em;
+}
+[data-chat-scroll] [data-chat-bubble] h3 {
+  font-size: 1em;
+}
+
+.anx-composer > .anx-chat-add {
+  grid-area: add;
+}
+.anx-composer > .anx-tools-picker {
+  grid-area: tools;
+}
+.anx-composer > .anx-web-picker {
+  grid-area: web;
+}
+.anx-composer > .anx-parameters-picker {
+  grid-area: parameters;
+}
+.anx-composer > .anx-chat-menu > summary {
+  min-width: 40px;
+  min-height: 40px;
+  color: var(--anx-on-surface-variant);
+}
+.anx-composer > .anx-chat-add {
+  position: relative;
+  padding-right: 7px;
+}
+.anx-composer > .anx-chat-add::after {
+  content: '';
+  position: absolute;
+  top: 28%;
+  bottom: 28%;
+  right: 0;
+  width: 1px;
+  background: var(--anx-outline-variant);
+}
+.anx-tools-count {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.anx-composer > .anx-model-picker {
+  grid-area: model;
+  max-width: 100%;
+  justify-self: end;
+}
+.anx-composer > .anx-model-picker > span {
+  height: 40px;
+  padding-inline: 4px;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+}
+.anx-composer-send {
+  grid-area: send;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  background: var(--anx-primary);
+  color: var(--anx-on-primary);
+  border-radius: 50%;
+}
+.anx-composer-send:disabled {
+  opacity: 0.48;
+}
+.anx-composer-send:enabled:hover {
+  filter: brightness(0.94);
+}
+@container (width < 460px) {
+  .anx-composer-dock {
+    padding: 4px 8px 9px;
+  }
+  .anx-composer {
+    column-gap: 1px;
+    padding: 5px 6px;
+    border-radius: 19px;
+  }
+  .anx-book-chat > .anx-composer {
+    margin-inline: 5px;
+  }
+  .anx-composer > .anx-chat-add {
+    padding-right: 3px;
+  }
+}
+@container (width < 325px) {
+  .anx-composer > .anx-chat-menu > summary {
+    padding-inline: 3px;
+    min-width: 35px;
+  }
+  .anx-composer-send {
+    width: 36px;
+    height: 36px;
+  }
+  .anx-composer > .anx-model-picker > span {
+    padding-inline: 1px;
+    gap: 1px;
+    font-size: 12px;
+  }
+}

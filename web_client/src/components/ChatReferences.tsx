@@ -203,8 +203,10 @@ export function ChatReferences({
   refs,
   disabled,
   add,
+  attachments,
 }: {
   refs: References;
+  attachments?: React.ReactNode;
   disabled: boolean;
   add?: (picker: React.ReactNode, attached: boolean) => React.ReactNode;
 }) {
@@ -237,9 +239,10 @@ export function ChatReferences({
     </button>
   );
   return (
-    <div className="flex min-w-0 items-center text-xs">
+    <>
       {add ? add(pickerButton, !!(refs.saved.length || refs.items.length)) : pickerButton}
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+      <div className="anx-composer-references">
+        {attachments}
         {excerpt && (
           <button
             type="button"
@@ -285,7 +288,7 @@ export function ChatReferences({
       </div>
       {picker === refs.scope && !disabled && <Picker refs={refs} close={() => setPicker(undefined)} />}
       {preview && <Preview item={preview} close={() => setPreview(undefined)} />}
-    </div>
+    </>
   );
 }
 

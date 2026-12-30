@@ -7,7 +7,7 @@ import { draftVersion } from './AnnotationDrafts';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { MarkSwatches } from './MarkSwatches';
 import { useReadingMarks } from './useReadingMarks';
-import { PageArrows } from './readerChrome';
+import { EpubEdge } from './readerChrome';
 import { acceptsPageKey, useEpubNavigation } from './useEpubNavigation';
 import './epubNavigation.css';
 import { ReadingInfoBars } from './ReadingInfo';
@@ -224,6 +224,7 @@ function ReferenceReader({
     bridge, swap: cfg.swapPageTurnArea, reference: true,
     locked: !!(!ready || dialog || selected || selection || thought || share || replacement),
     blocked: !ready || !!inert || footnote,
+    dismissSelection: selection || selected ? closeMark : undefined,
   });
   useImperativeHandle(backRef, () => () => {
     if (footnote) {
@@ -357,11 +358,11 @@ function ReferenceReader({
     void bridge.current?.readingFeatures({ convertChineseMode: cfg.convertChineseMode, bionicReadingMode: cfg.bionicReading }).catch(() => {});
   }, [ready, style, cfg.convertChineseMode, cfg.bionicReading]);
 
-  const closeMark = () => {
+  function closeMark() {
     setSelection(undefined);
     setSelectedId(undefined);
     void bridge.current?.clearSelection().catch(() => {});
-  };
+  }
   const mark = async (color?: string) => {
     if (!selected) return;
     try {
@@ -418,7 +419,7 @@ function ReferenceReader({
         if (acceptsPageKey(e.nativeEvent) && nav.keyDown(e.key)) e.preventDefault();
       }}
     >
-      {nav.handle}
+      {nav.reveal}
       {nav.visible && <div {...nav.toolbarProps} className="absolute inset-x-0 top-0 z-20 flex h-12 items-center bg-[var(--anx-surface-container)] px-1 text-sm text-[var(--anx-on-surface)]">
         <button className="flex h-12 min-w-0 flex-1 items-center px-1" title="更换参考书" onClick={onChange}>
           <span className="shrink-0 text-[var(--anx-primary)]">参考</span>
@@ -457,7 +458,7 @@ function ReferenceReader({
           className="h-full w-full border-0"
         />
         {ready && !footnote && (
-          <PageArrows label="参考页边 · " edge={nav.edge} rtl={nav.rtl} onPrevious={nav.prev} onNext={nav.next} />
+          <EpubEdge pointerRef={nav.pointer} />
         )}
         {ready && <ReadingInfoBars info={cfg.readingInfo} location={location} title={book.title} />}
       </div>

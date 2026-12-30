@@ -194,6 +194,7 @@ void main() {
         '第一章 街上\n下雨的时候，小明出门总是带一把伞。\n第二章 球场\n蓝队赢了比赛，代号Zebra740。\n第三章 书房\n猫咪在窗前打盹。');
     final other = await createBook('第一章 月亮\n巷子尽头是一家卖雨具的小店。');
     final model = app.fts.semantics.selected!.key;
+    await app.fts.reindexLibrary();
     await app.fts.semantics.change('build', model);
     await app.fts.semantics.idle;
     final word = await app.fts.searchBook(key, 'Zebra740');
@@ -391,6 +392,7 @@ void main() {
     final key = await createBook('Chapter 1\nRemarkable quay in the old city.');
     final otherKey =
         await createBook('Chapter 1\nRemarkable secret in the wrong volume.');
+    await app.fts.reindexLibrary();
     await put('reading-data/roles/role1', {
       'data': {'name': '口吻', 'body': 'ROLE_TEXT'}
     });
@@ -1497,6 +1499,8 @@ void main() {
       return jsonDecode(r.body);
     }
 
+    await app.fts.reindexLibrary();
+    expect(app.fts.getStatus()['metadataPending'], isFalse);
     await Future<void>.delayed(const Duration(milliseconds: 5));
     final now = DateTime.now().toUtc();
     final before = now.subtract(const Duration(minutes: 1));
@@ -1505,6 +1509,7 @@ void main() {
         .map(utf8.decode)
         .firstWhere((frame) => frame.contains('book.progress'));
     final newer = await read('newer', now);
+    expect(app.fts.getStatus()['metadataPending'], isFalse);
     expect(await event.timeout(const Duration(seconds: 2)),
         contains('"sourceTab":"$tab"'));
     final seq = app.db.latestSeq;

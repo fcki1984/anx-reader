@@ -189,10 +189,34 @@ try {
   await login();
   await page.locator('[aria-label="打开Progress"]').waitFor();
   const early = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name));
-  assert(!early.some((url) => /\/assets\/(StatisticsPage|PdfReaderView|pdf\.worker)/.test(url)));
+  assert(!early.some((url) => /\/assets\/(StatisticsPage|PdfReaderView|pdf\.worker|NotesPage|AiPage|SettingsPage)/.test(url)));
   const marker = await page.evaluate(() => performance.timeOrigin);
   const failOnce = (name) =>
     page.route('**/assets/' + name + '-*.js', (route) => route.fulfill({ status: 503 }), { times: 1 });
+  // A retried import cannot evict a failed static child module on WebKit.
+  // Check that each new tab needs only its own JS and can recover in place.
+  for (const [chunk, href, title, ready] of [
+    ['NotesPage', '/notes', '笔记', page.getByPlaceholder('搜索摘录、想法、书名或章节…')],
+    ['AiPage', '/ai', 'AI 对话', page.getByTestId('ai-chat-input')],
+    ['SettingsPage', '/settings', '设置', page.locator('nav[aria-label="设置分类"]')],
+  ]) {
+    const scripts = new Set();
+    const record = (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/assets/') && pathname.endsWith('.js')) scripts.add(pathname);
+    };
+    page.on('request', record);
+    await failOnce(chunk);
+    await page.locator('nav[aria-label="主导航"] a[href="' + href + '"]').click();
+    await page.getByText(title + '加载失败', { exact: false }).waitFor();
+    await page.getByRole('button', { name: '重试', exact: true }).click();
+    await ready.waitFor();
+    page.off('request', record);
+    assert.equal(scripts.size, 1, [...scripts].join(', '));
+    assert([...scripts][0].startsWith('/assets/' + chunk + '-'));
+    assert.equal(await page.evaluate(() => performance.timeOrigin), marker);
+  }
+  console.log('PASS notes, chat and settings each load one script and recover in place');
   await failOnce('StatisticsPage');
   await page.locator('a[href="/statistics"]').click();
   await page.getByText('阅读统计加载失败', { exact: false }).waitFor();

@@ -230,10 +230,20 @@ void main() {
     final combined = build([selected], current: original)['search_notes']!;
     expect(await combined.invoke({}), {'attached': true});
     expect((await combined.invoke({'bookKey': 'two'}))['total'], 1);
-    final text = build([
-      {...selected, 'passages': true, 'annotations': false}
-    ]);
+    final selectedPassages = {
+      ...selected,
+      'passages': true,
+      'annotations': false
+    };
+    final text = build([selectedPassages]);
     expect(text.keys, ['search_book']);
+    final notBuilt = await build([selectedPassages])['search_book']!
+        .invoke({'bookKey': 'two', 'query': '渡口'});
+    expect(notBuilt['passages'], isEmpty);
+    expect(notBuilt['indexStatus'], 'missing');
+    expect(notBuilt['message'], contains('直接核对'));
+    expect(app.fts.bookStatuses()['two'], 'missing');
+    await app.fts.indexBookIfNeeded('two');
     await expectLater(
         text['search_book']!.invoke({'bookKey': 'one', 'query': '渡口'}),
         throwsFormatException);
@@ -241,11 +251,6 @@ void main() {
         await text['search_book']!.invoke({'bookKey': 'two', 'query': '渡口'});
     expect(found['passages'], isNotEmpty);
     expect(citations.every((item) => item['bookKey'] == 'two'), isTrue);
-    final selectedPassages = {
-      ...selected,
-      'passages': true,
-      'annotations': false
-    };
     final ready = build([selectedPassages])['search_book']!;
     // Even a previously populated index must not supply a missing book.
     final missing = await File(path).rename('$path.missing');

@@ -65,6 +65,9 @@ class ModelInputTooLarge implements Exception {
 class ModelUsage {
   final _current = <String, int>{}, _total = <String, int>{};
   var _requests = 0;
+  Map<String, int> _first = const {};
+  Map<String, int> _last = const {};
+  final _requestUsage = <Map<String, int>>[];
   void observe(Json obj) {
     final u = obj['usage'] ??
         (obj['response'] is Map ? obj['response']['usage'] : null) ??
@@ -97,16 +100,35 @@ class ModelUsage {
   }
 
   void finish() {
-    if (_requests++ == 0) {
-      _total.addAll(_current);
+    final snapshot = Map<String, int>.of(_current);
+    final request = ++_requests;
+    if (request == 1) _first = snapshot;
+    _last = snapshot;
+    _requestUsage.add({'request': request, ...snapshot});
+    if (request == 1) {
+      _total.addAll(snapshot);
     } else {
-      _total.removeWhere((k, v) => !_current.containsKey(k));
-      _total.updateAll((k, v) => v + _current[k]!);
+      _total.removeWhere((k, v) => !snapshot.containsKey(k));
+      _total.updateAll((k, v) => v + snapshot[k]!);
     }
     _current.clear();
   }
 
-  Map<String, int> get totals => Map.of(_total);
+  Map<String, dynamic> get totals => {
+        ..._total,
+        'requestCount': _requests,
+        if (_first['inputTokens'] != null)
+          'firstInputTokens': _first['inputTokens'],
+        if (_first['cacheReadTokens'] != null)
+          'firstCacheReadTokens': _first['cacheReadTokens'],
+        if (_last['inputTokens'] != null)
+          'lastInputTokens': _last['inputTokens'],
+        if (_last['outputTokens'] != null)
+          'lastOutputTokens': _last['outputTokens'],
+        'requests': [
+          for (final item in _requestUsage) Map<String, int>.of(item)
+        ],
+      };
 }
 
 /// The destination and all credential headers come from the server. An SDK
@@ -165,6 +187,16 @@ String _outputKey(String protocol, String model, bool reasoning) =>
         'max_completion_tokens',
       _ => 'max_tokens',
     };
+
+bool _explicitPromptCacheKeyRejection(String responseBody) {
+  final body = responseBody.toLowerCase();
+  if (!body.contains('prompt_cache_key') && !body.contains('prompt cache key'))
+    return false;
+  return RegExp(
+    r'(unknown|unsupported|unrecognized|unexpected|invalid|not allowed|not permitted|forbidden|extra|additional|not support).{0,80}(prompt[_ ]cache[_ ]key)|(prompt[_ ]cache[_ ]key).{0,80}(unknown|unsupported|unrecognized|unexpected|invalid|not allowed|not permitted|forbidden|extra|additional|not support)',
+    caseSensitive: false,
+  ).hasMatch(body);
+}
 
 /// Keep the SDK's conversation, tools and image payloads intact. Only the
 /// confirmed provider's generation settings and task-specific budget differ.
@@ -228,6 +260,7 @@ Future<void> streamModel(
   String? affinity,
   required String systemPrompt,
   required List<Map<String, String>> messages,
+  String? promptCacheKey,
   required void Function(String) onDelta,
   bool stream = true,
   List<({String mime, String data})> images = const [],
@@ -393,10 +426,12 @@ Future<void> streamModel(
   // Never run an unadvertised tool, including one discovered in the very
   // same upstream response. Restrict retries to tools that allow pagination.
   int steps = 0;
+  var promptCacheKeyRejected = false;
   while (true) {
     final available = tools.entries
         .where((t) => steps < 12 && (visited[t.key] ?? 0) < t.value.maxUses)
-        .toList();
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
     final live = stream && available.isEmpty;
     final declarations = [
       for (final t in available)
@@ -406,6 +441,9 @@ Future<void> streamModel(
           (claude ? 'input_schema' : 'parameters'): t.value.schema,
         }
     ];
+    var sendPromptCacheKey = responses &&
+        !promptCacheKeyRejected &&
+        promptCacheKey?.isNotEmpty == true;
     Map<String, dynamic> envelope() => {
           if (gemini) ...{
             'systemInstruction': {
@@ -428,6 +466,7 @@ Future<void> streamModel(
             if (temperature != null) 'temperature': temperature,
             _outputKey(protocol, model, useEffort): max,
             if (responses) 'instructions': systemPrompt,
+            if (sendPromptCacheKey) 'prompt_cache_key': promptCacheKey,
             if (responses) 'store': false,
             if (claude) 'system': systemPrompt,
             (responses ? 'input' : 'messages'): history,
@@ -510,12 +549,26 @@ Future<void> streamModel(
     final cancel = abort == null
         ? expired.future
         : Future.any<void>([abort, expired.future]);
-    final req = modelRequest(provider, key, live, abort: cancel)
-      ..body = jsonEncode(envelope());
-    final resp = await client.send(req).timeout(timeout, onTimeout: () {
-      expired.complete();
-      throw TimeoutException('No response headers', timeout);
-    });
+    Future<http.StreamedResponse> send() async {
+      final req = modelRequest(provider, key!, live, abort: cancel)
+        ..body = jsonEncode(envelope());
+      return client.send(req).timeout(timeout, onTimeout: () {
+        expired.complete();
+        throw TimeoutException('No response headers', timeout);
+      });
+    }
+
+    var resp = await send();
+    if (sendPromptCacheKey && const [400, 422].contains(resp.statusCode)) {
+      final body = await resp.stream.bytesToString();
+      if (_explicitPromptCacheKeyRejection(body)) {
+        sendPromptCacheKey = false;
+        promptCacheKeyRejected = true;
+        resp = await send();
+      } else {
+        throw const FormatException('Service request failed');
+      }
+    }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       await resp.stream.timeout(timeout).drain<void>();
       throw const FormatException('Service request failed');

@@ -39,18 +39,6 @@
 .anx-chat-menu-panel fieldset {
   min-width: 0;
 }
-.anx-chat-commands {
-  container-type: inline-size;
-}
-@container (max-width: 440px) {
-  .anx-chat-commands .anx-chat-menu > summary {
-    min-width: 2rem;
-    padding-inline: 0.3rem;
-  }
-  .anx-chat-commands .anx-tools-icon {
-    display: none;
-  }
-}
 /* Keep the trigger beside the text, including when a long answer scrolls.
    Keyboard focus always reveals it. Coarse and hybrid pointers need a
    discoverable trigger without first touching or selecting the answer. */

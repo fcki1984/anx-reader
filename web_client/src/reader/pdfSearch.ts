@@ -8,8 +8,8 @@ export function wholeOcr(page?: OcrPage) {
   return page && !page.partial && page.lines.some((line) => line.text.trim()) ? page : undefined;
 }
 
-export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage, preferOcr = false) {
-  const full = wholeOcr(edit) ?? (preferOcr || !native.trim() ? wholeOcr(machine) : undefined);
+export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage) {
+  const full = wholeOcr(edit) ?? wholeOcr(machine);
   const text = full ? ocrText(full) : native;
   return { text, full, search: text, native: !full && !!text.trim() };
 }
@@ -18,18 +18,11 @@ export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage,
 // fetching the other layer when the first one already supplies the page.
 export async function readPdfPage(
   edit: OcrPage | undefined,
-  preferOcr: boolean,
   readNative: () => Promise<string>,
   readMachine: () => Promise<OcrPage | undefined>,
 ) {
-  if (wholeOcr(edit)) return pdfPageLayers('', edit);
-  if (preferOcr) {
-    const machine = await readMachine();
-    if (wholeOcr(machine)) return pdfPageLayers('', undefined, machine, true);
-    return pdfPageLayers(await readNative());
-  }
-  const native = await readNative();
-  return pdfPageLayers(native, undefined, native.trim() ? undefined : await readMachine());
+  const full = wholeOcr(edit) ?? wholeOcr(await readMachine());
+  return full ? pdfPageLayers('', full) : pdfPageLayers(await readNative());
 }
 
 type Hit = { pageNumber: number; snippet: string; snippetOffset: number; matchIndex: number };

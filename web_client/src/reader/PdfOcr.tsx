@@ -3,7 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { PdfRegionAnchor } from './locators';
 import { readPdfText } from './pdfData';
 import { pdfText } from './pdfText';
-import { ocrText, pdfPageLayers } from './pdfSearch';
+import { ocrText, pdfPageLayers, wholeOcr } from './pdfSearch';
 import { PdfReviewDialog } from './PdfReviewDialog';
 import { reviewBatch, reviewSnapshot } from './pdfReview';
 import { useQuery } from '@tanstack/react-query';
@@ -170,10 +170,16 @@ function OcrPagePanel(props: Props & { onReview: () => void; busy: boolean; setB
   const old = readDraft(draft);
   const changed = !!old && old.revision !== saved?.revision;
   const [message, setMessage] = useState('');
+  const entry = batch.pages?.find((row) => row.page === page);
   const source = saved?.data ?? machine;
-  const active = pdfPageLayers(original, saved?.data, machine, batch.preferOcr);
-  const text = old?.text ?? (source?.partial ? ocrText(source) : active.text);
-  const copyLabel = source?.partial ? '局部文字' : old ? '草稿' : '本页文字';
+  const partial = source?.partial || (!saved && entry?.partial);
+  const pending = entry && !entry.partial && !entry.empty && !machine && !wholeOcr(saved?.data);
+  const active = pdfPageLayers(original, saved?.data, entry?.partial || entry?.empty ? undefined : machine);
+  const text = old?.text ?? (partial ? ocrText(source) : pending ? '' : active.text);
+  const copyLabel = old ? '草稿' : partial ? '局部文字' : '本页文字';
+  const label = pending ? '正在读取识别文字…' : active.full
+    ? active.full === saved?.data ? '已校正' : '识别结果'
+    : active.native ? 'PDF 自带文字' : '扫描页';
   const legacy = !!old || !!saved?.hasConflict;
   const context = { ...props, sha: sha ?? '' };
   const permission = (event: { preventDefault: () => void }) => {
@@ -228,8 +234,8 @@ function OcrPagePanel(props: Props & { onReview: () => void; busy: boolean; setB
       <div className="flex items-center gap-2 flex-wrap justify-between">
         <strong>
           第 {page} 页 ·{' '}
-          {saved ? '已校正' : active.native ? 'PDF 自带文字' : machine?.lines.length ? '识别结果' : '扫描页'}
-          {source?.partial ? '（历史局部）' : ''}
+          {label}
+          {partial ? '（另有历史局部）' : ''}
         </strong>
         {!legacy && !saved?.data.partial && (
           <button
@@ -241,29 +247,18 @@ function OcrPagePanel(props: Props & { onReview: () => void; busy: boolean; setB
           </button>
         )}
       </div>
-      {source?.partial && (
+      {partial && (
         <p>
           历史局部只在这里保留，不进入整页正文。{saved ? '请先留存需要的文字，撤销局部校正后可重识整页。' : ''}
         </p>
       )}
-      {!legacy && !saved && active.native && machine && !machine.partial && ocrText(machine).trim() && (
+      {(partial || old) && !pending && active.text.trim() && (
         <details>
-          <summary className="cursor-pointer">查看整页识别文字</summary>
-          <pre className="whitespace-pre-wrap max-h-40 overflow-auto">{ocrText(machine)}</pre>
+          <summary className="cursor-pointer">查看当前正文</summary>
+          <pre className="whitespace-pre-wrap max-h-40 overflow-auto">{active.text}</pre>
         </details>
       )}
-      {machine && !machine.lines.length && <p>本页未识别出文字，可单独重试。</p>}
-      {original.trim() && (batch.pages?.some((p) => !p.partial && !p.empty) || batch.preferOcr) ? (
-        <label className="flex items-center gap-2 min-h-10">
-          <input
-            type="checkbox"
-            checked={batch.preferOcr}
-            disabled={!!batch.progress || busy}
-            onChange={(e) => void batch.setPreference(e.target.checked)}
-          />
-          本书优先使用识别文字
-        </label>
-      ) : null}
+      {machine && !machine.partial && !wholeOcr(machine) && <p>本页未识别出文字，可单独重试。</p>}
       {saved?.hasConflict && (
         <section className="space-y-2">
           <p role="alert">本页有多个版本，选择一个版本后可继续编辑。</p>

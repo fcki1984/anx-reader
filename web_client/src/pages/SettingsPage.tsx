@@ -14,7 +14,7 @@ import { CompanionCatalog } from '../components/CompanionCatalog';
 import { ChatSessionSettings } from '../components/ChatSessionList';
 import { ChatDisplaySettings } from '../components/ChatDisplay';
 import { ArrowLeft } from 'lucide-react';
-import { SemanticIndex } from '../components/SemanticIndex';
+import { IndexManagement } from '../components/IndexManagement';
 import { CustomPalette } from '../components/CustomPalette';
 import { ReaderHelp } from '../components/ReaderHelp';
 import { CloudStoragePanel } from '../components/CloudStoragePanel';
@@ -59,8 +59,6 @@ import {
   Monitor,
   Palette,
   Plus,
-  RefreshCw,
-  Search,
   ShieldOff,
   Smartphone,
   Sparkles,
@@ -151,12 +149,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   const servicesQuery = useQuery({
     queryKey: ['servicesConfig'],
     queryFn: () => api.getServicesConfig(),
-  });
-  const searchStatusQuery = useQuery({
-    queryKey: ['searchStatus'],
-    queryFn: () => api.getSearchStatus(),
-    refetchInterval: (q) => (q.state.data?.indexing ? 1000 : false),
-    enabled: section === 'index',
   });
   // Secret fields are write-only. Pin the version the reader was editing.
   // SSE/refocus must never replace a half-entered key or rebase it onto a
@@ -320,20 +312,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
       void queryClient.invalidateQueries({ queryKey: ['cloudStorage'] });
     },
     onError: () => setServiceNotice('暂时无法清除译文缓存，请重试。'),
-  });
-
-  const reindexMut = useMutation({
-    mutationFn: () => api.reindexSearch(true),
-    onMutate: () => {
-      queryClient.setQueryData(['searchStatus'], { ...searchStatusQuery.data, indexing: true });
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['searchStatus'] });
-      void queryClient.invalidateQueries({ queryKey: ['globalSearch'] });
-    },
-    onSuccess: (res) => {
-      notify(`已索引 ${res.indexedBooks}/${res.totalBooks} 本书，共 ${res.totalPassages} 个正文段落。`);
-    },
   });
 
   const deleteFontMut = useMutation({
@@ -1412,62 +1390,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 </fieldset>
               </>
             )}
-            <div hidden={section !== 'index'} className="space-y-4">
-              {section === 'index' && (
-                <section className="anx-panel p-5">
-                  <SemanticIndex />
-                </section>
-              )}
-              <section className="anx-panel space-y-3 p-5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 font-semibold text-[16px]">
-                    <Search size={18} style={{ color: 'var(--anx-primary)' }} />
-                    全库关键词索引
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="settings-reindex-btn"
-                    disabled={reindexMut.isPending || searchStatusQuery.data?.indexing}
-                    onClick={() => reindexMut.mutate()}
-                    className="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium"
-                    style={{
-                      borderColor: 'var(--anx-outline-variant)',
-                      backgroundColor: 'var(--anx-surface)',
-                    }}
-                  >
-                    <RefreshCw size={13} className={reindexMut.isPending ? 'animate-spin' : ''} />
-                    {reindexMut.isPending ? '正在建索引…' : '重建全库索引'}
-                  </button>
-                </div>
-                <div
-                  className="rounded-xl p-3.5 text-[13px]"
-                  style={{ backgroundColor: 'var(--anx-surface)' }}
-                >
-                  <div>
-                    {(searchStatusQuery.isError ||
-                      reindexMut.isError ||
-                      searchStatusQuery.data?.indexError) && (
-                      <p role="alert">未能更新索引状态，请检查云库连接后重试。</p>
-                    )}
-                    {!!searchStatusQuery.data?.limitedBooks && (
-                      <p>{searchStatusQuery.data.limitedBooks} 本达到提取上限，可能只包含部分正文。</p>
-                    )}
-                    {!!searchStatusQuery.data?.failedBooks && (
-                      <p>{searchStatusQuery.data.failedBooks} 本未提取到正文，请检查原件和文字层。</p>
-                    )}
-                    {searchStatusQuery.data?.indexing ? '正在整理正文' : '已索引书籍'}：
-                    <strong>{searchStatusQuery.data?.indexedBooks ?? 0}</strong> /{' '}
-                    {searchStatusQuery.data?.totalBooks ?? 0} 本
-                  </div>
-                  <div className="mt-1">
-                    全文检索段落总数：<strong>{searchStatusQuery.data?.totalPassages ?? 0}</strong> 段
-                  </div>
-                  <div className="mt-1.5 text-[12px] opacity-65">
-                    按 <kbd className="rounded border px-1">Ctrl+K</kbd> 随时唤起全库检索。
-                  </div>
-                </div>
-              </section>
-            </div>
+            {section === 'index' && <IndexManagement />}
 
             <section hidden={section !== 'reading'} className="anx-panel p-5">
               {deleteFontMut.isError && <p role="alert">未能移除字体，请检查是否仍在使用。</p>}

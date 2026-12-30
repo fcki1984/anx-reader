@@ -58,7 +58,6 @@ class NoteLookup {
 
   /// Keep the relevance-ranked short answer path for a typed question.
   Future<List<Document>> related(FtsSearchService fts, String query) async {
-    await fts.syncMetadataIndex();
     _active();
     final hits = fts.search(
         query: query,

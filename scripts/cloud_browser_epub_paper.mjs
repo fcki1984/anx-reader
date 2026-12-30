@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 
 export async function checkPaper({ page, login, book, values, writes, images, out, submit }) {
   const appearance = (edits) => submit('preferences/appearance', JSON.stringify(edits), 'PATCH');
@@ -28,16 +29,22 @@ export async function checkPaper({ page, login, book, values, writes, images, ou
     return (await requestJson('/api/preferences/values/reading')).values;
   });
   const open = async (scheme, width) => {
+    page.on('response', r => {
+      if (r.url().includes('/reader-paper/')) images.push([new URL(r.url()).pathname, r.status()]);
+    });
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     await page.goto(book);
     await page.waitForFunction(() => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi);
-    const handle = page.locator('[data-epub-main] .reader-toolbar-handle');
-    if (await handle.getAttribute('aria-pressed') !== 'true') await handle.click();
+    await revealReaderToolbar(page);
   };
   const button = name => page.getByRole('button', { name, exact: true });
   const title = title => page.getByTitle(title, { exact: true });
-  const choose = page => page.getByLabel('纸张背景', { exact: true });
+  const toolbar = async name => {
+    await revealReaderToolbar(page);
+    await title(name).click();
+  };
+  const choose = () => page.getByLabel('纸张背景', { exact: true });
   const change = async action => {
     const saved = page.waitForResponse(r => r.url().endsWith('/api/preferences/reading') &&
       r.request().method() === 'PATCH');
@@ -92,6 +99,7 @@ export async function checkPaper({ page, login, book, values, writes, images, ou
             frame.surface === rgb(bg) && frame.ink === rgb(fg) && frame.texture === texture &&
             frame.image === (texture !== 'none') && frame.position && (!original || frame.original) &&
             (spread === undefined || (frame.spread === spread && frame.gutter === spread)))) {
+        if (texture !== 'none') await imageLoaded(texture);
         console.log('PASS', label, JSON.stringify(last));
         return last;
       }
@@ -99,51 +107,66 @@ export async function checkPaper({ page, login, book, values, writes, images, ou
     }
     throw Error(label + ' ' + JSON.stringify(last));
   };
+  const menus = async () => {
+    await revealReaderToolbar(page);
+    assert.equal((await state()).menu, true);
+    await revealReaderToolbar(page, 1);
+    assert.equal((await state()).sideMenu, true);
+  };
   await open('light', 1920);
-  const old = await check('legacy uploaded image', { app: '#EFF2FB', texture: 'bg1.jpg', spread: true });
-  assert.equal(old.menu, true);
+  await check('legacy uploaded image', { app: '#EFF2FB', texture: 'bg1.jpg', spread: true });
   assert.deepEqual(writes, []);
-  await imageLoaded('bg1.jpg');
   await shot('legacy-upload');
-  await title('排版与主题').click();
-  await change(() => button('跟随主题').click());
-  await check('explicit theme removes the opaque image and paints the spread', { app: '#EFF2FB', spread: true });
-  assert.equal(await choose(page).inputValue(), '');
-  assert.deepEqual(JSON.parse((await read()).bgimg), { ...image, enabled: false });
+  await toolbar('排版与主题');
+  const before = await read();
+  await change(() => button('跟随外观').click());
+  await check('one click applies appearance paper, ink and artwork to the spread', {
+    app: '#EFF2FB', texture: 'paper_indigo.jpg', spread: true,
+  });
+  assert.equal(await button('跟随外观').getAttribute('aria-pressed'), 'true');
+  assert.equal(await choose().inputValue(), 'appearance');
+  assert.equal(await page.getByLabel('日夜用纸').count(), 0);
+  assert.deepEqual(await read(), { ...before, followReadingAppearance: true });
   await button('关闭排版').click();
   await shot('light-spread');
-  await title('并排阅读').click();
+  await toolbar('并排阅读');
   await page.getByRole('button', { name: /对照本书/ }).click();
-  await check('paired light', { app: '#EFF2FB', count: 2, spread: false });
-  const second = page.locator('[aria-label="参考阅读"] .reader-toolbar-handle');
-  if (await second.getAttribute('aria-pressed') !== 'true') await second.click();
+  const day = { app: '#EFF2FB', texture: 'paper_indigo.jpg' };
+  const night = { app: '#151E30', texture: 'paper_indigo_night.jpg' };
+  await check('paired light', { ...day, count: 2, spread: false });
   await page.evaluate(() => document.querySelectorAll('iframe').forEach(frame => { frame.contentWindow.__paperVisit = true; }));
   const pair = { count: 2, spread: false, original: true };
   const positions = (await state()).frames.map(f => f.position);
   await page.emulateMedia({ colorScheme: 'dark' });
-  await check('paired system night', { ...pair, app: '#151E30' });
+  await check('paired system night', { ...pair, ...night });
+  await appearance({ themeMode: 'light' });
+  await check('app light overrides a dark browser', { ...pair, ...day });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await appearance({ themeMode: 'dark' });
+  await check('app dark overrides a light browser', { ...pair, ...night });
+  await menus();
+  await shot('paired-night');
   await appearance({ trueDarkMode: true });
-  const black = await check('paired true dark', { ...pair, app: '#000000' });
-  assert.equal(black.menu, true);
-  assert.equal(black.sideMenu, true);
+  await check('paired true dark', { ...pair, app: '#000000' });
+  await menus();
   await shot('paired-black');
   await appearance({ themeColor: 0xff214265 });
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--anx-ink').trim().toLowerCase() === '#e1e2e8');
   await check('custom seed in true dark', { ...pair, app: '#000000' });
   await appearance({ eInkMode: true });
-  const mono = await check('paired e-ink', { ...pair, app: '#FFFFFF', ink: '#000000' });
-  assert.equal(mono.menu, true);
-  assert.equal(mono.sideMenu, true);
+  await check('paired e-ink', { ...pair, app: '#FFFFFF', ink: '#000000' });
+  await menus();
   await shot('paired-eink');
   await appearance({ eInkMode: false, trueDarkMode: false, themeColor: 0xff934330 });
-  await check('paired palette change', { ...pair, app: '#2B1C19' });
+  const clay = { app: '#2B1C19', texture: 'paper_clay_night.jpg' };
+  await check('paired palette change after e-ink', { ...pair, ...clay });
   assert.deepEqual((await state()).frames.map(f => f.position), positions);
-  assert.equal(writes.length, 1, 'no save on system or app style changes');
-  await title('排版与主题').click();
+  assert.deepEqual(writes, [['followReadingAppearance']], 'no reading save on app style changes');
+  await toolbar('排版与主题');
   await change(() => button('护眼米黄').click());
   const fixed = { paper: '#F5ECD7', ink: '#433422' };
   await check('paired fixed color', { ...pair, ...fixed });
-  await page.emulateMedia({ colorScheme: 'light' });
+  await appearance({ themeMode: 'system' });
   await check('fixed remains through day', { ...pair, ...fixed, app: '#FAEEE5' });
   await shot('paired-fixed');
   await page.context().close();
@@ -151,36 +174,48 @@ export async function checkPaper({ page, login, book, values, writes, images, ou
   page = await login();
   await open('dark', 390);
   await check('fresh mobile profile restores fixed color', { ...fixed, app: '#2B1C19' });
-  await title('排版与主题').click();
+  await toolbar('排版与主题');
   await change(() => button('恢复上次背景').click());
   await check('restore previous night upload', { ...fixed, texture: 'bg2.jpg' });
   assert.deepEqual(JSON.parse((await read()).bgimg), { ...image, enabled: true });
-  assert.equal(await choose(page).evaluate(el => el.selectedOptions[0].textContent), '夜间 bg2.jpg · 日间 bg1.jpg');
-  await imageLoaded('bg2.jpg');
+  assert.equal(await choose().evaluate(el => el.selectedOptions[0].textContent), '夜间 bg2.jpg · 日间 bg1.jpg');
   await shot('night-upload');
   await change(() => button('纯黑').click());
   await check('fixed black removes texture', { paper: '#000000', ink: '#FEFFEB' });
-  await change(() => button('跟随主题').click());
-  await change(() => choose(page).selectOption('assets:paper_amber.jpg'));
-  await check('explicit amber night texture', { app: '#2B1C19', texture: 'paper_amber_night.jpg' });
+  await change(() => button('跟随外观').click());
+  await check('mobile follows the selected appearance', clay);
+  await change(() => choose().selectOption('assets:paper_amber.jpg'));
+  const amberNight = { paper: '#292114', ink: '#F0E2C3', texture: 'paper_amber_night.jpg' };
+  const amberDay = { paper: '#F9F0D7', ink: '#523B1B', texture: 'paper_amber.jpg' };
+  await check('manual amber night texture and matched ink', { app: '#2B1C19', ...amberNight });
+  assert.equal(await button('跟随外观').getAttribute('aria-pressed'), 'false');
+  await change(() => button('护眼米黄').click());
+  await check('solid color replaces the paired texture', fixed);
+  await change(() => choose().selectOption('assets:paper_amber.jpg'));
+  await check('reselecting amber also restores its own ink and night version', { app: '#2B1C19', ...amberNight });
+  await shot('manual-pair');
   await page.emulateMedia({ colorScheme: 'light' });
-  await check('explicit amber day texture', { app: '#FAEEE5', texture: 'paper_amber.jpg' });
-  await change(() => button('跟随主题').click());
-  await check('switch back to plain paper', { app: '#FAEEE5' });
-  await shot('mobile-plain');
+  await check('manual amber day texture and matched ink', { app: '#FAEEE5', ...amberDay });
+  await change(() => page.getByLabel('日夜用纸').selectOption('day'));
+  const manual = await read();
+  await change(() => button('跟随外观').click());
+  await check('switch back to the full appearance', { app: '#FAEEE5', texture: 'paper_clay.jpg' });
+  assert.deepEqual(await read(), { ...manual, followReadingAppearance: true });
+  await shot('mobile-follow');
   await page.setViewportSize({ width: 320, height: 680 });
-  for (const control of [button('跟随主题'), button('纯黑'), choose(page), title('上传背景'), button('恢复上次背景')]) {
+  for (const control of [button('跟随外观'), button('纯黑'), choose(), title('上传背景'), button('恢复上次背景')]) {
     const rect = await control.boundingBox();
     assert(rect && rect.x >= 0 && rect.x + rect.width <= 320 && rect.y >= 0 && rect.y + rect.height <= 680,
       'Paper control outside the narrow viewport: ' + control + ' ' + JSON.stringify(rect));
   }
-  await shot('narrow-plain');
+  await shot('narrow-follow');
   await page.context().close();
   page = await login();
   await open('dark', 1920);
-  await check('new desktop follows theme with texture off', { app: '#2B1C19', spread: true });
-  await title('排版与主题').click();
+  await check('new desktop follows the full appearance', { ...clay, spread: true });
+  await toolbar('排版与主题');
   await change(() => button('恢复上次背景').click());
-  await check('new desktop can restore remembered amber night texture', { app: '#2B1C19', texture: 'paper_amber_night.jpg' });
+  await check('fresh profile restores manual amber fixed to day in a dark app', { app: '#2B1C19', ...amberDay });
+  assert.deepEqual(await read(), manual);
   await page.context().close();
 }

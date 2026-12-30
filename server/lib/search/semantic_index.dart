@@ -44,7 +44,8 @@ typedef SemanticHit = ({
 /// Disposable cache only. Not a sync table, backup payload or a client vector archive.
 /// Read eligibility comes from the live library, never the contents of this file.
 class SemanticIndex {
-  SemanticIndex(this.db, this.blobs, this.prepareBook);
+  SemanticIndex(this.db, this.blobs, this.prepareBook, this.keywordBusy);
+  final bool Function() keywordBusy;
   final CloudDatabase db;
   final BlobStore blobs;
   final Future<int> Function(String) prepareBook;
@@ -66,6 +67,8 @@ class SemanticIndex {
     return size != null && batchSizes.contains(size) ? size : 4;
   }
 
+  bool get paused => _pause;
+  bool get hasErrors => _error != null || _failed > 0;
   bool get running => _task != null;
   Future<void> get idle => _task ?? Future.value();
 
@@ -155,6 +158,28 @@ class SemanticIndex {
     };
   }
 
+  // Always recheck the published edition when building. An empty or
+  // truncated PDF is not ready to embed until the reader changes its text.
+  Map<String, String> pending(SemanticModel model) {
+    final ready = _ready(model, null);
+    final empty = db.db.select('''
+      SELECT b.book_key FROM books b JOIN fts_current s ON s.book_key=b.book_key
+      WHERE lower(b.format)='pdf' AND (s.passage_count=0 OR s.limited!=0)
+    ''').map((r) => r['book_key']).toSet();
+    return {
+      for (final s in _sources(null))
+        if (!empty.contains(s.book) && !ready.containsKey(_id(s, model)))
+          s.book: s.sha
+    };
+  }
+
+  // A removed source or a PDF with no usable text is not a successful build.
+  int countReady(SemanticModel model, Map<String, String> selection) =>
+      _ready(model, null)
+          .values
+          .where((s) => selection[s.book] == s.sha)
+          .length;
+
   // Drop only the derived copies. Deletion in the main database takes
   // effect immediately even before the ordinary metadata sweep reaches it.
   void discardDeletedBook(String book) {
@@ -186,16 +211,23 @@ class SemanticIndex {
     final items = <Map<String, Object>>[];
     for (final m in SemanticModel.values) {
       var done = 0, total = 0, complete = 0, stored = 0;
+      final states = {for (final s in sources) s.book: 'missing'};
       if (_opened || File(_path).existsSync()) {
         final valid = {
           for (final s in sources)
             if (_valid(s)) _id(s, m)
         };
         for (final r in _cache.select(
-            "SELECT id,done,total FROM editions WHERE model=? ${book == null ? '' : 'AND book=?'}",
+            "SELECT id,book,done,total FROM editions WHERE model=? ${book == null ? '' : 'AND book=?'}",
             [m.key, if (book != null) book])) {
           stored += r['done'] as int;
-          if (!valid.contains(r['id'])) continue;
+          final id = r['book'] as String;
+          if (!valid.contains(r['id'])) {
+            if (states.containsKey(id)) states[id] = 'stale';
+            continue;
+          }
+          states[id] =
+              r['done'] == r['total'] && r['total'] > 0 ? 'current' : 'partial';
           done += r['done'] as int;
           total += r['total'] as int;
           if (r['done'] == r['total'] && r['total'] > 0) complete++;
@@ -215,6 +247,9 @@ class SemanticIndex {
         'downloaded': files.downloaded(m),
         if (files.errors[m] case final message?) 'downloadError': message,
         'readyBooks': complete,
+        'staleBooks': states.values.where((v) => v == 'stale').length,
+        'unindexedBooks': states.values.where((v) => v == 'missing').length,
+        'partialBooks': states.values.where((v) => v == 'partial').length,
         'done': done,
         'total': total,
         'stored': stored
@@ -321,6 +356,9 @@ class SemanticIndex {
     }
     if (m == null || m != selected || !{'build', 'rebuild'}.contains(action))
       throw const SemanticUnavailable('请选择可用的模型。');
+    // The local model check above yields. A keyword job can start while
+    // the model files are being checked.
+    if (keywordBusy()) throw const SemanticUnavailable('请等待当前关键词索引完成。');
     final sources = _sources(book);
     if (selection != null) {
       sources.removeWhere((s) => selection[s.book] != s.sha);
@@ -451,6 +489,40 @@ class SemanticIndex {
     return chunks;
   }
 
+  /// Follow the unique range CFI from this book's completed EPUB edition.
+  /// Read existing text only. No encoder or extraction is needed.
+  SemanticHit? adjacentEpub(
+      String book, String model, String locator, int direction) {
+    final m = selected;
+    if (_closed || m == null || m.key != model || direction.abs() != 1) {
+      return null;
+    }
+    final edition = _ready(m, book).entries.firstOrNull;
+    if (edition == null || edition.value.format != 'epub') return null;
+    final anchors = _cache.select(
+        'SELECT n FROM segments WHERE id=? AND locator=? LIMIT 2',
+        [edition.key, locator]);
+    if (anchors.length != 1) return null;
+    final n = (anchors.single['n'] as int) + direction;
+    final row = _cache.select(
+        'SELECT chapter,locator,body FROM segments WHERE id=? AND n=?',
+        [edition.key, n]).firstOrNull;
+    if (row == null) return null;
+    final source = edition.value;
+    return (
+      id: edition.key,
+      n: n,
+      book: book,
+      sha: source.sha,
+      title: source.title,
+      format: source.format,
+      chapter: row['chapter'] as String,
+      locator: row['locator'] as String,
+      text: row['body'] as String,
+      score: 0.0
+    );
+  }
+
   Future<List<SemanticHit>> search(String query, String key,
       {String? book, int limit = 20, Future<void>? abort}) async {
     final epoch = _epoch;
@@ -462,7 +534,9 @@ class SemanticIndex {
         epoch != _epoch)
       throw const SemanticUnavailable('模型已变化或不可用，请检查设置或改用关键词。');
     final eligible = _ready(m, book);
-    if (eligible.isEmpty) throw const SemanticUnavailable('请先建立当前模型的语义索引。');
+    if (eligible.isEmpty) {
+      throw const SemanticUnavailable('当前范围没有可用的语义索引。可在索引管理中更新，或打开原书直接查找。');
+    }
     final probe = (await (_encoder ??= files.worker(m))
             .encode([query], query: true, abort: abort))
         .single;

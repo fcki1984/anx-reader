@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_sync_core/anx_sync_core.dart';
@@ -19,19 +18,7 @@ import '../storage/pdf_tools.dart';
 import 'api_helpers.dart';
 
 class PdfRoutes {
-  PdfRoutes(
-      this.db, this.blobStore, this.configStore, this.events, this.refreshPdf);
-  final void Function(String) refreshPdf;
-  final _pendingRefresh = <String, Timer>{};
-
-  void _refresh(String key, {bool later = false}) {
-    _pendingRefresh.remove(key)?.cancel();
-    if (!later) return refreshPdf(key);
-    // Unmounting the reader after a page should also flush a partial job.
-    _pendingRefresh[key] =
-        Timer(const Duration(seconds: 3), () => _refresh(key));
-  }
-
+  PdfRoutes(this.db, this.blobStore, this.configStore, this.events);
   final CloudServicesConfigStore configStore;
   final CloudEventBus events;
   final CloudDatabase db;
@@ -161,7 +148,6 @@ class PdfRoutes {
           }
         ],
         timestampMs: DateTime.now().millisecondsSinceEpoch));
-    _refresh(decodePathParam(raw));
     return jsonOk({'ok': true, 'seq': seq});
   }
 
@@ -214,7 +200,6 @@ class PdfRoutes {
         return work.draft(page, body);
       });
       if (result['seq'] != null) {
-        _refresh(store.key);
         events.publish(CloudSyncEvent(
           seq: result['seq'] as int,
           sourceDevice: owner.deviceId,
@@ -322,19 +307,15 @@ class PdfRoutes {
           }
           return store.clear(revision, page as int?);
         }
-        if (body.containsKey('preferOcr')) {
-          if (body['preferOcr'] is! bool || body.length != 2)
-            throw const FormatException();
-          return store.preference(revision, body['preferOcr'] as bool);
+        if (body.length != 2 || !body.containsKey('job')) {
+          throw const FormatException();
         }
-        if (!body.containsKey('job')) throw const FormatException();
         final job = body['job'];
-        return store.plan(
-            revision, job == null ? null : PdfRecognition.validateJob(job));
+        if (job != null && job is! Map<String, dynamic>) {
+          throw const FormatException();
+        }
+        return store.plan(revision, job as Map<String, dynamic>?);
       });
-      if (body['job'] == null || (body['job'] as Map)['failed'] == true) {
-        _refresh(store.key);
-      }
       _emitRecognition(req, store.key);
       return jsonOk(result);
     } on OcrChanged {
@@ -532,13 +513,10 @@ class PdfRoutes {
       return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
     _recognizing = true;
     _activeOcrBook = store.key;
-    var committed = false;
     Future<Response> finish(List<Map<String, dynamic>> lines) async {
       try {
         final result =
             await db.writeTxn(() => store.finish(revision!, page, lines, area));
-        committed = true;
-        _refresh(store.key, later: (result['work'] as Map)['job'] != null);
         _emitRecognition(request, store.key);
         return jsonOk(result);
       } on OcrChanged {
@@ -554,7 +532,6 @@ class PdfRoutes {
         final job = store.checkPage(
             revision, page, requestedEngine, requestedScope, area);
         if (store.skipPage(page, job)) return await finish([]);
-        _pendingRefresh.remove(store.key)?.cancel();
       }
       final rapidThreads = rapid ? configStore.rapidOcrThreads : 1;
       final lines = await PdfTools.recognize(path, page, area,
@@ -606,7 +583,6 @@ class PdfRoutes {
         return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
       return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
     } finally {
-      if (revision != null && !committed) _refresh(store.key);
       _recognizing = false;
       _activeOcrBook = null;
     }

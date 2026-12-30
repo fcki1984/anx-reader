@@ -262,4 +262,159 @@ void main() {
     expect(called, false);
     expect(receipts, isEmpty);
   });
+
+  test('twelve Responses turns keep one cache key and report each tool request',
+      () async {
+    final keys = <String?>[];
+    final toolNames = <List<String>>[];
+    var requestNo = 0;
+    final client = MockClient((request) async {
+      final data = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+      requestNo++;
+      keys.add(data['prompt_cache_key'] as String?);
+      expect(data['store'], false);
+      final declared = [
+        for (final item in (data['tools'] as List? ?? const []))
+          item['name'] as String
+      ];
+      if (declared.isNotEmpty) toolNames.add(declared);
+      final turn = (requestNo + 1) ~/ 2;
+      final input = 1000 + turn * 20 + requestNo % 2;
+      final usage = {
+        'input_tokens': input,
+        'input_tokens_details': {'cached_tokens': turn == 1 ? 0 : input - 100},
+        'output_tokens': 10,
+      };
+      if (requestNo.isOdd) {
+        return http.Response(
+            jsonEncode({
+              'usage': usage,
+              'output': [
+                {
+                  'type': 'function_call',
+                  'call_id': 'call-$turn',
+                  'name': 'lookup',
+                  'arguments': '{"query":"fixture $turn"}',
+                },
+                {
+                  'type': 'function_call',
+                  'call_id': 'call-unused-$turn',
+                  'name': 'z_tool',
+                  'arguments': '{"query":"fixture $turn"}',
+                },
+              ],
+            }),
+            200);
+      }
+      return http.Response(
+          jsonEncode({
+            'usage': usage,
+            'output': [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': 'answer $turn'}
+                ],
+              }
+            ],
+          }),
+          200);
+    });
+    final history = <Map<String, String>>[];
+    for (var turn = 1; turn <= 12; turn++) {
+      history.add({'role': 'user', 'content': 'question $turn'});
+      final usage = ModelUsage();
+      final answer = StringBuffer();
+      await streamModel(
+        client,
+        provider: {
+          'model': 'test',
+          'baseUrl': 'http://localhost/v1',
+          'protocol': 'responses'
+        },
+        promptCacheKey: 'anx-stable-library-session-fixture',
+        systemPrompt: 'stable role and custom instructions',
+        messages: history,
+        stream: false,
+        usage: usage,
+        onDelta: answer.write,
+        tools: {
+          'z_tool': ReaderTool('second fixture search', 'query',
+              (query) async => {'result': query}),
+          'lookup': ReaderTool(
+              'search fixture', 'query', (query) async => {'result': query}),
+        },
+      );
+      expect(answer.toString(), 'answer $turn');
+      expect(usage.totals['requestCount'], 2);
+      expect((usage.totals['requests'] as List).length, 2);
+      expect(usage.totals['firstInputTokens'], 1000 + turn * 20 + 1);
+      expect(usage.totals['lastInputTokens'], 1000 + turn * 20);
+      expect(usage.totals['firstCacheReadTokens'],
+          turn == 1 ? 0 : 1000 + turn * 20 + 1 - 100);
+      expect(usage.totals['lastOutputTokens'], 10);
+      history.add({'role': 'assistant', 'content': answer.toString()});
+    }
+    expect(requestNo, 24);
+    expect(keys, everyElement('anx-stable-library-session-fixture'));
+    expect(toolNames, everyElement(['lookup', 'z_tool']));
+  });
+
+  test('retries once only after explicit prompt_cache_key rejection', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      final data = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+      if (requests == 1) {
+        expect(data['prompt_cache_key'], 'anx-fixture');
+        return http.Response(
+            '{"error":{"message":"Unknown parameter: prompt_cache_key"}}', 400);
+      }
+      expect(data.containsKey('prompt_cache_key'), false);
+      expect(data['store'], false);
+      return http.Response(
+          '{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}',
+          200);
+    });
+    final text = StringBuffer();
+    await streamModel(
+      client,
+      provider: {
+        'model': 'test',
+        'baseUrl': 'http://localhost/v1',
+        'protocol': 'responses'
+      },
+      promptCacheKey: 'anx-fixture',
+      systemPrompt: '',
+      messages: messages,
+      stream: false,
+      onDelta: text.write,
+    );
+    expect(text.toString(), 'ok');
+    expect(requests, 2);
+  });
+
+  test('does not retry ordinary provider failures', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return http.Response('{"error":{"message":"upstream unavailable"}}', 500);
+    });
+    await expectLater(
+        streamModel(
+          client,
+          provider: {
+            'model': 'test',
+            'baseUrl': 'http://localhost/v1',
+            'protocol': 'responses'
+          },
+          promptCacheKey: 'anx-fixture',
+          systemPrompt: '',
+          messages: messages,
+          stream: false,
+          onDelta: (_) {},
+        ),
+        throwsFormatException);
+    expect(requests, 1);
+  });
 }

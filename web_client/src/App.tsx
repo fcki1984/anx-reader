@@ -3,22 +3,22 @@ import { Notifications } from './components/Notifications';
 import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, useMatch, useLocation, useNavigationType } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, useMatch, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { CloudOff, LibraryBig } from 'lucide-react';
 import { ApiError } from './api/client';
 import { useCloudLibrary } from './api/useCloudLibrary';
 import { useWebIdentity } from './api/useWebIdentity';
 import { useSyncEvents } from './api/useSyncEvents';
 import { AppShell } from './components/AppShell';
-import { AiPage } from './pages/AiPage';
 import { BookshelfPage } from './pages/BookshelfPage';
 import { LoginPage } from './pages/LoginPage';
-import { NotesPage } from './pages/NotesPage';
 import { ReaderPage } from './pages/ReaderPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { onDemand } from './components/onDemand';
 import { ThemeProvider } from './theme/ThemeContext';
 
+const AiPage = onDemand(() => import('./pages/AiPage').then((m) => m.AiPage), 'AI 对话');
+const NotesPage = onDemand(() => import('./pages/NotesPage').then((m) => m.NotesPage), '笔记');
+const SettingsPage = onDemand(() => import('./pages/SettingsPage').then((m) => m.SettingsPage), '设置');
 const StatisticsPage = onDemand(
   () => import('./pages/StatisticsPage').then((m) => m.StatisticsPage),
   '阅读统计',
@@ -57,6 +57,7 @@ function AuthenticatedApp() {
   const waitingForHost = useNativeCloudHost(me, ready, loading, changed, !!paused);
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
+  const navigate = useNavigate();
   const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
   const { connected: sseConnected } = useSyncEvents({
     enabled: ready,
@@ -117,7 +118,15 @@ function AuthenticatedApp() {
     );
   }
   if (!me) return <LoginPage onLoggedIn={recheck} cookieMissing={cookieMissing} uncertain={uncertain} />;
-  const settings = <SettingsPage onLoggedOut={() => recheck()} />;
+  const settings = (
+    <SettingsPage
+      onLoggedOut={() => recheck()}
+      loadExit={state?.chatReturn ? {
+        label: state.parentTitle === '阅读' ? '返回阅读' : '返回对话',
+        leave: () => navigate(-1),
+      } : undefined}
+    />
+  );
 
   return (
     <ThemeProvider key={me.deviceId}>

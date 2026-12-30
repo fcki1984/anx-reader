@@ -3,7 +3,8 @@ import { ApiError, libraryStorageKey, requestJson } from './client';
 import type { ReadingDataItem } from './types';
 export { modelTargets as memoryModels } from './optionalModels';
 
-export type MemoryData = { text: string; tags: string[] };
+export type MemorySource = { sessionId: string; messageId: string };
+export type MemoryData = { text: string; tags: string[]; sources?: MemorySource[] };
 export type MemoryItem = ReadingDataItem<MemoryData>;
 export type LocalMemory = {
   source?: string;
@@ -15,6 +16,72 @@ export type LocalMemory = {
 export const memoryDefaults = { enabled: false, route: '', rules: '', effort: 'auto' };
 export const memoryEvent = 'anx:personal-memory';
 export const settingsKey = () => libraryStorageKey('auto-memory-v1');
+
+function normalizedMemory(text: string) {
+  return text.toLocaleLowerCase().normalize('NFKC').replace(/[\p{P}\p{S}\s]+/gu, '');
+}
+
+function memoryFeatures(text: string) {
+  const compact = normalizedMemory(text);
+  const chars = Array.from(compact);
+  const features = new Set<string>();
+  for (let i = 0; i + 1 < chars.length; i++) features.add(chars[i] + chars[i + 1]);
+  const words = text.toLocaleLowerCase().normalize('NFKC').match(/[\p{L}\p{N}]+/gu) ?? [];
+  for (const word of words) if (word.length > 1) features.add('w:' + word);
+  return { compact, features };
+}
+
+// Suggestions are read-only and use simple overlapping text features. They
+// never change either record; the user still reviews and invokes the normal
+// version-checked merge and undo flow.
+export function similarMemoryPairs(items: MemoryItem[]) {
+  const candidates = items.slice(0, 500).filter((item) =>
+    !!item.revision && !item.hasConflict && (item.data.sources?.length ?? 0) > 0,
+  );
+  const all = items.slice(0, 500).filter((item) => !!item.revision && !item.hasConflict);
+  const result: Array<{ automatic: MemoryItem; existing: MemoryItem; score: number }> = [];
+  const seenPairs = new Set<string>();
+  const featureCache = new Map<string, ReturnType<typeof memoryFeatures>>();
+  const features = (item: MemoryItem) => {
+    let value = featureCache.get(item.id);
+    if (!value) {
+      value = memoryFeatures(item.data.text);
+      featureCache.set(item.id, value);
+    }
+    return value;
+  };
+  for (const automatic of candidates) {
+    for (const existing of all) {
+      if (automatic.id === existing.id) continue;
+      const pairKey = [automatic.id, existing.id].sort().join('\u0000');
+      if (seenPairs.has(pairKey)) continue;
+      const a = features(automatic);
+      const b = features(existing);
+      if (Math.min(a.compact.length, b.compact.length) < 8) continue;
+      const smaller = a.compact.length <= b.compact.length ? a.compact : b.compact;
+      const contained = smaller.length >= 12 && (a.compact.includes(b.compact) || b.compact.includes(a.compact));
+      const sharedPhrase = Array.from(
+        { length: Math.max(0, Math.min(16, smaller.length) - 6) },
+        (_, index) => Math.min(16, smaller.length) - index,
+      ).some((length) => {
+        if (length / smaller.length < 0.65) return false;
+        for (let start = 0; start + length <= smaller.length; start++) {
+          if (a.compact.includes(smaller.slice(start, start + length)) &&
+              b.compact.includes(smaller.slice(start, start + length))) return true;
+        }
+        return false;
+      });
+      let common = 0;
+      for (const feature of a.features) if (b.features.has(feature)) common++;
+      const score = contained || sharedPhrase ? 1 : (2 * common) / (a.features.size + b.features.size || 1);
+      if (score >= 0.62) {
+        seenPairs.add(pairKey);
+        result.push({ automatic, existing, score });
+      }
+    }
+  }
+  return result.sort((a, b) => b.score - a.score).slice(0, 10);
+}
 const infoKey = (id: string) => libraryStorageKey('personal-memory-v1.' + id);
 const reportKey = () => libraryStorageKey('personal-memory-report-v1');
 function stored<T>(key: string, initial: T): T {

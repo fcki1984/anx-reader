@@ -6,7 +6,6 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
-import '../search/fts_service.dart';
 import '../services/cloud_services_config.dart';
 import '../services/conversation_codec.dart';
 import '../services/model_transport.dart';
@@ -15,12 +14,11 @@ import 'api_helpers.dart';
 
 /// Explicit reader actions only. No chat tool, implicit model or bulk DELETE.
 class ChatMaintenanceRoutes {
-  ChatMaintenanceRoutes(this.db, this.events, this.fts, this.config,
+  ChatMaintenanceRoutes(this.db, this.events, this.config,
       {required this.isReplying});
   final bool Function(String id) isReplying;
   final CloudDatabase db;
   final CloudEventBus events;
-  final FtsSearchService fts;
   final CloudServicesConfigStore config;
 
   Router get router => Router()
@@ -91,7 +89,7 @@ class ChatMaintenanceRoutes {
         sourceDevice: principal.deviceId,
       );
     });
-    await _notify(req, seq, [
+    _notify(req, seq, [
       for (final id in targets.keys) {'type': 'ai.deleted', 'sessionId': id},
     ]);
     return jsonOk({'count': targets.length});
@@ -223,13 +221,13 @@ class ChatMaintenanceRoutes {
       ]);
       return seq;
     });
-    await _notify(req, seq, [
+    _notify(req, seq, [
       {'type': 'ai.updated', 'sessionId': id}
     ]);
     return jsonOk({'seq': seq});
   }
 
-  Future<void> _notify(Request req, int seq, List<Document> changes) async {
+  void _notify(Request req, int seq, List<Document> changes) {
     final principal = requirePrincipal(req);
     events.publish(CloudSyncEvent(
         seq: seq,
@@ -237,6 +235,5 @@ class ChatMaintenanceRoutes {
         sourceName: principal.deviceName,
         changes: changes,
         timestampMs: DateTime.now().millisecondsSinceEpoch));
-    await fts.syncMetadataIndex();
   }
 }

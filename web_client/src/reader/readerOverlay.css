@@ -88,24 +88,12 @@ aside[data-reader-overlay='sheet'],
   .anx-thought-form > :last-child {
     flex-shrink: 0;
   }
-  .anx-book-chat > form {
-    flex-shrink: 0;
-    padding-block: 6px;
-  }
   .anx-book-chat [data-chat-scroll] {
     min-height: 44px;
   }
-  .anx-book-chat .anx-chat-tools {
-    min-height: 42px;
-    padding-block: 4px;
+  .anx-book-chat:not([data-book-chat-expanded]) .anx-composer .anx-message-input :is(textarea, .anx-message-format) {
+    max-height: min(6lh + 10px, max(70px, 100cqh - 216px));
   }
-  .anx-chat-quote {
-    padding: 5px 8px;
-  }
-  .anx-chat-quote > span {
-    -webkit-line-clamp: 2;
-  }
-  .anx-book-chat .anx-message-input :is(textarea, .anx-message-format),
   .anx-thought-form .anx-message-input :is(textarea, .anx-message-format) {
     max-height: max(70px, 26cqh);
   }
@@ -118,20 +106,23 @@ aside[data-reader-overlay='sheet'],
     padding-block: 4px;
   }
   .anx-thought-quote > :first-child,
-  .anx-chat-quote > span {
+  .anx-book-chat:not([data-book-chat-expanded]) .anx-composer-quote > span {
     -webkit-line-clamp: 1;
   }
   .anx-thought-quote > :nth-child(2) {
     display: none;
   }
-  .anx-book-chat .anx-chat-tools {
-    max-height: 48px;
+  .anx-book-chat:not([data-book-chat-expanded]) > .anx-composer {
+    margin-block: 2px 4px;
+    padding-block: 2px;
+  }
+  .anx-book-chat:not([data-book-chat-expanded]) .anx-composer .anx-message-input {
+    margin-bottom: 0;
   }
   .anx-book-chat [data-chat-scroll] {
     min-height: 28px;
     padding-block: 4px;
   }
-  .anx-book-chat > form,
   .anx-thought-form {
     padding-block: 3px;
   }

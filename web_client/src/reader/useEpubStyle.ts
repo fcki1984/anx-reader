@@ -6,7 +6,7 @@ import { digest, fontId, useFontAssets } from '../theme/fonts';
 export { digest, readerFonts } from '../theme/fonts';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useSharedPreferences } from '../theme/sharedPreferences';
-import { resolveThemeTokens } from '../theme/readerPalette';
+import { appearancePaper, resolveThemeTokens } from '../theme/readerPalette';
 import {
   DEFAULT_READER_STYLE,
   safeCss,
@@ -59,6 +59,8 @@ export async function cloudStyle(
   images: string[],
 ): Promise<Partial<ReaderStyleConfig>> {
   const part: Fields = {};
+  if (typeof values.followReadingAppearance === 'boolean')
+    part.followReadingAppearance = values.followReadingAppearance;
   const style = parse(values.readStyle);
   for (const [k, [min, max]] of Object.entries(dimensions)) {
     const raw = style[k === 'textIndent' ? 'indent' : k];
@@ -127,6 +129,7 @@ export async function stylePatch(
   ink: string,
 ): Promise<Fields> {
   const result: Fields = {};
+  if ('followReadingAppearance' in edits) result.followReadingAppearance = cfg.followReadingAppearance;
   const dims = parse(values.readStyle);
   for (const key of Object.keys(dimensions) as (keyof typeof dimensions)[])
     if (key in edits) {
@@ -234,8 +237,9 @@ export function useEpubStyle() {
   useEffect(() => {
     if (!ready) return;
     let live = true;
+    const saved = JSON.parse(snapshot);
     void cloudStyle(
-      JSON.parse(snapshot),
+      saved,
       fontOptions.map((f) => f.name),
       images.data?.items.map((f) => f.name) ?? [],
     ).then((part) => {
@@ -243,6 +247,16 @@ export function useEpubStyle() {
       // A remote reset must clear the old fields too. Never upload a missing
       // font, a system fallback, or a stale snapshot as a user selection.
       const next = { ...DEFAULT_READER_STYLE, ...part, ...pending.current };
+      // In 2.1.6 a visible image or a pinned day/night pair took precedence
+      // over the 'app' color source. Check the original reference even while
+      // this browser is still loading its asset list. Never migrate on read.
+      const bg = parse(saved.bgimg);
+      const hasImage = bg.type && bg.type !== 'none' && bg.enabled !== false;
+      next.followReadingAppearance ??= !hasImage && (
+        next.paper === 'app'
+          ? next.autoAdjustReadingTheme || !next.selectedMode
+          : !next.paper && !next.customPaperColor && !next.autoAdjustReadingTheme && !next.selectedMode
+      );
       last.current = next;
       setBase(next);
       setLoaded(true);
@@ -312,7 +326,7 @@ export function useEpubStyle() {
   const themes = useQuery({
     queryKey: ['themes'],
     queryFn: api.listThemes,
-    enabled: base.autoAdjustReadingTheme && !base.paper,
+    enabled: !base.followReadingAppearance && base.autoAdjustReadingTheme && !base.paper,
   });
   // The sync key is a digest of a theme's colors. It does not encode the
   // source device's day/night order. Only the factory pair is unambiguous.
@@ -325,7 +339,21 @@ export function useEpubStyle() {
     list.some(
       (t) => t.backgroundColor.toLowerCase() === 'ff040404' && t.textColor.toLowerCase() === 'fffeffeb',
     );
+  const appearance = appearancePaper(prefs, tokens.isDark);
   const themed = useMemo(() => {
+    if (base.followReadingAppearance) {
+      return {
+        ...base,
+        customPaperColor: tokens.paper,
+        customInkColor: tokens.ink,
+        bgimg: appearance.image,
+        nightImage: undefined,
+        bgimgEnabled: !!appearance.image,
+        bgimgOpacity: 1,
+        bgimgBlur: 0,
+        bgimgFit: 'cover' as const,
+      };
+    }
     const night = base.autoAdjustReadingTheme ? tokens.isDark : base.selectedMode === 'night';
     // A user-selected manual day/night pair is separate from the live app
     // theme. Following the app includes pure black and custom seed colors.
@@ -343,7 +371,7 @@ export function useEpubStyle() {
         customInkColor: night ? '#FEFFEB' : '#343434',
       };
     return base;
-  }, [base, prefs.paletteId, tokens.isDark, tokens.paper, tokens.ink, factoryPair]);
+  }, [base, appearance.image, prefs.paletteId, tokens.isDark, tokens.paper, tokens.ink, factoryPair]);
   // Resolve the version from the library's asset list, never a saved URL.
   const cfg = useMemo(
     () => ({
@@ -355,9 +383,11 @@ export function useEpubStyle() {
   );
   return {
     cfg,
+    manual: base,
+    appearance,
     backgroundEdit,
     conflicts,
-    unknownPair: !base.paper && base.autoAdjustReadingTheme && !factoryPair,
+    unknownPair: !base.followReadingAppearance && !base.paper && base.autoAdjustReadingTheme && !factoryPair,
     change,
     fontOptions,
     fontError: fonts.isError,

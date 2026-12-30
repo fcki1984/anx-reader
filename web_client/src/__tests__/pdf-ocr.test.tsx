@@ -67,7 +67,7 @@ function Reader({ sha, edits, show }: { sha: string; edits?: Map<number, unknown
       total={5}
       batch={batch}
       allowCopy={false}
-      original=""
+      original="PDF 旧原文"
       machine={machine}
       refresh={async () => {}}
       jump={vi.fn()}
@@ -141,6 +141,7 @@ it('validates restored jobs, bounded crops and Unicode comparison ranges', () =>
   const area = region(2, [0.1, 0.2, 0.7, 0.9]);
   const job = { engine: 'rapid', pages: [2], total: 1, area };
   expect(loadJob(JSON.stringify(job), 5)).toEqual(job);
+  expect(loadJob(JSON.stringify({ ...job, preferOcr: false }), 5)).toEqual(job);
   for (const patch of [
     { pages: [3] },
     { pages: [2, 2] },
@@ -350,10 +351,35 @@ it('does not send the page on entry and blocks copying when disallowed',async()=
   expect(button('复制本页文字')).toBeUndefined();
   const field=host.querySelector('textarea')!;
   expect(field.readOnly).toBe(true);
+  expect(field.value).toBe('A🙂甲');
+  expect(host.textContent).not.toContain('本书优先使用识别文字');
   expect(field.dispatchEvent(new Event('copy',{bubbles:true,cancelable:true}))).toBe(false);
   expect(button('对照校正')).toBeDefined();
   expect(fetcher).not.toHaveBeenCalled();
   expect(committed).not.toHaveBeenCalled();
+});
+
+it('keeps unsaved legacy edits out of the active text and the recognition request', async () => {
+  const name = libraryStorageKey('draft.' + JSON.stringify(['pdf-ocr', book.bookKey, 'first', 'sample/1']));
+  cloudState.setItem(name, JSON.stringify({ text: '仅在草稿中的修改' }));
+  await render('first', undefined, true);
+  expect(host.querySelector('textarea')?.value).toBe('仅在草稿中的修改');
+  expect(host.querySelector('details pre')?.textContent).toBe('A🙂甲');
+  expect(host.textContent).not.toContain('本书优先使用识别文字');
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(committed).not.toHaveBeenCalled();
+});
+
+it('resumes a pre-upgrade job without sending its obsolete text-source flag', async () => {
+  const oldJob = { engine: 'rapid', pages: [2], total: 1, preferOcr: false };
+  manifest().job = oldJob;
+  await render();
+  fetcher.mockResolvedValueOnce(response(machine));
+  await act(async () => batch.resume());
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const resumed = vi.mocked(changeJob).mock.calls.at(-1)?.[2];
+  expect(resumed).toMatchObject({ engine: 'rapid', pages: [2] });
+  expect(resumed).not.toHaveProperty('preferOcr');
 });
 
 it('skips cloud drafts for a batch, including a one-page range, until released',async()=>{
@@ -365,7 +391,9 @@ it('skips cloud drafts for a batch, including a one-page range, until released',
   fetcher.mockResolvedValueOnce(response(machine));
   await act(async()=>batch.run([1,2,4],true));
   expect(ask).toHaveBeenCalledWith(expect.stringContaining('本次处理 1 页'));
-  expect(vi.mocked(changeJob).mock.calls.at(-1)?.[2]).toMatchObject({batch:true,preferOcr:true,pages:[4]});
+  const job = vi.mocked(changeJob).mock.calls.at(-1)?.[2];
+  expect(job).toMatchObject({ batch: true, pages: [4] });
+  expect(job).not.toHaveProperty('preferOcr');
 });
 
 it('loads only displayed text, shares in-flight reads and drops cleared or changed revisions', async () => {

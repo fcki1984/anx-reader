@@ -7,6 +7,7 @@ import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/service_vault.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
+import 'package:anx_cloud_server/storage/pdf_corrections.dart';
 import 'package:anx_cloud_server/storage/pdf_recognition.dart';
 import 'package:anx_cloud_server/storage/pdf_review.dart';
 import 'package:crypto/crypto.dart';
@@ -101,7 +102,7 @@ void main() {
     root.deleteSync(recursive: true);
   });
   test(
-      'restore machine text, its reading preference and protected PDF edits together',
+      'restore machine text and protected edits without reviving an obsolete source switch',
       () async {
     final bytes = pdfFixture();
     final added = await BookImporter(app.db, app.blobStore, app.comics)
@@ -141,7 +142,10 @@ void main() {
     try {
       final restored = PdfRecognition(recovered.db, key, hash);
       expect(restored.current, isTrue);
-      expect(restored.state()['preferOcr'], isTrue);
+      expect(restored.state().containsKey('preferOcr'), isFalse);
+      final restoredText = PdfReadingText.read(
+          recovered.db, key, hash, recovered.db.getBook(key)!.record.fileMd5);
+      expect(restoredText.page(2, '原生文字'), '校对前');
       expect(restored.read(2)!['lines'][0]['text'], '校对前');
       expect(PdfReview(restored).read(2), draft);
       expect(restored.manifest()['protectedPages'], [2]);

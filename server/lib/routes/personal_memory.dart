@@ -43,9 +43,37 @@ Future<Response> changeMemories(
                 (current.deleted && row['data'] == null)) {
           throw const _MemoryChanged();
         }
-        final encoded = row['data'] == null
+        Map<String, dynamic>? payload;
+        if (row['data'] != null) {
+          if (row['data'] is! Map) throw const FormatException();
+          payload = Map<String, dynamic>.from(row['data'] as Map);
+          // Older clients may edit an automatically sourced memory without
+          // knowing this field. Keep its cloud provenance unless the record is
+          // being deleted or restored from an explicit undo receipt.
+          if (!payload.containsKey('sources') && current?.visible != null) {
+            final previous = jsonDecode(current!.visible!);
+            if (previous is Map && previous['sources'] is List) {
+              payload['sources'] = previous['sources'];
+            }
+          }
+          final sources = payload['sources'];
+          if (sources != null &&
+              (sources is! List ||
+                  sources.length > 20 ||
+                  sources.any((source) =>
+                      source is! Map ||
+                      source['sessionId'] is! String ||
+                      (source['sessionId'] as String).isEmpty ||
+                      (source['sessionId'] as String).length > 200 ||
+                      source['messageId'] is! String ||
+                      (source['messageId'] as String).isEmpty ||
+                      (source['messageId'] as String).length > 200))) {
+            throw const FormatException();
+          }
+        }
+        final encoded = payload == null
             ? null
-            : ReadingRecord.fromWeb('memories', id, jsonEncode(row['data']));
+            : ReadingRecord.fromWeb('memories', id, jsonEncode(payload));
         final stamp = db.nextServerHlc(
             nodeId: principal.deviceId, observe: current?.primary);
         final next = current == null

@@ -43,24 +43,9 @@
    The book and its sidebar each own their controls, including split chat. */
 .anx-pdf-book {
   --pdf-bar-height: calc(56px + env(safe-area-inset-top));
-  --reader-toolbar-height: var(--pdf-bar-height);
-  --pdf-handle: 20px;
 }
 .anx-pdf-book[data-pdf-rows='2'] {
   --pdf-bar-height: calc(96px + env(safe-area-inset-top));
-}
-@media (any-pointer: coarse) {
-  .anx-pdf-book { --pdf-handle: 44px; }
-}
-.anx-pdf-book .reader-toolbar-handle[aria-expanded='false'] {
-  top: env(safe-area-inset-top);
-}
-.anx-pdf-book .reader-page-arrow {
-  --reader-arrow-height: 76px;
-}
-.anx-pdf-book[data-arrow-footer] .reader-page-arrow {
-  --reader-arrow-top: calc(100% - 25px - env(safe-area-inset-bottom));
-  --reader-arrow-height: 44px;
 }
 .anx-pdf-toolbar {
   display: grid;
@@ -133,11 +118,10 @@
   min-height: 44px;
 }
 .anx-pdf-viewport {
-  /* Keep the fallback arrows outside the scroller even halfway down a tall
-     page. The clearances never change with visibility or focus. */
+  /* Toolbar visibility must not change the paper size or scroll position. */
   margin-bottom: calc(48px + env(safe-area-inset-bottom));
-  padding-block: calc(var(--pdf-bar-height) + var(--pdf-handle) + 4px) 10px;
-  scroll-padding-block: calc(var(--pdf-bar-height) + var(--pdf-handle) + 4px) 10px;
+  padding-block: calc(var(--pdf-bar-height) + 4px) 10px;
+  scroll-padding-block: calc(var(--pdf-bar-height) + 4px) 10px;
 }
 .anx-pdf-notices {
   position: absolute;

@@ -1,6 +1,6 @@
 import { usedEdition } from '../api/personalMemory';
 import { notify } from '../components/Notifications';
-import { ChatAdd, ChatMore, LatestMessage } from '../components/ChatMenu';
+import { ChatMore } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
 import { ChatModelPicker } from '../components/ChatModelPicker';
@@ -12,9 +12,10 @@ import { BookChatControls, BookChatDivider } from './BookChatControls';
 import { useChatScroll } from '../components/useChatScroll';
 import { SaveReplyNote } from '../components/SaveReplyNote';
 import { TurnActions, type Resend } from '../components/TurnActions';
-import { ChatReferences, useChatReferences } from '../components/ChatReferences';
-import { MessageInput } from '../components/MessageInput';
-import { ChatImage, AttachedImage, useChatImage } from '../components/ChatImage';
+import { useChatReferences } from '../components/ChatReferences';
+import { Composer } from '../components/Composer';
+import { TurnNavigator, TurnReturn } from '../components/TurnNavigator';
+import { useChatImage } from '../components/ChatImage';
 import { useTurnAssistance } from '../components/TurnAssistance';
 import { consumePreparedSummary, preparedSummary } from '../api/compaction';
 import { RecalledTurns } from '../components/CompressionSettings';
@@ -37,7 +38,7 @@ import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookmarkPlus, PanelLeft, Send, Sparkles, Square, X } from 'lucide-react';
+import { BookmarkPlus, PanelLeft, Sparkles, X } from 'lucide-react';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { rememberChat, resumeChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
@@ -211,8 +212,6 @@ function BookConversation({
     if (text) parts.update({ quote: { text, cfi: initialQuoteCfi } });
   }, [ready, initialQuote, initialQuoteCfi, bookKey]);
 
-  const scroll = useChatScroll(current?.id ?? '', tip, streaming);
-
   const reply = useReplyView();
   const refresh = async () => {
     const result = await history.refetch();
@@ -233,6 +232,12 @@ function BookConversation({
     refresh,
   );
   const displayedMessages = view.rows;
+  // A finished stream keeps its temporary row while the saved transcript is read.
+  const scroll = useChatScroll(
+    current?.id ?? '',
+    tip,
+    streaming || displayedMessages.at(-1)?.id === 'streaming',
+  );
   const lastAnswer = displayedMessages.filter((m) => m.role === 'assistant').at(-1);
   const refs = useChatReferences(sessionId, bookKey, displayedMessages, parts, tip, reset);
   const imageScope = JSON.stringify([refs.scope, fileSha256]);
@@ -629,6 +634,7 @@ function BookConversation({
   return (
     <div
       data-book-chat-expanded={expanded || undefined}
+      style={{ '--anx-chat-size-px': display.values.font + 'px' } as React.CSSProperties}
       tabIndex={-1}
       onKeyDown={(event) => {
         if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '].includes(event.key))
@@ -706,32 +712,35 @@ function BookConversation({
         >
           <PanelLeft size={17} />
         </button>
-        {!ready && history.isError ? (
-          <button type="button" onClick={() => void history.refetch()}>
-            对话加载失败，点击重试
-          </button>
-        ) : (
-          <div className="flex min-w-0 items-center gap-1">
-            <select
-              aria-label="本书对话"
-              className="min-w-0 flex-1 appearance-none rounded-lg px-2 py-2 text-center text-sm font-semibold"
-              style={{ background: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
-              disabled={!ready || streaming || branches.saving || compressing || role.pending}
-              value={current?.id ?? ''}
-              onChange={(e) => switchChat(history.data?.sessions.find((s) => s.id === e.target.value))}
-            >
-              <option value="">{ready ? '新对话' : '正在读取对话…'}</option>
-              {current && !history.data?.sessions.some((s) => s.id === current.id) && (
-                <option value={current.id}>{current.customTitle || current.title || '当前对话'}</option>
-              )}
-              {history.data?.sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.customTitle || s.title || '未命名对话'}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="anx-book-chat-choice">
+          {!ready && history.isError ? (
+            <button type="button" onClick={() => void history.refetch()}>
+              对话加载失败，点击重试
+            </button>
+          ) : (
+            <div className="anx-chat-title flex min-w-0 items-center gap-1">
+              <select
+                aria-label="本书对话"
+                className="min-w-0 flex-1 appearance-none rounded-lg px-2 py-2 text-center text-sm font-semibold"
+                style={{ background: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
+                disabled={!ready || streaming || branches.saving || compressing || role.pending}
+                value={current?.id ?? ''}
+                onChange={(e) => switchChat(history.data?.sessions.find((s) => s.id === e.target.value))}
+              >
+                <option value="">{ready ? '新对话' : '正在读取对话…'}</option>
+                {current && !history.data?.sessions.some((s) => s.id === current.id) && (
+                  <option value={current.id}>{current.customTitle || current.title || '当前对话'}</option>
+                )}
+                {history.data?.sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.customTitle || s.title || '未命名对话'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <TurnNavigator scroll={scroll} messages={displayedMessages} />
+        </div>
         {current ? (
           <ChatMore key={sessionId}>
             <SessionDetails
@@ -913,17 +922,6 @@ function BookConversation({
         </div>
       </div>
 
-      {quote && (
-        <div
-          className="anx-chat-quote mx-3 flex items-start gap-2 rounded-xl p-3 text-sm"
-          style={{ background: 'var(--anx-surface-container)' }}
-        >
-          <span className="line-clamp-3 flex-1">「{quote}」</span>
-          <button type="button" aria-label="移除选文" onClick={() => parts.update({ quote: undefined })}>
-            ×
-          </button>
-        </div>
-      )}
       {composer.alternatives(!ready || streaming, clearTemporary)}
       {view.status}
       {scopeIssue && (
@@ -956,92 +954,53 @@ function BookConversation({
         }}
       />
       {review && <ConversationReview onContinue={() => setReview(false)} />}
-      {/* Composer */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleSend();
+      <TurnReturn scroll={scroll} messages={displayedMessages} />
+      <Composer
+        book
+        input={{
+          scope: composer.slot,
+          'data-testid': 'inbook-ai-input',
+          value: draft,
+          onChange: setDraft,
+          disabled: !ready || current?.readOnly || !!preview,
+          placeholder: current?.readOnly
+            ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
+            : quote
+              ? '想问这段话的什么问题？'
+              : '输入消息…',
         }}
-        className="flex items-end gap-1.5 border-t p-3"
-        style={{ borderColor: 'var(--anx-outline-variant)' }}
+        sessionId={sessionId}
+        permissions={permissions}
+        quote={quote}
+        removeQuote={() => parts.update({ quote: undefined })}
+        refs={refs}
+        referencesDisabled={!ready || turnBusy || compressing || !!current?.readOnly}
+        image={{
+          draft: attachment,
+          capturePage,
+          pageKey: format?.toLowerCase() === 'pdf' ? currentCfi : undefined,
+          disabled: !ready || turnBusy || compressing || !!current?.readOnly,
+        }}
+        imageScope={imageScope}
+        imageBusy={turnBusy || compressing}
+        association={<small>关联书籍 · 《{bookTitle}》</small>}
+        streaming={streaming}
+        send={() => void handleSend()}
+        stop={requestId ? stopReply : undefined}
+        disabled={
+          turnBusy ||
+          review ||
+          role.blocked ||
+          !!chatModel.issue ||
+          scopeIssue ||
+          composer.stale ||
+          attachment.reading ||
+          (!draft.trim() && !refs.hasItems && !attachment.image) ||
+          compressing ||
+          !ready ||
+          !!current?.readOnly
+        }
       >
-        {/* Re-enable the existing field after the modal closes. Chromium can
-            otherwise leave its inner editor read-only on a sheet resize. */}
-        <MessageInput
-          scope={composer.slot}
-          data-testid="inbook-ai-input"
-          value={draft}
-          onChange={setDraft}
-          disabled={!ready || current?.readOnly || !!preview}
-          placeholder={
-            current?.readOnly
-              ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
-              : quote
-                ? '想问这段话的什么问题？'
-                : '输入消息…'
-          }
-        />
-        {streaming ? (
-          <button
-            type="button"
-            disabled={!requestId}
-            onClick={() => void stopReply()}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-500 text-white"
-            title="停止生成"
-          >
-            <Square size={14} />
-          </button>
-        ) : (
-          <button
-            type="submit"
-            data-testid="inbook-ai-send-btn"
-            disabled={
-              turnBusy ||
-              review ||
-              role.blocked ||
-              !!chatModel.issue ||
-              scopeIssue ||
-              composer.stale ||
-              attachment.reading ||
-              (!draft.trim() && !refs.hasItems && !attachment.image) ||
-              compressing ||
-              !ready ||
-              current?.readOnly
-            }
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl disabled:opacity-45"
-            style={{
-              backgroundColor: 'var(--anx-primary)',
-              color: 'var(--anx-on-primary)',
-            }}
-            title="发送"
-          >
-            <Send size={14} />
-          </button>
-        )}
-      </form>
-      <div className="anx-chat-commands flex shrink-0 items-center gap-1 px-2 pb-1 text-xs">
-        <LatestMessage latest={scroll.latest} />
-        <AttachedImage draft={attachment} disabled={turnBusy || compressing} />
-        <ChatReferences
-          key={refs.scope}
-          refs={refs}
-          disabled={!ready || turnBusy || compressing || !!current?.readOnly}
-          add={(picker, attached) => (
-            <ChatAdd attached={attached || !!attachment.image}>
-              {picker}
-              <div className="anx-chat-menu-row">
-                <ChatImage
-                  key={imageScope}
-                  draft={attachment}
-                  capturePage={capturePage}
-                  pageKey={format?.toLowerCase() === 'pdf' ? currentCfi : undefined}
-                  disabled={!ready || turnBusy || compressing || !!current?.readOnly}
-                />
-              </div>
-              <small>关联书籍 · 《{bookTitle}》</small>
-            </ChatAdd>
-          )}
-        />
         <ReadingTools
           model={
             <ChatModelPicker
@@ -1106,7 +1065,7 @@ function BookConversation({
           hasBook
           disabled={turnBusy || !!current?.readOnly}
         />
-      </div>
+      </Composer>
     </div>
   );
 }

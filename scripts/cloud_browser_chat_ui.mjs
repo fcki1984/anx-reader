@@ -1,6 +1,7 @@
 // CHECK_CHAT_UI=1 [CHECK_CHAT_TOUCH=1] node scripts/cloud_browser_chat_drafts.mjs
 // The parent supplies a disposable local browser and intercepts every API.
 import assert from 'node:assert/strict';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 
 export async function checkChatUi({ page, sessions, button, snap, url, blank, expectText, touch }) {
   Object.assign(sessions[0].messages[1], {
@@ -248,6 +249,7 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
   await page.waitForFunction(
     () => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi,
   );
+  await revealReaderToolbar(page);
   await activate(page.getByTestId('epub-ai-btn'));
   await page.getByLabel('本书对话').selectOption('a1');
   await action('user', true);

@@ -159,6 +159,49 @@ void main() {
         (await call(route, auth: {}, data: {'writes': merge})).statusCode, 401);
     expect(requests, isEmpty);
   });
+  test('cloud source survives edits from clients that do not know provenance',
+      () async {
+    final revisions = await change([
+      {
+        'id': '91',
+        'data': {
+          'text': 'I prefer concise explanations.',
+          'tags': [],
+          'sources': [
+            {'sessionId': 'source-session', 'messageId': 'question-91'}
+          ]
+        }
+      }
+    ]);
+    await change([
+      {
+        'id': '91',
+        'revision': revisions['91'],
+        'data': {
+          'text': 'I prefer concise explanations with examples.',
+          'tags': []
+        }
+      }
+    ]);
+    expect((await list()).single['data']['sources'], [
+      {'sessionId': 'source-session', 'messageId': 'question-91'}
+    ]);
+    final invalid = await call(route, data: {
+      'writes': [
+        {
+          'id': '92',
+          'data': {
+            'text': 'Invalid source',
+            'tags': [],
+            'sources': [
+              {'sessionId': '', 'messageId': 'q'}
+            ]
+          }
+        }
+      ]
+    });
+    expect(invalid.statusCode, 400);
+  });
   test(
       'proposal merge returns local undo revisions without copying original texts into the reply',
       () async {
@@ -252,6 +295,11 @@ void main() {
     expect(jsonEncode(requests.last), isNot(contains('saved answer')));
     expect(jsonEncode(requests[1]), isNot(contains('Only keep preferences.')));
     expect(await list(), hasLength(3));
+    final automatic = (await list())
+        .singleWhere((item) => item['data']['sources'] != null);
+    expect(automatic['data']['sources'], [
+      {'sessionId': 'auto', 'messageId': 'q'}
+    ]);
     await send('skip', 'Do not remember this.', options);
     await send('selected', text, {...options, 'selectedText': 'quotation'});
     await send('included', text, {
@@ -300,6 +348,39 @@ void main() {
     expect((await response).body, contains('"added":1'));
     expect(await list(), hasLength(1));
   });
+  test('automatic provenance is cloud-persisted after the web response disconnects', () async {
+    hold = 'memory';
+    final messages = [
+      {'role': 'user', 'id': 'question-disconnect', 'content': 'I prefer concise explanations.'}
+    ];
+    final turn = await ok('ai/sessions/disconnected', method: 'PUT', data: {'messages': messages});
+    final request = http.Request('POST', Uri.parse('http://127.0.0.1:${server.port}/api/ai/chat/stream'))
+      ..headers.addAll(headers)
+      ..body = jsonEncode({
+        'sessionId': 'disconnected',
+        'revision': turn['seq'],
+        'messages': messages,
+        'memoryAgent': '["ci","memory"]',
+        'memoryTarget': jsonEncode([endpoint, 'openai'])
+      });
+    final client = http.Client();
+    final response = await client.send(request);
+    final subscription = response.stream.listen((_) {});
+    await started.future.timeout(const Duration(seconds: 5));
+    await subscription.cancel();
+    client.close();
+    release.complete();
+    List items = [];
+    for (var attempt = 0; attempt < 50; attempt++) {
+      items = await list();
+      if (items.isNotEmpty) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(items, hasLength(1));
+    expect(items.single['data']['sources'], [
+      {'sessionId': 'disconnected', 'messageId': 'question-disconnect'}
+    ]);
+  });
   test(
       'bad extraction leaves answer intact and repeated sentences do not duplicate records',
       () async {
@@ -324,8 +405,12 @@ void main() {
       .sessionToken;
 
   if (Platform.environment['ANX_ROLE_CHECK'] case final String script) {
-    test('global and book roles and memory receipts stay with the submitted turn', () async {
-      final result = await Process.run('node', [script], environment: {
+    test(
+        'global and book roles and memory receipts stay with the submitted turn',
+        () async {
+      final result = await Process.run('node', [
+        script
+      ], environment: {
         'MEMORY_TEST_ORIGIN': 'http://127.0.0.1:${server.port}',
         'MEMORY_TEST_SESSION': await browserSession(),
       });
@@ -336,7 +421,8 @@ void main() {
         final sent = jsonEncode(requests[index]);
         expect(sent, contains('selected-$label'));
         expect(sent, contains('Read carefully $label'));
-        expect(sent, isNot(contains(index == 0 ? 'selected-book' : 'selected-global')));
+        expect(sent,
+            isNot(contains(index == 0 ? 'selected-book' : 'selected-global')));
         expect(sent, isNot(contains('unrelated-memory')));
         expect(sent, isNot(contains('unsubmitted-draft')));
       }
@@ -363,8 +449,9 @@ void main() {
       print(result.stdout);
       expect(result.exitCode, 0, reason: result.stderr.toString());
       expect(requests, hasLength(3));
-      expect(jsonEncode(requests.first),contains('secret-two'));
-      expect(jsonEncode(requests.skip(1).toList()),isNot(contains('secret-two')));
+      expect(jsonEncode(requests.first), contains('secret-two'));
+      expect(
+          jsonEncode(requests.skip(1).toList()), isNot(contains('secret-two')));
       expect(requests.last['model'], 'memory');
       expect(jsonEncode(requests.last),
           contains('Save only durable preferences.'));

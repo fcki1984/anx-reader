@@ -54,9 +54,62 @@ class CompactPlan {
   String get route => values['route'] as String? ?? '';
 }
 
+int? _firstRequestInput(Map usage) {
+  final direct = usage['firstInputTokens'];
+  if (direct is int && direct > 0) return direct;
+  final requests = usage['requests'];
+  if (requests is List && requests.isNotEmpty) {
+    final first = requests.first;
+    if (first is Map) {
+      final input = first['inputTokens'];
+      if (input is int && input > 0) return input;
+    }
+    return null;
+  }
+  // Strict last-request usage is only a safe first-request sample when there
+  // is no multi-request history to suggest that tool calls changed the prompt.
+  final last = usage['lastInputTokens'];
+  return last is int && last > 0 ? last : null;
+}
+
+int _currentImageReserve(List<Document> messages) {
+  final user = messages.lastWhere((message) => message['role'] == 'user',
+      orElse: () => <String, dynamic>{});
+  final images = user['images'];
+  return images is List ? images.length * 1536 : 0;
+}
+
+int _citationTokens(Document? message, List<Document> messages) {
+  final citations = message?['citations'];
+  if (citations is! List) return 0;
+  final currentUser = messages.lastWhere((row) => row['role'] == 'user',
+      orElse: () => <String, dynamic>{});
+  final currentText = currentUser['content'] as String? ?? '';
+  return citations.fold(0, (total, citation) {
+    if (citation is! Map) return total;
+    final excerpt = citation['excerpt'];
+    // On a newly created session the first turn's dynamic material is stored
+    // in the user message itself. It will be sent again, so do not strip it
+    // from the transcript-calibrated window a second time.
+    if (excerpt is String &&
+        excerpt.isNotEmpty &&
+        currentText.contains(excerpt)) return total;
+    final title = citation['bookTitle'];
+    final chapter = citation['chapter'];
+    return total +
+        (excerpt is String ? estimateChatTokens(excerpt) : 0) +
+        (title is String ? estimateChatTokens(title) : 0) +
+        (chapter is String ? estimateChatTokens(chapter) : 0) +
+        8;
+  });
+}
+
 Future<Document> compactBranch(
     Document session, int tip, Future<String> Function(String data) summarize,
-    {CompactPlan? settings, int limit = 256000, int pending = 0}) async {
+    {CompactPlan? settings,
+    int limit = 256000,
+    int pending = 0,
+    int outputReserve = 0}) async {
   final plan = settings ?? CompactPlan({});
   final messages = ConversationCodec.branch(session, tip: tip);
   var prior = '';
@@ -71,12 +124,57 @@ Future<Document> compactBranch(
       start = match + 1;
     }
   }
-  int size(Iterable<Document> turns) => turns.fold(
-      0, (n, m) => n + estimateChatTokens(m['content'] as String) + 8);
+  int messageCost(Document message) {
+    var content = message['content'] as String;
+    if (message['missingImage'] == true ||
+        (message['images'] is List && (message['images'] as List).isNotEmpty)) {
+      content = '${content.trim()}\n[Image omitted]'.trim();
+    }
+    return estimateChatTokens(content) + 8;
+  }
+
+  int size(Iterable<Document> turns) =>
+      turns.fold(0, (n, m) => n + messageCost(m));
   final remaining = messages.skip(start);
-  final used = pending + estimateChatTokens(prior) + size(remaining);
-  final reported = messages.lastOrNull?['usage']?['inputTokens'];
-  final measured = reported is int && reported > 0 ? reported : used;
+  final branchCost = pending + estimateChatTokens(prior) + size(remaining);
+  final last = messages.lastOrNull;
+  final usage = last?['usage'];
+  final outputReported = usage is Map ? usage['lastOutputTokens'] : null;
+  final outputTokens =
+      outputReported is int && outputReported > 0 ? outputReported : 0;
+  final lastMessageTokens =
+      last == null ? 0 : estimateChatTokens(last['content'] as String);
+  // The completed answer is already in the branch. Use provider output usage
+  // to calibrate its size, replacing the text estimate instead of adding it.
+  final answerDelta = last?['role'] == 'assistant' &&
+          outputReported is int &&
+          outputReported > lastMessageTokens
+      ? outputReported - lastMessageTokens
+      : 0;
+  final textWindow = branchCost + answerDelta;
+
+  // Calibrate non-transcript prompt overhead from the first request of the
+  // latest answer. Later tool calls contain temporary tool output, while the
+  // first request is the best available sample of reusable system and tool
+  // definitions. Do not read legacy inputTokens: it was accumulated per turn.
+  final firstInput = usage is Map ? _firstRequestInput(usage) : null;
+  var reusableOverhead = 0;
+  if (firstInput != null && firstInput > 0) {
+    final assistantCost = last?['role'] == 'assistant'
+        ? (lastMessageTokens > outputTokens ? lastMessageTokens : outputTokens)
+        : 0;
+    final promptText = (textWindow - assistantCost - pending).clamp(0, 1 << 30);
+    final transientReported =
+        usage is Map ? usage['transientInputTokens'] : null;
+    final transientTurn = transientReported is int && transientReported >= 0
+        ? transientReported
+        : _citationTokens(last, messages);
+    final transient = _currentImageReserve(messages) + transientTurn;
+    reusableOverhead = (firstInput - promptText - transient).clamp(0, 1 << 30);
+  }
+  // The latest response is part of the stored transcript above. Reserve only
+  // the next response's configured output capacity, once, outside that text.
+  final measured = textWindow + reusableOverhead + outputReserve;
   if (plan.automatic && measured * 100 < limit * plan.trigger)
     return {'skipped': true};
   final groups = <List<Document>>[];

@@ -12,6 +12,10 @@ typedef PassageSelector = Future<List<Document>> Function(
     Future<List<Document>> Function(String term) lookup,
     void Function() verify);
 
+class _IndexChanged implements Exception {
+  const _IndexChanged();
+}
+
 /// Keep retrieval, filtering and the shape of candidates identical for all
 /// editions. Citation numbers are assigned only after the final selection.
 ReaderTool passageTool({
@@ -26,10 +30,34 @@ ReaderTool passageTool({
   return ReaderTool(
       'Find passages in the current book. Use the supplied citation numbers in square brackets.',
       'query', (query) async {
+    verify();
+    final snapshot = fts.currentPassageSource(key, semantic: model != null);
+    if (snapshot == null) {
+      final status = fts.getStatus(bookKey: key);
+      return {
+        'passages': const <Document>[],
+        'indexStatus': status['staleBooks'] > 0
+            ? 'stale'
+            : status['unindexedBooks'] > 0
+                ? 'missing'
+                : status['emptyBooks'] > 0
+                    ? 'empty'
+                    : 'unavailable',
+        'message': fts.passageNotice(bookKey: key),
+      };
+    }
+
+    void verifySource() {
+      verify();
+      if (snapshot != fts.currentPassageSource(key, semantic: model != null)) {
+        throw const _IndexChanged();
+      }
+    }
+
     Future<List<Document>> lookup(String term) async {
-      verify();
+      verifySource();
       final hits = await fts.searchBook(key, term, model: model, abort: abort);
-      verify();
+      verifySource();
       return [
         for (final hit in hits)
           if (hit.bookKey == key)
@@ -45,16 +73,25 @@ ReaderTool passageTool({
       ];
     }
 
-    verify();
-    final found = select == null
-        ? await lookup(query)
-        : await select(query, lookup, verify);
-    verify();
+    final List<Document> found;
+    try {
+      found = select == null
+          ? await lookup(query)
+          : await select(query, lookup, verifySource);
+      verifySource();
+    } on _IndexChanged {
+      return {
+        'passages': const <Document>[],
+        'indexStatus': 'stale',
+        'message': '检索期间正文已变化，旧片段不可引用。请重新检索或按已有授权直接核对指定页。',
+      };
+    }
     for (final hit in found) {
       hit['index'] = citations.length + 1;
       citations.add(hit);
     }
-    return {'passages': found};
+    final notice = model == null ? fts.passageNotice(bookKey: key) : null;
+    return {'passages': found, if (notice != null) 'message': notice};
   });
 }
 

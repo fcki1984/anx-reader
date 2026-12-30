@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useNativeHost } from '../nativeHost';
 import { cloudState } from '../api/cloudState';
@@ -24,6 +24,8 @@ import {
   saveLocalMemory,
   saveMemorySettings,
   settingsKey,
+  similarMemoryPairs,
+  type MemorySource,
   stopPendingMemory,
   writeMemories,
   type MemoryItem,
@@ -221,6 +223,10 @@ export function PersonalMemory({
       );
     })
     .sort((a, b) => Number(b.id) - Number(a.id));
+  const suggestions = useMemo(
+    () => (!focused && !busy ? similarMemoryPairs(query.data?.items ?? []) : []),
+    [busy, focused, query.data?.items],
+  );
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
     warn('');
@@ -251,6 +257,11 @@ export function PersonalMemory({
   async function save(form: Editing) {
     const scope = settingsKey();
     const id = form.items.length === 1 ? form.items[0].id : createId();
+    const sources = [...new Map(
+      form.items.flatMap((item) => item.data.sources ?? []).map((source) => [
+        JSON.stringify([source.sessionId, source.messageId]), source,
+      ]),
+    ).values()];
     const data = {
       text: form.text.trim(),
       tags: [
@@ -261,6 +272,7 @@ export function PersonalMemory({
             .filter(Boolean),
         ),
       ],
+      ...(sources.length && { sources }),
     };
     const local = { ...localMemory(id), paused: form.paused, source: form.source.trim() };
     if (form.items.length > 1) {
@@ -332,6 +344,25 @@ export function PersonalMemory({
             </button>
           </details>
         ))}
+      {suggestions.map(({ automatic, existing }) => (
+        <aside className="space-y-2 rounded-xl border border-[var(--anx-outline-variant)] p-3" key={automatic.id + ':' + existing.id}>
+          <p className="font-medium">自动候选与现有记忆可能表达相近偏好</p>
+          <p>自动候选：{automatic.data.text}</p>
+          <p>现有记忆：{existing.data.text}</p>
+          <p className="text-xs opacity-80">系统不会自动合并或覆盖。核对两条后，可用现有合并与撤回流程处理。</p>
+          <button
+            type="button"
+            className={button}
+            onClick={() => {
+              search('');
+              choose('all');
+              select([automatic, existing]);
+            }}
+          >
+            选择两条以核对
+          </button>
+        </aside>
+      ))}
       <input
         className={field}
         type="search"
@@ -485,6 +516,7 @@ export function PersonalMemory({
       )}
       {list.map((m) => {
         const local = localMemory(m.id);
+        const sourceLinks = m.data.sources ?? [];
         const source = local.session && '/ai?session=' + encodeURIComponent(local.session);
         const originals = local.originals;
         const date = new Date(Number(m.id) / 1000);
@@ -505,7 +537,7 @@ export function PersonalMemory({
             <small>
               {[
                 m.hasConflict ? '待核对' : local.paused ? '已暂停' : '已启用',
-                local.automatic ? '自动记忆' : '',
+                local.automatic || sourceLinks.length ? '自动记忆' : '',
                 local.source === '自动记忆' ? '' : local.source,
                 date.toLocaleDateString(),
                 ...m.data.tags,
@@ -513,6 +545,19 @@ export function PersonalMemory({
                 .filter(Boolean)
                 .join(' · ')}
             </small>
+            {sourceLinks.map((item: MemorySource) => {
+              const href = '/ai?session=' + encodeURIComponent(item.sessionId) +
+                '&message=' + encodeURIComponent(item.messageId);
+              return embedded ? (
+                <Link key={item.sessionId + ':' + item.messageId} className="ml-1 underline" to={href} onClick={onOpenSource}>
+                  来源提问
+                </Link>
+              ) : (
+                <a key={item.sessionId + ':' + item.messageId} className="ml-1 underline" href={href}>
+                  来源提问
+                </a>
+              );
+            })}
             {source && (embedded ? (
               <Link className="ml-1 underline" to={source} onClick={onOpenSource}>
                 来源会话

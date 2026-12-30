@@ -206,10 +206,17 @@ try {
   check(books.length === valid.length, 'only valid books registered', books.length);
   for (const name of broken) check(reports.find((r) => r.name === name)?.status === 400, 'rejected ' + name);
   await snap('matrix');
-  if (process.env.CHECK_FB2_SEARCH) {
-    // Exercise automatic background indexing from the same shelf, without
-    // opening the reader or calling the manual reindex endpoint first.
+  if (process.env.CHECK_FB2_SEARCH || process.env.CHECK_KF8_SEARCH) {
     await button('全库搜索').click();
+    const before = await read('search?scope=passages&q=CoveIndexed');
+    assert.equal(before.status.indexing, false);
+    assert.equal(before.status.indexedBooks, 0);
+    assert.equal(before.hits.length, 0);
+    await page.getByTestId('global-search-reindex-btn').click();
+    await wait(async () => (await read('search/status')).indexedBooks > 0);
+    if (!process.env.CHECK_FB2_SEARCH) await button('关闭全库搜索').click();
+  }
+  if (process.env.CHECK_FB2_SEARCH) {
     const modal = page.getByTestId('global-search-modal');
     const query = modal.getByLabel('全库关键词');
     const preview = modal.getByTestId('global-search-preview');
@@ -371,7 +378,10 @@ try {
   const failed = page.getByRole('region', { name: '导入失败清单' });
   const count = async (n) =>
     wait(
-      async () => (await failed.locator('li').count()) === n && (await button('导入').isEnabled()),
+      // A retry moves an entry from failures to the in-flight queue. Wait
+      // until those writes finish before comparing the server catalogue.
+      async () => (await failed.locator('li').count()) === n &&
+        !(await page.getByRole('region', {name:'导入进度'}).count()) && (await button('导入').isEnabled()),
       90000,
     );
   await count(broken.length);
@@ -488,6 +498,10 @@ try {
     await upload(['Incomplete.azw3']);
     const source = await fs.readFile(path.join(files, 'Incomplete.azw3'));
     const key = 'md5:' + createHash('md5').update(source).digest('hex');
+    const pending = await read('search?scope=passages&q=CoveIndexed&bookKey=' + encodeURIComponent(key));
+    assert.equal(pending.status.pendingBooks, 1);
+    await api('POST', 'search/reindex', { background: true, bookKey: key, fileSha256: digest(source) }, headers);
+    await wait(async () => !(await read('search/status')).indexing);
     const before = await read('search?scope=passages&q=CoveIndexed&bookKey=' + encodeURIComponent(key));
     assert.equal(before.hits.length, 0);
     assert.equal(before.status.failedBooks, 1);

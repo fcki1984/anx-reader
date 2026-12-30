@@ -1,27 +1,48 @@
 import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
-import type { AiChatMessage, AiCitation } from '../api/types';
+import type { AiChatMessage, AiCitation, RequestUsage } from '../api/types';
 import { ChatMenu } from './ChatMenu';
 import { MessageExtras } from './ConversationDetails';
 import { InteractiveReply } from './InteractiveReply';
 import { ReadingMarkdown } from './ReadingMarkdown';
 
+function cacheLabel({ inputTokens: input, cacheReadTokens: cached }: RequestUsage) {
+  if (cached == null) return '缓存命中 未返回';
+  const ratio = input && input >= cached ? '（' + ((100 * cached) / input).toFixed(1) + '%）' : '';
+  return '缓存命中 ' + cached + ' tokens' + ratio;
+}
+
 function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
   if (!model && !usage) return null;
-  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached } = usage ?? {};
+  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached, requests = [] } = usage ?? {};
+  const count = usage?.requestCount ?? requests.length;
   return (
     <details aria-label="模型用量" className="text-sm">
       <summary className="cursor-pointer rounded-lg px-3 py-2">用量</summary>
       <div className="grid gap-1 px-3 py-1 text-[var(--anx-on-surface-variant)]">
         {model && <span>模型 · {model}</span>}
-        {input != null && <span>输入 {input} tokens</span>}
-        {output != null && <span>输出 {output} tokens</span>}
-        {cached != null && (
-          <span>
-            缓存命中 {cached} tokens
-            {input && input >= cached ? '（' + ((100 * cached) / input).toFixed(1) + '%）' : ''}
-          </span>
+        {count > 1 ? (
+          <>
+            <span>本轮共 {count} 次请求</span>
+            {input != null && <span>输入合计 {input} tokens</span>}
+            {output != null && <span>输出合计 {output} tokens</span>}
+            {requests.map((call) => (
+              <div key={call.request} className="border-t border-[var(--anx-outline-variant)] py-1">
+                <strong>{call.request === 1 ? '首次请求' : '第 ' + call.request + ' 次请求'}</strong>
+                <div>输入 {call.inputTokens ?? '未返回'} · 输出 {call.outputTokens ?? '未返回'}</div>
+                <div>{cacheLabel(call)}</div>
+              </div>
+            ))}
+            {!requests.length && <span>分次用量未返回</span>}
+          </>
+        ) : input == null && output == null && cached == null ? (
+          <span>服务未返回用量</span>
+        ) : (
+          <>
+            {input != null && <span>输入 {input} tokens</span>}
+            {output != null && <span>输出 {output} tokens</span>}
+            <span>{cacheLabel(usage ?? {})}</span>
+          </>
         )}
-        {input == null && output == null && cached == null && <span>服务未返回用量</span>}
       </div>
     </details>
   );

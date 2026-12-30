@@ -141,7 +141,7 @@ export async function check({
   await click('排版与主题');
   await waitPatch(() => button('平移').click(), { pageTurnStyle: 'slide', pageCurlEnabled: false });
   assert.equal(await frame.evaluate((f) => f.contentWindow.reader.view.renderer.hasAttribute('curl')), false);
-  await waitPatch(() => label('纸张与背景自动跟随日夜').check(), { autoAdjustReadingTheme: true });
+  await waitPatch(() => label('日夜用纸').selectOption('auto'), { autoAdjustReadingTheme: true });
   assert.equal(await paper(), 'rgb(250, 238, 229)');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
@@ -233,6 +233,7 @@ export async function check({
   await delay(800);
   assert.equal(writes.length, beforePdf);
   assert(await page.locator('[data-pdf-page="1"] canvas').isVisible());
+  await pinPdfToolbar(page);
   assert(await page.getByTitle('返回书架').isVisible());
   await page.getByTitle('下一页', { exact: true }).click();
   await page.locator('[data-pdf-page="2"] canvas').waitFor();
@@ -289,7 +290,7 @@ export async function check({
   assert.equal(await paper(), rgb(darkHex));
   await click('排版与主题');
   const image = JSON.parse(values.bgimg);
-  await waitPatch(() => label('固定用纸').selectOption('day'), {
+  await waitPatch(() => label('日夜用纸').selectOption('day'), {
     bgimg: JSON.stringify({ ...image, selectedMode: 'day' }),
   });
   assert.equal(await paper(), rgb(await cssColor()));

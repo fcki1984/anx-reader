@@ -116,3 +116,31 @@ it('keeps usage and actions outside the bubble, versions visible, and the stream
   expect(view.textContent).toBe('正文');
   expect(view.querySelector('button, details')).toBeNull();
 });
+
+it('separates first-round cache reuse from later calls and missing provider metrics', () => {
+  const usage = {
+    requestCount: 3,
+    inputTokens: 300,
+    cacheReadTokens: 195,
+    requests: [
+      { request: 1, inputTokens: 100, cacheReadTokens: 0 },
+      { request: 2, inputTokens: 100, cacheReadTokens: 95 },
+      { request: 3, inputTokens: 100 },
+    ],
+  };
+  const container = document.createElement('div');
+  container.innerHTML = renderToStaticMarkup(
+    <ChatBubble message={{ id: 'a', role: 'assistant', content: '回答', usage }} actions={<button>操作</button>} onJumpCitation={() => {}} />,
+  );
+  const summary = container.querySelector('[aria-label="模型用量"]')!.textContent!;
+  for (const label of [
+    '首次请求',
+    '输入合计 300',
+    '0 tokens（0.0%）',
+    '95 tokens（95.0%）',
+    '第 3 次请求',
+    '缓存命中 未返回',
+  ])
+    expect(summary).toContain(label);
+  expect(summary).not.toContain('65.0%');
+});

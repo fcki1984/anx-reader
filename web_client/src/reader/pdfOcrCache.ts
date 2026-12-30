@@ -9,11 +9,10 @@ export type Job = {
   total: number;
   area?: PdfRegionAnchor;
   failed?: boolean;
-  preferOcr?: boolean;
   batch?: boolean;
   scope?: string;
 };
-export type OcrWork = { revision: string; job?: Job; preferOcr?: boolean; textRevision?: string };
+export type OcrWork = { revision: string; job?: Job; textRevision?: string };
 export type OcrManifest = OcrWork & {
   pages: { page: number; revision: string; partial?: boolean; empty?: boolean }[];
   protectedPages?: number[];

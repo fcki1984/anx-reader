@@ -1,5 +1,6 @@
 // Two synthetic book records, intercepted HTTP only, fresh storage at each size.
 import assert from 'node:assert/strict';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -215,7 +216,12 @@ try {
     const shot = async (name) => {
       if (evidence) await page.screenshot({ path: resolve(evidence, width + '-' + name + '.png') });
     };
-    const click = (title) => page.getByTitle(title, { exact: true }).click();
+    const click = async (title) => {
+      const item = page.getByTitle(title, { exact: true });
+      if (!await item.isVisible() && !await page.locator('dialog[open]').count())
+        await revealReaderToolbar(page, /参考|并排阅读$/.test(title) && title !== '并排阅读' ? 1 : 0);
+      await item.click();
+    };
     const cfi = (i) =>
       page
         .locator('iframe')
@@ -232,13 +238,6 @@ try {
         i,
       );
       await delay(450);
-      // These flows use visible toolbar controls over multiple steps. The
-      // pointer suite separately exercises auto-hide, hover, pin and touch.
-      if (!taps && !await page.locator('dialog[open]').count()) {
-        const pane = i ? '[aria-label="参考阅读"]' : '[data-epub-main]';
-        const handle = page.locator(pane + ' .reader-toolbar-handle');
-        if (await handle.getAttribute('aria-pressed') !== 'true') await handle.click();
-      }
     };
     const turn = async (i) => {
       const before = await cfi(i);
@@ -395,6 +394,7 @@ try {
         new URL(response.url()).pathname === '/api/books/main/progress' &&
         response.request().postDataJSON().lastReadPosition === refBefore,
       );
+      await revealReaderToolbar(page, 1);
       await page.getByText('从这里继续读').click();
       await Promise.all([delay(2000), promoted]);
       assert.equal(await page.locator('iframe').count(), 1);
@@ -430,11 +430,13 @@ try {
       const mainAfterToc = books[0].lastReadPosition;
       assert(mainAfterToc.includes('/6/2!'));
       books[1].fileSha256 = 'revised';
+      await revealReaderToolbar(page, 1);
       await page.getByText('从这里继续读').click();
       await page.getByText(/参考书已删除/).waitFor();
       assert.equal(await page.locator('iframe').count(), 2);
       assert.equal(writes.length, 4);
       books[1].fileSha256 = 'other-edition';
+      await revealReaderToolbar(page, 1);
       await page.getByText('从这里继续读').click();
       await page.waitForURL(/\/read\/other\?/);
       await ready(0);

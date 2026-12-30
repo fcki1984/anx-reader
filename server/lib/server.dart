@@ -27,6 +27,7 @@ import 'routes/translate_tts_routes.dart';
 import 'routes/upload_routes.dart';
 import 'routes/web_state.dart';
 import 'search/fts_service.dart';
+import 'search/index_schedule.dart';
 import 'services/cloud_services_config.dart';
 import 'services/reading_visualization.dart';
 import 'services/service_vault.dart';
@@ -51,6 +52,7 @@ class AnxCloudApp {
     fts = FtsSearchService(db: db, blobStore: blobStore);
     servicesConfig =
         CloudServicesConfigStore(db: db, vault: ServiceVault(dataDir));
+    indexSchedule = IndexSchedule(fts);
     eventBus.startKeepalive();
   }
 
@@ -70,6 +72,7 @@ class AnxCloudApp {
   UploadRoutes? _uploads;
   late final AuthService auth;
   late final FtsSearchService fts;
+  late final IndexSchedule indexSchedule;
   late final CloudServicesConfigStore servicesConfig;
 
   Handler buildHandler() {
@@ -89,7 +92,7 @@ class AnxCloudApp {
     );
     final notesRoutes = NotesRoutes(db: db, eventBus: eventBus);
     final taxonomyRoutes = TaxonomyRoutes(db: db, eventBus: eventBus);
-    final searchRoutes = SearchRoutes(fts: fts);
+    final searchRoutes = SearchRoutes(fts: fts, schedule: indexSchedule);
     final aiRoutes = AiAndServicesRoutes(
       auth: auth,
       db: db,
@@ -121,13 +124,13 @@ class AnxCloudApp {
         .add(libraryRoutes.router.call)
         .add(_editions.router.call)
         .add(comicRoutes.router.call)
-        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus, fts.refreshPdf).router.call)
+        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus).router.call)
         .add(notesRoutes.router.call)
         .add(WebStateRoutes(db, eventBus).router.call)
         .add(taxonomyRoutes.router.call)
         .add(searchRoutes.router.call)
         .add(ReadingVisualizationRoutes(db).router.call)
-        .add(ChatMaintenanceRoutes(db, eventBus, fts, servicesConfig,
+        .add(ChatMaintenanceRoutes(db, eventBus, servicesConfig,
                 isReplying: aiRoutes.isReplying)
             .router
             .call)
@@ -341,9 +344,11 @@ class AnxCloudApp {
   }
 
   Future<void> close() async {
+    indexSchedule.stop();
     await _uploads?.close();
     await _editions.close();
     await fts.close();
+    await indexSchedule.idle;
     await eventBus.close();
     db.close();
   }

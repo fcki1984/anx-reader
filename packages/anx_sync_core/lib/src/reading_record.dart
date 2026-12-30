@@ -141,6 +141,30 @@ abstract final class ReadingRecord {
           DateTime.fromMicrosecondsSinceEpoch(int.parse(id));
           if (text.trim().isEmpty || text.length > 500) throw invalid;
           data.addAll({'text': text, 'tags': List<String>.from(m['tags'])});
+          if (m.containsKey('sources')) {
+            final sources = m['sources'] as List;
+            if (sources.length > 20) throw invalid;
+            data['sources'] = [
+              for (final source in sources)
+                if (source is Map &&
+                    source.length == 2 &&
+                    source.keys
+                        .toSet()
+                        .containsAll({'sessionId', 'messageId'}) &&
+                    source['sessionId'] is String &&
+                    (source['sessionId'] as String).isNotEmpty &&
+                    (source['sessionId'] as String).length <= 200 &&
+                    source['messageId'] is String &&
+                    (source['messageId'] as String).isNotEmpty &&
+                    (source['messageId'] as String).length <= 200)
+                  {
+                    'sessionId': source['sessionId'],
+                    'messageId': source['messageId'],
+                  }
+                else
+                  throw invalid,
+            ];
+          }
         case 'replacements':
           final find = m['find'] as String, book = m['book'] as String?;
           final regex = m['regex'] as bool;

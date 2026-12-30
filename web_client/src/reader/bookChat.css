@@ -113,3 +113,29 @@
 [data-chat-layout='bottom'] .anx-book-chat:not([data-book-chat-expanded]) > .anx-book-chat-heading {
   padding-top: 12px;
 }
+
+.anx-book-chat-choice {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.anx-book-chat-choice > .anx-chat-title {
+  flex: 1;
+  width: 100%;
+}
+.anx-book-chat-choice select {
+  text-overflow: ellipsis;
+}
+@container (width < 455px) {
+  .anx-book-chat-choice {
+    flex-direction: column;
+  }
+  .anx-book-chat-choice select {
+    padding-block: 1px;
+    font-size: 13px;
+  }
+  .anx-book-chat-choice > .anx-turn-nav > summary {
+    min-height: 24px;
+    padding-inline: 1px;
+  }
+}

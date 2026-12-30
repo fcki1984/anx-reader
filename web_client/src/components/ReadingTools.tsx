@@ -319,9 +319,16 @@ export function ReadingTools({
     <>
       <ChatMenu
         label={count ? '工具 · ' + count : '工具'}
-        showLabel
+        className="anx-tools-picker"
+        showLabel={!conversation}
         pressed={count > 0}
-        icon={<Wrench className="anx-tools-icon" size={16} />}
+        icon={
+          <>
+            <Wrench className="anx-tools-icon" size={17} />
+            {conversation && <span className="anx-tools-count">{count}</span>}
+            {conversation && <span className="sr-only">{count ? '工具 · ' + count : '工具'}</span>}
+          </>
+        }
         onOpen={setOpen}
       >
         <fieldset className="grid gap-2" disabled={disabled}>
@@ -460,7 +467,12 @@ export function ReadingTools({
         {!conversation && settings}
       </ChatMenu>
       {conversation && (
-        <ChatMenu label="联网搜索" pressed={!!options.webSearch} icon={<Globe size={17} />}>
+        <ChatMenu
+          className="anx-web-picker"
+          label="联网搜索"
+          pressed={!!options.webSearch}
+          icon={<Globe size={17} />}
+        >
           <fieldset className="grid gap-2" disabled={disabled}>
             {conversation && (providers.data?.search?.baseUrl || options.webSearch) && (
               <>
@@ -509,6 +521,7 @@ export function ReadingTools({
       {model}
       {conversation && (
         <ChatMenu
+          className="anx-parameters-picker"
           label="对话参数"
           icon={<SlidersHorizontal size={17} />}
           onOpen={setParametersOpen}

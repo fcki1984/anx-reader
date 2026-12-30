@@ -1,8 +1,10 @@
 const int cloudSchemaVersion = 1;
+const ftsSourcesVersion = '7';
 
 // The job revision changes even for a pause or a skipped page. Only the
-// published layers belong to the search key. Pre-upgrade machine pages
-// have no text_revision yet, but can fill in otherwise blank pages.
+// published layers belong to the search key. Keep the 2.1.6 revision for
+// books already indexed with OCR first. An index that preferred native text
+// when OCR was available has a different revision and is now stale.
 const pdfReadingRevisionSql = '''
   'pdf-v2:' || COALESCE((
     SELECT MAX(server_seq) FROM reading_data_items
@@ -10,7 +12,7 @@ const pdfReadingRevisionSql = '''
   ),0) || CASE WHEN w.text_revision!='' OR (w.book_key IS NOT NULL AND EXISTS (
     SELECT 1 FROM pdf_ocr_pages p WHERE p.book_key=w.book_key
       AND p.file_sha256=w.file_sha256 AND p.partial=0
-  )) THEN ':' || w.prefer_ocr || ':' || w.text_revision ELSE '' END
+  )) THEN ':1:' || w.text_revision ELSE '' END
 ''';
 
 const pdfReadingJoinSql = '''
@@ -356,7 +358,7 @@ final List<String> cloudSchemaStatements = [
   CREATE TABLE IF NOT EXISTS pdf_ocr_work (
     book_key TEXT PRIMARY KEY, file_sha256 TEXT NOT NULL,
     revision TEXT NOT NULL, job_json TEXT,
-    prefer_ocr INTEGER NOT NULL DEFAULT 0, text_revision TEXT NOT NULL DEFAULT ''
+    text_revision TEXT NOT NULL DEFAULT ''
   )
   ''',
   '''

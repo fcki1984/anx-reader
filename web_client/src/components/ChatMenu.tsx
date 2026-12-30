@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, MoreHorizontal, Plus } from 'lucide-react';
+import { MoreHorizontal, Plus } from 'lucide-react';
 import './chat-menu.css';
 
 export function ChatMenu({
@@ -31,12 +31,30 @@ export function ChatMenu({
     document.querySelectorAll('details.anx-chat-menu[open]').forEach((el) => {
       if (element !== el) el.removeAttribute('open');
     });
+    const viewport = window.visualViewport;
     const position = () => {
       const bounds = summary.getBoundingClientRect();
       const row = element.closest('[data-chat-row]');
       const bubble = row?.querySelector('[data-chat-bubble]')?.getBoundingClientRect();
       const width = Math.min(bubble ? 216 : 352, window.innerWidth - 24);
       const left = Math.max(12, Math.min(window.innerWidth - width - 12, bounds.left));
+      // A focused search in a bottom sheet can sit entirely behind a mobile
+      // keyboard. Keep the menu in the visible area without resizing the book.
+      if (
+        !up &&
+        viewport?.scale === 1 &&
+        innerHeight - viewport.height > 80 &&
+        panel.contains(document.activeElement)
+      ) {
+        Object.assign(panel.style, {
+          width: width + 'px',
+          left: left + 'px',
+          top: viewport.offsetTop + 12 + 'px',
+          bottom: 'auto',
+          maxHeight: Math.max(48, viewport.height - 24) + 'px',
+        });
+        return;
+      }
       if (bubble) {
         // Prefer the empty side of a short message. On a narrow screen,
         // align to the bubble edge rather than covering its final line.
@@ -77,11 +95,15 @@ export function ChatMenu({
     const outside = (e: Event) => {
       if (!element.contains(e.target as Node) && !element.querySelector('dialog[open]')) element.open = false;
     };
+    viewport?.addEventListener('resize', position);
+    viewport?.addEventListener('scroll', position);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
     return () => {
+      viewport?.removeEventListener('resize', position);
+      viewport?.removeEventListener('scroll', position);
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
       document.removeEventListener('pointerdown', outside);
@@ -140,20 +162,5 @@ export function ChatAdd({ children, attached }: { children: ReactNode; attached:
     >
       {children}
     </ChatMenu>
-  );
-}
-
-export function LatestMessage({ latest }: { latest?: () => void }) {
-  if (!latest) return null;
-  return (
-    <button
-      type="button"
-      title="回到最新消息"
-      aria-label="回到最新消息"
-      className="grid size-8 shrink-0 place-items-center rounded-full border border-[var(--anx-outline-variant)]"
-      onClick={latest}
-    >
-      <ArrowDown size={16} />
-    </button>
   );
 }

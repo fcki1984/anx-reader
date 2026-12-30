@@ -73,6 +73,35 @@ export function useChatDisplay() {
   return { values, update, failed };
 }
 
+export function ChatFontButtons({ display }: { display: ReturnType<typeof useChatDisplay> }) {
+  const {
+    values: { font },
+    update,
+  } = display;
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="减小会话字号"
+        title={'减小会话字号 · ' + font + ' px'}
+        disabled={font <= 10}
+        onClick={() => update({ font: font - 1 })}
+      >
+        A−
+      </button>
+      <button
+        type="button"
+        aria-label="增大会话字号"
+        title={'增大会话字号 · ' + font + ' px'}
+        disabled={font >= 24}
+        onClick={() => update({ font: font + 1 })}
+      >
+        A+
+      </button>
+    </>
+  );
+}
+
 // The setting records a deliberate size, never a clamped value from another screen.
 export function automaticChatWidth(screen: number) {
   return Math.max(280, Math.min(800, Math.round(screen / 30) * 10));

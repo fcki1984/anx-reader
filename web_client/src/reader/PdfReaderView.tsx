@@ -22,7 +22,7 @@ import { useResolvedProgress } from './useResolvedProgress';
 import { useReadingClock } from '../reader/useReadingClock';
 import { cloudState } from '../api/cloudState';
 import { useEditionDisplay } from './useEditionDisplay';
-import { pdfShortcutBlocked, pdfStep, usePdfArrows } from './pdfPageTap';
+import { pdfShortcutBlocked, pdfStep, usePdfArrows, usePdfWheel } from './pdfPageTap';
 import { PageArrows, useReaderChrome } from './readerChrome';
 import { PdfExtraTools, PdfToolbar, pdfToolbarPlan } from './PdfToolbar';
 import { usePdfPaper } from './PdfPaper';
@@ -258,7 +258,6 @@ interface PdfPageCanvasProps {
   preview?: NoteReference;
   edit?: OcrPage;
   machine?: OcrPage;
-  preferOcr?: boolean;
   pendingOcr?: boolean;
   sourceRevision?: string;
   ocrSelection?: string;
@@ -291,7 +290,6 @@ export function PdfPageCanvas({
   crop,
   edit,
   machine,
-  preferOcr,
   pendingOcr,
   sourceRevision,
   ocrSelection,
@@ -471,9 +469,10 @@ export function PdfPageCanvas({
     parityMargins,
   ]);
 
-  const layers = useMemo(() => pdfPageLayers(
-    pageText?.full ?? '', edit, pageText || preferOcr ? machine : undefined, preferOcr,
-  ), [pageText, edit, machine, preferOcr]);
+  const layers = useMemo(
+    () => pdfPageLayers(pageText?.full ?? '', edit, machine),
+    [pageText, edit, machine],
+  );
   // Old text-offset annotations still need the PDF.js spans for geometry.
   // Never allow the obsolete native layer to leak into a selection or copy.
   const nativeSelection = !regionMode && !layers.full && !pendingOcr;
@@ -1024,7 +1023,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     renderedPages,
     refresh: async () => (await corrections.refetch({ throwOnError: true })).data?.recognition,
   });
-  const { machine, read: readOcr, preferOcr } = batch;
+  const { machine, read: readOcr } = batch;
   const recognized = useMemo(() => new Map(batch.pages?.map((row) => [row.page, row])), [batch.pages]);
   const effectiveMachine = (page: number) => {
     const row = recognized.get(page);
@@ -1032,14 +1031,15 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   };
   const waitingForMachine = (page: number) => {
     const row = recognized.get(page);
-    return !!(preferOcr && row && !row.partial && !row.empty && !machine[page] && !wholeOcr(edits.get(page)?.data));
+    return corrections.isPending || !!(row && !row.partial && !row.empty && !machine[page] && !wholeOcr(edits.get(page)?.data));
   };
   // Only supersede speech and a live selection on the affected page. A batch
   // can finish hundreds of other pages while this one is still being read.
   const pageRevision = (page: number) => {
     const edit = edits.get(page);
     if (wholeOcr(edit?.data)) return JSON.stringify(['edit', edit?.revision ?? edit?.data]);
-    return JSON.stringify([preferOcr, recognized.get(page)?.revision]);
+    const row = recognized.get(page);
+    return row && !row.empty && !row.partial ? 'ocr:' + row.revision : 'native';
   };
   const selectionRevision = textSelection && pageRevision(textSelection.pageNumber);
   const oldSelectionRevision = useRef(selectionRevision);
@@ -1049,8 +1049,8 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     oldSelectionRevision.current = selectionRevision;
   }, [selectionRevision]);
   const textRevision = useMemo(() => JSON.stringify([
-    preferOcr, batch.textRevision || batch.pages, [...edits].map(([page, item]) => [page, item.revision ?? item.data]),
-  ]), [edits, preferOcr, batch.textRevision, batch.pages]);
+    batch.textRevision || batch.pages, [...edits].map(([page, item]) => [page, item.revision ?? item.data]),
+  ]), [edits, batch.textRevision, batch.pages]);
   useEffect(() => {
     // Drop offsets and previews from a superseded source, including remote
     // edits and deletions. Re-run only a previously submitted query.
@@ -1094,12 +1094,12 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
         : edits.get(page)?.data;
       const entry = latest ? latest.recognition?.pages.find((row) => row.page === page) : recognized.get(page);
       return readPdfPage(
-        edit, latest?.recognition?.preferOcr ?? preferOcr,
+        edit,
         () => readNative(page),
         async () => entry?.partial || entry?.empty ? undefined : readOcr(page, latest?.recognition),
       );
     },
-    [nativeText, edits, readOcr, preferOcr, recognized, corrections.isPending, corrections.refetch],
+    [nativeText, edits, readOcr, recognized, corrections.isPending, corrections.refetch],
   );
   useEffect(() => {
     let active = true;
@@ -1124,15 +1124,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const currentMachine = effectiveMachine(currentPage);
   const reflowText = useMemo(() => {
     const ready = pageText?.page === currentPage;
-    const { full: source } = pdfPageLayers(
-      original, edits.get(currentPage)?.data, ready || preferOcr ? currentMachine : undefined, preferOcr,
-    );
+    const { full: source } = pdfPageLayers(original, edits.get(currentPage)?.data, currentMachine);
     if (!source && !ready) return nativeError ? '无法读取本页文字，请重新打开。' : '正在读取本页文字…';
     if (!source) return pageText?.reflow ?? original;
     return orderColumns(source.lines, prefs.columnOrder)
       .map((line) => line.text)
       .join('\n');
-  }, [edits, currentMachine, currentPage, pageText, original, nativeError, prefs.columnOrder, preferOcr]);
+  }, [edits, currentMachine, currentPage, pageText, original, nativeError, prefs.columnOrder]);
 
   const notesQuery = useQuery({
     queryKey: ['bookNotes', bookKey],
@@ -1294,10 +1292,12 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     [bookKey, fileSha256],
   );
 
+  // A late canvas render must not replace a page number being typed.
+  useEffect(() => { setPageInput(String(currentPage)); }, [currentPage]);
+
   // Debounced progress save on page change
   useEffect(() => {
     if (numPages <= 0 || loading) return;
-    setPageInput(String(currentPage));
     if (!readablePage) return;
     lastReadable.current = currentPage;
     setReadingStarted(true);
@@ -1718,6 +1718,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     if (textSelection || window.getSelection()?.isCollapsed === false) return closeSelection();
     if (!bookMenu.dismiss && !alert.open && !document.querySelector('dialog[open]')) stepPage(delta);
   };
+  usePdfWheel(viewportRef, showArrows && !textSelection && !bookMenu.dismiss && !alert.open && !external && !shareQuote, stepPage);
   const pageWidthForLayout =
     prefs.layout === 'double' && visiblePages.length > 1
       ? Math.floor((viewportSize.width - 48) / 2) + 32
@@ -1751,18 +1752,16 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
           style={{ backgroundColor: theme.filter ? tokens.paper : undefined }}
           data-region-mode={regionMode || undefined}
           data-pdf-rows={plan.twoRows ? 2 : 1}
-          data-arrow-footer={arrows.footer || undefined}
           inert={covered}
         >
+          {!native && !unlock && chrome.reveal}
           <div className="anx-pdf-top absolute inset-x-0 top-0 z-20" hidden={native || hideBars || !!unlock}
             {...chrome.toolbarProps} onClickCapture={textSelection ? closeSelection : undefined}>
             <PdfToolbar {...toolbar} title={book.title} page={currentPage} total={numPages} exit={exit}
               history={{ back: !!back.length, forward: !!forward.length, go: traverse }} more={bookMenu.button} />
           </div>
-          {!native && !unlock && chrome.handle}
-          {showArrows && (!arrows.footer || hideBars) && (
-            <PageArrows alwaysVisible label="页边 · " rtl={prefs.rtl}
-              leftInset={arrows.inset} rightInset={arrows.inset}
+          {showArrows && (
+            <PageArrows sizes={arrows} label="页边 · " rtl={prefs.rtl}
               previousDisabled={previous === currentPage} nextDisabled={next === currentPage}
               onPrevious={() => turn(-1)} onNext={() => turn(1)} />
           )}
@@ -1915,7 +1914,6 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                           crop={prefs}
                           edit={edits.get(pNum)?.data}
                           machine={effectiveMachine(pNum)}
-                          preferOcr={preferOcr}
                           pendingOcr={waitingForMachine(pNum)}
                           sourceRevision={pageRevision(pNum)}
                           ocrSelection={textSelection?.cfi}

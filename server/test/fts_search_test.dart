@@ -147,7 +147,6 @@ void main() {
         unorderedEquals(['book', 'book', 'passage', 'note', 'ai_session']));
     final before = app.db.db.select('SELECT total_changes() AS n').single['n'];
     for (final word in ['幕后记录', '绝密工具']) {
-      await app.fts.prepare('all', null);
       expect(app.fts.search(query: word), isEmpty);
     }
     expect(app.db.db.select('SELECT total_changes() AS n').single['n'], before);
@@ -158,6 +157,12 @@ void main() {
     expect((await search('初雪'))['hits'].single['title'], '改名');
     book('a', await store('txt', utf8.encode('新版内容')));
     expect(app.fts.search(query: '初雪'), isEmpty);
+    final old = await search('新版内容', key: 'a');
+    expect(old['hits'], isEmpty);
+    expect(old['status']['staleBooks'], 1);
+    expect(old['status']['totalBooks'], 1);
+    expect(app.fts.bookStatuses(), {'a': 'stale', 'b': 'current'});
+    await app.fts.indexBookIfNeeded('a');
     expect((await search('新版内容', key: 'a'))['hits'].single['format'], 'txt');
     app.db.db.execute("UPDATE books SET is_deleted=1 WHERE book_key='a'");
     expect(app.fts.search(query: '新版内容'), isEmpty);
@@ -171,6 +176,9 @@ void main() {
       () async {
     final blob = await store('pdf', pdfFixture());
     book('p', blob);
+    expect((await search('中文检索', key: 'p'))['hits'], isEmpty);
+    expect(app.fts.bookStatuses(), {'p': 'missing'});
+    await app.fts.indexBookIfNeeded('p');
     expect((await search('中文检索', key: 'p'))['hits'].single['locator'],
         'epubcfi(/6/4)');
     final corrections = jsonDecode(
@@ -192,6 +200,10 @@ void main() {
         }));
     expect(response.statusCode, 200, reason: response.body);
     expect(app.fts.search(query: '中文检索'), isEmpty);
+    expect((await search('更正字样'))['hits'], isEmpty);
+    expect(await app.fts.searchBook('p', '更正字样'), isEmpty);
+    expect(app.fts.bookStatuses()['p'], 'stale');
+    await app.fts.indexBookIfNeeded('p');
     expect((await search('更正字样'))['hits'].single['locator'], 'epubcfi(/6/4)');
     expect((await app.fts.searchBook('p', '更正字样')).single.preview,
         contains('更正字样'));
@@ -206,6 +218,8 @@ void main() {
             .statusCode,
         200);
     expect((await search('更正字样'))['hits'], isEmpty);
+    expect((await search('中文检索', key: 'p'))['hits'], isEmpty);
+    await app.fts.indexBookIfNeeded('p');
     expect((await search('中文检索', key: 'p'))['hits'], hasLength(1));
     final crop = await http.put(edit,
         headers: headers,
@@ -221,6 +235,7 @@ void main() {
           }
         }));
     expect(crop.statusCode, 200, reason: crop.body);
+    await app.fts.indexBookIfNeeded('p');
     final native = (await search('中文检索', key: 'p'))['hits'].single;
     expect(native['preview'], isNot(contains('局部红印')));
     expect((await search('局部红印', key: 'p'))['hits'], isEmpty);
@@ -334,6 +349,7 @@ void main() {
 
     await put(274, '整页校正后的江上云影清晰可见');
     expect((await gaps()).single['bookKey'], 'light');
+    await app.fts.indexBookIfNeeded('blank');
     final hit = (await search('江上云影'))['hits'].single;
     expect(hit['locator'], 'epubcfi(/6/548)');
     expect(hit['fileSha256'], noText.sha256);
@@ -345,6 +361,7 @@ void main() {
       [1, 273, 'empty']
     ]);
     await put(2, '局部校正仍可在原记录中查看', partial: true);
+    await app.fts.indexBookIfNeeded('blank');
     expect((await search('局部校正'))['hits'], isEmpty);
     expect((await gaps())[0]['ranges'], [
       [1, 1, 'empty'],
@@ -362,6 +379,7 @@ void main() {
             .statusCode,
         200);
     expect((await search('江上云影'))['hits'], isEmpty);
+    await app.fts.indexBookIfNeeded('blank');
     expect((await gaps())[0]['ranges'].last, [3, 274, 'empty']);
     final now = await gaps();
     await app.fts.reindexLibrary(force: true);
@@ -427,7 +445,8 @@ void main() {
     expect(app.fts.search(query: '小路'), isEmpty);
     book('long', blob);
     final t = Stopwatch()..start();
-    await search('小路');
+    expect((await search('小路'))['hits'], isEmpty);
+    final build = app.fts.indexBookIfNeeded('long');
     final first = t.elapsedMilliseconds;
     final probes = <int>[], cyclesMs = <int>[];
     do {
@@ -437,6 +456,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       cyclesMs.add(time.elapsedMilliseconds);
     } while (app.fts.getStatus()['indexing'] == true);
+    await build;
     expect((await search('小路'))['hits'], isNotEmpty);
     if (cycles >= 210000) expect(app.fts.getStatus()['limitedBooks'], 1);
     probes.sort();
@@ -497,8 +517,10 @@ void main() {
     var peak = initial;
     final first = await search('末章潮声', scope: 'passages');
     final firstMs = watch.elapsedMilliseconds;
-    expect(first['status']['indexing'], isTrue);
+    expect(first['status']['indexing'], isFalse);
+    expect(first['status']['unindexedBooks'], 1);
     expect(first['hits'], isEmpty);
+    final build = app.fts.indexBookIfNeeded('large');
     final times = <int>[];
     var seenBatch = false;
     while (app.fts.getStatus()['indexing'] == true) {
@@ -519,6 +541,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 15));
     }
     final elapsed = watch.elapsedMilliseconds;
+    await build;
     expect(seenBatch, isTrue);
     expect(app.fts.getStatus(), containsPair('limitedBooks', 0));
     expect(app.fts.getStatus(), containsPair('totalPassages', chapters));
@@ -713,11 +736,11 @@ void main() {
         headers: {...headers, 'x-filename': 'Stone.fb2'}, body: data);
     expect(result.statusCode, 201);
     final key = jsonDecode(result.body)['bookKey'];
-    for (final scope in ['library', 'whole_book']) {
+    Future<String> ask(String scope, String phase) async {
       final response = await http.post(url('ai/chat/stream'),
           headers: jsonHeaders,
           body: jsonEncode({
-            'sessionId': 'fb2-$scope',
+            'sessionId': 'fb2-$scope-$phase',
             'scope': scope,
             if (scope == 'whole_book') 'bookKey': key,
             'messages': [
@@ -727,6 +750,21 @@ void main() {
       final body = utf8.decode(response.bodyBytes);
       expect(response.statusCode, 200, reason: body);
       expect(body, contains('event: citations'), reason: body);
+      expect(body, contains('event: done'));
+      return body;
+    }
+
+    const scopes = ['library', 'whole_book'];
+    for (final scope in scopes) {
+      final body = await ask(scope, 'missing');
+      expect(body, isNot(contains('北坡溪水绕过白石')));
+      expect(requests.last, contains('尚未建立正文索引'));
+      expect(requests.last, contains('直接核对'));
+      expect(app.fts.bookStatuses()[key], 'missing');
+    }
+    await app.fts.indexBookIfNeeded(key);
+    for (final scope in scopes) {
+      final body = await ask(scope, 'current');
       expect(body, contains('"bookKey":"$key"'));
       expect(body, contains('"chapter":"雾中"'));
       expect(body, contains('"locator":""'));
@@ -735,7 +773,16 @@ void main() {
       expect(requests.last, contains('北坡溪水绕过白石'));
       expect(requests.last, isNot(contains('不应带出')));
     }
-    expect(requests, hasLength(2));
+    book(key, await store('txt', utf8.encode('新版北坡溪水绕过木桥')));
+    for (final scope in scopes) {
+      final body = await ask(scope, 'stale');
+      expect(body, isNot(contains('北坡溪水绕过白石')));
+      expect(requests.last, isNot(contains('北坡溪水绕过白石')));
+      expect(requests.last, isNot(contains('新版北坡溪水绕过木桥')));
+      expect(requests.last, contains('正文索引已过期'));
+      expect(app.fts.bookStatuses()[key], 'stale');
+    }
+    expect(requests, hasLength(6));
   });
 
   test('FB2 v3 empty indexes are retried once without invalidating other books',
@@ -760,7 +807,7 @@ void main() {
     addTearDown(upgraded.close);
     expect(upgraded.search(query: '其他已建索引'), hasLength(1));
     expect(upgraded.search(query: 'Голубая'), isEmpty);
-    await upgraded.prepare('all', null);
+    expect(upgraded.search(query: 'Голубая', scope: 'passages'), isEmpty);
     await upgraded.reindexLibrary();
     expect(upgraded.search(query: 'Голубая', relaxed: true).single.snippetMatch,
         'Голубая');
@@ -769,7 +816,7 @@ void main() {
     expect(upgraded.search(query: 'Голубая бухта').single.preview,
         'Голубая бухта');
     expect((await upgraded.reindexLibrary())['booksProcessed'], 0);
-    expect(app.db.getMeta('fts_sources_version'), '6');
+    expect(app.db.getMeta('fts_sources_version'), '7');
   });
 
   test(
@@ -999,7 +1046,7 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test(
-      'first search returns partial progress; paged hot queries and concurrent health probes',
+      'first search leaves passages unbuilt and explicit indexing supports concurrent queries',
       () async {
     final count = int.parse(Platform.environment['ANX_SEARCH_BOOKS'] ?? '42');
     final titleCount =
@@ -1019,8 +1066,10 @@ void main() {
     final watch = Stopwatch()..start();
     final first = await search('渡口');
     final firstMs = watch.elapsedMilliseconds;
-    expect(first['status']['indexing'], true);
-    expect(first['status']['indexedBooks'], lessThan(count));
+    expect(first['status']['indexedBooks'], 0);
+    expect(first['status']['unindexedBooks'], count);
+    expect(first['status']['pendingBooks'], count);
+    final build = app.fts.reindexLibrary();
     final latencies = <int>[];
     while (app.fts.getStatus()['indexing'] == true) {
       final time = Stopwatch()..start();
@@ -1028,6 +1077,7 @@ void main() {
       latencies.add(time.elapsedMilliseconds);
       await Future<void>.delayed(const Duration(milliseconds: 15));
     }
+    await build;
     expect(app.fts.getStatus()['indexedBooks'], count);
     latencies.sort();
     final finished = watch.elapsedMilliseconds;

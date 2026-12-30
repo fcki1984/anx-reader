@@ -92,7 +92,14 @@ void main() {
         ...turns.take(3),
         {
           ...turns[3],
-          'usage': {'inputTokens': 3900}
+          'usage': {
+            'firstInputTokens': 3900,
+            'lastInputTokens': 3900,
+            'lastOutputTokens': 16,
+            'requests': [
+              {'request': 1, 'inputTokens': 3900, 'outputTokens': 16}
+            ]
+          }
         }
       ]
     };
@@ -102,6 +109,247 @@ void main() {
       return 'new recap';
     }, limit: 4096, settings: CompactPlan({'recent': 1}, automatic: true));
     expect(result['throughId'], 'a0');
+  });
+  test(
+      'one multi-request turn uses a single request sample, not cumulative cost',
+      () async {
+    final longTurns = [
+      for (int i = 1; i <= 12; i++) ...[
+        {'role': 'user', 'id': 'u$i', 'content': 'Question $i'},
+        {'role': 'assistant', 'id': 'a$i', 'content': 'Answer $i'},
+      ]
+    ];
+    Future<int> compactCalls({
+      required int firstInput,
+      required int lastInput,
+      required int cumulativeInput,
+      int output = 200,
+      int cacheRead = 0,
+      int reserve = 2048,
+      List<Map<String, Object?>>? requests,
+    }) async {
+      final session = <String, dynamic>{
+        'messages': [
+          ...longTurns.take(longTurns.length - 1),
+          {
+            ...longTurns.last,
+            'usage': {
+              'inputTokens': cumulativeInput,
+              'firstInputTokens': firstInput,
+              'lastInputTokens': lastInput,
+              'lastOutputTokens': output,
+              'cacheReadTokens': cacheRead,
+              'requests': requests ??
+                  [
+                    {'request': 1, 'inputTokens': firstInput},
+                    {'request': 2, 'inputTokens': lastInput},
+                  ],
+            }
+          }
+        ]
+      };
+      var calls = 0;
+      await compactBranch(session, 23, (data) async {
+        calls++;
+        return 'synthetic compact';
+      },
+          limit: 256000,
+          outputReserve: reserve,
+          settings: CompactPlan({}, automatic: true));
+      return calls;
+    }
+
+    expect(
+        await compactCalls(
+            firstInput: 80000,
+            lastInput: 84000,
+            cumulativeInput: 246000,
+            requests: [
+              {'request': 1, 'inputTokens': 80000, 'outputTokens': 200},
+              {'request': 2, 'inputTokens': 82000, 'outputTokens': 200},
+              {'request': 3, 'inputTokens': 84000, 'outputTokens': 200},
+            ]),
+        0,
+        reason: '80k/82k/84k request samples must not be added together');
+    expect(
+        await compactCalls(
+            firstInput: 84000,
+            lastInput: 84000,
+            cumulativeInput: 84000,
+            requests: [
+              {'request': 1, 'inputTokens': 84000, 'outputTokens': 200}
+            ]),
+        0);
+    expect(
+        await compactCalls(
+            firstInput: 235000,
+            lastInput: 235000,
+            cumulativeInput: 235000,
+            output: 100,
+            reserve: 2048,
+            requests: [
+              {'request': 1, 'inputTokens': 235000, 'outputTokens': 100}
+            ]),
+        1,
+        reason: 'a real single request near the model window still compresses');
+  });
+
+  test('next output reserve and actual response output are each counted once',
+      () async {
+    final session = <String, dynamic>{
+      'messages': [
+        ...turns.take(8),
+        {
+          'role': 'assistant',
+          'id': 'latest',
+          'content': 'ok',
+          'usage': {
+            'firstInputTokens': 84000,
+            'lastInputTokens': 84000,
+            'lastOutputTokens': 5000,
+            'requests': [
+              {'request': 1, 'inputTokens': 84000, 'outputTokens': 5000}
+            ]
+          }
+        }
+      ]
+    };
+    var calls = 0;
+    await compactBranch(session, 8, (data) async {
+      calls++;
+      return 'new recap';
+    },
+        limit: 100000,
+        outputReserve: 2000,
+        settings: CompactPlan({'trigger': 90.0, 'recent': 1}, automatic: true));
+    expect(calls, 1,
+        reason:
+            '84k input + 5k actual output + 2k next output reserve reaches 90%');
+  });
+
+  test(
+      'cache reads do not reduce the window and later tool output is not carried',
+      () async {
+    final session = <String, dynamic>{
+      'messages': [
+        ...turns.take(8),
+        {
+          'role': 'assistant',
+          'id': 'latest',
+          'content': 'ok',
+          'usage': {
+            'inputTokens': 246000,
+            'cacheReadTokens': 4900,
+            'firstInputTokens': 5000,
+            'lastInputTokens': 84000,
+            'lastOutputTokens': 200,
+            'requests': [
+              {'request': 1, 'inputTokens': 5000, 'cacheReadTokens': 4900},
+              {'request': 2, 'inputTokens': 82000, 'cacheReadTokens': 81000},
+              {'request': 3, 'inputTokens': 84000, 'cacheReadTokens': 83000},
+            ]
+          }
+        }
+      ]
+    };
+    var calls = 0;
+    await compactBranch(session, 8, (data) async {
+      calls++;
+      return 'new recap';
+    },
+        limit: 100000,
+        outputReserve: 0,
+        settings: CompactPlan({'trigger': 10.0, 'release': 5.0, 'recent': 1},
+            automatic: true));
+    expect(calls, 0,
+        reason:
+            'later input growth from ephemeral tool results is not persisted');
+    session['messages'].last['usage'] = {
+      'inputTokens': 88000,
+      'cacheReadTokens': 87000,
+      'firstInputTokens': 88000,
+      'lastInputTokens': 88000,
+      'lastOutputTokens': 100,
+      'requests': [
+        {'request': 1, 'inputTokens': 88000, 'cacheReadTokens': 87000}
+      ]
+    };
+    calls = 0;
+    await compactBranch(session, 8, (data) async {
+      calls++;
+      return 'new recap';
+    },
+        limit: 100000,
+        outputReserve: 0,
+        settings: CompactPlan({'trigger': 80.0, 'recent': 1}, automatic: true));
+    expect(calls, 1,
+        reason: 'cached tokens still occupy the model context window');
+  });
+
+  test('one-off images and citations do not become reusable overhead',
+      () async {
+    final citation = '引用材料 ' * 6000;
+    final session = <String, dynamic>{
+      'messages': [
+        ...turns.take(8),
+        {
+          'role': 'user',
+          'id': 'question-with-image',
+          'content': 'question',
+          'images': [
+            {'part': 0}
+          ]
+        },
+        {
+          'role': 'assistant',
+          'id': 'latest',
+          'content': 'answer',
+          'citations': [
+            {
+              'excerpt': citation,
+              'bookTitle': 'long title',
+              'chapter': 'chapter'
+            }
+          ],
+          'usage': {
+            'firstInputTokens': 20000,
+            'lastInputTokens': 20000,
+            'lastOutputTokens': 20,
+            'requests': [
+              {'request': 1, 'inputTokens': 20000}
+            ]
+          }
+        }
+      ]
+    };
+    var calls = 0;
+    await compactBranch(session, 9, (data) async {
+      calls++;
+      return 'new recap';
+    },
+        limit: 100000,
+        outputReserve: 0,
+        settings: CompactPlan({'trigger': 10.0, 'release': 5.0, 'recent': 1},
+            automatic: true));
+    expect(calls, 0,
+        reason:
+            'temporary attachment and current-turn evidence are not reused');
+
+    (session['messages'] as List)[8]['content'] = 'question\n$citation';
+    session['messages'].last['usage']['firstInputTokens'] = 15000;
+    session['messages'].last['usage']['lastInputTokens'] = 15000;
+    calls = 0;
+    await compactBranch(session, 9, (data) async {
+      calls++;
+      return 'new recap';
+    },
+        limit: 100000,
+        outputReserve: 0,
+        settings: CompactPlan({'trigger': 10.0, 'release': 5.0, 'recent': 1},
+            automatic: true));
+    expect(calls, 1,
+        reason:
+            'evidence retained in the current branch remains part of its next context');
   });
   group('loopback compression', () {
     late Directory dir;
@@ -239,6 +487,14 @@ void main() {
     Future<Map> snapshot(String id) async =>
         ((await ok('ai/sessions', method: 'GET'))['sessions'] as List)
             .firstWhere((s) => s['id'] == id);
+    Future<Map> streamed(Map data) async {
+      final result = await call('ai/chat/stream', data: data);
+      expect(result.statusCode, 200, reason: result.body);
+      final parts = utf8.decode(result.bodyBytes).split('event: done\ndata: ');
+      expect(parts, hasLength(2), reason: result.body);
+      return jsonDecode(parts.last);
+    }
+
     test(
         'only IDs in receipt, no extra recall call, closed turn and configuration required',
         () async {
@@ -293,6 +549,76 @@ void main() {
       expect(jsonEncode(requests.last), isNot(contains('follow-up')));
       expect(jsonEncode(requests.last), isNot(contains('archive3')));
       expect(await snapshot('review'), saved);
+    });
+    test('turn-only selected material is sent once, never saved or replayed',
+        () async {
+      const selected = 'EPHEMERAL_SELECTED_SOURCE_9fc07';
+      const chapter = 'EPHEMERAL_AUTHORIZED_CHAPTER_3b2a1';
+      requests.clear();
+      final first = await streamed({
+        'sessionId': 'fresh-ephemeral',
+        'revision': 0,
+        'messages': [
+          {'role': 'user', 'content': 'Question about this passage'}
+        ],
+        'persistMessages': [
+          {'role': 'user', 'content': 'UNTRUSTED_PERSISTED_TRANSIENT'}
+        ],
+        'selectedText': selected,
+        'selectedCfi': 'epubcfi(/6/2)',
+        'scope': 'current_chapter',
+        'chapterTitle': 'Fixture chapter',
+        'chapterText': chapter,
+      });
+      expect(requests, hasLength(1));
+      expect(jsonEncode(requests.single), contains(selected));
+      expect(jsonEncode(requests.single), contains(chapter));
+      expect(first['revision'], isA<int>());
+      var saved = await snapshot('fresh-ephemeral');
+      final contents = (saved['messages'] as List)
+          .map((message) => message['content']?.toString() ?? '')
+          .join('\n');
+      expect(contents, isNot(contains(selected)));
+      expect(contents, isNot(contains(chapter)));
+      expect(contents, isNot(contains('UNTRUSTED_PERSISTED_TRANSIENT')));
+      final usage = (saved['messages'] as List).last['usage'] as Map;
+      expect(usage['transientInputTokens'], greaterThan(0));
+
+      final extended =
+          await ok('ai/sessions/fresh-ephemeral', method: 'PUT', data: {
+        'revision': first['revision'],
+        'messages': [
+          for (final message in saved['messages'])
+            {
+              'id': message['id'],
+              'role': message['role'],
+              'content': message['content'],
+            },
+          {'id': 'followup', 'role': 'user', 'content': 'A new question'}
+        ]
+      });
+      final next = await streamed({
+        'sessionId': 'fresh-ephemeral',
+        'revision': extended['seq'],
+        'messages': [
+          {'role': 'user', 'content': 'untrusted browser text'}
+        ],
+      });
+      expect(next['revision'], isA<int>());
+      expect(requests, hasLength(2));
+      expect(jsonEncode(requests.last), isNot(contains(selected)));
+      expect(jsonEncode(requests.last), isNot(contains(chapter)));
+      saved = await snapshot('fresh-ephemeral');
+      expect(
+          (saved['messages'] as List)
+              .map((message) => message['content']?.toString() ?? '')
+              .join('\n'),
+          isNot(contains(selected)));
+      expect(
+          (saved['messages'] as List)
+              .map((message) => message['content']?.toString() ?? '')
+              .join('\n'),
+          isNot(contains(chapter)));
     });
     test(
         'rebuild uses originals, clear is conditional and restores raw context',

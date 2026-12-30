@@ -141,18 +141,24 @@ void main() {
     }
 
     if (available) {
+      expect(await search('中文检索'), isEmpty);
+      await app.fts.indexBookIfNeeded('md5:$digest');
       final native = await search('中文检索');
       expect(native.single['locator'], 'epubcfi(/6/4)');
     }
     final created = await put('初校');
     expect(created.statusCode, 200, reason: created.body);
-    if (available)
+    if (available) {
+      expect(await search('初校'), isEmpty);
+      await app.fts.indexBookIfNeeded('md5:$digest');
       expect((await search('初校')).single['locator'], 'epubcfi(/6/2)');
+    }
     final version = (await list())['items'].single['revision'] as String;
     expect((await put('复校', version)).statusCode, 200);
     expect((await put('误覆盖', version)).statusCode, 409);
     if (available) {
       expect(await search('初校'), isEmpty);
+      await app.fts.indexBookIfNeeded('md5:$digest');
       expect(
           (await search('复校', all: true)).single['locator'], 'epubcfi(/6/2)');
     }
@@ -174,6 +180,8 @@ void main() {
       expect(other.statusCode, 201);
       final watch = Stopwatch()..start();
       final first = await search('中文检索', all: true);
+      expect(first, isEmpty);
+      final build = app.fts.reindexLibrary();
       final firstMs = watch.elapsedMilliseconds;
       final samples = <int>[];
       do {
@@ -184,6 +192,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       } while (app.fts.getStatus()['indexing'] == true &&
           watch.elapsed.inSeconds < 25);
+      await build;
       final all = await search('中文检索', all: true);
       expect(all.any((hit) => hit['sectionTotal'] == 1200), isTrue);
       samples.sort();

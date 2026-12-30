@@ -13,7 +13,7 @@ import { useSharedPreferences } from '../theme/sharedPreferences';
 import { EpubSelectionMenu } from '../reader/EpubSelectionMenu';
 import { useThoughtActions } from '../reader/useThoughtActions';
 import { useReadingMarks } from '../reader/useReadingMarks';
-import { PageArrows } from '../reader/readerChrome';
+import { EpubEdge } from '../reader/readerChrome';
 import { acceptsPageKey, useEpubNavigation } from '../reader/useEpubNavigation';
 import '../reader/epubNavigation.css';
 import { ReadingInfoBars } from '../reader/ReadingInfo';
@@ -307,8 +307,6 @@ function EpubReaderView({
   const [frameError, setFrameError] = useState<{ message: string; code?: string } | null>(null);
   const returnToSaved = !!initialCfiParam && !!book.lastReadPosition && !reload;
   const [selection, setSelection] = useState<SelectionPayload | null>(null);
-  const hasSelection = useRef(false);
-  hasSelection.current = !!selection;
   const marks = useReadingMarks();
   const selectionBack = useRef<() => boolean>(null);
   const closeSelection = () => {
@@ -674,11 +672,6 @@ function EpubReaderView({
         }
       },
       onSelectionCleared: () => setSelection(null),
-      onClick: () => {
-        if (blocked.current || document.querySelector('dialog[open]')) return;
-        setShowTranslateMenu(false);
-        if (hasSelection.current) closeSelection();
-      },
       onImageClick: (base64) => {
         setZoom(1);
         setZoomImage(base64);
@@ -893,8 +886,7 @@ function EpubReaderView({
   };
   const { native, onDrafts } = useNativeReader({
     format: 'epub', title: book.title, subtitle: location?.chapterTitle || book.author || '',
-    // Only the browser has a collapsible handle. The separate host draws
-    // its own controls and cannot re-open them from the web toolbar.
+    // The host draws its own controls independently of browser hover.
     visible: true, busy: savingBookmark,
     progress: location?.percentage ?? book.readingPercentage ?? 0,
     page: location?.chapterCurrentPage ?? 0, pages: location?.chapterTotalPages ?? 0,
@@ -924,8 +916,8 @@ function EpubReaderView({
         style={{ containerType: 'inline-size' }}
       >
         {/* Chrome floats over the same paginated viewport in both states. */}
-        <div className="epub-topbar absolute inset-x-0 top-0 z-20">
-          {!native && nav.handle}
+        <div className="absolute inset-x-0 top-0 z-20">
+          {!native && nav.reveal}
           {chromeVisible && !native && (
             <header
               {...nav.toolbarProps}
@@ -1235,7 +1227,7 @@ function EpubReaderView({
             <ReadingInfoBars info={styleCfg.readingInfo} location={location} title={book.title} />
           )}
           {pageReady && !native && !footnote && !selection && !showTranslateMenu && (
-            <PageArrows label="页边 · " edge={nav.edge} rtl={nav.rtl} onPrevious={prev} onNext={next} />
+            <EpubEdge pointerRef={nav.pointer} />
           )}
           {selection && (
             <EpubSelectionMenu

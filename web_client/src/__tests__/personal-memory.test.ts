@@ -18,6 +18,7 @@ import {
   saveLocalMemory,
   saveMemorySettings,
   settingsKey,
+  similarMemoryPairs,
   type MemoryItem,
 } from '../api/personalMemory';
 
@@ -142,6 +143,28 @@ it('restores a proposal reusing its first ID and keeps edited revisions and tomb
   });
   expect(localMemory('1')).toEqual({ source: 'original-1', paused: true });
   expect(localMemory('2')).toEqual({ source: 'original-2' });
+});
+
+it('suggests a human-reviewed merge only for a similar automatically sourced preference', () => {
+  const automatic: MemoryItem = {
+    id: '20', revision: 'r20',
+    data: {
+      text: '我偏好清晰简短的解释，附一个例子。', tags: [],
+      sources: [{ sessionId: 'session-1', messageId: 'question-1' }],
+    },
+  };
+  const manual: MemoryItem = {
+    id: '10', revision: 'r10', data: { text: '我喜欢清晰简短的解释。', tags: [] },
+  };
+  const unrelated: MemoryItem = {
+    id: '11', revision: 'r11', data: { text: '我更想读带有详细背景的长篇讨论。', tags: [] },
+  };
+  const suggestions = similarMemoryPairs([automatic, manual, unrelated]);
+  expect(suggestions).toHaveLength(1);
+  expect(suggestions[0]).toMatchObject({ automatic, existing: manual });
+  expect(similarMemoryPairs([manual, unrelated])).toEqual([]);
+  expect(automatic.data.text).toContain('附一个例子');
+  expect(manual.data.text).toBe('我喜欢清晰简短的解释。');
 });
 it('keeps uncertain merges recoverable, clears conflicts and checks undo storage before deleting anything', () => {
   const items = [{ id: '42', data: { text: 'not-yet-merged', tags: [] } }];
