@@ -14,11 +14,15 @@ void main() {
   late HttpServer server;
   late Uri base;
   late Map<String, String> headers;
+  const browserPassword = 'temporary preference fixture';
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('display-test-');
     app = AnxCloudApp(dataDir: dir.path);
     server = await shelf.serve(app.buildHandler(), '127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}/api/');
+    if (Platform.environment['ANX_PREFERENCE_BROWSER'] == '1') {
+      await app.auth.setMasterPassword(browserPassword);
+    }
     final web =
         await app.auth.issueDeviceToken(deviceName: 'web', platform: 'web');
     headers = {
@@ -344,7 +348,7 @@ void main() {
   if (Platform.environment['ANX_PREFERENCE_BROWSER'] == '1') {
     test('web home, explicit category, other browsers and returning from a book', () async {
       final result = await Process.run('node', ['../scripts/cloud_browser_shelf_home.mjs'],
-          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_HEADERS': jsonEncode(headers)});
+          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_PASSWORD': browserPassword});
       print(result.stdout);
       expect(result.exitCode, 0, reason: result.stderr.toString());
       expect((await read('preferences/values/shelf'))['values']['webShelfHome'], 'book');
@@ -373,7 +377,7 @@ void main() {
         await conflict(entry.key, entry.value);
       }
       final result = await Process.run('node', ['../scripts/cloud_browser_preference_conflicts.mjs'],
-          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_HEADERS': jsonEncode(headers),
+          environment: {'ANX_SYNTHETIC_PORT': '${server.port}', 'ANX_SYNTHETIC_PASSWORD': browserPassword,
             'ANX_SYNTHETIC_BOOK': key});
       print(result.stdout);
       expect(result.exitCode, 0, reason: result.stderr.toString());

@@ -9,7 +9,8 @@ import { makeEpub } from './cloud_browser_epub_fixture.mjs';
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const port = Number(process.env.ANX_SYNTHETIC_PORT);
 assert(Number.isInteger(port) && port > 0 && port < 65536);
-const headers = JSON.parse(process.env.ANX_SYNTHETIC_HEADERS);
+const password = process.env.ANX_SYNTHETIC_PASSWORD;
+assert(password);
 const dev = await createServer({
   root: resolve('../web_client'),
   server: { host: '127.0.0.1', port: 0, hmr: false, watch: null,
@@ -42,14 +43,19 @@ try {
     pages.push(page);
     page.setDefaultTimeout(11000);
     page.on('pageerror', (e) => errors.push(e.message));
+    // Each browser needs its own real visit for device-bound cloud settings.
+    const logged = await page.request.post(origin + '/api/auth/login', {
+      headers: { Origin: origin, 'X-Anx-Client': 'web' },
+      data: { password, mode: 'web' },
+    });
+    assert.equal(logged.status(), 200);
     await page.route('**/*', (route) => {
       const req = route.request(), url = new URL(req.url());
       if (url.origin !== origin) return route.abort();
       if (!url.pathname.startsWith('/api/')) return route.continue();
       if (req.method() === 'PATCH' && url.pathname === '/api/preferences/shelf')
         changes.push(req.postDataJSON());
-      return route.continue({ headers: { ...req.headers(), ...headers,
-        'content-type': req.headers()['content-type'] || headers['content-type'] } });
+      return route.continue();
     });
     return page;
   }
