@@ -11,13 +11,13 @@ type Actions = Required<
   >
 >;
 
-export function useThoughtActions(bookKey: string, notes: CloudNote[]): Actions {
+export function useThoughtActions(bookKey: string, notes: CloudNote[], fileSha256?: string): Actions {
   const queryClient = useQueryClient();
   return {
     onRecolorMark: async (note, color) => {
       const { type, cfi, content, chapter } = note;
       // The note key selected by the reader wins even if old imports duplicated a CFI.
-      await api.createNote(bookKey, { type, cfi, content, chapter, color }, [note]);
+      await api.createNote(bookKey, { type, cfi, content, chapter, color, fileSha256 }, [note]);
       void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
     },
     onUpdateThought: async (noteKey, readerNote, serverSeq, referenceJson) => {
@@ -26,6 +26,7 @@ export function useThoughtActions(bookKey: string, notes: CloudNote[]): Actions 
         noteKey,
         {
           bookKey,
+          fileSha256,
           referenceJson,
           readerNote: (previous?.readerNote ?? '') === readerNote ? undefined : readerNote,
         },
@@ -42,7 +43,7 @@ export function useThoughtActions(bookKey: string, notes: CloudNote[]): Actions 
       try {
         await api.resolveNoteConflict(
           noteKey,
-          text === null ? { delete: true, serverSeq } : { readerNote: text, serverSeq },
+          text === null ? { delete: true, serverSeq, fileSha256 } : { readerNote: text, serverSeq, fileSha256 },
         );
       } finally {
         void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });

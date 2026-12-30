@@ -108,6 +108,9 @@ function Start-Reader([string]$Exe) {
     $start.WorkingDirectory = Split-Path -Parent $Exe
     $start.Environment['TMP'] = $browser
     $start.Environment['TEMP'] = $browser
+    # Verify the native runner clears overrides that could merge local and
+    # cloud WebView2 profiles. The profile assertions below require its own path.
+    $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $browser 'runner-override'
     $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-background-networking --disable-component-update --disable-sync --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=localhost;127.0.0.1'
     return [Diagnostics.Process]::Start($start)
 }

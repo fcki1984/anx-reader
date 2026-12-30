@@ -1,3 +1,4 @@
+import { openExternal } from '../nativeHost';
 import { useEffect, useState } from 'react';
 import { onReaderStateChange } from './readerState';
 import { ExternalLink } from 'lucide-react';
@@ -35,7 +36,7 @@ export function SelectionSearch({ text, labels = true }: { text: string; labels?
         aria-label="在新标签页搜索"
         className="flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-xl bg-[var(--anx-primary)] px-3 text-[var(--anx-on-primary)]"
         onClick={() =>
-          window.open(engine.template.replaceAll('{query}', encodeURIComponent(text)), '_blank', 'noopener,noreferrer')
+          openExternal(engine.template.replaceAll('{query}', encodeURIComponent(text)))
         }
       >
         <ExternalLink size={20} />

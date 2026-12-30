@@ -303,9 +303,6 @@ Future<void> showImportDialog(
         } else if (ref.read(comicsShelfProvider) == true) {
           ref.read(bookListProvider.notifier).selectShelf(false);
         }
-        ref
-            .read(syncProvider.notifier)
-            .syncData(SyncDirection.upload, ref, trigger: SyncTrigger.auto);
       }
 
       return PopScope(

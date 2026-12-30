@@ -15,6 +15,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,7 +74,9 @@ void main() {
       (await (await DBHelper().database).query('tb_books')).single['title']
           as String;
 
-  Future<L10n> show(WidgetTester tester, {ValueNotifier<bool>? visible}) async {
+  Future<L10n> show(WidgetTester tester,
+      {ValueNotifier<bool>? visible,
+      Locale locale = const Locale('zh', 'CN')}) async {
     await tester.binding.setSurfaceSize(const Size(340, 670));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(UncontrolledProviderScope(
@@ -82,7 +85,7 @@ void main() {
         navigatorKey: navigatorKey,
         localizationsDelegates: L10n.localizationsDelegates,
         supportedLocales: L10n.supportedLocales,
-        locale: const Locale('zh', 'CN'),
+        locale: locale,
         home: Scaffold(
             body: visible == null
                 ? const SyncSetting()
@@ -125,6 +128,54 @@ void main() {
     expect(find.text(t.restoreWarning), findsOneWidget);
     expect(find.text(t.backupDatabaseOnly), findsOneWidget);
   }
+
+  testWidgets(
+      'local settings offer only cloud sign-in and local backup actions',
+      (tester) async {
+    for (final locale in const [
+      Locale('en'),
+      Locale('zh'),
+      Locale('zh', 'CN'),
+      Locale('zh', 'TW'),
+    ]) {
+      final t = await show(tester, locale: locale);
+      expect(find.text(t.cloudLocal), findsOneWidget);
+      expect(find.text(t.cloudSeparate), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
+      final titles = tester
+          .widgetList<SettingsTile>(find.byType(SettingsTile))
+          .map((tile) => (tile.title as Text).data);
+      expect(titles, [
+        t.cloudConnect,
+        t.restoreBackup,
+        t.exportAndImportExport,
+        t.exportAndImportImport,
+      ]);
+      expect(find.byIcon(Icons.cloud_off_outlined), findsNothing);
+      expect(find.text(t.settingsSyncWebdavSyncNow), findsNothing);
+      expect(find.text(t.settingsSyncAutoSync), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    expect(LibraryWorkspace.cloud, isFalse);
+    expect(await tester.runAsync(current), 'Saved');
+  });
+
+  testWidgets('cancelling cloud sign-in stays in the same local library',
+      (tester) async {
+    final t = await show(tester);
+    await tap(tester, find.text(t.cloudConnect));
+    await waitFor(tester, find.text(t.cloudPreview));
+    expect(find.text(t.settingsSyncWebdavUrl), findsOneWidget);
+    expect(find.text(t.settingsSyncWebdavPassword), findsOneWidget);
+    await tap(tester, find.text(t.commonCancel));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(t.cloudConnect), findsOneWidget);
+    expect(LibraryWorkspace.cloud, isFalse);
+    expect(LibraryWorkspace.transferBlocked, isFalse);
+    expect(await tester.runAsync(current), 'Saved');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('empty list closes without creating a backup', (tester) async {
     final t = await show(tester);

@@ -14,6 +14,7 @@ import {
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { libraryStorageKey } from '../api/client';
 import { pill, primary, ShelfDialog } from './ShelfDialogs';
+import { browserDownload, requestOnlineExport } from '../onlineExport';
 
 interface ExcerptShareModalProps {
   bookTitle: string;
@@ -212,13 +213,18 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
       live = false;
     };
   }, [bookTitle, author, chapter, quote, template, color, bg, family, background, waiting, allowCopy]);
-  function download() {
+  async function download() {
     if (!file) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(file);
-    a.download = file.name;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const pieces: string[] = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      pieces.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    }
+    const base64 = btoa(pieces.join(''));
+    await requestOnlineExport(
+      { kind: 'image', fileName: file.name, mimeType: 'image/png', base64 },
+      () => browserDownload(file.name, file),
+    );
   }
   async function copy() {
     try {
@@ -288,7 +294,7 @@ export function ExcerptShareModal(props: ExcerptShareModalProps) {
             分享图片
           </button>
         )}
-        <button className={primary} disabled={!file || waiting || prefs.saving} onClick={download}>
+        <button className={primary} disabled={!file || waiting || prefs.saving} onClick={() => void download()}>
           下载 PNG
         </button>
       </div>

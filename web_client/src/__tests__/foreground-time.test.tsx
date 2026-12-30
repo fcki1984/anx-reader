@@ -173,3 +173,43 @@ it('does not backfill inactivity when a turn beats the first delayed timer', asy
   await close();
   expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(185);
 });
+
+it('counts active app playback across lock and stops on pause, exit or lost connection', async () => {
+  const speaking = { current: false };
+  const { close, send, event, focus, leave } = await setup(speaking);
+  const total = () => send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
+  vi.advanceTimersByTime(2000);
+  speaking.current = true;
+  event('anx:native-narrating');
+  focus(false);
+  vi.advanceTimersByTime(9500);
+  speaking.current = false;
+  event('anx:native-narrating');
+  vi.advanceTimersByTime(75000);
+  expect(total()).toBe(11);
+  expect(leave).toHaveBeenCalledTimes(1);
+  speaking.current = true;
+  event('anx:native-narrating');
+  vi.advanceTimersByTime(6500);
+  event('anx:native-leave');
+  event('anx:native-leave');
+  vi.advanceTimersByTime(8000);
+  expect(total()).toBe(17);
+  expect(leave).toHaveBeenCalledTimes(2);
+  event('anx:native-resume');
+  vi.advanceTimersByTime(8000);
+  event('offline');
+  event('anx:native-narrating');
+  vi.advanceTimersByTime(67000);
+  await close();
+  expect(total()).toBe(17);
+});
+
+it('does not convert ordinary browser background audio into a foreground visit', async () => {
+  const { close, send, focus } = await setup({ current: true });
+  vi.advanceTimersByTime(3000);
+  focus(false);
+  vi.advanceTimersByTime(60000);
+  await close();
+  expect(send).not.toHaveBeenCalled();
+});

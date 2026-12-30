@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -282,6 +283,301 @@ void main() {
       expect(stored.lastReadAtIso, isNull);
       expect(stored.progressUpdateTimeIso, rows[i]['progressUpdateTimeIso']);
     }
+  });
+
+  test('reading writes only apply to the opened edition, even on retries',
+      () async {
+    final initial = await call('GET', path, phone, null);
+    final sha = initial['fileSha256'] as String;
+    final progress = {
+      'lastReadPosition': 'page-24',
+      'readingPercentage': .24,
+      'baseProgressHlc': initial['progressHlc'],
+    };
+    final time = {
+      'date': '2026-03-01',
+      'deltaSeconds': 8,
+      'idempotencyKey': 'read-24',
+    };
+    final before = app.db.latestSeq;
+    for (final invalid in ['0' * 64, '', 123, null]) {
+      for (final (method, endpoint, payload) in [
+        ('PATCH', 'progress', progress),
+        ('POST', 'reading-time', time),
+      ]) {
+        final rejected = await call(method, '$path/$endpoint', phone,
+            {...payload, 'fileSha256': invalid},
+            status: 409);
+        expect(rejected['error'], 'book_changed');
+      }
+    }
+    expect(app.db.latestSeq, before);
+    expect(app.db.replayEventsSince(before), isEmpty);
+    expect(await call('GET', path, web, null), initial);
+    // A rejected request must not consume the idempotency key.
+    final moved = await call(
+        'PATCH', '$path/progress', phone, {...progress, 'fileSha256': sha});
+    expect(moved['lastReadPosition'], 'page-24');
+    final added = await call(
+        'POST', '$path/reading-time', desktop, {...time, 'fileSha256': sha});
+    expect(added['totalReadingSeconds'], 8);
+    final retry = await call(
+        'POST', '$path/reading-time', desktop, {...time, 'fileSha256': sha});
+    expect(retry['totalReadingSeconds'], 8);
+    final seq = app.db.latestSeq;
+    // A stale progress base, an already applied position and a saved time
+    // receipt must never hide an edition conflict.
+    await call(
+        'PATCH', '$path/progress', phone, {...progress, 'fileSha256': 'other'},
+        status: 409);
+    await call(
+        'POST', '$path/reading-time', desktop, {...time, 'fileSha256': 'other'},
+        status: 409);
+    expect(app.db.latestSeq, seq);
+  });
+
+  test('live and replayed progress identify the edition at commit time',
+      () async {
+    final sha = app.db.getBook(key)!.fileSha256!;
+    final before = app.db.latestSeq;
+    final live = app.eventBus
+        .subscribe(currentSeq: before)
+        .map(utf8.decode)
+        .firstWhere((frame) => frame.contains('event: sync'));
+    // Even an older writer can notify edition-aware readers.
+    final moved = await call('PATCH', '$path/progress', web, {
+      'lastReadPosition': 'page-10',
+      'readingPercentage': .1,
+    });
+    final frame = await live.timeout(const Duration(seconds: 3));
+    expect(frame, contains('"type":"book.progress"'));
+    expect(frame, contains('"fileSha256":"$sha"'));
+    app.db.db.execute(
+        'UPDATE books SET file_sha256=? WHERE book_key=?', ['0' * 64, key]);
+    final replay = app.db.replayEventsSince(before).single;
+    expect(replay.seq, moved['serverSeq']);
+    expect(replay.changes.single['fileSha256'], sha);
+  });
+
+  test('a missing book conflicts only with edition-aware clients', () async {
+    final sha = app.db.getBook(key)!.fileSha256!;
+    final seq = app.db.latestSeq;
+    for (final (method, endpoint, payload) in [
+      ('PATCH', 'progress', {'lastReadPosition': 'p', 'readingPercentage': .2}),
+      ('POST', 'reading-time', {'deltaSeconds': 8}),
+      ('POST', 'notes', {'type': 'bookmark', 'cfi': 'page-1'}),
+    ]) {
+      final url = '/api/books/missing/$endpoint';
+      for (final old in [payload, <String, dynamic>{}]) {
+        await call(method, url, web, old, status: 404);
+      }
+      final rejected = await call(
+          method, url, phone, {...payload, 'fileSha256': sha},
+          status: 409);
+      expect(rejected['error'],
+          endpoint == 'notes' ? 'note_changed' : 'book_changed');
+    }
+    expect(app.db.latestSeq, seq);
+  });
+
+  test(
+      'replacement or deletion during the request is checked in the write transaction',
+      () async {
+    final original = await call('GET', path, desktop, null);
+    final sha = original['fileSha256'] as String;
+    for (final deleted in [false, true]) {
+      for (final (method, endpoint, payload) in [
+        (
+          'PATCH',
+          'progress',
+          {
+            'lastReadPosition': 'late-page',
+            'readingPercentage': .24,
+            'resolveProgressHlc': original['progressHlc'],
+          }
+        ),
+        (
+          'POST',
+          'reading-time',
+          {
+            'deltaSeconds': 7,
+            'date': '2026-03-01',
+            'idempotencyKey': 'late-visit',
+          }
+        ),
+      ]) {
+        final received = Completer<void>();
+        final input = StreamController<List<int>>(onListen: received.complete);
+        final pending = handler(Request(
+            method, Uri.parse('http://localhost$path/$endpoint'),
+            headers: phone, body: input.stream));
+        await received.future.timeout(const Duration(seconds: 3));
+        await app.db.writeTxn(() {
+          app.db.db.execute(
+              'UPDATE books SET file_sha256=?, is_deleted=? WHERE book_key=?',
+              [deleted ? sha : '0' * 64, deleted ? 1 : 0, key]);
+        });
+        final seq = app.db.latestSeq;
+        input.add(utf8.encode(jsonEncode({...payload, 'fileSha256': sha})));
+        await input.close();
+        final result = await pending;
+        expect(result.statusCode, 409);
+        expect(
+            jsonDecode(await result.readAsString())['error'], 'book_changed');
+        expect(app.db.latestSeq, seq);
+        expect(
+            app.db.db.select(
+                "SELECT 1 FROM push_idempotency WHERE idempotency_key='late-visit'"),
+            isEmpty);
+        await app.db.writeTxn(() {
+          app.db.db.execute(
+              'UPDATE books SET file_sha256=?, is_deleted=0 WHERE book_key=?',
+              [sha, key]);
+        });
+        expect(await call('GET', path, web, null), original);
+      }
+    }
+  });
+
+  test(
+      'marks, bookmarks and thoughts check the edition before writes and receipts',
+      () async {
+    final sha = app.db.getBook(key)!.fileSha256!;
+    const other = 'other-file';
+    for (final type in ['highlight', 'underline', 'bookmark', 'thought']) {
+      final operation = {...phone, 'x-anx-operation': 'create-edition-$type'};
+      final mark = {
+        'type': type,
+        'cfi': 'anchor-$type',
+        'chapter': 'Chapter one',
+        'content': 'sample',
+        if (type != 'bookmark') 'readerNote': 'first',
+      };
+      final before = app.db.latestSeq;
+      await call(
+          'POST', '$path/notes', operation, {...mark, 'fileSha256': other},
+          status: 409);
+      expect(app.db.latestSeq, before);
+      final saved = await call(
+          'POST', '$path/notes', operation, {...mark, 'fileSha256': sha},
+          status: 201);
+      final uri = '/api/notes/${Uri.encodeComponent(saved['noteKey'])}';
+      final edit = {
+        ...desktop,
+        'x-anx-operation': 'update-edition-$type',
+        'x-anx-base-seq': '${saved['serverSeq']}',
+      };
+      final patch = {'color': '009966'};
+      // Simulate replacing the book while keeping the note's own revision.
+      app.db.db.execute(
+          'UPDATE books SET file_sha256=? WHERE book_key=?', ['0' * 64, key]);
+      await call('POST', '$path/notes', operation, {...mark, 'fileSha256': sha},
+          status: 409);
+      await call('PUT', uri, edit, {...patch, 'fileSha256': sha}, status: 409);
+      expect(app.db.latestSeq, saved['serverSeq']);
+      expect(app.db.getNote(saved['noteKey'])!.toApiJson(), saved);
+      app.db.db.execute(
+          'UPDATE books SET file_sha256=? WHERE book_key=?', [sha, key]);
+      final changed =
+          await call('PUT', uri, edit, {...patch, 'fileSha256': sha});
+      expect(changed['color'], '009966');
+      expect(changed['serverSeq'], greaterThan(saved['serverSeq']));
+      expect(
+          await call('PUT', uri, edit, {...patch, 'fileSha256': sha}), changed);
+      app.db.db
+          .execute('UPDATE books SET is_deleted=1 WHERE book_key=?', [key]);
+      await call('PUT', uri, edit, {...patch, 'fileSha256': sha}, status: 409);
+      expect(app.db.latestSeq, changed['serverSeq']);
+      app.db.db
+          .execute('UPDATE books SET is_deleted=0 WHERE book_key=?', [key]);
+    }
+    expect(app.db.listNotes(bookKey: key), hasLength(4));
+  });
+
+  test('an inline AI reply belongs to the edition of the submitted thought',
+      () async {
+    final sha = app.db.getBook(key)!.fileSha256!;
+    final mock = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => mock.close(force: true));
+    var calls = 0;
+    mock.listen((request) async {
+      await request.drain<void>();
+      if (++calls == 1) {
+        await app.db.writeTxn(() {
+          app.db.db.execute('UPDATE books SET file_sha256=? WHERE book_key=?',
+              ['0' * 64, key]);
+        });
+      }
+      request.response.headers.contentType =
+          ContentType('text', 'event-stream', charset: 'utf-8');
+      request.response.write(
+          'data: {"choices":[{"delta":{"content":"mock answer"}}]}\n\ndata: [DONE]\n\n');
+      await request.response.close();
+    });
+    await call('PUT', '/api/services/config', phone, {
+      'ai': {
+        'activeProviderId': 'local',
+        'providers': [
+          {
+            'id': 'local',
+            'name': 'Mock',
+            'protocol': 'openai',
+            'baseUrl': 'http://127.0.0.1:${mock.port}/v1',
+            'model': 'sample',
+          }
+        ],
+      },
+    });
+    const operation = 'thought-visit-01';
+    const text = '@AI why?';
+    await call(
+        'POST',
+        '$path/notes',
+        {...phone, 'x-anx-operation': operation},
+        {
+          'cfi': 'anchor',
+          'type': 'thought',
+          'content': 'sample',
+          'readerNote': text,
+          'fileSha256': sha,
+        },
+        status: 201);
+    final question = {
+      'thought': {'operationId': operation, 'cfi': 'anchor'},
+      'scope': 'thought',
+      'bookKey': key,
+      'fileSha256': sha,
+      'messages': [
+        {'role': 'user', 'content': text}
+      ],
+    };
+    const route = '/api/ai/chat/stream';
+    await call('POST', route, phone, {...question, 'fileSha256': 'obsolete'},
+        status: 409);
+    expect(calls, 0);
+    Future<String> reply() async {
+      final response = await handler(Request(
+          'POST', Uri.parse('http://localhost$route'),
+          headers: phone, body: jsonEncode(question)));
+      expect(response.statusCode, 200);
+      return response.readAsString();
+    }
+
+    final seq = app.db.latestSeq;
+    expect(await reply(), contains('event: error'));
+    expect(app.db.latestSeq, seq);
+    expect(app.db.listNotes(bookKey: key).single.record.readerNote, text);
+    app.db.db
+        .execute('UPDATE books SET file_sha256=? WHERE book_key=?', [sha, key]);
+    expect(await reply(), contains('event: done'));
+    expect(calls, 2);
+    expect(
+        app.db
+            .listNotes(bookKey: key)
+            .singleWhere((r) => r.record.isAiThought)
+            .record
+            .readerNote,
+        'mock answer');
   });
 
   test('manual edits, clears and replay return totals for the affected book',

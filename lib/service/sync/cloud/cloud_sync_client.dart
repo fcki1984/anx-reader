@@ -25,6 +25,17 @@ class CloudAuthRevokedException implements Exception {
   String toString() => 'CloudAuthRevokedException: $message';
 }
 
+/// Short-lived WebView credential. Never pass it to a URL, script or log.
+final class NativeVisitCookie {
+  const NativeVisitCookie._(this.value, this.secure);
+
+  static const name = 'anx_session';
+  static const lifetime = 7200;
+  final String value;
+  final bool secure;
+  int get expiresIn => lifetime;
+}
+
 /// Distinguish an unavailable remote file from a missing local destination.
 class CloudFileMissing extends PathNotFoundException {
   const CloudFileMissing() : super('', const OSError('Remote file not found'));
@@ -263,20 +274,21 @@ class CloudPushRequest {
               }
           ],
         if (notes.isNotEmpty) 'notes': [for (final n in notes) n.toJson()],
-        if (groups.isNotEmpty) 'groups': [
-          for (final g in groups)
-            {
-              ...g.toJson(),
-              if (newGroups.contains(g.groupKey)) 'newGroup': true,
-              if (replacedMembers[g.groupKey] case final members?)
-                'baseGroupMembers': members,
-              if (groupBases.containsKey(g.groupKey)) ...{
-                'baseGroupHlc': groupBases[g.groupKey]?.hlc.encode(),
-                'baseShelf': groupBases[g.groupKey]?.shelf,
-                'baseGroupCreated': groupBases[g.groupKey]?.createTimeIso,
+        if (groups.isNotEmpty)
+          'groups': [
+            for (final g in groups)
+              {
+                ...g.toJson(),
+                if (newGroups.contains(g.groupKey)) 'newGroup': true,
+                if (replacedMembers[g.groupKey] case final members?)
+                  'baseGroupMembers': members,
+                if (groupBases.containsKey(g.groupKey)) ...{
+                  'baseGroupHlc': groupBases[g.groupKey]?.hlc.encode(),
+                  'baseShelf': groupBases[g.groupKey]?.shelf,
+                  'baseGroupCreated': groupBases[g.groupKey]?.createTimeIso,
+                },
               },
-            },
-        ],
+          ],
         if (tags.isNotEmpty) 'tags': [for (final t in tags) t.toJson()],
         if (bookTags.isNotEmpty)
           'bookTags': [for (final bt in bookTags) bt.toJson()],
@@ -411,7 +423,8 @@ class CloudSseSubscription {
     final httpClient = client._createIoHttpClient();
     _httpClient = httpClient;
     try {
-      final uri = Uri.parse('${client.baseUrl}/api/events?since=$_lastSeq&excludeSelf=1');
+      final uri = Uri.parse(
+          '${client.baseUrl}/api/events?since=$_lastSeq&excludeSelf=1');
       final req =
           await httpClient.getUrl(uri).timeout(const Duration(seconds: 15));
       req.headers.set('Authorization', 'Bearer ${client.token}');
@@ -617,6 +630,18 @@ class CloudSyncClient {
         uri.userInfo.isNotEmpty) return false;
     final scheme = uri.scheme.toLowerCase();
     return scheme == 'https' || scheme == 'http';
+  }
+
+  /// The companion site and API share an origin. Only the local test
+  /// fixture may use HTTP. Do not send a password to a prefix that the
+  /// web reader would silently strip when opening /api.
+  static bool isOnlineServerUrl(String raw) {
+    if (!isValidServerUrl(raw)) return false;
+    final uri = Uri.parse(normalizeBaseUrl(raw));
+    return uri.path.isEmpty &&
+        (uri.scheme == 'https' ||
+            uri.host == 'localhost' ||
+            InternetAddress.tryParse(uri.host)?.isLoopback == true);
   }
 
   /// Stable scope hash identifying one Anx Cloud library destination.
@@ -891,16 +916,118 @@ class CloudSyncClient {
   // ---- Auth & Devices ----
 
   Future<void> logout() async {
-    _expectJsonMap(await _dio.post<dynamic>('/api/auth/logout'));
+    final res = await _dio.post<dynamic>('/api/auth/logout',
+        options: Options(followRedirects: false, validateStatus: (_) => true));
+    if (res.statusCode != 200 || res.data is! Map || res.data['ok'] != true) {
+      throw const FormatException('Device sign-out was not confirmed');
+    }
   }
 
   Future<void> ping() async {
     await status();
   }
 
-  Future<Map<String, dynamic>> me() async {
+  Future<Map<String, dynamic>> me({CancelToken? cancelToken}) async {
     _checkCurrent();
-    final res = await _dio.get<dynamic>('/api/auth/me');
+    final res = await _dio.get<dynamic>(
+      '/api/auth/me',
+      cancelToken: cancelToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        validateStatus: (_) => true,
+        headers: const {'Cache-Control': 'no-cache'},
+      ),
+    );
+    return _identityResponse(res);
+  }
+
+  /// Only the native client can exchange its device login for a WebView visit.
+  /// Do not follow a redirect, reuse a browser cookie, or forward browser headers.
+  Future<NativeVisitCookie> nativeVisit({CancelToken? cancelToken}) async {
+    _checkCurrent();
+    final uri = Uri.parse(baseUrl);
+    if (!isOnlineServerUrl(baseUrl) ||
+        [token, deviceId, libraryId, generation].any((s) => s.trim().isEmpty)) {
+      throw const FormatException('Invalid native visit destination');
+    }
+    final res = await _dio.post<dynamic>(
+      '/api/auth/native-visit',
+      cancelToken: cancelToken,
+      options: Options(
+        followRedirects: false,
+        responseType: ResponseType.stream,
+        validateStatus: (_) => true,
+        headers: {'Cache-Control': 'no-cache', 'X-Anx-Device': deviceId},
+      ),
+    );
+    final data = await _identityResponse(res);
+    _checkCurrent();
+    if (data['deviceId'] != deviceId ||
+        data['libraryId'] != libraryId ||
+        data['generation'] != generation) {
+      throw const CloudAuthRevokedException('Native visit identity changed');
+    }
+    final header = res.headers[HttpHeaders.setCookieHeader]?.singleOrNull;
+    final parts = header?.split(';') ?? const <String>[];
+    final match = RegExp(r'^anx_session=(anx_web_[A-Za-z0-9_-]{43})$')
+        .firstMatch(parts.firstOrNull?.trim() ?? '');
+    final flags = parts.skip(1).map((s) => s.trim().toLowerCase()).toList();
+    final secure = flags.contains('secure');
+    final required = {
+      'path=/',
+      'httponly',
+      'samesite=strict',
+      'max-age=${NativeVisitCookie.lifetime}',
+      if (secure) 'secure',
+    };
+    if (match == null ||
+        uri.scheme == 'https' && !secure ||
+        data['expiresIn'] is! int ||
+        data['expiresIn'] != NativeVisitCookie.lifetime ||
+        flags.length != required.length ||
+        !flags.toSet().containsAll(required)) {
+      throw const FormatException('Invalid native visit cookie');
+    }
+    return NativeVisitCookie._(match.group(1)!, secure);
+  }
+
+  // A login page from a captive portal or reverse proxy must never unlock
+  // the reader. Bound the decoded body even for chunked or compressed replies.
+  Future<Map<String, dynamic>> _identityResponse(Response<dynamic> res) async {
+    final body = res.data as ResponseBody;
+    final mime = res.headers[Headers.contentTypeHeader]?.singleOrNull
+        ?.split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    if ((res.statusCode != 200 && res.statusCode != 409) ||
+        mime != 'application/json') {
+      await body.stream.listen(null).cancel();
+      _checkCurrent();
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        throw const CloudAuthRevokedException();
+      }
+      throw const FormatException('Invalid cloud identity response');
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in body.stream) {
+      if (bytes.length + chunk.length > 64 * 1024) {
+        throw const FormatException('Cloud identity response is too large');
+      }
+      bytes.add(chunk);
+    }
+    try {
+      res.data = jsonDecode(utf8.decode(bytes.takeBytes()));
+    } on FormatException {
+      // The decoder's default exception includes a snippet of the response.
+      throw const FormatException('Invalid cloud identity response');
+    }
+    if (res.data is! Map) {
+      throw const FormatException('Expected cloud identity object');
+    }
+    if (res.statusCode == 409 && res.data['error'] == 'device_changed') {
+      throw const CloudAuthRevokedException('Cloud device changed');
+    }
     return _expectJsonMap(res);
   }
 
@@ -977,8 +1104,9 @@ class CloudSyncClient {
         'base': base!.encode(),
         'lastReadPosition': update.lastReadPosition,
         'readingPercentage': update.readingPercentage,
-        'progressUpdateTimeIso':
-            DateTime.parse(update.progressUpdateTimeIso).toUtc().toIso8601String(),
+        'progressUpdateTimeIso': DateTime.parse(update.progressUpdateTimeIso)
+            .toUtc()
+            .toIso8601String(),
         // A turn back to the same locator or a rejected stale page still
         // represents a real visit, even when both times happen to match.
         if (update.lastReadAtIso != null) 'lastReadAtIso': update.lastReadAtIso,
@@ -1013,7 +1141,8 @@ class CloudSyncClient {
       ));
     }
     if (visit != null &&
-        !progress.any((p) => p.key == visit.bookKey && p.lastReadAtIso != null)) {
+        !progress
+            .any((p) => p.key == visit.bookKey && p.lastReadAtIso != null)) {
       return null; // Legacy server ignored the visit. Reconcile via a snapshot.
     }
     if ((update != null && !progress.any((p) => p.key == update.bookKey)) ||
@@ -1102,7 +1231,8 @@ class CloudSyncClient {
       data: request.toJson(),
     );
     if (res.statusCode == 409 &&
-        res.data is Map && res.data['error'] == 'deletion_changed') {
+        res.data is Map &&
+        res.data['error'] == 'deletion_changed') {
       _checkCurrent();
       throw const CloudDeletionChanged();
     }
@@ -1139,10 +1269,19 @@ class CloudSyncClient {
       queryParameters: includeDeleted ? {'deleted': '1'} : null,
     );
     final map = _expectJsonMap(res);
+    _checkCurrent();
+    final rows = map['books'];
+    if (rows is! List) throw const FormatException('Missing book list');
     final out = <CloudBookListEntry>[];
-    for (final raw in (map['books'] as List? ?? const [])) {
-      if (raw is! Map) continue;
-      final item = raw.map((k, v) => MapEntry(k.toString(), v));
+    final seen = <String>{};
+    for (final item in rows) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Invalid book list entry');
+      }
+      final key = item['bookKey'];
+      if (key is! String || key.trim().isEmpty || !seen.add(key)) {
+        throw const FormatException('Invalid or duplicate book key');
+      }
       final rec = SyncBookRecord.fromJson(item);
       out.add(CloudBookListEntry(
         record: rec,
@@ -1157,6 +1296,175 @@ class CloudSyncClient {
       ));
     }
     return out;
+  }
+
+  // Only service-relative paths are allowed on a client that carries a device
+  // credential. Cloud books supply identifiers, never request destinations.
+  void _onlinePath(String path) {
+    _checkCurrent();
+    final uri = Uri.tryParse(path);
+    if (!path.startsWith('/api/') ||
+        uri == null ||
+        uri.hasScheme ||
+        uri.hasAuthority ||
+        uri.hasFragment ||
+        path.contains(r'\') ||
+        uri.pathSegments.any((v) => v == '..' || v == '.')) {
+      throw const FormatException('Expected an Anx API path');
+    }
+  }
+
+  Future<Map<String, dynamic>> onlineJson(String method, String path,
+      {Map<String, dynamic>? data, Map<String, String>? headers}) async {
+    _onlinePath(path);
+    if (!const {'GET', 'POST', 'PATCH', 'PUT', 'DELETE'}.contains(method) ||
+        (headers?.keys.any((key) => !const {
+                  'x-anx-operation',
+                  'x-anx-base-seq',
+                  'x-anx-delete-version',
+                  'if-match',
+                  'idempotency-key'
+                }.contains(key.toLowerCase())) ??
+            false)) {
+      throw const FormatException('Invalid cloud request');
+    }
+    final response = await _dio.request<dynamic>(
+      path,
+      data: data,
+      options: Options(method: method, headers: headers),
+    );
+    return _expectJsonMap(response);
+  }
+
+  Future<Uint8List> onlineImage(String path) async {
+    _onlinePath(path);
+    final result = await _dio.get<List<int>>(path,
+        options: Options(responseType: ResponseType.bytes));
+    _checkCurrent();
+    final bytes = result.data;
+    if (result.statusCode != 200) {
+      // Preserve 409 book_changed versus library_changed even for a request
+      // whose successful response would have been binary.
+      Object? detail;
+      if (bytes != null && bytes.length < 65536) {
+        try {
+          detail = jsonDecode(utf8.decode(bytes));
+        } on FormatException {
+          // A proxy error can be HTML.
+        }
+      }
+      _expectJsonMap(Response<dynamic>(
+          data: detail,
+          requestOptions: result.requestOptions,
+          statusCode: result.statusCode));
+      throw const FormatException('Incomplete cloud image response');
+    }
+    if (bytes == null ||
+        bytes.isEmpty ||
+        result.headers.value('content-type')?.startsWith('image/') != true) {
+      throw const FormatException('Invalid cloud image response');
+    }
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  }
+
+  /// Only read the selected asset version from this library. Cap the decoded
+  /// stream too: a proxy may omit Content-Length or compress the response.
+  Future<Uint8List?> onlineFont(
+    String name,
+    String sha256Hex,
+    int sizeBytes,
+  ) async {
+    _checkCurrent();
+    if (libraryId.isEmpty ||
+        generation.isEmpty ||
+        token.isEmpty ||
+        name.isEmpty ||
+        name == '.' ||
+        name == '..' ||
+        name.contains(RegExp(r'[/\\\x00-\x1f]')) ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(sha256Hex) ||
+        sizeBytes < 12 ||
+        sizeBytes > 32 << 20) {
+      return null;
+    }
+    final response = await _dio.get<ResponseBody>(
+      '/api/assets/font/${Uri.encodeComponent(name)}',
+      queryParameters: {'v': sha256Hex},
+      options: Options(responseType: ResponseType.stream),
+    );
+    final body = response.data!;
+    final status = response.statusCode;
+    if (status == 409) {
+      // Distinguish an expired library generation from a replaced asset.
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in body.stream) {
+        if (bytes.length + chunk.length > 65536) return null;
+        bytes.add(chunk);
+      }
+      final data = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (data is Map && data['error'] == 'library_changed') {
+        throw const CloudAuthRevokedException('Cloud library changed');
+      }
+      return null;
+    }
+    final etag = response.headers.value(HttpHeaders.etagHeader);
+    if (status != 200 || etag != null && etag != '"$sha256Hex"') {
+      await body.stream.listen(null).cancel();
+      if (status == 401 || status == 403) {
+        throw const CloudAuthRevokedException();
+      }
+      return null;
+    }
+    final bytes = BytesBuilder(copy: false);
+    final digest = await sha256.bind(
+      body.stream.map((chunk) {
+        _checkCurrent();
+        if (bytes.length + chunk.length > sizeBytes) {
+          throw const FormatException('Cloud font exceeds declared size');
+        }
+        bytes.add(chunk);
+        _bytesReceived += chunk.length;
+        return chunk;
+      }),
+    ).first;
+    _checkCurrent();
+    return bytes.length == sizeBytes && digest.toString() == sha256Hex
+        ? bytes.takeBytes()
+        : null;
+  }
+
+  Future<List<SyncGroupRecord>> listGroups() async {
+    _checkCurrent();
+    final data = _expectJsonMap(await _dio.get<dynamic>('/api/groups'));
+    final groups = data['groups'];
+    if (groups is! List) throw const FormatException('Missing groups');
+    return groups
+        .map((e) => SyncGroupRecord.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> shelfPreferences() async {
+    _checkCurrent();
+    final data = _expectJsonMap(
+        await _dio.get<dynamic>('/api/preferences/values/shelf'));
+    final values = data['values'];
+    if (values is! Map<String, dynamic>) {
+      throw const FormatException('Missing shelf preferences');
+    }
+    return values;
+  }
+
+  Future<Uint8List?> coverThumbnail(String bookKey, String coverSha256) async {
+    _checkCurrent();
+    if (coverSha256.isEmpty) return null;
+    try {
+      return await onlineImage(
+          '/api/books/${Uri.encodeComponent(bookKey)}/cover'
+          '?variant=thumb&v=${Uri.encodeQueryComponent(coverSha256)}');
+    } on DioException catch (error) {
+      if ({404, 409, 422}.contains(error.response?.statusCode)) return null;
+      rethrow;
+    }
   }
 
   // ---- Content-Addressed Blobs ----
@@ -1209,6 +1517,48 @@ class CloudSyncClient {
       }
     }
     return BlobCheckResult(presentSha256s: present, md5ToSha256: byMd5);
+  }
+
+  /// Import a book into this cloud library using the resumable import upload.
+  /// The server's durable receipt makes a later explicit retry safe after a
+  /// connection loss; this method never queues work for a background retry.
+  Future<Map<String, dynamic>> importBook(
+    File file, {
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    _checkCurrent();
+    final length = await file.length();
+    _checkCurrent();
+    if (length <= 0 || length > 2 << 30) {
+      throw const FormatException('Invalid cloud import size');
+    }
+    if (cancelToken?.cancelError case final error?) throw error;
+    final digest = await sha256
+        .bind(file.openRead().map((chunk) {
+          _checkCurrent();
+          if (cancelToken?.cancelError case final error?) throw error;
+          return chunk;
+        }))
+        .first;
+    _checkCurrent();
+    if (cancelToken?.cancelError case final error?) throw error;
+    final result = await _BlobUpload(
+      this,
+      file,
+      length,
+      digest.toString(),
+      '',
+      p.basename(file.path),
+      purpose: 'import',
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    ).run();
+    final key = result['bookKey'];
+    if (key is! String || key.isEmpty) {
+      throw const FormatException('Invalid cloud import receipt');
+    }
+    return result;
   }
 
   Future<Map<String, dynamic>> uploadBlob({
@@ -1296,6 +1646,42 @@ class CloudSyncClient {
       onProgress: onProgress,
       cancelToken: cancelToken,
     );
+  }
+
+  /// Stream the original for a still-current book edition to a caller-owned
+  /// temporary path. A second lookup rejects replacement during the transfer.
+  Future<void> downloadOriginalFile({
+    required String bookKey,
+    required String expectedSha256,
+    required String destPath,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final expected = expectedSha256.trim().toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(expected)) {
+      throw const FormatException('Invalid original version');
+    }
+    final before = await lookupBook(bookKey);
+    if (before == null ||
+        before.record.isDeleted ||
+        before.blob.fileSha256 != expected) {
+      throw const CloudFileMissing();
+    }
+    final encoded = Uri.encodeComponent(bookKey);
+    await _downloadAndVerify(
+      urlPath: '/api/books/$encoded/original',
+      destPath: destPath,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+    final after = await lookupBook(bookKey);
+    if (after == null ||
+        after.record.isDeleted ||
+        after.blob.fileSha256 != expected) {
+      final file = File(destPath);
+      if (await file.exists()) await file.delete();
+      throw const CloudFileMissing();
+    }
   }
 
   Future<void> downloadCover({

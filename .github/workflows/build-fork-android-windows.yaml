@@ -662,6 +662,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Match the self-hosted web dependency resolver
+        shell: pwsh
+        run: npm install -g pnpm@12.31.0
+      - name: Build the local web reader for the Windows cloud fixture
+        shell: pwsh
+        run: |
+          pnpm --dir web_client install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir web_client run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $web = Join-Path $env:GITHUB_WORKSPACE 'web_client/dist'
+          if (!(Test-Path (Join-Path $web 'index.html'))) { throw 'Vite build did not create web_client/dist/index.html' }
+          "ANX_WEB_DIR=$web" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@v4
         with:
           name: windows-artifacts
@@ -754,9 +770,9 @@ jobs:
             test/widgets/reader_ime_integration_test.dart \
             test/widgets/reader_search_preview_cancel_test.dart \
             test/widgets/epub_reader_motion_test.dart
-      - name: Check device, permission, service profile and library selection changes
+      - name: Check device, permission, service profile and online library isolation
         run: |
-          flutter test --no-pub -r expanded test/service/cloud_devices_test.dart test/service/cloud_permissions_test.dart test/service/cloud_service_profile_test.dart test/service/cloud_follow_services_test.dart test/widgets/cloud_sync_controls_test.dart test/widgets/saved_libraries_test.dart test/widgets/library_copy_picker_test.dart
+          flutter test --no-pub -r expanded test/service/cloud_devices_test.dart test/service/cloud_permissions_test.dart test/service/cloud_service_profile_test.dart test/service/cloud_follow_services_test.dart test/widgets/cloud_sync_controls_test.dart test/service/online_workspace_test.dart test/service/online_library_handoff_test.dart test/widgets/library_copy_picker_test.dart
       - name: Verify the home view, conflict decisions and access to services added later on the web
         shell: bash
         run: |

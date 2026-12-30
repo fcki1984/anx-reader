@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNativeHost } from '../nativeHost';
 import { toolName } from './ReadingTools';
 import { skillLabel } from './SkillChoices';
 import { ReadingProposals } from './ReadingProposals';
@@ -54,19 +55,58 @@ export function ConversationReview({ onContinue }: { onContinue: () => void }) {
   );
 }
 
-function Attachment({ src }: { src: string }) {
+function Attachment({ src, draft = false }: { src: string; draft?: boolean }) {
+  const embedded = useNativeHost();
   const [failed, setFailed] = useState(false);
+  const [preview, show] = useState<'fit' | 'original'>();
   if (failed) return <small>附图暂时不可用，请刷新对话重试。</small>;
+  const thumbnail = (
+    <img
+      src={src}
+      loading={draft ? undefined : 'lazy'}
+      alt="对话附图"
+      onError={() => setFailed(true)}
+      className="my-2 max-h-56 max-w-full rounded-lg object-contain"
+    />
+  );
+  if (!embedded) return draft ? thumbnail : (
+    <a href={src} target="_blank" rel="noopener noreferrer">{thumbnail}</a>
+  );
+
+  // The attachment belongs to the current WebView login. Keep both the
+  // authenticated image and any unsent preview in this document.
+  const full = preview === 'original';
   return (
-    <a href={src} target="_blank" rel="noopener noreferrer">
-      <img
-        src={src}
-        loading="lazy"
-        alt="对话附图"
-        onError={() => setFailed(true)}
-        className="my-2 max-h-56 max-w-full rounded-lg object-contain"
-      />
-    </a>
+    <>
+      <button
+        type="button"
+        className="block min-h-12 min-w-12 max-w-full"
+        aria-label="查看对话附图"
+        aria-haspopup="dialog"
+        onClick={() => show('fit')}
+      >
+        {thumbnail}
+      </button>
+      {preview && (
+        <ReferenceDialog title="对话附图" guardReaderTouch onClose={() => show(undefined)}>
+          <div className="min-h-0 overflow-auto overscroll-contain">
+            <button
+              type="button"
+              className={full ? 'block w-max cursor-zoom-out' : 'block w-full cursor-zoom-in'}
+              aria-label={full ? '适应窗口' : '查看原图'}
+              onClick={() => show(full ? 'fit' : 'original')}
+            >
+              <img
+                src={src}
+                alt="对话附图"
+                className={full ? 'max-w-none' : 'mx-auto max-h-[65dvh] max-w-full object-contain'}
+                onError={() => setFailed(true)}
+              />
+            </button>
+          </div>
+        </ReferenceDialog>
+      )}
+    </>
   );
 }
 
@@ -169,7 +209,7 @@ export function MessageExtras({ message: m, live, imagePreview }: {
     <>
       {m.role === 'assistant' && <ToolSteps steps={m.toolSteps} live={live} />}
       {imagePreview ? (
-        <img src={imagePreview} alt="对话附图" className="my-2 max-h-56 max-w-full rounded-lg object-contain" />
+        <Attachment key={m.id} src={imagePreview} draft />
       ) : m.images?.map((ref) => {
         const params = new URLSearchParams(Object.entries(ref).map(([key, v]) => [key, String(v)]));
         const src = libraryUrl('/api/ai/attachment?' + params.toString());

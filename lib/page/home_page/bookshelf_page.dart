@@ -13,15 +13,14 @@ import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/tags.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/receive_file/receive_share.dart';
 import 'package:anx_reader/page/search/search_page.dart';
-import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/widgets/bookshelf/book_folder.dart';
 import 'package:anx_reader/widgets/bookshelf/recently_deleted_page.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
-import 'package:anx_reader/widgets/bookshelf/sync_button.dart';
+import 'package:anx_reader/page/settings_page/sync.dart' show showAnxCloudLoginDialog;
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/common/tag_chip.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
@@ -80,12 +79,8 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
   }
 
   Future<void> _importSelection(Iterable<({String? path, String name})> items,
-      {required bool stage}) async {
-    final batch = await prepareBookImports(items, stage: stage);
-    if (!mounted) return releaseImportCopies(batch.files);
-    await importBookList(batch.files, context, ref,
-        unavailable: batch.unavailable);
-  }
+          {required bool stage}) =>
+      importLocalBookSelection(ref, items, stage: stage);
 
   @override
   Widget build(BuildContext context) {
@@ -749,7 +744,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                 ],
               ]),
               actions: [
-                const SyncButton(),
+                IconButton(
+                    tooltip: l10n.cloudConnect,
+                    icon: const Icon(Icons.cloud_outlined),
+                    onPressed: () => showAnxCloudLoginDialog(context, ref)),
                 if (!wide && !list)
                   IconButton(
                       icon: const Icon(Icons.search),

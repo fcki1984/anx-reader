@@ -8,6 +8,7 @@ import { resetCloudState } from '../api/cloudState';
 import type { CloudBook, CloudNote } from '../api/types';
 import { ImportNotes } from '../components/NoteActions';
 import { ReadingSyncStatus } from '../components/ReadingSyncStatus';
+import { SaveReplyNote } from '../components/SaveReplyNote';
 import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
 import { useThoughtActions } from '../reader/useThoughtActions';
 import { usePendingThoughts } from '../reader/usePendingThoughts';
@@ -15,6 +16,7 @@ import { exportNotesAsJson } from '../utils/notesExport';
 
 vi.mock('../components/ReadingTools', () => ({ ReadingTools: () => null }));
 
+const edition = 'a'.repeat(64);
 const book = { bookKey: 'book', fileMd5: 'abc', title: '合成书', metaHlc: 'm1' } as CloudBook;
 const mark = {
   noteKey: 'mark',
@@ -72,11 +74,12 @@ afterEach(async () => {
 });
 function Discussion({ records }: { records: CloudNote[] }) {
   const notes = usePendingThoughts(records, 'book');
-  const handlers = useThoughtActions('book', notes);
+  const handlers = useThoughtActions('book', notes, edition);
   return (
     <ThoughtThreadPanel
       bookKey="book"
       version="v1"
+      fileSha256={edition}
       anchorCfi={mark.cfi}
       anchorQuote="引用"
       chapterTitle="章"
@@ -185,6 +188,7 @@ it.each(['confirmed', 'lost', 'new-visit'] as const)(
     });
     const writes = () => send.mock.calls.filter(([, init]) => init.method === 'POST');
     expect(writes()).toHaveLength(1);
+    expect(JSON.parse(String(writes()[0][1].body)).fileSha256).toBe(edition);
     expect(field.value).toBe('@AI 请讨论');
     expect(ai).not.toHaveBeenCalled();
     await act(async () => {
@@ -194,6 +198,7 @@ it.each(['confirmed', 'lost', 'new-visit'] as const)(
     });
     if (outcome === 'confirmed') {
       expect(ai).toHaveBeenCalledTimes(1);
+      expect(ai.mock.calls[0][0].fileSha256).toBe(edition);
       expect(ai.mock.calls[0][0].thought).toEqual({
         operationId: new Headers(writes()[0][1].headers).get('X-Anx-Operation'),
         cfi: mark.cfi,
@@ -261,4 +266,35 @@ it('previews deleted marks without importing and sends only the restore version 
   expect(send.mock.calls[1][0]).toBe('/api/books/book/notes/import');
   expect(JSON.parse(String(send.mock.calls[1][1].body)).restoreMarks).toEqual({ m2: 8 });
   expect(complete.mock.calls[0][0]).toContain('恢复带手记标注 1 条');
+});
+
+it.each([false, true])('pins the AI note editor to the file shown when opened, append=%s', async (append) => {
+  const snapshot = { notes: [mark], latestSeq: 5, bookKey: book.bookKey };
+  qc.setQueryData(['bookNotes', book.bookKey], snapshot);
+  vi.spyOn(api, 'listBookNotes').mockResolvedValue(snapshot);
+  const save = vi.spyOn(outbox, 'save').mockResolvedValue();
+  const render = (fileSha256: string) => act(async () => root.render(
+    <QueryClientProvider client={qc}>
+      <SaveReplyNote
+        book={{ ...book, fileSha256 }}
+        disabled={false}
+        message={{
+          id: 'm', role: 'assistant', content: '合成回复', quotedSelection: true,
+          citations: [{
+            index: 1, bookKey: book.bookKey, bookTitle: book.title, locator: mark.cfi,
+            excerpt: mark.content, chapter: mark.chapter,
+          }],
+        }}
+      />
+    </QueryClientProvider>,
+  ));
+  await render(edition);
+  await act(async () => button('存为笔记').click());
+  if (append) await act(async () => el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await render('b'.repeat(64));
+  await act(async () => el.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    kind: append ? 'edit' : 'notes',
+    body: expect.objectContaining({ fileSha256: edition }),
+  }));
 });

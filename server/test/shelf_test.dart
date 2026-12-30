@@ -440,6 +440,38 @@ void main() {
     expect(db.getBook(key)!.record.groupKey, 'group:root');
     expect(data(await send('GET', 'notes'))['notes'], hasLength(5));
   });
+  test('conflict resolution cannot copy a note to a different edition',
+      () async {
+    await seedShelf(app, count: 1);
+    final pending = app.db.getNote('ai')!;
+    final key = pending.record.bookKey;
+    final body = {
+      'keepAll': true,
+      'serverSeq': pending.serverSeq,
+      'readerNote': pending.record.readerNote,
+      'revision': pending.record.history.primary.encode(),
+    };
+    Future<http.Response> resolve(String sha) =>
+        send('POST', 'notes/ai/resolve-conflict', {...body, 'fileSha256': sha});
+    for (final repaired in [false, true]) {
+      if (repaired) {
+        final response = await http.post(url('books/import?repairKey=$key'),
+            headers: {...headers, 'x-filename': '1.cbz'}, body: comic(1));
+        expect(response.statusCode, 201);
+      }
+      final seq = app.db.latestSeq;
+      final stale = await resolve('0' * 64);
+      expect(stale.statusCode, 409);
+      expect(data(stale)['error'], 'note_changed');
+      expect(app.db.latestSeq, seq);
+      expect(app.db.getNote('ai')!.toApiJson(), pending.toApiJson());
+      expect(app.db.listNotes(bookKey: key), hasLength(5));
+    }
+    final current = await resolve(app.db.getBook(key)!.fileSha256!);
+    expect(current.statusCode, 200);
+    expect(app.db.getNote('ai')!.record.history.pending, isFalse);
+    expect(app.db.listNotes(bookKey: key), hasLength(6));
+  });
   test(
       'keep all conflict versions preserves AI identity, parent, source and is single-use',
       () async {

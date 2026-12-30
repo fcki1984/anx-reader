@@ -465,11 +465,10 @@ class LibraryRoutes {
   Future<Response> _updateProgress(Request req, String rawBookKey) async {
     final principal = requirePrincipal(req);
     final bookKey = decodePathParam(rawBookKey);
-    final existing = db.getBook(bookKey);
-    if (existing == null) {
-      return jsonError(404, 'book_not_found', 'Book not found.');
-    }
     final body = await readJsonBody(req);
+    if (!body.containsKey('fileSha256') && db.getBook(bookKey) == null) {
+      return _readingBookUnavailable(body);
+    }
     final position = body['lastReadPosition']?.toString();
     final pct = (body['readingPercentage'] as num?)?.toDouble();
     if (position == null || pct == null || !pct.isFinite) {
@@ -491,8 +490,9 @@ class LibraryRoutes {
     final tab = req.headers['x-anx-tab'];
     final sourceTab =
         tab != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(tab) ? tab : null;
-    final (seq, changed, updated) = await db.writeTxn(() {
-      final current = db.getBook(bookKey)!;
+    final result = await db.writeTxn(() {
+      final current = db.getBook(bookKey);
+      if (current == null || !matchesReadingEdition(current, body)) return null;
       final previous =
           SyncBookRecord.absoluteTime(current.record.progressUpdateTimeIso);
       // A matching base proves causality even after a clock correction or
@@ -531,7 +531,8 @@ class LibraryRoutes {
       );
       return (newSeq, didChange, db.getBook(bookKey)!);
     });
-
+    if (result == null) return _readingBookUnavailable(body);
+    final (seq, changed, updated) = result;
     if (changed) {
       eventBus.publish(
         CloudSyncEvent(
@@ -542,6 +543,7 @@ class LibraryRoutes {
             {
               'type': 'book.progress',
               if (sourceTab != null) 'sourceTab': sourceTab,
+              if (updated.fileSha256 != null) 'fileSha256': updated.fileSha256,
               'progressHlc': updated.record.progressHlc.encode(),
               'progressUpdateTimeIso': updated.record.progressUpdateTimeIso,
               'lastReadAtIso': updated.record.lastReadAtIso,
@@ -562,10 +564,10 @@ class LibraryRoutes {
   Future<Response> _addReadingTime(Request req, String rawBookKey) async {
     final principal = requirePrincipal(req);
     final bookKey = decodePathParam(rawBookKey);
-    if (db.getBook(bookKey) == null) {
-      return jsonError(404, 'book_not_found', 'Book not found.');
-    }
     final body = await readJsonBody(req);
+    if (!body.containsKey('fileSha256') && db.getBook(bookKey) == null) {
+      return _readingBookUnavailable(body);
+    }
     final delta = (body['deltaSeconds'] as num?)?.toInt() ?? 0;
     if (delta <= 0 || delta > 86400) {
       return jsonError(
@@ -579,7 +581,9 @@ class LibraryRoutes {
             : today;
     final idempotencyKey = body['idempotencyKey']?.toString();
 
-    final (seq, changed) = await db.writeTxn(() {
+    final result = await db.writeTxn(() {
+      final current = db.getBook(bookKey);
+      if (current == null || !matchesReadingEdition(current, body)) return null;
       return db.addReadingSecondsDeltaInTxn(
         deviceId: principal.deviceId,
         bookKey: bookKey,
@@ -588,7 +592,8 @@ class LibraryRoutes {
         idempotencyKey: idempotencyKey,
       );
     });
-
+    if (result == null) return _readingBookUnavailable(body);
+    final (seq, changed) = result;
     final total = db.bookReadingTotals({bookKey})[bookKey] ?? 0;
     if (changed) {
       eventBus.publish(
@@ -616,6 +621,11 @@ class LibraryRoutes {
       'totalReadingSeconds': total,
     });
   }
+
+  Response _readingBookUnavailable(Map<String, dynamic> body) =>
+      body.containsKey('fileSha256')
+          ? jsonError(409, 'book_changed', 'Reopen this book.')
+          : jsonError(404, 'book_not_found', 'Book not found.');
 
   Future<Response> _deleteBook(Request req, String rawBookKey) =>
       _changeDeletion(req, rawBookKey, deleted: true);

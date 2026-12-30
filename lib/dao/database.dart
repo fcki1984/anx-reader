@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 
@@ -109,6 +110,9 @@ class DBHelper {
   DBHelper._internal();
 
   Future<Database> get database async {
+    if (LibraryWorkspace.onlineLibrary) {
+      throw StateError('Cloud libraries do not use the local database');
+    }
     if (_database != null) return _database!;
     _database = await initDB();
     return _database!;
@@ -166,6 +170,9 @@ class DBHelper {
   }
 
   Future<Database> initDB() async {
+    if (LibraryWorkspace.onlineLibrary) {
+      throw StateError('Cloud libraries do not use the local database');
+    }
     int dbVersion = currentDbVersion;
     switch (AnxPlatform.type) {
       case AnxPlatformEnum.macos:

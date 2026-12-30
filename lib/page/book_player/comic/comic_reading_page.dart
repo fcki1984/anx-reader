@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/comic/comic_archive.dart';
+import 'package:anx_reader/service/comic/comic_options.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/reading_page/reader_drawer.dart';
@@ -25,17 +26,63 @@ const _defaultWidth = 'comicDefaultWidth';
 const _defaultTrim = 'comicDefaultTrim';
 const _defaultLayout = 'comicDefaultLayout';
 
-_Mode get _preferredMode =>
-    _Mode.values.asNameMap()[Prefs().prefs.getString(_defaultMode)] ??
-    _Mode.ltr;
-int get _preferredWidth =>
-    (Prefs().prefs.getInt(_defaultWidth) ?? 100).clamp(20, 100);
-_Layout _layout(String key) {
-  final names = _Layout.values.asNameMap();
-  final prefs = Prefs().prefs;
-  return names[prefs.getString(key)] ??
-      names[prefs.getString(_defaultLayout)] ??
-      _Layout.single;
+class _LocalOptions implements ComicOptions {
+  _LocalOptions(this.book);
+  final Book? book;
+  final _prefs = Prefs().prefs;
+  static const _defaults = {
+    'mode': _defaultMode,
+    'width': _defaultWidth,
+    'trim': _defaultTrim,
+    'layout': _defaultLayout,
+  };
+  late final _keys = book == null
+      ? _defaults
+      : {
+          'mode': _modeFor(book!),
+          'width': _widthFor(book!),
+          'trim': _trimFor(book!),
+          'layout': _layoutFor(book!),
+        };
+  @override
+  bool get canEdit => true;
+  @override
+  bool get hasOverrides => _keys.values.any(_prefs.containsKey);
+  @override
+  String get mode => _name('mode', _Mode.values.asNameMap(), _Mode.ltr);
+  @override
+  String get layout =>
+      _name('layout', _Layout.values.asNameMap(), _Layout.single);
+  String _name<T extends Enum>(
+          String key, Map<String, T> choices, T fallback) =>
+      (choices[_prefs.getString(_keys[key]!)] ??
+              choices[_prefs.getString(_defaults[key]!)] ??
+              fallback)
+          .name;
+  @override
+  int get width =>
+      (_prefs.getInt(_keys['width']!) ?? _prefs.getInt(_defaultWidth) ?? 100)
+          .clamp(20, 100);
+  @override
+  bool get trim =>
+      _prefs.getBool(_keys['trim']!) ?? _prefs.getBool(_defaultTrim) ?? false;
+  @override
+  Future<void> save(Map<String, dynamic>? patch) async {
+    if (patch == null) {
+      await Future.wait(_keys.values.map(_prefs.remove));
+      return;
+    }
+    final entry = patch.entries.single;
+    final key = _keys[entry.key]!;
+    switch (entry.value) {
+      case final bool value:
+        await _prefs.setBool(key, value);
+      case final int value:
+        await _prefs.setInt(key, value);
+      case final String value:
+        await _prefs.setString(key, value);
+    }
+  }
 }
 
 /// SettingsPageBody supplies a Cupertino scaffold on phones. The in-reader
@@ -53,7 +100,14 @@ class ComicDefaultsPage extends StatelessWidget {
 /// A null book edits the defaults. Existing per-volume mode keys from 2.0.0
 /// remain in place and each override is independent.
 class ComicSettings extends StatefulWidget {
-  const ComicSettings({super.key, this.book, this.onChange});
+  const ComicSettings(
+      {super.key,
+      this.book,
+      this.onChange,
+      this.options,
+      this.defaults = false});
+  final ComicOptions? options;
+  final bool defaults;
   final Book? book;
   final VoidCallback? onChange;
 
@@ -70,30 +124,41 @@ String _layoutFor(Book book) =>
 
 String _trimFor(Book book) =>
     'localReadingCache.comicTrim.${cacheBookHash(book)}';
-bool _trim(String key) =>
-    Prefs().prefs.getBool(key) ?? Prefs().prefs.getBool(_defaultTrim) ?? false;
 
 class _ComicSettingsState extends State<ComicSettings> {
-  final prefs = Prefs().prefs;
-  late final book = widget.book;
-  late final modeKey = book == null ? _defaultMode : _modeFor(book!);
-  late final widthKey = book == null ? _defaultWidth : _widthFor(book!);
-  late final layoutKey = book == null ? _defaultLayout : _layoutFor(book!);
-  late final trimKey = book == null ? _defaultTrim : _trimFor(book!);
+  late final options = widget.options ?? _LocalOptions(widget.book);
+  bool get defaults =>
+      widget.options == null ? widget.book == null : widget.defaults;
   int? _pending;
+  bool _saving = false;
 
-  void changed() {
-    setState(() => _pending = null);
-    widget.onChange?.call();
+  Future<void> change(Map<String, dynamic>? patch) async {
+    if (_saving) return;
+    if (widget.options != null) setState(() => _saving = true);
+    final onChange = widget.onChange;
+    await options.save(patch);
+    if (options.canEdit) onChange?.call();
+    if (mounted) {
+      setState(() {
+        _pending = null;
+        _saving = false;
+      });
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AbsorbPointer(absorbing: _saving, child: _controls(context));
+
+  Widget _controls(BuildContext context) {
     final l = L10n.of(context);
-    final mode =
-        _Mode.values.asNameMap()[prefs.getString(modeKey)] ?? _preferredMode;
-    final width =
-        (_pending ?? prefs.getInt(widthKey) ?? _preferredWidth).clamp(20, 100);
+    if (!options.canEdit) {
+      return Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(l.onlineReadingChanged));
+    }
+    final mode = _Mode.values.byName(options.mode);
+    final width = _pending ?? options.width;
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         child: Column(
@@ -101,11 +166,11 @@ class _ComicSettingsState extends State<ComicSettings> {
             mainAxisSize: MainAxisSize.min,
             children: [
               // Windows already labels the defaults pane in its app bar.
-              if (book != null ||
+              if (!defaults ||
                   Theme.of(context).platform != TargetPlatform.windows)
                 Text(l.comicReadingDefaults,
                     style: Theme.of(context).textTheme.titleLarge),
-              if (book == null) ...[
+              if (defaults) ...[
                 const SizedBox(height: 16),
                 ExcludeSemantics(
                     child: SizedBox(
@@ -166,8 +231,7 @@ class _ComicSettingsState extends State<ComicSettings> {
                   ],
                   selected: {mode},
                   onSelectionChanged: (v) {
-                    prefs.setString(modeKey, v.single.name);
-                    changed();
+                    change({'mode': v.single.name});
                   }),
               if (mode != _Mode.strip) ...[
                 const SizedBox(height: 12),
@@ -181,10 +245,9 @@ class _ComicSettingsState extends State<ComicSettings> {
                     ButtonSegment(
                         value: _Layout.pair, label: Text(l.comicPairedPages)),
                   ],
-                  selected: {_layout(layoutKey)},
+                  selected: {_Layout.values.byName(options.layout)},
                   onSelectionChanged: (v) {
-                    prefs.setString(layoutKey, v.single.name);
-                    changed();
+                    change({'layout': v.single.name});
                   },
                 ),
               ],
@@ -192,10 +255,9 @@ class _ComicSettingsState extends State<ComicSettings> {
                   contentPadding: EdgeInsets.zero,
                   title: Text(l.comicTrim),
                   subtitle: Text(l.comicTrimInfo),
-                  value: _trim(trimKey),
+                  value: options.trim,
                   onChanged: (v) {
-                    prefs.setBool(trimKey, v);
-                    changed();
+                    change({'trim': v});
                   }),
               Row(children: [
                 Expanded(child: Text(l.comicWidth)),
@@ -208,26 +270,14 @@ class _ComicSettingsState extends State<ComicSettings> {
                   value: width.toDouble(),
                   onChanged: (v) => setState(() => _pending = v.round()),
                   onChangeEnd: (v) {
-                    prefs.setInt(widthKey, v.round());
-                    changed();
+                    change({'width': v.round()});
                   }),
-              if (book == null)
+              if (defaults)
                 Text(l.comicDefaultInfo,
                     style: Theme.of(context).textTheme.bodySmall)
               else
                 TextButton.icon(
-                    onPressed: !prefs.containsKey(modeKey) &&
-                            !prefs.containsKey(layoutKey) &&
-                            !prefs.containsKey(trimKey) &&
-                            !prefs.containsKey(widthKey)
-                        ? null
-                        : () {
-                            prefs.remove(modeKey);
-                            prefs.remove(layoutKey);
-                            prefs.remove(trimKey);
-                            prefs.remove(widthKey);
-                            changed();
-                          },
+                    onPressed: options.hasOverrides ? () => change(null) : null,
                     icon: const Icon(Icons.restore),
                     label: Text(l.comicUseDefaults)),
             ]));
@@ -240,14 +290,36 @@ const _mint = Color(0xff96d6bd);
 class ComicReadingPage extends StatefulWidget {
   const ComicReadingPage({
     super.key,
-    required this.book,
-    required this.onProgress,
+    required Book this.book,
+    required void Function(int, int, double) this.onProgress,
     this.initialPage = 1,
     this.initialFraction = 0,
-  });
+  })  : pages = null,
+        options = null,
+        title = null,
+        onClose = null,
+        onOnlineProgress = null;
 
-  final Book book;
-  final void Function(int page, int total, double fraction) onProgress;
+  const ComicReadingPage.online({
+    super.key,
+    required ComicPages this.pages,
+    required ComicOptions this.options,
+    required String this.title,
+    required VoidCallback this.onClose,
+    required this.initialPage,
+    required this.initialFraction,
+    required void Function(int, double, double, bool) this.onOnlineProgress,
+  })  : book = null,
+        onProgress = null;
+
+  final Book? book;
+  final ComicPages? pages;
+  final ComicOptions? options;
+  final String? title;
+  final VoidCallback? onClose;
+  final void Function(int page, double fraction, double percentage, bool moved)?
+      onOnlineProgress;
+  final void Function(int page, int total, double fraction)? onProgress;
   final int initialPage;
   final double initialFraction;
 
@@ -259,20 +331,19 @@ typedef _Turn = ({int page, bool second, int? partner});
 
 class _ComicReadingPageState extends State<ComicReadingPage>
     with SingleTickerProviderStateMixin {
-  late final _modeKey = _modeFor(widget.book);
-  late final _widthKey = _widthFor(widget.book);
+  late final _options = widget.options ?? _LocalOptions(widget.book);
+  bool get _online => widget.pages != null;
   late final _halfKey =
-      'localReadingCache.comicSecondHalf.${cacheBookHash(widget.book)}';
+      'localReadingCache.comicSecondHalf.${cacheBookHash(widget.book!)}';
   late int _width;
   late _Layout _pageLayout;
   bool _second = false;
+  bool _moved = false;
   bool _showWholeSpread = false;
   void _readPreferences() {
-    _mode = _Mode.values.asNameMap()[Prefs().prefs.getString(_modeKey)] ??
-        _preferredMode;
-    _width =
-        (Prefs().prefs.getInt(_widthKey) ?? _preferredWidth).clamp(20, 100);
-    _pageLayout = _layout(_layoutFor(widget.book));
+    _mode = _Mode.values.byName(_options.mode);
+    _width = _options.width;
+    _pageLayout = _Layout.values.byName(_options.layout);
   }
 
   void _configure() {
@@ -287,12 +358,13 @@ class _ComicReadingPageState extends State<ComicReadingPage>
             child: SingleChildScrollView(
                 child: ComicSettings(
                     book: widget.book,
+                    options: widget.options,
                     onChange: () {
                       if (!mounted) return;
                       setState(() {
                         _readPreferences();
                         final old = _images!;
-                        if (old.trim != _trim(_trimFor(widget.book))) {
+                        if (old.trim != _options.trim) {
                           _images = _createImages(old.archive);
                           old.dispose(closeArchive: false);
                         }
@@ -374,20 +446,21 @@ class _ComicReadingPageState extends State<ComicReadingPage>
   @override
   void initState() {
     super.initState();
-    ReaderSystemBars.enter(this, immersive: Prefs().hideStatusBar);
+    ReaderSystemBars.enter(this, immersive: !_online && Prefs().hideStatusBar);
     _readPreferences();
     _open();
   }
 
-  ComicImages _createImages(ComicArchive archive) =>
-      ComicImages(archive, trim: _trim(_trimFor(widget.book)), onLoad: () {
+  ComicImages _createImages(ComicPages archive) =>
+      ComicImages(archive, trim: _options.trim, onLoad: () {
         if (mounted && (_strip || _wide || _partner != null)) setState(() {});
       });
 
   Future<void> _open() async {
     if (_failed) setState(() => _failed = false);
     try {
-      final archive = await ComicArchive.open(widget.book.fileFullPath);
+      final archive =
+          widget.pages ?? await ComicArchive.open(widget.book!.fileFullPath);
       if (_closed) {
         await archive.close();
         return;
@@ -396,7 +469,9 @@ class _ComicReadingPageState extends State<ComicReadingPage>
         _images = _createImages(archive);
         _page = widget.initialPage.clamp(1, archive.length);
         _second = _page == widget.initialPage &&
-            Prefs().prefs.getInt(_halfKey) == _page;
+            (_online
+                ? _split && widget.initialFraction == .5
+                : Prefs().prefs.getInt(_halfKey) == _page);
         // Paged views show the whole page but retain its strip bookmark.
         _fraction = _page == widget.initialPage
             ? widget.initialFraction.clamp(0, 1)
@@ -420,7 +495,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
     super.dispose();
   }
 
-  void _progress(int page, double fraction) {
+  void _progress(int page, double fraction, bool atEnd) {
     if (_closed) return;
     if (_page != page) {
       setState(() {
@@ -432,20 +507,39 @@ class _ComicReadingPageState extends State<ComicReadingPage>
     // Keep the toolbar on the actual page, but never persist a placeholder
     // or a broken image over the last readable position.
     if (_images!.imageAt(page - 1) == null) return;
-    // Keep the on-device half bookmark separate from the synced strip offset.
-    // Never let a corrupt page displace the last readable bookmark.
-    if (_split || _reported?.$1 != page) {
-      final prefs = Prefs().prefs;
-      final saved = prefs.getInt(_halfKey);
-      if (_wide && _second) {
-        if (saved != page) prefs.setInt(_halfKey, page);
-      } else if (saved != null && (saved != page || _split)) {
-        prefs.remove(_halfKey);
+    if (_online) {
+      final count = _images!.length;
+      // Web comicPosition uses reading order, not the physical left/right half.
+      final offset = _strip
+          ? fraction
+          : _wide && _second
+              ? .5
+              : 0.0;
+      final read = _strip
+          ? (page == count && atEnd
+              ? count
+              : page - 1 + fraction.clamp(0, .999999))
+          : _wide && !_second
+              ? page - .5
+              : page;
+      widget.onOnlineProgress!(page, offset, read / count, _moved);
+      _moved = false;
+    } else {
+      // Keep the on-device half bookmark separate from the synced strip offset.
+      // Never let a corrupt page displace the last readable bookmark.
+      if (_split || _reported?.$1 != page) {
+        final prefs = Prefs().prefs;
+        final saved = prefs.getInt(_halfKey);
+        if (_wide && _second) {
+          if (saved != page) prefs.setInt(_halfKey, page);
+        } else if (saved != null && (saved != page || _split)) {
+          prefs.remove(_halfKey);
+        }
       }
+      if (_reported == (page, fraction)) return;
+      _reported = (page, fraction);
+      widget.onProgress!(page, _images!.length, fraction);
     }
-    if (_reported == (page, fraction)) return;
-    _reported = (page, fraction);
-    widget.onProgress(page, _images!.length, fraction);
     if (!_strip && _target(1) <= _images!.length) {
       _images!.request(_target(1) - 1);
     }
@@ -495,6 +589,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
     if (page < 1 || page > _images!.length) return;
     setState(() {
       if (page != _page) _fraction = 0;
+      _moved = true;
       _page = page;
       _second = second;
       _preview = null;
@@ -507,6 +602,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
     var input = '$_page';
     final target = await showDialog<int>(
       context: context,
+      useRootNavigator: !_online,
       animationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
           : null,
@@ -605,16 +701,19 @@ class _ComicReadingPageState extends State<ComicReadingPage>
                               onSkip: (page) =>
                                   _go(page, second: _split && page < _page),
                               onProgress: _progress,
+                              onScroll: () => _moved = true,
                             );
                           })),
                 builder: (context, visible, viewport) => PopScope<void>(
-                    canPop: !visible,
+                    canPop: !visible && !_online,
                     onPopInvokedWithResult: (popped, _) {
                       if (popped) {
                         // Stop late decodes writing progress during the exit.
                         _closed = true;
                       } else if (visible) {
                         _showControls(false);
+                      } else {
+                        widget.onClose?.call();
                       }
                     },
                     child: Stack(fit: StackFit.expand, children: [
@@ -637,11 +736,13 @@ class _ComicReadingPageState extends State<ComicReadingPage>
                                     child: Row(children: [
                                       BackButton(
                                           color: Colors.white,
-                                          onPressed: () =>
-                                              Navigator.pop(context)),
+                                          onPressed: widget.onClose ??
+                                              () => Navigator.pop(context)),
                                       const SizedBox(width: 4),
                                       Expanded(
-                                          child: Text(widget.book.title,
+                                          child: Text(
+                                              widget.title ??
+                                                  widget.book!.title,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -697,7 +798,7 @@ class _ComicReadingPageState extends State<ComicReadingPage>
 
     final page = _preview ?? _page;
     final half = _wide && page == _page
-        ? '${_second ? l.comicSecondHalf : l.comicFirstHalf}${_split ? ' · ${l.comicHalfLocalOnly}' : ''}'
+        ? '${_second ? l.comicSecondHalf : l.comicFirstHalf}${_split && !_online ? ' · ${l.comicHalfLocalOnly}' : ''}'
         : '';
     final paired = _preview == null && _paired;
     final start = page - page % 2;
@@ -816,6 +917,7 @@ class _ComicViewport extends StatefulWidget {
     required this.destination,
     required this.onSkip,
     required this.onProgress,
+    required this.onScroll,
   });
   final ComicImages images;
   final Size size;
@@ -831,7 +933,8 @@ class _ComicViewport extends StatefulWidget {
   final ValueChanged<int> onTurn;
   final _Turn? Function(int) destination;
   final ValueChanged<int> onSkip;
-  final void Function(int, double) onProgress;
+  final void Function(int, double, bool) onProgress;
+  final VoidCallback onScroll;
 
   @override
   State<_ComicViewport> createState() => _ComicViewportState();
@@ -883,7 +986,7 @@ class _ComicViewportState extends State<_ComicViewport>
               _first.portrait &&
               _other?.portrait == true;
           widget.onProgress(lastPair ? widget.images.length : _index + 1,
-              lastPair ? 0 : widget.initialFraction);
+              lastPair ? 0 : widget.initialFraction, false);
         }
       });
     }
@@ -895,7 +998,8 @@ class _ComicViewportState extends State<_ComicViewport>
       if (item.itemLeadingEdge <= 0 && item.itemTrailingEdge > 0) {
         final fraction = -item.itemLeadingEdge /
             (item.itemTrailingEdge - item.itemLeadingEdge);
-        widget.onProgress(item.index + 1, fraction);
+        widget.onProgress(item.index + 1, fraction,
+            item.itemTrailingEdge <= 1 + 1 / widget.size.height);
         return;
       }
     }
@@ -953,9 +1057,10 @@ class _ComicViewportState extends State<_ComicViewport>
       _dragging = true;
       return;
     }
-    _start = !widget.strip && !_zoomed && !ReaderBackEdges.contains(context, event)
-        ? event.localPosition
-        : null;
+    _start =
+        !widget.strip && !_zoomed && !ReaderBackEdges.contains(context, event)
+            ? event.localPosition
+            : null;
     // Only a new page drag can take over a settling turn. Android can
     // cancel an edge contact without ever giving the pager a release.
     if (_start != null) _offset.stop();
@@ -1109,29 +1214,38 @@ class _ComicViewportState extends State<_ComicViewport>
   Widget _strip() {
     final image = _first.bounds;
     final ratio = image == null ? 1 : image.height / image.width;
-    return ScrollablePositionedList.builder(
-      initialScrollIndex: _index,
-      initialAlignment:
-          -widget.initialFraction * ratio * widget.width / widget.size.height,
-      itemCount: widget.images.length,
-      itemPositionsListener: _positions,
-      physics: _zoomed
-          ? const NeverScrollableScrollPhysics()
-          : const ClampingScrollPhysics(),
-      itemBuilder: (context, index) {
-        final frame = widget.images.request(index);
-        return ListenableBuilder(
-          listenable: frame,
-          builder: (context, _) => ConstrainedBox(
-            constraints: BoxConstraints(
-                minHeight:
-                    index == widget.images.length - 1 ? widget.size.height : 0),
-            child: Align(
-                alignment: Alignment.topCenter, child: _picture(index, frame)),
-          ),
-        );
-      },
-    );
+    return NotificationListener<ScrollUpdateNotification>(
+        onNotification: (event) {
+          if (event.scrollDelta != 0) widget.onScroll();
+          return false;
+        },
+        child: ScrollablePositionedList.builder(
+          initialScrollIndex: _index,
+          initialAlignment: -widget.initialFraction *
+              ratio *
+              widget.width /
+              widget.size.height,
+          itemCount: widget.images.length,
+          itemPositionsListener: _positions,
+          physics: _zoomed
+              ? const NeverScrollableScrollPhysics()
+              : const ClampingScrollPhysics(),
+          itemBuilder: (context, index) {
+            final frame = widget.images.request(index);
+            return ListenableBuilder(
+              listenable: frame,
+              builder: (context, _) => ConstrainedBox(
+                constraints: BoxConstraints(
+                    minHeight: index == widget.images.length - 1
+                        ? widget.size.height
+                        : 0),
+                child: Align(
+                    alignment: Alignment.topCenter,
+                    child: _picture(index, frame)),
+              ),
+            );
+          },
+        ));
   }
 
   Widget _paged(

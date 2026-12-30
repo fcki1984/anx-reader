@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TtsServiceConfig } from '../api/types';
+import { useNativeHost } from '../nativeHost';
+import { systemVoices } from './nativeSpeech';
 import { aliyunVoices } from './aliyunVoices';
 
 type Engine = TtsServiceConfig['engine'];
@@ -49,10 +51,20 @@ export function SpeechVoicePicker({
   disabled?: boolean;
 }) {
   const local = engine === 'browser';
+  const native = useNativeHost();
   const [voices, setVoices] = useState<Voice[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [filter, setFilter] = useState('');
   useEffect(() => {
     if (!local) return;
+    if (native) {
+      setLoaded(false);
+      const request = new AbortController();
+      void systemVoices(request.signal).then(result => {
+        if (!request.signal.aborted) { setVoices(result); setLoaded(true); }
+      });
+      return () => request.abort();
+    }
     const synth = window.speechSynthesis;
     const update = () =>
       setVoices(
@@ -65,7 +77,7 @@ export function SpeechVoicePicker({
     update();
     synth?.addEventListener?.('voiceschanged', update);
     return () => synth?.removeEventListener?.('voiceschanged', update);
-  }, [local]);
+  }, [local, native]);
 
   const choices = local ? voices : suggestions[engine];
   const locales = Array.from(new Set(choices.map((v) => v[2]))).sort();
@@ -102,7 +114,9 @@ export function SpeechVoicePicker({
             onChange={(e) => onChange(e.target.value)}
           >
             {local ? (
-              <option value="">系统默认音色</option>
+              <option value="">{native && loaded && !voices.length
+                ? '未找到本地音色，请先在系统中安装'
+                : native && voices.length ? '系统音色 · ' + voices[0][1] : '系统默认音色'}</option>
             ) : (
               <option value="" disabled>
                 选择音色示例
@@ -113,7 +127,7 @@ export function SpeechVoicePicker({
                 当前 · {selected[1]} · {selected[2]}
               </option>
             )}
-            {local && value && !selected && <option value={value}>{value} · 此设备音色不可用，暂用系统默认音色</option>}
+            {local && value && !selected && <option value={value}>{value} · 此设备音色不可用{native ? '，请重新选择' : '，暂用系统默认音色'}</option>}
             {shown.map(([id, name, locale]) => (
               <option key={id} value={id}>
                 {name} · {locale}

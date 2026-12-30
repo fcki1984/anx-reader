@@ -182,6 +182,7 @@ function ReferenceReader({
   replacements: ReturnType<typeof useReaderRules>;
   retry: () => void;
 }) {
+  const fileSha256 = book.fileSha256 || undefined;
   const opening = useKnownBookFile(book);
   const { rules } = replacements;
   const openingFont = useRef({ fontName: cfg.fontName, fontPath: fontUrl });
@@ -218,7 +219,7 @@ function ReferenceReader({
   });
   const allNotes = usePendingThoughts(bookNotes.data?.notes ?? [], book.bookKey);
   const notes = useMemo(() => allNotes.filter((n) => n.type !== 'bookmark'), [allNotes]);
-  const thoughtActions = useThoughtActions(book.bookKey, notes);
+  const thoughtActions = useThoughtActions(book.bookKey, notes, fileSha256);
   const notesRef = useEpubAnnotations(bridge, ready, notes);
   const selected = notes.find((n) => n.noteKey === selectedId);
   const markType =
@@ -510,6 +511,7 @@ function ReferenceReader({
                 if (automatic && !bookNotes.isSuccess) throw Error('尚未核对已有笔记');
                 if (automatic && notes.some((n) => !n.isDeleted && n.cfi === cfi)) return;
                 await api.createNote(book.bookKey, {
+                  fileSha256,
                   type: marks.markType, cfi, content: text, chapter: location?.chapterTitle ?? '', color,
                 }, notes);
                 marks.rememberColor(color);
@@ -564,6 +566,7 @@ function ReferenceReader({
             <ThoughtThreadPanel
               bookKey={book.bookKey}
               version={draftVersion(book)}
+              fileSha256={fileSha256}
               anchorCfi={thought.cfi}
               anchorQuote={thought.text}
               chapterTitle={location?.chapterTitle ?? ''}

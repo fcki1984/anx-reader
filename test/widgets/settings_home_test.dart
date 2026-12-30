@@ -33,7 +33,10 @@ void main() {
     expect(find.byType(ChangeThemeMode), findsNothing);
     expect(find.byType(Switch), findsNothing);
     expect(find.text(l.settingsReading), findsOneWidget);
-    expect(find.text(l.settingsSync), findsOneWidget);
+    expect(find.text(l.settingsSync), findsNothing);
+    expect(find.text('Anx Cloud'), findsOneWidget);
+    expect(
+        find.text('${l.cloudConnect} • ${l.exportAndImport}'), findsOneWidget);
     await tester.tap(find.text(l.settingsAppearance));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPageBody), findsOneWidget);

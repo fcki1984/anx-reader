@@ -57,7 +57,10 @@ try {
   await page.goto(origin);
   await page.locator('input[type=password]').fill(password);
   await page.locator('button[type=submit]').click();
-  await page.getByText('Bookmark EPUB', { exact: true }).first().waitFor();
+  // A populated shelf can place a new title outside the virtualized viewport.
+  // Search as a reader would, then wait for the real, accessible book button.
+  await page.getByPlaceholder('搜书名或作者…').fill('Bookmark EPUB');
+  await page.getByRole('button', { name: '打开Bookmark EPUB', exact: true }).first().waitFor();
   const [epub, pdf] = await page.evaluate(async () => {
     const { api } = await import('/src/api/client.ts');
     const { books } = await api.listBooks();

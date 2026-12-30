@@ -154,8 +154,7 @@ class _Shares extends ShareHandlerPlatform {
 }
 
 class _Sync extends Notifier<SyncStateModel> implements Sync {
-  final started = Completer<void>();
-  final finished = Completer<void>();
+  var initialized = false;
   final calls = <SyncDirection>[];
   final downloads = <Book>[];
   Completer<bool>? download;
@@ -164,7 +163,7 @@ class _Sync extends Notifier<SyncStateModel> implements Sync {
   SyncStateModel build() => Sync.initialState;
 
   @override
-  Future<void> init() => started.future;
+  Future<void> init() async { initialized = true; }
 
   @override
   Future<void> syncData(
@@ -174,7 +173,6 @@ class _Sync extends Notifier<SyncStateModel> implements Sync {
     bool bypassCooldown = false,
   }) async {
     calls.add(direction);
-    if (direction == SyncDirection.both) await finished.future;
   }
 
   @override
@@ -238,13 +236,6 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await LibraryWorkspace.scheduleCloud({
-      'url': 'https://example.test',
-      'libraryId': 'widget',
-      'generation': 'original',
-      'deviceId': 'device',
-      'token': 'fixture'
-    });
     LibraryWorkspace.simulateRestart();
     await Prefs().initPrefs();
     sqfliteFfiInit();
@@ -258,6 +249,7 @@ void main() {
   });
   tearDown(() async {
     await DBHelper.close();
+    LibraryWorkspace.simulateRestart();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
     await root.delete(recursive: true);
@@ -308,7 +300,7 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  testWidgets('Cold share imports once while sync is blocked, then fails',
+  testWidgets('Cold standalone share imports once and never triggers cloud sync',
       (t) async {
     await mount(t);
     final source = File('${root.path}/harbour.cbz');
@@ -317,10 +309,10 @@ void main() {
     final bytes = ZipEncoder().encodeBytes(zip);
     source.writeAsBytesSync(bytes);
     startAndroid();
-    sync.started.complete();
     shares.initial.complete(_media([source, source]));
     await t.pump();
-    expect(sync.calls, [SyncDirection.both]);
+    expect(sync.initialized, isFalse);
+    expect(sync.calls, isEmpty);
     expect(shares.resets, 1);
     shares.stream.add(_media([source]));
     await _wait(
@@ -328,10 +320,9 @@ void main() {
     expect(find.text('harbour.cbz'), findsOneWidget);
     expect(find.byType(AlertDialog), findsOneWidget);
     await t.tap(find.text(l.importImportNBooks(1)));
-    await _wait(t, () => sync.calls.contains(SyncDirection.upload));
-    sync.finished.completeError(const SocketException('offline'));
+    await _wait(t, () => find.byType(AlertDialog).evaluate().isEmpty);
     await clearToast(t);
-    expect(sync.calls, [SyncDirection.both, SyncDirection.upload]);
+    expect(sync.calls, isEmpty);
     expect(find.byType(AlertDialog), findsNothing);
     final books = await t.runAsync(bookDao.selectNotDeleteBooks);
     expect(books!.single.title, 'harbour');
@@ -352,7 +343,6 @@ void main() {
     ];
     startAndroid();
     shares.stream.add(_media(files));
-    sync.started.completeError(StateError('init failed'));
     await _wait(
         t, () => find.text(l.importImportNBooks(2)).evaluate().isNotEmpty);
     expect(find.text('sample.epub'), findsNWidgets(2));
@@ -409,7 +399,6 @@ void main() {
     subscription = null;
     await t.pumpWidget(const SizedBox.shrink());
     shares.initial.complete(_media([File('${root.path}/late.epub')]));
-    sync.started.complete();
     await t.pumpAndSettle();
     expect(sync.calls, isEmpty);
     expect(shares.resets, 0);
@@ -434,7 +423,7 @@ void main() {
     return windows.environment;
   }
 
-  testWidgets('Windows checks WebView2 before sync initialization completes',
+  testWidgets('Windows checks WebView2 without starting a cloud sync',
       (t) async {
     await mount(t);
     final webview = windowsEnvironment();
@@ -443,12 +432,11 @@ void main() {
     expect(webview.checks, 1);
     await _wait(t, () => webview.userDataFolder != null);
     await t.pumpAndSettle();
-    expect(webview.userDataFolder,
-        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
+    expect(webview.userDataFolder, root.path);
     expect(WindowsWebView.current!.ready?.platform, same(webview));
-    expect(subscription, isNull);
+    // The Windows runner now forwards file opens to the active window.
+    expect(subscription, isNotNull);
     expect(shares.stream.hasListener, isFalse);
-    sync.started.completeError(StateError('no network'));
     await t.pumpAndSettle();
     expect(webview.checks, 1);
     expect(t.takeException(), isNull);
@@ -456,6 +444,15 @@ void main() {
 
   testWidgets('Windows restarts use different profiles for A, B and local',
       (t) async {
+    await LibraryWorkspace.scheduleCloud({
+      'url': 'https://example.test',
+      'libraryId': 'widget',
+      'generation': 'original',
+      'deviceId': 'device',
+      'token': 'fixture'
+    });
+    LibraryWorkspace.simulateRestart();
+    await Prefs().initPrefs();
     await mount(t);
     final webview = windowsEnvironment();
     final a = WindowsWebView.current!;
@@ -609,8 +606,7 @@ void main() {
     testTempDirOverride = root;
     await t.tap(find.text(l.commonRetry));
     await _wait(t, () => windows.ready != null);
-    expect(webview.userDataFolder,
-        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
+    expect(webview.userDataFolder, root.path);
   });
 
   testWidgets(
@@ -840,19 +836,18 @@ void main() {
     expect(webview.disposed, 1);
   });
 
-  testWidgets('Missing WebView2 shows the install action during a slow sync',
+  testWidgets('Missing WebView2 shows the install action offline',
       (t) async {
     await mount(t, smartDialog: true);
     final webview = windowsEnvironment()..installed = false;
     startHomeServices(shelf, platform: AnxPlatformEnum.windows);
-    sync.started.complete();
     await t.pumpAndSettle();
-    expect(sync.calls, [SyncDirection.both]);
+    expect(sync.initialized, isFalse);
+    expect(sync.calls, isEmpty);
     expect(webview.checks, 1);
     expect(WindowsWebView.current!.ready, isNull);
     expect(find.text(l.webview2NotInstalled), findsOneWidget);
     expect(find.text(l.webview2Install), findsOneWidget);
-    sync.finished.complete();
     await t.tap(find.text(l.navBarBookshelf));
     await t.pumpAndSettle();
     expect(find.text('Shelf'), findsOneWidget);
@@ -1008,11 +1003,9 @@ void main() {
     await t.pumpAndSettle();
     await _wait(t, () => webview.userDataFolder != null);
     await t.pumpAndSettle();
-    expect(webview.userDataFolder,
-        p.join(root.path, 'anx-cloud', LibraryWorkspace.scope!));
+    expect(webview.userDataFolder, root.path);
     await t.pumpWidget(const SizedBox.shrink());
     webview.creating!.complete();
-    sync.started.complete();
     await t.pumpAndSettle();
     expect(WindowsWebView.current!.ready, isNull);
     expect(webview.disposed, 1);

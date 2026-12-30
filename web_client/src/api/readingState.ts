@@ -9,6 +9,7 @@ type Position = Pick<
 >;
 type ReadingPatch = {
   progress?: Position & { serverSeq: number };
+  progressFile?: string | null;
   lastReadAtIso?: string;
   time?: { seq: number; totalReadingSeconds: number };
 };
@@ -54,6 +55,7 @@ export function readingState(scope: () => string | undefined) {
       Number.isFinite(data.readingPercentage) &&
       seq >= (patch.progress?.serverSeq ?? 0)
     ) {
+      patch.progressFile = data.fileSha256;
       patch.progress = {
         serverSeq: seq,
         lastReadPosition: data.lastReadPosition,
@@ -79,7 +81,9 @@ export function readingState(scope: () => string | undefined) {
       if (!receipt) return book;
       const next = { ...book };
       const progress = receipt?.progress;
-      if (progress && progress.serverSeq >= (book.serverSeq ?? 0)) {
+      // A newer position may arrive before the metadata for its replacement.
+      if (progress && progress.serverSeq >= (book.serverSeq ?? 0) &&
+          (!receipt.progressFile || !book.fileSha256 || receipt.progressFile === book.fileSha256)) {
         Object.assign(next, progress);
         if (!progress.progressUpdateTimeIso) next.progressUpdateTimeIso = book.progressUpdateTimeIso;
       }

@@ -88,7 +88,11 @@ class NotesRoutes {
         if (found.isNotEmpty) {
           final row = found.single;
           final saved = db.getNote(row['note_key'] as String);
-          if (row['request_hash'] != hash || saved == null)
+          if (row['request_hash'] != hash ||
+              saved == null ||
+              req.method != 'DELETE' &&
+                  body.containsKey('fileSha256') &&
+                  !matchesReadingEdition(db.getBook(saved.record.bookKey), body))
             throw const NoteWriteConflict();
           return (null, saved);
         }
@@ -112,20 +116,22 @@ class NotesRoutes {
 
   Future<Response> _createNote(Request req, String rawBookKey) async {
     final bookKey = decodePathParam(rawBookKey);
-    if (db.getBook(bookKey) == null) {
+    final body = await readJsonBody(req);
+    if (!body.containsKey('fileSha256') && db.getBook(bookKey) == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    final body = await readJsonBody(req);
     return _insert(req, bookKey, body);
   }
 
   Future<void> saveAiAnswer(
-      Request req, CloudNoteRow parent, String text) async {
+      Request req, CloudNoteRow parent, String text,
+      {String? fileSha256}) async {
     final note = parent.record;
     await _insert(
         req,
         note.bookKey,
         {
+          if (fileSha256 != null) 'fileSha256': fileSha256,
           'cfi': note.cfi,
           'chapter': note.chapter,
           'content': note.content,
@@ -179,6 +185,7 @@ class NotesRoutes {
       final book = db.getBook(bookKey);
       if (book == null ||
           book.record.isDeleted ||
+          !matchesReadingEdition(book, body) ||
           existing != null && existing.record.bookKey != bookKey)
         throw const NoteWriteConflict();
       if (isThought && replyTo != null && replyTo.isNotEmpty) {
@@ -330,6 +337,7 @@ class NotesRoutes {
       final book = db.getBook(bookKey);
       if (book == null ||
           book.record.isDeleted ||
+          !matchesReadingEdition(book, body) ||
           existing != null && existing.record.bookKey != bookKey)
         throw const NoteWriteConflict();
       final hlc = db.nextServerHlc(
@@ -436,9 +444,13 @@ class NotesRoutes {
 
     final (seq, saved) = await db.writeTxn(() {
       final current = db.getNote(noteKey);
+      final book = db.getBook(existing.record.bookKey);
       if (current == null ||
           current.serverSeq != existing.serverSeq ||
           current.record.versions?.pending != true ||
+          book == null ||
+          book.record.isDeleted ||
+          !matchesReadingEdition(book, body) ||
           (body.containsKey('serverSeq') &&
               body['serverSeq'] != current.serverSeq)) {
         throw const NoteWriteConflict();
@@ -462,8 +474,7 @@ class NotesRoutes {
               history.heads[s] == resolvedText &&
               (body['revision'] == null || body['revision'] == s.encode()))
           .firstOrNull;
-      if ((body['revision'] != null && selected == null) ||
-          db.getBook(existing.record.bookKey)?.record.isDeleted != false) {
+      if (body['revision'] != null && selected == null) {
         throw const NoteWriteConflict();
       }
       if (body['keepAll'] == true) {

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/sync_status.dart';
-import 'package:anx_reader/page/settings_page/sync.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
@@ -133,10 +132,8 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await show(const SyncSetting());
-    final t = L10n.of(tester.element(find.byType(SyncSetting)));
-    expect(find.text(t.cloudConnected), findsOneWidget);
     await show(SyncStatusBottomSheet(dbPath: testDocumentsPathOverride!));
+    final t = L10n.of(tester.element(find.byType(SyncStatusBottomSheet)));
     expect(find.text(t.webdavSyncComplete), findsOneWidget);
     sync.changeState(Sync.initialState.copyWith(isSyncing: true));
     await tester.pump();
@@ -150,7 +147,6 @@ void main() {
     expect(find.text(t.webdavSyncComplete), findsOneWidget);
     expect(find.text(t.syncNow), findsOneWidget);
 
-    await show(const SyncSetting());
     container.read(cloudAuthRevokedProvider.notifier).state = true;
     await tester.pumpAndSettle();
     expect(find.text(t.cloudConnected), findsNothing);

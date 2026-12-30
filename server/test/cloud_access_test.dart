@@ -52,7 +52,7 @@ void main() {
     expect(status.statusCode, 200);
     expect(jsonDecode(status.body), {
       'status': 'ok',
-      'version': '2.1.5',
+      'version': '2.1.6',
       'configured': true,
     });
     final preview = jsonDecode((await auth('preview')).body);

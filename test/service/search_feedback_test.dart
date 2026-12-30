@@ -215,7 +215,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(choose);
     await t.pumpAndSettle();
-    await t.tap(find.text('Offline · child'));
+    await t.tap(find.text('child'));
     await t.pumpAndSettle();
     expect(SearchAgent.book.routeFor('one'), _route);
     expect(SearchAgent.book.routeFor('two'), isNull);
@@ -256,7 +256,7 @@ void main() {
     await t.tap(find.text(l.chatWebAgentNeeded));
     await t.pumpAndSettle();
     expect(find.text(l.webAgentTitle), findsOneWidget);
-    await t.tap(find.text('Offline · child'));
+    await t.tap(find.text('child'));
     await t.pumpAndSettle();
     expect(configured, 1);
     expect(SearchAgent.web.routeFor('one'), _route);

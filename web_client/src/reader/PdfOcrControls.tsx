@@ -1,8 +1,37 @@
 import { useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { useNativeHost } from '../nativeHost';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { parsePages, formatPages, type OcrBatch } from './pdfOcrBatch';
 import { engineOptions, isRemote } from './pdfOcrEngines';
 import { OcrRegionPicker, QuickExtract, pageImage } from './PdfOcrRegion';
+
+// ReaderRoutes keeps the current PDF, range and progress mounted beneath
+// this settings dialog. A browser can still keep the two tabs side by side.
+function ReaderSettingsLink({ to, label }: { to: string; label: string }) {
+  const source = useLocation();
+  return (
+    <Link
+      className="underline"
+      to={to}
+      state={{ chatReturn: source.key, settingsChild: true, parentTitle: '阅读' }}
+    >
+      {label}
+    </Link>
+  );
+}
+
+function OcrSettingsLink({ rapid = false }: { rapid?: boolean }) {
+  const to = '/settings?section=ocr' + (rapid ? '#rapidocr' : '');
+  const label = rapid ? '安装或检查 RapidOCR' : '文字识别设置';
+  return useNativeHost() ? (
+    <ReaderSettingsLink to={to} label={label} />
+  ) : (
+    <a className="underline" target="_blank" rel="noopener noreferrer" href={to}>
+      {label}
+    </a>
+  );
+}
 
 export function PdfOcrControls({
   batch,
@@ -44,9 +73,7 @@ export function PdfOcrControls({
   return (
     <section className="space-y-2" aria-label="识别范围和方式">
       <div className="flex flex-wrap gap-3">
-        <a className="underline" target="_blank" rel="noopener noreferrer" href="/settings?section=ocr">
-          文字识别设置
-        </a>
+        <OcrSettingsLink />
         <button
           className="underline"
           disabled={busy || !!progress || batch.checking}
@@ -60,14 +87,7 @@ export function PdfOcrControls({
       {!batch.checking && unavailable && selected === 'rapid' && (
         <p role="status">
           RapidOCR 尚未就绪。已有识别结果和校正仍可查看。
-          <a
-            className="underline"
-            target="_blank"
-            rel="noopener noreferrer"
-            href="/settings?section=ocr#rapidocr"
-          >
-            安装或检查 RapidOCR
-          </a>
+          <OcrSettingsLink rapid />
         </p>
       )}
       {!batch.checking && unavailable && selected !== 'rapid' && (aiEnabled || selected !== 'vision') && (

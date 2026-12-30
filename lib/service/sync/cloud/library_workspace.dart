@@ -8,14 +8,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class SavedCloudLibrary {
-  const SavedCloudLibrary(this.scope, this.host, this.modified);
-  final String scope;
-  final String? host;
-  final DateTime modified;
-  String get shortId => scope.substring(0, 8);
-}
-
 /// The library is fixed before the first database, cache or provider opens.
 /// Only the selector for the *next* process changes during a switch.
 abstract final class LibraryWorkspace {
@@ -25,6 +17,20 @@ abstract final class LibraryWorkspace {
   static String? get scope => _scope;
   static bool get cloud => _scope != null;
   static bool _opened = false;
+  static bool _application = false;
+  static bool get onlineLibrary => _application && cloud;
+
+  /// Call before any plugin reads preferences. A cloud selector only authorizes
+  /// contacting a server, never mounting a previous offline replica.
+  static Future<void> startApplication() async {
+    if (_opened) throw StateError('Library preferences already in use');
+    _application = true;
+    open(await SharedPreferences.getInstance());
+  }
+
+  static String? _profile(String? key) =>
+      _application && key != null ? 'online.$key' : key;
+
   static final restartRequired = ValueNotifier(false);
   static bool get switching => restartRequired.value;
   static bool revokePending = false;
@@ -70,10 +76,13 @@ abstract final class LibraryWorkspace {
       final next = raw.get(_next);
       if (next is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(next)) {
         _scope = next;
+      } else if (_application && raw.containsKey(_next)) {
+        // A damaged selection is not permission to open the local library.
+        _scope = 'invalid-selection';
       }
       _opened = true;
     }
-    return _WorkspacePreferences(raw, _scope);
+    return _WorkspacePreferences(raw, _profile(_scope));
   }
 
   static bool owns(Map<String, dynamic> config) =>
@@ -108,13 +117,13 @@ abstract final class LibraryWorkspace {
       {String? deviceName}) async {
     final target = identity(config);
     if (target == null ||
-        (config['deviceId'] ?? '').toString().isEmpty ||
-        (config['token'] ?? '').toString().isEmpty) {
+        const ['url', 'libraryId', 'generation', 'deviceId', 'token']
+            .any((key) => config[key] is! String || (config[key] as String).trim().isEmpty)) {
       throw const FormatException('Missing cloud library identity');
     }
     final raw = await SharedPreferences.getInstance();
-    final prefs = _WorkspacePreferences(raw, target);
-    final source = _WorkspacePreferences(raw, _scope);
+    final prefs = _WorkspacePreferences(raw, _profile(target));
+    final source = _WorkspacePreferences(raw, _profile(_scope));
     // Only the cloud certificate explicitly accepted for this host and port.
     // Never inherit another endpoint's exception or a global trust switch.
     const trust = 'localTrustedCertificate.v1';
@@ -146,68 +155,9 @@ abstract final class LibraryWorkspace {
     }
     if (!await raw.setString('${_reserved}label.$target', uri.authority) ||
         !await prefs.setString('anxCloudInfo', jsonEncode(config)) ||
-        !await prefs.setBool('cloudSyncEnabled', true) ||
+        (!_application && !await prefs.setBool('cloudSyncEnabled', true)) ||
         !await raw.setString(_next, target)) {
       throw const FileSystemException('Cannot save library selection');
-    }
-    restartRequired.value = true;
-  }
-
-  // Only a display label is retained on sign-out. It cannot authorize a
-  // request. Older workspaces are discovered from their actual directories.
-  static Future<List<SavedCloudLibrary>> savedLibraries(
-      {Directory? supportRoot}) async {
-    final parent = Directory(p.join(
-        (supportRoot ?? await getApplicationSupportDirectory()).path,
-        'anx-cloud'));
-    if (!parent.existsSync() || FileSystemEntity.isLinkSync(parent.path))
-      return [];
-    final raw = await SharedPreferences.getInstance();
-    final copies = <SavedCloudLibrary>[];
-    await for (final child in parent.list(followLinks: false)) {
-      if (child is! Directory) continue;
-      final scope = p.basename(child.path);
-      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(scope)) continue;
-      final db = File(p.join(child.path, 'databases', 'app_database.db'));
-      if (FileSystemEntity.isLinkSync(db.parent.path) ||
-          FileSystemEntity.isLinkSync(db.path) ||
-          !await db.exists() ||
-          await db.length() == 0) continue;
-      var label = raw.getString('${_reserved}label.$scope');
-      if (label == null) {
-        final saved =
-            _WorkspacePreferences(raw, scope).getString('anxCloudInfo');
-        if (saved != null) {
-          try {
-            final c = jsonDecode(saved);
-            if (c is Map<String, dynamic> && identity(c) == scope)
-              label = Uri.parse(c['url']).authority;
-          } on FormatException {
-            /* A missing display label does not hide a copy. */
-          }
-        }
-      }
-      copies.add(SavedCloudLibrary(scope, label, (await db.stat()).modified));
-    }
-    copies.sort((a, b) => a.modified == b.modified
-        ? a.scope.compareTo(b.scope)
-        : b.modified.compareTo(a.modified));
-    return copies;
-  }
-
-  static Future<void> scheduleOffline(String scope,
-      {Directory? supportRoot}) async {
-    if (switching ||
-        scope == _scope ||
-        !(await savedLibraries(supportRoot: supportRoot))
-            .any((e) => e.scope == scope)) {
-      throw StateError('Saved library unavailable');
-    }
-    final raw = await SharedPreferences.getInstance();
-    final target = _WorkspacePreferences(raw, scope);
-    if (!await target.setBool('cloudSyncEnabled', false) ||
-        !await raw.setString(_next, scope)) {
-      throw const FileSystemException('Cannot open saved library');
     }
     restartRequired.value = true;
   }
@@ -222,7 +172,8 @@ abstract final class LibraryWorkspace {
 
   static Future<Directory> directory(Directory root) async {
     if (!cloud) return root;
-    return Directory(p.join(root.path, 'anx-cloud', _scope!))
+    return Directory(p.join(
+            root.path, onlineLibrary ? 'anx-online' : 'anx-cloud', _scope!))
         .create(recursive: true);
   }
 
@@ -231,6 +182,7 @@ abstract final class LibraryWorkspace {
 
   @visibleForTesting
   static void simulateRestart() {
+    _application = false;
     _scope = null;
     restartRequired.value = false;
     revokePending = false;

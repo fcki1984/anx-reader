@@ -76,7 +76,7 @@ class SyncClientFactory {
 
   /// Returns the active [CloudSyncClient], reinitializing if configuration changed.
   static CloudSyncClient? get currentClient {
-    if (LibraryWorkspace.transferBlocked) return null;
+    if (LibraryWorkspace.onlineLibrary || LibraryWorkspace.transferBlocked) return null;
     if (_testClient != null) return _testClient;
     if (_selected != null && _selected != _selection) {
       initializeCurrentClient();
@@ -85,6 +85,10 @@ class SyncClientFactory {
   }
 
   static void initializeCurrentClient() {
+    if (LibraryWorkspace.onlineLibrary) {
+      resetCurrentClient();
+      return;
+    }
     if (_testClient != null) return;
     if (_selected == null) {
       Prefs().addListener(permissionsChanged);

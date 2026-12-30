@@ -140,6 +140,7 @@ export function useSyncEvents(opts: {
           if (change.type !== 'book.progress' || !change.progressHlc ||
             !change.lastReadPosition || change.readingPercentage == null) return true;
           const progress = {
+            fileSha256: change.fileSha256,
             title: change.title, lastReadPosition: change.lastReadPosition, readingPercentage: change.readingPercentage,
             progressHlc: change.progressHlc, serverSeq: parsed.seq,
           };
@@ -198,6 +199,7 @@ export function useSyncEvents(opts: {
                 change.readingPercentage != null
               ) {
                 outbox.observeProgress(change.bookKey, {
+                  fileSha256: change.fileSha256,
                   title: change.title,
                   lastReadPosition: change.lastReadPosition,
                   readingPercentage: change.readingPercentage,

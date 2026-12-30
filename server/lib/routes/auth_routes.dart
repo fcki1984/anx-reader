@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -23,6 +25,7 @@ class AuthRoutes {
   Router get protectedRouter {
     final r = Router();
     r.get('/api/auth/me', _me);
+    r.post('/api/auth/native-visit', _nativeVisit);
     r.post('/api/auth/logout', _logout);
     r.get('/api/devices', _listDevices);
     r.patch('/api/devices/<deviceId>', _renameDevice);
@@ -89,6 +92,7 @@ class AuthRoutes {
             .select('SELECT COALESCE(SUM(size_bytes),0) AS n FROM blobs')
             .first['n'],
         'supportsBookCopy': true,
+        'supportsOnlineVisit': true,
         if (body['copyCatalog'] == true)
           'copyCatalog': [
             for (final r in db.db
@@ -152,6 +156,66 @@ class AuthRoutes {
         ),
       },
     );
+  }
+
+  /// Called by the app's own HTTP client. The WebView receives only the
+  /// host-only HttpOnly cookie, never a token in a URL or page script.
+  Future<Response> _nativeVisit(Request req) async {
+    final principal = requirePrincipal(req);
+    final headers = req.headers;
+    if (principal.viaCookie || headers.containsKey('cookie')) {
+      return jsonError(
+          403, 'device_required', 'Device authentication required.');
+    }
+    if (headers.containsKey('origin') ||
+        headers.keys.any((key) => key.startsWith('sec-fetch-'))) {
+      return jsonError(403, 'invalid_origin', 'Use the native application.');
+    }
+    if (headers['x-anx-device'] != principal.deviceId) {
+      return jsonError(409, 'device_changed', 'Reopen this session.');
+    }
+    final peer = req.context['shelf.io.connection_info'];
+    final remote = peer is HttpConnectionInfo ? peer.remoteAddress : null;
+    final proxy = InternetAddress.tryParse(trustedProxy ?? '');
+    // HTTPS may terminate at the deployment's reverse proxy. If an exact
+    // peer was configured it must match, even in secure-cookie deployments.
+    final https = req.requestedUri.scheme == 'https' ||
+        (isHttpsRequest(req) &&
+            (proxy == null ? auth.secureCookie : proxy == remote));
+    if (!https) {
+      final host = req.requestedUri.host;
+      final local = host == 'localhost' ||
+          InternetAddress.tryParse(host)?.isLoopback == true;
+      if (!local ||
+          remote?.isLoopback != true ||
+          headers.containsKey('x-forwarded-proto') ||
+          headers.containsKey('x-forwarded-for') ||
+          headers.containsKey('x-real-ip') ||
+          headers.containsKey('forwarded')) {
+        return jsonError(403, 'https_required', 'Use HTTPS for this visit.');
+      }
+    }
+    try {
+      if (req.url.hasQuery ||
+          (await readJsonBody(req, maxBytes: 1024)).isNotEmpty) {
+        throw const FormatException();
+      }
+    } on FormatException {
+      return jsonError(400, 'invalid_visit', 'Unexpected visit parameters.');
+    }
+    final token = await auth.nativeVisit(req, principal.deviceId);
+    if (token == null) {
+      return jsonError(401, 'unauthorized', 'Authentication required.');
+    }
+    return jsonOk({
+      'deviceId': principal.deviceId,
+      'libraryId': db.libraryId,
+      'generation': db.generation,
+      'expiresIn': AuthService.nativeVisitTtl.inSeconds,
+    }, headers: {
+      'set-cookie':
+          auth.buildSetCookieHeader(token, isHttps: https, nativeVisit: true),
+    });
   }
 
   Response _me(Request req) {

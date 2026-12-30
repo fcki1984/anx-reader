@@ -12,6 +12,7 @@ import { BookEdition } from './BookEdition';
 import { BookReadingHistory } from './BookReadingHistory';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { embeddedCover } from '../utils/bookCover';
+import { requestOnlineExport } from '../onlineExport';
 import {
   importError,
   repairAccept,
@@ -430,6 +431,33 @@ export function BookDetail({
                     : '.' + (book.filePath.split('.').pop() || book.format))
               }
               className={pill}
+              onClick={(event) => {
+                event.preventDefault();
+                const fileName = title +
+                  (book.convertedFromTxt
+                    ? '.txt'
+                    : book.filePath.endsWith('.fb2.zip')
+                      ? '.fb2.zip'
+                      : '.' + (book.filePath.split('.').pop() || book.format));
+                void requestOnlineExport({
+                  kind: 'bookOriginal',
+                  bookKey: book.bookKey,
+                  expectedSha256: book.fileSha256 || '',
+                  fileName,
+                  mimeType: book.convertedFromTxt
+                    ? 'text/plain'
+                    : book.format === 'pdf'
+                      ? 'application/pdf'
+                      : book.format === 'cbz'
+                        ? 'application/zip'
+                        : 'application/epub+zip',
+                }, () => {
+                  const anchor = document.createElement('a');
+                  anchor.href = original;
+                  anchor.download = fileName;
+                  anchor.click();
+                });
+              }}
             >
               下载原件
             </a>

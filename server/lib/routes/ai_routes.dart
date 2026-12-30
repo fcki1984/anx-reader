@@ -1144,6 +1144,8 @@ class AiAndServicesRoutes {
       if (target == null) throw const NoteWriteConflict();
       final note = target.record;
       if (note.bookKey != bookKey ||
+          body.containsKey('fileSha256') &&
+              !matchesReadingEdition(db.getBook(bookKey), body) ||
           note.cfi != thought['cfi'] ||
           !note.isThought ||
           note.thoughtId == null ||
@@ -1831,6 +1833,8 @@ class AiAndServicesRoutes {
     if (target != null) {
       final note = target.record;
       if (_running.values.any((task) => task.thoughtKey == note.noteKey) ||
+          body.containsKey('fileSha256') &&
+              !matchesReadingEdition(db.getBook(bookKey), body) ||
           db.getNote(note.noteKey)?.serverSeq != target.serverSeq ||
           db.listNotes(bookKey: bookKey).any((row) =>
               row.record.cfi == note.cfi &&
@@ -1937,7 +1941,8 @@ class AiAndServicesRoutes {
 
         if (target != null && interruption == null) {
           await NotesRoutes(db: db, eventBus: eventBus)
-              .saveAiAnswer(req, target, finalText);
+              .saveAiAnswer(req, target, finalText,
+                  fileSha256: body['fileSha256'] as String?);
         }
         // Save a stopped reply with an explicit interruption marker.
         if (sessionId.isNotEmpty) {

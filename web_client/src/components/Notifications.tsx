@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 
 interface Options {
@@ -9,6 +9,22 @@ interface Options {
 type Notice = Options & { message: string };
 const event = 'anx:notice';
 
+// The host toolbar sits above the WebView. Give the WebView its top edge
+// while the app's notice is visible, including after a route change.
+let visible = false;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function setVisible(next: boolean) {
+  visible = next;
+  listeners.forEach((listener) => listener());
+}
+export function useNoticeVisible() {
+  return useSyncExternalStore(subscribe, () => visible);
+}
+
 export function notify(message: string, options: Options = {}) {
   window.dispatchEvent(new CustomEvent<Notice>(event, { detail: { message, ...options } }));
 }
@@ -17,6 +33,12 @@ export function notify(message: string, options: Options = {}) {
 export function Notifications() {
   const [notice, setNotice] = useState<Notice>();
   const panel = useRef<HTMLDivElement>(null);
+  const shown = !!notice;
+  useLayoutEffect(() => {
+    if (!shown) return;
+    setVisible(true);
+    return () => setVisible(false);
+  }, [shown]);
   useEffect(() => {
     const receive = (e: Event) => setNotice((e as CustomEvent<Notice>).detail);
     window.addEventListener(event, receive);

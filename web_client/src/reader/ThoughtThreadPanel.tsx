@@ -23,6 +23,7 @@ export const invitesAi = (text: string) => /(^|\s)@ai(?![a-z0-9_.-])/i.test(text
 interface ThoughtThreadPanelProps {
   bookKey: string;
   version: string;
+  fileSha256?: string;
   initialReplyTo?: string;
   anchorCfi: string;
   anchorQuote: string;
@@ -44,6 +45,7 @@ interface ThoughtThreadPanelProps {
 export function ThoughtThreadPanel({
   bookKey,
   version,
+  fileSha256,
   initialReplyTo,
   anchorCfi,
   anchorQuote: quote,
@@ -135,6 +137,7 @@ export function ThoughtThreadPanel({
         kind: 'notes',
         key: bookKey,
         body: {
+          fileSha256,
           type: 'thought',
           color: '66CCFF',
           cfi: anchorCfi,
@@ -168,6 +171,7 @@ export function ThoughtThreadPanel({
           thought: { operationId, cfi: anchorCfi },
           messages: [{ role: 'user', content: text }],
           ...options,
+          fileSha256,
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
         },
         {

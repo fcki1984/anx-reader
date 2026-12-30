@@ -1,3 +1,4 @@
+import { nativeExternalLink } from '../nativeHost';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -13,7 +14,7 @@ export function ReadingMarkdown({ text }: { text: string }) {
           img: ({ alt }) => <span>{alt}</span>,
           a: ({ href, children }) =>
             href && /^https?:\/\//i.test(href) ? (
-              <a className="underline" href={href} target="_blank" rel="noopener noreferrer">
+              <a className="underline" href={href} target="_blank" rel="noopener noreferrer" onClick={nativeExternalLink}>
                 {children}
               </a>
             ) : (

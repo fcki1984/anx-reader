@@ -3,8 +3,6 @@ import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:async';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/enums/sync_direction.dart';
-import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/enums/version_check_type.dart';
 import 'package:anx_reader/page/onboarding_screen.dart';
@@ -16,6 +14,8 @@ import 'package:anx_reader/page/home_page/notes_page.dart';
 import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/page/home_page/statistics_page.dart';
 import 'package:anx_reader/service/receive_file/receive_share.dart';
+import 'package:anx_reader/service/receive_file/windows_file_events.dart';
+import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/vibration_service.dart';
 import 'package:anx_reader/utils/check_update.dart';
 import 'package:anx_reader/utils/env_var.dart';
@@ -23,7 +23,6 @@ import 'package:anx_reader/utils/webView/library_webview.dart';
 import 'package:anx_reader/utils/load_default_font.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
-import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/iap.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -34,24 +33,14 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:provider/provider.dart' show SelectContext;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
-// Neither receiving the launch intent nor checking WebView2 requires cloud sync.
+// The standalone library does not start a cloud synchronization session.
 StreamSubscription<dynamic>? startHomeServices(
   WidgetRef ref, {
   required AnxPlatformEnum platform,
+  List<String> launchArguments = const [],
 }) {
-  Future<void> sync() async {
-    try {
-      final service = ref.read(syncProvider.notifier);
-      await service.init();
-      if (!ref.context.mounted || !Prefs().cloudSyncEnabled) return;
-      await service.syncData(SyncDirection.both, ref,
-          trigger: SyncTrigger.auto);
-    } catch (error) {
-      AnxLog.warning('Startup sync failed (${error.runtimeType})');
-    }
-  }
-
   Future<void> prepareLibrary() async {
     if (platform == AnxPlatformEnum.windows) {
       final windows = WindowsWebView.current!;
@@ -63,20 +52,41 @@ StreamSubscription<dynamic>? startHomeServices(
       DBHelper.needsCoverRepair = false;
       await repairMissingCovers();
     }
+    if (ref.context.mounted && launchArguments.isNotEmpty) {
+      final files = await launchBookFiles(launchArguments);
+      if (!ref.context.mounted || files.isEmpty) return;
+      await importLocalBookSelection(
+        ref,
+        files.map((file) => (path: file.path, name: p.basename(file.path))),
+        stage: true,
+      );
+    }
   }
 
-  if (Prefs().cloudSyncEnabled) unawaited(sync());
   unawaited(prepareLibrary());
   if (platform == AnxPlatformEnum.android ||
       platform == AnxPlatformEnum.ios ||
       platform == AnxPlatformEnum.ohos) {
     return receiveShareIntent(ref);
+  } else if (platform == AnxPlatformEnum.windows) {
+    return WindowsFileEvents.files.listen((paths) async {
+      if (!ref.context.mounted || LibraryWorkspace.transferBlocked) return;
+      final files = await launchBookFiles(paths);
+      if (!ref.context.mounted || files.isEmpty) return;
+      await importLocalBookSelection(
+        ref,
+        files.map((file) => (path: file.path, name: p.basename(file.path))),
+        stage: true,
+      );
+    });
   }
   return null;
 }
 
 class HomePage extends ConsumerStatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.launchArguments = const []});
+
+  final List<String> launchArguments;
 
   @override
   ConsumerState<ConsumerStatefulWidget> createState() => _HomePageState();
@@ -88,7 +98,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   void dispose() {
-    _shares?.cancel();
+    unawaited(_shares?.cancel());
     super.dispose();
   }
 
@@ -135,7 +145,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     AnxToast.init(context);
     checkUpdate(false, from: context);
-    _shares ??= startHomeServices(ref, platform: AnxPlatform.type);
+    _shares = startHomeServices(ref,
+        platform: AnxPlatform.type, launchArguments: widget.launchArguments);
     loadDefaultFont();
 
     final upgradedFrom = DBHelper.upgradedFrom;

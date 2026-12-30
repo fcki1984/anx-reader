@@ -69,7 +69,9 @@ class WindowsWebView extends ChangeNotifier {
       throw const WebView2Unavailable(missing: true);
     }
     final directory = await getAnxTempDir();
-    if (!valid()) throw const WebView2Unavailable();
+    // Never let WebView2 silently substitute its default profile when the
+    // requested directory disappeared or is occupied by a regular file.
+    if (!await directory.exists() || !valid()) throw const WebView2Unavailable();
     final environment = await WebViewEnvironment.create(
       settings: WebViewEnvironmentSettings(userDataFolder: directory.path),
     );

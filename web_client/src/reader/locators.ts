@@ -1,3 +1,5 @@
+import { downloadTextFallback, requestOnlineExport } from '../onlineExport';
+
 /**
  * 1:1 TypeScript ports of Flutter's `PdfLocator` (`lib/page/book_player/pdf/pdf_locator.dart`)
  * and `ComicProgress` (`lib/service/comic/comic_progress.dart`) so Web, Android, and Windows
@@ -221,13 +223,8 @@ export function formatLocalDateIso(date: Date = new Date()): string {
 }
 
 export function triggerDownload(filename: string, content: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void requestOnlineExport(
+    { kind: 'text', fileName: filename, content, mimeType },
+    () => downloadTextFallback(filename, content, mimeType),
+  );
 }

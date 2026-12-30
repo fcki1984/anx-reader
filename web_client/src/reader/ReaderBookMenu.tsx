@@ -45,7 +45,13 @@ export function useReaderBookMenu(
     close();
     setReceipt(message);
   };
+  const open = () => {
+    restoreFocus.current = !!bookmark;
+    setReceipt('');
+    setView('menu');
+  };
   return {
+    open,
     dismiss: view && close,
     showReceipt: setReceipt,
     button: (
@@ -57,11 +63,7 @@ export function useReaderBookMenu(
         aria-haspopup="dialog"
         aria-expanded={!!view}
         className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/5"
-        onClick={() => {
-          restoreFocus.current = !!bookmark;
-          setReceipt('');
-          setView('menu');
-        }}
+        onClick={open}
       >
         <MoreVertical size={19} />
       </button>

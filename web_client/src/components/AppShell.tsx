@@ -1,7 +1,8 @@
+import { useNativeHost, leaveNativeHost, nativeManagement } from '../nativeHost';
 import { useMedia } from '../theme/useMedia';
 import { ReadingAlert } from './ReadingSyncStatus';
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote } from 'lucide-react';
+import { ArrowLeft, BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote } from 'lucide-react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { ReaderHelp } from './ReaderHelp';
@@ -9,6 +10,7 @@ import { GlobalSearchModal } from './GlobalSearchModal';
 import { ImportReportDialog } from './ImportReport';
 
 export function AppShell() {
+  const embedded = useNativeHost();
   const narrow = useMedia('(max-width: 600px)');
   const { prefs } = useAnxTheme();
   const { pathname, search } = useLocation();
@@ -76,12 +78,18 @@ export function AppShell() {
                 {searchButton}
               </>
             )}
-            <NavLink to={to} end className="anx-nav-item">
+            {embedded && to === '/' && (!nativeManagement || pathname === '/') ? (
+              <button type="button" className="anx-nav-item" aria-label="返回客户端书架"
+                onClick={() => void leaveNativeHost()}>
+                <span className="anx-nav-icon"><ArrowLeft size={22} /></span>
+                返回书架
+              </button>
+            ) : <NavLink to={to} end className="anx-nav-item">
               <span className="anx-nav-icon">
                 <Icon size={22} />
               </span>
               {label}
-            </NavLink>
+            </NavLink>}
           </React.Fragment>
         ))}
       </nav>

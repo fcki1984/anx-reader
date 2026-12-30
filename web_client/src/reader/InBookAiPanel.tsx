@@ -836,7 +836,7 @@ function BookConversation({
                 <>
                   <SaveReplyNote
                     message={m}
-                    book={current?.bookKey === bookKey ? { bookKey, title: bookTitle } : undefined}
+                    book={current?.bookKey === bookKey ? { bookKey, title: bookTitle, fileSha256 } : undefined}
                     disabled={!ready || turnBusy || compressing || !!current?.readOnly}
                   />
 

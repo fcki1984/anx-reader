@@ -4,7 +4,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/sync_status.dart';
 import 'package:anx_reader/page/settings_page/preference_sync.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
-import 'package:anx_reader/page/settings_page/sync.dart';
+import 'package:anx_reader/page/settings_page/cloud_services.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
@@ -143,12 +143,12 @@ void main() {
       Locale('zh', 'CN'),
       Locale('zh', 'TW')
     ]) {
-      await show(const SyncSetting(), locale);
-      final t = L10n.of(tester.element(find.byType(SyncSetting)));
+      await show(const PreferenceSyncPage(), locale);
+      final t = L10n.of(tester.element(find.byType(PreferenceSyncPage)));
       final sync = container.read(syncProvider.notifier);
       final oldClient = SyncClientFactory.currentClient;
       expect(Prefs().onlySyncWhenWifi, isFalse);
-      await tap(find.text(t.webdavOnlyWifi));
+      Prefs().onlySyncWhenWifi = true;
       expect(Prefs().onlySyncWhenWifi, isTrue);
       expect(SyncClientFactory.currentClient, isNot(same(oldClient)));
       network = 'mobile';
@@ -159,40 +159,16 @@ void main() {
       network = 'wifi';
       expect(await sync.shouldSync(), isTrue);
       expect(await sync.shouldSync(isManual: true), isTrue);
-      await tap(find.text(t.webdavOnlyWifi));
-      final toast = Prefs().syncCompletedToast;
-      await tap(find.text(t.settingsSyncCompletedToast));
-      expect(Prefs().syncCompletedToast, !toast);
-      await tap(find.text(t.settingsSyncCompletedToast));
-      expect(Prefs().syncCompletedToast, toast);
-      await tap(find.text(t.syncComicFilesTitle));
-      expect(Prefs().syncComicFiles, isTrue);
-      await tap(find.text(t.syncComicFilesTitle));
-      expect(Prefs().syncComicFiles, isFalse);
-      await tap(find.text(t.syncV2AiHistoryTitle));
-      expect(Prefs().syncAiHistory, isFalse);
-      await tap(find.text(t.syncV2AiHistoryTitle));
-      expect(Prefs().syncAiHistory, isTrue);
-      // Service discovery can complete while the settings page is idle.
-      // Its subtitle must reflect the change without closing and reopening it.
-      await tester.scrollUntilVisible(find.text(t.cloudServicesTitle), -140,
-          scrollable: find.byType(Scrollable).last);
-      await tester.ensureVisible(find.text(t.cloudServicesTitle));
-      await tester.pumpAndSettle();
-      expect(find.text(t.cloudServicesAbout), findsOneWidget);
+      Prefs().onlySyncWhenWifi = false;
+      expect(cloudServicesSummary(t), t.cloudServicesAbout);
       final adopted = await tester.runAsync(() =>
           CloudServiceProfile.reconcile(enabled: {'ai'}, current: () => true));
       expect(adopted, {'ai'});
-      await tester.pumpAndSettle();
-      expect(find.text(t.syncPreferenceAi), findsOneWidget);
-      expect(find.text(t.cloudServicesAbout), findsNothing);
+      expect(cloudServicesSummary(t), t.syncPreferenceAi);
       await CloudServiceProfile.disable('ai');
-      await tester.pumpAndSettle();
-      expect(find.textContaining(t.cloudServicesDisabled), findsOneWidget);
+      expect(cloudServicesSummary(t), contains(t.cloudServicesDisabled));
       await CloudServiceProfile.resume('ai');
-      await tester.pumpAndSettle();
-      expect(find.text(t.cloudServicesAbout), findsOneWidget);
-      await show(const PreferenceSyncPage(), locale);
+      expect(cloudServicesSummary(t), t.cloudServicesAbout);
       expect(syncPreferenceGroups, hasLength(9));
       expect(Prefs().syncGeneralSettings, isFalse);
       expect(Prefs().syncAppearanceSettings, isTrue);

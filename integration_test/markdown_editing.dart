@@ -12,6 +12,7 @@ import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
+import 'package:anx_reader/service/ai/chat_turn.dart';
 import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
@@ -57,6 +58,7 @@ class _LocalChat extends AiChat {
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,
+    ChatTurnSelection? turnSelection,
   }) async* {
     sent.add(message);
     yield [ChatMessage.humanText(message), ChatMessage.ai('**Confirmed**')];

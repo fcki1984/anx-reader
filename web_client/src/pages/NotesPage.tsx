@@ -41,6 +41,9 @@ const EpubSourcePreview = onDemand(
   () => import('../reader/EpubSourcePreview').then((m) => m.EpubSourcePreview),
   '原文参考窗',
 );
+// Keep the edition shown when an edit or discussion began, even if the
+// shelf lookup refreshes while its dialog is still open.
+type OpenNote = CloudNote & { edition?: CloudBook };
 const empty: CloudNote[] = [];
 const normalize = (color: string) => color.replace(/^#/, '').toUpperCase();
 export function NotesPage() {
@@ -57,11 +60,11 @@ export function NotesPage() {
   const [tag, setTag] = useState(saved?.tag ?? ''),
     [color, setColor] = useState(saved?.color ?? new Set<string>()),
     [filters, setFilters] = useState(saved?.filters ?? false);
-  const [edit, setEdit] = useState<CloudNote>(),
-    [resolve, setResolve] = useState<CloudNote>(),
+  const [edit, setEdit] = useState<OpenNote>(),
+    [resolve, setResolve] = useState<OpenNote>(),
     [share, setShare] = useState<CloudNote>();
   const [preview, setPreview] = useState<{ note: CloudNote; book?: CloudBook }>(),
-    [thread, setThread] = useState<CloudNote>();
+    [thread, setThread] = useState<OpenNote>();
   const [exporting, setExporting] = useState<CloudNote[]>(),
     [deleting, setDeleting] = useState<CloudNote[]>(),
     [importing, setImporting] = useState<number>(),
@@ -94,6 +97,7 @@ export function NotesPage() {
   const tagsQuery = useQuery({ queryKey: ['tags'], queryFn: () => api.listTags() });
   const notes = usePendingThoughts(notesQuery.data?.notes ?? empty);
   const books = useMemo(() => new Map(booksQuery.data?.books.map((b) => [b.bookKey, b])), [booksQuery.data]);
+  const openNote = (note: CloudNote): OpenNote => ({ ...note, edition: books.get(note.bookKey) });
   const [source, setSource] = useState<{ book: CloudBook; passage: NoteReference }>();
   const sourceBack = useRef<() => void>(null);
   const closeLayer = useReaderBack(
@@ -106,7 +110,7 @@ export function NotesPage() {
     edit?.referenceJson ?? '',
     'edit-reference',
     edit?.bookKey ?? '',
-    draftVersion(books.get(edit?.bookKey ?? '')),
+    draftVersion(edit?.edition),
     edit?.noteKey ?? '',
     String(edit?.serverSeq),
   );
@@ -266,6 +270,7 @@ export function NotesPage() {
     text: string,
     seq: number,
     book: string,
+    fileSha256: string | undefined,
     color?: string,
     referenceJson?: string | null,
   ) {
@@ -273,8 +278,8 @@ export function NotesPage() {
     if (original && text === (original.readerNote ?? '')) {
       // A color change never replaces text, removes replies or loses sources.
       if ((color && normalize(original.color) !== color) || referenceJson !== undefined)
-        await api.updateNote(key, { bookKey: book, color, referenceJson }, seq, notes);
-    } else await api.updateNote(key, { bookKey: book, readerNote: text, color, referenceJson }, seq, notes);
+        await api.updateNote(key, { bookKey: book, fileSha256, color, referenceJson }, seq, notes);
+    } else await api.updateNote(key, { bookKey: book, fileSha256, readerNote: text, color, referenceJson }, seq, notes);
     refresh();
   }
   async function remove(key: string, seq: number, entireNote = false) {
@@ -580,7 +585,7 @@ export function NotesPage() {
                         <button
                           className="p-2.5"
                           title="编辑想法与颜色"
-                          onClick={() => setEdit(isEditing ? undefined : n)}
+                          onClick={() => setEdit(isEditing ? undefined : openNote(n))}
                         >
                           <Edit3 size={15} />
                         </button>
@@ -678,6 +683,7 @@ export function NotesPage() {
                               draft,
                               edit.serverSeq,
                               edit.bookKey,
+                              edit.edition?.fileSha256 || undefined,
                               normalize(edit.color),
                               editSource === (edit.referenceJson ?? '') ? undefined : editSource || null,
                             )
@@ -729,7 +735,7 @@ export function NotesPage() {
                         <ReadingMarkdown text={post.readerNote} />
                       )}
                       {post.hasConflict && (
-                        <button className={pill} onClick={() => setResolve(post)}>
+                        <button className={pill} onClick={() => setResolve(openNote(post))}>
                           核对冲突版本
                         </button>
                       )}
@@ -745,7 +751,7 @@ export function NotesPage() {
                       </button>
                     )}
                   {n.isThought && (
-                    <button className={pill + ' mt-2'} onClick={() => setThread(n)}>
+                    <button className={pill + ' mt-2'} onClick={() => setThread(openNote(n))}>
                       {replies.length ? replies.length + ' 条楼中楼回复 · ' : ''}展开讨论
                     </button>
                   )}
@@ -765,7 +771,7 @@ export function NotesPage() {
           {notesQuery.isLoading ? '正在读取笔记…' : '暂无匹配的笔记'}
         </div>
       )}
-      {resolve && <NoteConflict note={resolve} refresh={refresh} close={() => setResolve(undefined)} />}
+      {resolve && <NoteConflict note={resolve} fileSha256={resolve.edition?.fileSha256 || undefined} refresh={refresh} close={() => setResolve(undefined)} />}
       {thread && (
         <div
           role="dialog"
@@ -776,7 +782,8 @@ export function NotesPage() {
           <div className="anx-panel h-[90dvh] w-[min(96vw,38rem)] overflow-hidden">
             <ThoughtThreadPanel
               bookKey={thread.bookKey}
-              version={draftVersion(books.get(thread.bookKey))}
+              version={draftVersion(thread.edition)}
+              fileSha256={thread.edition?.fileSha256 || undefined}
               anchorCfi={thread.cfi}
               anchorQuote={thread.content}
               chapterTitle={thread.chapter}
@@ -785,10 +792,13 @@ export function NotesPage() {
               onJumpToCfi={() => showPreview(thread)}
               onOpenReference={openSource}
               onUpdateThought={(k, t, s, referenceJson) =>
-                update(k, t, s, thread.bookKey, undefined, referenceJson)
+                update(k, t, s, thread.bookKey, thread.edition?.fileSha256 || undefined, undefined, referenceJson)
               }
               onDeleteThought={remove}
-              onResolveConflict={async (k) => setResolve(notes.find((n) => n.noteKey === k))}
+              onResolveConflict={async (k) => {
+                const note = notes.find((n) => n.noteKey === k);
+                if (note) setResolve({ ...note, edition: thread.edition });
+              }}
             />
           </div>
         </div>

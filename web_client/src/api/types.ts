@@ -118,6 +118,7 @@ export interface AuthMe {
 }
 
 export interface SyncChangeItem {
+  fileSha256?: string;
   kind?: string;
   sessionId?: string;
   progressHlc?:string;

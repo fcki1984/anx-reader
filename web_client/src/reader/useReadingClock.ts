@@ -16,6 +16,7 @@ export function useReadingClock(
   ready: boolean,
   onLeave: () => void,
   narrating?: { current: boolean },
+  fileSha256?: string,
 ) {
   const paused = useContext(ReadingPausedContext);
   const active = ready && !paused;
@@ -23,13 +24,15 @@ export function useReadingClock(
   useEffect(() => {
     // All three primary readers set ready only after a readable location.
     // Layout changes and a retried frame remain part of the same visit.
-    if (!active || !cloudAvailable() || opened.current === bookKey) return;
+    const edition = JSON.stringify([bookKey, fileSha256]);
+    if (!active || !cloudAvailable() || opened.current === edition) return;
     const epoch = connectionEpoch();
-    opened.current = bookKey;
-    void api.recordReadingOpen(bookKey).catch(() => {
+    opened.current = edition;
+    const visit = fileSha256 ? api.recordReadingOpen(bookKey, fileSha256) : api.recordReadingOpen(bookKey);
+    void visit.catch(() => {
       if (epoch === connectionEpoch() && cloudAvailable()) storageWarning();
     });
-  }, [bookKey, active]);
+  }, [bookKey, active, fileSha256]);
 
   const frameInput = useRef<(() => void) | null>(null);
   const leave = useRef(onLeave);
@@ -46,12 +49,15 @@ export function useReadingClock(
     let wallStart = 0;
     let reported = 0;
     let away = false;
+    let playingInHost = false;
+    const visibleOrPlaying = () => (playingInHost && narrating?.current) ||
+      (!document.hidden && document.hasFocus());
     let left = false;
     const touch = () => {
       activity = Date.now();
     };
     const resume = () => {
-      if (!live() || away || document.hidden || !document.hasFocus() || start !== undefined) return;
+      if (!live() || away || !visibleOrPlaying() || start !== undefined) return;
       left = false;
       start = performance.now();
       wallStart = Date.now();
@@ -70,7 +76,7 @@ export function useReadingClock(
           const end = Math.min(elapsed, Math.floor((next.getTime() - wallStart) / 1000));
           const count = end - reported;
           const date = formatLocalDateIso(day);
-          void api.addReadingTime(bookKey, { deltaSeconds: count, date }).catch(() => {
+          void api.addReadingTime(bookKey, { deltaSeconds: count, date, fileSha256 }).catch(() => {
             if (live()) storageWarning();
           });
           reported += count;
@@ -84,7 +90,12 @@ export function useReadingClock(
       checkpoint(true);
       leave.current();
     };
-    const visibility = () => (document.hidden ? pause() : resume());
+    const visibility = () => (visibleOrPlaying() ? resume() : pause());
+    const playback = () => {
+      playingInHost = !!narrating?.current;
+      if (playingInHost) touch();
+      visibility();
+    };
     const hide = () => {
       away = true;
       pause();
@@ -95,7 +106,7 @@ export function useReadingClock(
     };
     const blur = () => {
       // Moving focus into Foliate's same-page iframe also sends window.blur.
-      if (!document.hasFocus()) pause();
+      if (!visibleOrPlaying()) pause();
     };
     const input = () => {
       // A throttled interval might not have closed an idle visit yet.
@@ -120,7 +131,7 @@ export function useReadingClock(
     frameInput.current = input;
     resume();
     const tick = window.setInterval(() => {
-      if (document.hidden || !document.hasFocus()) return pause();
+      if (!visibleOrPlaying()) return pause();
       // Only audio actually playing in this reader counts as activity. A
       // stalled request, paused sentence or voice audition does not.
       if (narrating?.current) input();
@@ -129,6 +140,9 @@ export function useReadingClock(
     for (const name of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(name, input);
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', hide);
+    window.addEventListener('anx:native-leave', hide);
+    window.addEventListener('anx:native-narrating', playback);
+    window.addEventListener('anx:native-resume', show);
     window.addEventListener('pageshow', show);
     window.addEventListener('blur', blur);
     window.addEventListener('focus', resume);
@@ -141,11 +155,14 @@ export function useReadingClock(
       for (const name of ['pointerdown', 'keydown', 'wheel']) window.removeEventListener(name, input);
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', hide);
+      window.removeEventListener('anx:native-leave', hide);
+      window.removeEventListener('anx:native-narrating', playback);
+      window.removeEventListener('anx:native-resume', show);
       window.removeEventListener('pageshow', show);
       window.removeEventListener('blur', blur);
       window.removeEventListener('focus', resume);
       pause();
     };
-  }, [active, bookKey, narrating]);
+  }, [active, bookKey, narrating, fileSha256]);
   return useCallback(() => frameInput.current?.(), []);
 }

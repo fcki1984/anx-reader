@@ -737,6 +737,7 @@ class CloudDatabase {
       'bookKey': finalRec.bookKey,
       'title': finalRec.title,
       if (positionChanged) ...{
+        if (resolvedFileSha != null) 'fileSha256': resolvedFileSha,
         'readingPercentage': finalRec.readingPercentage,
         'progressHlc': finalRec.progressHlc.encode(),
         'progressUpdateTimeIso': finalRec.progressUpdateTimeIso,

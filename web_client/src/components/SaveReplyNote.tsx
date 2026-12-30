@@ -28,7 +28,7 @@ export function quotedMark(bookKey: string, quote: AiCitation | undefined, notes
     return n;
 }
 
-type Book = { bookKey: string; title: string; isDeleted?: boolean };
+type Book = { bookKey: string; title: string; isDeleted?: boolean; fileSha256?: string | null };
 
 export function SaveReplyNote({
   message,
@@ -82,6 +82,8 @@ function Editor({
   const client = useQueryClient();
   const [library] = useState(() => libraryStorageKey('save-reply'));
   const { bookKey, title } = book;
+  // Metadata may refresh while the user is editing this reply.
+  const [fileSha256] = useState(book.fileSha256 || undefined);
   // Only the selection sent in this turn can identify a target. A later
   // selection, search hit, another book or the current page is not evidence.
   const source = message.quotedSelection ? message.citations?.[0] : undefined;
@@ -144,6 +146,7 @@ function Editor({
               original: append,
               base: append.serverSeq,
               body: {
+                fileSha256,
                 bookKey,
                 readerNote: [append.readerNote?.trim(), body.trim()].filter(Boolean).join('\n\n---\n'),
               },
@@ -152,6 +155,7 @@ function Editor({
               kind: 'notes',
               key: bookKey,
               body: {
+                fileSha256,
                 type: 'highlight',
                 cfi: 'ai-note:' + Date.now(),
                 color,

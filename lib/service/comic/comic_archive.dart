@@ -6,15 +6,22 @@ import 'package:archive/archive.dart';
 import 'package:collection/collection.dart';
 import 'package:image/image.dart' as img;
 
+abstract interface class ComicPages {
+  int get length;
+  Future<Uint8List> page(int index);
+  Future<void> close();
+}
+
 /// A CBZ directory. File handles live only for the duration of a background
 /// operation. Page bytes and decoded images are never cached by the archive.
-class ComicArchive {
+class ComicArchive implements ComicPages {
   ComicArchive._(this._path, this._pages)
       : names = List.unmodifiable(_pages.map((entry) => entry.filename));
 
   final String _path;
   final List<ZipFileHeader> _pages;
   final List<String> names;
+  @override
   int get length => names.length;
   bool _closed = false;
   Future<void> _pending = Future.value();
@@ -26,6 +33,7 @@ class ComicArchive {
 
   /// Keep page numbers stable even if an individual image is corrupt.
   /// Only one page at a time is inflated during fast scrolling.
+  @override
   Future<Uint8List> page(int index) async {
     RangeError.checkValidIndex(index, names);
     if (_closed) throw StateError('Comic archive is closed');
@@ -41,6 +49,7 @@ class ComicArchive {
   static Future<Uint8List> _load(String path, ZipFileHeader entry) =>
       Isolate.run(() => _read(path, entry, thumbnail: false));
 
+  @override
   Future<void> close() {
     _closed = true;
     return _pending;

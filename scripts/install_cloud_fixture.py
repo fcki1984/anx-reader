@@ -46,7 +46,10 @@ def scope_for(info):
 @contextmanager
 def temporary_hub(work, install=None):
     # The server uses sqlite3.dll from this exact package on Windows.
+    # Keep only explicit local static roots needed by the native WebView
+    # integration. Never forward test credentials or arbitrary ANX settings.
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANX_")}
+    env.update({k: os.environ[k] for k in ("ANX_WEB_DIR", "ANX_FOLIATE_DIR") if k in os.environ})
     if install:
         env["PATH"] = str(install) + os.pathsep + env["PATH"]
     password = secrets.token_hex(16)
@@ -84,9 +87,13 @@ def trace(work):
 
 
 def progress_received(work, offset):
-    # The native reader may send a compact page change or a full reconciliation.
-    return any(line in ("api/sync/progress 200", "api/sync/push 200")
+    # Accept both the browser's per-book patch and native sync reconciliation.
+    return any(line in ("api/books/progress 200", "api/sync/progress 200", "api/sync/push 200")
                for line in trace(work)[offset:])
+
+
+def browser_progress_received(work, offset):
+    return "api/books/progress 200" in trace(work)[offset:]
 
 
 def check_empty_hub(hub):

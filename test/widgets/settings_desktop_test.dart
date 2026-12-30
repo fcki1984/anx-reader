@@ -65,6 +65,28 @@ void main() {
     expect(t.takeException(), isNull);
   }
 
+  testWidgets('Windows keeps local backups reachable from Anx Cloud',
+      (t) async {
+    final l = await open(t, const Size(1024, 690));
+    final cloud = category('Anx Cloud');
+    expect(category(l.settingsSync), findsNothing);
+    await t.tap(cloud);
+    await t.pumpAndSettle();
+    for (final width in [1024.0, 480.0]) {
+      await resize(t, width);
+      expect(t.widget<SettingsPageBody>(detail).title, 'Anx Cloud');
+      expect(find.text(l.cloudConnect).hitTestable(), findsOneWidget);
+      expect(find.text(l.restoreBackup).hitTestable(), findsOneWidget);
+      expect(find.text(l.exportAndImportExport).hitTestable(), findsOneWidget);
+      expect(find.text(l.exportAndImportImport).hitTestable(), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_off_outlined), findsNothing);
+      expect(find.byType(Switch), findsNothing);
+    }
+    await escape(t);
+    expect(detail, findsNothing);
+    expect(cloud.hitTestable(), findsOneWidget);
+  }, variant: windows);
+
   testWidgets(
       'A narrow Windows settings window retains its selected detail and focus',
       (t) async {

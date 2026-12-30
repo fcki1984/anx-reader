@@ -5,18 +5,39 @@ import 'dart:io';
 
 import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
+import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf;
 
 Future<void> main(List<String> args) async {
   final root = Directory(args.single);
   final data = Directory('${root.path}/hub');
   if (data.existsSync()) throw StateError('Expected a new disposable hub');
-  final app = AnxCloudApp(dataDir: data.path);
+  final webDir = Platform.environment['ANX_WEB_DIR'];
+  final foliateDir = Platform.environment['ANX_FOLIATE_DIR'] ??
+      Directory('../assets/foliate-js').absolute.path;
+  if (webDir == null || !Directory(webDir).existsSync()) {
+    throw StateError('ANX_WEB_DIR must point to the built Vite client');
+  }
+  if (!Directory(foliateDir).existsSync()) {
+    throw StateError('ANX_FOLIATE_DIR must point to assets/foliate-js');
+  }
+  final app = AnxCloudApp(
+    dataDir: data.path,
+    webDir: webDir,
+    foliateDir: foliateDir,
+  );
   final events = File('${root.path}/events');
+  var online = true;
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter());
   final handler = app.buildHandler();
   final server = await shelf.serve((request) async {
     final path = request.url.path;
+    if (path.startsWith('api/') && !online) {
+      events.writeAsStringSync('offline $path\n', mode: FileMode.append);
+      return Response(503,
+          body: '{"error":"fixture_offline"}',
+          headers: {'content-type': 'application/json'});
+    }
     if (path.startsWith('api/ai/') ||
         path.startsWith('api/services/test-') ||
         path.startsWith('api/translate') ||
@@ -31,10 +52,24 @@ Future<void> main(List<String> args) async {
       'api/sync/progress',
       'api/sync/status',
       'api/auth/login',
-      'api/events'
+      'api/auth/native-visit',
+      'api/events',
+      'api/books',
     }.contains(path)) {
       stdout.writeln('Fixture $path HTTP ${result.statusCode}');
       events.writeAsStringSync('$path ${result.statusCode}\n',
+          mode: FileMode.append);
+    }
+    if (RegExp(r'^api/books/[^/]+/file(?:/[^/]+)?$').hasMatch(path)) {
+      events.writeAsStringSync('api/books/file ${result.statusCode}\n',
+          mode: FileMode.append);
+    }
+    if (RegExp(r'^api/books/[^/]+/opened$').hasMatch(path)) {
+      events.writeAsStringSync('api/books/opened ${result.statusCode}\n',
+          mode: FileMode.append);
+    }
+    if (RegExp(r'^api/books/[^/]+/progress$').hasMatch(path)) {
+      events.writeAsStringSync('api/books/progress ${result.statusCode}\n',
           mode: FileMode.append);
     }
     return result;
@@ -50,6 +85,14 @@ Future<void> main(List<String> args) async {
           'libraryId': app.db.libraryId,
           'generation': app.db.generation,
         }));
+      } else if (line == 'offline') {
+        online = false;
+        events.writeAsStringSync('offline enabled\n', mode: FileMode.append);
+        stdout.writeln('Fixture offline enabled');
+      } else if (line == 'online') {
+        online = true;
+        events.writeAsStringSync('online enabled\n', mode: FileMode.append);
+        stdout.writeln('Fixture online enabled');
       } else if (line == 'seed' ||
           RegExp(r'^cloud-[a-f0-9]{8}\.cbz$').hasMatch(line)) {
         final file = line == 'seed' ? 'cloud.epub' : line;

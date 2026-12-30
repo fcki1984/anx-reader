@@ -225,11 +225,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ],
               },
               {
-                "title": L10n.of(context).settingsSync,
-                "icon": Icons.sync_outlined,
+                "title": 'Anx Cloud',
+                "icon": Icons.cloud_outlined,
                 "sections": const SyncSetting(),
                 "subtitles": [
-                  'Anx Cloud',
+                  L10n.of(context).cloudConnect,
                   L10n.of(context).exportAndImport,
                 ],
               },

@@ -208,7 +208,7 @@ class Prefs extends ChangeNotifier {
 
   Future<void> initPrefs() async {
     prefs = LibraryWorkspace.open(await SharedPreferences.getInstance());
-    saveBeginDate();
+    if (!LibraryWorkspace.onlineLibrary) saveBeginDate();
     notifyListeners();
   }
 
@@ -503,8 +503,20 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  Map<String, dynamic> get cloudSyncConfig =>
-      getSyncInfo(SyncProtocol.anxCloud);
+  Map<String, dynamic> get cloudSyncConfig {
+    // A damaged record must leave the cloud view locked, never fall back to
+    // opening the local library or another profile.
+    final value = prefs.get('anxCloudInfo');
+    if (value is String) {
+      try {
+        final map = jsonDecode(value);
+        if (map is Map<String, dynamic>) return map;
+      } on FormatException {
+        return {};
+      }
+    }
+    return {};
+  }
 
   Future<void> clearCloudSyncSession() async {
     await prefs.remove('${SyncProtocol.anxCloud.name}Info');
@@ -518,7 +530,8 @@ class Prefs extends ChangeNotifier {
   }
 
   bool get cloudSyncEnabled {
-    return LibraryWorkspace.owns(cloudSyncConfig) &&
+    return !LibraryWorkspace.onlineLibrary &&
+        LibraryWorkspace.owns(cloudSyncConfig) &&
         prefs.getBool('cloudSyncEnabled') == true;
   }
 

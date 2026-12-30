@@ -129,7 +129,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         L10n.of(context).onboardingSyncBody,
         L10n.of(context).onboardingSyncTip,
       ),
-      image: _buildIconPage(Icons.sync_outlined),
+      image: _buildIconPage(Icons.cloud_outlined),
       decoration: _getPageDecoration(),
     );
   }

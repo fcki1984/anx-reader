@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from '../api/client';
 import { cloudState } from '../api/cloudState';
 import type { CloudBook } from '../api/types';
@@ -88,10 +88,12 @@ export function AnnotationDrafts({
   book,
   onThought,
   onRegion,
+  onPresenceChange,
 }: {
   book: Book;
   onThought: (anchor: ThoughtAnchor) => void;
   onRegion?: (cfi: string) => void;
+  onPresenceChange?: (visible: boolean) => void;
 }) {
   const { bookKey } = book;
   const version = draftVersion(book);
@@ -104,9 +106,20 @@ export function AnnotationDrafts({
     [],
   );
   const rows = useMemo(() => readDrafts(bookKey, version), [bookKey, version, revision]);
-  if (!rows.length) return null;
+  const present = rows.length > 0;
+  useLayoutEffect(() => {
+    if (!present || !onPresenceChange) return;
+    onPresenceChange(true);
+    return () => onPresenceChange(false);
+  }, [present, onPresenceChange]);
+  if (!present) return null;
   return (
-    <div className="anx-reader-drafts shrink-0 bg-[var(--anx-primary-container)] px-3 text-sm text-[var(--anx-on-primary-container)]">
+    // Both hosted readers already put the list in a floating container.
+    // Keep a narrow EPUB's Back button clear when Web controls reappear.
+    <div
+      style={onPresenceChange ? { position: 'static' } : undefined}
+      className="anx-reader-drafts shrink-0 bg-[var(--anx-primary-container)] px-3 text-sm text-[var(--anx-on-primary-container)]"
+    >
       <div className="flex max-h-[28dvh] flex-col overflow-y-auto">
         {rows.map(({ key, text, kind, anchor }) => (
           <button

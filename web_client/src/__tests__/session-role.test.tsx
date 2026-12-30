@@ -76,9 +76,14 @@ it('shows the resolved default once while the choice continues following changes
   await act(async () => {
     await client.refetchQueries({ queryKey: ['preferences', 'ai'] });
   });
+  // A refetch resolves before TanStack Query notifies the React observer.
+  // Wait for that render instead of assuming it happened in the same tick.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(shown()).toBe('学者精读');
+  });
   expect(picker().value).toBe('');
   expect(picker().options[0].textContent).toBe('跟随默认');
-  expect(shown()).toBe('学者精读');
   expect([...picker().options].filter((o) => o.textContent === shown())).toHaveLength(1);
   await choose('scholar');
   values['localReadingSkill.selectedRole'] = 'custom';
@@ -88,7 +93,10 @@ it('shows the resolved default once while the choice continues following changes
   expect(shown()).toBe('学者精读');
   expect(picker().value).toBe('scholar');
   await choose('');
-  expect(shown()).toBe('例子');
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(shown()).toBe('例子');
+  });
   expect(state.id).toBe('');
 });
 

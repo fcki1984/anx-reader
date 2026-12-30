@@ -6,10 +6,12 @@ import { pill, primary, ShelfDialog } from './ShelfDialogs';
 
 export function NoteConflict({
   note,
+  fileSha256,
   close,
   refresh,
 }: {
   note: CloudNote;
+  fileSha256?: string;
   close: () => void;
   refresh: () => void;
 }) {
@@ -33,6 +35,7 @@ export function NoteConflict({
         method: 'POST',
         body: JSON.stringify({
           serverSeq: note.serverSeq,
+          fileSha256,
           keepAll,
           readerNote: version?.text ?? draft,
           delete: version?.text === null,

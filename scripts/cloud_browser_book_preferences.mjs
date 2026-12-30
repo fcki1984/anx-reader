@@ -138,9 +138,18 @@ try {
   );
   await test('epub-translate-btn').click();
   await test('translation-destination').waitFor();
-  assert.deepEqual(await patch(() => page.getByLabel('窄屏上下对照').uncheck()), {
+  // This controlled input reflects the acknowledged book preference.
+  // uncheck() asserts immediately, before the PATCH can finish.
+  const stacked = page.getByLabel('窄屏上下对照');
+  assert.equal(await stacked.isChecked(), true);
+  assert.deepEqual(await patch(() => stacked.click()), {
     mode: 'parallel',
     stacked: false,
+  });
+  await page.waitForFunction(() => {
+    const checkbox = [...document.querySelectorAll('label')]
+      .find(label => label.textContent.includes('窄屏上下对照'))?.querySelector('input');
+    return checkbox?.checked === false;
   });
   assert.equal(sends.length, 0);
   await test('epub-translate-btn').click();

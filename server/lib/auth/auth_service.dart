@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:uuid/uuid.dart';
@@ -44,6 +45,7 @@ class AuthService {
 
   static const String sessionCookieName = 'anx_session';
   static const Duration sessionTtl = Duration(days: 30);
+  static const Duration nativeVisitTtl = Duration(hours: 2);
   static const int maxFailedAttempts = 5;
   static const Duration lockoutWindow = Duration(minutes: 5);
   static const _uuid = Uuid();
@@ -200,11 +202,71 @@ class AuthService {
         ''',
         [deviceId, deviceName, platform, tokenHash, now, now],
       );
+      // Re-login replaces this device's credential, including any WebView
+      // visit issued from its previous token.
+      db.db.execute('DELETE FROM web_sessions WHERE device_id = ?', [deviceId]);
     });
 
     if (requestedDeviceId == deviceId) _notifyCredentialsChanged();
     return (deviceId: deviceId, token: token);
   }
+
+  /// Renew the same visit while a reader is open, including its event stream.
+  /// Only the device can renew it. As with ordinary browser logins, SQLite
+  /// holds a hash, never a reusable cookie or the device's bearer credential.
+  Future<String?> nativeVisit(Request request, String deviceId) =>
+      db.writeTxn(() {
+        // A re-login or revocation may have committed since the router check.
+        final owner = authenticateRequest(request, touch: false);
+        if (owner == null ||
+            owner.viaCookie ||
+            owner.deviceId != deviceId ||
+            request.headers['x-anx-device'] != deviceId ||
+            request.headers['x-anx-library'] != db.libraryId ||
+            request.headers['x-anx-generation'] != db.generation) {
+          return null;
+        }
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final rows = db.db.select('''
+          SELECT created_at_ms, expires_at_ms, session_hash
+          FROM web_sessions WHERE device_id = ?
+        ''', [deviceId]);
+        final previous = rows.singleOrNull;
+        final active = previous != null && previous['expires_at_ms'] > now;
+        final created = active ? previous['created_at_ms'] as int : now;
+        // Scope the MAC to this visit and application. The input key is a
+        // random device token, not its stored hash. No server secret or
+        // plaintext session cache is needed to reproduce an active cookie.
+        final bearer = request.headers['authorization']!.substring(7).trim();
+        final context = jsonEncode([
+          'anx/native-visit/v1',
+          db.libraryId,
+          db.generation,
+          deviceId,
+          created
+        ]);
+        final mac =
+            Hmac(sha256, utf8.encode(bearer)).convert(utf8.encode(context));
+        final token =
+            'anx_web_${base64Url.encode(mac.bytes).replaceAll('=', '')}';
+        final hash = PasswordHasher.sha256Hex(token);
+        final expires = now + nativeVisitTtl.inMilliseconds;
+        if (active) {
+          if (previous['session_hash'] != hash) return null;
+          db.db.execute(
+              'UPDATE web_sessions SET expires_at_ms=? WHERE session_hash=?',
+              [expires, hash]);
+        } else {
+          db.db.execute(
+              'DELETE FROM web_sessions WHERE device_id=?', [deviceId]);
+          db.db.execute('''
+            INSERT INTO web_sessions
+              (session_hash, device_id, user_agent, created_at_ms, expires_at_ms)
+            VALUES (?, ?, 'Anx Reader', ?, ?)
+          ''', [hash, deviceId, created, expires]);
+        }
+        return token;
+      });
 
   /// Creates a Web HttpOnly Cookie session backed by a revocable web device row.
   Future<({String deviceId, String sessionToken})> createWebSession({
@@ -367,13 +429,15 @@ class AuthService {
     } catch (_) {}
   }
 
-  String buildSetCookieHeader(String sessionToken, {required bool isHttps}) {
+  String buildSetCookieHeader(String sessionToken,
+      {required bool isHttps, bool nativeVisit = false}) {
+    final ttl = nativeVisit ? nativeVisitTtl : sessionTtl;
     final flags = <String>[
       '$sessionCookieName=$sessionToken',
       'Path=/',
       'HttpOnly',
-      'SameSite=Lax',
-      'Max-Age=${sessionTtl.inSeconds}',
+      nativeVisit ? 'SameSite=Strict' : 'SameSite=Lax',
+      'Max-Age=${ttl.inSeconds}',
       if (secureCookie || isHttps) 'Secure',
     ];
     return flags.join('; ');

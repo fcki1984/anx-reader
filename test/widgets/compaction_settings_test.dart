@@ -57,7 +57,7 @@ void main() {
     await tester.tap(find.byType(SwitchListTile).first);
     await tester.tap(find.text('Use the conversation model'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Gateway · beta').last);
+    await tester.tap(find.text('beta').last);
     await tester.pumpAndSettle();
     final trigger = find.byType(TextFormField).first;
     await tester.enterText(trigger, '37');

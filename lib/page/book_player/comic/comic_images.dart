@@ -13,7 +13,7 @@ import 'comic_margins.dart';
 class ComicImages {
   ComicImages(this.archive, {required this.onLoad, required this.trim});
 
-  final ComicArchive archive;
+  final ComicPages archive;
   final bool trim;
   final VoidCallback onLoad;
   final _pages = <int, ComicFrame>{};

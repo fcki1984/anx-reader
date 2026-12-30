@@ -35,7 +35,7 @@ typedef _BlobUploadStatus = ({
 class _BlobUpload {
   _BlobUpload(
       this.client, this.file, this.length, this.digest, this.kind, this.name,
-      {this.bookKey, this.onProgress, this.cancelToken});
+      {this.purpose = 'blob', this.bookKey, this.onProgress, this.cancelToken});
 
   static const threshold = 32 * 1024 * 1024;
   static const _chunk = 8 * 1024 * 1024;
@@ -44,6 +44,7 @@ class _BlobUpload {
   final File file;
   final int length;
   final String digest, kind, name;
+  final String purpose;
   final String? bookKey;
   final ProgressCallback? onProgress;
   final CancelToken? cancelToken;
@@ -51,12 +52,13 @@ class _BlobUpload {
   int get _count => (length + _chunk - 1) ~/ _chunk;
   int _end(int index) => ((index + 1) * _chunk).clamp(0, length);
   late final _metadata = {
-    'purpose': 'blob',
+    'purpose': purpose,
     'fileName': name,
     'sizeBytes': length,
-    'sha256': digest,
-    'kind': kind,
-    if (bookKey != null && bookKey!.isNotEmpty) 'bookKey': bookKey,
+    if (digest.isNotEmpty) 'sha256': digest,
+    if (purpose == 'blob') 'kind': kind,
+    if (purpose == 'blob' && bookKey != null && bookKey!.isNotEmpty)
+      'bookKey': bookKey,
   };
 
   // A fresh client can find the same staged parts without a local sidecar.
@@ -91,18 +93,33 @@ class _BlobUpload {
     });
     try {
       var status = await _request('PUT');
+      var priorImportReceipt =
+          purpose == 'import' && status.state == 'completed';
       if (status.state == 'completed') {
         // A retained receipt can outlive a garbage-collected or damaged blob.
         final key = bookKey;
-        final present = kind == 'book' && key != null && key.isNotEmpty
-            ? await client.verifyBookCopy(key, digest)
-            : (await client.checkBlobs(sha256s: [digest]))
-                .presentSha256s
-                .contains(digest);
+        final importResult = status.body['result'];
+        final importKey = importResult is Map ? importResult['bookKey'] : null;
+        final importedBook = purpose == 'import' && importKey is String
+            ? await client.lookupBook(importKey)
+            : null;
+        final present = purpose == 'import'
+            ? importedBook != null &&
+                !importedBook.record.isDeleted &&
+                importedBook.blob.fileSha256 == digest
+            : purpose == 'blob' &&
+                    kind == 'book' &&
+                    key != null &&
+                    key.isNotEmpty
+                ? await client.verifyBookCopy(key, digest)
+                : (await client.checkBlobs(sha256s: [digest]))
+                    .presentSha256s
+                    .contains(digest);
         _check();
         if (!present) {
           await _discard();
           status = await _request('PUT');
+          priorImportReceipt = false;
         }
       }
       // Only a new upload call can restart failed finalization. Polling a
@@ -139,13 +156,15 @@ class _BlobUpload {
       final result = status.body['result'];
       if (status.state != 'completed' ||
           result is! Map<String, dynamic> ||
-          result['sha256'] != digest ||
-          result['sizeBytes'] != length) {
+          purpose == 'blob' &&
+              (result['sha256'] != digest || result['sizeBytes'] != length)) {
         throw const FormatException('Invalid cloud blob receipt');
       }
       _check();
       if (_confirmed != length) onProgress?.call(length, length);
-      return result;
+      return priorImportReceipt && result['alreadyExists'] != true
+          ? {...result, 'alreadyExists': true}
+          : result;
     } catch (_) {
       if (cancelToken?.isCancelled == true) await _tryDiscard();
       rethrow;
@@ -307,6 +326,13 @@ class _BlobUpload {
         if (reconcile) {
           // The server might already have accepted the part or commit.
           final current = await _request('GET');
+          if (purpose == 'import' && method == 'POST') {
+            // A lost import commit acknowledgement is reconciled by reading
+            // the durable receipt. Never issue the online mutation twice in
+            // this call; a later user retry starts by reading the same task.
+            if (current.state == 'uploading') rethrow;
+            return current;
+          }
           if (current.state != 'uploading' ||
               index != null && current.received.containsKey(index)) {
             return current;
@@ -321,7 +347,7 @@ class _BlobUpload {
     final state = body['state'];
     final parts = body['received'];
     if (body['id'] != _id ||
-        body['purpose'] != 'blob' ||
+        body['purpose'] != purpose ||
         body['fileName'] != name ||
         body['sizeBytes'] != length ||
         body['chunkSize'] != _chunk ||

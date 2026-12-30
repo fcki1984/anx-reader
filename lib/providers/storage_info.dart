@@ -81,12 +81,15 @@ class StorageInfo extends _$StorageInfo {
     return entity.path == reading || entity.path.startsWith('$reading-');
   }
 
+  bool _inAnotherLibrary(Directory dir, FileSystemEntity entity) =>
+      p.isWithin(p.join(dir.path, 'anx-cloud'), entity.path) ||
+      p.isWithin(p.join(dir.path, 'anx-online'), entity.path);
+
   bool _isExcludedFromClearableSize(
       Directory cacheDir, FileSystemEntity entity) {
     // The local library uses the old unprefixed cache root. It must not
     // clear the other workspaces nested below it.
-    if (p.isWithin(p.join(cacheDir.path, 'anx-cloud'), entity.path))
-      return true;
+    if (_inAnotherLibrary(cacheDir, entity)) return true;
     if (_isReadingCacheFile(cacheDir, entity)) return true;
     final legacyHistory = p.join(cacheDir.path, AiHistoryStore.historyFileName);
     final legacyImages =
@@ -116,7 +119,7 @@ class StorageInfo extends _$StorageInfo {
         await dir.list(recursive: recursive, followLinks: false).toList();
     for (var entity in entities) {
       if (entity is File &&
-          !p.isWithin(p.join(dir.path, 'anx-cloud'), entity.path)) {
+          !_inAnotherLibrary(dir, entity)) {
         totalSize += await entity.length();
       }
     }

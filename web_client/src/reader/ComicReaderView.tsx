@@ -394,6 +394,7 @@ function Comic({
         lastSaved.current.readingPercentage === next.readingPercentage)) return;
     lastSaved.current = next;
     void api.updateProgress(bookKey, {
+      fileSha256: fileSha256 || undefined,
       lastReadPosition: next.lastReadPosition,
       readingPercentage: next.readingPercentage,
       chapterTitle: '第 ' + next.page + ' / ' + count + ' 页',
@@ -404,7 +405,7 @@ function Comic({
   // Wait for the selected page, not a hidden preload. Once the first
   // image is ready, ordinary page turns must not restart the session.
   const [started, setStarted] = useState(false);
-  useReadingClock(bookKey, started, flush);
+  useReadingClock(bookKey, started, flush, undefined, fileSha256 || undefined);
   useLayoutEffect(() => {
     if (!scan || !stage.current) return;
     const displayed = (n: number) => {
@@ -423,7 +424,7 @@ function Comic({
     setProgress(position.readingPercentage);
     readable.current = { ...position, page };
     if (!started) {
-      outbox.markPosition(bookKey, position, { first: true, accepts: (cfi) => {
+      outbox.markPosition(bookKey, { ...position, fileSha256 }, { first: true, accepts: (cfi) => {
         const cursor = parseComicProgress(cfi);
         return cursor.total === count && cursor.page <= count;
       } });

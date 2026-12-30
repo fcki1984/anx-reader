@@ -893,6 +893,7 @@ void main() {
         url: serverUrl, password: masterPassword, useCertificateTrust: false);
     expect(preview['token'], isNull);
     expect(preview['supportsBookCopy'], true);
+    expect(preview['supportsOnlineVisit'], true);
     expect(preview.containsKey('copyCatalog'), false);
     expect(preview['bookCount'], 0);
     await start(); // cancellation has no effect, even on restart
@@ -1204,11 +1205,14 @@ void main() {
       'pageCurlEnabled': false,
       'epubIsolatedExercises': false,
     });
-    for (final key in [
-      'customCSSEnabled',
-      'enableJsForEpub',
-      'syncComicFiles'
-    ]) {
+    // The Web editor supports a typed CSS switch. Unlike the
+    // removed executable flag, both boolean values round-trip via the API.
+    await patch('reading', {'customCSSEnabled': true});
+    expect((await read('reading'))['customCSSEnabled'], isTrue);
+    await patch('reading', {'customCSSEnabled': 1}, status: 400);
+    await patch('reading', {'customCSSEnabled': false});
+    expect((await read('reading'))['customCSSEnabled'], isFalse);
+    for (final key in ['enableJsForEpub', 'syncComicFiles']) {
       await patch('reading', {key: true}, status: 400);
     }
     await patch('translation', {'autoTranslateSelection': true}, status: 400);
@@ -3630,7 +3634,7 @@ void main() {
   });
 
   test(
-      'signed-out libraries can reopen offline without switching credentials or losing drafts',
+      'a local launch leaves signed-out and older cloud files isolated',
       () async {
     final parent = await Directory.systemTemp.createTemp('older-library');
     SharedPreferences.setMockInitialValues({});
@@ -3664,27 +3668,18 @@ void main() {
       await Prefs().prefs.setString('draft', tag);
       final scope = LibraryWorkspace.scope!;
       identities.add(scope);
-      await expectLater(
-          LibraryWorkspace.scheduleOffline(scope, supportRoot: parent),
-          throwsStateError);
       if (tag == 'old') await Prefs().clearCloudSyncSession();
     }
     await LibraryWorkspace.scheduleLocal();
     await start();
-    final list = await LibraryWorkspace.savedLibraries(supportRoot: parent);
-    expect(list.map((c) => c.scope), unorderedEquals(identities));
-    expect(list.every((c) => c.host == 'shelf.invalid'), true);
-    await expectLater(
-        LibraryWorkspace.scheduleOffline('../', supportRoot: parent),
-        throwsStateError);
+    expect(LibraryWorkspace.cloud, isFalse);
+    expect(Prefs().prefs.getString('draft'), isNull);
+    expect(Prefs().cloudSyncConfig, isEmpty);
+    expect((await LibraryWorkspace.directory(parent)).path, parent.path);
+    final raw = await SharedPreferences.getInstance();
     for (final pair in [('old', identities.first), ('new', identities.last)]) {
-      await LibraryWorkspace.scheduleOffline(pair.$2, supportRoot: parent);
-      await start();
-      expect(Prefs().cloudSyncEnabled, false);
-      expect(Prefs().prefs.getString('draft'), pair.$1);
-      expect(Prefs().cloudSyncConfig['token'],
-          pair.$1 == 'old' ? null : 'private-new');
-      final dir = await LibraryWorkspace.directory(parent);
+      expect(raw.getString('__anxLibrary.${pair.$2}.draft'), pair.$1);
+      final dir = Directory(p.join(parent.path, 'anx-cloud', pair.$2));
       final db = await _openLocalLibraryDb(
           p.join(dir.path, 'databases', 'app_database.db'));
       expect((await db.query('tb_books')).single['title'], pair.$1);

@@ -5,8 +5,19 @@ import 'dart:typed_data';
 import 'package:shelf/shelf.dart';
 
 import '../auth/auth_service.dart';
+import '../db/cloud_database.dart' show CloudBookRow;
 
 const String principalContextKey = 'anx.principal';
+
+/// Check the file the reader actually opened inside the write transaction.
+/// Older clients omit the field. A supplied null or empty value cannot
+/// identify an edition, even if the cloud book itself has lost its original.
+bool matchesReadingEdition(CloudBookRow? book, Map<String, dynamic> body) =>
+    !body.containsKey('fileSha256') ||
+    (book != null &&
+        !book.record.isDeleted &&
+        book.fileSha256?.isNotEmpty == true &&
+        body['fileSha256'] == book.fileSha256);
 
 AuthPrincipal requirePrincipal(Request req) {
   final p = req.context[principalContextKey];

@@ -2,6 +2,8 @@
 
 ## 问题界定
 
+[2.1.6 双模式与构建前逐项核对](reading-2.1.6-dual.md)已接续 2.1.5 网页交付。原生程序只在单机库支持离线使用，云库需要保持连接。
+
 以 Web 和 Anx Cloud 的 `ca77cd8b` 为基线。按确认顺序，先构建、发布并上线以下三项 Web 改动，再开发和发布 Android、Windows 双模式。沿用[云库边界](reading-2.1-takeover.md)和[验收方法](reading-2.1-ci.md)。
 
 ![顶栏按十个编号排列，单书双页外侧翻页、中间开关菜单，两本书并排时各占一页](images/reading-2.1-next.png)

@@ -10,6 +10,7 @@ export interface ReadingWrite {
   original?: CloudNote;
 }
 interface ProgressReceipt {
+  fileSha256?: string | null;
   serverSeq?: number;
   title?: string;
   lastReadPosition: string;
@@ -23,7 +24,10 @@ export interface Pending extends ReadingWrite {
   created: number;
 }
 type Sender = (url: string, init: RequestInit) => Promise<unknown>;
-type Position = Pick<ProgressReceipt, 'lastReadPosition' | 'readingPercentage'>;
+type Position = Pick<ProgressReceipt, 'lastReadPosition' | 'readingPercentage' | 'fileSha256'>;
+
+// Older servers and progress-only events may omit the digest.
+const otherEdition = (a: unknown, b: unknown) => !!a && !!b && a !== b;
 
 function operationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(
@@ -63,6 +67,7 @@ export function readingOutbox(
   let reading:
     | {
         key: string;
+        fileSha256?: string;
         title?: string;
         position: Position;
         beforeFirstPage?: ProgressReceipt;
@@ -121,7 +126,15 @@ export function readingOutbox(
   }
   function trackReading(key: string, initial: ProgressReceipt) {
     if (!current()) return () => {};
-    const reader = { key, title: initial.title, position: initial };
+    const fileSha256 = initial.fileSha256 || undefined;
+    // Do not let a PATCH or unresolved choice from a replaced original
+    // absorb turns from the reader that has just opened its replacement.
+    if (otherEdition(moves.get(key)?.current.body?.fileSha256, fileSha256)) moves.delete(key);
+    if (otherEdition(choices.get(key)?.body?.fileSha256, fileSha256)) {
+      choices.delete(key);
+      changed();
+    }
+    const reader = { key, fileSha256, title: initial.title, position: initial };
     reading = reader;
     remember(key, initial);
     return () => {
@@ -133,7 +146,8 @@ export function readingOutbox(
     position: Position,
     options?: { first?: boolean; accepts?: (remote: string) => boolean },
   ) {
-    if (!current() || reading?.key !== key || !position.lastReadPosition) return;
+    if (!current() || reading?.key !== key || !position.lastReadPosition ||
+        otherEdition(reading.fileSha256, position.fileSha256)) return;
     if (options?.accepts) reading.accepts = options.accepts;
     if (options?.first && reading.position.lastReadPosition) return;
     reading.position = position;
@@ -152,12 +166,13 @@ export function readingOutbox(
       return;
     }
     const { progressHlc, serverSeq } = remote;
+    const fileSha256 = body?.fileSha256 || (reading?.key === key ? reading.fileSha256 : undefined);
     choices.set(key, {
       id: operationId(),
       kind: 'progress',
       key,
       created: Date.now(),
-      body: { ...body, lastReadPosition, readingPercentage },
+      body: { ...body, fileSha256, lastReadPosition, readingPercentage },
       conflict: {
         title: remote.title ?? (reading?.key === key ? reading.title : previous?.conflict?.title),
         lastReadPosition: remote.lastReadPosition,
@@ -177,6 +192,12 @@ export function readingOutbox(
     const flight = moves.get(key);
     const active = reading?.key === key ? reading : undefined;
     if ((version?.serverSeq ?? 0) > (receipt.serverSeq ?? 0)) return;
+    if (otherEdition(active?.fileSha256 ?? choices.get(key)?.body?.fileSha256 ??
+        flight?.current.body?.fileSha256, receipt.fileSha256)) {
+      // A metadata refresh is not a second device turning the same book.
+      if (choices.delete(key)) changed();
+      return;
+    }
     if (
       receipt.progressHlc === version?.progressHlc ||
       !receipt.lastReadPosition ||
@@ -205,7 +226,7 @@ export function readingOutbox(
     offer(key, active.position, receipt, choice?.body);
   }
 
-  async function request(start: number, url: string, init: RequestInit) {
+  async function request(start: number, url: string, init: RequestInit, choice?: Pending) {
     check(start);
     const controller = new AbortController();
     requests.add(controller);
@@ -217,9 +238,12 @@ export function readingOutbox(
       return result;
     } catch (error) {
       if (start === generation && current()) {
-        const status = (error as { status?: number })?.status;
+        const { status, code } = (error ?? {}) as { status?: number; code?: string };
         if (!status || status >= 500) reportConnectionLoss();
-        else if (status === 409 && url.includes('/notes/')) changed('note-conflict');
+        else if (status === 409 && code === 'book_changed') {
+          if (choice && choices.get(choice.key) === choice) choices.delete(choice.key);
+          storageWarning();
+        } else if (status === 409 && (code === 'note_changed' || url.includes('/notes/'))) changed('note-conflict');
       }
       throw error;
     } finally {
@@ -249,10 +273,17 @@ export function readingOutbox(
             keepalive: true,
           }
         : { method: 'GET' },
+      item,
     );
     check(start);
     const receipt = progressReceipt(result);
-    if (choices.get(item.key) !== item || !remember(item.key, receipt)) return;
+    if (choices.get(item.key) !== item) return;
+    if (otherEdition(item.body?.fileSha256, receipt.fileSha256)) {
+      choices.delete(item.key);
+      storageWarning();
+      throw Error('原件版本已变化，请重新打开本书。');
+    }
+    if (!remember(item.key, receipt)) return;
     receive?.(item.key, receipt);
     if (local && receipt.lastReadPosition !== item.body?.lastReadPosition) {
       offer(item.key, item.body as Position, receipt, item.body);
@@ -274,14 +305,16 @@ export function readingOutbox(
   async function move(item: Pending, start: number) {
     const { key, body } = item;
     if (!positionOf(body)) throw Error('阅读位置无效。');
+    if (reading?.key === key && otherEdition(reading.fileSha256, body.fileSha256))
+      throw new DOMException('原件版本已变化，请重新打开本书。', 'AbortError');
     markPosition(key, body);
     const choice = choices.get(key);
-    if (choice?.conflict) {
+    if (choice?.conflict && !otherEdition(choice.body?.fileSha256, body.fileSha256)) {
       offer(key, body, choice.conflict, body);
       return;
     }
     const active = moves.get(key);
-    if (active) {
+    if (active && !otherEdition(active.current.body?.fileSha256, body.fileSha256)) {
       active.next = item;
       return active.done;
     }
@@ -301,7 +334,10 @@ export function readingOutbox(
             keepalive: true,
           });
           check(start);
+          if (moves.get(key) !== flight) return;
           const receipt = progressReceipt(result);
+          if (otherEdition(sent.body?.fileSha256, receipt.fileSha256))
+            throw Error('原件版本已变化，请重新打开本书。');
           if (!remember(key, receipt)) return;
           receive?.(key, receipt);
           if (receipt.lastReadPosition !== sent.body?.lastReadPosition) {
@@ -434,6 +470,18 @@ export function readingOutbox(
 
   return {
     connected: current,
+    async settle() {
+      const first = generation;
+      const limit = Date.now() + 26000;
+      do {
+        // A successful undo or its expiry can start another HTTP request
+        // in a microtask. Let that continuation run before checking again.
+        await new Promise(resolve => window.setTimeout(resolve, 16));
+        if (!current() || first !== generation || choices.size) return false;
+        if (!moves.size && !requests.size && !undo.size) return true;
+      } while (Date.now() < limit);
+      return false;
+    },
     save,
     saveWithId,
     updateProgress,

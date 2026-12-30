@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useNativeHost } from '../nativeHost';
 import { cloudState } from '../api/cloudState';
 import { useAiSettings } from './useAiSettings';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -169,7 +171,12 @@ export function UsedMemories({
       {open === key && (
         <ReferenceDialog title="本轮用过的个人记忆" guardReaderTouch={book} onClose={() => setOpen('')}>
           <div className="min-h-0 overflow-y-auto overscroll-contain px-1 py-2">
-            <PersonalMemory key={key} sessionId={sessionId} messageId={messageId} />
+            <PersonalMemory
+              key={key}
+              sessionId={sessionId}
+              messageId={messageId}
+              onOpenSource={() => setOpen('')}
+            />
           </div>
         </ReferenceDialog>
       )}
@@ -177,7 +184,14 @@ export function UsedMemories({
   );
 }
 
-export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; messageId?: string }) {
+export function PersonalMemory({
+  sessionId, messageId, onOpenSource,
+}: {
+  sessionId?: string;
+  messageId?: string;
+  onOpenSource?: () => void;
+}) {
+  const embedded = useNativeHost();
   useMemoryChanges();
   const client = useQueryClient();
   const query = useQuery({
@@ -471,6 +485,7 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
       )}
       {list.map((m) => {
         const local = localMemory(m.id);
+        const source = local.session && '/ai?session=' + encodeURIComponent(local.session);
         const originals = local.originals;
         const date = new Date(Number(m.id) / 1000);
         return (
@@ -498,11 +513,13 @@ export function PersonalMemory({ sessionId, messageId }: { sessionId?: string; m
                 .filter(Boolean)
                 .join(' · ')}
             </small>
-            {local.session && (
-              <a className="ml-1 underline" href={'/ai?session=' + encodeURIComponent(local.session)}>
+            {source && (embedded ? (
+              <Link className="ml-1 underline" to={source} onClick={onOpenSource}>
                 来源会话
-              </a>
-            )}
+              </Link>
+            ) : (
+              <a className="ml-1 underline" href={source}>来源会话</a>
+            ))}
             {m.hasConflict ? (
               <CompanionVersions kind="memories" item={m} disabled={busy || !!edit || selected.length > 0} />
             ) : (

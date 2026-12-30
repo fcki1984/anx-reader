@@ -361,7 +361,7 @@ void main() {
   });
 
   testWidgets(
-      'cloud settings expose a working local Wi-Fi switch and no ZIP restore',
+      'a stale local settings route in a cloud workspace exposes no local files or sync controls',
       (t) async {
     await LibraryWorkspace.scheduleCloud({
       'url': 'https://example.test',
@@ -382,21 +382,11 @@ void main() {
     await t.pumpWidget(app(const Scaffold(body: SyncSetting())));
     await t.pumpAndSettle();
     final l = L10n.of(t.element(find.byType(SyncSetting)));
-    expect(find.text(l.cloudReturnLocal), findsOneWidget);
-    final target = find.text(l.webdavOnlyWifi);
-    await t.scrollUntilVisible(target, 160,
-        scrollable: find.byType(Scrollable).first);
-    await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
-    await t.pumpAndSettle();
-    final enabled = Prefs().onlySyncWhenWifi;
-    final row =
-        find.ancestor(of: target, matching: find.byType(SettingsTile)).first;
-    await t.tap(find.descendant(of: row, matching: find.byType(Switch)).first);
-    await t.pumpAndSettle();
-    expect(Prefs().onlySyncWhenWifi, !enabled);
-    await t.scrollUntilVisible(find.text(l.exportAndImportExport), 190,
-        scrollable: find.byType(Scrollable).first);
+    expect(find.text(l.cloudCurrent), findsOneWidget);
+    expect(find.byType(SettingsTile), findsNothing);
+    expect(find.text(l.exportAndImportExport), findsNothing);
     expect(find.text(l.exportAndImportImport), findsNothing);
+    expect(find.text(l.restoreBackup), findsNothing);
   });
 
   testWidgets(
@@ -431,7 +421,7 @@ void main() {
       (l.settingsAppearance, find.text(l.navBarNotes)),
       (l.settingsReading, find.text(l.readingPagePageTurningMethod)),
       (l.comicReadingDefaults, find.byType(Slider)),
-      (l.settingsSync, find.text(l.exportAndImportImport)),
+      ('Anx Cloud', find.text(l.exportAndImportImport)),
       (l.settingsNarrate, find.text(l.settingsNarrateGetVoiceList)),
       (l.settingsTranslate, find.text(l.translationTemplate)),
       (l.ocrSettingsTitle, find.text(l.ocrSettingsCache)),
@@ -482,7 +472,7 @@ void main() {
           () => Prefs().clearLogWhenStart
         ),
       };
-      if (title == l.settingsSync) {
+      if (title == 'Anx Cloud') {
         expect(find.text(l.cloudConnect), findsOneWidget);
         expect(find.text(l.webdavOnlyWifi), findsNothing);
       }

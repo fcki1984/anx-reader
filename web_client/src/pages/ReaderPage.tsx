@@ -1,3 +1,4 @@
+import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
 import { useBookExercises } from '../reader/BookScriptSetting';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
@@ -49,6 +50,7 @@ import { useReaderFont } from '../reader/useReaderFont';
 import { StyleControls } from '../reader/EpubStylePanel';
 import { ReadingRulesPanel } from '../reader/ReadingRulesPanel';
 import { useReaderBack } from '../reader/useReaderBack';
+import { useNativeReader } from '../reader/nativeReader';
 import { useReaderBookMenu } from '../reader/ReaderBookMenu';
 import { epubChapter } from '../reader/readerChapter';
 import { captureReadingPage } from '../reader/pageCapture';
@@ -213,6 +215,7 @@ function EpubReaderView({
   initialCfiParam: string | null;
 }) {
   const bookKey = book.bookKey;
+  const fileSha256 = book.fileSha256 || undefined;
   const navigate = useNavigate();
   const exit = useReaderExit();
   const queryClient = useQueryClient();
@@ -469,7 +472,7 @@ function EpubReaderView({
   );
 
   const notes = usePendingThoughts(notesQuery.data?.notes ?? [], bookKey);
-  const thoughtActions = useThoughtActions(bookKey, notes);
+  const thoughtActions = useThoughtActions(bookKey, notes, fileSha256);
   const notePreferences = useSharedPreferences('notes');
   const latestLocationRef = useRef<RelocatedPayload | null>(null);
   // Keep the original reading anchor (including the other device's percentage)
@@ -490,6 +493,7 @@ function EpubReaderView({
       lastSavedCfiRef.current = loc.cfi;
       void api
         .updateProgress(bookKey, {
+          fileSha256,
           lastReadPosition: loc.cfi,
           readingPercentage: Number.isFinite(loc.percentage) ? loc.percentage : 0,
           chapterTitle: loc.chapterTitle,
@@ -498,16 +502,16 @@ function EpubReaderView({
           if (lastSavedCfiRef.current === loc.cfi) lastSavedCfiRef.current = '';
         });
     },
-    [bookKey],
+    [bookKey, fileSha256],
   );
 
   const readyToRead = pageReady && !frameError && !!location?.cfi;
-  const recordActivity = useReadingClock(bookKey, readyToRead, flushProgress, narrating);
+  const recordActivity = useReadingClock(bookKey, readyToRead, flushProgress, narrating, fileSha256);
   const rememberPosition = useCallback((loc: RelocatedPayload) => {
     if (restoring.current || !loc.cfi) return;
     recordActivity();
     readingPosition.current = loc;
-    outbox.markPosition(bookKey, { lastReadPosition: loc.cfi, readingPercentage: loc.percentage });
+    outbox.markPosition(bookKey, { fileSha256, lastReadPosition: loc.cfi, readingPercentage: loc.percentage });
     if (progressTimerRef.current) window.clearTimeout(progressTimerRef.current);
     progressTimerRef.current = window.setTimeout(flushProgress, 1500);
   }, [flushProgress, recordActivity, bookKey]);
@@ -635,7 +639,7 @@ function EpubReaderView({
       onRelocated: (loc) => {
         if ((loc.seekId ?? 0) < seekId.current) return;
         latestLocationRef.current = loc;
-        outbox.markPosition(bookKey, { lastReadPosition: loc.cfi, readingPercentage: loc.percentage }, { first: true });
+        outbox.markPosition(bookKey, { fileSha256, lastReadPosition: loc.cfi, readingPercentage: loc.percentage }, { first: true });
         relocate(loc);
       },
       onRenderAnnotations: () => {
@@ -709,6 +713,7 @@ function EpubReaderView({
           return;
         }
         void saveBookmark(false, () => api.createNote(bookKey, {
+          fileSha256,
           type: 'bookmark',
           cfi: detail.cfi,
           content: detail.content || '书签',
@@ -814,6 +819,7 @@ function EpubReaderView({
     await api.createNote(
       bookKey,
       {
+        fileSha256,
         type: marks.markType,
         cfi: selection.cfi,
         content: selection.text,
@@ -869,6 +875,49 @@ function EpubReaderView({
     }
   }
   const conflictCount = notes.filter((n) => !n.isDeleted && n.hasConflict).length;
+  const leave = () => {
+    flushProgress();
+    exit.leave();
+  };
+  const traverse = (direction: 'back' | 'forward') => void bridgeRef.current?.call(direction);
+  const prev = () => void bridgeRef.current?.prevPage();
+  const next = () => void bridgeRef.current?.nextPage();
+  const compare = () => setChoosingReference(true);
+  const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
+  const tools = {
+    ...(availableEpub(book) && { compare }),
+    translate: () => setShowTranslateMenu((v) => !v),
+    focus: () => {
+      const enable = !readingFocus;
+      void bridgeRef.current?.setReadingFocus(enable).then((active) => {
+        setReadingFocus(active);
+        if (enable && !active) setNotice('此页没有可聚焦的段落。');
+      }).catch(() => setNotice('无法开启阅读聚焦。'));
+    },
+    search: () => togglePanel('search'),
+    ai: () => {
+      setAiQuote(null);
+      togglePanel('ai');
+    },
+    notes: () => togglePanel('notes'),
+    tts: () => setShowTtsBar((v) => !v),
+    style: () => togglePanel('style'),
+    toc: () => togglePanel('toc'),
+    more: bookMenu.open,
+  };
+  const { native, onDrafts } = useNativeReader({
+    format: 'epub', title: book.title, subtitle: location?.chapterTitle || book.author || '',
+    visible: chromeVisible, busy: savingBookmark,
+    progress: location?.percentage ?? book.readingPercentage ?? 0,
+    page: location?.chapterCurrentPage ?? 0, pages: location?.chapterTotalPages ?? 0,
+    canBack: history.back, canForward: history.forward,
+    active: [readingFocus && 'focus', translationMode !== 'off' && 'translate'].filter((id) => id !== false),
+    webLayer: !readyToRead || paired || choosingReference || sidePanel !== 'none' ||
+      !!(bookMenu.layer || selection || footnote || zoomImage || shareQuote || externalLink ||
+         searchPreview || showTranslateMenu || showGlossary || renderSpeechBar ||
+         notice || translationError || conflictCount),
+    activity: recordActivity, leave, history: traverse, prev, next, seek, tools,
+  });
 
   return (
     <div
@@ -886,7 +935,7 @@ function EpubReaderView({
       >
         {/* Chrome floats over the same paginated viewport in both states. */}
         <div className="absolute inset-x-0 top-0 z-20">
-          {chromeVisible && (
+          {chromeVisible && !native && (
             <header
               onClickCapture={selection ? closeSelection : undefined}
               className="anx-reader-header z-20 flex min-h-14 shrink-0 items-center justify-between border-b px-3 backdrop-blur-md"
@@ -899,10 +948,7 @@ function EpubReaderView({
               <div className="flex min-w-0 grow items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    flushProgress();
-                    exit.leave();
-                  }}
+                  onClick={leave}
                   className="flex size-10 shrink-0 items-center justify-center rounded-full hover:opacity-75"
                   aria-label={exit.label}
                 >
@@ -915,7 +961,7 @@ function EpubReaderView({
                   </div>
                 </div>
                 {pageReady && (
-                  <HistoryButtons {...history} go={(direction) => void bridgeRef.current?.call(direction)} />
+                  <HistoryButtons {...history} go={traverse} />
                 )}
                 <ReadingAlert />
               </div>
@@ -927,7 +973,7 @@ function EpubReaderView({
                     title="并排阅读"
                     disabled={!pageReady}
                     className="grid size-10 shrink-0 place-items-center rounded-full hover:opacity-75"
-                    onClick={() => setChoosingReference(true)}
+                    onClick={compare}
                   >
                     <Columns2 size={19} />
                   </button>
@@ -935,7 +981,7 @@ function EpubReaderView({
                 <button
                   type="button"
                   data-testid="epub-translate-btn"
-                  onClick={() => setShowTranslateMenu((v) => !v)}
+                  onClick={tools.translate}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   style={{
                     color: translationMode !== 'off' ? 'var(--anx-primary)' : undefined,
@@ -1060,16 +1106,7 @@ function EpubReaderView({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = !readingFocus;
-                    void bridgeRef.current
-                      ?.setReadingFocus(next)
-                      .then((active) => {
-                        setReadingFocus(active);
-                        if (next && !active) setNotice('此页没有可聚焦的段落。');
-                      })
-                      .catch(() => setNotice('无法开启阅读聚焦。'));
-                  }}
+                  onClick={tools.focus}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   style={{
                     color: readingFocus ? 'var(--anx-primary)' : undefined,
@@ -1081,7 +1118,7 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSidePanel((p) => (p === 'search' ? 'none' : 'search'))}
+                  onClick={tools.search}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="书内搜索"
                 >
@@ -1090,10 +1127,7 @@ function EpubReaderView({
                 <button
                   type="button"
                   data-testid="epub-ai-btn"
-                  onClick={() => {
-                    setAiQuote(null);
-                    setSidePanel((p) => (p === 'ai' ? 'none' : 'ai'));
-                  }}
+                  onClick={tools.ai}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   style={{
                     color: sidePanel === 'ai' ? 'var(--anx-primary)' : undefined,
@@ -1105,7 +1139,7 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSidePanel((p) => (p === 'notes' ? 'none' : 'notes'))}
+                  onClick={tools.notes}
                   className="relative flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="笔记与想法"
                 >
@@ -1117,9 +1151,7 @@ function EpubReaderView({
                 <button
                   type="button"
                   data-testid="epub-tts-btn"
-                  onClick={() => {
-                    setShowTtsBar((v) => !v);
-                  }}
+                  onClick={tools.tts}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   style={{
                     color: showTtsBar ? 'var(--anx-primary)' : undefined,
@@ -1131,7 +1163,7 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSidePanel((p) => (p === 'style' ? 'none' : 'style'))}
+                  onClick={tools.style}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="排版与主题"
                 >
@@ -1139,7 +1171,7 @@ function EpubReaderView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSidePanel((p) => (p === 'toc' ? 'none' : 'toc'))}
+                  onClick={tools.toc}
                   className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   title="目录与书签"
                 >
@@ -1153,6 +1185,7 @@ function EpubReaderView({
           {chromeVisible && sidePanel !== 'thought' && (
             <AnnotationDrafts
               book={book}
+              onPresenceChange={onDrafts}
               onThought={(anchor) => {
                 if (selection) closeSelection();
                 setThoughtAnchor(anchor);
@@ -1259,7 +1292,7 @@ function EpubReaderView({
         </div>
 
         {/* Bottom Progress & Page Turn Bar */}
-        {chromeVisible && (
+        {chromeVisible && !native && (
           <footer
             onClickCapture={selection ? closeSelection : undefined}
             className="absolute inset-x-0 bottom-0 z-20 flex h-14 items-center gap-3 border-t px-4"
@@ -1271,7 +1304,7 @@ function EpubReaderView({
           >
             <button
               type="button"
-              onClick={() => void bridgeRef.current?.prevPage()}
+              onClick={prev}
               className="flex h-9 w-9 items-center justify-center rounded-full hover:opacity-75"
               title="上一页 (←)"
             >
@@ -1280,7 +1313,7 @@ function EpubReaderView({
             <EpubProgressSlider location={location} initial={book.readingPercentage ?? 0} seek={seek} />
             <button
               type="button"
-              onClick={() => void bridgeRef.current?.nextPage()}
+              onClick={next}
               className="flex h-9 w-9 items-center justify-center rounded-full hover:opacity-75"
               title="下一页 (→)"
             >
@@ -1365,6 +1398,7 @@ function EpubReaderView({
               key={JSON.stringify([bookKey, thoughtAnchor.cfi, thoughtAnchor.replyTo])}
               bookKey={bookKey}
               version={draftVersion(book)}
+              fileSha256={fileSha256}
               initialReplyTo={thoughtAnchor.replyTo}
               anchorCfi={thoughtAnchor.cfi}
               anchorQuote={thoughtAnchor.quote}
@@ -1589,6 +1623,7 @@ function EpubReaderView({
               }}
               onSaveAsThought={async (p) => {
                 await api.createNote(bookKey, {
+                  fileSha256,
                   type: 'thought',
                   isAi: true,
                   cfi: p.cfi || location?.cfi || '',
@@ -1645,7 +1680,7 @@ function EpubReaderView({
           <div className="anx-panel max-w-full space-y-3 break-all p-4 text-[var(--anx-on-surface)]">
             <p>打开书中的外部链接？</p>
             <p>{externalLink}</p>
-            <a target="_blank" rel="noreferrer" href={externalLink}>
+            <a target="_blank" rel="noreferrer" href={externalLink} onClick={nativeExternalLink}>
               打开链接
             </a>
             <button className="ml-4" onClick={() => setExternalLink('')}>

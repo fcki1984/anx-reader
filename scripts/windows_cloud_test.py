@@ -1,7 +1,6 @@
 """Drive the installed release through the Windows accessibility tree on a disposable runner."""
 
 from contextlib import contextmanager, closing
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -16,7 +15,7 @@ import zipfile
 
 from install_fixture import check, DATE, png, report_reader_fault
 from install_cloud_fixture import (
-    check_empty_hub, progress_received, read_json, require, rows, scope_for, temporary_hub, trace, wait,
+    browser_progress_received, read_json, require, rows, scope_for, temporary_hub, trace, wait,
 )
 
 NEXT = "flutter.__anxLibrary.next"
@@ -24,15 +23,14 @@ CLOUD_TITLE = "CI Cloud EPUB"
 LOCAL_TITLE = "CI Local EPUB"
 
 
-def check_session(prefs, info, hub, *, local=False):
+def check_session(prefs, info, hub):
     scope = scope_for(info)
-    prefix = f"flutter.__anxLibrary.{scope}."
-    require(NEXT not in prefs if local else prefs.get(NEXT) == scope, "Wrong next library")
+    prefix = f"flutter.__anxLibrary.online.{scope}."
+    require(prefs.get(NEXT) == scope, "Wrong next library")
     require("flutter.anxCloudInfo" not in prefs and not prefs.get("flutter.cloudSyncEnabled"),
             "Login leaked into local settings")
     config = json.loads(prefs[prefix + "anxCloudInfo"])
-    require(all(config.get(key) == value for key, value in info.items()) and
-            prefs.get(prefix + "cloudSyncEnabled") is True and config.get("token"),
+    require(all(config.get(key) == value for key, value in info.items()) and config.get("token"),
             "Missing or misbound cloud session")
     token_hash = hashlib.sha256(config["token"].encode()).hexdigest()
     devices = rows(hub, "SELECT device_id,platform,token_hash FROM devices WHERE revoked_at_ms IS NULL")
@@ -41,16 +39,12 @@ def check_session(prefs, info, hub, *, local=False):
     return token_hash
 
 
-def check_empty(root, info, hub):
-    cloud = root / "anx-cloud" / scope_for(info)
-    db = cloud / "databases/app_database.db"
-    require(not db.samefile(root / "databases/app_database.db"), "Cloud reused local database")
-    for table in ("tb_books", "tb_notes", "tb_reading_time"):
-        require(not rows(db, f"SELECT 1 FROM {table} LIMIT 1"), f"Unexpected data in {table}")
-    check_empty_hub(hub)
-    require(not any((cloud / "file").iterdir()), "Original was copied without selection")
+def check_local_separate(root):
     check(root, 3)
-    print("PASS empty cloud on device and server, original untouched", flush=True)
+    require(rows(root / "databases/app_database.db",
+                 "SELECT title FROM tb_books WHERE is_deleted=0") == [("CI offline comic",)],
+            "Cloud selection changed the independent local library")
+    print("PASS local library remains independent", flush=True)
 
 
 def make_epub(path, title):
@@ -135,6 +129,17 @@ class Reader:
             # A Flutter route transition can retire a node mid-query.
             return None
 
+    def find_button(self, label):
+        self.alive()
+        try:
+            nodes = [node for node in self.window.descendants()
+                     if node.is_visible() and node.is_enabled() and
+                     node.rectangle().width() > 0 and
+                     node.element_info.control_type == "Button"]
+            return self.named(nodes, label)
+        except (COMError, ElementNotFoundError):
+            return None
+
     @staticmethod
     def named(nodes, label):
         for node in nodes:
@@ -171,6 +176,12 @@ class Reader:
 
     def click(self, label):
         node = self.element(label)
+        self.foreground()
+        node.click_input()
+        time.sleep(0.5)
+
+    def click_button(self, label):
+        node = wait("Button " + label, lambda: self.find_button(label))
         self.foreground()
         node.click_input()
         time.sleep(0.5)
@@ -234,16 +245,20 @@ class Reader:
         if not (self.find("Using this device’s library") or self.find("Using the cloud library")):
             self.refresh()
 
+    def open_cloud_login(self, *, again=False):
+        if again:
+            self.click("Library and account")
+            self.click("Sign in again or change cloud library")
+        else:
+            self.click("Connect to a cloud library")
+
     def login(self, info, password, again=False):
-        self.sync_settings()
-        if not again:
-            self.element("Using this device’s library")
-        self.click("Sign in again or change cloud library" if again else "Connect to a cloud library")
+        self.open_cloud_login(again=again)
         self.element("Preview cloud library")
         self.field("Anx Cloud URL", info["url"])
         self.field("Password", password)
         self.click("Preview cloud library")
-        self.element("Books 0 · 0.0 MB")
+        self.element("Books 1 ·")
         self.click("Open cloud library on next launch")
         self.element("Library selection saved.")
 
@@ -277,7 +292,9 @@ def profile_matches(browsers, expected):
 @contextmanager
 def reader(install, tmp):
     env = dict(os.environ, TMP=str(tmp), TEMP=str(tmp))
-    require("WEBVIEW2_USER_DATA_FOLDER" not in env, "External WebView2 folder override")
+    # Poison the process override on purpose. The runner must clear it so
+    # LibraryWorkspace can select a separate profile for each library.
+    env["WEBVIEW2_USER_DATA_FOLDER"] = str(tmp / "runner-override")
     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
         "--disable-background-networking --disable-component-update --disable-sync "
         "--proxy-server=http://127.0.0.1:9 --proxy-bypass-list=localhost;127.0.0.1")
@@ -334,88 +351,108 @@ def open_epub(install, tmp, library, title, expected, authenticated=None, *, lin
 
 
 def position_synced(cloud, hub):
-    positions = rows(cloud / "databases/app_database.db",
-                     "SELECT last_read_position FROM tb_books WHERE title=? AND is_deleted=0",
+    positions = rows(hub, "SELECT last_read_position FROM books WHERE title=? AND is_deleted=0",
                      (CLOUD_TITLE,))
-    if len(positions) != 1 or not positions[0][0].startswith("epubcfi("):
-        return False
-    return rows(hub, "SELECT last_read_position FROM books WHERE title=? AND is_deleted=0",
-                (CLOUD_TITLE,)) == positions
+    return len(positions) == 1 and positions[0][0].startswith("epubcfi(")
 
 
 def run_cloud(root, install, tmp, work):
     prefs_file = root / "shared_preferences.json"
     hub = work / "hub/db/anx_cloud.db"
 
-    def authenticated(*, first_pull=False):
-        offset = len(trace(work))
-        expected = {"api/sync/pull 200"}
-        if not first_pull:
-            expected.update({"api/sync/status 200", "api/events 200", "api/sync/progress 200"})
-
-        def verify():
-            wait("first empty cloud pull" if first_pull else "fresh authenticated request after restart",
-                 lambda: any(line in expected for line in trace(work)[offset:]))
-        return verify
-
     with temporary_hub(work, install) as (info, password, command):
         scope = scope_for(info)
-        cloud = root / "anx-cloud" / scope
+        cloud = root / "anx-online" / scope
         prefs = read_json(prefs_file)
         require(not cloud.exists() and NEXT not in prefs, "Expected an untouched local library")
-        # Suppress the optional update check before launching this new library.
-        # Do not set its selector, login, book count or any sync flag.
-        prefs[f"flutter.__anxLibrary.{scope}.lastShowUpdate"] = datetime.now(timezone.utc).isoformat()
-        prefs_file.write_text(json.dumps(prefs), encoding="utf-8")
-        with reader(install, tmp) as ui:
-            ui.login(info, password)
-        before = check_session(read_json(prefs_file), info, hub)
-        require(trace(work).count("api/auth/login 200") == 2, "Expected preview and explicit sign-in")
-        check(root, 3)
-
-        verify = authenticated(first_pull=True)
-        with reader(install, tmp) as ui:
-            verify()
-            ui.element("There are no books.")
-            ui.sync_settings()
-            ui.element("Cloud connection enabled")
-        check_empty(root, info, hub)
-        require(check_session(read_json(prefs_file), info, hub) == before, "Changed session after restart")
-
-        verify = authenticated()
-        with reader(install, tmp) as ui:
-            verify()
-            ui.login(info, password, again=True)
-        after = check_session(read_json(prefs_file), info, hub)
-        require(after != before and trace(work).count("api/auth/login 200") == 4,
-                "Re-login did not refresh the existing device")
-        check_empty(root, info, hub)
         make_epub(work / "cloud.epub", CLOUD_TITLE)
         command("seed")
-        wait("server-only EPUB after empty-library proof", lambda: "seeded" in trace(work))
-        require(rows(hub, "SELECT last_read_position FROM books") == [("",)],
-                "The seeded book already has a position")
-        offset = len(trace(work))
-        open_epub(install, tmp, cloud, CLOUD_TITLE, tmp / "anx-cloud" / scope, authenticated())
-
-        verify = authenticated()
+        wait("seeded synthetic cloud EPUB", lambda: "seeded" in trace(work))
+        require(rows(hub, "SELECT title,last_read_position FROM books WHERE is_deleted=0") ==
+                [(CLOUD_TITLE, "")],
+                "The seeded EPUB already has a position")
         with reader(install, tmp) as ui:
-            verify()
-            ui.sync_settings()
-            ui.element("Cloud connection enabled")
-            wait("hub received this reader's precise EPUB CFI",
-                 lambda: position_synced(cloud, hub) and progress_received(work, offset), 90)
-            ui.click("Use the local library on next launch")
+            ui.login(info, password)
+        check_session(read_json(prefs_file), info, hub)
+        require(trace(work).count("api/auth/login 200") == 2, "Expected preview and explicit sign-in")
+        check_local_separate(root)
+        offset = len(trace(work))
+        initial_position = rows(hub, "SELECT last_read_position FROM books WHERE title=?",
+                                (CLOUD_TITLE,))[0][0]
+        with reader(install, tmp) as ui:
+            wait("first cloud catalog read", lambda: "api/books 200" in trace(work)[offset:])
+            ui.click(CLOUD_TITLE)
+            wait("cloud WebView2 uses a scoped online profile",
+                 lambda: ui.profile(tmp / "anx-online" / scope))
+            wait("cloud EPUB visit accepted", lambda: "api/books/opened 200" in trace(work)[offset:])
+            wait("server delivered the EPUB to the Web reader",
+                 lambda: "api/books/file 200" in trace(work)[offset:])
+            ui.foreground()
+            keyboard.send_keys("{RIGHT}", pause=0.1)
+            changed = False
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                position = rows(hub, "SELECT last_read_position FROM books WHERE title=?",
+                                (CLOUD_TITLE,))
+                if position and position[0][0] and position[0][0] != initial_position:
+                    changed = True
+                    break
+                time.sleep(0.25)
+            if not changed:
+                next_page = (ui.find("下一页 (→)") or ui.find("下一页") or
+                             ui.find("Next (→)") or ui.find("Next page") or ui.find("Next"))
+                require(next_page is not None, "Reader exposes no accessible next-page control")
+                ui.foreground()
+                next_page.click_input()
+            wait("reader wrote EPUB progress to the server",
+                 lambda: position_synced(cloud, hub) and browser_progress_received(work, offset), 90)
+        require(not (cloud / "databases/app_database.db").exists(),
+                "Online workspace mounted a local database")
+        require(rows(hub, "SELECT title FROM books WHERE is_deleted=0") == [(CLOUD_TITLE,)],
+                "The local library was copied to the server")
+        check_local_separate(root)
+
+        previous = check_session(read_json(prefs_file), info, hub)
+        with reader(install, tmp) as ui:
+            ui.login(info, password, again=True)
+        current = check_session(read_json(prefs_file), info, hub)
+        require(previous != current and trace(work).count("api/auth/login 200") == 4,
+                "Re-login did not refresh the existing device session")
+        print("PASS re-login refreshed the cloud session", flush=True)
+
+        offset = len(trace(work))
+        saved_position = rows(hub, "SELECT last_read_position FROM books WHERE title=?",
+                              (CLOUD_TITLE,))[0][0]
+        with reader(install, tmp) as ui:
+            wait("cloud shelf loaded before outage", lambda: "api/books 200" in trace(work)[offset:])
+            command("offline")
+            offline_offset = len(trace(work))
+            ui.click("Refresh")
+            wait("offline cloud request rejected", lambda: any(
+                line.startswith("offline api/") for line in trace(work)[offline_offset:]))
+            ui.element("Can’t reach the cloud library. Reconnect to load the latest data from the server.")
+            require(not any(line.endswith("200") for line in trace(work)[offline_offset:]),
+                    "A cloud API operation succeeded while the fixture was offline")
+            require(not (cloud / "databases/app_database.db").exists(),
+                    "Offline cloud check created a local database")
+            require(rows(hub, "SELECT last_read_position FROM books WHERE title=?",
+                         (CLOUD_TITLE,)) == [(saved_position,)],
+                    "Offline cloud operation changed server progress")
+            command("online")
+            reconnect_offset = len(trace(work))
+            ui.element("Reconnect")
+            ui.click("Reconnect")
+            wait("reconnect loaded fresh cloud catalog", lambda: "api/books 200" in trace(work)[reconnect_offset:])
+            ui.click("Library and account")
+            ui.click("Use local library")
+            ui.element("Your separate local library will open next time. Cloud data will stay on the server.")
+            ui.click_button("Use local library")
             ui.element("Library selection saved.")
-        require(check_session(read_json(prefs_file), info, hub, local=True) == after,
-                "Lost refreshed session when returning to local")
-        require(rows(hub, "SELECT title FROM books") == [(CLOUD_TITLE,)] and
-                rows(cloud / "databases/app_database.db", "SELECT title FROM tb_books") == [(CLOUD_TITLE,)],
-                "Cloud included local content")
+        require(NEXT not in read_json(prefs_file), "Did not explicitly select local library")
         require(position_synced(cloud, hub), "Returning to local changed cloud progress")
-        require(trace(work).count("api/auth/login 200") == 4, "Unexpected additional login")
-        check(root, 3)
-    print("PASS signed in, restarted, signed in again, verified session and selected local", flush=True)
+        require(trace(work).count("api/auth/login 200") == 4, "Unexpected login count after re-login")
+        check_local_separate(root)
+    print("PASS cloud preview, restart, EPUB progress, offline block, reconnect and explicit local return", flush=True)
 
 
 def local_probe(root, install, tmp):
@@ -462,6 +499,32 @@ def first_launch(root, installed, pid, expected):
                 prefs.get("flutter.bookshelfListView") is True and NEXT not in prefs)
 
     wait("first launch saved the installed version and list preference", saved)
+
+    forwarded = Path(os.environ["RUNNER_TEMP"]) / "anx-install" / "forwarded.epub"
+    make_epub(forwarded, "CI second launch")
+    env = dict(os.environ, TMP=str(Path(os.environ["RUNNER_TEMP"]) / "anx-install" / "browser"),
+               TEMP=str(Path(os.environ["RUNNER_TEMP"]) / "anx-install" / "browser"))
+    env["WEBVIEW2_USER_DATA_FOLDER"] = str(Path(env["TMP"]) / "runner-override")
+    second = subprocess.Popen([str(installed / "anx_reader.exe"), str(forwarded)],
+                              cwd=installed, env=env)
+    try:
+        wait("second process forwarded its file and exited", lambda: second.poll() is not None, 20)
+        require(second.returncode == 0, "Second launch did not hand off to the existing reader")
+        require(sum(1 for item in psutil.process_iter(["name", "exe"])
+                    if item.info["name"] and item.info["name"].lower() == "anx_reader.exe") == 1,
+                "A second reader window remained open")
+        ui.foreground()
+        ui.element("Import 1 book")
+        ui.click("Cancel")
+        ui.element("There are no books.")
+        require(forwarded.is_file(), "The original file was changed during handoff")
+        print("PASS second process activated the existing reader and used local import confirmation",
+              flush=True)
+    finally:
+        if second.poll() is None:
+            second.kill()
+            second.wait(timeout=10)
+        forwarded.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -17,11 +17,15 @@ import { readingUpdateEvent, type ReadingUpdate } from '../api/readingState';
 import type { CloudNote } from '../api/types';
 import { inspectProgressEvent, noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
 
-const SyncInfo = createContext({ problem: '', show: () => {} });
+const SyncInfo = createContext({ problem: '', open: false, show: () => {} });
+
+export function useReadingAlert() {
+  return useContext(SyncInfo);
+}
 
 // Position choices stay available without interrupting a page turn.
 export function ReadingAlert({ home = false }: { home?: boolean }) {
-  const { problem, show } = useContext(SyncInfo);
+  const { problem, show } = useReadingAlert();
   if (!home && !problem) return null;
   const Icon = problem ? CircleAlert : Wifi;
   const label = (problem || '云端已连接') + '，查看同步详情';
@@ -172,7 +176,11 @@ export function ReadingSyncStatus({
     setRows(outbox.pending());
     setOpen(true);
   }, []);
-  const info = useMemo(() => ({ problem, show }), [problem, show]);
+  useEffect(() => {
+    window.addEventListener('anx:native-conflict', show);
+    return () => window.removeEventListener('anx:native-conflict', show);
+  }, [show]);
+  const info = useMemo(() => ({ problem, open, show }), [problem, open, show]);
   const leaving = useRef(reading);
   const latest = useRef(problem);
   latest.current = problem;

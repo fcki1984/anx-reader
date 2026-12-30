@@ -10,6 +10,7 @@ import android.os.StatFs
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import androidx.webkit.WebViewFeature
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -83,7 +84,22 @@ class MainActivity : AudioServiceActivity() {
             "com.anxcye.anx_reader/library"
         ).setMethodCallHandler { call, result ->
             if (call.method == "supportsIsolatedWebView") {
-                result.success((application as AnxApplication).isolatedProfilesAvailable)
+                result.success((application as AnxApplication).isolatedProfilesAvailable &&
+                    runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO) }
+                        .getOrDefault(false))
+            } else if (call.method == "finishLibrarySwitch") {
+                // Activity.finish() may leave the old engine and the old
+                // WebView directory alive. Only the explicit quit button
+                // after a persisted library switch can reach this branch.
+                result.success(null)
+                finishAndRemoveTask()
+                android.os.Handler(mainLooper).postDelayed({
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }, 100)
+            } else if (call.method == "launchLibraryScope") {
+                result.success((application as AnxApplication).launchLibraryScope)
+            } else if (call.method == "isolatedWebViewScope") {
+                result.success((application as AnxApplication).isolatedWebViewScope)
             } else {
                 result.notImplemented()
             }

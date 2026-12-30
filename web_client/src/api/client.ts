@@ -391,21 +391,23 @@ export const api = {
       method: 'POST',
     }),
 
-  recordReadingOpen: (bookKey: string) => outbox.save({
+  recordReadingOpen: (bookKey: string, fileSha256?: string) => outbox.save({
     kind: 'opened',
     key: bookKey,
     body: {
       readAt: new Date(Date.now() + serverOffsetMs).toISOString(),
-      fileSha256: openedFiles.get(chapterKey(bookKey)),
+      fileSha256,
     },
   }),
 
   updateProgress: async (
     bookKey: string,
-    payload: { lastReadPosition: string; readingPercentage: number; chapterTitle?: string },
+    payload: { lastReadPosition: string; readingPercentage: number; chapterTitle?: string; fileSha256?: string },
   ) => {
     const key = chapterKey(bookKey);
-    const file = openedFiles.get(key);
+    // Only the optional chapter label may look up a legacy caller’s file.
+    // Writes must keep the edition captured by the actual reader.
+    const file = payload.fileSha256 || openedFiles.get(key);
     const scope = readingScope();
     const confirmed = await outbox.updateProgress(bookKey, {
       ...payload, readAt: new Date(Date.now() + serverOffsetMs).toISOString(),
@@ -416,7 +418,7 @@ export const api = {
     cloudState.setItem(key, JSON.stringify({ file, position: payload.lastReadPosition, title }));
   },
 
-  addReadingTime: (bookKey: string, payload: { deltaSeconds: number; date: string }) =>
+  addReadingTime: (bookKey: string, payload: { deltaSeconds: number; date: string; fileSha256?: string }) =>
     outbox.save({ kind: 'reading-time', key: bookKey, body: payload }),
 
   listBookNotes: (bookKey: string) =>
@@ -436,6 +438,7 @@ export const api = {
   createNote: (
     bookKey: string,
     payload: {
+      fileSha256?: string;
       type: string;
       cfi: string;
       content: string;
@@ -460,7 +463,7 @@ export const api = {
         if (!outbox.connected()) return Promise.reject(Error('无法连接云库，未提交修改。'));
         if (current.pendingId) return Promise.reject(Error('请先核对正在修改的标注。'));
         if (current.color.toUpperCase() === payload.color.toUpperCase()) return Promise.resolve();
-        return api.updateNote(current.noteKey, { bookKey, color: payload.color }, current.serverSeq, notes);
+        return api.updateNote(current.noteKey, { bookKey, color: payload.color, fileSha256: payload.fileSha256 }, current.serverSeq, notes);
       }
     }
     return outbox.save({ kind: 'notes', key: bookKey, body: payload });
@@ -470,6 +473,7 @@ export const api = {
     noteKey: string,
     payload: {
       bookKey: string;
+      fileSha256?: string;
       color?: string;
       content?: string;
       chapter?: string;
@@ -491,7 +495,7 @@ export const api = {
 
   resolveNoteConflict: (
     noteKey: string,
-    payload: { serverSeq: number; readerNote?: string; delete?: boolean },
+    payload: { serverSeq: number; readerNote?: string; delete?: boolean; fileSha256?: string },
   ) =>
     requestJson<CloudNote>(`/api/notes/${encodeURIComponent(noteKey)}/resolve-conflict`, {
       method: 'POST',

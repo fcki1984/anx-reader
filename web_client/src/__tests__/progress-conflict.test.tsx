@@ -117,12 +117,12 @@ it('receives another tab’s progress with the same device id and ignores its ow
       const data = JSON.stringify({
         seq: 12,
         sourceDevice: 'web',
-        changes: [{ type: 'book.progress', bookKey: 'a', sourceTab, ...cloud }],
+        changes: [{ type: 'book.progress', bookKey: 'a', fileSha256: 'edition', sourceTab, ...cloud }],
       });
       stream.dispatchEvent(new MessageEvent('sync', { data }));
     }
     expect(receive).toHaveBeenCalledTimes(1);
-    expect(receive).toHaveBeenCalledWith('a', expect.objectContaining({ ...cloud, serverSeq: 12 }));
+    expect(receive).toHaveBeenCalledWith('a', expect.objectContaining({ ...cloud, fileSha256: 'edition', serverSeq: 12 }));
   } finally {
     await act(async () => root.unmount());
     client.clear();

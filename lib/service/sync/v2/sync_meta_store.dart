@@ -61,6 +61,9 @@ class SyncMetaStore {
   }
 
   Future<Database> _open() async {
+    if (LibraryWorkspace.onlineLibrary) {
+      throw StateError('Cloud libraries do not have a sync journal');
+    }
     final current = _db;
     return current != null && current.isOpen
         ? current

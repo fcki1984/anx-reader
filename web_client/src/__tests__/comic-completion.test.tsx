@@ -80,7 +80,7 @@ it('only the two displayed scans finish the final pair, not a loaded preload', a
     await load(image(5));
     expect(save).toHaveBeenCalledTimes(1);
     const saved = save.mock.calls[0][1];
-    expect(saved).toMatchObject({ lastReadPosition: 'cbz:1:5:5:0', readingPercentage: 1 });
+    expect(saved).toMatchObject({ fileSha256: book.fileSha256, lastReadPosition: 'cbz:1:5:5:0', readingPercentage: 1 });
     expect(shelfStatus({ ...book, ...saved })).toBe('已读完');
     expect(shelfPercent({ ...book, ...saved })).toBe(100);
     expect(host.textContent).toContain('4–5 / 5 · 100%');
@@ -132,7 +132,7 @@ it('tracks an unread first image after it loads without publishing a page turn',
     expect(track).not.toHaveBeenCalled();
     await load(image(1));
     expect(track).toHaveBeenCalledWith(
-      'comic', { lastReadPosition: 'cbz:1:1:5:0', readingPercentage: 0.2 }, { first: true, accepts: expect.any(Function) },
+      'comic', { fileSha256: 'edition', lastReadPosition: 'cbz:1:1:5:0', readingPercentage: 0.2 }, { first: true, accepts: expect.any(Function) },
     );
     expect(save).not.toHaveBeenCalled();
   } finally {

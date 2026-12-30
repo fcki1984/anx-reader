@@ -1,5 +1,7 @@
 import { Copy, Volume2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useNativeHost } from '../nativeHost';
+import { NativeSpeech, systemVoices } from './nativeSpeech';
 import { api } from '../api/client';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { TranslationLanguages } from '../components/TranslationLanguages';
@@ -17,24 +19,66 @@ function useSelectionAudio() {
   const [notice, setNotice] = useState('');
   const [playing, setPlaying] = useState<Part>();
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
+  const native = useNativeHost();
+  const pending = useRef<AbortController | null>(null);
   const stop = () => {
+    pending.current?.abort();
+    pending.current = null;
     if (!speech.current) return;
     speech.current = null;
     window.speechSynthesis?.cancel();
   };
-  useEffect(() => stop, []);
+  useEffect(() => {
+    window.addEventListener('anx:native-leave', stop);
+    window.addEventListener('anx:cloud-paused', stop);
+    window.addEventListener('pagehide', stop);
+    window.addEventListener('offline', stop);
+    return () => {
+      stop();
+      window.removeEventListener('anx:native-leave', stop);
+      window.removeEventListener('anx:cloud-paused', stop);
+      window.removeEventListener('pagehide', stop);
+      window.removeEventListener('offline', stop);
+    };
+  }, []);
   function play(part: Part, text: string, language: string) {
     stop();
     setNotice('');
     setPlaying(undefined);
     if (playing === part) return;
-    const synth = window.speechSynthesis;
-    if (!synth || !window.SpeechSynthesisUtterance) return setNotice('此浏览器不支持语音试听。');
-    if (synth.speaking || synth.pending) return setNotice('请先停止正在播放的朗读。');
     const lang = language !== 'auto' ? language :
       /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' :
       /\p{Script=Hangul}/u.test(text) ? 'ko' :
       /\p{Script=Han}/u.test(text) ? 'zh' : '';
+    if (native) {
+      const controller = new AbortController();
+      pending.current = controller;
+      setPlaying(part);
+      const host = new NativeSpeech(controller.signal);
+      void (async () => {
+        try {
+          const voices = await systemVoices(controller.signal);
+          if (controller.signal.aborted) return;
+          const voice = voices.find(v => v[2] === lang) ??
+            voices.find(v => !lang || v[2].split('-')[0] === lang.split('-')[0]);
+          if (!voice) return setNotice('未找到对应的本地语音，请检查系统音色和选文语言。');
+          await host.open();
+          await host.play({ text, voice: voice[0], rate: 1, pitch: 1, volume: 1 });
+        } catch (error) {
+          if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : '试听失败');
+        } finally {
+          host.close();
+          if (pending.current === controller) {
+            pending.current = null;
+            setPlaying(undefined);
+          }
+        }
+      })();
+      return;
+    }
+    const synth = window.speechSynthesis;
+    if (!synth || !window.SpeechSynthesisUtterance) return setNotice('此浏览器不支持语音试听。');
+    if (synth.speaking || synth.pending) return setNotice('请先停止正在播放的朗读。');
     const voices = synth.getVoices().filter((v) => v.localService);
     const voice = voices.find((v) => v.lang === lang) ??
       voices.find((v) => lang ? v.lang.split('-')[0] === lang.split('-')[0] : v.default) ??

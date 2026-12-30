@@ -1,3 +1,4 @@
+import { useNativeHost } from '../nativeHost';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useEffect, useState } from 'react';
 import { onReaderStateChange } from '../reader/readerState';
@@ -24,6 +25,7 @@ export function SpeechSettings({
   save: (draft: TtsServiceConfig) => Promise<void>;
   busy: boolean;
 }) {
+  const native = useNativeHost();
   const [savedVoice, setSavedVoice] = useState(browserVoice);
   const [voiceDraft, setSystemVoice] = useState<string>();
   const systemVoice = voiceDraft ?? savedVoice;
@@ -108,7 +110,7 @@ export function SpeechSettings({
         >
           {Object.entries(engines).map(([id, [label]]) => (
             <option key={id} value={id}>
-              {label}
+              {id === 'browser' && native ? '系统语音' : label}
             </option>
           ))}
         </select>

@@ -15,28 +15,34 @@ class AnxApplication : Application() {
     var isolatedProfilesAvailable = false
         private set
 
+    var launchLibraryScope: String? = null
+        private set
+
+    var isolatedWebViewScope: String? = null
+        private set
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         val prefs = base.getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-        val target = prefs.getString("flutter.__anxLibrary.next", null)
+        val target = (prefs.all["flutter.__anxLibrary.next"] as? String)
             ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        launchLibraryScope = target
         isolatedProfilesAvailable = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (target != null) WebView.setDataDirectorySuffix("anx_$target")
+                if (target != null) WebView.setDataDirectorySuffix("anx_online_$target")
                 true
             } else if (WebViewFeature.isStartupFeatureSupported(
                     base, WebViewFeature.STARTUP_FEATURE_SET_DATA_DIRECTORY_SUFFIX)) {
                 if (target != null) ProcessGlobalConfig.apply(
-                    ProcessGlobalConfig().setDataDirectorySuffix(base, "anx_$target"))
+                    ProcessGlobalConfig().setDataDirectorySuffix(base, "anx_online_$target"))
                 true
             } else false
         } catch (_: RuntimeException) {
             false
         }
-        // Keep the cloud replica on disk if the WebView provider disappeared
-        // or was downgraded. Never open it in the default (local) profile.
-        if (!isolatedProfilesAvailable && target != null) {
-            check(prefs.edit().remove("flutter.__anxLibrary.next").commit())
-        }
+        if (isolatedProfilesAvailable) isolatedWebViewScope = target
+        // A cloud launch must remain a cloud launch if the provider is
+        // missing. Flutter blocks the view and offers an explicit return
+        // to the local library instead of importing a launch intent there.
     }
 }

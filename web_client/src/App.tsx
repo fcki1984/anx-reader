@@ -1,3 +1,4 @@
+import { useNativeCloudHost } from './nativeHost';
 import { Notifications } from './components/Notifications';
 import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
@@ -53,6 +54,7 @@ function ReaderRoute({ animate }: { animate: boolean }) {
 function AuthenticatedApp() {
   const { me, changed, loading, cookieMissing, uncertain, retry, recheck } = useWebIdentity();
   const { ready, paused, reconnect } = useCloudLibrary(changed ? undefined : me, recheck);
+  const waitingForHost = useNativeCloudHost(me, ready, loading, changed, !!paused);
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
   const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
@@ -61,7 +63,7 @@ function AuthenticatedApp() {
     currentDeviceId: me?.deviceId,
   });
 
-  if (!changed && !paused && (loading || (me && !ready))) {
+  if (waitingForHost || (!changed && !paused && (loading || (me && !ready)))) {
     return (
       <div className="anx-surface flex h-screen items-center justify-center text-[14px] opacity-70">
         正在连接 Anx Cloud…
