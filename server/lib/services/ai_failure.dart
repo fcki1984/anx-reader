@@ -35,11 +35,15 @@ class AiFailure extends FormatException {
     'tool_scope': '请求的对象超出本轮授权范围，本批均未执行。',
     'tool_denied': '请求的工具未授权、未加载或已达到使用次数，本批均未执行。',
     'tool_arguments': '工具调用格式有误，本批均未执行。',
+    'tool_repeated': '该工具此前执行失败，本次未再执行。请依据已有结果回答。',
     'tool_dependency': '所需的前置查询没有成功，已跳过此操作。',
     'tool_calculator': '无法计算，请检查算式、除数和数值范围。',
     'tool_input': '工具参数或数据范围无效，请核对后重试。',
     'tool_failed': '工具执行失败，请稍后重试。',
     'search_query': '搜索词过长或可能含私人信息，未发送查询。',
+    'search_404': '找不到搜索接口（HTTP 404）。请核对完整路径，Tavily 的默认路径为 /search。',
+    'search_405': '搜索地址不接受 POST 请求（HTTP 405）。请核对接口路径，通常是 /search。',
+    'search_redirect': '搜索服务要求跳转。为保护密钥，请直接填写最终搜索接口地址。',
   };
 
   static String? description(Object? code) {
@@ -52,6 +56,10 @@ class AiFailure extends FormatException {
   }
 
   factory AiFailure.httpStatus(String service, int status) {
+    if (service == 'search') {
+      if (status == 404 || status == 405) return AiFailure('search_$status');
+      if (status >= 300 && status < 400) return AiFailure('search_redirect');
+    }
     final category = switch (status) {
       401 || 403 || 429 => '$status',
       408 || 504 => 'timeout',

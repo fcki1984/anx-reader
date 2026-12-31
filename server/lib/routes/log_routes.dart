@@ -1,0 +1,48 @@
+import 'package:shelf/shelf.dart';
+import 'package:shelf_router/shelf_router.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../auth/auth_service.dart';
+import '../services/service_log.dart';
+import 'api_helpers.dart';
+
+class LogRoutes {
+  LogRoutes(this.logs, this.auth);
+  final ServiceLog logs;
+  final AuthService auth;
+
+  Router get router => Router()
+    ..get('/api/admin/logs', _manage)
+    ..patch('/api/admin/logs', _manage)
+    ..delete('/api/admin/logs', _manage);
+
+  Future<Response> _manage(Request req) async {
+    if (!isWebAdmin(req)) {
+      return jsonError(403, 'web_only', '请从当前云书库的网页设置打开。');
+    }
+    try {
+      if (req.method == 'PATCH' || req.method == 'DELETE') {
+        final body = await readJsonBody(req, maxBytes: 1024);
+        if (auth.authenticateRequest(req, touch: false)?.sessionHash !=
+            requirePrincipal(req).sessionHash) {
+          return jsonError(401, 'unauthorized', '请重新登录。');
+        }
+        if (req.method == 'PATCH') {
+          if (body.length != 1 || body['enabled'] is! bool)
+            throw const FormatException();
+          logs.setEnabled(body['enabled'] as bool);
+        } else {
+          if (body.length != 1 || body['confirm'] != true) {
+            return jsonError(400, 'confirmation_required', '请先确认清空日志。');
+          }
+          logs.clear();
+        }
+      }
+      return jsonOk(logs.snapshot());
+    } on FormatException {
+      return jsonError(400, 'invalid_log_request', '请检查日志设置。');
+    } on SqliteException {
+      return jsonError(503, 'log_unavailable', '暂时无法访问日志，请检查云端存储。');
+    }
+  }
+}

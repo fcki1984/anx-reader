@@ -27,6 +27,13 @@ AuthPrincipal requirePrincipal(Request req) {
   return p;
 }
 
+/// The single-owner administration surface is bound to the current
+/// Web visit, including when a different browser tab has changed the cookie.
+bool isWebAdmin(Request req) {
+  final who = requirePrincipal(req);
+  return who.webLogin && req.headers['x-anx-device'] == who.deviceId;
+}
+
 String decodePathParam(String raw) {
   try {
     return Uri.decodeComponent(raw);
@@ -76,6 +83,7 @@ Response jsonError(
   return Response(
     status,
     body: jsonEncode({'error': code, 'message': message}),
+    context: {'anx.errorCode': code},
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'private, no-store',

@@ -1,4 +1,4 @@
-import { cloudState } from './cloudState';
+import { cloudState, stateChange } from './cloudState';
 import { api, authChangeKey, libraryChangeEvent, libraryStorageKey, requestJson } from './client';
 import type { AiChatMessage, AiSession } from './types';
 import { requireScene, sceneEnabled } from './scenePermissions';
@@ -22,7 +22,7 @@ export const compressionDefaults = {
   recall: false,
   template: '',
 };
-export type CompressionOptions = typeof compressionDefaults;
+export type CompressionOptions = typeof compressionDefaults & { coldAfter?: number; coldTrigger?: number };
 export const compressionKey = () => libraryStorageKey('autoCompact-v1');
 const key = compressionKey;
 const resultKey = (id: string) => libraryStorageKey('autoCompact-result-v1.' + id);
@@ -74,6 +74,11 @@ type Result = {
   checkpoint?: Checkpoint;
   recalled?: string[][];
   failed?: boolean;
+  managed?: boolean;
+  reason?: 'cold' | 'before' | 'after';
+  applied?: 'cold' | 'before';
+  partial?: boolean;
+  toolCompaction?: { covered: number; retained: number };
 };
 function resultFor(id: string): Result | undefined {
   try {
@@ -114,16 +119,21 @@ function sessionStamp(id: string) {
 export function compressionPaused(id: string) {
   return sessionStamp(id).startsWith('paused.');
 }
+function turnResult(session: AiSession, tip?: number) {
+  const result = resultFor(session.id);
+  if (!result || result.revision !== session.revision ||
+      result.messageId !== session.messages[tip ?? session.messages.length - 1]?.id) return;
+  if (result.checkpoint && summaryBoundary(visibleMessages(session.messages, tip), result.checkpoint) < 0) return;
+  return result;
+}
 export function compressionStatus(session: AiSession, tip?: number) {
-  const failure = resultFor(session.id);
+  const report = turnResult(session, tip);
   const task = active.get(session.id);
   return {
     automatic: task?.automatic === true,
     manual: task?.automatic === false,
-    failed:
-      !!failure?.failed &&
-      failure.revision === session.revision &&
-      failure.messageId === session.messages[tip ?? session.messages.length - 1]?.id,
+    failed: !!report?.failed,
+    report,
   };
 }
 // Recheck stamps at use time, even before an external change event arrives.
@@ -160,7 +170,7 @@ function watch() {
   window.addEventListener('storage', (event) => {
     if (!event.key || event.key === authChangeKey) cancelCompression();
   });
-  window.addEventListener('anx:cloud-state', (event) => {
+  window.addEventListener(stateChange, (event) => {
     const updates = (event as CustomEvent<string[]>).detail;
     if (updates.includes(key())) return cancelCompression();
     for (const [id, task] of active) {
@@ -267,25 +277,16 @@ export async function requestCompression(
 // without waiting. The next question commits it to the conversation.
 export function preparedSummary(session: AiSession | null | undefined, tip?: number) {
   if (!session) return;
-  const entry = resultFor(session.id);
-  if (
-    !entry?.checkpoint ||
-    !entry.checkpoint.throughId ||
-    compressionPaused(session.id) ||
-    !compressionOptions().enabled ||
-    entry.revision !== session.revision ||
-    entry.messageId !== session.messages[tip ?? session.messages.length - 1]?.id ||
-    summaryBoundary(visibleMessages(session.messages, tip), entry.checkpoint) < 0
-  )
-    return;
-  return entry.checkpoint;
+  const entry = turnResult(session, tip);
+  if (entry?.checkpoint?.throughId && !compressionPaused(session.id) && compressionOptions().enabled)
+    return entry.checkpoint;
 }
 
-// The next saved question already owns the summary. Do not retain a second
-// copy or clear a newer result prepared in another window.
+// Only remove legacy browser-produced checkpoints. The server owns its
+// report and may already have updated it while the next turn was starting.
 export function consumePreparedSummary(id: string, revision?: number) {
   const prior = resultFor(id);
-  if (!prior?.checkpoint || prior.revision !== revision) return;
+  if (prior?.managed === true || !prior?.checkpoint || prior.revision !== revision) return;
   cloudState.removeItem(resultKey(id));
   changed();
 }
@@ -316,6 +317,7 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
     done: (answer: Record<string, unknown>) => {
       if (handled) return;
       handled = true;
+      if (answer.managedCompression === true) return;
       const { revision, messageId, configRevision } = answer;
       if (!valid() || typeof revision !== 'number' || typeof messageId !== 'string' || answer.interruption)
         return;

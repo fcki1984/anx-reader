@@ -1,15 +1,19 @@
 import { configuredLabel, modelLabel, modelList } from '../api/optionalModels';
 import { SearchProbe } from '../components/SearchProbe';
+import { sameSearchTarget } from '../api/searchEndpoint';
 import { BrowserFileCache } from '../components/BrowserFileCache';
 import { notify } from '../components/Notifications';
 import {
   SettingsDirectory,
   AiDirectory,
+  AdvancedDirectory,
   useSettingsRoute,
   taskForItem,
   type AiItem,
 } from '../components/SettingsDirectory';
 import { BookScriptSetting } from '../reader/BookScriptSetting';
+import { DatabaseBackups } from '../components/DatabaseBackups';
+import { CloudLogs } from '../components/CloudLogs';
 import { ScanImportPanel } from '../components/ScanImportPanel';
 import { ThoughtDefaults, ToolDefaults } from '../components/ToolPermissions';
 import { CompanionCatalog } from '../components/CompanionCatalog';
@@ -52,7 +56,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   Cloud,
-  DatabaseBackup,
   KeyRound,
   Languages,
   Laptop,
@@ -80,7 +83,7 @@ import { fontFormats, useFontAssets } from '../theme/fonts';
 import { useAnxTheme } from '../theme/ThemeContext';
 
 function validGeneration(p: AiProviderConfig) {
-  const temperature = p.temperature ?? 0.4;
+  const temperature = p.temperature ?? 0.8;
   return (
     Number.isFinite(temperature) &&
     temperature >= 0 &&
@@ -211,13 +214,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
       void queryClient.invalidateQueries({ queryKey: ['devices'] });
     },
   });
-  const backupMut = useMutation({
-    mutationFn: () => api.createBackup(),
-    onSuccess: (res) => {
-      notify(`热备份已完成：${res.fileName}（${Math.round(res.sizeBytes / 1024)} KB，seq=${res.latestSeq}）`);
-    },
-  });
-
   const resetLocked = useMutation({
     mutationFn: api.resetLockedServices,
     onSuccess: () => {
@@ -368,7 +364,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         protocol: 'openai',
         baseUrl: 'https://api.openai.com/v1',
         model: 'gpt-4o-mini',
-        temperature: 0.4,
+        temperature: 0.8,
         apiKey: '',
       },
     ]);
@@ -781,12 +777,16 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               </>
             )}
             {section === 'comic' && <ComicDefaults />}
-            {section === 'advanced' && (
-              <section className="anx-panel p-4">
-                <ReadingRulesPanel start="chapters" />
-              </section>
+            {section === 'advanced' && !route.advanced && (
+              <>
+                <AdvancedDirectory route={route} />
+                <section className="anx-panel p-4">
+                  <ReadingRulesPanel start="chapters" />
+                </section>
+              </>
             )}
-            {section === 'scan' && <ScanImportPanel />}
+            {route.advanced === 'scan' && <ScanImportPanel />}
+            {route.advanced === 'logs' && <CloudLogs />}
             {section === 'ocr' && !route.mineru && (
               <OcrSettings
                 threads={basis?.rapidOcr?.threads ?? 1}
@@ -819,11 +819,11 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {item === 'roles' && <CompanionCatalog knowledgeTab="roles" />}
             {item === 'memory' && (
               <>
+                <AutomaticMemory expanded />
                 <section className="anx-panel space-y-3 p-4 text-sm" aria-label="管理个人记忆">
                   <h3 className="font-semibold">管理个人记忆</h3>
                   <PersonalMemory sessionId={aiTabChoice().id} />
                 </section>
-                <AutomaticMemory expanded />
               </>
             )}
             {item === 'compression' && <CompressionSettings expanded />}
@@ -1141,7 +1141,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                               step={0.1}
                               min={0}
                               max={2}
-                              value={prov.temperature ?? 0.4}
+                              value={prov.temperature ?? 0.8}
                               onChange={(e) => patchProv({ temperature: Number(e.target.value) })}
                               className="h-9 w-20 rounded-xl border px-2 outline-none"
                               style={{
@@ -1336,14 +1336,18 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 </button>
               </div>
               <p className="text-sm">
-                在{aiLink('tools', '工具默认权限')}设置联网默认值，在对话中点地球可单独开关。更换地址会清除旧密钥。
+                在{aiLink('tools', '工具默认权限')}设置联网默认值，在对话中点地球可单独开关。更换服务或接口路径会清除旧密钥。
               </p>
               <input
                 className="w-full rounded-lg border p-2"
                 aria-label="搜索接口地址"
                 placeholder="https://api.tavily.com/search"
                 value={searchDraft.baseUrl}
-                onChange={(e) => setSearchDraft({ ...searchDraft, baseUrl: e.target.value, apiKey: '' })}
+                onChange={(e) => setSearchDraft({
+                  ...searchDraft,
+                  baseUrl: e.target.value,
+                  apiKey: sameSearchTarget(searchDraft.baseUrl, e.target.value) ? searchDraft.apiKey : '',
+                })}
               />
               <input
                 className="w-full rounded-lg border p-2"
@@ -1351,7 +1355,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 type="password"
                 autoComplete="new-password"
                 placeholder={
-                  basis?.search?.hasApiKey && basis.search.baseUrl === searchDraft.baseUrl.trim()
+                  basis?.search?.hasApiKey && sameSearchTarget(basis.search.baseUrl, searchDraft.baseUrl)
                     ? '已保存，留空保留'
                     : '可选密钥'
                 }
@@ -1549,32 +1553,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             )}
 
             {section === 'storage' && <CloudStoragePanel />}
-            <section hidden={section !== 'storage'} className="anx-panel p-5">
-              {backupMut.isError && <p role="alert">未能创建备份，请检查服务器空间与连接。</p>}
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold text-[16px]">
-                  <Monitor size={18} style={{ color: 'var(--anx-primary)' }} />
-                  数据库备份
-                </div>
-                <button
-                  type="button"
-                  onClick={() => backupMut.mutate()}
-                  disabled={backupMut.isPending}
-                  className="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-medium"
-                  style={{
-                    borderColor: 'var(--anx-outline-variant)',
-                    backgroundColor: 'var(--anx-surface)',
-                  }}
-                >
-                  <DatabaseBackup size={15} style={{ color: 'var(--anx-primary)' }} />
-                  {backupMut.isPending ? '正在热备份…' : '立即备份数据库'}
-                </button>
-              </div>
-
-              <p className="mb-3 text-[14px]" style={{ color: 'var(--anx-on-surface-variant)' }}>
-                热备份只保存数据库。换机恢复还需要书籍原件、附件和服务密钥，请在服务器上创建整库备份。
-              </p>
-            </section>
+            {section === 'storage' && <DatabaseBackups />}
             {section === 'storage' && <BrowserFileCache />}
             {section === 'sync' && (
               <section className="anx-panel space-y-3 p-5">

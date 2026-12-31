@@ -18,6 +18,7 @@ import 'routes/comic_routes.dart';
 import 'routes/edition_routes.dart';
 import 'routes/events_routes.dart';
 import 'routes/library_routes.dart';
+import 'routes/log_routes.dart';
 import 'routes/notes_routes.dart';
 import 'routes/pdf_routes.dart';
 import 'routes/search_routes.dart';
@@ -30,9 +31,11 @@ import 'search/fts_service.dart';
 import 'search/index_schedule.dart';
 import 'services/cloud_services_config.dart';
 import 'services/reading_visualization.dart';
+import 'services/service_log.dart';
 import 'services/service_vault.dart';
 import 'storage/blob_store.dart';
 import 'storage/comic_archive.dart';
+import 'storage/hot_backups.dart';
 
 class AnxCloudApp {
   AnxCloudApp({
@@ -65,12 +68,14 @@ class AnxCloudApp {
   final String? trustedProxy;
 
   final CloudDatabase db;
+  late final logs = ServiceLog(db, echo: enableRequestLog);
   final BlobStore blobStore;
   final ComicArchiveService comics;
   final CloudEventBus eventBus;
   late final _pdf = PdfRoutes(db, blobStore, servicesConfig, eventBus);
   late final _editions = EditionRoutes(db, blobStore, eventBus);
   UploadRoutes? _uploads;
+  HotBackups? _backups;
   late final AuthService auth;
   late final FtsSearchService fts;
   late final IndexSchedule indexSchedule;
@@ -93,6 +98,7 @@ class AnxCloudApp {
       db: db,
       eventBus: eventBus,
       fts: fts,
+      logs: logs,
       configStore: servicesConfig,
     );
   }
@@ -131,13 +137,14 @@ class AnxCloudApp {
       auth: auth,
       db: db,
       eventBus: eventBus,
-      dataDir: dataDir,
+      backups: _backups ??= HotBackups(db, logs: logs),
     );
 
     final uploads = _uploads ??=
         UploadRoutes(db, auth, libraryRoutes, syncRoutes, _editions);
     final protectedCascade = Cascade()
         .add(authRoutes.protectedRouter.call)
+        .add(LogRoutes(logs, auth).router.call)
         .add(libraryRoutes.router.call)
         .add(_editions.router.call)
         .add(comicRoutes.router.call)
@@ -155,13 +162,12 @@ class AnxCloudApp {
         .add(aiRoutes.router.call)
         .add(translateTtsRoutes.router.call)
         .add(syncRoutes.router.call)
-        .add(eventsRoutes.router.call)
-        // Keep the upload-specific 404 so a lost acknowledgement can be
-        // distinguished from an older server without the upload protocol.
-        .add(uploads.router.call)
+        // Only fall through on an unmatched path. Both backups and uploads
+        // return meaningful 404s when the requested item is missing.
+        .add(eventsRoutes.router(notFoundHandler: uploads.router.call).call)
         .handler;
 
-    Future<Response> apiHandler(Request req) async {
+    Future<Response> apiHandler(Request req, Handler dispatch) async {
       // 1. Try public endpoints first (/api/health, /api/auth/login)
       final pubRes = await authRoutes.publicRouter.call(req);
       if (pubRes.statusCode != 404) return pubRes;
@@ -212,13 +218,17 @@ class AnxCloudApp {
         return jsonError(409, 'device_changed', 'Reopen this session.');
       }
       final authedReq = req.change(context: {principalContextKey: principal});
+      return logs.observe(authedReq, dispatch);
+    }
+
+    Future<Response> dispatch(Request req) async {
       final Response res;
       try {
         res = req.method == 'POST' &&
                 req.url.path == 'api/books/import' &&
-                headers.containsKey('x-anx-upload-id')
-            ? await uploads.direct(authedReq)
-            : await protectedCascade(authedReq);
+                req.headers.containsKey('x-anx-upload-id')
+            ? await uploads.direct(req)
+            : await protectedCascade(req);
       } on InvalidReadingRecord {
         return jsonError(400, 'invalid_reading_record', '条目格式无效，请检查内容、长度和规则。');
       } on ServicesChanged {
@@ -242,7 +252,7 @@ class AnxCloudApp {
     Future<Response> rootHandler(Request req) async {
       final path = req.url.path;
       if (path == 'api' || path.startsWith('api/')) {
-        return apiHandler(req);
+        return apiHandler(req, dispatch);
       }
 
       if ((path == 'foliate-js' || path.startsWith('foliate-js/')) &&
@@ -266,11 +276,9 @@ class AnxCloudApp {
       return Response.notFound('Not Found');
     }
 
-    var pipeline = const Pipeline().addMiddleware(_securityHeadersMiddleware);
-    if (enableRequestLog) {
-      pipeline = pipeline.addMiddleware(logRequests());
-    }
-    return pipeline.addHandler(rootHandler);
+    return const Pipeline()
+        .addMiddleware(_securityHeadersMiddleware)
+        .addHandler(rootHandler);
   }
 
   static Middleware get _securityHeadersMiddleware => (Handler inner) {
@@ -362,6 +370,7 @@ class AnxCloudApp {
 
   Future<void> close() async {
     indexSchedule.stop();
+    await _backups?.close();
     await _aiRoutes?.close();
     await _uploads?.close();
     await _pdf.close();
@@ -369,6 +378,7 @@ class AnxCloudApp {
     await fts.close();
     await indexSchedule.idle;
     await eventBus.close();
+    logs.close();
     db.close();
   }
 }

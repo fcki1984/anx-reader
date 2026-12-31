@@ -55,15 +55,25 @@ export function shelfPosition(key: string) {
   return shelves.get(libraryStorageKey(key));
 }
 
+// Keep the session id in this document, just like shelf and note return state.
+// An empty id opens this book’s unsent draft. An archived chat is read-only here.
+const conversations = new Map<string, { bookKey: string; sessionId?: string }>();
+export function rememberConversation(key: string, bookKey: string, sessionId?: string) {
+  conversations.set(libraryStorageKey(key), { bookKey, sessionId });
+  return key;
+}
+
 export function useReaderExit() {
   const { state } = useLocation();
   const navigate = useNavigate();
   const source = typeof state?.notesPage === 'string' ? notePosition(state.notesPage) : undefined;
   const shelf = typeof state?.shelfPage === 'string' ? shelfPosition(state.shelfPage) : undefined;
+  const chat = typeof state?.aiPage === 'string' ? conversations.get(libraryStorageKey(state.aiPage)) : undefined;
   return {
+    chat,
     passage: source?.passage,
-    label: source ? '返回笔记' : '返回书架',
-    leave: () => (source || shelf ? navigate(history.state?.anxReaderLayer ? -2 : -1) : navigate('/')),
+    label: source ? '返回笔记' : chat ? '返回对话' : '返回书架',
+    leave: () => (source || shelf || chat ? navigate(history.state?.anxReaderLayer ? -2 : -1) : navigate('/')),
   };
 }
 

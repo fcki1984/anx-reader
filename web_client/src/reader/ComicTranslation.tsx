@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { ApiError, requestJson } from '../api/client';
@@ -8,14 +8,16 @@ import type { CloudBook } from '../api/types';
 import { TranslationLanguages } from '../components/TranslationLanguages';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { scanTransform } from './comicImage';
+import './comicTranslation.css';
 
 type Box = [number, number, number, number];
-type Bubble = { text: string; source?: string; box?: Box };
+type Bubble = { text: string; source?: string; box?: Box; sourceBox?: Box };
 type Props = {
   book: CloudBook;
   page: number;
   turns: number;
   pair: number[];
+  stripPicker?: ReactNode;
   choose: (page: number) => void;
   url: string;
   close: () => void;
@@ -23,9 +25,116 @@ type Props = {
 
 const button =
   'min-h-10 rounded-xl px-3 text-sm bg-[var(--anx-surface)] disabled:opacity-50 aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]';
-const errorText = (error: unknown) => (error instanceof ApiError ? error.message : '无法连接云库，请重新打开。');
+const errorText = (error: unknown) =>
+  error instanceof ApiError ? error.message : '无法连接云库，请重新打开。';
 
-export function ComicTranslation({ book, page, pair, turns, choose, url, close }: Props) {
+// Lay out normalized positions inside the actual crop after rotation.
+// Resizing or switching fit modes only reflows the local preview.
+function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w: number; h: number }) {
+  const layer = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = layer.current!;
+    const layout = () => {
+      const { width, height } = node.getBoundingClientRect();
+      const bounds = ([l, t, r, b]: Box): Box => [l * width, t * height, r * width, b * height];
+      const cap = Math.max(14, Math.min(24, Math.round(node.parentElement!.clientWidth * 0.044)));
+      const used: Box[] = [];
+      const ink = bubbles.flatMap((bubble) => (bubble.sourceBox ? [bounds(bubble.sourceBox)] : []));
+      for (const label of node.querySelectorAll('span')) {
+        const { box, sourceBox } = bubbles[Number(label.dataset.bubble)];
+        label.style.visibility = 'hidden';
+        if (!box) continue;
+        const [l, t, r, b] = bounds(box);
+        let spaces: Box[] = [[l, t, r, b]];
+        if (sourceBox) {
+          const [x, y, endX, endY] = bounds(sourceBox);
+          spaces = [
+            [l, Math.max(t, endY), r, b],
+            [l, t, r, Math.min(b, y)],
+            [Math.max(l, endX), t, r, b],
+            [l, t, Math.min(r, x), b],
+          ];
+        }
+        // Measure the browser's real line breaking, including mixed scripts.
+        // Never clip a sentence or shrink it to unreadable type.
+        let best: { rect: Box; size: number } | undefined;
+        for (const [left, top, right, bottom] of spaces) {
+          const pad = Math.max(2, Math.min(right - left, bottom - top) * 0.07);
+          const available = right - left - 2 * pad;
+          const room = bottom - top - 2 * pad;
+          let min = (best?.size ?? 11) + 1;
+          let max = Math.min(cap, Math.floor(room / 1.28));
+          if (available < min || max < min) continue;
+          label.style.width = available + 'px';
+          while (min <= max) {
+            const size = Math.floor((min + max) / 2);
+            label.style.fontSize = size + 'px';
+            const actual = label.getBoundingClientRect().height;
+            const y = top + (bottom - top - actual) / 2;
+            const rect: Box = [left + pad, y, right - pad, y + actual];
+            const overlaps = ([x1, y1, x2, y2]: Box) =>
+              rect[0] < x2 && rect[2] > x1 && rect[1] < y2 && rect[3] > y1;
+            if (
+              actual > room ||
+              label.scrollWidth > label.clientWidth ||
+              ink.some(overlaps) ||
+              used.some(overlaps)
+            ) {
+              max = size - 1;
+            } else {
+              best = { rect, size };
+              min = size + 1;
+            }
+          }
+        }
+        if (!best) continue;
+        // Don't fit a second translation into the same balloon if the
+        // model returned duplicate or overlapping positions.
+        used.push([l, t, r, b]);
+        const [left, top, right] = best.rect;
+        Object.assign(label.style, {
+          left: left + 'px',
+          top: top + 'px',
+          width: right - left + 'px',
+          fontSize: best.size + 'px',
+          visibility: 'visible',
+        });
+      }
+    };
+    const observer = new ResizeObserver(layout);
+    observer.observe(node);
+    document.fonts.addEventListener('loadingdone', layout);
+    layout();
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener('loadingdone', layout);
+    };
+  }, [bubbles]);
+  return (
+    <div
+      ref={layer}
+      aria-hidden="true"
+      className="comic-translation-labels"
+      style={{
+        left: (crop[0] / w) * 100 + '%',
+        top: (crop[1] / h) * 100 + '%',
+        width: ((crop[2] - crop[0]) / w) * 100 + '%',
+        height: ((crop[3] - crop[1]) / h) * 100 + '%',
+      }}
+    >
+      {bubbles.map(
+        ({ text, box }, i) =>
+          box && (
+            <span key={i} data-bubble={i} dir="auto">
+              {text}
+            </span>
+          ),
+      )}
+    </div>
+  );
+}
+
+export function ComicTranslation({ book, page, pair, turns, choose, url, close, stripPicker }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const sending = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -41,7 +150,8 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close }
   const disabled = !ocr ? sceneOff('ocr') : !translate ? sceneOff('translate') : '';
   const model = useQuery({
     queryKey: ['comicTranslationModel'],
-    queryFn: ({ signal }) => requestJson<{ label: string; scope: string }>('/api/comics/translation', { signal }),
+    queryFn: ({ signal }) =>
+      requestJson<{ label: string; scope: string }>('/api/comics/translation', { signal }),
     enabled: !disabled,
     retry: false,
     refetchOnMount: 'always',
@@ -145,12 +255,13 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close }
           <X size={18} />
         </button>
       </header>
+      {!pending && !result && stripPicker}
       <div className="grid items-start gap-3 p-3 pt-0 md:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="max-h-[60dvh] overflow-auto rounded-lg bg-black/70 md:max-h-[80dvh]">
           <div
-            className="relative mx-auto overflow-hidden select-none"
+            className="comic-translation-image relative mx-auto overflow-hidden select-none"
             style={{
-              width: wide || !w ? '100%' : `min(100%, ${(58 * w) / h}dvh)`,
+              width: wide || !w ? '100%' : `min(100%, calc(var(--preview-height) * ${w / h}))`,
               aspectRatio: w ? `${w} / ${h}` : '1',
               touchAction: selecting ? 'none' : 'auto',
               cursor: selecting ? 'crosshair' : undefined,
@@ -185,7 +296,9 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close }
                 transform: scanTransform(turns),
               }}
               onLoad={({ currentTarget: img }) =>
-                setSize(turns % 2 ? [img.naturalHeight, img.naturalWidth] : [img.naturalWidth, img.naturalHeight])
+                setSize(
+                  turns % 2 ? [img.naturalHeight, img.naturalWidth] : [img.naturalWidth, img.naturalHeight],
+                )
               }
               onError={() => setError('原图加载失败，请重新打开。')}
             />
@@ -201,26 +314,7 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close }
                 }}
               />
             )}
-            {box &&
-              !original &&
-              result?.map((bubble, i) => {
-                if (!bubble.box) return null;
-                const [l, t, r, b] = bubble.box;
-                return (
-                  <span
-                    key={i}
-                    className="absolute overflow-hidden rounded-lg border border-black/60 bg-white px-0.5 text-center text-xs leading-tight text-black [overflow-wrap:anywhere]"
-                    style={{
-                      left: ((box[0] + (box[2] - box[0]) * l) / w) * 100 + '%',
-                      top: ((box[1] + (box[3] - box[1]) * t) / h) * 100 + '%',
-                      width: (((box[2] - box[0]) * (r - l)) / w) * 100 + '%',
-                      height: (((box[3] - box[1]) * (b - t)) / h) * 100 + '%',
-                    }}
-                  >
-                    {i + 1} {bubble.text}
-                  </span>
-                );
-              })}
+            {box && result && !original && <ComicLabels bubbles={result} crop={box} w={w} h={h} />}
           </div>
         </div>
         <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
@@ -244,12 +338,21 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close }
               {!original &&
                 (result.length ? (
                   <>
-                    <p className="text-xs opacity-80">气泡位置可能有误，按编号核对原文与译文。</p>
-                    <ol className="list-decimal space-y-2 pl-6">
+                    <h3 className="font-semibold">原文与译文</h3>
+                    <p className="text-xs opacity-80">
+                      图上位置仅供参考。位置不明或放不下的译文可在这里完整阅读。
+                    </p>
+                    <ol className="space-y-3" aria-label="原文与译文">
                       {result.map(({ text, source }, i) => (
-                        <li key={i}>
-                          {source && <p className="text-xs opacity-75">{source}</p>}
-                          {text}
+                        <li key={i} className="whitespace-pre-wrap">
+                          {source && (
+                            <p dir="auto" className="opacity-75">
+                              {source}
+                            </p>
+                          )}
+                          <p dir="auto" className="text-base leading-relaxed">
+                            {text}
+                          </p>
                         </li>
                       ))}
                     </ol>

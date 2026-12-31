@@ -115,7 +115,6 @@ beforeEach(async () => {
     vi.fn(async (url: string, init: RequestInit) => {
       if (url === '/api/auth/me')
         return Response.json({ deviceId: 'web', libraryId: 'stream-ui', generation: '1' });
-      if (url === '/api/ai/memory/preview') return Response.json({ items: [{ id: '1', text: '仅在预览可见' }] });
       if (url === '/api/services/config') return Response.json({ ai: { providers: [] } });
       if (url.startsWith('/api/ai/turns')) return Response.json({ turns: [] });
       if (url === '/api/books/book/notes') {
@@ -567,7 +566,8 @@ it('applies the cloud favorites only to invitations and records the attached cou
   await act(async () => check().click());
   await act(async () => { input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
   expect(sent[0]).toMatchObject({ searchBook: true, searchNotes: false, useSkills: true, memoryEnabled: true });
-  expect(JSON.stringify(sent)).not.toContain('仅在预览可见');
+  expect(el.querySelector('[aria-label="记忆"]')).toBeNull();
+  expect(el.textContent).not.toMatch(/本轮将附带|查看生效记忆/);
   expect(sent[0]).not.toHaveProperty('memoryAgent');
   expect(JSON.parse(cloudState.getItem(key)!).thought_search_notes).toBe(true);
   await act(async () => packet('started', {

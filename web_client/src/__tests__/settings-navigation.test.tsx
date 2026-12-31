@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SettingsDirectory, AiDirectory, useSettingsRoute } from '../components/SettingsDirectory';
+import { SettingsDirectory, AiDirectory, AdvancedDirectory, useSettingsRoute } from '../components/SettingsDirectory';
 import { ToolDefaults } from '../components/ToolPermissions';
 import { BookChatDisplaySettings } from '../components/ChatDisplay';
 
@@ -19,7 +19,8 @@ function Directory() {
     <>
       <SettingsDirectory route={route} archive={false} />
       <div ref={route.scroller}>
-        <button onClick={route.back}>返回</button>
+        <button title={route.backLabel} onClick={route.back}>返回</button>
+        {route.section === 'advanced' && !route.advanced && <AdvancedDirectory route={route} />}
         <h2>{route.heading}</h2>
         {route.section === 'ai' && !route.item && <AiDirectory route={route} />}
       </div>
@@ -56,7 +57,6 @@ it('opens the six AI sections from settings and restores the list on return', as
       '书籍索引与检索',
       '存储',
       '高级',
-      '扫描导入',
     ]);
     await click('AI 设置');
     expect([...el.querySelectorAll('h3')].map((h) => h.textContent)).toEqual([
@@ -119,5 +119,29 @@ it('keeps book layout settings across visits and preserves skills on tool reset'
     expect(el.querySelector('[aria-label="面板位置"]')).toBeNull();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('keeps scan bookmarks, scan import and logs under Advanced with a working return path', async () => {
+  const el = document.createElement('main');
+  const root = createRoot(el);
+  const click = async (label: string) => act(async () => el.querySelector<HTMLButtonElement>(label)!.click());
+  try {
+    await act(async () =>
+      root.render(<MemoryRouter initialEntries={['/settings?section=scan']}><Directory /></MemoryRouter>),
+    );
+    expect(el.querySelector('h2')?.textContent).toBe('扫描导入');
+    expect(el.querySelector('nav [aria-pressed=true]')?.getAttribute('aria-label')).toBe('高级');
+    for (const title of ['日志', '扫描导入']) {
+      await click('button[title="返回高级"]');
+      expect(el.querySelector('h2')?.textContent).toBe('高级');
+      await click('button[aria-label="' + title + '"]');
+      expect(el.querySelector('h2')?.textContent).toBe(title);
+    }
+    await click('button[title="返回高级"]');
+    await click('button[title="返回设置"]');
+    expect(el.querySelector('h2')?.textContent).toBe('外观');
+  } finally {
+    await act(async () => root.unmount());
   }
 });

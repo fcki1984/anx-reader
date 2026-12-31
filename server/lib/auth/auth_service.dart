@@ -17,6 +17,7 @@ class AuthPrincipal {
     required this.deviceName,
     required this.platform,
     required this.viaCookie,
+    this.webLogin = false,
     this.sessionHash,
   });
 
@@ -24,6 +25,7 @@ class AuthPrincipal {
   final String deviceName;
   final String platform;
   final bool viaCookie;
+  final bool webLogin;
   final String? sessionHash;
 }
 
@@ -44,6 +46,9 @@ class AuthService {
   final bool secureCookie;
 
   static const String sessionCookieName = 'anx_session';
+  // Existing temporary reader visits use this server-assigned marker. Never
+  // infer their origin from a request header or a device's supplied platform.
+  static const _nativeVisitAgent = 'Anx Reader';
   static const Duration sessionTtl = Duration(days: 30);
   static const Duration nativeVisitTtl = Duration(hours: 2);
   static const int maxFailedAttempts = 5;
@@ -262,8 +267,8 @@ class AuthService {
           db.db.execute('''
             INSERT INTO web_sessions
               (session_hash, device_id, user_agent, created_at_ms, expires_at_ms)
-            VALUES (?, ?, 'Anx Reader', ?, ?)
-          ''', [hash, deviceId, created, expires]);
+            VALUES (?, ?, ?, ?, ?)
+          ''', [hash, deviceId, _nativeVisitAgent, created, expires]);
         }
         return token;
       });
@@ -297,7 +302,13 @@ class AuthService {
           (session_hash, device_id, user_agent, created_at_ms, expires_at_ms)
         VALUES (?, ?, ?, ?, ?)
         ''',
-        [sessionHash, deviceId, userAgent, now, expires],
+        [
+          sessionHash,
+          deviceId,
+          userAgent == _nativeVisitAgent ? 'Web ($userAgent)' : userAgent,
+          now,
+          expires,
+        ],
       );
     });
 
@@ -394,12 +405,13 @@ class AuthService {
     final now = DateTime.now().millisecondsSinceEpoch;
     final rows = db.db.select(
       '''
-      SELECT s.device_id, s.expires_at_ms, d.device_name, d.platform, d.revoked_at_ms
+      SELECT s.device_id, s.expires_at_ms, d.device_name, d.platform, d.revoked_at_ms,
+             (d.platform = 'web' AND s.user_agent <> ?) AS web_login
       FROM web_sessions s
       JOIN devices d ON d.device_id = s.device_id
       WHERE s.session_hash = ?
       ''',
-      [sessionHash],
+      [_nativeVisitAgent, sessionHash],
     );
     if (rows.isEmpty) return null;
     final r = rows.first;
@@ -412,6 +424,7 @@ class AuthService {
       deviceName: r['device_name'] as String,
       platform: r['platform'] as String,
       viaCookie: true,
+      webLogin: r['web_login'] == 1,
       sessionHash: sessionHash,
     );
   }

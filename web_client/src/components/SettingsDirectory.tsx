@@ -8,6 +8,7 @@ import {
   ChevronRight,
   FileScan,
   FolderInput,
+  Logs,
   HardDrive,
   Headphones,
   Languages,
@@ -31,12 +32,17 @@ const categories = [
   ['ai', 'AI 设置', Sparkles, 'AI 服务、伴读体验、技能与工具'],
   ['index', '书籍索引与检索', Search, '关键词、语义索引、定时更新'],
   ['storage', '存储', HardDrive, '云库空间、数据库备份、浏览器缓存'],
-  ['advanced', '高级', Settings2, '分章设置、替换规则'],
-  ['scan', '扫描导入', FolderInput, '从云库服务器选择书籍与漫画'],
+  ['advanced', '高级', Settings2, '扫描导入、日志、分章设置、替换规则'],
   ['archive', '历史资料', Archive, '查看与导出历史记录'],
 ] as const satisfies readonly (readonly [string, string, LucideIcon, string])[];
 
 export type SettingsCategory = (typeof categories)[number][0];
+const advancedItems = [
+  ['scan', '扫描导入', FolderInput, '从云库服务器选择书籍与漫画'],
+  ['logs', '日志', Logs, '查看、关闭或清空运行日志'],
+] as const;
+type AdvancedItem = (typeof advancedItems)[number][0];
+
 const aiGroups = [
   [
     'AI 服务',
@@ -101,13 +107,17 @@ export function useSettingsRoute() {
   const location = useLocation();
   const navigate = useNavigate();
   const params = new URLSearchParams(location.search);
-  const requested = categories.find(([key]) => key === params.get('section'));
+  const target = params.get('section');
+  // Existing bookmarks for the former top-level scan page remain valid.
+  const requested = categories.find(([key]) => key === (target === 'scan' ? 'advanced' : target));
   const [section, title] = requested ?? categories[0];
-  const child = params.get('item');
+  const child = target === 'scan' ? 'scan' : params.get('item');
   const aiItem = section === 'ai' ? aiItems.find(([key]) => key === child) : undefined;
   const item = aiItem?.[0];
   const mineru = section === 'ocr' && child === 'mineru';
-  const heading = aiItem?.[1] ?? (mineru ? 'MinerU' : title);
+  const advanced = section === 'advanced' ? advancedItems.find(([key]) => key === child) : undefined;
+  const detailPage = !!item || mineru || !!advanced;
+  const heading = aiItem?.[1] ?? advanced?.[1] ?? (mineru ? 'MinerU' : title);
   const scroller = useRef<HTMLDivElement>(null);
   const directory = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -129,7 +139,7 @@ export function useSettingsRoute() {
   }, [location.key, location.hash]);
   const open = (
     category: SettingsCategory,
-    detail?: AiItem | 'mineru',
+    detail?: AiItem | AdvancedItem | 'mineru',
     scene?: 'ocr' | 'translate' | 'title',
   ) => {
     const next = new URLSearchParams({ section: category });
@@ -145,7 +155,7 @@ export function useSettingsRoute() {
   };
   const back = () => {
     if (location.state?.settingsChild) navigate(-1);
-    else navigate(item || mineru ? '/settings?section=' + section : '/settings', { replace: true });
+    else navigate(detailPage ? '/settings?section=' + section : '/settings', { replace: true });
   };
   return {
     section,
@@ -154,16 +164,17 @@ export function useSettingsRoute() {
     scene: item === 'models' ? params.get('scene') : null,
     item,
     mineru,
+    advanced: advanced?.[0],
     scroller,
     directory,
     open,
     back,
     showContent: !!requested,
-    child: !!item || mineru || !!location.state?.chatReturn,
+    child: detailPage || !!location.state?.chatReturn,
     entry: location.key,
     backLabel:
       '返回' +
-      (location.state?.settingsChild ? location.state?.parentTitle : item || mineru ? title : '设置'),
+      (location.state?.settingsChild ? location.state?.parentTitle : detailPage ? title : '设置'),
   };
 }
 type Route = ReturnType<typeof useSettingsRoute>;
@@ -198,6 +209,31 @@ export function SettingsDirectory({ route, archive }: { route: Route; archive: b
         ),
       )}
     </nav>
+  );
+}
+
+export function AdvancedDirectory({ route }: { route: Route }) {
+  return (
+    <div className="anx-panel divide-y divide-[var(--anx-outline-variant)]">
+      {advancedItems.map(([id, label, Icon, hint]) => (
+        <button
+          key={id}
+          type="button"
+          className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[var(--anx-surface)]"
+          aria-label={label}
+          onClick={() => route.open('advanced', id)}
+        >
+          <Icon size={20} className="shrink-0 text-[var(--anx-primary)]" />
+          <span className="min-w-0 flex-1 text-[15px] font-medium">
+            {label}
+            <span className="mt-0.5 block text-[13px] font-normal text-[var(--anx-on-surface-variant)]">
+              {hint}
+            </span>
+          </span>
+          <ChevronRight size={18} className="shrink-0 opacity-60" />
+        </button>
+      ))}
+    </div>
   );
 }
 

@@ -281,21 +281,20 @@ it('restores per-session model and permissions, sending one-off material exactly
       searchNotes: true,
       useSkills: true,
       skillIds: ['wanted'],
-      memoryAgent: 'off',
       webTrail: 'one-search',
       otherBooks: [{ bookKey: book.bookKey, fileSha256: book.fileSha256, title: '另选书' }],
     });
   });
   await send();
   expect(requests[0]).toMatchObject({
-    memoryEnabled: false,
     otherBooks: [book],
   });
   await open('B');
   act(() => root.render(<Chat />));
   expect(model.scope).toBe('notes');
   expect(await model.verify()).toBe(true);
-  expect(permissions.options.memoryAgent).toBe('off');
+  expect(permissions.options).not.toHaveProperty('memoryAgent');
+  expect(requests[0]).not.toHaveProperty('memoryEnabled');
   expect(lastUsed('s', 'answer-1')).toEqual([]);
   expect(usedEdition('s', 'answer-1', 'extra')).toBe(book.fileSha256);
   expect(JSON.stringify(cloud)).not.toMatch(/attached once|one-search|never-copy-me|original answer/);
@@ -420,7 +419,7 @@ it('merges edits to different fields and restores title, suggestions, extraction
   await vi.waitFor(() => expect(preparedSummary(active)).toBeDefined());
   await open('B');
   expect(assistanceOptions()).toMatchObject({ ...title, followUp: 'inline' });
-  expect(memorySettings()).toEqual({ attachAll: false, ...extraction });
+  expect(memorySettings()).toEqual({ attachAll: false, scope: '', ...extraction });
   expect(compressionOptions()).toEqual(policy);
   expect(compressionPaused('other')).toBe(true);
   expect(compressionPaused('s')).toBe(false);
@@ -711,7 +710,7 @@ it('restores @AI favorites across browsers, clears one-turn adjustments and hono
   await open('B');
   act(() => root.render(<Thought />));
   expect(permissions.options).toMatchObject({
-    searchBook: true, searchNotes: false, useSkills: true, grants: [], memoryEnabled: true,
+    searchBook: true, searchNotes: false, useSkills: true, grants: [],
   });
   const click = (name: string) => act(() => host.querySelector<HTMLInputElement>('[aria-label="' + name + '"]')!.click());
   click('搜索笔记');

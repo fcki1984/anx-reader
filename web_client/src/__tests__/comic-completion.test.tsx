@@ -491,6 +491,48 @@ it('changes a strip tile height without changing the anchored original page', as
     await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === '顺时针旋转 90°')!.click());
     expect(tile.style.height).toBe('225px');
     expect(tile.querySelector('img')?.style.transform).toContain('90deg');
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="关闭"]')!.click());
     expect(host.querySelector<HTMLInputElement>('[aria-label="漫画页码进度条"]')?.value).toBe('3');
+  } finally { await close(); }
+});
+
+it('targets the main visible strip scan, keeps the explicit selection across scroll, and keeps the visible midpoint in place', async () => {
+  defaults = { comicDefaultMode: 'strip' };
+  const { host, load, image, close } = await reader(2, 8);
+  try {
+    const viewport = host.querySelector<HTMLElement>('[data-testid="comic-viewport"]')!;
+    const click = async (label: string) => {
+      const match = [...host.querySelectorAll('button')].find(
+        b => b.title === label || b.getAttribute('aria-label') === label || b.textContent === label,
+      );
+      expect(match?.disabled, label).toBe(false);
+      await act(async () => match!.click());
+    };
+    for (const n of [2, 3, 4, 5]) {
+      await load(image(n));
+      const tile = host.querySelector<HTMLElement>(`[data-comic-page="${n}"]`)!;
+      Object.defineProperties(tile, {
+        offsetHeight: { get: () => parseInt(tile.style.height) },
+        offsetTop: { get: () => (n - 2) * 400 },
+      });
+    }
+    viewport.scrollTop = 320;
+    await click('旋转漫画');
+    expect(host.querySelector('header [title="旋转漫画"]')).toBeTruthy();
+    expect(host.querySelector('header [title="漫画翻译"]')).toBeTruthy();
+    expect(host.querySelector('[aria-pressed="true"][aria-label="选择第 3 页原图"]')).toBeTruthy();
+    await click('选择第 4 页原图');
+    await act(async () => {
+      viewport.scrollTop = 560;
+      viewport.dispatchEvent(new Event('scroll'));
+    });
+    expect(host.querySelector('[aria-pressed="true"][aria-label="选择第 4 页原图"]')).toBeTruthy();
+    await click('顺时针旋转 90°');
+    expect(image(3).style.transform).toBe('');
+    expect(image(4).style.transform).toContain('90deg');
+    expect(JSON.parse(cloudState.getItem(libraryStorageKey('comic-display.comic.edition'))!).rotation)
+      .toEqual({ all: 0, pages: { '4': 1 } });
+    expect(host.querySelector('aside [role="status"]')?.textContent).toContain('第 4 页');
+    expect(viewport.scrollTop).toBeCloseTo(481.25);
   } finally { await close(); }
 });

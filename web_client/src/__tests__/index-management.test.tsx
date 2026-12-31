@@ -349,3 +349,66 @@ it('does not rebase a stale edit on another browser’s updated plan', async () 
     close();
   }
 });
+
+it('explains full but unequal coverage, excluded comics and independent PDF checks from the library catalog', async () => {
+  const ready: IndexBook = { ...update, keywords: 'current', semantic: 'current' };
+  const comic: IndexBook = { ...ready, keywords: 'unsupported', semantic: 'unsupported', format: 'cbz' };
+  const books: IndexBook[] = [
+    ...Array.from({ length: 79 }, (_, i) => ({ ...ready, title: '合成书 ' + i, bookKey: 'epub-' + i })),
+    { ...ready, bookKey: 'pdf', format: 'pdf', title: '合成页', gapPages: 45 },
+    { ...ready, bookKey: 'mobi', format: 'mobi', title: '河边的树', semantic: 'unsupported' },
+    ...Array.from({ length: 17 }, (_, i) => ({ ...comic, title: '合成漫画 ' + i, bookKey: 'comic-' + i })),
+  ];
+  const { el, close, click, start, keyword, semantic } = await fixture(manual, { selected: 'e5', books, tasks: [] });
+  try {
+    expect(el.textContent).toContain('关键词 81 / 81 本');
+    expect(el.textContent).toContain('语义 80 / 80 本');
+    expect(el.textContent).toContain('《河边的树》（MOBI）仅计入关键词。语义索引仅支持 EPUB 和 PDF。');
+    expect(el.textContent).toContain('PDF 待核对 45 页');
+    expect(el.textContent).toContain('不代表整本书未建索引');
+    expect(el.textContent).toContain('暂无待处理的索引');
+    const excluded = [...el.querySelectorAll('summary')].find((s) => s.textContent?.includes('17 本 CBZ'))!;
+    expect(excluded.textContent).toContain('不支持正文索引，未计入统计');
+    await click(excluded);
+    expect(excluded.parentElement!.querySelectorAll('li')).toHaveLength(17);
+    expect(excluded.parentElement!.textContent).toContain('《合成漫画 16》（CBZ）');
+    expect(start).not.toHaveBeenCalled();
+    expect(keyword).not.toHaveBeenCalled();
+    expect(semantic).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
+});
+
+it('lists every keyword-only edition, omits unavailable files and keeps pending work selectable', async () => {
+  const base: IndexBook = { ...update, format: 'mobi', semantic: 'unsupported', keywords: 'current' };
+  const books: IndexBook[] = [
+    { ...base, bookKey: 'first', fileSha256: 'aaaaaaaa1111' },
+    { ...base, bookKey: 'second', fileSha256: 'bbbbbbbb2222', keywords: 'missing' },
+    { ...base, bookKey: 'third', title: '海风', format: 'txt', keywords: 'failed' },
+    { ...base, bookKey: 'lost', title: '无原件', keywords: 'unavailable', fileSha256: null },
+    { ...update, bookKey: 'shared', title: '有待处理', keywords: 'current', semantic: 'missing' },
+  ];
+  const { el, close, click, button } = await fixture(manual, { selected: 'e5', books, tasks: [] });
+  try {
+    expect(el.textContent).toContain('关键词 2 / 4 本');
+    expect(el.textContent).toContain('语义 0 / 1 本');
+    expect(el.textContent).toContain('另有 1 本缺原件');
+    const only = [...el.querySelectorAll('summary')].find((s) => s.textContent?.includes('仅计入关键词'))!;
+    expect(only.textContent).toContain('2 本 MOBI、1 本 TXT');
+    await click(only);
+    const list = only.parentElement!;
+    expect(list.querySelectorAll('li')).toHaveLength(3);
+    expect(list.textContent).toContain('《山下 · aaaaaaaa》（MOBI）');
+    expect(list.textContent).toContain('《山下 · bbbbbbbb》（MOBI）');
+    expect(list.textContent).toContain('《海风》（TXT）');
+    expect(list.textContent).not.toMatch(/无原件|有待处理/);
+    expect(button('更新关键词（2）').disabled).toBe(false);
+    expect(button('更新语义（1）').disabled).toBe(false);
+    await click(button('未建'));
+    expect(el.querySelectorAll('article')).toHaveLength(2);
+    expect(only.parentElement!.querySelectorAll('li')).toHaveLength(3);
+  } finally {
+    close();
+  }
+});

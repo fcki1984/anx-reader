@@ -50,9 +50,47 @@ function matches(book: IndexBook, filter: Filter) {
   );
 }
 
+function counted(state?: IndexState) {
+  return !!state && state !== 'unavailable' && state !== 'unsupported';
+}
+
 function summary(books: IndexBook[], kind: IndexKind) {
-  const available = books.filter((b) => b[kind] && !['unavailable', 'unsupported'].includes(b[kind]!));
+  const available = books.filter((b) => counted(b[kind]));
   return `${indexLabels[kind]} ${available.filter((b) => b[kind] === 'current').length} / ${available.length} 本`;
+}
+
+function ScopeNote({
+  books,
+  names,
+  reason,
+}: {
+  books: IndexBook[];
+  names: Map<string, string>;
+  reason: string;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!books.length) return null;
+  const title = (book: IndexBook) => '《' + names.get(book.bookKey) + '》（' + book.format.toUpperCase() + '）';
+  if (books.length === 1) return <p>{title(books[0]) + reason}</p>;
+  const formats = new Map<string, number>();
+  for (const book of books) {
+    const format = book.format.toUpperCase();
+    formats.set(format, (formats.get(format) ?? 0) + 1);
+  }
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer py-1">
+        {[...formats].map(([format, count]) => count + ' 本 ' + format).join('、')} {reason}
+      </summary>
+      {open && (
+        <ul className="max-h-[35dvh] list-disc overflow-y-auto pl-5">
+          {books.map((book) => (
+            <li key={book.bookKey}>{[title(book), book.author].filter(Boolean).join(' · ')}</li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
 }
 
 function explanation(book: IndexBook, kind: IndexKind) {
@@ -103,6 +141,14 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
   const kinds: IndexKind[] = semantic ? ['keywords', 'semantic'] : ['keywords'];
   const missing = books.filter((b) => b.keywords === 'unavailable').length;
   const pages = books.reduce((total, b) => total + (b.gapPages ?? 0), 0);
+  // Compare eligibility, not completion. An outdated or failed book still
+  // belongs to the denominator, and PDF page review is independent of it.
+  const keywordOnly = semantic
+    ? books.filter((book) => counted(book.keywords) && book.semantic === 'unsupported')
+    : [];
+  const unsupported = books.filter(
+    (book) => book.keywords === 'unsupported' && (!semantic || book.semantic === 'unsupported'),
+  );
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
     return books.filter((b) => matches(b, filter) && (b.title + ' ' + b.author).toLowerCase().includes(term));
@@ -152,6 +198,13 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
         {!!missing && <span>另有 {missing} 本缺原件</span>}
         {!!pages && <span>PDF 待核对 {pages} 页</span>}
       </div>
+      {!!(keywordOnly.length || unsupported.length || pages) && (
+        <div className="space-y-1 text-[13px] leading-relaxed text-[var(--anx-on-surface-variant)]">
+          <ScopeNote books={keywordOnly} names={names} reason="仅计入关键词。语义索引仅支持 EPUB 和 PDF。" />
+          <ScopeNote books={unsupported} names={names} reason="不支持正文索引，未计入统计。" />
+          {!!pages && <p>PDF 待核对表示页面文字较少或为空，不代表整本书未建索引。</p>}
+        </div>
+      )}
       {semantic && !modelReady && <p role="alert">当前语义模型不可用或已变更，请在下方核对模型。</p>}
       <div className="flex flex-wrap items-center gap-1">
         {Object.entries(tabs).map(([id, label]) => (

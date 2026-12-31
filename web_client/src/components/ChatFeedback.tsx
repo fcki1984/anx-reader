@@ -1,6 +1,7 @@
 import { imageModelIssue } from '../api/chatDraftParts';
 import type { ChatModel } from '../api/chatModel';
 import { conversationTools, type SearchScope } from '../api/conversationTools';
+import { sameSearchTarget } from '../api/searchEndpoint';
 import type { AiChatMessage, CloudServicesConfig } from '../api/types';
 import { ChatSettingsLink } from './ChatSettingsLink';
 import { ToolSteps } from './ConversationDetails';
@@ -41,7 +42,7 @@ export function ChatFeedback({
   if (model.issue) settings = !model.enabled || model.choices.length ? 'models' : 'providers';
   else if (picture) settings = 'models';
   else if (web)
-    settings = options.webSearch && options.webSearch === config?.search?.baseUrl ? 'webAgent' : 'search';
+    settings = sameSearchTarget(options.webSearch, config?.search?.baseUrl) ? 'webAgent' : 'search';
   else if (typeof tools === 'string') settings = 'bookAgent';
   if (!issue && !error) return null;
   const loading = model.enabled && !config && !model.canRetry;

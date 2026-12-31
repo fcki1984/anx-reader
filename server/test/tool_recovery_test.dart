@@ -12,88 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
-Json _call(String id, String name) => {
-      'call_id': id,
-      'type': 'function_call',
-      'name': name,
-      'arguments': '{}',
-    };
-
-Json _frame(String protocol, List<Json> calls) {
-  switch (protocol) {
-    case 'responses':
-      return {
-        'output': calls.isNotEmpty
-            ? calls
-            : [
-                {
-                  'type': 'message',
-                  'content': [
-                    {'type': 'output_text', 'text': 'done'}
-                  ]
-                }
-              ]
-      };
-    case 'gemini':
-      return {
-        'candidates': [
-          {
-            'content': {
-              'role': 'model',
-              'parts': [
-                if (calls.isEmpty) {'text': 'done'},
-                for (final c in calls)
-                  {
-                    'functionCall': {
-                      'id': c['call_id'],
-                      'name': c['name'],
-                      'args': jsonDecode(c['arguments'])
-                    }
-                  }
-              ]
-            }
-          }
-        ]
-      };
-    case 'anthropic':
-      return {
-        'content': [
-          if (calls.isEmpty) {'type': 'text', 'text': 'done'},
-          for (final c in calls)
-            {
-              'type': 'tool_use',
-              'id': c['call_id'],
-              'name': c['name'],
-              'input': jsonDecode(c['arguments'])
-            }
-        ]
-      };
-    default:
-      return {
-        'choices': [
-          {
-            'message': {
-              'role': 'assistant',
-              if (calls.isEmpty)
-                'content': 'done'
-              else
-                'tool_calls': [
-                  for (final c in calls)
-                    {
-                      'id': c['call_id'],
-                      'type': 'function',
-                      'function': {
-                        'name': c['name'],
-                        'arguments': c['arguments']
-                      }
-                    }
-                ]
-            }
-          }
-        ]
-      };
-  }
-}
+import 'model_frames.dart';
 
 Future<String> _run(String protocol, Map<String, ReaderTool> tools,
     List<List<Json>> frames, List<Json> requests, List<List<Json>> receipts,
@@ -105,7 +24,7 @@ Future<String> _run(String protocol, Map<String, ReaderTool> tools,
   final answer = StringBuffer();
   final client = MockClient((req) async {
     requests.add(jsonDecode(utf8.decode(req.bodyBytes)));
-    return http.Response(jsonEncode(_frame(protocol, frames.removeAt(0))), 200);
+    return http.Response(jsonEncode(modelFrame(protocol, frames.removeAt(0))), 200);
   });
   await streamModel(client,
       provider: {
@@ -133,7 +52,7 @@ void main() {
     test('$protocol distinguishes an empty answer from a malformed envelope',
         () async {
       final empty =
-          jsonEncode(_frame(protocol, [])).replaceFirst('"done"', '""');
+          jsonEncode(modelFrame(protocol, [])).replaceFirst('"done"', '""');
       for (final (body, code) in [(empty, 'empty'), ('{}', 'format')]) {
         final client = MockClient((req) async => http.Response(body, 200));
         await expectLater(
@@ -191,9 +110,9 @@ void main() {
           tools,
           [
             [
-              {..._call('one', 'search_notes'), 'arguments': '{"offset":0}'},
+              {...toolCall('one', 'search_notes'), 'arguments': '{"offset":0}'},
               {
-                ..._call('two', 'search_notes'),
+                ...toolCall('two', 'search_notes'),
                 'arguments': jsonEncode(arguments)
               },
             ],
@@ -246,9 +165,9 @@ void main() {
         }, allowed: ['inspection']),
       };
       List<Json> frame(Object skill) => [
-            _call('clock', 'current_time'),
+            toolCall('clock', 'current_time'),
             {
-              ..._call('skill', 'load_reading_skill'),
+              ...toolCall('skill', 'load_reading_skill'),
               'arguments': jsonEncode({'skill': skill})
             },
           ];
@@ -293,9 +212,9 @@ void main() {
           },
           [
             [
-              _call('one', 'current_time'),
-              _call('two', 'search_web'),
-              _call('three', 'calculator')
+              toolCall('one', 'current_time'),
+              toolCall('two', 'search_web'),
+              toolCall('three', 'calculator')
             ],
             [],
           ],
@@ -339,8 +258,8 @@ void main() {
                 maxUses: 14),
           },
           [
-            [for (var i = 0; i < 11; i++) _call('n$i', 'calculator')],
-            [_call('over1', 'calculator'), _call('over2', 'calculator')],
+            [for (var i = 0; i < 11; i++) toolCall('n$i', 'calculator')],
+            [toolCall('over1', 'calculator'), toolCall('over2', 'calculator')],
             []
           ],
           requests,
@@ -485,7 +404,7 @@ void main() {
       expect(question, startsWith('fixed-pin\n\ncurrent question'));
       expect('fresh-evidence'.allMatches(question), hasLength(1));
       expect(payload['tools'], isNull);
-      return http.Response(jsonEncode(_frame('responses', [])), 200);
+      return http.Response(jsonEncode(modelFrame('responses', [])), 200);
     });
     Future<void> run(String evidence) => streamModel(client,
         provider: {
@@ -558,7 +477,7 @@ void main() {
               'calculator', {}, (_) async => {'result': 42}),
         },
         [
-          [_call('one', 'search_web'), _call('two', 'calculator')],
+          [toolCall('one', 'search_web'), toolCall('two', 'calculator')],
           [],
         ],
         requests,
@@ -584,7 +503,7 @@ void main() {
                   maxUses: 3),
             },
             [
-              [_call('again', 'calculator')]
+              [toolCall('again', 'calculator')]
             ],
             requests,
             receipts,
@@ -598,13 +517,13 @@ void main() {
   test('never dispatch malformed or replayed batches or unadvertised tools',
       () async {
     for (final (second, code) in [
-      (_call('one', 'calculator'), 'tool_id'),
-      (_call('two', 'unknown'), 'tool_denied'),
+      (toolCall('one', 'calculator'), 'tool_id'),
+      (toolCall('two', 'unknown'), 'tool_denied'),
       (
-        {..._call('two', 'calculator'), 'arguments': 'invalid PRIVATE'},
+        {...toolCall('two', 'calculator'), 'arguments': 'invalid PRIVATE'},
         'tool_arguments'
       ),
-      ({..._call('two', 'calculator')}..remove('call_id'), 'tool_id')
+      ({...toolCall('two', 'calculator')}..remove('call_id'), 'tool_id')
     ]) {
       var invoked = false;
       await expectLater(
@@ -614,7 +533,7 @@ void main() {
               return {};
             }, maxUses: 3)
           }, [
-            [_call('one', 'calculator'), second]
+            [toolCall('one', 'calculator'), second]
           ], [], []),
           throwsA(isA<AiFailure>().having((e) => e.code, 'code', code)));
       expect(invoked, isFalse);
@@ -637,8 +556,8 @@ void main() {
           (_) async => fail('dependent read must be skipped')),
     };
     final batch = [
-      _call('one', 'current_book_toc'),
-      {..._call('two', 'read_chapter'), 'arguments': '{"href":"guess"}'}
+      toolCall('one', 'current_book_toc'),
+      {...toolCall('two', 'read_chapter'), 'arguments': '{"href":"guess"}'}
     ];
     await _run('responses', tools, [batch, []], [], receipts,
         onFailure: (name, args, error) => failed.add(name));
@@ -659,7 +578,7 @@ void main() {
         return {};
       }),
     };
-    final batch = [_call('a', 'query_tags'), _call('b', 'apply_book_tags')];
+    final batch = [toolCall('a', 'query_tags'), toolCall('b', 'apply_book_tags')];
     await _run('responses', tools, [batch, []], [], receipts);
     expect(receipts.last.last['status'], 'skipped');
     expect(receipts.last.last['code'], 'tool_dependency');
@@ -711,7 +630,7 @@ void main() {
                   'web', {}, (_) async => throw AiFailure('search_429'))
             },
             [
-              [_call('a', 'search_web')],
+              [toolCall('a', 'search_web')],
               []
             ],
             requests,
@@ -743,6 +662,33 @@ void main() {
     expect(jsonEncode(steps), isNot(contains('PRIVATE')));
   });
 
+  test('Tavily resolves only bare origins and sends once, with no redirects', () async {
+    for (final (base, path) in [
+      ('https://gateway.invalid', '/search'),
+      ('https://gateway.invalid/', '/search'),
+      ('https://gateway.invalid/search', '/search'),
+      ('https://gateway.invalid/v1/custom/', '/v1/custom/'),
+      ('https://gateway.invalid:8443/tavily/search', '/tavily/search'),
+    ]) {
+      var requests = 0;
+      final client = MockClient((req) async {
+        requests++;
+        expect(req.url.origin, Uri.parse(base).origin);
+        expect(req.url.path, path);
+        expect(req.followRedirects, isFalse);
+        expect(req.headers['authorization'], 'Bearer TEST');
+        expect(jsonDecode(req.body), {'query': 'EPUB', 'max_results': 1});
+        return http.Response('{"results":[]}', 200);
+      });
+      await webLookup(client, {'baseUrl': base, 'apiKey': 'TEST'}, 'EPUB',
+          Completer<void>().future, count: 1);
+      expect(requests, 1);
+    }
+    for (final suffix in ['?x=y', '#hash', '/bad path', r'\bad']) {
+      expect(searchEndpoint('https://gateway.invalid$suffix'), isNull);
+    }
+  });
+
   test(
       'web failures are sanitized, statuses and incompatible payloads are distinct',
       () async {
@@ -750,6 +696,9 @@ void main() {
     for (final (status, body, code) in [
       (401, '', 'search_401'),
       (403, 'PRIVATE', 'search_403'),
+      (404, 'PRIVATE', 'search_404'),
+      (405, 'PRIVATE', 'search_405'),
+      (307, 'PRIVATE', 'search_redirect'),
       (429, 'PRIVATE', 'search_429'),
       (503, 'PRIVATE', 'search_5xx'),
       (200, 'PRIVATE', 'search_format'),

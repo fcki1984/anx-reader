@@ -5,12 +5,20 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 export async function checkSearchRetry({ page, read, api, headers, wait, snap, url }) {
-  const posts = [], model = [], search = [];
+  const posts = [], model = [], search = [], probes = [];
   const answer = '重查得到的模拟答复';
   const upstream = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (body.query === 'EPUB') {
+      probes.push({ path: req.url, body, keyed: req.headers.authorization === 'Bearer fixture-only-search-key' });
+      res.writeHead(req.url === '/search' ? 200 : 405, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.url === '/search'
+        ? { results: [{ url: 'https://example.org/epub' }] }
+        : { error: 'PRIVATE-UNFILTERED-RESPONSE' }));
+      return;
+    }
     if (req.url === '/search') {
       search.push(body);
       res.writeHead(search.length === 1 ? 429 : 200, { 'content-type': 'application/json' });
@@ -37,8 +45,38 @@ export async function checkSearchRetry({ page, read, api, headers, wait, snap, u
       ai: { activeProviderId: 'local', providers: [{
         id: 'local', name: '回环测试', model: 'reader', protocol: 'responses', baseUrl: base + '/v1',
       }] },
-      search: { baseUrl: base + '/search', apiKey: 'fixture-only-search-key' },
+      search: { baseUrl: base, apiKey: 'fixture-only-search-key' },
     }, headers);
+    const saved = await read('services/config');
+    await page.goto(url + 'settings');
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('AI 设置').click();
+    await button('联网搜索 · Tavily').click();
+    const address = page.getByLabel('搜索接口地址', { exact: true });
+    await page.getByText('将使用 ' + base + '/search', { exact: true }).waitFor();
+    assert.equal(await address.inputValue(), base);
+    const test = button('测试搜索服务');
+    await test.click();
+    await page.getByText(/已读取 1 条结果（已使用密钥）/).waitFor();
+    await snap('tavily-origin');
+    await address.fill(base + '/search');
+    await test.click();
+    await page.getByText(/已读取 1 条结果（已使用密钥）/).waitFor();
+    await address.fill(base + '/wrong-path');
+    await test.click();
+    await page.getByText(/HTTP 405/).waitFor();
+    await snap('tavily-path');
+    assert.doesNotMatch(await page.locator('body').textContent(), /PRIVATE-UNFILTERED|fixture-only-search-key/);
+    const fixed = { query: 'EPUB', max_results: 1 };
+    assert.deepEqual(probes, [
+      { path: '/search', body: fixed, keyed: true },
+      { path: '/search', body: fixed, keyed: true },
+      { path: '/wrong-path', body: fixed, keyed: false },
+    ]);
+    assert.deepEqual(await read('services/config'), saved);
+    assert.equal(model.length, 0);
+    console.log('PASS saved origin and /search send a single keyed probe each, 405 visible, no draft save or unrelated credentials');
+    await address.fill(base);
     page.on('request', req => {
       if (req.url().endsWith('/api/ai/chat/stream')) posts.push(req.postDataJSON());
     });

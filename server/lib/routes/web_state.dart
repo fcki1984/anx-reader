@@ -115,6 +115,27 @@ class WebStateRoutes {
             if (proposed == null) return _conflict();
           }
         }
+        // A rule or model edit alone cannot extend an existing permission.
+        if (key == 'auto-memory-v1' && proposed != current) {
+          final before = _settings(current), after = _settings(proposed);
+          if (before['scope'] != 'global' && after['scope'] == 'global' &&
+              before['enabled'] == after['enabled'] &&
+              before['attachAll'] == after['attachAll']) {
+            return _conflict();
+          }
+        }
+        // A pre-upgrade tab editing tools must not withdraw a previous
+        // refusal. Only the library setting can supersede that refusal.
+        if (key.startsWith('chat-tools-v1.') &&
+            _settings(current)['memoryAgent'] == 'off' &&
+            _settings(proposed)['memoryAgent'] != 'off') {
+          final global = db.db.select(
+              "SELECT state_value FROM web_state WHERE state_key='auto-memory-v1'")
+              .firstOrNull;
+          if (_settings(global?['state_value'])['scope'] != 'global') {
+            return _conflict();
+          }
+        }
         reply[key] = proposed;
         if (proposed != current) changes[key] = proposed;
       }
@@ -163,6 +184,16 @@ class _Edit {
   final String? previous;
   final String? value;
   final String? session;
+}
+
+Map _settings(String? raw) {
+  if (raw == null) return const {};
+  try {
+    final settings = jsonDecode(raw);
+    return settings is Map ? settings : const {};
+  } on FormatException {
+    return const {};
+  }
 }
 
 const _keys = {

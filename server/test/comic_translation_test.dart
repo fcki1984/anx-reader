@@ -97,19 +97,29 @@ void main() {
           headers: headers, body: jsonEncode({...body, ...edit}));
 
   test(
-      'only selected rotated pixels reach OCR, uncertain boxes retain numbered text',
+      'only selected rotated pixels reach OCR, bubble and lettering positions are independent',
       () async {
     answer = jsonEncode([
       {
         'text': '船来了！',
         'source': '船が来た！',
-        'box': [10, 20, 800, 900]
+        'box': [10, 20, 800, 900],
+        'sourceBox': [25, 30, 500, 300]
       },
       {
         'text': '靠岸',
         'box': [-1, 0, 1000, 1000]
       },
-      {'text': '上岸', 'box': null}
+      {'text': '上岸', 'box': null},
+      {
+        'text': '到了',
+        'box': [100, 100, 900, 200],
+        'sourceBox': [700, 10, 1, 200]
+      },
+      {
+        'text': '等等',
+        'box': [20, 30, 40, 50]
+      }
     ]);
     final translated = await send();
     expect(translated.statusCode, 200, reason: translated.body);
@@ -117,10 +127,19 @@ void main() {
       {
         'text': '船来了！',
         'source': '船が来た！',
-        'box': [.01, .02, .8, .9]
+        'box': [.01, .02, .8, .9],
+        'sourceBox': [.025, .03, .5, .3]
       },
       {'text': '靠岸'},
-      {'text': '上岸'}
+      {'text': '上岸'},
+      {
+        'text': '到了',
+        'box': [.1, .1, .9, .2]
+      },
+      {
+        'text': '等等',
+        'box': [.02, .03, .04, .05]
+      }
     ]);
     final request = requests.single;
     expect(request.toString(), isNot(contains('private-comic')));
@@ -130,6 +149,8 @@ void main() {
     final content = request['messages'].last['content'] as List;
     expect(content, hasLength(2));
     expect(content.first['text'], contains('zh-CN'));
+    expect(content.first['text'], contains('"sourceBox"'));
+    expect(content.first['text'], contains('unframed subtitles'));
     final image = img.decodePng(base64Decode(
         (content.last['image_url']['url'] as String).split(',').last))!;
     expect([image.width, image.height], [200, 120]);

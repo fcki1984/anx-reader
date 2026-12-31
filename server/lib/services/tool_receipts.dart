@@ -50,7 +50,8 @@ final _sensitive = RegExp(
   caseSensitive: false,
 );
 
-String? _short(Object? value, int limit) {
+/// Apply the same redaction to public receipts and transient tool summaries.
+String? safeToolText(Object? value, int limit) {
   if (value is! String || value.isEmpty) return null;
   final text = value
       .replaceAll(RegExp(r'[\x00-\x1f\x7f\s\u202a-\u202e\u2066-\u2069]+'), ' ')
@@ -92,11 +93,11 @@ _Map? _source(String name, Map row, {required bool saved}) {
     return {
       'kind': 'web',
       'url': link.toString(),
-      'title': _short(row['title'], 120) ?? link.host,
+      'title': safeToolText(row['title'], 120) ?? link.host,
     };
   }
   final chapter = name == 'read_chapter' && !saved;
-  final excerpt = _short(row[chapter ? 'content' : 'excerpt'], 200);
+  final excerpt = safeToolText(row[chapter ? 'content' : 'excerpt'], 200);
   if (excerpt == null) return null;
   final kind = name == 'search_notes'
       ? (saved ? row['kind'] : _authors[row['author']])
@@ -107,8 +108,8 @@ _Map? _source(String name, Map row, {required bool saved}) {
   return {
     'kind': kind,
     if (index is int && index > 0 && index <= 999999) 'index': index,
-    if (_short(row['bookTitle'], 100) case final title?) 'bookTitle': title,
-    if (_short(row[chapter ? 'title' : 'chapter'], 100) case final location?)
+    if (safeToolText(row['bookTitle'], 100) case final title?) 'bookTitle': title,
+    if (safeToolText(row[chapter ? 'title' : 'chapter'], 100) case final location?)
       'chapter': location,
     'excerpt': excerpt,
   };
@@ -126,7 +127,7 @@ void _details(_Map step, String name, Map result, {required bool saved}) {
     if (_indexStates.contains(result['indexStatus']))
       step['indexStatus'] = result['indexStatus'];
   }
-  final title = _short(result['bookTitle'], 100);
+  final title = safeToolText(result['bookTitle'], 100);
   if (name != 'search_web' && title != null) {
     step['bookTitle'] = title;
   }

@@ -3,7 +3,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/ai_failure.dart';
 import 'package:anx_cloud_server/services/chat_compaction.dart';
+import 'package:anx_cloud_server/services/cloud_services_config.dart';
+import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
@@ -110,7 +113,8 @@ void main() {
     }, limit: 4096, settings: CompactPlan({'recent': 1}, automatic: true));
     expect(result['throughId'], 'a0');
   });
-  test('memory budget is replaced on revision and does not enter the summary', () async {
+  test('memory budget is replaced on revision and does not enter the summary',
+      () async {
     final session = <String, dynamic>{
       'messages': [
         ...turns.take(3),
@@ -126,12 +130,14 @@ void main() {
     };
     var calls = 0;
     Future<Map> compact(int tokens) => compactBranch(session, 3, (batch) async {
-      calls++;
-      expect(batch, contains('archive0'));
-      expect(batch, isNot(contains('memoryInputTokens')));
-      return 'new recap';
-    }, limit: 4096, memoryTokens: tokens,
-        settings: CompactPlan({'recent': 1}, automatic: true));
+          calls++;
+          expect(batch, contains('archive0'));
+          expect(batch, isNot(contains('memoryInputTokens')));
+          return 'new recap';
+        },
+            limit: 4096,
+            memoryTokens: tokens,
+            settings: CompactPlan({'recent': 1}, automatic: true));
     expect((await compact(0))['skipped'], true);
     expect((await compact(3700))['throughId'], 'a0');
     expect(calls, 1);
@@ -378,6 +384,424 @@ void main() {
         reason:
             'evidence retained in the current branch remains part of its next context');
   });
+  group('adaptive budget', () {
+    CompactPlan automatic([Document options = const {}]) =>
+        CompactPlan(options, automatic: true);
+    test(
+        'cold boundary includes equality, respects disable and incompatible old plans',
+        () async {
+      final defaults = automatic();
+      expect([
+        defaults.trigger,
+        defaults.release,
+        defaults.recent,
+        defaults.coldAfter,
+        defaults.coldTrigger
+      ], [
+        90,
+        37.5,
+        6,
+        30,
+        45
+      ]);
+      expect(() => automatic({'coldAfter': -1}), throwsFormatException);
+      expect(() => automatic({'coldAfter': 0.5}), throwsFormatException);
+      expect(automatic({'trigger': 32, 'release': 16}).coldTrigger, 32);
+      expect(automatic({'coldTrigger': 37.5}).coldTrigger, 90);
+      expect(automatic({'coldTrigger': 90}).coldTrigger, 90);
+      expect(automatic({'release': 60}).coldTrigger, 90);
+      Future<Map> run(int input,
+              {bool cold = true, Document plan = const {}}) =>
+          compactBranch({
+            'messages': [
+              ...turns.take(3),
+              {
+                ...turns[3],
+                'content': '答',
+                'usage': {
+                  'firstInputTokens': input,
+                  'lastOutputTokens': 1,
+                  'cacheReadTokens': input,
+                  'inputTokens': 10000,
+                  'lastInputTokens': 8900,
+                  'requests': [
+                    {'request': 1, 'inputTokens': input},
+                    {'request': 2, 'inputTokens': 8900}
+                  ],
+                }
+              }
+            ]
+          }, 3, (data) async => 'ok',
+              cold: cold,
+              limit: 1000,
+              settings: automatic({'recent': 1, ...plan}));
+      expect((await run(448))['skipped'], true);
+      expect((await run(449))['throughId'], 'a0');
+      expect((await run(449, cold: false))['skipped'], true);
+      expect((await run(449, plan: {'coldAfter': 0}))['skipped'], true);
+      expect((await run(449, plan: {'coldTrigger': 37.5}))['skipped'], true);
+      expect((await run(499, plan: {'coldTrigger': 50}))['throughId'], 'a0');
+      expect((await run(899, cold: false))['throughId'], 'a0');
+    });
+
+    test(
+        'cumulative, last-tool or truncated usage cannot trigger cold compression',
+        () async {
+      for (final sample in [
+        {'requestCount': 3},
+        {
+          'requests': [
+            {'request': 2, 'inputTokens': 7500}
+          ]
+        },
+        {
+          'requests': [
+            {'request': 1},
+            {'request': 2, 'inputTokens': 7500}
+          ]
+        },
+        {
+          'requests': [
+            {'request': 1, 'inputTokens': 1100},
+            {'request': 2, 'inputTokens': 7500}
+          ]
+        },
+        {
+          'firstInputTokens': 6500,
+          'memoryInputTokens': 2200,
+          'transientInputTokens': 1800
+        },
+      ]) {
+        final session = {
+          'messages': [
+            ...turns.take(2),
+            {
+              ...turns[2],
+              'images': [
+                {'data': 'private'}
+              ]
+            },
+            {
+              ...turns[3],
+              'usage': {
+                'inputTokens': 32000,
+                'lastInputTokens': 7500,
+                'cacheReadTokens': 6400,
+                ...sample,
+              }
+            }
+          ]
+        };
+        final result = await compactBranch(
+            session, 3, (body) async => fail(body),
+            limit: 8000,
+            settings: automatic({'recent': 1}),
+            cold: true,
+            adaptive: true);
+        expect(result, {'skipped': true});
+      }
+    });
+    test(
+        'fixed prompt overhead alone never consumes the only short recent answer',
+        () async {
+      final session = <String, dynamic>{
+        'messages': [
+          ...turns.take(3),
+          {
+            ...turns[3],
+            'usage': {'firstInputTokens': 980, 'historyInputTokens': 52},
+          },
+        ],
+      };
+      final prepared = await compactBranch(session, 3, (body) async {
+        expect(body, isNot(contains('archive1')));
+        return 'first';
+      }, adaptive: true, settings: automatic({'recent': 1}), limit: 1000);
+      expect(prepared['throughId'], 'a0');
+      session['contextSummary'] = {'throughId': 'a0', 'text': 'first'};
+      final followup = await compactBranch(session, 3, (body) async => fail(body),
+          adaptive: true, settings: automatic({'recent': 1}), limit: 1000);
+      expect(followup, {'skipped': true});
+    });
+
+    test(
+        'keeps six recent turns when they fit and relaxes only for the necessary prefix',
+        () async {
+      final session = {
+        'messages': [
+          {'role': 'user', 'id': 'large', 'content': '长' * 950},
+          {'role': 'assistant', 'id': 'largeAnswer', 'content': '开头'},
+          ...turns,
+          {'role': 'user', 'id': 'last', 'content': '最新问题'},
+          {'role': 'assistant', 'id': 'reply', 'content': '最新回答'},
+        ]
+      };
+      final result = await compactBranch(session, 13, (body) async {
+        expect(body, isNot(contains('archive')));
+        return '短摘要';
+      }, limit: 1000, adaptive: true, settings: automatic());
+      expect(result['throughId'], 'largeAnswer');
+      final shorter = {
+        'messages': (session['messages'] as List).take(6).toList()
+      };
+      expect(
+          await compactBranch(shorter, 5, (body) async => fail(body),
+              limit: 1000, settings: automatic()),
+          {'skipped': true});
+      final reduced = await compactBranch(shorter, 5, (body) async {
+        expect(body, isNot(contains('archive')));
+        return '短摘要';
+      }, limit: 1000, adaptive: true, settings: automatic());
+      expect(reduced['throughId'], 'largeAnswer');
+    });
+
+    test(
+        'a single oversized turn fits escaped JSON, preserves Unicode and leaves the pending question alone',
+        () async {
+      final question = '段\n"\\😀\u0000' * 220;
+      final answer = '🌟答\t\r"\\\b' * 360;
+      final prior = '旧摘要"\\\n' * 40;
+      final session = {
+        'contextSummary': {'throughId': 'a0', 'text': prior},
+        'messages': [
+          ...turns.take(2),
+          {
+            'role': 'user',
+            'id': 'long',
+            'content': question,
+            'images': [
+              {'data': 'private image'}
+            ]
+          },
+          {'role': 'assistant', 'id': 'answer', 'content': answer},
+          {'role': 'user', 'id': 'current', 'content': 'do not summarize this'},
+        ]
+      };
+      final raw = jsonEncode(session);
+      final received = {'user': '', 'assistant': ''};
+      final fragments = <Map>[];
+      final result = await compactBranch(session, 4, (data) async {
+        expect(data.length, lessThanOrEqualTo(1024));
+        expect(data, isNot(contains('archive0')));
+        expect(data, isNot(contains('private image')));
+        expect(data, isNot(contains('do not summarize this')));
+        final body = jsonDecode(data);
+        expect(
+            body['prior'], fragments.isEmpty ? prior : '摘要${fragments.length}');
+        fragments.add(body['fragment']);
+        expect(fragments.last['index'], fragments.length);
+        for (final row in body['turns'].single) {
+          final text = row['content'] as String;
+          expect(utf8.decode(utf8.encode(text)), text);
+          if (row['role'] == 'user') expect(row['imageOmitted'], true);
+          received[row['role']] = received[row['role']]! + text;
+        }
+        return '摘要${fragments.length}';
+      }, limit: 1000, adaptive: true, settings: automatic({'material': 1024}));
+      expect(fragments.length, greaterThan(3));
+      expect(fragments.where((f) => f['last'] == true).single, fragments.last);
+      expect(received, {'user': question, 'assistant': answer});
+      expect(
+          result, {'summary': '摘要${fragments.length}', 'throughId': 'answer'});
+      expect(jsonEncode(session), raw);
+    });
+
+    test(
+        'bounded retries shrink the rejected fragment without replaying successful ones',
+        () async {
+      final content = '示' * 3300;
+      final session = {
+        'messages': [
+          {'role': 'user', 'id': 'u', 'content': content},
+          {'role': 'assistant', 'id': 'a', 'content': '答'},
+        ]
+      };
+      int failures = 0, accepted = 0;
+      var received = '';
+      final result = await compactBranch(session, 1, (data) async {
+        if (data.length > 2000 || (accepted == 1 && failures == 1)) {
+          failures++;
+          throw const ModelInputTooLarge();
+        }
+        final body = jsonDecode(data);
+        expect(body['fragment']['index'], ++accepted);
+        for (final row in body['turns'].single) {
+          if (row['role'] == 'user') received += row['content'] as String;
+        }
+        return '简述';
+      }, limit: 1000, adaptive: true, settings: automatic());
+      expect(result['throughId'], 'a');
+      expect(failures, 2);
+      expect(received, content);
+    });
+
+    test(
+        'a failed last fragment never advances past a previous complete checkpoint',
+        () async {
+      final session = {
+        'messages': [
+          ...turns.take(2),
+          {'role': 'user', 'id': 'u', 'content': '字' * 2800},
+          {'role': 'assistant', 'id': 'a', 'content': '结束'},
+        ]
+      };
+      final original = jsonEncode(session);
+      int partialCalls = 0;
+      Future<String> reply(String data) async {
+        final body = jsonDecode(data);
+        if (body['fragment'] == null) return 'first checkpoint';
+        if (body['fragment']['last'] == true)
+          throw const FormatException('last fragment');
+        partialCalls++;
+        return 'temporary';
+      }
+
+      final plan = automatic({'batch': 1, 'material': 1024});
+      final result = await compactBranch(session, 3, reply,
+          limit: 1000, adaptive: true, settings: plan);
+      expect(result,
+          {'summary': 'first checkpoint', 'throughId': 'a0', 'partial': true});
+      expect(partialCalls, greaterThan(0));
+      expect(jsonEncode(session), original);
+      final withSaved = {
+        ...session,
+        'contextSummary': {'throughId': 'a0', 'text': 'existing'}
+      };
+      await expectLater(
+          compactBranch(withSaved, 3, reply,
+              limit: 1000, adaptive: true, settings: plan),
+          throwsFormatException);
+      expect(
+          withSaved['contextSummary'], {'throughId': 'a0', 'text': 'existing'});
+    });
+
+    test(
+        'authorization, cancellation and conflicts always propagate even after a good batch',
+        () async {
+      final session = {
+        'messages': [
+          for (int i = 0; i < 4; i++) ...[
+            {'role': 'user', 'id': 'u$i', 'content': '字' * 1100},
+            {'role': 'assistant', 'id': 'a$i', 'content': '答'},
+          ]
+        ]
+      };
+      for (final error in [
+        const ConversationConflict(),
+        const ServicesChanged(),
+        http.RequestAbortedException(),
+        AiFailure('model_403')
+      ]) {
+        int calls = 0;
+        await expectLater(
+            compactBranch(session, 7, (body) async {
+              if (++calls > 1) throw error;
+              return 'summary';
+            }, limit: 1000, adaptive: true, settings: automatic({'batch': 2})),
+            throwsA(same(error)));
+        expect(calls, 2);
+      }
+    });
+
+    test(
+        'incomplete history has explicit status and cannot become the checkpoint',
+        () async {
+      final session = {
+        'messages': [
+          ...turns.take(2),
+          {...turns[2], 'id': 'unanswered'},
+          ...turns.skip(4).take(1),
+          {...turns[5], 'interruption': 'stopped'},
+          ...turns.skip(6).take(3),
+          {...turns[9], 'interruption': 'interrupted'},
+          {'role': 'user', 'id': 'next', 'content': 'PENDING'},
+        ]
+      };
+      final result = await compactBranch(session, 9, (data) async {
+        final sent = jsonDecode(data)['turns'];
+        expect(sent[1].single['unanswered'], true);
+        expect(sent[2].last['interruption'], 'stopped');
+        expect(data, isNot(contains('PENDING')));
+        expect(data, isNot(contains('archive4')));
+        return 'earlier only';
+      }, pending: 1000, limit: 1000, adaptive: true, settings: automatic());
+      expect(result['throughId'], 'a3');
+      expect(
+          await compactBranch({
+            'messages': [
+              turns[0],
+              {...turns[1], 'interruption': 'stopped'},
+            ]
+          }, 1, (data) async => fail(data),
+              pending: 1000,
+              limit: 1000,
+              adaptive: true,
+              settings: automatic()),
+          {'skipped': true});
+    });
+
+    test(
+        'a large interrupted answer can be covered only through a later complete answer',
+        () async {
+      final session = {
+        'messages': [
+          turns[0],
+          {...turns[1], 'content': '字' * 920, 'interruption': 'stopped'},
+          ...turns.skip(2).take(4),
+        ]
+      };
+      final result = await compactBranch(session, 5, (data) async {
+        final batch = jsonDecode(data)['turns'];
+        expect(batch.first.last['interruption'], 'stopped');
+        expect(batch.last.last['content'], 'archive1');
+        expect(data, isNot(contains('archive2')));
+        return 'stopped then answered';
+      }, limit: 1000, adaptive: true, settings: automatic());
+      expect(result['throughId'], 'a1');
+    });
+
+    test(
+        'new summaries may grow with new material but never exceed everything they replace',
+        () async {
+      final session = {
+        'messages': turns,
+        'contextSummary': {'throughId': 'a0', 'text': 'old'}
+      };
+      final result = await compactBranch(session, 9, (data) async {
+        expect(jsonDecode(data)['prior'], 'old');
+        expect(data, isNot(contains('archive0')));
+        return 'a longer but still compact summary';
+      });
+      expect(result['throughId'], 'a3');
+      await expectLater(compactBranch(session, 9, (data) async => '超长摘要' * 100),
+          throwsFormatException);
+      expect(session['contextSummary'], {'throughId': 'a0', 'text': 'old'});
+    });
+
+    test('an existing summary on a sibling is never reused', () async {
+      final session = {
+        'messages': [
+          ...turns.take(2),
+          {
+            'role': 'assistant',
+            'id': 'sibling',
+            'content': 'secret answer',
+            'parent': 0
+          },
+          {...turns[2], 'parent': 1},
+          turns[3],
+        ],
+        'contextSummary': {'throughId': 'sibling', 'text': 'secret recap'}
+      };
+      final result = await compactBranch(session, 4, (data) async {
+        expect(jsonDecode(data)['prior'], '');
+        expect(data, contains('archive0'));
+        expect(data, isNot(contains('secret')));
+        return 'updated';
+      });
+      expect(result['throughId'], 'a0');
+    });
+  });
   group('loopback compression', () {
     late Directory dir;
     late AnxCloudApp app;
@@ -385,7 +809,8 @@ void main() {
     late Map<String, String> headers;
     final requests = <Map>[];
     late Completer<void> started, release;
-    bool hold = false, fail = false;
+    bool hold = false, fail = false, browserScenario = false;
+    final firstAttempt = <int>{};
     Future<http.Response> call(String path,
         {Object? data, String method = 'POST'}) async {
       final req = http.Request(
@@ -424,6 +849,8 @@ void main() {
 
     setUp(() async {
       requests.clear();
+      firstAttempt.clear();
+      browserScenario = false;
       hold = false;
       fail = false;
       started = Completer<void>();
@@ -447,7 +874,16 @@ void main() {
           started.complete();
           await release.future;
         }
-        if (fail) req.response.statusCode = 500;
+        final chatCount = browserScenario
+            ? requests.where((data) => data['model'] == 'main').length
+            : 0;
+        // Only the first automatic attempt for each of the two test chats
+        // fails. The browser has no request to intercept in managed mode.
+        if (fail ||
+            (browserScenario &&
+                body['model'] == 'compact' &&
+                chatCount % 4 == 1 &&
+                firstAttempt.add(chatCount))) req.response.statusCode = 500;
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({
           'choices': [
@@ -458,7 +894,15 @@ void main() {
               }
             }
           ],
-          'usage': {'prompt_tokens': 3900, 'completion_tokens': 2}
+          'usage': {
+            // The third question deliberately recalls three original
+            // pairs. Include their temporary cost in the upstream sample
+            // so this scenario still tests discarding an unused preview.
+            'prompt_tokens': browserScenario
+                ? (chatCount % 4 == 3 ? 3750 : 3530)
+                : 3900,
+            'completion_tokens': 2
+          }
         }));
         await req.response.close();
       });
@@ -786,6 +1230,7 @@ void main() {
         });
         requests.clear();
         await seed('global');
+        browserScenario = true;
         await seedShelf(app, count: 1);
         await ok('ai/sessions/book', method: 'PUT', data: {
           'bookKey': comicKey(1),
@@ -808,13 +1253,24 @@ void main() {
           'COMPACT_TEST_SESSION': browser.sessionToken,
         });
         print(result.stdout);
+        print('Provider order: ${requests.map((r) => r['model']).join(' ')}');
         expect(result.exitCode, 0, reason: result.stderr.toString());
+        // Per session: answer, failed after-turn summary, preflight retry,
+        // answer without a duplicate summary, recall answer, next preview,
+        // explicit manual rebuild, and finally the post-clear answer.
+        expect(requests.map((b) => b['model']).toList(), [
+          for (int i = 0; i < 2; i++) ...[
+            'main', 'compact', 'compact', 'main',
+            'main', 'compact', 'compact', 'main',
+          ]
+        ]);
         final splitAfter = await snapshot('split');
         expect(splitAfter['leaves'], split['leaves']);
         expect(splitAfter['messages'], split['messages']);
         expect(splitAfter['contextSummary'], isNull);
         final chats = requests.where((b) => b['model'] == 'main').toList();
         expect(chats, hasLength(8));
+        expect(firstAttempt, {1, 5});
         for (final index in [2, 6]) {
           final sent = jsonEncode(chats[index]);
           expect(sent, contains('archive4'));

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:anx_sync_core/chat_transcript.dart';
+import 'package:http/http.dart' as http;
+import 'ai_failure.dart';
+import 'cloud_services_config.dart';
 import 'conversation_codec.dart';
 import 'model_transport.dart';
 
@@ -16,6 +19,7 @@ class CompactPlan {
       batch,
       retries,
       recent,
+      coldAfter,
       output,
       timeout,
       material,
@@ -44,6 +48,14 @@ class CompactPlan {
   late final int batch = _read('batch', 8, 1, 64).toInt();
   late final int retries = _read('retries', 2, 0, 5).toInt();
   late final int recent = _read('recent', automatic ? 6 : 1, 1, 100).toInt();
+  late final int coldAfter = _read('coldAfter', 30, 0, 10080).toInt();
+  num get coldTrigger {
+    // Older plans may put the release or trigger on either side of the
+    // default cold line. They remain valid without an early trigger.
+    final value = values['coldTrigger'] ?? 45;
+    return value is num && release < value && value < trigger ? value : trigger;
+  }
+
   late final int output = _read('output', 8192, 256, 65536).toInt();
   late final int timeout = _read('timeout', 600, 10, 1800).toInt();
   late final int material = _read('material', 60000, 1024, 500000).toInt();
@@ -61,6 +73,7 @@ int? _firstRequestInput(Map usage) {
   if (requests is List && requests.isNotEmpty) {
     final first = requests.first;
     if (first is Map) {
+      if (first['request'] != null && first['request'] != 1) return null;
       final input = first['inputTokens'];
       if (input is int && input > 0) return input;
     }
@@ -68,6 +81,7 @@ int? _firstRequestInput(Map usage) {
   }
   // Strict last-request usage is only a safe first-request sample when there
   // is no multi-request history to suggest that tool calls changed the prompt.
+  if (usage['requestCount'] case int n when n > 1) return null;
   final last = usage['lastInputTokens'];
   return last is int && last > 0 ? last : null;
 }
@@ -107,6 +121,8 @@ int _citationTokens(Document? message, List<Document> messages) {
 Future<Document> compactBranch(
     Document session, int tip, Future<String> Function(String data) summarize,
     {CompactPlan? settings,
+    bool cold = false,
+    bool adaptive = false,
     int limit = 256000,
     int pending = 0,
     int memoryTokens = 0,
@@ -118,8 +134,11 @@ Future<Document> compactBranch(
   if (session['contextSummary']
       case {'throughId': String id, 'text': String text}
       when text.trim().isNotEmpty) {
-    final match =
-        messages.indexWhere((m) => m['role'] == 'assistant' && m['id'] == id);
+    final match = messages.indexWhere((m) =>
+        m['role'] == 'assistant' &&
+        m['id'] == id &&
+        m['interruption'] == null &&
+        (m['content'] as String).trim().isNotEmpty);
     if (match >= 0) {
       prior = text;
       start = match + 1;
@@ -164,7 +183,12 @@ Future<Document> compactBranch(
     final assistantCost = last?['role'] == 'assistant'
         ? (lastMessageTokens > outputTokens ? lastMessageTokens : outputTokens)
         : 0;
-    final promptText = (textWindow - assistantCost - pending).clamp(0, 1 << 30);
+    // A prepared checkpoint may have just replaced most of the history
+    // from this sample. Its removed tokens are not fixed prompt overhead.
+    final sampledText = usage is Map ? usage['historyInputTokens'] : null;
+    final promptText = sampledText is int && sampledText > 0
+        ? sampledText
+        : (textWindow - assistantCost - pending).clamp(0, 1 << 30);
     final transientReported =
         usage is Map ? usage['transientInputTokens'] : null;
     final transientTurn = transientReported is int && transientReported >= 0
@@ -172,41 +196,72 @@ Future<Document> compactBranch(
         : _citationTokens(last, messages);
     // The prior sample can include a different memory inventory. Replace
     // its contribution with the current estimate, even on a cache hit.
-    final previousMemory =
-        usage is Map ? usage['memoryInputTokens'] : null;
-    final transient = _currentImageReserve(messages) + transientTurn +
+    final previousMemory = usage is Map ? usage['memoryInputTokens'] : null;
+    final transient = _currentImageReserve(messages) +
+        transientTurn +
         (previousMemory is int && previousMemory > 0 ? previousMemory : 0);
     reusableOverhead = (firstInput - promptText - transient).clamp(0, 1 << 30);
   }
   // The latest response is part of the stored transcript above. Reserve only
   // the next response's configured output capacity, once, outside that text.
   final measured = textWindow + reusableOverhead + memoryTokens + outputReserve;
-  if (plan.automatic && measured * 100 < limit * plan.trigger)
+  final trigger = cold && plan.coldAfter > 0 ? plan.coldTrigger : plan.trigger;
+  if (plan.automatic && measured * 100 < limit * trigger) {
     return {'skipped': true};
+  }
+
   final groups = <List<Document>>[];
+  final costs = <int>[];
   final boundaries = <String>[];
   for (final m in remaining) {
     if (m['role'] == 'user') {
       groups.add([]);
+      costs.add(0);
       boundaries.add('');
     }
     if (groups.isEmpty) continue;
     groups.last.add({
       'role': m['role'],
       'content': m['content'],
+      if (m['interruption'] != null) 'interruption': m['interruption'],
       if (m['images'] != null || m['missingImage'] == true) 'imageOmitted': true
     });
-    if (m['role'] == 'assistant') boundaries.last = m['id'];
+    costs.last += messageCost(m);
+    if (m['role'] == 'assistant') {
+      boundaries.last = m['interruption'] == null &&
+              (m['content'] as String).trim().isNotEmpty
+          ? m['id'] as String? ?? ''
+          : '';
+    }
   }
-  int retain = plan.automatic ? plan.recent : 1;
-  int end = groups.length - retain;
-  if (plan.automatic && end > 0) {
-    // Work forward only as far as necessary, leaving the most recent exchanges
-    // intact even when the target cannot fit the current question.
-    var cost = measured;
-    var count = 0;
+  for (final group in groups) {
+    if (group.length == 1) group.first['unanswered'] = true;
+  }
+  final flexible = plan.automatic && adaptive;
+  var end = groups.length - (plan.automatic ? plan.recent : 1);
+  if (plan.automatic) {
+    var cost = measured, count = 0;
     while (count < end && cost * 100 > limit * plan.release) {
-      cost -= size(groups[count++]);
+      cost -= costs[count++];
+    }
+    // Preserve the recent window when possible. A few exceptionally long
+    // turns can overflow the window even with all older turns removed.
+    if (flexible) {
+      // A partial answer does not free any tokens until the next complete
+      // answer can anchor its summary. Don't stop inside that gap.
+      while (count > 0 && boundaries[count - 1].isEmpty) {
+        cost += costs[--count];
+      }
+      // When even the fixed prompt already reaches the trigger, dropping
+      // short recent turns can never bring it below that line. In that case
+      // shrink the protected tail only if the hard context limit requires it.
+      final fixed = reusableOverhead + outputReserve + memoryTokens;
+      final protectUntil = fixed * 100 >= limit * trigger ? 100 : trigger;
+      while (count < groups.length && cost * 100 >= limit * protectUntil) {
+        do {
+          cost -= costs[count++];
+        } while (count < groups.length && boundaries[count - 1].isEmpty);
+      }
     }
     end = count;
   }
@@ -217,36 +272,147 @@ Future<Document> compactBranch(
     if (plan.automatic) return {'skipped': true};
     throw const FormatException('No complete turns');
   }
-  Future<void> batch(List<List<Document>> turns, int retries) async {
+
+  // Checkpoint only after a complete answer. A split or interrupted turn
+  // may be part of a later checkpoint, never a frontier on its own.
+  Document? checkpoint;
+  Future<void> batch(int from, int to, int retries) async {
+    final turns = groups.sublist(from, to);
     final body = jsonEncode({'prior': prior, 'turns': turns});
-    if (body.length > plan.material) {
-      if (turns.length == 1) throw const ModelInputTooLarge();
-      final mid = turns.length ~/ 2;
-      await batch(turns.sublist(0, mid), retries);
-      await batch(turns.sublist(mid), retries);
+    final mid = (from + to) ~/ 2;
+    if (body.length > plan.material && turns.length > 1) {
+      await batch(from, mid, retries);
+      await batch(mid, to, retries);
       return;
     }
     try {
-      final result = (await summarize(body)).trim();
-      if (result.isEmpty) throw const FormatException('Empty summary');
-      if (estimateChatTokens(result) > plan.output)
-        throw const ModelInputTooLarge();
-      prior = result;
-    } on ConversationConflict {
-      rethrow;
-    } catch (_) {
-      if (turns.length <= 1 || retries == 0) rethrow;
-      final mid = turns.length ~/ 2;
-      await batch(turns.sublist(0, mid), retries - 1);
-      await batch(turns.sublist(mid), retries - 1);
+      String result;
+      if (body.length > plan.material) {
+        result = await _splitTurn(
+            turns.single, prior, plan, summarize, plan.material, retries);
+      } else {
+        try {
+          result = await summarize(body);
+        } on ModelInputTooLarge {
+          if (turns.length != 1 || retries == 0) rethrow;
+          // The selected summarizer may have a smaller context than the
+          // configured material cap. Only retry the part it rejected.
+          result = await _splitTurn(turns.single, prior, plan, summarize,
+              (body.length + jsonEncode(prior).length) ~/ 2, retries - 1);
+        }
+      }
+      prior = _checkedSummary(result, prior, turns, plan);
+      if (boundaries[to - 1].isNotEmpty) {
+        checkpoint = {'throughId': boundaries[to - 1], 'summary': prior};
+      }
+    } catch (error) {
+      if (_mustStop(error) || turns.length <= 1 || retries == 0) rethrow;
+      await batch(from, mid, retries - 1);
+      await batch(mid, to, retries - 1);
     }
   }
 
-  for (int i = 0; i < end; i += plan.batch) {
-    await batch(
-        groups.sublist(i, (i + plan.batch).clamp(0, end)), plan.retries);
+  try {
+    for (int i = 0; i < end; i += plan.batch) {
+      await batch(i, (i + plan.batch).clamp(0, end), plan.retries);
+    }
+  } catch (error) {
+    if (!flexible || _mustStop(error) || checkpoint == null) rethrow;
+    return {...checkpoint!, 'partial': true};
   }
-  return {'throughId': boundaries[end - 1], 'summary': prior};
+  return checkpoint!;
+}
+
+bool _mustStop(Object error) =>
+    error is ConversationConflict ||
+    error is ServicesChanged ||
+    error is http.RequestAbortedException ||
+    (error is AiFailure &&
+        const {'model_401', 'model_403', 'tool_denied'}.contains(error.code));
+
+String _checkedSummary(
+    String result, String prior, List<List<Document>> turns, CompactPlan plan) {
+  result = result.trim();
+  if (result.isEmpty) throw const FormatException('Empty summary');
+  final tokens = estimateChatTokens(result);
+  if (tokens > plan.output) throw const ModelInputTooLarge();
+  // Compare to everything replaced by this update, never to the prior
+  // summary alone. JSON keys, escaping and fragment markers aren't savings.
+  final replaced = turns.expand((t) => t).fold(estimateChatTokens(prior),
+      (int sum, m) => sum + estimateChatTokens(m['content'] as String));
+  if (tokens > replaced) throw const FormatException('Summary grew');
+  return result;
+}
+
+// Return a UTF-16 boundary that fits the remaining JSON string budget,
+// without cutting surrogate pairs or letting escaped control codes overrun.
+int _prefixEnd(String text, int start, int room) {
+  final it = RuneIterator.at(text, start);
+  int end = start;
+  while (it.moveNext()) {
+    final c = it.current;
+    room -= switch (c) {
+      34 || 92 => 2,
+      < 32 ||
+      >= 0xd800 && <= 0xdfff =>
+        jsonEncode(it.currentAsString).length - 2,
+      > 0xffff => 2,
+      _ => 1,
+    };
+    if (room < 0) break;
+    end += c > 0xffff ? 2 : 1;
+  }
+  return end;
+}
+
+Future<String> _splitTurn(List<Document> turn, String prior, CompactPlan plan,
+    Future<String> Function(String) summarize, int cap, int retries) async {
+  int message = 0, offset = 0, index = 0;
+  while (message < turn.length) {
+    final start = (message, offset);
+    final rows = <Document>[];
+    final fragment = {'index': ++index, 'last': false};
+    final body = {
+      'prior': prior,
+      'turns': [rows],
+      'fragment': fragment
+    };
+    while (message < turn.length) {
+      final row = turn[message];
+      final text = row['content'] as String;
+      rows.add({...row, 'content': ''});
+      final room = cap - jsonEncode(body).length;
+      final end = _prefixEnd(text, offset, room);
+      if (room < 0 || (end == offset && offset < text.length)) {
+        rows.removeLast();
+        break;
+      }
+      rows.last['content'] = text.substring(offset, end);
+      if (end < text.length) {
+        offset = end;
+        break;
+      }
+      message++;
+      offset = 0;
+    }
+    if (rows.isEmpty) throw const ModelInputTooLarge();
+    fragment['last'] = message == turn.length;
+    final data = jsonEncode(body);
+    if (data.length > cap) throw const ModelInputTooLarge();
+    final String result;
+    try {
+      result = await summarize(data);
+    } on ModelInputTooLarge {
+      if (retries == 0) rethrow;
+      retries--;
+      (message, offset) = start;
+      index--;
+      cap = (data.length + jsonEncode(prior).length) ~/ 2;
+      continue;
+    }
+    prior = _checkedSummary(result, prior, [rows], plan);
+  }
+  return prior;
 }
 
 /// Rank only complete pairs covered by this branch's own summary. The JSON

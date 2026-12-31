@@ -13,7 +13,7 @@ export type LocalMemory = {
   automatic?: boolean;
   originals?: { id: string; data: MemoryData; local: LocalMemory; revision?: string }[];
 };
-export const memoryDefaults = { enabled: false, attachAll: false, route: '', rules: '', effort: 'auto' };
+export const memoryDefaults = { enabled: false, attachAll: false, scope: '', route: '', rules: '', effort: 'auto' };
 export const memoryEvent = 'anx:personal-memory';
 export const settingsKey = () => libraryStorageKey('auto-memory-v1');
 
@@ -194,22 +194,17 @@ export function recordLastUse(
 export function memorySettings() {
   return { ...memoryDefaults, ...stored(settingsKey(), memoryDefaults) };
 }
-export function memoryEnabled(override?: string) {
-  const local = memorySettings();
-  return override === 'all' || (override !== 'off' && local.enabled === true && local.attachAll === true);
-}
-
-export function previewMemories(sessionId: string, tip?: number, retryMessageId?: string) {
-  const params = new URLSearchParams();
-  if (sessionId) params.set('sessionId', sessionId);
-  if (sessionId && retryMessageId) params.set('retryMessageId', retryMessageId);
-  else if (sessionId && tip !== undefined) params.set('tip', String(tip));
-  return requestJson<{ items: { id: string; text: string }[] }>(
-    '/api/ai/memory/preview' + (params.size ? '?' + params : ''),
+export function hasLegacyMemoryRefusal() {
+  return cloudState.keys().some((key) =>
+    key.startsWith('["chat-tools-v1.') && inLibrary(key, 'chat-tools-v1.') &&
+    stored<{ memoryAgent?: string }>(key, {}).memoryAgent === 'off',
   );
 }
+export function previewMemories() {
+  return requestJson<{ items: { id: string; text: string }[] }>('/api/ai/memory/preview');
+}
 
-export function saveMemorySettings(values: Omit<typeof memoryDefaults, 'attachAll'> & { attachAll?: boolean }) {
+export function saveMemorySettings(values: Omit<typeof memoryDefaults, 'attachAll' | 'scope'> & { attachAll?: boolean; scope?: string }) {
   write(settingsKey(), values);
 }
 
@@ -217,58 +212,82 @@ export function stopPendingMemory() {
   return requestJson<{ ok: boolean }>('/api/ai/memory/stop', { method: 'POST' });
 }
 
-// An explicit session choice takes priority, including an explicit opt-out.
-// Never serialize the inventory, source metadata, or saved originals.
-export function memoryRequest(override?: string, overrideEffort?: string, defaultRoute?: string | null) {
+// Resolve only after cloud changes have flushed. A prior refusal stays in
+// force until the reader changes and saves the library's memory switch.
+export function memoryRequest(defaultRoute?: string | null, sessionId?: string, extract = true) {
   const local = memorySettings();
-  // Full attachment is independent of the extraction model. A chat's
-  // explicit opt-in uses the extraction route configured in settings.
-  if (override === 'all') override = defaultRoute !== undefined || !local.route ? 'default' : local.route;
-  const follow =
-    override === 'default' ||
-    (!override && local.enabled === true && (defaultRoute !== undefined || local.route === 'default'));
-  const route = follow ? defaultRoute : (override ?? (local.enabled === true ? local.route : ''));
-  if (!route || route === 'off') return { memoryAgent: undefined, memoryTarget: undefined };
+  if (local.enabled !== true) return {};
+  if (sessionId && local.scope !== 'global') {
+    const key = libraryStorageKey('chat-tools-v1.' + sessionId);
+    if (stored<{ memoryAgent?: string }>(key, {}).memoryAgent === 'off') return {};
+  }
+  // Old extraction-only settings do not grant permission to attach the archive.
+  const attachment = local.attachAll === true ? { memoryEnabled: true } : {};
+  const follow = defaultRoute !== undefined || local.route === 'default';
+  const route = follow ? defaultRoute : local.route;
+  if (!extract || !route || route === 'off') return attachment;
   const choice = JSON.parse(route);
   if (!Array.isArray(choice) || choice.length !== 4 || !choice.every((v) => typeof v === 'string' && v))
     throw new Error('自动记忆模型不可用，请重新选择。');
   return {
+    ...attachment,
     memoryAgent: JSON.stringify(choice.slice(0, 2)),
     memoryTarget: JSON.stringify(choice.slice(2)),
     memoryRules: local.rules,
-    ...(follow
-      ? { memoryDefault: true }
-      : { memoryEffort: override && overrideEffort ? overrideEffort : local.effort }),
+    ...(follow ? { memoryDefault: true } : { memoryEffort: local.effort }),
   };
 }
 
 type Report = {
   time?: number;
   status?: string;
+  added?: number;
+  updated?: number;
+  duplicates?: number;
+  protected?: number;
   calls: number;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
 };
-export function memoryReport() {
-  return stored<Report>(reportKey(), { calls: 0 });
+
+function count(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
+
+function resultSummary(report: Report) {
+  const parts: string[] = [];
+  if (count(report.added)) parts.push('新增 ' + report.added + ' 条');
+  if (count(report.updated)) parts.push('更新 ' + report.updated + ' 条');
+  if (count(report.duplicates)) parts.push('跳过 ' + report.duplicates + ' 条重复记忆');
+  if (count(report.protected)) parts.push('有 ' + report.protected + ' 条可能冲突，保留原记忆');
+  return parts.join('、') || report.status || '没有新记忆';
+}
+
+export function memoryReport() {
+  const report = stored<Report>(reportKey(), { calls: 0 });
+  // New cloud reports contain counts. Older clients saved a text status only.
+  return report.time ? { ...report, status: resultSummary(report) } : report;
+}
+
 export function reportMemory(session: string, event: Record<string, unknown>) {
-  const report = memoryReport();
+  // For older servers that deliver the extraction result in the chat stream.
+  // Usage is cumulative, but the result must only describe the latest check.
+  const { calls, inputTokens, outputTokens, cacheReadTokens } = memoryReport();
+  const report: Report = { time: Date.now(), calls, inputTokens, outputTokens, cacheReadTokens };
   const usage = event.usage as Record<string, unknown> | undefined;
   const ids = Array.isArray(event.ids) ? event.ids : [];
-  report.status = event.stopped
-    ? '已停止'
-    : event.invalid
-      ? '提取结果无效'
-      : event.skipped
-        ? '跳过本轮'
-        : event.failed
-          ? '检查失败'
-          : ids.length
-            ? '新增 ' + ids.length + ' 条'
-            : '没有新记忆';
-  report.time = Date.now();
+  const updatedIds = Array.isArray(event.updatedIds) ? event.updatedIds : [];
+  if (event.stopped) report.status = '已停止';
+  else if (event.invalid) report.status = '提取结果无效';
+  else if (event.skipped) report.status = '跳过本轮';
+  else if (event.failed) report.status = '检查失败';
+  else {
+    report.added = count(event.added ?? ids.length) || undefined;
+    report.updated = count(event.updated ?? updatedIds.length) || undefined;
+    report.duplicates = count(event.duplicates) || undefined;
+    report.protected = count(event.protected) || undefined;
+  }
   if (!event.skipped) {
     for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens'] as const) {
       const n = usage?.[field];
@@ -280,9 +299,12 @@ export function reportMemory(session: string, event: Record<string, unknown>) {
   }
   try {
     write(reportKey(), report);
-    for (const id of ids)
-      if (typeof id === 'string' && /^\d+$/.test(id))
-        saveLocalMemory(id, { ...localMemory(id), automatic: true, session, source: '自动记忆' });
+    if (report.status) return;
+    for (const id of [...ids, ...updatedIds]) {
+      if (typeof id !== 'string' || !/^\d+$/.test(id)) continue;
+      const previous = localMemory(id);
+      saveLocalMemory(id, { ...previous, automatic: true, session, source: previous.source || '自动记忆' });
+    }
   } catch {
     /* Optional receipts must not turn a saved answer into an error. */
   }

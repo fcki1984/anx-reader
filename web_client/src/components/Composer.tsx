@@ -1,11 +1,10 @@
-import { ArrowUp, BookOpen, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, ChevronRight, Square, X } from 'lucide-react';
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { OtherBookTools } from './OtherBookTools';
 import { ChatImage, AttachedImage } from './ChatImage';
 import { ChatReferences } from './ChatReferences';
 import { ChatAdd } from './ChatMenu';
 import { MessageInput } from './MessageInput';
-import { ChatMemory } from './MemoryPreview';
 import type { useToolPermissions } from './ToolPermissions';
 import './composer.css';
 
@@ -16,9 +15,6 @@ interface ComposerProps {
   streaming: boolean;
   stop?: () => Promise<void>;
   send: () => void;
-  sessionId: string;
-  tip?: number;
-  revision?: number;
   permissions: ReturnType<typeof useToolPermissions>;
   quote?: string;
   removeQuote: () => void;
@@ -29,6 +25,7 @@ interface ComposerProps {
   imageBusy: boolean;
   associated?: boolean;
   bookTitle?: string;
+  openBook?: () => void;
   library?: boolean;
   leaveLibrary?: () => void;
   association: ReactNode;
@@ -44,9 +41,6 @@ export function Composer({
   streaming,
   stop,
   send,
-  sessionId,
-  tip,
-  revision,
   permissions,
   quote,
   removeQuote,
@@ -57,6 +51,7 @@ export function Composer({
   imageBusy,
   associated,
   bookTitle,
+  openBook,
   library = false,
   leaveLibrary,
   association,
@@ -64,6 +59,12 @@ export function Composer({
 }: ComposerProps) {
   const [bookPicker, setBookPicker] = useState<string>();
   const { options, change } = permissions;
+  const bookLabel = (
+    <>
+      <BookOpen size={15} className="shrink-0" aria-hidden="true" />
+      <strong className="truncate">本书《{bookTitle}》</strong>
+    </>
+  );
   const selected = library ? [] : (options.otherBooks ?? []);
   const searching = options.searchBook || options.searchNotes;
   useEffect(() => {
@@ -71,15 +72,6 @@ export function Composer({
   }, [searching, referencesDisabled, refs.scope, bookPicker]);
   return (
     <div className="anx-composer">
-      <div className="anx-composer-memory">
-        <ChatMemory
-          sessionId={revision ? sessionId : ''}
-          tip={tip}
-          revision={revision}
-          permissions={permissions}
-          disabled={referencesDisabled}
-        />
-      </div>
       <ChatReferences
         key={refs.scope}
         refs={refs}
@@ -100,12 +92,17 @@ export function Composer({
               </div>
             ) : (
               <>
-                {bookTitle && (
+                {bookTitle && (openBook ? (
+                  <button type="button" className="anx-composer-book hover:underline"
+                    title={`打开阅读《${bookTitle}》`} onClick={openBook}>
+                    {bookLabel}
+                    <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
+                  </button>
+                ) : (
                   <span className="anx-composer-book" title={bookTitle}>
-                    <BookOpen size={15} className="shrink-0" aria-hidden="true" />
-                    <strong className="truncate">本书《{bookTitle}》</strong>
+                    {bookLabel}
                   </span>
-                )}
+                ))}
                 {selected.map((item) => (
                   <div className="anx-composer-quote" key={item.bookKey}>
                     <span

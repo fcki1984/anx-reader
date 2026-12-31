@@ -4,13 +4,13 @@ import { useAiSettings } from './useAiSettings';
 import type { AiChatMessage } from '../api/types';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { compressionDefaults, compressionOptions, compressionKey, recalledTurns, saveCompression, watchCompression, compressionVersion } from '../api/compaction';
+import { compressionDefaults, compressionOptions, compressionKey, recalledTurns, saveCompression, watchCompression, compressionVersion, type CompressionOptions } from '../api/compaction';
 import { hasTaskDefault, optionalChoices, taskDefault } from '../api/optionalModels';
 
 const fields = [
-  ['trigger', '触发占用（%）', 10, 100],
+  ['trigger', '常规触发占用（%）', 10, 100],
   ['release', '压缩后目标（%）', 5, 95],
-  ['recent', '至少保留最近轮数', 1, 100],
+  ['recent', '尽量保留最近轮数', 1, 100],
   ['concurrency', '同时后台压缩的会话数', 1, 10],
   ['batch', '每批次轮数', 1, 64],
   ['retries', '缩小批次重试次数', 0, 5],
@@ -18,6 +18,28 @@ const fields = [
   ['output', '摘要输出上限（tokens）', 256, 65536],
   ['timeout', '单次等待（秒）', 10, 1800],
 ] as const;
+export function CompressionGuide({ settings }: { settings: CompressionOptions }) {
+  const { trigger, release, recent, coldAfter = 30, coldTrigger = 45 } = settings;
+  const cold = coldAfter > 0 && release < coldTrigger && coldTrigger < trigger;
+  return (
+    <div className="space-y-1 text-sm leading-relaxed text-[var(--anx-on-surface-variant)]">
+      <p>此设置适用于当前云库。不会删除历史记录，尽量保留最近 {Number.isFinite(recent) ? recent : '…'} 轮原文。</p>
+      <ul className="list-disc space-y-1 pl-5">
+        <li><strong>工具执行中</strong>，上下文占用达到常规阈值（{Number.isFinite(trigger) ? trigger : '…'}%）才在本地归纳已结束的步骤，通常保留最近 2 步。</li>
+        <li><strong>回答结束后</strong>，占用达到常规阈值时，云库会在后台生成摘要，供当前分支的下一问使用。</li>
+        <li>
+          <strong>{coldAfter > 0 ? `闲置 ${coldAfter} 分钟后续聊` : '继续对话时'}</strong>，
+          {cold
+            ? `占用达到 ${coldTrigger}% 就先生成摘要，再回答新问题。`
+            : '仍按常规阈值生成摘要。'}
+          {!cold && coldAfter > 0 && `只有 ${coldTrigger}% 高于压缩后目标且低于常规阈值时，才会提前压缩。`}
+        </li>
+      </ul>
+      <p>生成摘要会额外调用模型，可能产生费用。不会向压缩模型发送过往图片和工具过程。</p>
+    </div>
+  );
+}
+
 export function CompressionSettings({
   embedded = false,
   expanded = false,
@@ -40,9 +62,6 @@ export function CompressionSettings({
         <summary className="cursor-pointer font-semibold">
           {embedded ? '本书库的压缩设置' : '会话压缩'}
         </summary>
-        <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--anx-on-surface-variant)' }}>
-          原文始终保留。自动压缩设置适用于当前云库。回答完成并达到阈值后会额外调用模型，可能产生费用。下一问无需等待，后台繁忙时会在后续轮次再试。已完成的自动摘要保存在云库，供当前分支的下一问使用。不会发送过往图片和工具过程。
-        </p>
         <form
           className="mt-3 grid min-w-0 gap-3 text-sm"
           onChange={() => report('')}
@@ -77,6 +96,7 @@ export function CompressionSettings({
             />
             自动压缩长对话
           </label>
+          <CompressionGuide settings={values} />
           <label className="flex items-center gap-2">
             <input
               type="checkbox"

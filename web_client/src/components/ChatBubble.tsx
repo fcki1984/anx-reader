@@ -1,5 +1,3 @@
-import { useState } from 'react';
-import { MemoryPreview } from './MemoryPreview';
 import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
 import type { AiChatMessage, AiCitation, RequestUsage } from '../api/types';
 import { ChatMenu } from './ChatMenu';
@@ -106,7 +104,6 @@ export function ChatBubble({
   onPick,
   book = false,
   retryable = false,
-  memorySession,
 }: {
   message: AiChatMessage;
   imagePreview?: string;
@@ -118,9 +115,7 @@ export function ChatBubble({
   onPick?: (text: string) => void;
   book?: boolean;
   retryable?: boolean;
-  memorySession?: string;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
   const isUser = message.role === 'user';
   const streaming = message.id === 'streaming';
   return (
@@ -152,7 +147,7 @@ export function ChatBubble({
           )}
         </div>
         <MessageExtras message={message} imagePreview={imagePreview} />
-        {message.memoryCount !== undefined && <small className="block">已附带 {message.memoryCount} 条记忆</small>}
+        {(message.memoryCount ?? 0) > 0 && <small className="block">已附带 {message.memoryCount} 条记忆</small>}
         {extra}
         {message.interruption && (
           <small className="block">
@@ -198,14 +193,10 @@ export function ChatBubble({
         <div className="flex w-9 shrink-0 items-end">
           <ChatMenu
             className={'anx-message-actions' + (message.interruption || retryable ? ' anx-retry' : '')}
-            onOpen={setMenuOpen}
             label={isUser ? '问题操作' : '回答操作'}
             icon={<MoreHorizontal size={19} />}
           >
             {actions}
-            {menuOpen && memorySession && (!isUser || retryable) && (
-              <MemoryPreview sessionId={memorySession} retryMessageId={message.id} />
-            )}
             <Usage message={message} />
           </ChatMenu>
         </div>

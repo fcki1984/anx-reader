@@ -16,7 +16,6 @@ import { ToolSteps } from '../components/ToolSteps';
 import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import { sceneEnabled, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useQueryClient } from '@tanstack/react-query';
-import { MemoryPreview } from '../components/MemoryPreview';
 import { ThoughtTools, useToolPermissions } from '../components/ToolPermissions';
 import { useAnnotationDraft } from './AnnotationDrafts';
 import { useTextDraft } from '../api/useReadingDraft';
@@ -532,7 +531,7 @@ export function ThoughtThreadPanel({
                   )}
                 </div>
 
-                {note.isAiThought && note.memoryCount !== undefined && (
+                {note.isAiThought && (note.memoryCount ?? 0) > 0 && (
                   <small>已附带 {note.memoryCount} 条记忆</small>
                 )}
                 {note.isAiThought && (
@@ -769,7 +768,6 @@ export function ThoughtThreadPanel({
             <div className="mb-2">
               <small>发送后，AI 会看到选文和此处各楼的想法。</small>
               <ThoughtTools permissions={permissions} disabled={busy} />
-              {options.memoryEnabled && <div className="text-xs"><MemoryPreview /></div>}
             </div>
           )}
           {replyTo && (

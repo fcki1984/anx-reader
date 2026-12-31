@@ -408,7 +408,18 @@ export function BookDetail({
           </div>
         )}
         {error && <p ref={errorMessage} role="alert">{error}</p>}
-        <div className="flex flex-wrap items-center gap-2">
+        <footer className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 whitespace-nowrap border-t border-[var(--anx-outline-variant)] pt-3 max-[375px]:[&>*:not(:first-child)]:px-2">
+          {!book.isDeleted && (
+            <button
+              className="mr-auto inline-flex min-h-10 items-center gap-1 text-[13px] text-[var(--anx-error)]"
+              onClick={() => {
+                if (leave()) setDeleting(true);
+              }}
+            >
+              <Trash2 size={16} />
+              移至回收站
+            </button>
+          )}
           {book.hasFile && (
             <a
               href={original}
@@ -458,19 +469,6 @@ export function BookDetail({
               onClick={() => (dirty ? setError('请先保存书籍修改，再另存新版。') : setEdition(true))}
             >
               另存新版
-            </button>
-          )}
-        </div>
-        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--anx-outline-variant)] pt-3">
-          {!book.isDeleted && (
-            <button
-              className="mr-auto inline-flex min-h-10 items-center gap-1 text-[var(--anx-error)]"
-              onClick={() => {
-                if (leave()) setDeleting(true);
-              }}
-            >
-              <Trash2 size={16} />
-              移至回收站
             </button>
           )}
           {readable(book) && (

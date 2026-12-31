@@ -47,27 +47,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
   resetCloudState();
 });
-it('defaults off, binds to the chosen endpoint and respects an explicit opt-out', () => {
+it('defaults off, binds to the chosen endpoint and never enables extraction from a route alone', () => {
   expect(memorySettings()).toEqual(memoryDefaults);
-  expect(memoryRequest().memoryAgent).toBeUndefined();
-  expect(memoryRequest(model.route)).toMatchObject({
+  expect(memoryRequest()).toEqual({});
+  expect(memoryRequest(model.route)).toEqual({});
+  saveMemorySettings(enabled);
+  expect(memoryRequest()).toMatchObject({
     memoryAgent: '["agent","extract"]',
     memoryTarget: '["http://127.0.0.1:1/v1","openai"]',
   });
-  saveMemorySettings(enabled);
   expect(cloudState.getItem(settingsKey())).not.toContain('never-put');
   expect(memoryRequest()).toMatchObject({ memoryRules: enabled.rules, memoryEffort: 'low' });
-  expect(memoryRequest('off').memoryAgent).toBeUndefined();
+  expect(memoryRequest()).not.toHaveProperty('memoryEnabled');
   expect(() => memoryRequest('["agent","extract"]')).toThrow();
   cloudState.setItem(settingsKey(), 'corrupt');
-  expect(memoryRequest().memoryAgent).toBeUndefined();
+  expect(memoryRequest()).toEqual({});
 });
 it('sends only an opt-in flag and never the archive or local sources, skipping extraction for ineligible turns', async () => {
   const bodies = mockStream();
-  saveMemorySettings(enabled);
+  saveMemorySettings({ ...enabled, attachAll: true });
   saveLocalMemory('1', { source: 'private origin' });
   saveLocalMemory('2', { paused: true, source: 'private inactive' });
-  await api.streamAiChat({ ...turn, memoryEnabled: true, selectedText: 'excerpt' }, {});
+  await api.streamAiChat({ ...turn, selectedText: 'excerpt' }, {});
   expect(lastUsed('s')).toEqual([]);
   expect(bodies[0].memoryEnabled).toBe(true);
   expect(bodies[0]).not.toHaveProperty('memory');
@@ -76,7 +77,7 @@ it('sends only an opt-in flag and never the archive or local sources, skipping e
     { selectedText: 'quote' },
     { sendImage: true },
     { retryMessageId: 'reply' },
-    { memoryAgent: 'off' },
+    { pdfImagePage: 1 },
     { thought: { operationId: 'op', cfi: 'loc' } },
     { revision: undefined },
   ])
@@ -116,7 +117,7 @@ it('separates permissions, provenance and usage between libraries and restore ge
   generation = 'one';
   await api.logout();
   await api.me();
-  expect(memorySettings()).toEqual(enabled);
+  expect(memorySettings()).toEqual({ ...memoryDefaults, ...enabled });
   expect(memoryReport()).toMatchObject({ calls: 2, inputTokens: 4 });
   await api.logout();
 });
@@ -194,24 +195,57 @@ it('omits unavailable models and binds the actual per-model protocol without cop
     { ...agent, id: 'missing', available: false },
   ]);
   expect(models).toHaveLength(2);
-  expect(memoryRequest(models[1].route).memoryTarget).toEqual('["http://127.0.0.1:1/v1","responses"]');
+  saveMemorySettings({ ...enabled, route: models[1].route });
+  expect(memoryRequest()).toHaveProperty('memoryTarget', '["http://127.0.0.1:1/v1","responses"]');
   expect(JSON.stringify(models)).not.toContain('private-key');
 });
 
-it('applies effort to the chosen session model only, stripping it from ineligible requests', async () => {
+it('applies extraction effort only from library settings on eligible turns', async () => {
   const bodies = mockStream();
-  saveMemorySettings({ ...enabled, enabled: false });
-  const explicit = { ...turn, memoryAgent: model.route, memoryEffort: 'high' };
-  await api.streamAiChat(explicit, {});
+  saveMemorySettings({ ...enabled, effort: 'high' });
+  await api.streamAiChat(turn, {});
   expect(bodies[0]).toMatchObject({
     memoryAgent: '["agent","extract"]',
     memoryTarget: '["http://127.0.0.1:1/v1","openai"]',
     memoryEffort: 'high',
   });
-  expect(memorySettings()).toEqual({ ...enabled, enabled: false });
-  for (const exception of [{ selectedText: 'excerpt' }, { revision: undefined }, { memoryAgent: 'off' },
-    { sendImage: true }, { retryMessageId: 'old' }, { memoryAgent: undefined }]) {
-    await api.streamAiChat({ ...explicit, ...exception }, {});
+  for (const exception of [{ selectedText: 'excerpt' }, { revision: undefined },
+    { sendImage: true }, { retryMessageId: 'old' }]) {
+    await api.streamAiChat({ ...turn, ...exception }, {});
     expect(JSON.stringify(bodies.at(-1))).not.toContain('memory');
   }
+  saveMemorySettings({ ...enabled, enabled: false });
+  await api.streamAiChat({ ...turn, memoryDefaultRoute: model.route }, {});
+  expect(JSON.stringify(bodies.at(-1))).not.toContain('memory');
+});
+
+it('separates the latest memory result from aggregate usage and preserves source labels on updates', () => {
+  saveLocalMemory('20', { session: 'earlier', automatic: true, source: '原来源' });
+  const usage = { inputTokens: 10, outputTokens: 3, cacheReadTokens: 2 };
+  reportMemory('new', { added: 1, ids: ['10'], updated: 1, updatedIds: ['20'], duplicates: 1, usage });
+  expect(memoryReport()).toMatchObject({
+    added: 1, updated: 1, duplicates: 1, status: '新增 1 条、更新 1 条、跳过 1 条重复记忆',
+  });
+  expect(localMemory('10')).toMatchObject({ automatic: true, session: 'new', source: '自动记忆' });
+  expect(localMemory('20')).toEqual({ automatic: true, session: 'new', source: '原来源' });
+  reportMemory('again', { added: 0, ids: [], updatedIds: ['20'], usage });
+  expect(memoryReport()).toMatchObject({
+    status: '更新 1 条', calls: 2, inputTokens: 20, outputTokens: 6, cacheReadTokens: 4,
+  });
+  expect(memoryReport()).not.toHaveProperty('added');
+  expect(memoryReport()).not.toHaveProperty('duplicates');
+  reportMemory('again', { skipped: true, stopped: true });
+  expect(memoryReport()).toMatchObject({ status: '已停止', calls: 2, inputTokens: 20 });
+  expect(memoryReport()).not.toHaveProperty('updated');
+});
+
+it('explains skipped duplicates and protected records even without additions', () => {
+  reportMemory('s', { duplicates: 2 });
+  expect(memoryReport().status).toBe('跳过 2 条重复记忆');
+  reportMemory('s', { protected: 1, ids: [], added: 0 });
+  expect(memoryReport().status).toBe('有 1 条可能冲突，保留原记忆');
+  reportMemory('s', { failed: true });
+  expect(memoryReport().status).toBe('检查失败');
+  reportMemory('s', { added: 0, updated: 0, ids: [] });
+  expect(memoryReport().status).toBe('没有新记忆');
 });

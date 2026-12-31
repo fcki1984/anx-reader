@@ -15,7 +15,7 @@ import {
   saveCompression,
 } from '../api/compaction';
 import type { AiSession, CloudServicesConfig } from '../api/types';
-import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
+import { canCompress, compressionRoute, compressionSize, firstRequestInput } from '../api/compactionView';
 import { clearBranchSummary, compressBranch, modelContext, visibleMessages } from '../api/context';
 
 const session: AiSession = {
@@ -32,6 +32,18 @@ const session: AiSession = {
   ],
 };
 const settings = { ...compressionDefaults, enabled: true, recent: 1, recall: true };
+it('uses the first context window instead of summing every tool request', () => {
+  const usage = {
+    inputTokens: 11000,
+    requestCount: 2,
+    requests: [{ request: 1, inputTokens: 4300 }, { request: 2, inputTokens: 6700 }],
+  };
+  expect(firstRequestInput(usage)).toBe(4300);
+  expect(firstRequestInput({ ...usage, firstInputTokens: 4200 })).toBe(4200);
+  expect(firstRequestInput({ ...usage, requests: usage.requests.slice(1) })).toBeUndefined();
+  expect(firstRequestInput({ inputTokens: 4300, requestCount: 1 })).toBe(4300);
+  expect(firstRequestInput({ inputTokens: 11000 })).toBeUndefined();
+});
 const receipt = { revision: 42, messageId: 'last', configRevision: 9, recalled: [['question', 'first']] };
 const result = { ok: true, throughId: 'first', summary: 'background summary' };
 afterEach(() => {
@@ -359,4 +371,58 @@ it('shows the scene or explicit compression model and the separate conversation 
   expect(compressionRoute(config, { providerId: 'p', model: 'default' }, select).budget).toBe(8000);
   expect(compressionRoute(config, { providerId: 'missing' }, select).model).toBeUndefined();
   expect(compressionRoute(config, {}, { ...select, target: '["other","openai"]' }).model).toBeUndefined();
+});
+
+it('leaves managed reports to the hub before and after the completion event, including reports without a checkpoint', async () => {
+  saveCompression(settings);
+  const compressor = vi.spyOn(api, 'compressAiContext').mockResolvedValue(result);
+  const key = libraryStorageKey('autoCompact-result-v1.chat');
+  const policyStamp = JSON.parse(cloudState.getItem(libraryStorageKey('autoCompact-v1'))!).stamp;
+  const report = {
+    ...receipt,
+    managed: true,
+    reason: 'after',
+    applied: 'cold',
+    partial: true,
+    toolCompaction: { covered: 6, retained: 2 },
+    sessionStamp: '',
+    policyStamp,
+  };
+  const turn = compressionTurn('chat', {}, 3);
+  cloudState.setItem(key, JSON.stringify(report));
+  turn.done({ ...receipt, managedCompression: true });
+  turn.done(receipt);
+  await Promise.resolve();
+  expect(compressor).not.toHaveBeenCalled();
+  expect(compressionStatus(session, 3).report).toEqual(report);
+  const checkpoint = { throughId: 'first', text: '云端已准备' };
+  cloudState.setItem(key, JSON.stringify({ ...report, checkpoint }));
+  consumePreparedSummary('chat', 42);
+  expect(preparedSummary(session, 3)).toEqual(checkpoint);
+  expect(compressionStatus(session, 4).report).toBeUndefined();
+  expect(compressionStatus({ ...session, revision: 43 }, 3).report).toBeUndefined();
+  const stampKey = libraryStorageKey('autoCompact-session-v1.chat');
+  cloudState.setItem(stampKey, 'active.revised');
+  expect(compressionStatus(session, 3).report).toBeUndefined();
+  expect(preparedSummary(session, 3)).toBeUndefined();
+  cloudState.removeItem(stampKey);
+  expect(preparedSummary(session, 4)).toBeUndefined();
+  expect(preparedSummary({ ...session, revision: 43 }, 3)).toBeUndefined();
+  saveCompression({ ...settings, recent: 3 });
+  expect(preparedSummary(session, 3)).toBeUndefined();
+  expect(compressionStatus(session, 3).report).toBeUndefined();
+});
+
+it('does not resubmit a managed turn or write recall while waiting for the cloud notification', async () => {
+  saveCompression(settings);
+  const fetcher = vi.fn(async () => new Response(
+    'event: done\ndata: ' + JSON.stringify({ ...receipt, managedCompression: true }) + '\n\n',
+  ));
+  vi.stubGlobal('fetch', fetcher);
+  await api.streamAiChat(
+    { sessionId: 'chat', revision: 41, messages: [{ role: 'user', content: 'question' }] },
+    { onDone: vi.fn() },
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(cloudState.getItem(libraryStorageKey('autoCompact-result-v1.chat'))).toBeNull();
 });

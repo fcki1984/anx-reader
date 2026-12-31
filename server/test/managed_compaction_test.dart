@@ -1,0 +1,734 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:anx_cloud_server/server.dart';
+import 'package:http/http.dart' as http;
+import 'package:shelf/shelf_io.dart' as io;
+import 'package:test/test.dart';
+
+void main() {
+  const sid = 'managed-compaction';
+  const policyKey = 'autoCompact-v1';
+  const statusKey = 'autoCompact-session-v1.$sid';
+  const reportKey = 'autoCompact-result-v1.$sid';
+  const summary = 'SYNTHETIC-CHECKPOINT';
+  const answer = 'SYNTHETIC-READING-ANSWER';
+  const currentQuestion = 'CURRENT-QUESTION-928';
+  const marker = 'ORIGINAL-CHAPTER-204';
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4'
+      'z8DwHwAFgAI/ScL6UAAAAABJRU5ErkJggg==';
+  const policy = {
+    'enabled': true,
+    'stamp': 'policy-one',
+    'route': 'default',
+    'target': '',
+    'useConversation': false,
+    'output': 512,
+    'retries': 0,
+    'recent': 1,
+    'trigger': 90,
+    'release': 37.5,
+    'material': 60000,
+  };
+  const timeout = Duration(seconds: 5);
+  late Directory root;
+  late AnxCloudApp app;
+  late HttpServer server, model;
+  late http.Client client;
+  late Map<String, String> headers;
+  late Completer<void> started, release;
+  late List<Map> requests;
+  late int inputTokens;
+  late bool hold, failSummary;
+  Future<Map<String, String>> visit() async {
+    final session = await app.auth
+        .createWebSession(deviceName: 'browser', userAgent: 'test');
+    return {
+      'cookie': 'anx_session=${session.sessionToken}',
+      'x-anx-device': session.deviceId,
+      'x-anx-client': 'web',
+      'x-anx-library': app.db.libraryId,
+      'x-anx-generation': app.db.generation,
+      'content-type': 'application/json',
+    };
+  }
+
+  Future<http.StreamedResponse> open(String method, String path,
+      [Object? data]) {
+    final request = http.Request(
+        method, Uri.parse('http://127.0.0.1:${server.port}/api/$path'))
+      ..headers.addAll(headers);
+    if (data != null) request.body = jsonEncode(data);
+    return client.send(request);
+  }
+
+  Future<String> call(String method, String path, [Object? data]) async {
+    final res = await http.Response.fromStream(await open(method, path, data));
+    final body = utf8.decode(res.bodyBytes);
+    expect(res.statusCode, 200, reason: body);
+    return body;
+  }
+
+  Future<Map> json(String method, String path, [Object? data]) async =>
+      jsonDecode(await call(method, path, data));
+  Future<Map> session() async =>
+      (await json('GET', 'ai/sessions'))['sessions'].single;
+  Future<Map> receipt(String submission) async =>
+      (await json('GET', 'ai/turns?submissionId=$submission'))['turns'].single;
+  Future<Map> state() async => (await json('GET', 'web/state'))['entries'];
+  Future<Map> report() async {
+    for (var i = 0; i < 200; i++) {
+      final value = (await state())[reportKey];
+      if (value != null) return jsonDecode(value);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+    }
+    fail('Background maintenance did not publish a result for $sid');
+  }
+
+  Future<void> put(String key, Object value) async {
+    final previous = (await state())[key];
+    await json('PATCH', 'web/state', {
+      'updates': [
+        {
+          'key': key,
+          'previous': previous,
+          'value': value is String ? value : jsonEncode(value)
+        }
+      ]
+    });
+  }
+
+  // Set times on the historical answers, not the current edit time. Each
+  // request still uses the real Web cookie and the current library revision.
+  Future<Map> seed({bool cold = false, int length = 40}) async {
+    final stamp = DateTime.now()
+        .subtract(Duration(minutes: cold ? 45 : 1))
+        .millisecondsSinceEpoch;
+    final saved = await json('PUT', 'ai/sessions/$sid', {
+      'messages': [
+        {
+          'role': 'user',
+          'id': 'old-question',
+          'content': '$marker ${'章' * length}'
+        },
+        {
+          'role': 'assistant',
+          'id': 'old-answer',
+          'content': 'Previous explanation.',
+          'timestampMs': stamp - 1000
+        },
+        {
+          'role': 'user',
+          'id': 'recent-question',
+          'content': 'A recent question'
+        },
+        {
+          'role': 'assistant',
+          'id': 'recent-answer',
+          'content': 'A recent answer',
+          'timestampMs': stamp
+        },
+      ]
+    });
+    expect(saved['session']['messages'].last['timestampMs'], stamp);
+    return saved['session'];
+  }
+
+  Map submission(Map saved,
+      {String id = 'maintenance-submit-01',
+      bool picture = false,
+      bool managed = true,
+      String question = currentQuestion}) {
+    final q = {'role': 'user', 'id': 'question-$id', 'content': question};
+    return {
+      'sessionId': sid,
+      'submissionId': id,
+      'revision': saved['revision'],
+      'sessionWrite': {
+        'id': sid,
+        'revision': saved['revision'],
+        'messages': [
+          ...saved['messages'],
+          {...q, if (picture) 'upload': image}
+        ],
+      },
+      'scope': 'general',
+      'messages': [q],
+      if (managed) 'cloudMaintenance': true,
+      if (picture) ...{
+        'sendImage': true,
+        'selectedText': 'CURRENT-ONLY-PASSAGE'
+      },
+    };
+  }
+
+  Future<Map> ask(Map payload) async {
+    final sse = await call('POST', 'ai/chat/stream', payload).timeout(timeout);
+    expect(sse, contains('event: started'));
+    expect(sse, contains('event: done'),
+        reason: sse.length < 1500 ? sse : sse.substring(sse.length - 1500));
+    return jsonDecode(sse.split('event: done\ndata: ').last.split('\n').first);
+  }
+
+  List models() => requests.map((r) => r['model']).toList();
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('managed-compaction-');
+    app = AnxCloudApp(dataDir: root.path);
+    server = await io.serve(app.buildHandler(), '127.0.0.1', 0);
+    model = await HttpServer.bind('127.0.0.1', 0);
+    client = http.Client();
+    headers = await visit();
+    requests = [];
+    started = Completer<void>();
+    release = Completer<void>();
+    inputTokens = 250;
+    hold = failSummary = false;
+    model.listen((req) async {
+      final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
+      requests.add(body);
+      final compress = body['model'] == 'compact';
+      if (compress) {
+        if (!started.isCompleted) started.complete();
+        if (hold) await release.future;
+      }
+      req.response.headers.contentType = ContentType.json;
+      if (compress && failSummary) {
+        req.response.statusCode = 503;
+        req.response.write('{"error":"private upstream text"}');
+      } else {
+        req.response.write(jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'role': 'assistant',
+                'content': compress ? summary : answer
+              }
+            }
+          ],
+          'usage': {
+            'prompt_tokens': compress ? 120 : inputTokens,
+            'completion_tokens': 11
+          },
+        }));
+      }
+      await req.response.close();
+    });
+    await json('PUT', 'services/config', {
+      'ai': {
+        'activeProviderId': 'fixture',
+        'providers': [
+          {
+            'id': 'fixture',
+            'name': 'Local model',
+            'apiKey': 'synthetic',
+            'model': 'reader',
+            'models': ['reader', 'compact'],
+            'protocol': 'openai',
+            'baseUrl': 'http://127.0.0.1:${model.port}/v1',
+            'contextLimit': 16384,
+            'maxTokens': 512,
+          }
+        ],
+        'taskDefaults': {
+          'compression': {'id': 'fixture', 'model': 'compact'}
+        },
+      }
+    });
+    await put(policyKey, policy);
+  });
+  tearDown(() async {
+    if (!release.isCompleted) release.complete();
+    client.close();
+    await server.close(force: true);
+    await app.close();
+    await model.close(force: true);
+    await root.delete(recursive: true);
+  });
+
+  // The manual endpoint shares the session's compressor lock. A successful
+  // probe proves the released background job has drained. It never writes
+  // a summary. This avoids an arbitrary sleep before checking for late writes.
+  Future<void> waitForIdle() async {
+    final current = await session();
+    for (var i = 0; i < 150; i++) {
+      final reply =
+          await http.Response.fromStream(await open('POST', 'ai/compress', {
+        'sessionId': sid,
+        'revision': current['revision'],
+        'tip': current['activeTip'] ?? current['messages'].length - 1,
+        'settings': {...policy, 'template': 'MANUAL_IDLE_PROBE'},
+        'job': 'manual-idle-probe',
+      }));
+      if (reply.statusCode == 409 &&
+          jsonDecode(reply.body)['error'] == 'compression_busy') {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+        continue;
+      }
+      expect(reply.statusCode, 200, reason: reply.body);
+      expect(jsonEncode(requests.last), contains('MANUAL_IDLE_PROBE'));
+      return;
+    }
+    fail('Background compressor did not drain');
+  }
+
+  for (final cold in [false, true]) {
+    test(
+        '${cold ? "cold" : "warm"} Web turn uses the previous answer time and keeps current material private',
+        () async {
+      final old = await seed(cold: cold, length: 8100);
+      final done = await ask(submission(old, picture: true));
+      final row = await receipt('maintenance-submit-01');
+      expect(row['status'], 'done');
+      expect(row['messageId'], done['messageId']);
+      final saved = row['session'];
+      expect(saved['revision'], done['revision']);
+      expect(saved['messages'].last['content'], answer);
+      expect(
+          saved['messages'].first['content'], old['messages'].first['content']);
+      expect(models(), cold ? ['compact', 'reader'] : ['reader']);
+      final main = jsonEncode(requests.last);
+      expect(main, contains(currentQuestion));
+      expect(main, contains('CURRENT-ONLY-PASSAGE'));
+      expect(main, contains(image));
+      if (cold) {
+        final material = jsonEncode(requests.first);
+        expect(material, contains(marker));
+        expect(material, isNot(contains(currentQuestion)));
+        expect(material, isNot(contains('CURRENT-ONLY-PASSAGE')));
+        expect(material, isNot(contains(image)));
+        expect(main, contains(summary));
+        expect(main, isNot(contains(marker)));
+        expect(saved['contextSummary']['throughId'], 'old-answer');
+        expect(saved['contextSummary']['text'], summary);
+        final result = await report();
+        expect(result['managed'], true);
+        expect(result['applied'], 'cold');
+        expect(result['messageId'], done['messageId']);
+        expect(result['revision'], done['revision']);
+      } else {
+        expect(main, contains(marker));
+        expect(main, isNot(contains(summary)));
+        expect(saved['contextSummary'], isNull);
+      }
+    });
+  }
+
+  for (final incomplete in ['unanswered', 'interrupted']) {
+    test('cold history before an $incomplete tail keeps that tail uncompressed',
+        () async {
+      // The interrupted case only reaches the cold threshold if the
+      // retained tail is charged to the budget, without entering the summary.
+      final old = await seed(
+          cold: true, length: incomplete == 'interrupted' ? 2000 : 8100);
+      final previous = (await json('PUT', 'ai/sessions/$sid', {
+        ...old,
+        'messages': [
+          ...old['messages'],
+          {'id': 'pending-user', 'role': 'user', 'content': 'TAIL-QUESTION'},
+          if (incomplete == 'interrupted')
+            {
+              'id': 'stopped-answer',
+              'role': 'assistant',
+              'content': 'TAIL-PARTIAL${'尾' * 6200}',
+              'interruption': 'stopped',
+              'timestampMs': DateTime.now().millisecondsSinceEpoch,
+            }
+        ]
+      }))['session'];
+      await ask(submission(previous));
+      expect(models(), ['compact', 'reader']);
+      expect(jsonEncode(requests.first), contains(marker));
+      expect(jsonEncode(requests.first), isNot(contains('TAIL-')));
+      expect(jsonEncode(requests.first), isNot(contains(currentQuestion)));
+      final main = jsonEncode(requests.last);
+      expect(main, contains(summary));
+      expect(main, contains('TAIL-QUESTION'));
+      if (incomplete == 'interrupted') expect(main, contains('TAIL-PARTIAL'));
+      expect(main, contains(currentQuestion));
+      expect((await session())['contextSummary']['throughId'], 'old-answer');
+      expect((await report())['applied'], 'cold');
+    });
+  }
+
+  test('warm turn above the normal trigger compresses before calling chat',
+      () async {
+    final old = await seed(length: 14900);
+    final done = await ask(submission(old));
+    expect(models(), ['compact', 'reader']);
+    expect(jsonEncode(requests.first), isNot(contains(currentQuestion)));
+    expect(jsonEncode(requests.last), contains(summary));
+    final result = await report();
+    expect(result['applied'], 'before');
+    expect(result['revision'], done['revision']);
+    expect((await session())['contextSummary']['text'], summary);
+  });
+
+  test('selected cold branch excludes a newer sibling and its summary',
+      () async {
+    final old = await seed(cold: true, length: 8100);
+    final edit = (await json('PUT', 'ai/sessions/$sid', {
+      ...old,
+      'editMessageId': 'recent-question',
+      'continueFrom': 3,
+      'messages': [
+        ...old['messages'],
+        {'id': 'other-q', 'role': 'user', 'content': 'SIBLING-QUESTION'}
+      ],
+    }))['session'];
+    final branched = (await json('PUT', 'ai/sessions/$sid', {
+      ...edit,
+      'continueFrom': 4,
+      'messages': [
+        ...edit['messages'],
+        {
+          'id': 'other-a',
+          'role': 'assistant',
+          'content': 'SIBLING-ANSWER',
+          'timestampMs': DateTime.now().millisecondsSinceEpoch,
+        }
+      ],
+      'contextSummary': {'throughId': 'other-a', 'text': 'SIBLING-RECAP'}
+    }))['session'];
+    expect(branched['leaves'], [3, 5]);
+    expect(branched['activeTip'], 5);
+    final payload = submission(branched);
+    payload['sessionWrite']['continueFrom'] = 3;
+    await ask(payload);
+    expect(models(), ['compact', 'reader']);
+    expect(jsonEncode(requests), isNot(contains('SIBLING-')));
+    expect(jsonEncode(requests.first), contains(marker));
+    expect(jsonEncode(requests.last), contains(summary));
+    final saved = await session();
+    expect(saved['messages'][6]['parent'], 3);
+    expect(saved['messages'][5]['content'], 'SIBLING-ANSWER');
+    expect(saved['contextSummary']['throughId'], 'old-answer');
+    expect((await report())['applied'], 'cold');
+  });
+
+  test('invalid policy or a stopped shared task never borrows the chat model',
+      () async {
+    final old = await seed(cold: true, length: 8100);
+    await put(policyKey, {...policy, 'trigger': 12, 'release': 45});
+    await ask(submission(old));
+    expect(models(), ['reader']);
+    final next = await session();
+    await put(policyKey,
+        {...policy, 'stamp': 'policy-two', 'trigger': 20, 'release': 10});
+    await json('PUT', 'services/config', {
+      'ai': {
+        'taskDefaults': {'compression': null}
+      }
+    });
+    await ask(submission(next, id: 'shared-task-stopped'));
+    expect(models(), ['reader', 'reader']);
+    expect((await session())['contextSummary'], isNull);
+  });
+
+  test('a failed cold summary leaves raw history available to chat', () async {
+    failSummary = true;
+    final old = await seed(cold: true, length: 8100);
+    final done = await ask(submission(old));
+    expect(models(), ['compact', 'reader']);
+    expect(jsonEncode(requests.last), contains(marker));
+    expect(jsonEncode(requests.last), isNot(contains('private upstream text')));
+    final saved = await session();
+    expect(saved['messages'].last['content'], answer);
+    expect(saved['revision'], done['revision']);
+    expect(saved['contextSummary'], isNull);
+    final result = await report();
+    expect(result['failed'], true);
+    expect(result['checkpoint'], isNull);
+  });
+
+  for (final mode in ['off', 'paused', 'legacy', 'cold-disabled']) {
+    test('$mode does not call the summarizer even for old history', () async {
+      final old = await seed(cold: true, length: 8100);
+      if (mode == 'off') await put(policyKey, {...policy, 'enabled': false});
+      if (mode == 'paused') await put(statusKey, 'paused.toggle.test');
+      if (mode == 'cold-disabled')
+        await put(policyKey, {...policy, 'coldAfter': 0});
+      if (mode != 'cold-disabled') inputTokens = 15300;
+      await ask(submission(old, managed: mode != 'legacy'));
+      expect((await session())['contextSummary'], isNull);
+      expect((await state())[reportKey], isNull);
+      expect(models(), ['reader']);
+      expect(jsonEncode(requests.single), contains(marker));
+    });
+  }
+  test(
+      'a held after-turn summary cannot delay done, replay or a second browser',
+      () async {
+    hold = true;
+    inputTokens = 15300;
+    final old = await seed();
+    await put(statusKey, 'active.toggle.first');
+    final payload = submission(old);
+    final done = await ask(payload);
+    expect(done['managedCompression'], true);
+    await started.future.timeout(timeout);
+    expect(models(), ['reader', 'compact']);
+    expect(jsonEncode(requests.last), contains(marker));
+    expect(release.isCompleted, false);
+    final saved = await session();
+    expect(saved['messages'].last['id'], done['messageId']);
+    expect(saved['messages'].last['content'], answer);
+    expect(saved['revision'], done['revision']);
+    expect(saved['contextSummary'], isNull);
+    final replay =
+        await call('POST', 'ai/chat/stream', payload).timeout(timeout);
+    expect(replay, contains('"status":"done"'));
+    expect(models(), ['reader', 'compact']);
+    headers = await visit();
+    final cursor = (await json('GET', 'web/state'))['revision'];
+    release.complete();
+    final result = await report();
+    expect(result['managed'], true);
+    expect(result['reason'], 'after');
+    expect(result['policyStamp'], 'policy-one');
+    expect(result['sessionStamp'], 'active.toggle.first');
+    expect(result['revision'], done['revision']);
+    expect(result['messageId'], done['messageId']);
+    expect(result['checkpoint']['text'], summary);
+    expect(
+        saved['messages'].any((m) =>
+            m['role'] == 'assistant' &&
+            m['id'] == result['checkpoint']['throughId']),
+        true);
+    final delta = await json('GET', 'web/state?since=$cursor');
+    expect(delta['revision'], greaterThan(cursor));
+    expect(jsonDecode(delta['entries'][reportKey]), result);
+    expect(await session(), saved);
+    expect(models(), ['reader', 'compact']);
+  });
+
+  test('a fresh checkpoint does not turn removed text into fixed overhead',
+      () async {
+    final old = await seed(length: 12000);
+    inputTokens = 14800;
+    await ask(submission(old));
+    final ready = await report();
+    expect(ready['checkpoint']['throughId'], 'old-answer');
+    final saved = await session();
+    expect(models(), ['reader', 'compact']);
+    final payload =
+        submission(saved, id: 'after-long-history', question: 'Continue');
+    payload['sessionWrite']['contextSummary'] = ready['checkpoint'];
+    inputTokens = 3000;
+    await ask(payload);
+    expect(models(), ['reader', 'compact', 'reader']);
+    expect(jsonEncode(requests.last), contains('A recent answer'));
+    expect(jsonEncode(requests.last), contains(summary));
+    expect(jsonEncode(requests.last), isNot(contains(marker)));
+    expect(saved['messages'].last['usage']['historyInputTokens'],
+        inInclusiveRange(12000, 12500));
+  });
+
+  for (final paused in [true, false]) {
+    test(
+        'recall remains visible when automatic summaries are ${paused ? "paused" : "off"}',
+        () async {
+      final old = await seed();
+      await put(policyKey, {...policy, 'enabled': paused, 'recall': true});
+      if (paused) await put(statusKey, 'paused.keep-recall');
+      final payload = submission(old, question: 'Tell me about ORIGINAL');
+      payload['sessionWrite']['contextSummary'] = {
+        'throughId': 'old-answer',
+        'text': summary,
+      };
+      payload['recall'] = {'material': 60000, 'release': 37.5};
+      inputTokens = 15300;
+      final done = await ask(payload);
+      expect(done['recalled'], [
+        ['old-question', 'old-answer']
+      ]);
+      expect((await report())['recalled'], done['recalled']);
+      expect(models(), ['reader']);
+    });
+  }
+
+  test(
+      'another browser can commit a finished checkpoint with its next question',
+      () async {
+    inputTokens = 15300;
+    await ask(submission(await seed()));
+    headers = await visit();
+    final ready = await report();
+    final old = await session();
+    expect(ready['revision'], old['revision']);
+    expect(ready['messageId'], old['messages'].last['id']);
+    expect(old['contextSummary'], isNull);
+    final payload =
+        submission(old, id: 'next-managed-submit', question: 'FOLLOW-UP');
+    payload['sessionWrite']['contextSummary'] = ready['checkpoint'];
+    inputTokens = 250;
+    await ask(payload);
+    expect(models(), ['reader', 'compact', 'reader']);
+    final main = jsonEncode(requests.last);
+    expect(main, contains('FOLLOW-UP'));
+    expect(main, contains(summary));
+    expect(main, isNot(contains(marker)));
+    final saved = await session();
+    expect(saved['contextSummary'], ready['checkpoint']);
+    expect(
+        saved['messages'].first['content'], old['messages'].first['content']);
+    expect(saved['messages'].length, old['messages'].length + 2);
+  });
+
+  test(
+      'pausing cold preparation cancels only compression, keeping the chat usable',
+      () async {
+    hold = true;
+    final old = await seed(cold: true, length: 8100);
+    final pending = ask(submission(old));
+    await started.future.timeout(timeout);
+    headers = await visit();
+    await put(statusKey, 'paused.toggle.peer');
+    release.complete();
+    final done = await pending;
+    expect(models(), ['compact', 'reader']);
+    final main = jsonEncode(requests.last);
+    expect(main, contains(marker));
+    expect(main, isNot(contains(summary)));
+    final saved = await session();
+    expect(saved['revision'], done['revision']);
+    expect(saved['messages'].last['content'], answer);
+    expect(saved['contextSummary'], isNull);
+    expect((await state())[reportKey], isNull);
+  });
+
+  test('after-turn work survives detaching the original event stream',
+      () async {
+    hold = true;
+    inputTokens = 15300;
+    final payload = submission(await seed());
+    final stream = await open('POST', 'ai/chat/stream', payload);
+    expect(stream.statusCode, 200);
+    final first = await stream.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .first;
+    expect(first, 'event: started');
+    await started.future.timeout(timeout);
+    headers = await visit();
+    final row = await receipt(payload['submissionId']);
+    expect(row['status'], 'done');
+    expect(row['session']['messages'].last['content'], answer);
+    release.complete();
+    final result = await report();
+    expect(result['messageId'], row['messageId']);
+    expect(result['checkpoint']['text'], summary);
+    expect(models(), ['reader', 'compact']);
+  });
+
+  test(
+      'a failed after-turn summary publishes a safe failure and leaves the answer intact',
+      () async {
+    inputTokens = 15300;
+    failSummary = true;
+    final done = await ask(submission(await seed()));
+    final result = await report();
+    expect(result['managed'], true);
+    expect(result['failed'], true);
+    expect(result['revision'], done['revision']);
+    expect(result['messageId'], done['messageId']);
+    expect(result['checkpoint'], isNull);
+    expect(jsonEncode(result), isNot(contains('private upstream text')));
+    expect(jsonEncode(result), isNot(contains(marker)));
+    final row = await receipt('maintenance-submit-01');
+    expect(row['status'], 'done');
+    expect(row['session']['messages'].last['content'], answer);
+    expect(row['session']['contextSummary'], isNull);
+    expect(models(), ['reader', 'compact']);
+  });
+
+  test('stop during cold preflight prevents a late summary and chat dispatch',
+      () async {
+    hold = true;
+    final payload = submission(await seed(cold: true, length: 8100));
+    final reply = call('POST', 'ai/chat/stream', payload);
+    await started.future.timeout(timeout);
+    final row = await receipt(payload['submissionId']);
+    expect(row['status'], 'running');
+    expect(row['canStop'], true);
+    await json('POST', 'ai/chat/stop', {'requestId': row['requestId']});
+    final sse = await reply.timeout(timeout);
+    expect(sse, contains('event: stopped'));
+    release.complete();
+    expect(models(), ['compact']);
+    final end = await receipt(payload['submissionId']);
+    expect(end['status'], 'stopped');
+    expect(end['session']['messages'].last['content'], currentQuestion);
+    expect(end['session']['contextSummary'], isNull);
+    expect((await state())[reportKey], isNull);
+  });
+
+  for (final change in [
+    'off',
+    'pause',
+    'clear',
+    'manual',
+    'branch',
+    'logout',
+    'config'
+  ]) {
+    test(
+        '$change during a late after-turn request prevents stale checkpoint publication',
+        () async {
+      hold = true;
+      inputTokens = 15300;
+      final done = await ask(submission(await seed()));
+      await started.future.timeout(timeout);
+      expect(models(), ['reader', 'compact']);
+      if (change == 'logout') await json('POST', 'auth/logout');
+      headers = await visit();
+      final saved = await session();
+      expect(saved['revision'], done['revision']);
+      switch (change) {
+        case 'config':
+          await json('PUT', 'services/config', {
+            'ai': {'rpm': 50}
+          });
+        case 'off':
+          await put(
+              policyKey, {...policy, 'stamp': 'policy-two', 'enabled': false});
+        case 'pause':
+          await put(statusKey, 'paused.toggle.second');
+        case 'clear':
+          await put(statusKey, 'active.clear.second');
+        case 'manual':
+          await json('PUT', 'ai/sessions/$sid', {
+            ...saved,
+            'contextSummary': {
+              'throughId': 'old-answer',
+              'text': 'reader summary'
+            }
+          });
+        case 'branch':
+          final edited = await json('PUT', 'ai/sessions/$sid', {
+            ...saved,
+            'editMessageId': 'recent-question',
+            'continueFrom': saved['messages'].length - 1,
+            'messages': [
+              ...saved['messages'],
+              {'role': 'user', 'id': 'branch-question', 'content': 'New branch'}
+            ]
+          });
+          expect(edited['session']['leaves'], hasLength(2));
+          expect(edited['session']['activeTip'], saved['messages'].length);
+      }
+      final before = await session();
+      final previousReport = (await state())[reportKey];
+      release.complete();
+      await waitForIdle();
+      expect(await session(), before);
+      expect((await state())[reportKey], previousReport);
+      expect(
+          before['messages'].any(
+              (m) => m['id'] == done['messageId'] && m['content'] == answer),
+          true);
+      expect(models(), ['reader', 'compact', 'compact']);
+    });
+  }
+}

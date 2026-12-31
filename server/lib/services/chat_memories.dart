@@ -11,46 +11,50 @@ class MemoryAccess {
   MemoryAccess(this.db, this.session);
   final CloudDatabase db;
   final String? session;
-  String? _sessionChange;
-  String? _extractionSettings;
+  int? _settingsRevision;
 
-  Map _read(String key) {
-    final row = db.db.select(
-        'SELECT state_value FROM web_state WHERE state_key=?',
-        [key]).firstOrNull;
-    if (row == null) return const {};
-    final value = jsonDecode(row['state_value'] as String);
+  Map _settings(Object? raw) {
+    if (raw == null) return const {};
+    final value = jsonDecode(raw as String);
     if (value is! Map) throw const FormatException();
     return value;
   }
 
-  bool allowed({required bool attach, String? webExtractionRules}) {
+  bool allowed({
+    required bool attach,
+    String? webExtractionRules,
+    String? webExtractionRoute,
+  }) {
     try {
-      final global = _read('auto-memory-v1');
-      final local =
-          session == null ? const {} : _read('chat-tools-v1.$session');
-      final choice = local['memoryAgent'];
-      if (choice == 'off') return false;
-      // Restoring a session choice authorizes a new question, not an
-      // already-running one whose access was revoked in another browser.
-      final changes = local['changes'];
-      final stamp = jsonEncode(changes is Map ? changes['auto_memory'] : null);
-      _sessionChange ??= stamp;
-      if (stamp != _sessionChange) return false;
-      // A rules or extraction-route edit only affects automatic saving.
+      final row = db.db
+          .select(
+              "SELECT state_value,revision FROM web_state WHERE state_key='auto-memory-v1'")
+          .firstOrNull;
+      final global = _settings(row?['state_value']);
+      // Re-enabling after a revocation authorizes new turns only.
+      final revision = row?['revision'] as int? ?? 0;
+      _settingsRevision ??= revision;
+      if (revision != _settingsRevision) return false;
+      // Until the reader explicitly changes the global switch, respect old
+      // refusals. An old single-chat grant can never enable sharing.
+      if (session != null && global['scope'] != 'global') {
+        final local = db.db.select(
+            'SELECT state_value FROM web_state WHERE state_key=?',
+            ['chat-tools-v1.$session']).firstOrNull;
+        if (_settings(local?['state_value'])['memoryAgent'] == 'off')
+          return false;
+      }
       if (webExtractionRules != null) {
         if ((global['rules'] ?? '') != webExtractionRules) return false;
-        final settings = jsonEncode(
-            [global['route'], global['effort'], choice, local['memoryEffort']]);
-        _extractionSettings ??= settings;
-        if (settings != _extractionSettings) return false;
+        if (webExtractionRoute != null &&
+            global['route'] != webExtractionRoute) {
+          return false;
+        }
       }
-      if (choice == 'all') return true;
       if (attach)
         return global['enabled'] == true && global['attachAll'] == true;
       // Preserve explicit extraction requests by older non-Web clients.
-      return choice is String && choice.isNotEmpty ||
-          global['enabled'] == true ||
+      return global['enabled'] == true ||
           (webExtractionRules == null && !global.containsKey('enabled'));
     } on FormatException {
       return false;

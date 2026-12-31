@@ -50,6 +50,7 @@ import type { AiChatMessage, AiCitation, AiSession, AiTurn } from '../api/types'
 
 interface InBookAiPanelProps {
   focusTurn?: AiTurn;
+  initialSession?: string;
   capturePage?: import('./pageCapture').CapturePage;
   format?: string;
   bookKey: string;
@@ -77,6 +78,7 @@ export function InBookAiPanel(props: InBookAiPanelProps) {
 
 function BookConversation({
   focusTurn,
+  initialSession,
   capturePage,
   format,
   bookKey,
@@ -323,7 +325,12 @@ function BookConversation({
     if (!history.data || history.isFetching || history.isError || streaming || compressing || role.pending)
       return;
     if (!sessionId) {
-      switchChat(history.data.sessions.find(s => s.id === focusTurn?.sessionId) ?? resumeChat(bookKey, history.data.sessions));
+      const requested = focusTurn?.sessionId ?? initialSession;
+      const session = requested === undefined
+        ? resumeChat(bookKey, history.data.sessions)
+        : history.data.sessions.find((s) => s.id === requested);
+      switchChat(session);
+      if (requested && !session) setErrorMsg('未找到本书中的对应会话，请到 AI 对话核对。');
       return;
     }
     // Never use another tab's most recent chat for a refresh or a conflict.
@@ -585,7 +592,7 @@ function BookConversation({
             }
           },
           onMemory: (added) => {
-            if (ac.signal.aborted) return;
+            if (ac.signal.aborted || added === 0) return;
             setNotice((s) =>
               [s, added == null ? '自动记忆未完成，回答已保存。' : '已保存 ' + added + ' 条个人记忆。']
                 .filter(Boolean)
@@ -902,7 +909,6 @@ function BookConversation({
                   : (text) => setDraft([draft, text].filter(Boolean).join('\n'))
               }
               versions={branches.picker(m)}
-              memorySession={options.memoryEnabled ? sessionId : undefined}
               retryable={view.retry === m.id}
               extra={
                 m.id !== 'streaming' && (
@@ -1036,10 +1042,7 @@ function BookConversation({
               ? '想问这段话的什么问题？'
               : '输入消息…',
         }}
-        sessionId={sessionId}
         permissions={permissions}
-        tip={tip}
-        revision={current?.revision}
         quote={quote}
         removeQuote={() => parts.update({ quote: undefined })}
         refs={refs}

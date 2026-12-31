@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../db/cloud_database.dart';
+import 'search_endpoint.dart';
 
 /// Bind the requested search tools to the cloud choices for this turn. A
 /// different browser can revoke permission while the model is deciding.
@@ -75,10 +76,10 @@ class SearchPermissions {
           session == null ? const {} : _read('chat-tools-v1.$session');
       if (defaults['allOff'] == true || local['allOff'] == true) return false;
       final endpoint = local['webSearch'];
+      final pinned = endpoint is String && endpoint.isNotEmpty;
       if (webEndpoint != null &&
-          endpoint is String &&
-          endpoint.isNotEmpty &&
-          endpoint != webEndpoint) return false;
+          pinned &&
+          !sameSearchTarget(endpoint, webEndpoint!)) return false;
       for (final id in _ids) {
         if (defaults[id] == false || local[id] == false) return false;
         // A thought grants permission for this invocation only. Older
@@ -88,10 +89,7 @@ class SearchPermissions {
             session != null &&
             local[id] != true &&
             defaults[id] != true &&
-            !(id == 'search_web' &&
-                webEndpoint != null &&
-                endpoint == webEndpoint &&
-                webEndpoint!.isNotEmpty)) return false;
+            !(id == 'search_web' && webEndpoint != null && pinned)) return false;
       }
       final stamp = jsonEncode([
         for (final choice in [defaults, local])

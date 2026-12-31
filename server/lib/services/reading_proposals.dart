@@ -923,12 +923,18 @@ class _Proposal {
     final text = action == 'delete' ? null : _required(args['text'], 500);
     final versions = <String, ThoughtVersions?>{};
     final tags = <String>{};
+    final sources = <(String, String)>{};
     for (final key in ids) {
       final current = _version(kind, key);
       if (current == null) throw _invalid;
       versions[key] = current;
-      tags.addAll(List<String>.from(jsonDecode(current.visible!)['tags']));
+      final record = jsonDecode(current.visible!);
+      tags.addAll(List<String>.from(record['tags']));
+      for (final source in record['sources'] ?? const []) {
+        sources.add((source['sessionId'] as String, source['messageId'] as String));
+      }
     }
+    if (sources.length > 20) throw _invalid;
     // A numeric identity is required by native memory records. Bind the new
     // id to this proposal so a second confirmation cannot create another.
     final target = ids.isEmpty ? _required(draft['memoryId']) : ids.first;
@@ -941,7 +947,15 @@ class _Proposal {
     };
     return reading(kind, title, ids.isEmpty ? '' : '涉及 ${ids.length} 条记忆',
         text ?? '删除所选记忆', versions, {
-      target: text == null ? null : {'text': text, 'tags': tags.toList()},
+      target: text == null ? null : {
+        'text': text,
+        'tags': tags.toList(),
+        if (sources.isNotEmpty)
+          'sources': [
+            for (final (session, message) in sources)
+              {'sessionId': session, 'messageId': message}
+          ]
+      },
       for (final key in ids.skip(1)) key: null
     });
   }

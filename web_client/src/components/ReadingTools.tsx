@@ -2,6 +2,7 @@ import { ChatSettingsLink } from './ChatSettingsLink';
 import { Globe, SlidersHorizontal, Wrench } from 'lucide-react';
 import { ChatMenu } from './ChatMenu';
 import { conversationTools } from '../api/conversationTools';
+import { sameSearchTarget, searchEndpoint } from '../api/searchEndpoint';
 export { conversationTools } from '../api/conversationTools';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -57,15 +58,12 @@ export interface TurnOptions {
   otherBooks?: OtherBook[];
   skillIds?: string[];
   grants?: string[];
-  memoryEnabled?: boolean;
   useSkills?: boolean;
   searchBook?: boolean;
   searchNotes?: boolean;
   webSearch?: string;
   bookTrail?: string;
   webTrail?: string;
-  memoryAgent?: string;
-  memoryEffort?: string;
 }
 
 export function ReadingTools({
@@ -245,10 +243,10 @@ export function ReadingTools({
               {webIssue && <small role="alert">{webIssue}</small>}
               {!providers.data?.search?.baseUrl ? (
                 <ChatSettingsLink item="search">配置联网搜索服务</ChatSettingsLink>
-              ) : webIssue && options.webSearch === providers.data.search.baseUrl ? (
+              ) : webIssue && sameSearchTarget(options.webSearch, providers.data.search.baseUrl) ? (
                 <ChatSettingsLink item="webAgent">设置联网搜索执行方式</ChatSettingsLink>
               ) : (
-                <small className="block break-all">搜索词会发送到 {providers.data.search.baseUrl}</small>
+                <small className="block break-all">搜索词会发送到 {searchEndpoint(providers.data.search.baseUrl)}</small>
               )}
             </>
           )}

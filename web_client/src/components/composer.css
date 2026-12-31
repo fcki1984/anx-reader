@@ -147,7 +147,6 @@
   display: grid;
   grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
   grid-template-areas:
-    'memory memory memory memory memory memory'
     'references references references references references references'
     'input input input input input input'
     'add tools web model parameters send';
@@ -163,10 +162,6 @@
 .anx-composer:focus-within {
   border-color: color-mix(in srgb, var(--anx-primary) 62%, var(--anx-outline-variant));
 }
-.anx-composer-memory {
-  grid-area: memory;
-  min-width: 0;
-}
 .anx-composer-references {
   grid-area: references;
   display: flex;
@@ -181,8 +176,7 @@
 .anx-composer-references > button:has(img) {
   margin-block-start: 4px;
 }
-.anx-composer-references:empty,
-.anx-composer-memory:empty {
+.anx-composer-references:empty {
   display: none;
 }
 .anx-composer-quote {

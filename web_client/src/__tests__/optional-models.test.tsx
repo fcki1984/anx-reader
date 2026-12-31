@@ -231,24 +231,23 @@ it('uses the single shared default only for separately authorized tasks and foll
     const follow = select('智能追问建议');
     expect(follow.value).toBe('');
     expect(select('压缩模型').value).toBe('default');
-    expect(host.textContent).toContain('记忆模型 · 跟随默认 · analysis');
+    expect(host.textContent).toContain('提取模型 · analysis');
     expect(label('开启记忆').querySelector('input')!.checked).toBe(false);
     expect(label('自动压缩长对话').querySelector('input')!.checked).toBe(false);
     await finish();
     expect(writes).toEqual([]);
-    expect(memoryRequest(undefined, undefined, full).memoryAgent).toBeUndefined();
+    expect(memoryRequest(full)).toEqual({});
     await choose(follow, '单独生成 · 跟随默认');
     await act(async () => label('开启记忆').querySelector('input')!.click());
     await save('保存记忆设置');
     await save('保存压缩设置');
-    expect(memorySettings()).toMatchObject({ route: 'default', enabled: true, attachAll: true });
+    expect(memorySettings()).toMatchObject({ route: 'default', enabled: true, attachAll: true, scope: 'global' });
     expect(compressionOptions()).toMatchObject({ route: 'default', enabled: false });
-    expect(memoryRequest(undefined, undefined, full)).toMatchObject({
+    expect(memoryRequest(full)).toMatchObject({
       memoryAgent: pair,
       memoryTarget: address,
       memoryDefault: true,
     });
-    expect(memoryRequest('off', undefined, full).memoryAgent).toBeUndefined();
     await finish();
     expect(writes).toEqual([
       { url: '/api/ai/memory/stop', data: undefined },
@@ -267,7 +266,7 @@ it('uses the single shared default only for separately authorized tasks and foll
       ...config.ai,
       taskDefaults: { followUp: changed, memory: changed, compression: changed },
     });
-    expect(host.textContent).toContain('记忆模型 · 跟随默认 · analysis');
+    expect(host.textContent).toContain('提取模型 · analysis');
     expect(follow.value).toBe('default');
     await finish();
     expect(writes.at(-1)?.data).toMatchObject({
@@ -281,7 +280,7 @@ it('uses the single shared default only for separately authorized tasks and foll
     const before = writes.length;
     await finish();
     expect(writes).toHaveLength(before);
-    expect(memoryRequest(undefined, undefined, null).memoryAgent).toBeUndefined();
+    expect(memoryRequest(null)).not.toHaveProperty('memoryAgent');
     expect(follow.selectedOptions[0].disabled).toBe(true);
     expect(select('压缩模型').selectedOptions[0].disabled).toBe(true);
   } finally {
@@ -320,13 +319,12 @@ it('a saved default supersedes a legacy device choice, never an explicit overrid
   expect(dependentUses('other', 'main', {}, previous, config.ai.taskDefaults)).toEqual([]);
   expect(dependentUses('other', 'main', {}, previous)).toEqual(['自动记忆', '智能追问', '会话压缩']);
   saveMemorySettings({ route: prior, enabled: true, rules: 'example', effort: 'low' });
-  expect(memoryRequest(undefined, undefined, full)).toMatchObject({ memoryAgent: pair, memoryDefault: true });
-  expect(memoryRequest(prior, 'low', full)).toMatchObject({
+  expect(memoryRequest(full)).toMatchObject({ memoryAgent: pair, memoryDefault: true });
+  expect(memoryRequest()).toMatchObject({
     memoryAgent: '["other","chat"]',
     memoryEffort: 'low',
   });
-  expect(memoryRequest('off', undefined, full).memoryAgent).toBeUndefined();
-  expect(memoryRequest(undefined, undefined, null).memoryAgent).toBeUndefined();
+  expect(memoryRequest(null)).not.toHaveProperty('memoryAgent');
   saveCompression({
     ...compressionOptions(),
     route: '["other","chat"]',

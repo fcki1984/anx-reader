@@ -160,6 +160,16 @@ void main() {
     await app.close();
     root.deleteSync(recursive: true);
   });
+  test('a new provider uses 0.8 and editing other fields preserves a saved temperature',
+      () async {
+    await configure(providerData());
+    expect(config.resolveAiProvider()!['temperature'], 0.8);
+    for (final chosen in [0.4, 0.0]) {
+      await configure({...providerData(), 'temperature': chosen});
+      await configure({...providerData(), 'name': 'New label'});
+      expect(config.resolveAiProvider()!['temperature'], chosen);
+    }
+  });
   test(
       'draft tests pin saved keys and route one model without saving or echoing private data',
       () async {

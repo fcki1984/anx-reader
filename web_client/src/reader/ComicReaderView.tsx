@@ -13,6 +13,7 @@ import { useBookPreferences } from './useBookPreferences';
 import { ComicSettings, comicPrefs, type ComicPrefs } from './ComicSettings';
 import { ComicPageImage } from './ComicPageImage';
 import { pageTurns, rotateScan, scanSize, scanTransform, type Scan } from './comicImage';
+import { stripRotationFocus, stripSelection } from './comicStripSelection';
 import { ComicTranslation } from './ComicTranslation';
 import { encodeComicProgress, parseComicProgress } from './locators';
 import { comicPosition, stripAtEnd, type ComicLocation } from './comicPosition';
@@ -122,7 +123,9 @@ function Comic({
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chrome = toolbar !== 'hidden';
   const [drawer, setDrawer] = useState<'settings' | 'thumb' | 'rotate' | 'translate' | null>(null);
-  const [picked, setPicked] = useState(page);
+  const [picked, setPicked] = useState<number>();
+  const [stripChoices, setStripChoices] = useState<number[]>([]);
+  const choosing = strip && drawer === 'rotate';
   const [slider, setSlider] = useState<number | null>(null);
   const [jump, setJump] = useState('');
   const [rawScans, setScans] = useState<Map<number, Scan>>(() => new Map());
@@ -212,7 +215,27 @@ function Comic({
   }
   const visible = spread(page, second, whole);
   const { start, partner, maybePair, paired, side, pages } = visible;
-  const selected = paired && pages.includes(picked) ? picked : page;
+  const selected = picked && (strip || (paired && pages.includes(picked))) ? picked : page;
+  const stripPicker = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = stripPicker.current;
+    const active = row?.querySelector<HTMLElement>('[aria-pressed=true]');
+    if (row && active) row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2;
+  }, [drawer, selected]);
+  function openTool(tool: 'rotate' | 'translate') {
+    if (drawer === tool) return setDrawer(null);
+    if (strip) {
+      const { visible, chosen } = stripSelection(root.current!, picked, choosing);
+      const target = choosing && picked ? picked : chosen ?? page;
+      setPicked(target);
+      if (tool === 'translate') {
+        setStripChoices(visible.includes(target) ? visible : [target, ...visible]);
+      }
+    } else {
+      setPicked(page);
+    }
+    setDrawer(tool);
+  }
   const degrees = 90 * pageTurns(rotation, selected);
   function rotate(turns: number, all = false) {
     const next = { all: rotation?.all ?? 0, pages: { ...rotation?.pages } };
@@ -223,7 +246,7 @@ function Comic({
     } else if (turns === next.all) delete next.pages[selected];
     else next.pages[selected] = turns;
     setDisplay({ rotation: next.all || Object.keys(next.pages).length ? next : undefined });
-    zoomFocus.current = undefined;
+    zoomFocus.current = strip ? stripRotationFocus(root.current!, selected) : undefined;
     setWhole(false);
     if (!strip) setLoc({ page: selected, fraction: 0, second: false });
   }
@@ -297,6 +320,7 @@ function Comic({
     setSolo(skipPair ? location.page : undefined);
     setWhole(false);
     setLoc(location);
+    setPicked(undefined);
     setDrawer(null);
   }
   function visit(next: number, offset = 0, back = false, skipPair = false) {
@@ -447,6 +471,7 @@ function Comic({
       if (offset < 0 || offset >= tile.offsetHeight) continue;
       const n = Number(tile.dataset.comicPage);
       if (n !== page || Math.abs(offset - tile.offsetHeight * fraction) > 1) {
+        if (!drawer) setPicked(undefined);
         zoomFocus.current = undefined;
         setLoc({
           page: n,
@@ -555,7 +580,7 @@ function Comic({
         data-comic-page={view === visible ? n : undefined}
         data-comic-preview={view === visible ? undefined : n}
         data-comic-split={side}
-        className="relative shrink-0 overflow-hidden"
+        className={'relative shrink-0 ' + (choosing ? 'overflow-clip [&:not(:has(img))>button]:hidden' : 'overflow-hidden')}
         style={{ width: widthPx, height: heightPx }}
       >
         <ComicPageImage
@@ -580,6 +605,22 @@ function Comic({
             visibility: info && (strip || !held || view !== visible) ? 'visible' : 'hidden',
           }}
         />
+        {choosing && view === visible && info && (
+          <button
+            aria-label={`选择第 ${n} 页原图`}
+            aria-pressed={selected === n}
+            onClick={(event) => {
+              event.stopPropagation();
+              setPicked(n);
+            }}
+            className="absolute inset-0 flex items-start justify-start border-transparent aria-pressed:border-4 aria-pressed:border-amber-400 aria-pressed:shadow-[inset_0_0_0_2px_#432800]"
+          >
+            <span className={'sticky top-14 ml-2 mt-2 rounded-full px-2 py-1 text-xs font-semibold ' +
+              (selected === n ? 'bg-amber-400 text-black' : 'bg-black/70 text-white')}>
+              {selected === n && '✓ '}第 {n} 页
+            </span>
+          </button>
+        )}
       </div>
     );
   }
@@ -635,25 +676,6 @@ function Comic({
             </button>
           )}
           <button
-            title="缩小"
-            className={button}
-            disabled={zoom <= 0.25}
-            onClick={() => adjustZoom(zoom - 0.25)}
-          >
-            <ZoomOut size={17} />
-          </button>
-          <button title="恢复原始大小" className="h-9 shrink-0 text-xs tabular-nums" onClick={() => adjustZoom(1)}>
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            title="放大"
-            className={button}
-            disabled={zoom >= 5}
-            onClick={() => adjustZoom(zoom + 0.25)}
-          >
-            <ZoomIn size={17} />
-          </button>
-          <button
             className={button}
             title="页面缩略图"
             onClick={() => {
@@ -667,6 +689,19 @@ function Comic({
           <button className={button} title="漫画阅读设置" onClick={() => setDrawer('settings')}>
             <Settings2 size={18} />
           </button>
+          {(['rotate', 'translate'] as const).map((tool) => (
+            <button
+              key={tool}
+              className={button + ' aria-pressed:bg-[var(--anx-primary-container)]'}
+              aria-pressed={drawer === tool}
+              disabled={!screenReady || !fileSha256}
+              title={tool === 'rotate' ? '旋转漫画' : '漫画翻译'}
+              onClick={() => openTool(tool)}
+            >
+              {tool === 'rotate' ? <RotateCw size={17} /> : <Languages size={17} />}
+              <span className="ml-1 text-xs max-sm:hidden">{tool === 'rotate' ? '旋转' : '翻译'}</span>
+            </button>
+          ))}
         </header>
       )}
       <div
@@ -676,9 +711,9 @@ function Comic({
         style={{
           overflow: offset ? 'hidden' : 'auto',
           overflowAnchor: 'none',
-          touchAction: strip && zoom <= 1 ? 'pan-y' : 'none',
+          touchAction: choosing ? 'pan-x pan-y' : strip && zoom <= 1 ? 'pan-y' : 'none',
         }}
-        onClick={drawer ? () => setDrawer(null) : undefined}
+        onClick={drawer && !choosing ? () => setDrawer(null) : undefined}
         onScroll={strip ? scroll : undefined}
       >
         {(held && !strip ? [held, visible] : [visible]).map((view) => {
@@ -742,20 +777,59 @@ function Comic({
               />
             ))}
       </div>
-      {chrome && (
+      {choosing && (
+        <aside aria-label="旋转选中原图" className={panel + ' z-10 shrink-0 border-t border-[var(--anx-outline-variant)] px-2 py-1'}>
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-x-2">
+            <div className="flex flex-1 items-center gap-2 whitespace-nowrap">
+              <button
+                className="shrink-0 rounded-md bg-black/10"
+                title="定位到选中原图"
+                onClick={() => {
+                  zoomFocus.current = { page: selected, fraction: 0.5, y: (size.h + 48) / 2 };
+                  setLoc(stripBookmark(zoomFocus.current, (n) => stripHeight(n, zoom)));
+                }}
+              >
+                <img alt={`第 ${selected} 页缩略图`} className="size-12 object-contain"
+                  src={pageUrl(selected, 'thumb')} style={{ transform: `rotate(${degrees}deg)` }}/>
+              </button>
+              <div>
+                <p role="status" className="text-sm font-semibold">第 {selected} 页 · {degrees}°</p>
+                <p className="text-xs opacity-75">点图切换，点缩略图定位</p>
+              </div>
+            </div>
+            <button title="关闭" className={button + ' sm:order-last'} onClick={() => setDrawer(null)}><X size={17} /></button>
+            <div className="flex w-full flex-wrap items-center justify-between gap-x-1 text-xs sm:w-auto">
+              <button className={button + ' gap-1 bg-[var(--anx-primary-container)] px-2 text-[var(--anx-on-primary-container)]'}
+                onClick={() => rotate((degrees / 90 + 1) % 4)}>
+                <RotateCw size={15}/>顺时针旋转 90°
+              </button>
+              <button className={button + ' px-1'} disabled={!degrees} onClick={() => rotate(0)}>恢复原图方向</button>
+              <button className={button + ' px-1'} onClick={() => rotate(degrees / 90, true)}>应用到全书</button>
+            </div>
+          </div>
+        </aside>
+      )}
+      {chrome && !choosing && (
         <footer className={panel + ' absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 px-2 py-1.5 max-[410px]:gap-0 max-[410px]:px-1'}>
-          {(['rotate', 'translate'] as const).map((tool) => (
-            <button
-              key={tool}
-              className={button}
-              disabled={!screenReady || !fileSha256}
-              title={tool === 'rotate' ? '旋转漫画' : '漫画翻译'}
-              onClick={() => { setPicked(page); setDrawer(tool); }}
-            >
-              {tool === 'rotate' ? <RotateCw size={17} /> : <Languages size={17} />}
-              <span className="ml-1 text-xs max-sm:hidden">{tool === 'rotate' ? '旋转' : '翻译'}</span>
-            </button>
-          ))}
+          <button
+            title="缩小"
+            className={button}
+            disabled={zoom <= 0.25}
+            onClick={() => adjustZoom(zoom - 0.25)}
+          >
+            <ZoomOut size={17} />
+          </button>
+          <button title="恢复原始大小" className="h-9 shrink-0 text-xs tabular-nums" onClick={() => adjustZoom(1)}>
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            title="放大"
+            className={button}
+            disabled={zoom >= 5}
+            onClick={() => adjustZoom(zoom + 0.25)}
+          >
+            <ZoomIn size={17} />
+          </button>
           <button
             className={button}
             title={rtl ? '下一页' : '上一页'}
@@ -791,7 +865,7 @@ function Comic({
             onBlur={() => setSlider(null)}
           />
           <button
-            className="shrink-0 text-xs"
+            className="max-w-[35%] shrink-0 text-xs max-[410px]:pl-1"
             title="跳转到页码"
             onClick={() => {
               setThumb(thumbStart);
@@ -818,13 +892,26 @@ function Comic({
           book={book}
           page={selected}
           pair={paired ? pages : []}
+          stripPicker={strip && stripChoices.length > 1 && (
+            <div ref={stripPicker} className="relative flex gap-1 overflow-x-auto px-3 pb-2" aria-label="选择原图">
+              {stripChoices.map((n) => (
+                <button key={n} aria-label={`选择第 ${n} 页原图`} aria-pressed={n === selected}
+                  className="flex shrink-0 flex-col items-center rounded-lg border-2 border-transparent px-1 py-0.5 text-xs aria-pressed:border-[var(--anx-primary)] aria-pressed:bg-[var(--anx-primary-container)]"
+                  onClick={() => setPicked(n)}>
+                  <img alt="" className="size-11 object-contain" src={pageUrl(n, 'thumb')}
+                    style={{ transform: `rotate(${90 * pageTurns(rotation, n)}deg)` }} />
+                  第 {n} 页
+                </button>
+              ))}
+            </div>
+          )}
           choose={setPicked}
           turns={degrees / 90}
           url={pageUrl(selected)}
           close={() => setDrawer(null)}
         />
       )}
-      {drawer && drawer !== 'translate' && (
+      {drawer && drawer !== 'translate' && !choosing && (
         <aside
           className={
             panel +

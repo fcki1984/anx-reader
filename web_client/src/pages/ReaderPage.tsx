@@ -168,7 +168,7 @@ function ReaderAttempt({ bookKey, initialCfiParam, expectedVersion, exit, again,
       ? '这本书已移至回收站。'
       : !book.hasFile
         ? '云库中缺少这本书的原件。'
-        : '原件版本已变化，无法按原引文定位。';
+        : exit.chat ? '原件版本已变化，请返回对话核对关联书籍。' : '原件版本已变化，无法按原引文定位。';
     return <div className="anx-surface relative h-full">
       <OpeningStatus stage="" error={failure} retry={() => again(retry)} exit={exit} />
     </div>;
@@ -879,12 +879,12 @@ function EpubReaderView({
     exit.leave();
   };
   const traverse = (direction: 'back' | 'forward') => void bridgeRef.current?.call(direction);
-  const { alert: replyAlert, focus: replyFocus } = useReaderTurns(bookKey, sidePanel, notes,
+  const { alert: replyAlert, focus: replyFocus, initialSession } = useReaderTurns(bookKey, sidePanel, notes,
     () => { setAiQuote(null); setSidePanel('ai'); },
     note => {
       setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
       setSidePanel('thought');
-    });
+    }, readyToRead ? exit.chat : undefined);
   const compare = () => setChoosingReference(true);
   const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
   const tools = {
@@ -1605,6 +1605,7 @@ function EpubReaderView({
           {sidePanel === 'ai' && book && (
             <InBookAiPanel
               focusTurn={replyFocus}
+              initialSession={initialSession}
               capturePage={() => captureReadingPage(iframeRef.current)}
               format={book.format}
               fileSha256={book.fileSha256}

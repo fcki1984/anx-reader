@@ -2331,30 +2331,10 @@ class CloudDatabase {
         .replaceAll(':', '-')
         .replaceAll('.', '-');
     final targetPath = p.join(backupsDir, 'anx_cloud_$ts.db');
-    final escaped = targetPath.replaceAll("'", "''");
     final completer = Completer<void>();
     _writeTail = _writeTail.then((_) async {
       try {
-        db.execute("VACUUM INTO '$escaped'");
-        // Every backup is a different incarnation when opened. Existing
-        // sessions and device tokens must never resume against an older copy.
-        final copy = sqlite3.open(targetPath);
-        try {
-          copy.execute('BEGIN IMMEDIATE');
-          copy.execute("UPDATE server_meta SET value=? WHERE key='generation'",
-              [_uuid.v4()]);
-          copy.execute(
-              "INSERT OR REPLACE INTO server_meta(key,value) VALUES ('pending_restore','1')");
-          copy.execute('DELETE FROM web_sessions');
-          // Staging files and upload receipts belong to the live generation.
-          copy.execute('DELETE FROM uploads');
-          copy.execute('UPDATE devices SET revoked_at_ms = ?',
-              [DateTime.now().millisecondsSinceEpoch]);
-          copy.execute('COMMIT');
-          copy.execute('PRAGMA wal_checkpoint(TRUNCATE)');
-        } finally {
-          copy.dispose();
-        }
+        writeHotSnapshot(db, targetPath);
         completer.complete();
       } catch (e, st) {
         completer.completeError(e, st);
@@ -2362,6 +2342,38 @@ class CloudDatabase {
     });
     await completer.future;
     return File(targetPath);
+  }
+
+  // The HTTP service runs this on a separate WAL reader. Cold backups and
+  // command-line snapshots use the same restore and credential safeguards.
+  static void writeHotSnapshot(Database source, String targetPath,
+      {String? managedName}) {
+    source.execute('VACUUM INTO ?', [targetPath]);
+    // Every backup is a different incarnation when opened. Existing
+    // sessions and device tokens must never resume against an older copy.
+    final copy = sqlite3.open(targetPath);
+    try {
+      copy.execute('BEGIN IMMEDIATE');
+      copy.execute("UPDATE server_meta SET value=? WHERE key='generation'",
+          [_uuid.v4()]);
+      copy.execute(
+          "INSERT OR REPLACE INTO server_meta(key,value) VALUES ('pending_restore','1')");
+      copy.execute("DELETE FROM server_meta WHERE key='hot_backup_name'");
+      if (managedName != null) {
+        copy.execute(
+            "INSERT INTO server_meta(key,value) VALUES ('hot_backup_name',?)",
+            [managedName]);
+      }
+      copy.execute('DELETE FROM web_sessions');
+      // Staging files and upload receipts belong to the live generation.
+      copy.execute('DELETE FROM uploads');
+      copy.execute('UPDATE devices SET revoked_at_ms = ?',
+          [DateTime.now().millisecondsSinceEpoch]);
+      copy.execute('COMMIT');
+      copy.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      copy.dispose();
+    }
   }
 
   void close() {

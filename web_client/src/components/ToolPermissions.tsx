@@ -1,5 +1,5 @@
 import { sessionsRemoved } from '../api/sessionChoice';
-import { memoryEnabled, memoryEvent, settingsKey } from '../api/personalMemory';
+import { memoryEvent, settingsKey } from '../api/personalMemory';
 import { cloudState } from '../api/cloudState';
 import { useMemo, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from 'react';
 import { libraryStorageKey } from '../api/client';
@@ -45,7 +45,7 @@ export const proposalTools: Grant[] = [
   ['apply_book_tags', '调整标签'],
   ['create_book_note', '写笔记', undefined, '根据提供的书摘拟写笔记。'],
   ['companion_catalog', '编辑自定义角色或技能', undefined, '可提议新建、修改或删除，内置项目只读。'],
-  ['personal_memory', '管理个人记忆', undefined, '新增记忆，或编辑、合并、忘记本轮附带的记忆。'],
+  ['personal_memory', '管理个人记忆', undefined, '允许 AI 提议新增、编辑、合并或忘记记忆，由你确认。是否附带记忆由记忆库设置决定。'],
   ['chapter_rule', '编辑分章规则', 'epub', '只保存规则，应用目录另行确认。'],
   ['cleanup_rule', '编辑本书替换规则', 'epub'],
 ];
@@ -156,7 +156,6 @@ const thoughtTools = [
 ] as const;
 const thoughtKey = (id: string) => 'thought_' + id;
 const toolIds = [...catalog.map(([id]) => id), 'allOff', ...thoughtTools.map(([id]) => thoughtKey(id))];
-const trackedChoices = [...toolIds, 'auto_memory'];
 const special = ['load_reading_skill', 'search_book', 'search_notes', 'search_web'];
 const defaultsKey = () => libraryStorageKey('tool-defaults-v1');
 const chatKey = (id: string) => libraryStorageKey('chat-tools-v1.' + id);
@@ -195,7 +194,7 @@ function parse(value: string): Choices {
 }
 // Keep only settings that apply to future turns of this conversation.
 // Selected material and search trails are never part of these defaults.
-const selections = ['webSearch', 'memoryAgent', 'memoryEffort', 'skillIds'] as const;
+const selections = ['webSearch', 'skillIds'] as const;
 type Selection = Pick<TurnOptions, (typeof selections)[number]>;
 function selection(raw: string): Selection {
   try {
@@ -218,7 +217,6 @@ function changedSelections(a: Selection, b: Selection) {
   const keys: string[] = [];
   if (a.webSearch !== b.webSearch) keys.push('search_web');
   if (JSON.stringify(a.skillIds) !== JSON.stringify(b.skillIds)) keys.push('load_reading_skill');
-  if (a.memoryAgent !== b.memoryAgent || a.memoryEffort !== b.memoryEffort) keys.push('auto_memory');
   return keys;
 }
 // Revoking then restoring a tool must still invalidate a pending request.
@@ -226,7 +224,7 @@ function stamps(raw: string): Record<string, string> {
   try {
     const values = JSON.parse(raw)?.changes;
     return Object.fromEntries(
-      trackedChoices.filter((id) => typeof values?.[id] === 'string').map((id) => [id, values[id]]),
+      toolIds.filter((id) => typeof values?.[id] === 'string').map((id) => [id, values[id]]),
     );
   } catch {
     return {};
@@ -249,6 +247,8 @@ function persist(key: string, value: Choices, settings: Selection = {}) {
         .filter((id) => typeof data?.[id] === 'string')
         .map((id) => [id, data[id]]),
     );
+    // Preserve a legacy refusal when unrelated tool permissions change.
+    if (data?.memoryAgent === 'off') previous.memoryAgent = 'off';
   } catch {
     /* Invalid settings remain blocked until explicitly reset. */
   }
@@ -363,7 +363,7 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
     <div className="space-y-3 text-sm">
       <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前云库</h3>
       <p>「默认开启」适用于跟随设置的对话。「禁用」会阻止所有对话使用该项，保留各对话原来的选择。</p>
-      <p>工具查询结果会发给对话模型。记忆由独立开关控制。</p>
+      <p>工具查询结果会发给对话模型。记忆统一在记忆库设置。</p>
       {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请刷新云库后核对。</p>}
       {skills ? field(byId.get('load_reading_skill')!) : <ToolGroups render={field} />}
       {!skills && (
@@ -419,7 +419,7 @@ function changedTools(before: Source, after: Source) {
       b = parse(after[k]);
     const old = stamps(before[k]),
       current = stamps(after[k]);
-    for (const id of trackedChoices) if (a[id] !== b[id] || old[id] !== current[id]) revoked.add(id);
+    for (const id of toolIds) if (a[id] !== b[id] || old[id] !== current[id]) revoked.add(id);
   }
   if (before.saved !== after.saved) {
     for (const id of changedSelections(selection(before.saved), selection(after.saved))) revoked.add(id);
@@ -499,7 +499,6 @@ export function useToolPermissions(session: string, context: Context) {
     webSearch: webEnabled ? (settings.webSearch ?? context.webUrl ?? '') : undefined,
     webTrail: webEnabled ? webTrail : undefined,
     bookTrail: bookEnabled ? bookTrail : undefined,
-    memoryEnabled: memoryEnabled(settings.memoryAgent),
     verifyTools: (id) => {
       if (chatKey(id ?? '') !== destination.key) return false;
       const revoked = changedTools(destination, {
@@ -508,7 +507,7 @@ export function useToolPermissions(session: string, context: Context) {
         saved: id ? snapshot(destination.key) : '{}',
       });
       return !ids.some((tool) => revoked(tool) || (context.thought && revoked(thoughtKey(tool)))) &&
-        !revoked('auto_memory') && memorySource === snapshot(settingsKey());
+        memorySource === snapshot(settingsKey());
     },
   };
   const initial = !session && !context.thought ? JSON.stringify({ ...overrides, ...settings }) : '{}';
@@ -590,7 +589,7 @@ export function useToolPermissions(session: string, context: Context) {
       <small>关闭工具后不再查询资料。已附的选文、本章、原页和聊天记录仍可用于回答。</small>
       {!!(
         Object.keys(overrides).length ||
-        selections.some((id) => !id.startsWith('memory') && settings[id] !== undefined)
+        selections.some((id) => settings[id] !== undefined)
       ) && (
         <button
           type="button"
@@ -602,9 +601,7 @@ export function useToolPermissions(session: string, context: Context) {
                 '清除本对话的工具选择，恢复跟随云库设置。\n恢复后可用的工具\n' + (names.join('、') || '无'),
               )
             ) {
-              const { memoryAgent, memoryEffort } = settings;
-              if (remember(session, {}, { memoryAgent, memoryEffort }))
-                setTransient({});
+              if (remember(session, {}, {})) setTransient({});
             }
           }}
         >

@@ -3,19 +3,8 @@ import 'dart:convert';
 import 'ai_failure.dart';
 import 'package:http/http.dart' as http;
 import 'model_transport.dart';
-
-Uri? searchEndpoint(String url) {
-  final uri = Uri.tryParse(url);
-  if (uri == null ||
-      !{'http', 'https'}.contains(uri.scheme) ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty ||
-      uri.hasQuery ||
-      uri.hasFragment ||
-      uri.port < 1 ||
-      uri.port > 65535) return null;
-  return uri;
-}
+import 'search_endpoint.dart';
+export 'search_endpoint.dart';
 
 Future<List<Json>> webLookup(
     http.Client client, Map config, String term, Future<void> abort,

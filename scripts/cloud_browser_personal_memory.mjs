@@ -27,6 +27,7 @@ import {aiTabChoice} from '/src/api/sessionChoice.ts';
 import '/src/index.css';
 await openWebState(await api.me());
 const events = new EventSource(libraryUrl('/api/events'));
+events.addEventListener('open', () => void refreshWebState());
 events.addEventListener('web-state', () => void refreshWebState());
 window.addEventListener('pagehide', () => events.close());
 const h=React.createElement;
@@ -166,46 +167,54 @@ try {
   console.log('PASS select all matching, pause, enable and forget only filtered records');
   await page.goto(url);
   const toggle = page.getByRole('checkbox', { name: '记忆', exact: true });
-  assert.equal(await toggle.isChecked(), false);
-  await toggle.check();
-  const summary = page.getByText('本轮将附带全部 1 条记忆', { exact: true });
-  await summary.click();
-  const preview = page.getByLabel('本轮记忆发送顺序');
-  assert.deepEqual(await preview.locator('li').allTextContents(), ['secret-two']);
-  await toggle.uncheck();
+  await page.getByLabel('输入你的阅读问题…').waitFor();
+  assert.equal(await toggle.count(), 0);
   await page.getByLabel('输入你的阅读问题…').fill('Review the selected preference.');
   await button('发送').click();
   await page.getByText('saved answer', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/^已附带 \d+ 条记忆$/).count(), 0);
-  console.log('PASS preview excludes paused entries, disabling before send clears attachment');
+  console.log('PASS memory is off by default and has no chat switch');
   await page.goto(url + '?settings');
-  await page.locator('summary').click();
+  await page.getByText('记忆 · 当前云库', { exact: true }).click();
   const enabled = page.getByLabel('开启记忆');
   assert.equal(await enabled.isChecked(), false);
-  await page.getByText('记忆模型 · 跟随默认 · memory').waitFor();
+  await page.getByText('提取模型 · memory').waitFor();
   await page.getByLabel('自动记忆规则').fill('Save only durable preferences.');
   await enabled.check();
   await button('保存记忆设置').click();
   await page.getByText('已保存记忆设置').waitFor();
+  await page.getByText('查看生效记忆（1 条）', { exact: true }).click();
+  assert.deepEqual(await page.getByLabel('生效记忆').locator('li').allTextContents(), ['secret-two']);
+  if (process.env.EVIDENCE) await page.screenshot({ path: path.join(process.env.EVIDENCE, 'settings.png'), fullPage: true });
   await page.goto(url);
   await page.getByText('saved answer', { exact: true }).first().waitFor();
-  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await toggle.count(), 0);
   const create = page.getByTestId('ai-new-session-btn');
   if (!await create.isVisible()) await button('会话列表').click();
   await create.click();
-  await summary.waitFor();
-  assert.equal(await toggle.isChecked(), true);
+  await page.getByText('saved answer', { exact: true }).first().waitFor({ state: 'detached' });
+  assert.equal(await toggle.count(), 0);
   await page.getByLabel('输入你的阅读问题…').fill('I prefer short examples.');
   await button('发送').click();
-  await page.getByText('已保存 1 条个人记忆。', { exact: false }).waitFor();
   await page.getByText('已附带 1 条记忆', { exact: true }).waitFor();
-  await page.getByText('本轮将附带全部 2 条记忆', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/本轮将附带|查看生效记忆/).count(), 0);
+  // A saved reply can finish before extraction. Leave the chat immediately
+  // and wait for the cloud receipt, without relying on a chat stream notice.
+  await page.goto(url + '?settings');
+  await page.getByText('记忆 · 当前云库', { exact: true }).click();
+  await page.getByText(/上次检查.*新增 1 条/).waitFor();
+  await page.getByText('当前云库记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
+  if (process.env.EVIDENCE) await page.screenshot({ path: path.join(process.env.EVIDENCE, 'report.png'), fullPage: true });
   await memory();
-  await entry('I prefer short examples.').getByText('来源会话').waitFor();
+  const extracted = entry('I prefer short examples.');
+  await extracted.getByText('来源会话').waitFor();
+  assert.equal(await extracted.count(), 1);
+  assert.equal(await extracted.getByRole('link', { name: '来源提问' }).count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   if (process.env.EVIDENCE) await page.screenshot({ path: path.join(process.env.EVIDENCE, 'personal.png') });
   await page.goto(url + '?settings');
-  await page.locator('summary').click();
+  await page.getByText('记忆 · 当前云库', { exact: true }).click();
+  await page.getByText('查看生效记忆（2 条）', { exact: true }).waitFor();
   await page.getByText('当前云库记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
   const other = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: 'block' });
   await other.addCookies([{
@@ -216,10 +225,11 @@ try {
   );
   const second = await other.newPage();
   await second.goto(url + '?settings');
-  await second.locator('summary').click();
-  await second.getByText('记忆模型 · 跟随默认 · memory').waitFor();
+  await second.getByText('记忆 · 当前云库', { exact: true }).click();
+  await second.getByText('提取模型 · memory').waitFor();
   assert.equal(await second.getByLabel('开启记忆').isChecked(), true);
   assert.equal(await second.getByLabel('自动记忆规则').inputValue(), 'Save only durable preferences.');
+  await second.getByText(/上次检查.*新增 1 条/).waitFor();
   await second.getByText('当前云库记录的调用 1 · 输入 19 · 输出 2', { exact: false }).waitFor();
   await button('恢复默认规则').click();
   assert.equal(await page.getByLabel('自动记忆规则').inputValue(), '');
@@ -227,11 +237,11 @@ try {
   await button('保存记忆设置').click();
   await page.getByText('已保存记忆设置').waitFor();
   await page.reload();
-  await page.locator('summary').click();
+  await page.getByText('记忆 · 当前云库', { exact: true }).click();
   assert.equal(await enabled.isChecked(), false);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS paused memory unavailable, cloud model, rules, usage and source persist in a fresh browser, reset',
+    'PASS paused memory excluded, one extraction and source after leaving chat, cloud rules and usage persist on a second browser, reset',
   );
 } finally {
   await browser?.close();

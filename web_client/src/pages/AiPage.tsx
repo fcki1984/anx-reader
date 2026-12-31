@@ -40,10 +40,12 @@ import { confirmPdfOriginal } from '../api/pdfOriginal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles, X } from 'lucide-react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, rememberAiTab, rememberChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
+import { rememberConversation } from '../reader/readerReturn';
+import { readable } from '../utils/shelf';
 import type { AiChatMessage, AiCitation, AiSession, CloudBook } from '../api/types';
 
 const SCOPE_OPTIONS = [
@@ -66,6 +68,7 @@ export function AiPage() {
 
 function Conversation() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [preview, setPreview] = useState<AiCitation>();
   const queryClient = useQueryClient();
@@ -221,6 +224,16 @@ function Conversation() {
   ]);
   const unavailable =
     restoring || (!!activeSessionId && (!activeSession || (activeSession.bookKey ?? '') !== selectedBookKey));
+  const associatedBook = bookMap.get(selectedBookKey);
+  const edition = associatedBook?.fileSha256;
+  const continueChat = !activeSession?.archived && associatedBook?.format.toLowerCase() !== 'cbz';
+  const openBook = !unavailable && edition && readable(associatedBook) ? () => {
+    if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
+    const aiPage = rememberConversation(location.key, selectedBookKey, continueChat ? activeSessionId : undefined);
+    // Let the reader fetch current progress. Never position it at an earlier citation.
+    navigate(`/read/${encodeURIComponent(selectedBookKey)}?sha=${encodeURIComponent(edition)}`,
+      { state: { aiPage } });
+  } : undefined;
   // Keep the branch (and any pending image read) stable until we know what
   // changed. A review of a new message is not a branch selection.
   const choice = chosen?.sessionId === activeSessionId ? chosen : undefined;
@@ -656,7 +669,7 @@ function Conversation() {
             }
           },
           onMemory: (added) => {
-            if (ac.signal.aborted) return;
+            if (ac.signal.aborted || added === 0) return;
             setNotice((s) =>
               [s, added == null ? '自动记忆未完成，回答已保存。' : '已保存 ' + added + ' 条个人记忆。']
                 .filter(Boolean)
@@ -950,7 +963,6 @@ function Conversation() {
                       message={m}
                       imagePreview={attachment.preview(activeSessionId, m.id)}
                       versions={branches.picker(m)}
-                      memorySession={options.memoryEnabled ? activeSessionId : undefined}
                       retryable={view.retry === m.id}
                       actions={
                         <>
@@ -1032,7 +1044,11 @@ function Conversation() {
           {scopeIssue && (
             <p role="alert" className="px-3 py-1 text-sm">
               {scope === 'current_chapter' ? '「本章」需要书内的阅读位置。' : '此处无法使用原检索范围。'}
-              请在「对话参数」中重新选择检索范围，或回到书内继续。
+              请在「对话参数」中重新选择检索范围{openBook && continueChat && (
+                <>，或<button type="button" className="text-[var(--anx-primary)] underline" onClick={openBook}>
+                  回到书内继续
+                </button></>
+              )}。
             </p>
           )}
           {role.issue && (
@@ -1072,10 +1088,7 @@ function Conversation() {
                 ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
                 : '输入你的阅读问题…',
             }}
-            sessionId={activeSessionId}
             permissions={permissions}
-            tip={tip}
-            revision={activeSession?.revision}
             quote={quote?.text}
             removeQuote={() => parts.update({ quote: undefined })}
             refs={refs}
@@ -1089,7 +1102,8 @@ function Conversation() {
             imageScope={refs.scope}
             imageBusy={turnBusy || compressing}
             associated={!!selectedBookKey}
-            bookTitle={bookMap.get(selectedBookKey)?.title}
+            bookTitle={associatedBook?.title}
+            openBook={openBook}
             library={scope === 'library'}
             leaveLibrary={() => chooseScope(selectedBookKey ? 'whole_book' : 'general')}
             association={

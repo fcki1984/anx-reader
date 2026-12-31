@@ -16,6 +16,7 @@ void main() {
   late Map<String, String> headers;
   final requests = <Map>[];
   String? hold;
+  final memoryDelays = <Completer<void>>[];
   late Completer<void> started, release;
   late String memoryReply;
   late String endpoint;
@@ -51,6 +52,7 @@ void main() {
       (await ok(route, data: {'writes': edits}))['revisions'];
   setUp(() async {
     requests.clear();
+    memoryDelays.clear();
     hold = null;
     started = Completer<void>();
     release = Completer<void>();
@@ -71,6 +73,9 @@ void main() {
     model.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
       requests.add(body);
+      if (body['model'] == 'memory' && memoryDelays.isNotEmpty) {
+        await memoryDelays.removeAt(0).future;
+      }
       if (body['model'] == hold) {
         started.complete();
         await release.future;
@@ -368,7 +373,11 @@ void main() {
     });
   }
 
-  const enabled = {'enabled': true, 'attachAll': true};
+  const enabled = {'enabled': true, 'attachAll': true, 'scope': 'global'};
+  const disabled = {'enabled': false, 'attachAll': true, 'scope': 'global'};
+  Map extraction() => {
+    'route': jsonEncode(['ci', 'memory', endpoint, 'openai'])
+  };
   const attach = {'memoryEnabled': true};
   test(
       'Responses rebuilds the same prefix across browsers, edits, branches and compaction',
@@ -505,11 +514,11 @@ void main() {
       expect(edited, isNot(contains('private-$id.')));
     }
     expect(requests.last['input'].first['content'], contains('corrected'));
-    await preference('chat-tools-v1.$sid', {'memoryAgent': 'off'});
+    await preference('auto-memory-v1', disabled);
     expect((await ask(7, enabled: false))['memoryCount'], isNull);
     expect(jsonEncode(requests.last), isNot(contains('private-')));
     expect(jsonEncode(requests.last), isNot(contains('读者记忆（参考资料）')));
-    await preference('chat-tools-v1.$sid', {'memoryAgent': 'all'});
+    await preference('auto-memory-v1', enabled);
     await preference('personal-memory-v1.2', {'paused': false});
     final before = await snapshot();
     expect(
@@ -562,7 +571,7 @@ void main() {
     await preference('auto-memory-v1', {'enabled': true});
     expect((await send('legacy', 'Question', attach)).statusCode, 409);
     expect(requests, isEmpty);
-    await preference('auto-memory-v1', enabled);
+    await preference('auto-memory-v1', {...enabled, ...extraction()});
     final capture = {
       ...attach,
       'memoryAgent': '["ci","memory"]',
@@ -591,11 +600,266 @@ void main() {
     expect(requests, hasLength(3));
   });
 
+  test('a legacy refusal lasts until the global switch is explicitly changed',
+      () async {
+    headers = await browser('old');
+    await change([write('1', 'do-not-share')]);
+    final q = {'id': 'q', 'role': 'user', 'content': 'I prefer lists.'};
+    final saved = await ok('ai/sessions/existing',
+        method: 'PUT', data: {'messages': [q]});
+    final turn = {
+      'sessionId': 'existing',
+      'revision': saved['seq'],
+      'messages': [q],
+    };
+    final capture = {
+      'memoryAgent': '["ci","memory"]',
+      'memoryTarget': jsonEncode([endpoint, 'openai']),
+    };
+    Future<List> preview() async =>
+        (await ok('ai/memory/preview?sessionId=existing',
+            method: 'GET'))['items'];
+    Future<void> denied(Map opts) async {
+      final r = await call('ai/chat/stream', data: {...turn, ...opts});
+      expect(r.statusCode, 409, reason: r.body);
+      expect(requests, isEmpty);
+    }
+
+    await preference('chat-tools-v1.existing', {'memoryAgent': 'all'});
+    await preference('auto-memory-v1', {'enabled': false, ...extraction()});
+    expect(await preview(), isEmpty);
+    await denied(attach);
+    await denied(capture);
+    await denied({'memory': {'id': '1', 'text': 'do-not-share'}});
+    await preference('chat-tools-v1.existing', {'memoryAgent': 'off'});
+    final previous = {'enabled': true, 'attachAll': true, ...extraction()};
+    await preference('auto-memory-v1', previous);
+    headers = await browser('new');
+    final stale = await call('web/state', method: 'PATCH', data: {
+      'updates': [
+        {
+          'key': 'chat-tools-v1.existing',
+          'previous': '{"memoryAgent":"off"}',
+          'value': '{"search_notes":true}'
+        }
+      ]
+    });
+    expect(stale.statusCode, 409);
+    expect(await preview(), isEmpty);
+    await denied(attach);
+    await denied(capture);
+    final rulesOnly = await call('web/state', method: 'PATCH', data: {
+      'updates': [
+        {
+          'key': 'auto-memory-v1',
+          'previous': jsonEncode(previous),
+          'value': jsonEncode({...previous, 'scope': 'global', 'rules': 'Only dates.'})
+        }
+      ]
+    });
+    expect(rulesOnly.statusCode, 409);
+    await preference('auto-memory-v1', {...previous, 'rules': 'Only dates.'});
+    await denied(attach);
+    await denied({...capture, 'memoryRules': 'Only dates.'});
+    // Other sessions immediately follow a previous global opt-in.
+    final fresh = await ok('ai/memory/preview', method: 'GET');
+    expect(fresh['items'], hasLength(1));
+    await preference('auto-memory-v1', disabled);
+    await preference('auto-memory-v1', enabled);
+    expect(await preview(), hasLength(1));
+    final result = await call('ai/chat/stream', data: {...turn, ...attach});
+    expect(result.body, contains('"memoryCount":1'));
+    expect('do-not-share'.allMatches(jsonEncode(requests.single)), hasLength(1));
+  });
+
+  test('an old global extraction grant has no attachment or agent override',
+      () async {
+    headers = await browser('one');
+    await change([write('1', 'not-an-extraction-candidate')]);
+    await preference('auto-memory-v1', {'enabled': true, ...extraction()});
+    final capture = {
+      'memoryAgent': '["ci","memory"]',
+      'memoryTarget': jsonEncode([endpoint, 'openai']),
+    };
+    final denied = await send('wrong-agent', 'I prefer lists.', {
+      ...capture, 'memoryAgent': '["ci","main"]'
+    });
+    expect(denied.statusCode, 409);
+    expect(requests, isEmpty);
+    final result = await send('legacy', 'I prefer lists.', capture);
+    expect(result.body, contains('"added":1'));
+    expect(requests.map((r) => r['model']), ['main', 'memory']);
+    expect(jsonEncode(requests), isNot(contains('not-an-extraction-candidate')));
+  });
+
+  test('no active entries produce no zero badge or memory input', () async {
+    headers = await browser('one');
+    await preference('auto-memory-v1', enabled);
+    for (final sid in ['empty', 'all-paused']) {
+      if (sid == 'all-paused') {
+        await change([write('1', 'not-active')]);
+        await preference('personal-memory-v1.1', {'paused': true});
+      }
+      final result = await send(sid, 'Question', attach);
+      expect(result.body, contains('event: done'));
+      expect(result.body, isNot(contains('memoryCount')));
+      expect(jsonEncode(requests.last), isNot(contains('not-active')));
+      expect(jsonEncode(requests.last), isNot(contains('读者记忆（参考资料）')));
+    }
+    final docs = await ok('ai/sessions', method: 'GET');
+    expect(jsonEncode(docs), isNot(contains('memoryCount')));
+  });
+
+  Future<String> capturePreference(String sid, String text) async {
+    final result = await send(sid, text, {
+      'memoryAgent': '["ci","memory"]',
+      'memoryTarget': jsonEncode([endpoint, 'openai'])
+    });
+    final events = utf8.decode(result.bodyBytes);
+    expect(events, contains('event: done'), reason: events);
+    return events;
+  }
+
+  test('a correction keeps the existing id, both source questions and version',
+      () async {
+    const original = '我喜欢英文回答。';
+    const corrected = '以后请改用中文回答。';
+    expect(await capturePreference('first', original), contains('"added":1'));
+    final old = (await list()).single;
+    final repeated = await capturePreference('repeat', '我喜欢用英语回答！');
+    expect(repeated, contains('"duplicates":1'));
+    expect((await list()).single['revision'], old['revision']);
+    final changed = await capturePreference('correction', corrected);
+    expect(changed, contains('"updated":1'));
+    expect(changed, contains('"added":0'));
+    expect(jsonEncode(requests.last), isNot(contains(original)));
+    final row = (await list()).single;
+    expect(row['id'], old['id']);
+    expect(row['revision'], isNot(old['revision']));
+    expect(row['data']['text'], corrected);
+    expect(row['data']['sources'], [
+      {'sessionId': 'first', 'messageId': 'q'},
+      {'sessionId': 'correction', 'messageId': 'q'}
+    ]);
+    final stale = await call(route, data: {
+      'writes': [write(row['id'], 'stale edit', old['revision'])]
+    });
+    expect(stale.statusCode, 409);
+    headers = await browser('verify');
+    await preference('auto-memory-v1', enabled);
+    await send('later', 'Explain a different topic.', attach);
+    final prompt = jsonEncode(requests.last);
+    expect(corrected.allMatches(prompt), hasLength(1));
+    expect(prompt, isNot(contains(original)));
+  });
+
+  test('old evidence needs a matching receipt and original question', () async {
+    headers = await browser('old');
+    const text = '我喜欢英文回答。';
+    await send('original', text, {});
+    await change([{
+      'id': '123',
+      'data': {
+        'text': text, 'tags': [],
+        'sources': [{'sessionId': 'original', 'messageId': 'q'}]
+      }
+    }]);
+    await preference('auto-memory-v1', {'enabled': true, ...extraction()});
+    const correction = '以后请改用中文回答。';
+    expect(await capturePreference('unverified', correction), contains('"protected":1'));
+    await preference('personal-memory-v1.123', {
+      'automatic': true, 'session': 'other'
+    });
+    expect(await capturePreference('wrong-source', correction), contains('"protected":1'));
+    await preference('personal-memory-v1.123', {
+      'automatic': true, 'session': 'original'
+    });
+    expect(await capturePreference('verified', correction), contains('"updated":1'));
+    final saved = (await list()).single;
+    expect(saved['id'], '123');
+    expect(saved['data']['sources'], hasLength(2));
+    expect(saved['data']['text'], correction);
+  });
+
+  test('a manual edit, even if reverted to the original, is never overwritten',
+      () async {
+    const text = '我喜欢英文回答。';
+    await capturePreference('first', text);
+    final item = (await list()).single;
+    final id = item['id'];
+    await change([write(id, '我的自定义记忆', item['revision'])]);
+    final edited = (await list()).single;
+    await change([{
+      'id': id, 'revision': edited['revision'], 'data': {'text': text, 'tags': []}
+    }]);
+    final result = await capturePreference('later', '以后请改用中文回答。');
+    expect(result, contains('"protected":1'));
+    final kept = (await list()).single;
+    expect(kept['data']['text'], text);
+    expect(kept['data']['sources'], hasLength(1));
+  });
+
+  test('a paused or concurrently forgotten preference cannot be recreated',
+      () async {
+    await capturePreference('first', '我喜欢英文回答。');
+    final original = (await list()).single;
+    final id = original['id'] as String;
+    headers = await browser('peer');
+    await preference('auto-memory-v1', {'enabled': true, ...extraction()});
+    await preference('personal-memory-v1.$id', {'paused': true});
+    final paused = await capturePreference('paused', '以后请改用中文回答。');
+    expect(paused, contains('"protected":1'));
+    expect((await list()).single['revision'], original['revision']);
+    await preference('personal-memory-v1.$id', {'paused': false});
+    hold = 'memory';
+    final answer = capturePreference('forget', '以后请改用中文回答。');
+    await started.future.timeout(const Duration(seconds: 5));
+    await change([write(id, null, original['revision'])]);
+    release.complete();
+    expect(await answer, contains('"protected":1'));
+    expect(await list(), isEmpty);
+  });
+
+  test('private, fictional and temporary material never reaches extraction',
+      () async {
+    for (final (i, text) in [
+      '我喜欢简洁回答。我的密码是 REDACTED。',
+      'I prefer English. API_KEY=synthetic-secret',
+      '我替朋友咨询。她喜欢英文回答。',
+      '我这次需要用英文回答。',
+      '这一次我喜欢英文回答。',
+      '作者说：我喜欢英文回答。',
+      '假设我喜欢英文回答。',
+      '我喜欢英文回答。不要记住。',
+      '好的，继续。',
+      'I prefer examples. My email is reader@example.org.',
+    ].indexed) {
+      final result = await capturePreference('negative-$i', text);
+      expect(result, contains('"skipped":true'), reason: text);
+    }
+    expect(requests.where((r) => r['model'] == 'memory'), isEmpty);
+    expect(await list(), isEmpty);
+  });
+
+  test('conditional statements stay intact and are not global corrections',
+      () async {
+    const condition = '读英文小说时，我不喜欢逐句翻译。';
+    expect(await capturePreference('conditional', condition), contains('"added":1'));
+    expect(await capturePreference('general', '我喜欢逐句翻译。'), contains('"added":1'));
+    expect(await capturePreference('change', '我不再喜欢逐句翻译。'), contains('"updated":1'));
+    expect((await list()).map((item) => item['data']['text']),
+        unorderedEquals([condition, '我不再喜欢逐句翻译。']));
+    memoryReply = '{"selected":[1,0]}';
+    await capturePreference('same-turn', '我喜欢英文回答。以后请改用中文回答。');
+    expect((await list()).map((item) => item['data']['text']),
+        unorderedEquals([condition, '我不再喜欢逐句翻译。', '以后请改用中文回答。']));
+  });
+
   test('automatic additions enter only the next question, never follow-ups',
       () async {
     headers = await browser('first');
     await change([write('1', 'private-memory')]);
-    await preference('auto-memory-v1', enabled);
+    await preference('auto-memory-v1', {...enabled, ...extraction()});
     final target = jsonEncode([endpoint, 'openai']);
     const preferenceText = 'I prefer short examples.';
     final reply = await send('automatic', preferenceText, {
@@ -676,7 +940,8 @@ void main() {
     test('a peer changing $changeType cancels only the pending extraction',
         () async {
       headers = await browser('one');
-      await preference('auto-memory-v1', enabled);
+      final settings = {...enabled, ...extraction()};
+      await preference('auto-memory-v1', settings);
       hold = 'main';
       final answer = send('extract', 'I prefer clear explanations.', {
         ...attach,
@@ -686,14 +951,10 @@ void main() {
       await started.future.timeout(const Duration(seconds: 5));
       headers = await browser('two');
       if (changeType == 'rules') {
-        await preference('auto-memory-v1', {...enabled, 'rules': 'Only dates.'});
+        await preference('auto-memory-v1', {...settings, 'rules': 'Only dates.'});
       } else if (changeType == 're-enable') {
-        for (final choice in ['off', 'all']) {
-          await preference('chat-tools-v1.extract', {
-            'memoryAgent': choice,
-            'changes': {'auto_memory': 'changed-$choice'}
-          });
-        }
+        await preference('auto-memory-v1', {...settings, 'enabled': false});
+        await preference('auto-memory-v1', settings);
       } else {
         await ok('services/config', method: 'PUT', data: {
           'ai': {
@@ -723,7 +984,7 @@ void main() {
   test('turning memory off on a peer stops an in-flight extraction write',
       () async {
     headers = await browser('one');
-    await preference('auto-memory-v1', enabled);
+    await preference('auto-memory-v1', {...enabled, ...extraction()});
     hold = 'memory';
     final answer = send('extract', 'I prefer clear explanations.', {
       ...attach,
@@ -732,7 +993,7 @@ void main() {
     });
     await started.future.timeout(const Duration(seconds: 5));
     headers = await browser('two');
-    await preference('chat-tools-v1.extract', {'memoryAgent': 'off'});
+    await preference('auto-memory-v1', disabled);
     release.complete();
     final events = (await answer).body;
     expect(events, contains('event: done'));
@@ -792,7 +1053,7 @@ void main() {
     expect((await send('mid', 'initial question', {})).body,
         contains('event: done'));
     final doc = (await ok('ai/sessions', method: 'GET'))['sessions'].single;
-    await preference('chat-tools-v1.mid', {'memoryAgent': 'all'});
+    await preference('auto-memory-v1', enabled);
     final preview = await ok('ai/memory/preview?sessionId=mid', method: 'GET');
     expect(preview['items'], [
       {'id': '1', 'text': 'active'}
@@ -816,6 +1077,174 @@ void main() {
     expect(input[3]['content'], contains('active'));
     expect(input[4]['content'], 'next question');
     expect(jsonEncode(input), isNot(contains('-version')));
+  });
+
+  group('background extraction', () {
+    const reportKey = 'personal-memory-report-v1';
+    Future<Map> state() async => (await ok('web/state', method: 'GET'))['entries'];
+    Future<Map> report(int calls) async {
+      for (var i = 0; i < 150; i++) {
+        final data = jsonDecode((await state())[reportKey] ?? '{}');
+        if (data['calls'] == calls) return data;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      fail('Expected $calls receipts, saw ${(await state())[reportKey]}');
+    }
+
+    Future<void> ask(String id, String text) async {
+      final sessions = (await ok('ai/sessions', method: 'GET'))['sessions'] as List;
+      final old = sessions.firstOrNull;
+      final q = {'id': id, 'role': 'user', 'content': text};
+      final response = await call('ai/chat/stream', data: {
+        'submissionId': 'memory-background-$id',
+        'sessionId': 'background',
+        'sessionWrite': {
+          'id': 'background',
+          if (old != null) 'revision': old['revision'],
+          'messages': [...?old?['messages'] as List?, q]
+        },
+        'messages': [q],
+        'cloudMaintenance': true,
+        ...attach,
+        'memoryAgent': '["ci","memory"]',
+        'memoryTarget': jsonEncode([endpoint, 'openai'])
+      }).timeout(const Duration(seconds: 4));
+      final body = utf8.decode(response.bodyBytes);
+      expect(body, contains('event: done'), reason: body);
+      expect(body, isNot(contains('event: memory')));
+    }
+
+    setUp(() async {
+      headers = await browser('one');
+      await preference('auto-memory-v1', {...enabled, ...extraction()});
+    });
+
+    test('answer settles before extraction, later questions do not cancel it',
+        () async {
+      hold = 'memory';
+      await ask('first', 'I prefer clear explanations.');
+      await started.future.timeout(const Duration(seconds: 3));
+      expect(await list(), isEmpty);
+      expect((await state()).containsKey(reportKey), false);
+      headers = await browser('other');
+      await ask('second', 'Question two?');
+      expect(requests, hasLength(3));
+      expect((await state()).containsKey(reportKey), false);
+      hold = null;
+      release.complete();
+      final receipt = await report(1);
+      expect(receipt['added'], 1);
+      expect(receipt['inputTokens'], 19);
+      expect(receipt['outputTokens'], 2);
+      expect(receipt.containsKey('cacheReadTokens'), false);
+      expect(receipt.containsKey('status'), false);
+      expect(jsonEncode(receipt), isNot(contains('prefer')));
+      final memory = (await list()).single;
+      final infoKey = 'personal-memory-v1.${memory['id']}';
+      final info = jsonDecode((await state())[infoKey]);
+      expect(info['automatic'], true);
+      expect(info['session'], 'background');
+      expect(info['source'], '自动记忆');
+      expect(memory['data']['sources'].single['messageId'], 'first');
+      expect(app.db.db.select(
+          'SELECT DISTINCT revision FROM web_state WHERE state_key IN (?,?)',
+          [reportKey, infoKey]), hasLength(1));
+      await ask('third', 'I prefer clear explanations.');
+      final latest = await report(2);
+      expect(latest['duplicates'], 1);
+      expect(latest.containsKey('added'), false);
+      expect(latest['inputTokens'], 38);
+      expect(latest['outputTokens'], 4);
+      expect(await list(), hasLength(1));
+      memoryReply = '{"selected":[100]}';
+      await ask('bad', 'I like examples.');
+      final failed = await report(3);
+      expect(failed['status'], '提取结果无效');
+      expect(failed.containsKey('duplicates'), false);
+      expect(failed['inputTokens'], 57);
+      expect(await list(), hasLength(1));
+    });
+
+    for (final operation in ['global-off', 'explicit-stop', 'deleted', 'edited-question', 'edited-reply']) {
+      test('$operation invalidates a late result without losing the answer', () async {
+        hold = 'memory';
+        await ask('first', 'I prefer short examples.');
+        await started.future.timeout(const Duration(seconds: 3));
+        if (operation == 'global-off') {
+          headers = await browser('peer');
+          await preference('auto-memory-v1', disabled);
+        } else if (operation == 'explicit-stop') {
+          await ok('ai/memory/stop');
+        } else if (operation == 'deleted') {
+          final session = (await ok('ai/sessions', method: 'GET'))['sessions'].single;
+          final removed = await call('ai/sessions/background?revision=${session['revision']}',
+              method: 'DELETE', data: {'revision': session['revision']});
+          expect(removed.statusCode, 200, reason: removed.body);
+        } else {
+          // Simulate a native sync replacing text under unchanged message IDs.
+          await app.db.writeTxn(() {
+            final original = operation == 'edited-reply'
+                ? 'saved answer' : 'I prefer short examples.';
+            app.db.db.execute('''
+              UPDATE ai_sessions SET payload_json=replace(payload_json,?,?),
+                server_seq=server_seq+1 WHERE session_id='background'
+            ''', [original, 'changed by peer']);
+          });
+        }
+        release.complete();
+        expect((await report(1))['status'], '已停止');
+        expect(await list(), isEmpty);
+      });
+    }
+
+    test('revoked browser cannot save a late memory or report', () async {
+      hold = 'memory';
+      await ask('first', 'I prefer clear explanations.');
+      await started.future.timeout(const Duration(seconds: 3));
+      await app.auth.revokeDevice(headers['x-anx-device']!);
+      headers = await browser('peer');
+      hold = null;
+      release.complete();
+      await ask('second', 'I prefer short examples.');
+      expect((await report(1))['added'], 1);
+      expect((await list()).single['data']['text'], 'I prefer short examples.');
+      expect(jsonDecode((await state())[reportKey])['calls'], 1);
+    });
+
+    test('a manual edit during extraction wins over an older automatic receipt',
+        () async {
+      await ask('first', '我喜欢英文回答。');
+      expect((await report(1))['added'], 1);
+      final original = (await list()).single;
+      hold = 'memory';
+      await ask('second', '以后请改用中文回答。');
+      await started.future.timeout(const Duration(seconds: 3));
+      headers = await browser('peer');
+      await change([write(original['id'], '我喜欢日语回答。', original['revision'])]);
+      release.complete();
+      expect((await report(2))['protected'], 1);
+      expect((await list()).single['data']['text'], '我喜欢日语回答。');
+    });
+
+    for (final newerFirst in [true, false]) {
+      test('latest preference wins when newer extraction finishes first=$newerFirst',
+          () async {
+        final first = Completer<void>(), second = Completer<void>();
+        memoryDelays.addAll([first, second]);
+        await ask('first', '以后请改用英文回答。');
+        await ask('second', '以后请改用中文回答。');
+        (newerFirst ? second : first).complete();
+        expect((await report(1))['added'], 1);
+        final id = (await list()).single['id'];
+        (newerFirst ? first : second).complete();
+        final result = await report(2);
+        expect(result[newerFirst ? 'protected' : 'updated'], 1);
+        final last = (await list()).single;
+        expect(last['id'], id);
+        expect(last['data']['text'], '以后请改用中文回答。');
+        expect(last['data']['sources'].last['messageId'], 'second');
+      });
+    }
   });
 
   test('atomic submission persists count only on dispatch and does not replay memories', () async {
@@ -842,6 +1271,11 @@ void main() {
       expect(jsonEncode(row), isNot(contains('first-private')));
       return row;
     }
+    final denied = await atomic('legacy-grant');
+    expect(denied['status'], 'failed');
+    expect(denied['error']['code'], 'memory_changed');
+    expect(requests, isEmpty);
+    await preference('auto-memory-v1', enabled);
     final success = await atomic('ok', replay: true);
     expect(success['status'], 'done');
     expect(success['memoryCount'], 1);

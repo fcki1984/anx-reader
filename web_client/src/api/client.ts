@@ -807,7 +807,6 @@ export const api = {
       webAgent?: string;
       webTarget?: string;
       grants?: string[];
-      memoryEnabled?: boolean;
       utcOffsetMinutes?: number;
       currentCfi?: string;
       fileSha256?: string | null;
@@ -815,8 +814,6 @@ export const api = {
       bookTarget?: string;
       bookTrail?: string;
       webTrail?: string;
-      memoryAgent?: string;
-      memoryEffort?: string;
       revision?: number;
       chatTarget?: string;
       providerId?: string;
@@ -863,10 +860,10 @@ export const api = {
       ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model, followDefault: payload.compressionDefault},
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
       : undefined;
-    const { memoryAgent, memoryEffort, memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
-    const capture = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought &&
-      !payload.sendImage && !payload.pdfImagePage && !payload.retryMessageId && !payload.selectedText
-      ? memoryRequest(memoryAgent, memoryEffort, memoryDefaultRoute) : {};
+    const { memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
+    const extract = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought &&
+      !payload.sendImage && !payload.pdfImagePage && !payload.retryMessageId && !payload.selectedText;
+    const memory = memoryRequest(memoryDefaultRoute, payload.sessionId, !!extract);
     const customSkills = payload.useSkills ? Object.fromEntries(
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
     ) : undefined;
@@ -890,8 +887,9 @@ export const api = {
       // Avoid uploading a whole transcript and a second copy of this image.
       body: JSON.stringify(
         payload.revision || payload.sessionWrite
-          ? { ...request, ...capture, recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
-          : { ...request, customSkills },
+          ? { ...request, ...memory, ...(payload.submissionId && payload.sessionId && !payload.thought ? { cloudMaintenance: true } : {}),
+              recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
+          : { ...request, ...memory, customSkills },
       ),
       signal,
     });

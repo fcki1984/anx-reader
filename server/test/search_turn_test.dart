@@ -268,7 +268,12 @@ void main() {
     expect(answer, contains('search_429'), reason: answer);
     expect(answer, contains('没查到可核实'));
     expect(answer, isNot(contains('PRIVATE')));
-    expect(main, hasLength(1));
+    expect(answer, isNot(contains('合成回答')));
+    expect(main, hasLength(2));
+    final continuation = main.last['tools'] as List;
+    expect(continuation.map((t) => t['function']['name']),
+        ['calculator', 'current_time']);
+    expect(jsonEncode(main.last), contains('search_429'));
     expect(web, hasLength(1));
     final first =
         jsonDecode(await call('GET', 'ai/turns?submissionId=$old', {}))['turns']
@@ -291,7 +296,7 @@ void main() {
     };
     await send({...retry, 'retryReadOnlyOf': 'unverified-previous-reference'},
         status: 409);
-    expect(main, hasLength(1));
+    expect(main, hasLength(2));
     final privateRow = app.db.db.select(
         'SELECT retry_sealed, snapshot FROM ai_turns WHERE submission_id=?',
         [old]).single;
@@ -306,12 +311,12 @@ void main() {
     });
     expect(forbidden, contains('tool_access_changed'), reason: forbidden);
     expect(web, hasLength(1));
-    expect(main, hasLength(1));
+    expect(main, hasLength(2));
     // The failed query is run by the server, no model call to invent new args.
     webStatus = 200;
     final result = await send(retry);
     expect(result, contains('event: done'), reason: result);
-    expect(main, hasLength(2));
+    expect(main, hasLength(3));
     expect(web, hasLength(2));
     expect(web.last, web.first);
     expect(main.last['tools'], isNull);
@@ -324,6 +329,60 @@ void main() {
     expect(current['session']['messages'].last['content'], '合成回答');
     expect(current['canRetryReadOnly'], false);
     expect(jsonEncode(main.last), isNot(contains('search_429')));
+  });
+
+  test('latest news and arithmetic retain the successful item in either order',
+      () async {
+    await choice({'search_web': true, 'calculator': true});
+    webStatus = 429;
+    for (final searchFirst in [true, false]) {
+      final sid = 'mixed-batch-news-order-$searchFirst';
+      final read = ('search_web', <String, dynamic>{'query': '渡口'});
+      final calc = ('calculator', <String, dynamic>{'expression': '6*7'});
+      script.addAll(searchFirst ? [read, calc] : [calc, read]);
+      final beforeModel = main.length, beforeWeb = web.length;
+      final messages = [
+        {'role': 'user', 'id': 'q-mix', 'content': '请联网查渡口的最新消息，并使用计算器算 6*7。'}
+      ];
+      final answer = await send({
+        'sessionId': sid,
+        'scope': 'general',
+        'messages': messages,
+        'sessionWrite': {'id': sid, 'messages': messages},
+        'submissionId': sid,
+        'webSearch': endpoint,
+        'grants': ['calculator'],
+      });
+      expect(answer, contains('event: done'), reason: answer);
+      expect(answer, contains('没查到可核实'));
+      expect(answer, contains('合成回答'));
+      expect(answer, isNot(contains('PRIVATE')));
+      expect(web.length - beforeWeb, 1);
+      expect(main.length - beforeModel, 3);
+      if (searchFirst) {
+        final next = main[beforeModel + 1]['tools'] as List;
+        expect(next.map((t) => t['function']['name']), ['calculator']);
+        expect(main.last['tools'], isNull);
+      }
+      final outputs = (main.last['messages'] as List)
+          .where((m) => m['role'] == 'tool')
+          .map((m) => jsonDecode(m['content']));
+      expect(outputs.where((o) => num.tryParse(o['result'].toString()) == 42),
+          hasLength(1), reason: outputs.toString());
+      expect(outputs.where((o) => o['code'] == 'search_429'), hasLength(1));
+      final saved = jsonDecode(await call(
+          'GET', 'ai/turns?submissionId=$sid', {}))['turns'].single;
+      expect(saved['status'], 'done');
+      expect(saved['canRetryReadOnly'], true);
+      final reply = saved['session']['messages'].last;
+      expect(reply['content'], contains('没查到可核实'));
+      expect(reply['content'], contains('合成回答'));
+      final steps = reply['toolSteps'] as List;
+      expect(steps, hasLength(2));
+      expect(steps.singleWhere((s) => s['name'] == 'calculator')['result'], 42);
+      expect(steps.singleWhere((s) => s['name'] == 'search_web')['code'],
+          'search_429');
+    }
   });
 
   test(
@@ -456,7 +515,7 @@ void main() {
           ...body,
           'draft': {...draft, 'apiKey': 'trial-only'}
         },
-        status: 502);
+        status: 424);
     expect(failure, contains('search_429'));
     expect(failure,
         isNot(matches(RegExp('PRIVATE|trial-only|local-fixture-private'))));
@@ -465,6 +524,56 @@ void main() {
     expect(web, everyElement({'query': 'EPUB', 'max_results': 1}));
     expect(main, isEmpty);
     expect(jsonDecode(await call('GET', 'services/config', {})), config);
+  });
+
+  test('an existing Tavily root needs no resave and the probe and chat use the same search path', () async {
+    final root = Uri.parse(endpoint).origin;
+    for (final spelling in [root, '$root/', endpoint]) {
+      final result = jsonDecode(await call('PUT', 'services/config', {
+        'search': {'baseUrl': spelling}
+      }));
+      expect(result['config']['search'], {'baseUrl': spelling, 'hasApiKey': true});
+      final hit = jsonDecode(await call('POST', 'services/test-search', {
+        'revision': result['config']['revision'],
+        'draft': {'baseUrl': root, 'apiKey': '', 'clearApiKey': false},
+      }));
+      expect(hit, {'ok': true, 'credentialSent': true, 'returned': 1});
+      expect(web.last, {'query': 'EPUB', 'max_results': 1});
+      expect(main, isEmpty);
+    }
+    // A previous tab granted access to the origin before /search was explicit.
+    final oldTurn = await question('same-web');
+    await choice({'webSearch': root}, chat: 'same-web');
+    script.add(('search_web', {'query': '渡口'}));
+    final answer = await send({...oldTurn, 'webSearch': root});
+    expect(answer, contains('event: done'), reason: answer);
+    expect(web, hasLength(4));
+    expect(web.last, {'query': '渡口', 'max_results': 5});
+    expect(searchCredentials, everyElement('Bearer local-fixture-private'));
+    expect(jsonEncode(main.last), contains('合成公开片段'));
+    final moved = jsonDecode(await call('PUT', 'services/config', {
+      'search': {'baseUrl': '$endpoint/custom'}
+    }));
+    expect(moved['config']['search']['hasApiKey'], false);
+    await send({...await question('moved'), 'webSearch': root}, status: 409);
+    expect(web, hasLength(4));
+  });
+
+  test('a rejected search gives an actionable reason without 502 or raw provider data', () async {
+    final config = jsonDecode(await call('GET', 'services/config', {}));
+    for (final (status, explanation) in [(405, 'POST'), (404, '/search'), (401, '未发送密钥')]) {
+      webStatus = status;
+      final error = await call('POST', 'services/test-search', {
+        'revision': config['revision'],
+        'draft': {'baseUrl': endpoint, 'apiKey': '', 'clearApiKey': status == 401},
+      }, status: 424);
+      expect(jsonDecode(error)['error'], 'search_$status');
+      expect(error, contains(explanation));
+      expect(error, isNot(matches(RegExp('PRIVATE|local-fixture-private'))));
+    }
+    expect(web, hasLength(3));
+    expect(main, isEmpty);
+    expect(searchCredentials.last, isNull);
   });
 
   test(

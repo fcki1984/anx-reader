@@ -102,6 +102,19 @@ async function mock(route) {
       bubbles: [{ text: '船来了！', source: '船が来た！', box: [0.1, 0.2, 0.5, 0.45] }, { text: '放下锚！' }],
     });
   }
+  if (path.includes('/page/') && comic.fileSha256 === 'strip') {
+    const n = Number(path.split('/').at(-1)) + 1;
+    const color = ['#d4dfcb', '#f0dbc1', '#cae2ef', '#ece7d7', '#ead4d0'][n - 1];
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240">
+        <rect width="320" height="240" fill="${color}" stroke="#273833" stroke-width="8"/>
+        <circle cx="238" cy="68" r="36" fill="#faf8e6"/>
+        <path d="M5 235V195L100 105L152 144L202 120L315 200V235Z" fill="#315c57"/>
+        <text x="35" y="94" fill="#213a35" font-size="32">原图 ${n}</text>
+      </svg>`,
+    });
+  }
   if (path.includes('/page/') || path.endsWith('/cover')) {
     return route.fulfill({
       contentType: 'image/svg+xml',
@@ -258,6 +271,13 @@ try {
   const remove = detail.locator('footer').getByText('移至回收站', { exact: true });
   await remove.scrollIntoViewIfNeeded();
   await snap('07-detail');
+  assert.deepEqual(await detail.locator('footer > *').allTextContents(), [
+    '移至回收站',
+    '下载原件',
+    '打开阅读',
+    '保存修改',
+  ]);
+  assert(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await remove.click();
   const confirm = page.getByRole('dialog', { name: '移至回收站 1 本' });
   assert((await confirm.innerText()).includes(comic.title));
@@ -292,8 +312,132 @@ try {
   await title('切换列表').waitFor();
   assert(await summary.evaluate((e) => e.clientHeight <= 41 && e.scrollHeight > e.clientHeight));
   await snap('08-description-setting');
+  const bookActions = page.locator('dialog[aria-label="书籍详情"] footer');
+  await page.locator('article[data-book="epub"]').getByTitle('书籍详情').click();
+  for (const width of [1100, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    await bookActions.scrollIntoViewIfNeeded();
+    assert.deepEqual(await bookActions.locator(':scope > *').allTextContents(), [
+      '移至回收站',
+      '下载原件',
+      '另存新版',
+      '打开阅读',
+      '保存修改',
+    ]);
+    const metrics = await bookActions.evaluate((el) => ({
+      rows: new Set([...el.children].map((c) => c.getBoundingClientRect().top)).size,
+      overflow: el.closest('dialog').scrollWidth - el.closest('dialog').clientWidth,
+    }));
+    assert.equal(metrics.overflow, 0);
+    if (width > 320) assert.equal(metrics.rows, 1);
+    await snap('08-book-detail-' + width);
+  }
+  console.log('PASS book detail 5 actions on one desktop row, 320px wrap, comic edition restriction');
   assert.deepEqual(errors, []);
   assert.equal(sent.length, 2);
+  // Several scans share the screen. The reading bookmark remains on the
+  // sliver above the intended image, even while the rotation controls are up.
+  Object.assign(prefs.comicPdf, { comicDefaultMode: 'strip', comicDefaultWidth: 100 });
+  Object.assign(comic, { fileSha256: 'strip', lastReadPosition: 'cbz:1:1:5:700000' });
+  await fresh(320);
+  await page.goto(origin + '/read/comic');
+  const tile = (n) => page.locator(`[data-comic-page="${n}"]`);
+  const pageButton = (n) => page.getByLabel(`选择第 ${n} 页原图`, { exact: true });
+  const viewport = page.getByTestId('comic-viewport');
+  await tile(4).locator('img').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-comic-page="4"] img')?.naturalWidth > 0);
+  await page.waitForFunction(() => document.querySelector('[data-testid="comic-viewport"]').scrollTop > 150);
+  for (const tool of ['旋转漫画', '漫画翻译']) {
+    assert.equal(await title(tool).count(), 1);
+    assert(
+      await title(tool).evaluate((b) => b.closest('header') && b.getBoundingClientRect().x >= innerWidth - 80),
+    );
+  }
+  await snap('09-strip-toolbar');
+  await viewport.click({ position: { x: 150, y: 380 } });
+  await title('旋转漫画').waitFor({ state: 'detached' });
+  assert.equal(await title('漫画翻译').count(), 0);
+  await viewport.click({ position: { x: 150, y: 380 } });
+  await title('旋转漫画').click();
+  assert.equal(await pageButton(3).getAttribute('aria-pressed'), 'true');
+  await snap('10-strip-selected');
+  await pageButton(2).click();
+  await viewport.evaluate((el) => {
+    el.scrollTop += 35;
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await pageButton(2).getAttribute('aria-pressed'), 'true');
+  const before = await tile(2).boundingBox();
+  const focus = (Math.max(48, before.y) + before.y + before.height) / 2;
+  const fraction = (focus - before.y) / before.height;
+  await text('顺时针旋转 90°').click();
+  await page.waitForFunction(() => document.querySelector('[data-comic-page="2"]').offsetHeight > 400);
+  const after = await tile(2).boundingBox();
+  assert(Math.abs(focus - after.y - after.height * fraction) <= 1, JSON.stringify({ before, after, focus }));
+  assert.equal(await pageButton(2).getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await tile(3)
+      .locator('img')
+      .evaluate((el) => el.style.transform),
+    '',
+  );
+  assert.equal(
+    await tile(1)
+      .locator('img')
+      .evaluate((el) => el.style.transform),
+    '',
+  );
+  await snap('11-strip-rotated');
+  await viewport.evaluate((el) => {
+    el.scrollTop += 500;
+  });
+  await page.waitForTimeout(100);
+  assert((await page.locator('aside [role="status"]').innerText()).includes('第 2 页'));
+  await title('定位到选中原图').click();
+  await page.waitForFunction(() => {
+    const rect = document.querySelector('[data-comic-page="2"]')?.getBoundingClientRect();
+    return rect && rect.y > 48 && rect.bottom < innerHeight - 80;
+  });
+  await text('恢复原图方向').click();
+  await title('漫画翻译').click();
+  await page.locator('[data-comic-translation="2"]').waitFor();
+  await pageButton(3).click();
+  await page.locator('[data-comic-translation="3"]').waitFor();
+  assert.equal(sent.length, 2);
+  await snap('12-strip-translation');
+  await text('确认发送整页并翻译').click();
+  await text('放下锚！').waitFor();
+  assert.equal(sent.at(-1)[0], '/api/comics/comic/translate/2');
+  assert.equal(sent.at(-1)[1].sha, 'strip');
+  await page.getByLabel('关闭漫画翻译').click();
+  assert.equal(sent.length, 3);
+  await title('旋转漫画').click();
+  await pageButton(3).click();
+  await text('顺时针旋转 90°').click();
+  await page.waitForFunction(() => document.querySelector('[data-comic-page="3"]').offsetHeight > 400);
+  const selection = await tile(3).boundingBox();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await text('应用到全书').click();
+  assert.equal(
+    await tile(2)
+      .locator('img')
+      .evaluate((el) => el.style.transform),
+    '',
+  );
+  page.once('dialog', (dialog) => dialog.accept());
+  await text('应用到全书').click();
+  await page.waitForFunction(() => document.querySelector('[data-comic-page="2"]').offsetHeight > 400);
+  assert.equal(await pageButton(3).getAttribute('aria-pressed'), 'true');
+  assert(Math.abs((await tile(3).boundingBox()).y - selection.y) <= 1);
+  await snap('13-strip-all');
+  await fresh(1160);
+  const { checkConversationReading } = await import('./cloud_browser_conversation_reading.mjs');
+  await checkConversationReading({ page, origin, book, comic, snap });
+  assert.equal(sent.length, 3);
+  assert.deepEqual(errors, []);
+  console.log(
+    'PASS 320px strip toolbar, sliver skipped, tap and scroll lock, rotation anchor, return by thumbnail, explicit translation target, whole-book cancel and confirm',
+  );
   console.log(
     'PASS synthetic comic rotation, RTL split, scoped translation, edition change, shelf details, cancellation and recovery',
   );

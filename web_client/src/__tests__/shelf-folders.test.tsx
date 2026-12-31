@@ -289,7 +289,10 @@ it.each(['epub', 'cbz'])('opens %s details directly and keeps cancellation and b
   expect(card.textContent).not.toContain('移至回收站');
   await act(async () => card.querySelector<HTMLButtonElement>('[title="书籍详情"]')!.click());
   const detail = host.querySelector('dialog[aria-label="书籍详情"]')!;
-  expect(detail.querySelector('footer:last-of-type')?.textContent).toContain('移至回收站');
+  expect([...detail.querySelectorAll('footer > *')].map((el) => el.textContent?.trim())).toEqual([
+    '移至回收站', '下载原件', ...(format === 'cbz' ? [] : ['另存新版']), '打开阅读', '保存修改',
+  ]);
+  expect(detail.querySelector('footer button:last-child')?.hasAttribute('disabled')).toBe(true);
   await click('移至回收站');
   expect(detail.querySelector('dialog li')?.textContent).toContain('海边来信');
   await click('取消');

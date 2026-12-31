@@ -8,6 +8,7 @@ import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/blob_store.dart';
 import 'package:anx_cloud_server/storage/comic_archive.dart';
 import 'package:anx_cloud_server/import/book_importer.dart';
+import 'package:anx_cloud_server/storage/hot_backups.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
 import 'package:anx_cloud_server/storage/library_gc.dart';
 import 'package:anx_cloud_server/services/service_vault.dart';
@@ -168,7 +169,7 @@ Future<void> main(List<String> args) async {
         db = CloudDatabase.open(dataDir);
         final destination = cmd['to'] as String?;
         if (destination == null) {
-          final file = await db.createHotBackup(p.join(dataDir, 'backups'));
+          final file = await HotBackups.createManualSnapshot(db);
           stdout.writeln(
               'SQLite only (no originals, assets or service key): ${file.path} (${await file.length()} bytes)');
         } else {

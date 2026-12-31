@@ -52,7 +52,7 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'clipboard');
 });
 
-async function view() {
+async function view(initialSession?: string) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   dialog.showModal = dialog.close = Element.prototype.scrollIntoView = vi.fn();
   const copy = vi.fn(async (_text: string) => {});
@@ -97,6 +97,7 @@ async function view() {
     root.render(
       <QueryClientProvider client={client}>
         <InBookAiPanel
+          initialSession={initialSession}
           bookKey="book"
           bookTitle="合成书"
           currentCfi="cfi"
@@ -117,7 +118,8 @@ async function view() {
       });
     expect(ready()).toBe(true);
   }
-  await until(() => picker.value === first.id);
+  await until(() => !input.disabled && picker.value === (initialSession === undefined
+    ? first.id : initialSession === other.id ? other.id : ''));
   const select = (el: HTMLSelectElement, value: string) =>
     act(async () => {
       el.value = value;
@@ -274,6 +276,20 @@ it('Escape in the nested title editor leaves the book list and composer open', a
     expect(app.target.querySelectorAll('dialog')).toHaveLength(0);
     expect(app.input.value).toBe('保留草稿');
     expect(app.save).not.toHaveBeenCalled();
+    expect(app.stream).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
+
+it.each(['two', '', 'outside', 'archived', 'deleted'])('opens only the exact active chat requested from AI (%s)', async (id) => {
+  const app = await view(id);
+  try {
+    expect(app.target.textContent).not.toContain('另一份回答');
+    expect(app.target.textContent).not.toContain('同名书里的会话');
+    if (id === 'two') expect(app.target.textContent).toContain('新答案');
+    else if (id) expect(app.target.textContent).toContain('未找到本书中的对应会话');
+    expect(app.target.querySelector('button.anx-composer-book')).toBeNull();
     expect(app.stream).not.toHaveBeenCalled();
   } finally {
     await app.close();

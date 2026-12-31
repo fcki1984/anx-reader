@@ -5,6 +5,7 @@ import 'package:anx_sync_core/model_generation.dart';
 import 'package:anx_sync_core/pdf_mineru.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import '../db/cloud_database.dart';
+import 'search_endpoint.dart';
 import 'service_vault.dart';
 
 class ServicesChanged implements Exception {
@@ -540,7 +541,7 @@ class CloudServicesConfigStore {
                 pMap['temperature'] ?? prev?['temperature']) {
               num value when value.isFinite && value >= 0 && value <= 2 =>
                 value.toDouble(),
-              null => 0.4,
+              null => 0.8,
               _ => throw const FormatException('Invalid temperature')
             },
             'contextLimit': switch (
@@ -719,6 +720,9 @@ class CloudServicesConfigStore {
       final old = existing[service] as Map;
       final url = (patch['baseUrl'] ?? old['baseUrl']).toString().trim();
       final key = (patch['apiKey'] ?? '').toString().trim();
+      final sameTarget = service == 'search'
+          ? sameSearchTarget(old['baseUrl'] as String? ?? '', url)
+          : url == old['baseUrl'];
       if (service == 'mineru' && url.isNotEmpty) {
         if (!MineruClient.validConfig(
             url: url, token: key, requireToken: false)) {
@@ -731,7 +735,7 @@ class CloudServicesConfigStore {
             ? ''
             : key.isNotEmpty
                 ? key
-                : url == old['baseUrl']
+                : sameTarget
                     ? old['apiKey']
                     : ''
       };

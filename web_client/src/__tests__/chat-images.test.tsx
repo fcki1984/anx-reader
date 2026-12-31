@@ -625,7 +625,8 @@ for (const where of ['reader', 'library'] as const) {
       expect(request.webSearch).toBeUndefined();
       expect(request.bookAgent).toBeUndefined();
       expect(request).not.toHaveProperty("memory");
-      expect(request.memoryEnabled).toBe(false);
+      expect(request).not.toHaveProperty('memoryEnabled');
+      expect(request).not.toHaveProperty('memoryAgent');
     } finally {
       await view.close();
     }

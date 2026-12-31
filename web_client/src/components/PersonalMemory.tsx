@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useNativeHost } from '../nativeHost';
 import { cloudState } from '../api/cloudState';
+import { MemoryPreview } from './MemoryPreview';
 import { useAiSettings } from './useAiSettings';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
@@ -14,6 +15,7 @@ import {
   rejectedMerge,
   finishMerge,
   forgetMemories,
+  hasLegacyMemoryRefusal,
   lastUsed,
   localMemory,
   memoryEvent,
@@ -36,7 +38,7 @@ const button =
 const field =
   'w-full min-w-0 rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2 text-sm';
 const row = 'flex flex-wrap items-center gap-2';
-const defaults = '仅选择明确表达我本人长期阅读偏好、学习目标或反复遇到的困难的完整原句。';
+const defaults = '只选我明确表达的长期阅读偏好、回答风格和语言偏好、学习目标、反复遇到的困难，以及对旧偏好的明确更正。';
 export function useMemoryChanges() {
   const [, refresh] = useState(0);
   useEffect(() => {
@@ -59,12 +61,13 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
   const shared = hasTaskDefault(services.data, 'memory') || values.route === 'default' || !values.route;
   const current = shared ? taskDefault(services.data, 'memory') : models.find((m) => m.route === values.route);
   const report = memoryReport();
+  const active = memorySettings();
   return (
     <section className="anx-panel p-4">
       <details open={expanded || undefined}>
         <summary className="cursor-pointer font-semibold">记忆 · 当前云库</summary>
         <p className="mt-2 text-sm">
-          开启后，书内外对话和想法与批注 @AI 每轮都会向所选对话供应商发送本云库全部生效的个人记忆，包括与问题无关的条目。记忆占用上下文。单独设置过开关的会话沿用自己的选择。关闭后保留已有记忆。
+          开启后，书内外对话和想法、批注 @AI 每轮都会把本云库全部生效记忆发给对话供应商。无关条目也会发送并占用上下文。关闭后停止发送和自动提取，保留已有记忆。
         </p>
         <form
           className="mt-3 grid gap-3 text-sm"
@@ -72,7 +75,14 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
           onSubmit={async (e) => {
             e.preventDefault();
             try {
-              saveMemorySettings(merge({ ...values, ...(shared && { route: 'default', effort: 'auto' }), rules: values.rules.trim() }));
+              const before = memorySettings();
+              const next = merge({
+                ...values,
+                ...(shared && { route: 'default', effort: 'auto' }),
+                rules: values.rules.trim(),
+              });
+              if (next.enabled !== before.enabled || next.attachAll !== before.attachAll) next.scope = 'global';
+              saveMemorySettings(next);
               saved();
               await cloudState.flush();
             } catch {
@@ -87,34 +97,7 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
             }
           }}
         >
-          <p>配置提取模型后，对话还会额外请求该模型，可能产生费用。只提交本次发言的候选原句和筛选规则，最多保存三条。附图、附带选文或重试时跳过。@AI 仅附带，不提取。</p>
-          <p>记忆模型 · {shared ? '跟随默认' : '原有选择'} · {current?.label ?? '未配置或不可用'}
-          </p>
-          <label>
-            自动记忆规则
-            <textarea
-              className={field}
-              rows={4}
-              maxLength={1000}
-              value={values.rules}
-              placeholder={defaults}
-              onChange={(e) => set({ ...values, rules: e.target.value })}
-            />
-          </label>
-          <small>
-            留空采用默认规则。不得保存引文、敏感信息或拒绝记录的内容。推理强度仅对支持该参数的模型生效。
-          </small>
           <div className={row}>
-            <button
-              type="button"
-              className={button}
-              onClick={() => {
-                set({ ...values, rules: '' });
-                show('保存后恢复默认规则');
-              }}
-            >
-              恢复默认规则
-            </button>
             {values.enabled && !values.attachAll && (
               <p>旧版只自动保存，尚未授权发送已有记忆。
                 <button type="button" className="underline" onClick={() => set({ ...values, enabled: false })}>
@@ -130,14 +113,50 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
               />{' '}
               开启记忆
             </label>
+          </div>
+          {active.enabled && active.attachAll && active.scope !== 'global' && hasLegacyMemoryRefusal() && (
+            <small>旧版中单独关闭记忆的会话仍停用记忆。下次更改并保存此开关后，所有会话统一生效。</small>
+          )}
+          <p className="font-medium">提取模型 · {current?.label ?? '未配置或不可用'}</p>
+          <p>
+            配置后，回答结束时会在后台向提取模型发送本轮候选原句和筛选规则，可能收费。
+            每轮最多选三条。附图、附带选文、重试和 @AI 不提取。
+          </p>
+          <p>云库会跳过重复内容。明确更正偏好时，可更新未手动修改的自动记忆。</p>
+          <label>
+            自动记忆规则
+            <textarea
+              className={field}
+              rows={4}
+              maxLength={1000}
+              value={values.rules}
+              placeholder={defaults}
+              onChange={(e) => set({ ...values, rules: e.target.value })}
+            />
+          </label>
+          <small>
+            留空采用默认规则。不得保存引文、敏感信息或拒绝记录的内容。
+          </small>
+          <div className={row}>
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                set({ ...values, rules: '' });
+                show('保存后恢复默认规则');
+              }}
+            >
+              恢复默认规则
+            </button>
             <button type="submit" className={button}>
               保存记忆设置
             </button>
           </div>
           {status && <span role="status">{status}</span>}
         </form>
+        {active.enabled && active.attachAll && <MemoryPreview />}
         {report.time && (
-          <p className="mt-2 text-sm">
+          <p className="mt-2 text-sm" role="status">
             上次检查 · {new Date(report.time).toLocaleString()} · {report.status}
           </p>
         )}
@@ -322,7 +341,7 @@ export function PersonalMemory({
     <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
       <p>
         {focused
-          ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问以记忆开关为准。'
+          ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问以云库的记忆设置为准。'
           : '正文、标签、来源、暂停状态和合并前的原文保存在当前云库。开启记忆时，每轮对话都会附带全部生效的记忆。暂停和冲突中的记忆不发送。'}
       </p>
       {!focused &&
@@ -355,7 +374,7 @@ export function PersonalMemory({
           <p className="font-medium">自动候选与现有记忆可能表达相近偏好</p>
           <p>自动候选：{automatic.data.text}</p>
           <p>现有记忆：{existing.data.text}</p>
-          <p className="text-xs opacity-80">系统不会自动合并或覆盖。核对两条后，可用现有合并与撤回流程处理。</p>
+          <p className="text-xs opacity-80">这两条尚未合并。核对后可手动合并，也可以撤回合并。</p>
           <button
             type="button"
             className={button}

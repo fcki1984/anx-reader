@@ -531,7 +531,6 @@ for (const where of ['reader', 'library'] as const) {
       await act(async () => ui.allowBook().click());
       await selectBook(view.target, '渡口');
       await view.toggle();
-      await act(async () => ui.memory().click());
       await act(async () => {
         if (where === 'library')
           view.target.querySelector<HTMLButtonElement>('[data-testid="ai-new-session-btn"]')!.click();
@@ -542,7 +541,7 @@ for (const where of ['reader', 'library'] as const) {
         }
       });
       expect(ui.allowBook().checked).toBe(false);
-      expect(ui.memory().checked).toBe(false);
+      expect(ui.memory()).toBeNull();
       expect(view.target.querySelector('.anx-composer-references')!.textContent).not.toContain('渡口');
       expect(view.target.querySelector<HTMLInputElement>('.anx-web-picker input')!.checked).toBe(false);
       expect(view.stream).not.toHaveBeenCalled();
@@ -556,7 +555,6 @@ for (const where of ['reader', 'library'] as const) {
     const ui = controls(view.target);
     try {
       await act(async () => ui.allowBook().click());
-      await act(async () => ui.memory().click());
       await view.toggle();
       await view.submit();
       expect(view.stream).toHaveBeenCalledTimes(1);
@@ -567,8 +565,6 @@ for (const where of ['reader', 'library'] as const) {
         webAgent: '["child","review"]',
         webTarget: '["https://agent.invalid","responses"]',
         webSearch: defaults.search!.baseUrl,
-        memoryAgent: 'all',
-        memoryEnabled: true,
         memoryDefaultRoute: '["child","review","https://agent.invalid","responses"]',
         webDefault: true,
         bookDefault: true,

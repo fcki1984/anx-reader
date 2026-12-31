@@ -215,6 +215,38 @@ void main() {
       expect(records('${kind}s'), isEmpty);
     }
   });
+  test('proposal edits and merges retain distinct original question sources',
+      () async {
+    final sources = [for (final i in [1, 2]) {'sessionId': 's', 'messageId': 'q$i'}];
+    await app.db.writeTxn(() {
+      app.db.putReadingDataRecordsInTxn(kind: 'memories', sourceDevice: 'peer',
+          incomingRecords: {
+            for (final i in [1, 2])
+              '$i': ThoughtVersions.initial(
+                  app.db.nextServerHlc(nodeId: 'peer'),
+                  jsonEncode({
+                    'text': 'original-$i',
+                    'tags': ['tag-$i'],
+                    'sources': sources.take(i).toList()
+                  })).toJson()
+          });
+    });
+    final edit = (await draft('personal_memory', {
+      'action': 'edit', 'ids': ['1'], 'text': 'edited'
+    })).single;
+    expect(jsonEncode(edit), isNot(contains('messageId')));
+    await apply(edit);
+    expect(records('memories')['1']!['sources'], [sources.first]);
+    final merge = (await draft('personal_memory', {
+      'action': 'merge', 'ids': ['1','2'], 'text': 'combined'
+    })).single;
+    expect(jsonEncode(merge), isNot(contains('messageId')));
+    await apply(merge);
+    final combined = records('memories').values.single;
+    expect(combined['sources'], sources);
+    expect(combined['tags'], ['tag-1','tag-2']);
+  });
+
   test(
       'merge memories is atomic and refuses edits after either original changes',
       () async {

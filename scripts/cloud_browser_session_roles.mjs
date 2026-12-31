@@ -20,6 +20,7 @@ import {createRoot} from 'react-dom/client';
 import {MemoryRouter} from 'react-router-dom';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AiPage} from '/src/pages/AiPage.tsx';
+import {AutomaticMemory} from '/src/components/PersonalMemory.tsx';
 import {InBookAiPanel} from '/src/reader/InBookAiPanel.tsx';
 import {api} from '/src/api/client.ts';
 import {openWebState} from '/src/api/webStateApi.ts';
@@ -28,7 +29,7 @@ await openWebState(await api.me());
 window.fixtureApi = api;
 const params=new URLSearchParams(location.search);
 const bookKey=params.get('book');
-const panel = bookKey ? h(InBookAiPanel,{bookKey,bookTitle:'合成资料',chapterTitle:'第一章',getChapterText:async()=>'',onJumpToLocator(){},onClose(){}}) : h(AiPage);
+const panel = params.has('settings') ? h(AutomaticMemory,{expanded:true}) : bookKey ? h(InBookAiPanel,{bookKey,bookTitle:'合成资料',chapterTitle:'第一章',getChapterText:async()=>'',onJumpToLocator(){},onClose(){}}) : h(AiPage);
 const router=h(MemoryRouter,{initialEntries:['/ai'+location.search]},panel);
 createRoot(document.querySelector('#root')).render(h(QueryClientProvider,{client:new QueryClient()},router));
 </script></body></html>`;
@@ -87,6 +88,11 @@ try {
     }
     return route.continue();
   });
+  await page.goto(url + '?settings');
+  await page.getByLabel('开启记忆').check();
+  await page.getByRole('button', { name: '保存记忆设置' }).click();
+  await page.getByText('已保存记忆设置').waitFor();
+  assert.equal(await page.getByText(/0 条记忆|查看生效记忆（0 条）/).count(), 0);
   await page.goto(url);
   const role = page.locator('select[aria-label="伴读角色"]');
   const parameters = page.locator('summary[aria-label="对话参数"]');
@@ -150,16 +156,8 @@ try {
     assert.equal(await entry.count(), 0);
     await parameters.click();
     const memory = page.getByRole('checkbox', { name: '记忆', exact: true });
-    assert.equal(await memory.isChecked(), false);
-    await memory.check();
-    await page.getByText('本轮将附带全部 3 条记忆').click();
-    const ordered = page.getByLabel('本轮记忆发送顺序');
-    assert.deepEqual(await ordered.locator('li').allTextContents(), [
-      'selected-global', 'selected-book', 'unrelated-memory',
-    ]);
-    await page.getByRole('link', { name: '管理记忆' }).waitFor();
-    await snap('memory-' + kind);
-    await page.getByText('本轮将附带全部 3 条记忆').click();
+    assert.equal(await memory.count(), 0);
+    assert.equal(await page.getByText(/本轮将附带|查看生效记忆/).count(), 0);
     await input.fill('Question ' + kind);
     await send.click();
     await entry.waitFor();
@@ -173,13 +171,14 @@ try {
     assert.equal(await input.inputValue(), 'unsubmitted-draft');
     await page.reload();
     await entry.waitFor();
-    assert.equal(await memory.isChecked(), true);
+    assert.equal(await memory.count(), 0);
+    await snap('memory-' + kind);
     assert.equal(await role.inputValue(), 'scholar');
     assert.equal(await input.inputValue(), 'unsubmitted-draft');
     console.log(
       'PASS',
       kind,
-      'no placeholder, actual streamed answer, ordered full memory preview and count, immediate role save and draft after reload',
+      'no placeholder, actual streamed answer, one library memory setting and a saved reply count, immediate role save and draft after reload',
     );
     await saveRole(session.id, custom);
     await page.evaluate(async (id) => {

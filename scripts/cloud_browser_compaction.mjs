@@ -111,7 +111,7 @@ try {
   await recall.check();
   await page.getByLabel('压缩模型').selectOption({ label: '跟随默认 · compact' });
   await page.getByLabel('同时后台压缩的会话数').fill('2');
-  await page.getByLabel('至少保留最近轮数').fill('1');
+  await page.getByLabel('尽量保留最近轮数').fill('1');
   await page.getByLabel('缩小批次重试次数').fill('0');
   await page.getByLabel('压缩后目标').fill('80');
   await page.getByRole('button', { name: '保存压缩设置' }).click();
@@ -144,18 +144,10 @@ try {
       await draft.fill(text);
       await draft.evaluate((el) => el.form.requestSubmit());
     };
-    let release;
-    const pause = new Promise((resolve) => {
-      release = resolve;
-    });
     const post = [];
     const route = async (r) => {
-      const body = r.request().postDataJSON();
-      post.push(body);
-      if (post.length === 1) {
-        await pause;
-        await r.fulfill({ status: 502, json: { message: 'simulated outage' } });
-      } else await r.continue();
+      post.push(r.request().postDataJSON());
+      await r.continue();
     };
     await page.route('**/api/ai/compress', route);
     await submit('first followup');
@@ -169,19 +161,20 @@ try {
       });
     assert.equal(await draft.inputValue(), '');
     await draft.fill('second followup');
-    const failed = page.waitForResponse((r) => r.url().endsWith('/api/ai/compress') && r.status() === 502);
-    release();
-    await failed;
+    const failedPanel = await open(page);
+    await failedPanel.getByText(/回答结束后未能完成压缩/).waitFor();
+    await action(failedPanel, '关闭');
     assert.equal(await draft.inputValue(), 'second followup');
-    const completed = page.waitForResponse((r) => r.url().endsWith('/api/ai/compress') && r.ok());
     await submit('second followup');
-    const response = await completed;
-    assert.equal((await response.json()).summary, 'saved summary');
     await page.getByText('new answer', { exact: true }).nth(1).waitFor();
     const panel = await open(page);
-    await preview(page).waitFor();
+    // The failed background run was retried before this question. Only
+    // the short protected reply remains, so no second preview is needed.
+    await panel.getByText('本轮已使用提问前生成的摘要。', { exact: true }).waitFor();
+    await panel.getByText(/已保存的摘要 · 覆盖前/).waitFor();
+    assert.equal(await preview(page).count(), 0);
     assert.equal(await pauseBox(page).isChecked(), false);
-    assert.equal(post.length, 2);
+    assert.equal(post.length, 0, 'a managed reply must not send a second browser compression');
     await action(panel, '关闭');
     const write = page.waitForRequest(
       (r) => r.method() === 'POST' && r.url().endsWith('/api/ai/chat/stream') && r.postDataJSON().sessionId === entry,
@@ -197,9 +190,7 @@ try {
     await recalled.getByText('archive4', { exact: true }).waitFor();
     assert.equal(await recalled.getByText('archive0', { exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    assert.equal(post[0].settings.concurrency, 2);
-    assert.equal(post[1].sessionId, entry);
-    assert.ok(post.every((body) => !body.messages && body.automatic));
+    assert.equal(post.length, 0);
     if (process.env.EVIDENCE)
       await page.screenshot({ path: path.join(process.env.EVIDENCE, entry + '.png') });
     await page.unroute('**/api/ai/compress', route);
@@ -210,7 +201,10 @@ try {
     );
     await draft.fill(entry + ' keep my draft');
     await open(page);
-    await preview(page).waitFor();
+    await preview(page).waitFor().catch(async (err) => {
+      console.error(entry, (await panel.innerText()).slice(0, 900));
+      throw err;
+    });
     await panel.getByText(/已保存的摘要 · 覆盖前/).waitFor();
     await panel.getByText('本轮回忆了 3 轮早期对话', { exact: true }).click();
     await panel.getByText('archive4', { exact: true }).waitFor();

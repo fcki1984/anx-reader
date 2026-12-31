@@ -468,6 +468,30 @@ void main() {
           isNot(contains('memoryCount')));
     });
 
+    test('a stale @AI request cannot bypass the global switch', () async {
+      await enableMemory();
+      await post();
+      await json('PATCH', 'web/state', body: {
+        'updates': [
+          {
+            'key': 'auto-memory-v1',
+            'previous': '{"enabled":true,"attachAll":true}',
+            'value': '{"enabled":false,"attachAll":true,"scope":"global"}'
+          }
+        ]
+      });
+      final result = await json('POST', 'ai/chat/stream',
+          body: {...prompt(), 'memoryEnabled': true}, status: 409);
+      expect(result['error'], 'memory_changed');
+      expect(calls, isEmpty);
+      respond = (res, i) => res.write(_text('答复') + _end);
+      final stream = await begin();
+      await stream.finish();
+      expect(jsonEncode(calls.single), isNot(contains('thought-memory')));
+      expect(stream.packets('done').single.containsKey('memoryCount'), false);
+      expect((await answers()).single.containsKey('memoryCount'), false);
+    });
+
     test('revocation between model calls prevents resending private material',
         () async {
       await enableMemory();

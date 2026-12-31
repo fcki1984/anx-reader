@@ -1692,12 +1692,12 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   };
   const alert = useReadingAlert();
   const plan = pdfToolbarPlan(viewportSize.width, !!(back.length || forward.length), !!alert.problem);
-  const { alert: replyAlert, focus: replyFocus } = useReaderTurns(bookKey, sidePanel, notes,
+  const { alert: replyAlert, focus: replyFocus, initialSession } = useReaderTurns(bookKey, sidePanel, notes,
     () => { setAiQuote(null); setSidePanel('ai'); },
     note => {
       setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
       setSidePanel('thought');
-    });
+    }, readingStarted ? exit.chat : undefined);
   const toolbar = { plan, replyAlert, actions: tools, prefs, region: regionMode, speech: showTts, panel: sidePanel };
   const bookMenu = useReaderBookMenu(
     numPages ? { ...book, lastReadPosition: encodePdfPageCfi(currentPage), readingPercentage: currentPage / numPages } : book,
@@ -2155,6 +2155,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
             {sidePanel === 'ai' ? (
               <InBookAiPanel
                 focusTurn={replyFocus}
+                initialSession={initialSession}
                 capturePage={allowCopy && pdfDoc
                   ? (signal) => capturePdfPage(pdfDoc, currentPage, prefs.rotation, signal)
                   : undefined}

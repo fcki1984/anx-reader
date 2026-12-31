@@ -1,6 +1,7 @@
 import type { TurnOptions } from '../components/ReadingTools';
 import type { CloudServicesConfig } from './types';
 import { hasTaskDefault, taskDefault } from './optionalModels';
+import { sameSearchTarget } from './searchEndpoint';
 
 export type SearchScope = { bookKey?: string; scope?: string };
 
@@ -19,7 +20,7 @@ export function conversationTools(
   const searchNotes = inRange && !!options.searchNotes;
   const webEnabled = webSearch !== undefined;
   if (webEnabled && !config?.search?.baseUrl) return '尚未配置联网搜索服务，请前往设置或关闭本对话联网。';
-  if (webEnabled && webSearch !== config?.search?.baseUrl)
+  if (webEnabled && !sameSearchTarget(webSearch, config?.search?.baseUrl))
     return '联网搜索服务地址已变化，请关闭联网搜索后重新授权。';
   const web = webEnabled ? taskDefault(config, 'webAgent') : undefined;
   if (webEnabled && config?.ai?.taskDefaults?.webAgent && !web)

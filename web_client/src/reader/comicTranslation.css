@@ -1,0 +1,28 @@
+.comic-translation-image {
+  --preview-height: 58dvh;
+}
+@media (min-width: 48rem) {
+  .comic-translation-image {
+    --preview-height: 78dvh;
+  }
+}
+.comic-translation-labels {
+  position: absolute;
+  pointer-events: none;
+  contain: layout;
+}
+.comic-translation-labels > span {
+  position: absolute;
+  visibility: hidden;
+  color: #141414;
+  font-weight: 650;
+  line-height: 1.28;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  /* Keep the artwork visible. Outline only the glyphs, scaling with type. */
+  -webkit-text-stroke: 0.16em white;
+  paint-order: stroke fill;
+  text-shadow: 0 0 0.1em white;
+}
