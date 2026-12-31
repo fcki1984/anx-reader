@@ -5,8 +5,8 @@ import { describeModels, supportsTaskEffort } from '../api/optionalModels';
 
 const scenes = { chat: '对话', inline: '想法', translate: '翻译', ocr: '文字识别', title: '会话标题' };
 const optionalLabels: Record<OptionalTask, string> = {
-  bookAgent: '书内检索子代理',
-  webAgent: '联网搜索子代理',
+  bookAgent: '书内搜索',
+  webAgent: '联网搜索',
   followUp: '智能追问',
   memory: '自动记忆',
   compression: '会话压缩',
@@ -152,12 +152,11 @@ export function ModelRoutes({
           );
         })}
       <div className="space-y-3 text-sm">
-        <p>
-          以下模型由同一云库的网页、手机和电脑共用。保存不会开启联网或后台任务。对话中可另选子代理，也可恢复跟随默认。
-        </p>
+        <p>同一云库的对话共用这些设置。保存模型不会开启工具或后台任务。</p>
         {(onlyTask ? [onlyTask] : (Object.keys(optionalLabels) as OptionalTask[])).map((task) => {
           const choice = optional[task];
           const index = options.findIndex((o) => o.id === choice?.id && o.model === choice?.model);
+          const search = task === 'bookAgent' || task === 'webAgent';
           const label = optionalLabels[task];
           const provider = providers.find((p) => p.id === choice?.id);
           const protocol = choice && (provider?.modelProtocols?.[choice.model] ?? provider?.protocol);
@@ -166,10 +165,13 @@ export function ModelRoutes({
             <div key={task} className="grid gap-2 sm:grid-cols-[1fr_8rem]">
               <label className="min-w-0">
                 {label}
+                {search && '执行方式'}
                 <select
-                  aria-label={label + '默认模型'}
+                  aria-label={label + (search ? '执行方式' : '默认模型')}
                   className="anx-field"
-                  value={choice ? String(index) : Object.hasOwn(optional, task) ? '' : 'unconfigured'}
+                  value={
+                    choice ? String(index) : search || Object.hasOwn(optional, task) ? '' : 'unconfigured'
+                  }
                   onChange={(e) => {
                     const next = { ...optional };
                     if (e.target.value === '') next[task] = null;
@@ -177,12 +179,12 @@ export function ModelRoutes({
                     onOptional(next);
                   }}
                 >
-                  {!Object.hasOwn(optional, task) && (
+                  {!search && !Object.hasOwn(optional, task) && (
                     <option value="unconfigured" disabled>
                       未配置
                     </option>
                   )}
-                  <option value="">停用默认模型</option>
+                  <option value="">{search ? '主模型直接查' : '停用默认模型'}</option>
                   {choice && index < 0 && (
                     <option value="-1" disabled>
                       不可用 · {describe(choice)}
@@ -190,10 +192,14 @@ export function ModelRoutes({
                   )}
                   {options.map((option, i) => (
                     <option value={i} key={i}>
+                      {search && '指定子代理 · '}
                       {describe(option)}
                     </option>
                   ))}
                 </select>
+                {search && choice && index < 0 && (
+                  <small role="alert">指定的子代理不可用，请重新选择或改用主模型直接查。</small>
+                )}
               </label>
               {choice && index >= 0 && adjustable && (
                 <label>

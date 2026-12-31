@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
+import '../services/tool_receipts.dart';
 import 'api_helpers.dart';
 
 class NoteWriteConflict implements Exception {
@@ -120,14 +121,24 @@ class NotesRoutes {
     if (!body.containsKey('fileSha256') && db.getBook(bookKey) == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    return _insert(req, bookKey, body);
+    final (seq, saved) = await _insert(req, bookKey, body);
+    return jsonOk(saved.toApiJson(), status: seq == null ? 200 : 201);
   }
 
-  Future<void> saveAiAnswer(
+  Future<CloudNoteRow> saveAiAnswer(
       Request req, CloudNoteRow parent, String text,
-      {String? fileSha256}) async {
+      {String? fileSha256,
+      required List<Map<String, dynamic>> steps,
+      required bool Function() authorized,
+      String? interruption}) async {
     final note = parent.record;
-    await _insert(
+    final receipts = messageToolReceipts(const {'type': 'ai'}, steps,
+        allowLegacy: false);
+    final details = {
+      if (receipts.isNotEmpty) 'toolSteps': receipts,
+      if (interruption != null) 'interruption': interruption,
+    };
+    final (_, saved) = await _insert(
         req,
         note.bookKey,
         {
@@ -141,12 +152,17 @@ class NotesRoutes {
           'isAi': true,
           'color': note.color,
         },
-        expectedParent: parent);
+        expectedParent: parent,
+        authorized: authorized,
+        aiReply: details.isEmpty ? null : details);
+    return saved;
   }
 
-  Future<Response> _insert(
+  Future<(int?, CloudNoteRow)> _insert(
       Request req, String bookKey, Map<String, dynamic> body,
-      {CloudNoteRow? expectedParent}) async {
+      {CloudNoteRow? expectedParent,
+      bool Function()? authorized,
+      Map<String, dynamic>? aiReply}) async {
     final principal = requirePrincipal(req);
     final cfi = body['cfi']?.toString() ?? '';
     final content = body['content']?.toString() ?? '';
@@ -183,7 +199,8 @@ class NotesRoutes {
 
     final (seq, saved) = await _write(req, body, noteKey, (existing) {
       final book = db.getBook(bookKey);
-      if (book == null ||
+      if (authorized?.call() == false ||
+          book == null ||
           book.record.isDeleted ||
           !matchesReadingEdition(book, body) ||
           existing != null && existing.record.bookKey != bookKey)
@@ -256,11 +273,12 @@ class NotesRoutes {
       final (_, _, newSeq) = db.upsertMergedNoteInTxn(
         record,
         sourceDevice: principal.deviceId,
+        aiReply: aiReply,
       );
       return (newSeq, db.getNote(noteKey)!);
     });
 
-    if (seq == null) return jsonOk(saved.toApiJson());
+    if (seq == null) return (null, saved);
     eventBus.publish(
       CloudSyncEvent(
         seq: seq,
@@ -272,7 +290,7 @@ class NotesRoutes {
         timestampMs: DateTime.now().millisecondsSinceEpoch,
       ),
     );
-    return jsonOk(saved.toApiJson(), status: 201);
+    return (seq, saved);
   }
 
   // Check the entire observed branch under the same lock as the root edit.

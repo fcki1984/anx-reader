@@ -207,16 +207,18 @@ try {
   for (const name of broken) check(reports.find((r) => r.name === name)?.status === 400, 'rejected ' + name);
   await snap('matrix');
   if (process.env.CHECK_FB2_SEARCH || process.env.CHECK_KF8_SEARCH) {
-    await button('全库搜索').click();
     const before = await read('search?scope=passages&q=CoveIndexed');
     assert.equal(before.status.indexing, false);
     assert.equal(before.status.indexedBooks, 0);
     assert.equal(before.hits.length, 0);
-    await page.getByTestId('global-search-reindex-btn').click();
+    await nav.getByRole('link', { name: '设置' }).click();
+    await page.getByRole('button', { name: /书籍索引与检索/ }).click();
+    await page.getByTestId('settings-reindex-btn').click();
     await wait(async () => (await read('search/status')).indexedBooks > 0);
-    if (!process.env.CHECK_FB2_SEARCH) await button('关闭全库搜索').click();
+    await nav.getByRole('link', { name: '书架' }).click();
   }
   if (process.env.CHECK_FB2_SEARCH) {
+    await button('在全库查找').click();
     const modal = page.getByTestId('global-search-modal');
     const query = modal.getByLabel('全库关键词');
     const preview = modal.getByTestId('global-search-preview');
@@ -264,7 +266,7 @@ try {
     assert.equal(status.indexedBooks, valid.length - 1, JSON.stringify(status));
     assert.equal(status.failedBooks, 0);
     console.log('PASS all eligible documents indexed', status.indexedBooks);
-    await button('全库搜索').click();
+    await button('在全库查找').click();
     const modal = page.getByTestId('global-search-modal');
     for (const name of kf8) {
       const marker = expected[name];

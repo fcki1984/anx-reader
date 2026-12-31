@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/storage/pdf_recognition.dart';
+import 'package:anx_cloud_server/storage/pdf_review.dart';
 import 'package:anx_cloud_server/search/fts_service.dart';
 import 'package:anx_cloud_server/storage/blob_store.dart';
 import 'package:archive/archive.dart';
@@ -71,6 +73,180 @@ void main() {
     expect(res.statusCode, 200, reason: res.body);
     return jsonDecode(res.body) as Map;
   }
+
+  test(
+      'settings catalogue distinguishes source states and binds manual batches to exact editions',
+      () async {
+    Future<Map> catalog() async {
+      final result = await http.get(url('search/catalog'), headers: headers);
+      expect(result.statusCode, 200, reason: result.body);
+      return jsonDecode(result.body);
+    }
+
+    Future<void> start(Map args, int code) async {
+      final result = await http.post(url('search/reindex'),
+          headers: headers, body: jsonEncode({'background': true, ...args}));
+      expect(result.statusCode, code, reason: result.body);
+      while (app.fts.building) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    final ready = await store('txt', utf8.encode('海边微风'));
+    book('ready', ready);
+    book('old', ready);
+    await app.fts.reindexLibrary();
+    final before = app.db.db
+        .select("SELECT indexed_at_ms FROM fts_current WHERE book_key='ready'")
+        .single['indexed_at_ms'];
+    final revised = await store('txt', utf8.encode('微风吹拂'));
+    book('old', revised);
+    book('missing', ready);
+    book('gone', ready);
+    book('removed', ready);
+    book('comic', await store('cbz', utf8.encode('图册')));
+    book('empty', await store('txt', utf8.encode('   ')));
+    final broken = await store('epub', utf8.encode('broken'));
+    book('broken', broken, title: '解析失败的书');
+    app.db.db.execute("""
+      UPDATE books SET file_sha256=NULL WHERE book_key='gone';
+      UPDATE books SET is_deleted=1 WHERE book_key='removed';
+    """);
+    app.db.setMeta('search_semantic_model', 'off');
+    expect((await http.get(url('search/catalog'))).statusCode, 401);
+    final first = await catalog();
+    final books = first['books'] as List;
+    expect(books, hasLength(7));
+    expect(books.every((b) => !b.containsKey('semantic')), isTrue);
+    expect(books.singleWhere((b) => b['bookKey'] == 'comic')['keywords'],
+        'unsupported');
+    expect(
+        books.singleWhere((b) => b['bookKey'] == 'old')['keywords'], 'stale');
+    expect(books.singleWhere((b) => b['bookKey'] == 'gone')['keywords'],
+        'unavailable');
+    expect(books.singleWhere((b) => b['bookKey'] == 'missing')['keywords'],
+        'missing');
+    expect(books.singleWhere((b) => b['bookKey'] == 'ready')['keywords'],
+        'current');
+    expect(app.fts.building, false);
+    expect(app.fts.semantics.running, false);
+    expect(app.fts.getStatus()['pendingBooks'], 4);
+
+    await start({'selection': {}}, 400);
+    await start({
+      'selection': {'old': ready.sha256, 'ready': ready.sha256}
+    }, 409);
+    await start({
+      'selection': {'gone': ready.sha256}
+    }, 409);
+    await start({
+      'selection': {'comic': ready.sha256}
+    }, 409);
+    await start({
+      'selection': {'old': revised.sha256},
+      'force': true
+    }, 400);
+    expect(app.fts.getStatus()['pendingBooks'], 4);
+    await start({
+      'selection': {
+        'old': revised.sha256,
+        'ready': ready.sha256,
+        'broken': broken.sha256
+      }
+    }, 202);
+    expect(app.fts.getStatus()['pendingBooks'], 2);
+    expect(
+        app.db.db
+            .select(
+                "SELECT indexed_at_ms FROM fts_current WHERE book_key='ready'")
+            .single['indexed_at_ms'],
+        before);
+    expect((await search('微风吹拂', key: 'old'))['hits'], hasLength(1));
+    expect(app.fts.getStatus()['extractionFailedBooks'], 1);
+    expect(app.fts.getStatus()['emptyBooks'], 0);
+    expect(app.fts.getStatus(bookKey: 'ready')['indexError'], false);
+    // Titles remain searchable while the unselected books have no index.
+    expect(app.fts.getStatus()['metadataPending'], isTrue);
+    expect((await search('解析失败的书', scope: 'books'))['hits'], hasLength(1));
+    expect(app.fts.getStatus()['pendingBooks'], 2);
+    final next = await catalog();
+    final bad =
+        (next['books'] as List).singleWhere((b) => b['bookKey'] == 'broken');
+    expect(bad['keywords'], 'failed');
+    expect(bad['reason'], isNotEmpty);
+    expect(next['tasks'].single['failures'].single['bookKey'], 'broken');
+    expect(jsonEncode(await search('微风', key: 'ready')),
+        isNot(contains('解析失败的书')));
+    final retry =
+        await app.fts.reindexLibrary(selection: {'broken': broken.sha256});
+    expect(retry['booksProcessed'], 1);
+    expect((await app.fts.reindexLibrary())['booksProcessed'], 2);
+    expect((await app.fts.reindexLibrary())['booksProcessed'], 0);
+    final ordered = (await catalog())['books'] as List;
+    expect(ordered.singleWhere((b) => b['bookKey'] == 'empty')['keywords'],
+        'empty');
+    expect(app.fts.getStatus()['unavailableBooks'], 1);
+    expect(app.fts.getStatus()['emptyBooks'], 1);
+    expect(app.fts.getStatus()['extractionFailedBooks'], 1);
+    expect(app.fts.getStatus()['failedBooks'], 3);
+  });
+
+  test(
+      'catalogue and PDF coverage remove only current human confirmations without reindexing',
+      () async {
+    final pdf = await store(
+        'pdf',
+        pdfFixture(
+            pages: 6,
+            pageContent: (page) => page <= 3
+                ? '0 0 100 100 re f'
+                : 'BT /A 12 Tf 25 500 Td (X) Tj ET'));
+    book('pdf', pdf);
+    await app.fts.reindexLibrary();
+    final review = PdfReview(PdfRecognition(app.db, 'pdf', pdf.sha256));
+    final stamp = app.fts.getStatus()['lastIndexedAtMs'];
+    Map page(int n) => {
+          'page': n,
+          'revision': review.read(n)?['revision'] ?? '',
+          'source': 'native'
+        };
+    for (final (action, n) in [
+      ('confirmEmpty', 2),
+      ('confirm', 4),
+      ('confirm', 5)
+    ]) {
+      review.batch(action, [page(n)], 'fixture');
+    }
+    final gaps = app.fts.pdfGaps(0)['books'].single;
+    expect(gaps['gapPages'], 3);
+    expect(gaps['ranges'], [
+      [1, 1, 'empty'],
+      [3, 3, 'empty'],
+      [6, 6, 'sparse']
+    ]);
+    final row = app.fts.catalog()['books'].single;
+    expect(row['keywords'], 'current');
+    expect(row['gapPages'], 3);
+    expect(row['ranges'], gaps['ranges']);
+    expect(app.fts.getStatus(bookKey: 'pdf')['pdfGapPages'], 3);
+    expect(app.fts.getStatus()['pdfGapPages'], 3);
+    expect(app.fts.getStatus()['pdfGapBooks'], 1);
+    for (final n in [1, 3, 6]) {
+      review.batch(n == 6 ? 'confirm' : 'confirmEmpty', [page(n)], 'fixture');
+    }
+    expect(app.fts.pdfGaps(0)['books'], isEmpty);
+    expect(app.fts.getStatus()['pdfGapPages'], 0);
+    expect(app.fts.getStatus()['pdfGapBooks'], 0);
+    expect(app.fts.catalog()['books'].single['gapPages'], isNull);
+    review.batch('unconfirm', [page(4)], 'fixture');
+    expect(app.fts.getStatus()['pdfGapPages'], 1);
+    expect(app.fts.catalog()['books'].single['ranges'], [
+      [4, 4, 'sparse']
+    ]);
+    expect(app.fts.getStatus()['lastIndexedAtMs'], stamp);
+    expect((await app.fts.reindexLibrary())['booksProcessed'], 0);
+    expect(app.fts.search(query: 'X', scope: 'passages'), hasLength(3));
+  }, skip: !_poppler() ? 'Requires Poppler' : false);
 
   test('exact body search includes infixes, number fragments and punctuation',
       () async {
@@ -705,6 +881,34 @@ void main() {
     final requests = <String>[];
     mock.listen((request) async {
       requests.add(await utf8.decoder.bind(request).join());
+      final body = jsonDecode(requests.last);
+      final ask = body['messages'].last['role'] == 'user' &&
+          (body['tools'] as List? ?? [])
+              .any((tool) => tool['function']['name'] == 'search_book');
+      if (ask) {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'role': 'assistant',
+                'tool_calls': [
+                  {
+                    'id': 'fb2',
+                    'type': 'function',
+                    'function': {
+                      'name': 'search_book',
+                      'arguments': jsonEncode({'query': '北坡溪水'})
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }));
+        await request.response.close();
+        return;
+      }
       request.response.headers.contentType =
           ContentType('text', 'event-stream', charset: 'utf-8');
       request.response.write(
@@ -736,21 +940,39 @@ void main() {
         headers: {...headers, 'x-filename': 'Stone.fb2'}, body: data);
     expect(result.statusCode, 201);
     final key = jsonDecode(result.body)['bookKey'];
-    Future<String> ask(String scope, String phase) async {
+    Future<String> ask(String scope, String phase, {bool allow = true}) async {
+      final id = 'fb2-$scope-$phase';
+      final question = {
+        if (scope == 'whole_book') 'bookKey': key,
+        'messages': [
+          {'role': 'user', 'content': '北坡溪水', 'id': 'ask'}
+        ]
+      };
+      final saved = await http.put(url('ai/sessions/$id'),
+          headers: jsonHeaders, body: jsonEncode(question));
+      expect(saved.statusCode, 200, reason: saved.body);
+      final before = requests.length;
       final response = await http.post(url('ai/chat/stream'),
           headers: jsonHeaders,
           body: jsonEncode({
-            'sessionId': 'fb2-$scope-$phase',
+            ...question,
+            'sessionId': id,
+            'revision': jsonDecode(saved.body)['seq'],
             'scope': scope,
-            if (scope == 'whole_book') 'bookKey': key,
-            'messages': [
-              {'role': 'user', 'content': '北坡溪水'}
-            ]
+            'searchBook': allow,
           }));
       final body = utf8.decode(response.bodyBytes);
       expect(response.statusCode, 200, reason: body);
       expect(body, contains('event: citations'), reason: body);
-      expect(body, contains('event: done'));
+      expect(body, contains('event: done'), reason: body);
+      expect(requests, hasLength(before + (allow ? 2 : 1)),
+          reason: '$scope $phase $body');
+      expect(requests[before], isNot(contains('北坡溪水绕过白石')));
+      expect(requests[before], isNot(contains('新版北坡溪水绕过木桥')));
+      expect(requests[before].contains('search_book'), allow);
+      if (allow) {
+        expect(jsonDecode(requests.last)['messages'].last['role'], 'tool');
+      }
       return body;
     }
 
@@ -758,12 +980,14 @@ void main() {
     for (final scope in scopes) {
       final body = await ask(scope, 'missing');
       expect(body, isNot(contains('北坡溪水绕过白石')));
-      expect(requests.last, contains('尚未建立正文索引'));
-      expect(requests.last, contains('直接核对'));
+      expect(requests.last, contains('missing'));
       expect(app.fts.bookStatuses()[key], 'missing');
     }
     await app.fts.indexBookIfNeeded(key);
     for (final scope in scopes) {
+      final closed = await ask(scope, 'disabled', allow: false);
+      expect(closed, isNot(contains('北坡溪水绕过白石')));
+      expect(requests.last, isNot(contains('北坡溪水绕过白石')));
       final body = await ask(scope, 'current');
       expect(body, contains('"bookKey":"$key"'));
       expect(body, contains('"chapter":"雾中"'));
@@ -779,10 +1003,10 @@ void main() {
       expect(body, isNot(contains('北坡溪水绕过白石')));
       expect(requests.last, isNot(contains('北坡溪水绕过白石')));
       expect(requests.last, isNot(contains('新版北坡溪水绕过木桥')));
-      expect(requests.last, contains('正文索引已过期'));
+      expect(requests.last, contains('stale'));
       expect(app.fts.bookStatuses()[key], 'stale');
     }
-    expect(requests, hasLength(6));
+    expect(requests, hasLength(14));
   });
 
   test('FB2 v3 empty indexes are retried once without invalidating other books',

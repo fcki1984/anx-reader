@@ -82,6 +82,11 @@ export class SpeechPlayback {
     }
   }
 
+  forget(id: string) {
+    this.memory.delete(id);
+    this.onSize(this.memory.bytes);
+  }
+
   private async load({ id, payload, version }: Clip, signal: AbortSignal) {
     const cached = this.memory.get(id);
     if (cached) return cached;

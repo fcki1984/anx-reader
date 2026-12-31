@@ -419,48 +419,40 @@ try {
       await a.run(`(${box}).click()`);
       await waitFor(() => a.run(`(${box}).checked`));
     };
-    await enable('在这本书里查原文');
-    const bookAgent = "document.querySelector('.anx-chat-menu select[aria-label=书内检索]')";
-    await waitFor(() => a.run(`${bookAgent}?.querySelector('option[value=direct]')?.textContent.includes('直接查原文')`));
-    assert.equal(await a.run(`${bookAgent}.value`), '');
-    await a.run(`${bookAgent}.value='direct'; ${bookAgent}.dispatchEvent(new Event('change', {bubbles:true}))`);
-    await waitFor(() => a.run(`${bookAgent}.value==='direct'`));
-    if (
-      await a.run(
-        "import('/src/api/client.ts').then(async({api})=>!!(await api.getServicesConfig()).semanticModel)",
-      )
-    ) {
-      await enable('同时用云库本机模型检索');
-      assert(!(await a.text()).includes('直接查网页'));
-      console.log('PASS optional local semantic toggle stays independent of web search');
-    } else console.log('INFO no local semantic model configured, optional control absent');
+    await enable('书内搜索');
+    const bookSearch = "document.querySelector('.anx-tools-picker input[aria-label=书内搜索]')";
+    assert.equal(await a.run("document.querySelectorAll('.anx-tools-picker select').length"), 0);
+    assert(!(await a.text()).includes('同时用云库本机模型检索'));
     await menu('联网搜索');
     await enable('允许联网搜索');
     await waitFor(async () => (await a.text()).includes('https://search.invalid/search'));
-    const agent = "document.querySelector('.anx-chat-menu select[aria-label=联网搜索子代理]')";
-    assert.equal(await a.run(`${agent}.value`), '');
-    assert(await a.run(`Array.from(${agent}.options).every(o => o.value !== 'direct' && !o.textContent.includes('直接查网页'))`));
-    const allowWeb = "[...document.querySelectorAll('.anx-chat-menu label')].find(l=>l.innerText.includes('允许联网搜索')).querySelector('input')";
-    await waitFor(async () => (await a.text()).includes('请先选择联网搜索子代理模型'));
+    assert.equal(await a.run("document.querySelectorAll('.anx-web-picker select').length"), 0);
+    const allowWeb = "document.querySelector('.anx-web-picker input[type=checkbox]')";
+    await waitFor(() => a.run("document.querySelector('summary[aria-label=联网搜索]').dataset.enabled === 'true'"));
+    await a.run("import('/src/api/cloudState.ts').then(({cloudState}) => cloudState.flush())");
+    await a.run(
+      "import('/src/api/client.ts').then(({api})=>api.updateServicesConfig({search:{baseUrl:'https://replacement.invalid/search'}}))",
+    );
+    await visit('/ai?session=' + sessionId);
+    await waitFor(async () => (await a.text()).includes('联网搜索服务地址已变化'));
     await a.fill('[data-testid=ai-chat-input]', '保持这条草稿');
     await a.run("document.querySelector('[data-testid=ai-chat-send-btn]').click()");
-    await waitFor(async () => (await a.text()).includes('请先选择联网搜索子代理模型'));
+    await waitFor(async () => (await a.text()).includes('联网搜索服务地址已变化'));
     assert.equal(await a.run("document.querySelector('[data-testid=ai-chat-input]').value"), '保持这条草稿');
     assert.equal(await a.run("import('/src/api/client.ts').then(async({api})=>(await api.listAiSessions()).sessions[0].messages.length)"), 2);
     await menu('联网搜索');
-    await a.run(`${agent}.scrollIntoView({block:'center'})`);
     await screenshot(a, 'cloud-conversation-controls');
-    await a.run(`${allowWeb}.click()`);
-    await a.run(`const pick=${agent}; pick.selectedIndex=1; pick.dispatchEvent(new Event('change', {bubbles:true}))`);
-    await waitFor(() => a.run(`!!${agent}.value && !${allowWeb}.checked`));
+    await a.button('恢复云库默认', '.anx-web-picker');
+    await waitFor(() => a.run("document.querySelector('summary[aria-label=联网搜索]').dataset.enabled === 'false'"));
+    assert.equal(await a.run(allowWeb + '.checked'), false);
     await enable('允许联网搜索');
-    await waitFor(() => a.run("document.querySelector('summary[aria-label=联网搜索]').dataset.enabled === 'true'"));
-    assert.equal(await a.run(`${bookAgent}.value`), 'direct');
+    await waitFor(async () => (await a.text()).includes('https://replacement.invalid/search'));
+    assert.equal(await a.run(bookSearch + '.checked'), true);
     assert.deepEqual(unexpectedRequests, []);
-    console.log('PASS missing web agent preserves the draft, model selection grants no access, book lookup stays independent');
+    console.log('PASS endpoint change preserves the draft and blocks dispatch, web reset leaves book search untouched');
     await a.run("document.querySelector('summary[aria-label=联网搜索]').click()");
     await waitFor(() => a.run("!document.querySelector('.anx-chat-menu[open]')"));
-    assert(!(await a.text()).includes('请先选择联网搜索子代理模型'));
+    assert(!(await a.text()).includes('联网搜索服务地址已变化'));
     await a.run("document.querySelector('header').scrollTop=0");
     await screenshot(a, 'cloud-conversation');
     assert(
@@ -596,8 +588,8 @@ try {
     await b.send('Page.navigate', { url: url + 'settings?section=appearance' });
     await waitFor(() => b.run('!!document.querySelector("[data-testid=settings-sync-prefs-btn]:enabled")'));
     await b.run('document.querySelector("[data-testid=settings-sync-prefs-btn]").click()');
-    await waitFor(async () => (await b.text()).includes('云端还没有网页外观设置'));
-    console.log('PASS missing web preferences keep local appearance');
+    await waitFor(async () => (await b.text()).includes('此云库还没有网页外观设置'));
+    console.log('PASS an empty cloud library uses the default appearance');
     await b.button('退出登录');
     await waitFor(() => b.run('!!document.querySelector("input[type=password]")'));
     await waitFor(() => a.run('!!document.querySelector("input[type=password]")'));

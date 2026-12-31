@@ -46,7 +46,8 @@ export async function checkReadingTools({
     if (!steps && scenario === 'built-in') invoke('load_reading_skill', { skill: 'argument' });
     if (!steps && scenario === 'discovery') invoke('discover_tools', { query: '计算器' });
     if (steps === 1 && scenario === 'discovery') invoke('calculator', { expression: '83*7' });
-    if (!steps && (scenario === 'other' || scenario === 'other-in-book')) invoke('search_book', { query: '山中鸟鸣', bookKey: other });
+    if (!steps && ['other', 'other-unindexed', 'other-in-book'].includes(scenario))
+      invoke('search_book', { query: '山中鸟鸣', bookKey: other });
     if (!steps && scenario === 'pdf-in-book') invoke('search_book', { query: 'needle', bookKey: other });
     if (!steps && scenario === 'proposal')
       invoke('companion_catalog', {
@@ -90,6 +91,8 @@ export async function checkReadingTools({
     });
     assert.equal(imported.status, 201);
     other = (await imported.json()).bookKey;
+    await api('POST', 'search/reindex', {}, headers);
+    assert.equal((await read('search/status')).indexedBooks, 1);
     await tab('设置');
     await button('AI 设置').click();
     await button('技能管理').click();
@@ -235,14 +238,21 @@ export async function checkReadingTools({
     assert.deepEqual(names((await send('disabled', '帮我计算 2+2'))[0]), []);
     await tools.click();
     await page.getByLabel('本对话使用工具与技能').check();
-    await page.locator('summary').filter({ hasText: '本轮另选可检索的书' }).click();
-    await page.getByRole('checkbox', { name: '原文', exact: true }).check();
-    await page.getByLabel('本轮另选书籍的检索', { exact: true }).selectOption('direct');
+    await page.getByLabel('书内搜索', { exact: true }).check();
     await tools.click();
+    await page.locator('.anx-chat-add > summary').click();
+    await button('选书').click();
+    const picker = page.getByRole('dialog', { name: '选书', exact: true });
+    await picker.getByRole('checkbox', { name: /reader/ }).check();
+    await picker.getByRole('button', { name: '确认 · 1' }).click();
+    await button('移除《reader》').waitFor();
     const extra = await send('other', '查另一本书里写到了什么鸟');
     assert(names(extra[0]).includes('search_book'));
     assert(!names(extra[0]).includes('search_notes'));
-    assert(JSON.stringify(extra[1]).includes('山中鸟鸣'));
+    const evidence = extra[1].messages.find((m) => m.role === 'tool');
+    assert(evidence?.content.includes('山中鸟鸣'), evidence?.content);
+    assert.equal(await button('移除《reader》').count(), 0);
+    assert(await page.getByLabel('书内搜索', { exact: true }).isChecked());
     const after = await send('expired', '继续聊');
     assert(!names(after[0]).includes('search_book'));
     console.log(

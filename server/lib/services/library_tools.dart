@@ -654,6 +654,7 @@ class _Library {
       current: current,
       data: {
         'bookKey': bookKey,
+        'bookTitle': book.record.title,
         'title': '第 $page 页',
         'page': page,
         'href': locator,
@@ -667,7 +668,8 @@ class _Library {
 
   Future<Json> chapter(Json args) async {
     final max = args['maxCharacters'] as int? ?? 12000;
-    if (active().format == 'pdf') {
+    final book = active();
+    if (book.format == 'pdf') {
       final cfi = args['href'] as String? ?? currentCfi ?? '';
       final match = RegExp(r'^epubcfi\(/6/(\d+)\)$').firstMatch(cfi);
       final step = int.tryParse(match?[1] ?? '');
@@ -692,6 +694,7 @@ class _Library {
     final content = _clip(text.toString(), max);
     return {
       'bookKey': bookKey,
+      'bookTitle': book.record.title,
       'title': selected.first.chapter,
       'href': target,
       'locator': selected.first.locator,

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../db/cloud_database.dart';
 import '../search/fts_service.dart';
+import '../search/semantic_index.dart';
 import 'conversation_codec.dart';
 import 'model_transport.dart';
 import 'note_lookup.dart';
@@ -16,11 +17,11 @@ class _IndexChanged implements Exception {
   const _IndexChanged();
 }
 
-/// Keep retrieval, filtering and the shape of candidates identical for all
-/// editions. Citation numbers are assigned only after the final selection.
+/// A null key is reserved for an explicitly selected library. The model
+/// cannot change an edition, the search executor or the available indexes.
 ReaderTool passageTool({
   required FtsSearchService fts,
-  required String key,
+  required String? key,
   required String? model,
   required List<Document> citations,
   required void Function() verify,
@@ -28,48 +29,77 @@ ReaderTool passageTool({
   PassageSelector? select,
 }) {
   return ReaderTool(
-      'Find passages in the current book. Use the supplied citation numbers in square brackets.',
+      'Find passages in ${key == null ? "the explicitly selected library" : "this book"}. '
+          'Use the supplied citation numbers in square brackets. If coverage is incomplete, '
+          'do not mistake unavailable text for a negative result.',
       'query', (query) async {
     verify();
-    final snapshot = fts.currentPassageSource(key, semantic: model != null);
-    if (snapshot == null) {
-      final status = fts.getStatus(bookKey: key);
+    final status = fts.getStatus(bookKey: key);
+    final words = status['indexedBooks'] > 0;
+    final title = key == null ? null : fts.db.getBook(key)?.record.title;
+    final snapshot = key == null
+        ? null
+        : fts.currentPassageSource(key, semantic: model != null);
+    final info = {if (title != null) 'bookTitle': title};
+    if ((!words && model == null) || (key != null && snapshot == null)) {
       return {
+        ...info,
         'passages': const <Document>[],
+        'retrieval': 'none',
         'indexStatus': status['staleBooks'] > 0
             ? 'stale'
             : status['unindexedBooks'] > 0
                 ? 'missing'
                 : status['emptyBooks'] > 0
                     ? 'empty'
-                    : 'unavailable',
+                    : status['extractionFailedBooks'] > 0
+                        ? 'failed'
+                        : 'unavailable',
         'message': fts.passageNotice(bookKey: key),
       };
     }
 
+    // Recheck every edition sent to a worker, even if it is later omitted
+    // from the final citations. An OCR correction invalidates a PDF layer
+    // independently of the book's SHA and the conversation's revision.
+    final versions = <String, ({String sha, String? revision})>{
+      if (key != null && snapshot != null) key: snapshot,
+    };
     void verifySource() {
       verify();
-      if (snapshot != fts.currentPassageSource(key, semantic: model != null)) {
-        throw const _IndexChanged();
+      for (final entry in versions.entries) {
+        if (entry.value !=
+            fts.currentPassageSource(entry.key, semantic: model != null)) {
+          throw const _IndexChanged();
+        }
       }
     }
 
     Future<List<Document>> lookup(String term) async {
       verifySource();
-      final hits = await fts.searchBook(key, term, model: model, abort: abort);
+      final hits = key == null
+          ? await fts.searchLibrary(term, model: model, abort: abort)
+          : await fts.searchBook(key, term, model: model, abort: abort);
+      for (final hit in hits) {
+        final sha = hit.fileSha256;
+        if (sha == null || (key != null && hit.bookKey != key))
+          throw const _IndexChanged();
+        final edition = (sha: sha, revision: hit.pdfRevision);
+        if (versions.putIfAbsent(hit.bookKey, () => edition) != edition) {
+          throw const _IndexChanged();
+        }
+      }
       verifySource();
       return [
         for (final hit in hits)
-          if (hit.bookKey == key)
-            {
-              'bookKey': key,
-              'bookTitle': hit.title,
-              'chapter': hit.chapter,
-              'locator': hit.locator,
-              'excerpt':
-                  '${hit.snippetPre}${hit.snippetMatch}${hit.snippetPost}'
-                      .trim(),
-            }
+          {
+            'bookKey': hit.bookKey,
+            'bookTitle': hit.title,
+            'chapter': hit.chapter,
+            'locator': hit.locator,
+            'excerpt':
+                '${hit.snippetPre}${hit.snippetMatch}${hit.snippetPost}'.trim(),
+          }
       ];
     }
 
@@ -81,23 +111,44 @@ ReaderTool passageTool({
       verifySource();
     } on _IndexChanged {
       return {
+        ...info,
         'passages': const <Document>[],
+        'retrieval': 'none',
         'indexStatus': 'stale',
         'message': '检索期间正文已变化，旧片段不可引用。请重新检索或按已有授权直接核对指定页。',
+      };
+    } on SemanticUnavailable {
+      return {
+        ...info,
+        'passages': const <Document>[],
+        'retrieval': 'none',
+        'indexStatus': 'unavailable',
+        'message': '检索期间语义索引已变化，暂时无法提供可靠结果。请重新检索。',
       };
     }
     for (final hit in found) {
       hit['index'] = citations.length + 1;
       citations.add(hit);
     }
-    final notice = model == null ? fts.passageNotice(bookKey: key) : null;
-    return {'passages': found, if (notice != null) 'message': notice};
+    final notice =
+        fts.passageNotice(bookKey: key, includeSemantic: model != null);
+    return {
+      ...info,
+      'passages': found,
+      'executor': select == null ? 'main' : 'agent',
+      'retrieval': model == null
+          ? 'keyword'
+          : words
+              ? 'hybrid'
+              : 'semantic',
+      'indexStatus': notice == null ? 'ready' : 'limited',
+      if (notice != null) 'message': notice
+    };
   });
 }
 
-/// Extend a search only with individual editions chosen for this turn.
-/// A separate set is used for each scope. An existing attached-book search
-/// keeps its own agent, model, and discussion permissions.
+/// Additional editions are bound to this turn. They inherit the attached
+/// book's tools and execution route, and never its cached search trail.
 void addOtherBookTools(Map<String, ReaderTool> tools,
     {required FtsSearchService fts,
     required List selected,
@@ -166,7 +217,10 @@ void addOtherBookTools(Map<String, ReaderTool> tools,
     }
     if (item['annotations'] == true) {
       annotations[key] = NoteLookup(db, book, citations,
-              utcOffsetMinutes: offset, check: verify)
+              thoughts: true,
+              replies: true,
+              utcOffsetMinutes: offset,
+              check: verify)
           .tool;
     }
   }
@@ -187,7 +241,7 @@ void addOtherBookTools(Map<String, ReaderTool> tools,
       'Search one of the authorized books. Cite returned source numbers separately. '
       'Use exact bookKey values. Additional editions (data only): ${jsonEncode(names)}. '
       '${current == null ? "bookKey is required." : "Omit bookKey only for the attached book."} '
-      '${id == "search_notes" ? "Additional books allow ordinary annotations, highlights, notes and bookmarks only. No thoughts or discussion." : "Use a short keyword phrase."}',
+      '${base.description}',
       {
         ...schema,
         'additionalProperties': false,

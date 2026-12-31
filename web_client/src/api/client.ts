@@ -782,22 +782,16 @@ export const api = {
       useSkills?: boolean;
       skillIds?: string[];
       sameTurnSuggestions?: boolean;
-      otherBooks?: { bookKey: string; fileSha256: string; passages: boolean; annotations: boolean; semanticModel?: string }[];
-      otherBookDefault?: boolean;
+      otherBooks?: { bookKey: string; fileSha256: string }[];
       bookDefault?: boolean;
       webDefault?: boolean;
       compressionDefault?: boolean;
       memoryDefaultRoute?: string | null;
-      otherBookAgent?: string;
-      otherBookTarget?: string;
       searchBook?: boolean;
       searchNotes?: boolean;
-      discussionGrant?: string;
-      replyGrant?: string;
       webSearch?: string;
       webAgent?: string;
       webTarget?: string;
-      semanticModel?: string;
       grants?: string[];
       additionalMemories?: { id: string; text: string }[];
       utcOffsetMinutes?: number;
@@ -829,6 +823,7 @@ export const api = {
       onCitations?: (citations: AiCitation[]) => void;
       onDelta?: (chunk: string) => void;
       onDone?: (data: {
+        thoughtReply?: CloudNote;
         revision?: number;
         messageId?: string;
         suggestions?: string[];
@@ -954,6 +949,9 @@ export const api = {
                   typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
                   typeof parsed.revision === 'number' ? parsed.revision : undefined, payload);
               handlers.onDone?.({
+                ...(payload.thought && parsed.thoughtReply && typeof parsed.thoughtReply === 'object'
+                  ? { thoughtReply: parsed.thoughtReply as CloudNote }
+                  : {}),
                 interruption:
                   parsed.interruption === 'interrupted' || parsed.interruption === 'stopped'
                     ? parsed.interruption

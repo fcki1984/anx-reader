@@ -16,7 +16,10 @@ const library = vi.hoisted(() => ({ key: 'library-one:v1' }));
 vi.mock('../api/client', () => ({
   libraryStorageKey: (key: string) => library.key + ':' + key,
   requestJson: vi.fn(),
-  api: { translateTexts: vi.fn(), listReadingData: vi.fn(async () => ({ items: [] })) },
+  api: {
+    translateTexts: vi.fn(), listReadingData: vi.fn(async () => ({ items: [] })),
+    getServicesConfig: vi.fn(async () => ({ tts: { engine: 'browser', speed: 1 } })),
+  },
 }));
 
 const profile = {
@@ -203,7 +206,7 @@ it('validates a stable HTTP destination and never opens a dictionary without an 
   expect(customEngines()).toEqual([]);
 });
 
-it('previews use local voices only, stop on dismissal and never interrupt unrelated narration', async () => {
+it('system-default previews match local languages, stop on dismissal and respect unrelated speech', async () => {
   const cancel = vi.fn();
   const speak = vi.fn();
   const voices = [

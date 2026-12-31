@@ -894,7 +894,15 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         (p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim() || !validGeneration(p),
                       )
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      const taskDefaults = remainingModels(optional, providers);
+                      const removed = [
+                        optional.bookAgent && !taskDefaults.bookAgent && '书内搜索',
+                        optional.webAgent && !taskDefaults.webAgent && '联网搜索',
+                      ].filter(Boolean);
+                      if (removed.length && !window.confirm(
+                        removed.join('、') + '指定的子代理将被移除。确认改用主模型直接查并保存？取消可保留原设置。',
+                      )) return;
                       saveServicesMut.mutate({
                         ai: {
                           activeProviderId,
@@ -906,10 +914,10 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           })),
                           routes,
                           efforts,
-                          taskDefaults: remainingModels(optional, providers),
+                          taskDefaults,
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-full px-4 py-1 text-[12.5px] font-medium"
                     style={{
                       backgroundColor: 'var(--anx-primary)',
@@ -1327,7 +1335,9 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   保存搜索设置
                 </button>
               </div>
-              <p className="text-sm">在对话中单独允许联网。更换地址会清除旧密钥。</p>
+              <p className="text-sm">
+                在{aiLink('tools', '工具默认权限')}设置联网默认值，在对话中点地球可单独开关。更换地址会清除旧密钥。
+              </p>
               <input
                 className="w-full rounded-lg border p-2"
                 aria-label="搜索接口地址"

@@ -155,7 +155,7 @@ export function ChatMore({ children }: { children: ReactNode }) {
 export function ChatAdd({ children, attached }: { children: ReactNode; attached: boolean }) {
   return (
     <ChatMenu
-      label="添加引用、附图或关联书籍"
+      label="选书、添加引用、附图或关联书籍"
       className="anx-chat-add"
       icon={<Plus size={19} />}
       pressed={attached}

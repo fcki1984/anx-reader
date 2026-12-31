@@ -214,7 +214,7 @@ try {
   const selected = page.getByAltText('待发送的图片');
   const capture = async () => {
     if (!await button('截取当前页').isVisible())
-      await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+      await page.locator('.anx-chat-add > summary').click();
     await button('截取当前页').click();
     const image = dialog.getByAltText('待确认的当前页');
     await image.waitFor();
@@ -285,15 +285,18 @@ try {
   const drawn = await page.evaluate(() => window.drawn.splice(0).join(''));
   assert(drawn.includes('海上明月') && first.text.includes(drawn), 'only on-page text');
   await button('放弃').click();
+  assert.equal(await page.locator('.anx-chat-add[open]').count(), 0);
   assert.equal(await selected.count(), 0);
   assert.equal(hits.length, 0);
   assert.deepEqual(first, await location());
   assert.equal(await capture(), preview);
   await button('用作附图').click();
+  assert.equal(await page.locator('.anx-chat-add[open]').count(), 0);
   assert.equal(await selected.getAttribute('src'), preview);
   await capture();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.anx-chat-add[open]').count(), 0);
   assert.equal(await selected.getAttribute('src'), preview);
   assert.equal(hits.length, 0);
   await button('移除附图').click();

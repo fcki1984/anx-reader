@@ -78,7 +78,7 @@ const config = {
   search: { baseUrl: 'https://search.invalid' },
 } as CloudServicesConfig;
 const route = '["site","agent","https://test.invalid","openai"]';
-const book = { bookKey: 'extra', fileSha256: 'f'.repeat(64), annotations: true, passages: true };
+const book = { bookKey: 'extra', fileSha256: 'f'.repeat(64) };
 const skillRevision = 'a'.repeat(64);
 const cloud: Record<string, string> = {};
 const requests: Record<string, unknown>[] = [];
@@ -163,7 +163,7 @@ it('reloads all default grants and scene switches, layout and keyboard from the 
   expect(selects().every((s) => s.value === 'ask')).toBe(true);
   for (const select of selects()) {
     act(() => {
-      select.value = select.options.length === 2 ? 'off' : 'on';
+      select.value = select.getAttribute('aria-label') === '联网搜索默认权限' ? 'off' : 'on';
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
@@ -247,7 +247,14 @@ it('restores per-session model and permissions, sending one-off material exactly
     return permissions.controls;
   }
   const send = async () => {
-    const tools = conversationTools(permissions.options, config);
+    const tools = conversationTools(
+      permissions.options,
+      {
+        ...config,
+        ai: { ...config.ai, taskDefaults: { webAgent: { id: 'site', model: 'agent' } } },
+      },
+      { bookKey: 'book', scope: 'notes' },
+    );
     if (typeof tools === 'string') throw Error(tools);
     await api.streamAiChat(
       {
@@ -270,28 +277,20 @@ it('restores per-session model and permissions, sending one-off material exactly
       ...permissions.options,
       grants: ['calculator', 'personal_memory'],
       webSearch: config.search!.baseUrl,
-      webAgent: route,
-      bookAgent: 'direct',
       searchBook: true,
-      semanticModel: 'e5',
       searchNotes: true,
       useSkills: true,
       skillIds: ['wanted'],
       memoryAgent: 'off',
       webTrail: 'one-search',
       memory: { id: '7', text: 'attached once' },
-      otherBooks: [book],
-      otherBookAgent: route,
-      discussionGrant: 'book',
-      replyGrant: 'book',
+      otherBooks: [{ bookKey: book.bookKey, fileSha256: book.fileSha256, title: '另选书' }],
     });
   });
   await send();
   expect(requests[0]).toMatchObject({
     memory: { id: '7', text: 'attached once' },
     otherBooks: [book],
-    discussionGrant: 'book',
-    replyGrant: 'book',
   });
   await open('B');
   act(() => root.render(<Chat />));
@@ -310,11 +309,17 @@ it('restores per-session model and permissions, sending one-off material exactly
     webTarget: '["https://test.invalid","openai"]',
     searchNotes: true,
     searchBook: true,
-    semanticModel: 'e5',
     grants: ['calculator', 'personal_memory'],
     customSkills: { wanted: skillRevision },
   });
-  for (const field of ['memory', 'otherBooks', 'otherBookAgent', 'discussionGrant', 'replyGrant'])
+  for (const field of [
+    'memory',
+    'otherBooks',
+    'otherBookAgent',
+    'discussionGrant',
+    'replyGrant',
+    'semanticModel',
+  ])
     expect(requests[1]).not.toHaveProperty(field);
   expect(requests[1].webTrail).toMatch(/^[a-f0-9]{32}$/);
   expect(requests[1].webTrail).not.toBe(requests[0].webTrail);
@@ -598,7 +603,9 @@ it('does not contact the model after an unconfirmed save or revocation before di
   act(() => root.render(<Chat />));
   act(() => permissions.change({ ...permissions.options, grants: ['calculator'] }));
   await cloudState.flush();
-  const question = { ...permissions.options, sessionId: 's', messages: [{ role: 'user', content: '2+2' }] };
+  const tools = conversationTools(permissions.options, config);
+  if (typeof tools === 'string') throw Error(tools);
+  const question = { ...tools, sessionId: 's', messages: [{ role: 'user', content: '2+2' }] };
   vi.spyOn(cloudState, 'flush').mockRejectedValueOnce(Error('unconfirmed'));
   await expect(api.streamAiChat(question, {})).rejects.toThrow('unconfirmed');
   const pending = api.streamAiChat(question, {});
@@ -608,4 +615,93 @@ it('does not contact the model after an unconfirmed save or revocation before di
   await expect(pending).rejects.toThrow('权限已变化');
   expect(requests).toEqual([]);
   expect(permissions.options.grants).toEqual([]);
+});
+
+it('restores web choices across browsers, respects a library ban and resets only web access', async () => {
+  let permissions!: ToolPermissions;
+  const webUrl = config.search!.baseUrl;
+  function Chat({ id = 's' }: { id?: string }) {
+    permissions = useToolPermissions(id, { webUrl });
+    return permissions.controls;
+  }
+  const defaults = libraryStorageKey('tool-defaults-v1');
+  const saved = libraryStorageKey('chat-tools-v1.s');
+  cloudState.setItem(defaults, JSON.stringify({ search_web: true, search_notes: true }));
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBe(webUrl);
+  expect(permissions.web.inherited).toBe(true);
+  act(() => permissions.change({ ...permissions.options, webSearch: undefined, grants: ['calculator'] }));
+  await open('B');
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBeUndefined();
+  expect(permissions.web.inherited).toBe(false);
+  act(() => root.render(<Chat id="other" />));
+  expect(permissions.options.webSearch).toBe(webUrl);
+  act(() => root.render(<Chat />));
+  act(() => permissions.web.reset());
+  expect(permissions.options).toMatchObject({ webSearch: webUrl, grants: ['calculator'], searchNotes: true });
+  expect(permissions.web.inherited).toBe(true);
+  await open('C');
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBe(webUrl);
+  expect(permissions.web.inherited).toBe(true);
+  act(() => {
+    cloudState.setItem(defaults, '{}');
+    window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [defaults] }));
+  });
+  expect(permissions.options.webSearch).toBeUndefined();
+  act(() => permissions.change({ ...permissions.options, webSearch: webUrl }));
+  await open('D');
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBe(webUrl);
+  expect(permissions.web.inherited).toBe(false);
+  const before = cloudState.getItem(saved);
+  act(() => {
+    cloudState.setItem(defaults, '{"search_web":false}');
+    window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [defaults] }));
+  });
+  expect(permissions.options.webSearch).toBeUndefined();
+  expect(permissions.blocked('search_web')).toBe(true);
+  expect(cloudState.getItem(saved)).toBe(before);
+  await open('E');
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBeUndefined();
+  act(() => {
+    cloudState.setItem(defaults, '{}');
+    window.dispatchEvent(new CustomEvent('anx:cloud-state', { detail: [defaults] }));
+  });
+  expect(permissions.options.webSearch).toBe(webUrl);
+  expect(permissions.options.grants).toEqual(['calculator']);
+});
+
+it('preserves old cloud values but takes search execution only from the cloud task settings', async () => {
+  const prior = {
+    webSearch: config.search!.baseUrl,
+    webAgent: route,
+    bookAgent: route,
+    semanticModel: 'e5',
+    search_book: true,
+    search_notes: true,
+  };
+  const key = libraryStorageKey('chat-tools-v1.s');
+  cloudState.setItem(key, JSON.stringify(prior));
+  let permissions!: ToolPermissions;
+  function Chat() {
+    permissions = useToolPermissions('s', { book: true, webUrl: config.search!.baseUrl });
+    return permissions.controls;
+  }
+  act(() => root.render(<Chat />));
+  expect(permissions.web.inherited).toBe(false);
+  const received = conversationTools(permissions.options, config, { bookKey: 'book' });
+  expect(received).toMatchObject({ webSearch: prior.webSearch, searchBook: true, searchNotes: true });
+  for (const name of ['bookAgent', 'webAgent', 'semanticModel', 'webTrail', 'bookTrail'])
+    expect(received).not.toHaveProperty(name);
+  act(() => permissions.change({ ...permissions.options, grants: ['calculator'] }));
+  await open('B');
+  expect(JSON.parse(cloudState.getItem(key)!)).toMatchObject({ ...prior, calculator: true });
+  act(() => root.render(<Chat />));
+  expect(permissions.options.webSearch).toBe(prior.webSearch);
+  act(() => permissions.web.reset());
+  expect(permissions.options.webSearch).toBeUndefined();
+  expect(permissions.options).toMatchObject({ searchBook: true, searchNotes: true });
 });

@@ -75,7 +75,17 @@ it('keeps marks, navigation and transient toolbars local to their own pane', asy
     expect(state[0].pointer.current!.dataset.side).toBeUndefined();
     await run(() => state[1].events.onReaderPointer({ ...right, x: 739 }));
     expect(arrow.dataset.side).toBeUndefined();
+    await run(() => state[1].events.onReaderPointer({ ...right, atEnd: true }));
+    expect(arrow.dataset.side).toBeUndefined();
+    await run(() => state[1].events.onReaderPointer({ ...right, x: 1, atStart: true }));
+    expect(arrow.dataset.side).toBeUndefined();
     await run(() => state[1].events.onBookDirection(true));
+    await run(() => state[1].events.onReaderPointer({ ...right, atEnd: true }));
+    expect(arrow.dataset.side).toBe('right');
+    await run(() => state[1].events.onReaderPointer({ ...right, atStart: true }));
+    expect(arrow.dataset.side).toBeUndefined();
+    await run(() => state[1].events.onReaderPointer({ ...right, touch: true }));
+    expect(arrow.dataset.side).toBeUndefined();
     await run(() => state[1].events.onWordSelection(true));
     await run(() => state[1].events.onReaderWheel({ deltaMode: 0, deltaY: 100 }));
     expect(calls[1].nextPage).not.toHaveBeenCalled();

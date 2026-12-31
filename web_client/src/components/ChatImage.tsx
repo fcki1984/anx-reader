@@ -109,7 +109,10 @@ export function ChatImage({
         onChange={(e) => {
           const f = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
-          if (f) draft.select(f);
+          if (f) {
+            e.currentTarget.closest('.anx-chat-add')?.removeAttribute('open');
+            draft.select(f);
+          }
         }}
       />
       <button
@@ -163,10 +166,14 @@ function CaptureButton({
   replace: boolean;
   onSelect: (snapshot: PageSnapshot) => void;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<PageSnapshot | 'loading' | 'failed'>();
   useEffect(() => () => request.current?.abort(), []);
   const close = () => {
+    // The preview is nested inside the add menu. Collapse it on every
+    // dismissal so it cannot cover the resulting attachment or its remove button.
+    trigger.current?.closest('.anx-chat-add')?.removeAttribute('open');
     request.current?.abort();
     setPreview(undefined);
   };
@@ -187,6 +194,7 @@ function CaptureButton({
         type="button"
         className="grid h-11 w-11 shrink-0 place-items-center rounded-full"
         disabled={disabled}
+        ref={trigger}
         title="截取当前页"
         aria-label="截取当前页"
         style={{ color: 'var(--anx-primary)', background: 'var(--anx-surface)' }}

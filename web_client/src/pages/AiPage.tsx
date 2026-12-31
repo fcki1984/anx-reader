@@ -77,7 +77,6 @@ function Conversation() {
   const lastSessionId = useRef(activeSessionId);
   const [collapsed, setCollapsed] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
-  const commands = useRef<HTMLDivElement>(null);
   const [showSessions, setShowSessions] = useState(false);
 
   // Composer & active draft state
@@ -146,6 +145,7 @@ function Conversation() {
   const bookMap = useMemo(() => new Map<string, CloudBook>(books.map((b) => [b.bookKey, b])), [books]);
   const permissions = useToolPermissions(activeSessionId, {
     book: !!selectedBookKey,
+    webUrl: configQuery.data?.search?.baseUrl,
     format: bookMap.get(selectedBookKey)?.format,
   });
   const { options, setOptions } = permissions;
@@ -159,6 +159,16 @@ function Conversation() {
   const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null));
   const scope = chatModel.scope || activeSession?.scope || defaultScope;
   const scopeIssue = !SCOPE_OPTIONS.some((o) => o.id === scope);
+  const range = { bookKey: selectedBookKey, scope };
+  const chooseScope = (next: string) => {
+    chatModel.chooseScope(next);
+    setScope(next);
+  };
+  // The pending scope can also be updated from a second browser.
+  useEffect(() => {
+    if (scope === 'library' && options.otherBooks?.length)
+      setOptions((prev) => ({ ...prev, otherBooks: undefined }));
+  }, [scope, options.otherBooks]);
 
   // The chosen thread and the unsubmitted new-chat draft coexist. Do not
   // open the latter while awaiting history, even if it already contains text.
@@ -329,7 +339,7 @@ function Conversation() {
       role: 'assistant',
       toolSteps: streamSteps,
       citations: streamCitations,
-      content: streamText || '正在生成回复…',
+      content: streamText || (streamSteps?.length ? '' : '正在生成回复…'),
       model: chatModel.model,
     },
     () => refresh(activeSessionId),
@@ -401,16 +411,6 @@ function Conversation() {
     setErrorMsg,
   );
   const turnBusy = streaming || view.waiting || branches.saving;
-  const associate = () => {
-    if (activeSessionId) startNewSession();
-    requestAnimationFrame(() => {
-      const menu = commands.current?.querySelector<HTMLDetailsElement>('.anx-chat-add');
-      if (menu) {
-        menu.open = true;
-        menu.querySelector('select')?.focus();
-      }
-    });
-  };
   const lastAnswer = displayedMessages.filter((m) => m.role === 'assistant').at(-1);
   const parts = useChatParts(
     composer.slot,
@@ -493,7 +493,7 @@ function Conversation() {
         return;
       }
     }
-    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
+    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
     setErrorMsg(null);
     if (typeof tools === 'string') return;
 
@@ -554,8 +554,11 @@ function Conversation() {
       if (!(await role.verify()) || !(await chatModel.verify())) return;
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
-      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
-      if (typeof tools === 'string') return;
+      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+      if (typeof tools === 'string') {
+        setErrorMsg(tools);
+        return;
+      }
       const checkpoint = resend ? undefined : preparedSummary(activeSession, tip);
       if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
       const turn =
@@ -594,11 +597,8 @@ function Conversation() {
       setOptions((prev) => ({
         ...prev,
         otherBooks: undefined,
-        otherBookAgent: undefined,
         memory: undefined,
         additionalMemories: undefined,
-        discussionGrant: undefined,
-        replyGrant: undefined,
       }));
       rememberAiTab(sid, selectedBookKey);
       rememberChat(selectedBookKey, sid);
@@ -622,22 +622,8 @@ function Conversation() {
           ...chatModel.request,
           verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
           ...assistance.startTurn(),
-          discussionGrant:
-            (scope === 'notes' || options.searchNotes) && options.discussionGrant === selectedBookKey
-              ? selectedBookKey
-              : undefined,
-          replyGrant:
-            (scope === 'notes' || options.searchNotes) &&
-            options.discussionGrant === selectedBookKey &&
-            options.replyGrant === selectedBookKey
-              ? selectedBookKey
-              : undefined,
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
           fileSha256: bookMap.get(selectedBookKey)?.fileSha256,
-          searchBook: !!selectedBookKey && options.searchBook,
-          bookAgent: selectedBookKey ? tools.bookAgent : undefined,
-          semanticModel: selectedBookKey ? options.semanticModel : undefined,
-          searchNotes: !!selectedBookKey && options.searchNotes,
           revision: turn.seq,
           messages: modelContext(requested, checkpoint ?? activeSession?.contextSummary),
           selectedText: resend ? undefined : quote?.text,
@@ -936,6 +922,7 @@ function Conversation() {
                   m.id === 'streaming' ? (
                     <ChatBubble
                       key={JSON.stringify([activeSessionId, m.id])}
+                      generating={streaming}
                       message={m}
                       onJumpCitation={setPreview}
                     />
@@ -1040,9 +1027,10 @@ function Conversation() {
           )}
           <ChatFeedback
             error={errorMsg}
-            steps={!streaming ? streamSteps : undefined}
+            steps={view.errorSteps}
             model={chatModel}
             config={configQuery.data}
+            range={range}
             options={options}
             image={attachment.image}
             removeImage={attachment.remove}
@@ -1054,7 +1042,6 @@ function Conversation() {
           {staleBranch && <ConversationReview onContinue={() => setChosen(undefined)} />}
           <TurnReturn scroll={scroll} messages={displayedMessages} />
           <Composer
-            commands={commands}
             input={{
               scope: composer.slot,
               'data-testid': 'ai-chat-input',
@@ -1080,6 +1067,9 @@ function Conversation() {
             imageScope={refs.scope}
             imageBusy={turnBusy || compressing}
             associated={!!selectedBookKey}
+            bookTitle={bookMap.get(selectedBookKey)?.title}
+            library={scope === 'library'}
+            leaveLibrary={() => chooseScope(selectedBookKey ? 'whole_book' : 'general')}
             association={
               <>
                 <label>
@@ -1137,8 +1127,6 @@ function Conversation() {
             }
           >
             <ReadingTools
-              associate={associate}
-              newForBook={!!activeSessionId}
               model={
                 <ChatModelPicker
                   model={chatModel}
@@ -1153,11 +1141,7 @@ function Conversation() {
                     aria-label="检索范围"
                     data-testid="ai-scope-select"
                     value={scope}
-                    onChange={(e) => {
-                      chatModel.chooseScope(e.target.value);
-                      setScope(e.target.value);
-                      setOptions((prev) => ({ ...prev, discussionGrant: undefined, replyGrant: undefined }));
-                    }}
+                    onChange={(e) => chooseScope(e.target.value)}
                     className="h-8 rounded-xl border px-2.5 text-[12.5px] outline-none"
                     style={{
                       backgroundColor: 'var(--anx-surface)',
@@ -1183,16 +1167,11 @@ function Conversation() {
               }
               permissions={permissions}
               bookKey={selectedBookKey}
-              notesScope={scope === 'notes'}
+              library={scope === 'library'}
               conversation
               options={options}
               change={(next) => {
-                if (
-                  next.webSearch !== options.webSearch ||
-                  next.webAgent !== options.webAgent ||
-                  next.bookAgent !== options.bookAgent ||
-                  next.otherBookAgent !== options.otherBookAgent
-                )
+                if (next.webSearch !== options.webSearch || next.searchBook !== options.searchBook)
                   setErrorMsg(null);
                 permissions.change(next);
               }}

@@ -1,6 +1,6 @@
 import { imageModelIssue } from '../api/chatDraftParts';
 import type { ChatModel } from '../api/chatModel';
-import { conversationTools } from '../api/conversationTools';
+import { conversationTools, type SearchScope } from '../api/conversationTools';
 import type { AiChatMessage, CloudServicesConfig } from '../api/types';
 import { ChatSettingsLink } from './ChatSettingsLink';
 import { ToolSteps } from './ConversationDetails';
@@ -15,6 +15,7 @@ export function ChatFeedback({
   model,
   config,
   options,
+  range,
   image,
   removeImage,
   stopSearch,
@@ -24,27 +25,23 @@ export function ChatFeedback({
   model: ChatModel;
   config?: CloudServicesConfig;
   options: TurnOptions;
+  range: SearchScope;
   image?: string;
   removeImage: () => void;
   stopSearch: () => void;
 }) {
   const picture = image && config && imageModelIssue(model.request, config);
-  const tools = config && conversationTools(options, config);
+  const tools = config && conversationTools(options, config, range);
   const web =
     typeof tools === 'string' &&
-    !!options.webSearch &&
-    typeof conversationTools(
-      {
-        webSearch: options.webSearch,
-        webAgent: options.webAgent,
-      },
-      config,
-    ) === 'string';
+    options.webSearch !== undefined &&
+    typeof conversationTools({ webSearch: options.webSearch }, config) === 'string';
   const issue = model.issue || picture || (typeof tools === 'string' ? tools : null);
   let settings: AiItem | undefined;
   if (model.issue) settings = !model.enabled || model.choices.length ? 'models' : 'providers';
   else if (picture) settings = 'models';
-  else if (web) settings = options.webSearch === config?.search?.baseUrl ? 'webAgent' : 'search';
+  else if (web)
+    settings = options.webSearch && options.webSearch === config?.search?.baseUrl ? 'webAgent' : 'search';
   else if (typeof tools === 'string') settings = 'bookAgent';
   if (!issue && !error) return null;
   const loading = model.enabled && !config && !model.canRetry;

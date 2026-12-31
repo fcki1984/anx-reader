@@ -58,10 +58,15 @@ abstract final class BookTextExtractor {
     required String format,
     PdfReadingText pdfText = const PdfReadingText(),
     void Function()? onLimit,
+    void Function(String reason)? onError,
     void Function(int page, int total, String reason)? onPdfGap,
   }) async* {
     final file = File(filePath);
     final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file) {
+      onError?.call('unavailable');
+      return;
+    }
     if (stat.size <= 0) return;
     final fmt = format.toLowerCase().trim();
     if (fmt == 'pdf') {
@@ -72,7 +77,10 @@ abstract final class BookTextExtractor {
       return;
     }
     final fb2 = fmt == 'fb2' || fmt == 'fb2.zip';
-    if (!fb2 && fmt != 'epub' && stat.size > maxFileBytes) return;
+    if (!fb2 && fmt != 'epub' && stat.size > maxFileBytes) {
+      onLimit?.call();
+      return;
+    }
     Directory? converted;
     try {
       if (fb2) {
@@ -89,7 +97,8 @@ abstract final class BookTextExtractor {
         }
         final input = InputFileStream(filePath);
         try {
-          for (final passage in _epub(input, onLimit: onLimit, mobi: mobi)) {
+          for (final passage
+              in _epub(input, onLimit: onLimit, onError: onError, mobi: mobi)) {
             yield passage;
           }
         } finally {
@@ -101,8 +110,10 @@ abstract final class BookTextExtractor {
           yield passage;
         }
       }
+    } on FileSystemException {
+      onError?.call('read');
     } on Exception {
-      // Malformed or unavailable sources are not successful indexes.
+      onError?.call('format');
     } finally {
       if (converted != null) await converted.delete(recursive: true);
     }
@@ -417,7 +428,9 @@ abstract final class BookTextExtractor {
       _epub(InputMemoryStream(bytes)).toList();
 
   static Iterable<ExtractedPassage> _epub(InputStream input,
-      {void Function()? onLimit, bool mobi = false}) sync* {
+      {void Function()? onLimit,
+      void Function(String)? onError,
+      bool mobi = false}) sync* {
     final directory = ZipDirectory();
     final entries = <String, ZipFileHeader>{};
     var count = 0;
@@ -475,17 +488,26 @@ abstract final class BookTextExtractor {
     opf ??= entries.keys
         .where((name) => name.toLowerCase().endsWith('.opf'))
         .firstOrNull;
-    if (opf == null) return;
+    if (opf == null) {
+      onError?.call('format');
+      return;
+    }
     final package = read(opf);
     // Bound node count as well as bytes before constructing the XML tree.
-    if (package == null || '<'.allMatches(package).take(200001).length > 200000)
+    if (package == null ||
+        '<'.allMatches(package).take(200001).length > 200000) {
+      onError?.call('format');
       return;
+    }
     final root = XmlDocument.parse(package).rootElement;
     final manifest =
         root.childElements.where((e) => e.name.local == 'manifest').firstOrNull;
     final spine =
         root.childElements.where((e) => e.name.local == 'spine').firstOrNull;
-    if (manifest == null || spine == null) return;
+    if (manifest == null || spine == null) {
+      onError?.call('format');
+      return;
+    }
     final items = {
       for (final item in manifest.childElements)
         if (item.name.local == 'item' && item.getAttribute('id') != null)

@@ -2,8 +2,6 @@ import { ResolvedSelect } from './ResolvedSelect';
 import { ChatSettingsLink } from './ChatSettingsLink';
 import { Globe, SlidersHorizontal, Wrench } from 'lucide-react';
 import { ChatMenu } from './ChatMenu';
-import { SemanticTool } from './SemanticIndex';
-import { AgentModelSelect } from './AgentModelSelect';
 import { hasTaskDefault, optionalChoices } from '../api/optionalModels';
 import { conversationTools } from '../api/conversationTools';
 export { conversationTools } from '../api/conversationTools';
@@ -13,7 +11,7 @@ import { useMemoryChanges } from './PersonalMemory';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import {
-  freshTrail,
+  otherTools,
   lookupTools,
   proposalTools,
   missingContext,
@@ -23,7 +21,7 @@ import {
   type ToolPermissions,
 } from './ToolPermissions';
 import { TurnSkills } from './SkillChoices';
-import { OtherBookTools, type OtherBook } from './OtherBookTools';
+import type { OtherBook } from './OtherBookTools';
 
 export const builtinRoles = {
   companion: '通用伴读',
@@ -61,19 +59,13 @@ export interface TurnOptions {
   /** Conversation authorization checked at dispatch, after asynchronous preparation. */
   verifyTools?: (sessionId?: string) => boolean;
   otherBooks?: OtherBook[];
-  otherBookAgent?: string;
   skillIds?: string[];
   grants?: string[];
   additionalMemories?: { id: string; text: string }[];
   useSkills?: boolean;
   searchBook?: boolean;
   searchNotes?: boolean;
-  discussionGrant?: string;
-  replyGrant?: string;
   webSearch?: string;
-  webAgent?: string;
-  semanticModel?: string;
-  bookAgent?: string;
   bookTrail?: string;
   webTrail?: string;
   memoryAgent?: string;
@@ -86,21 +78,16 @@ export function ReadingTools({
   options,
   change,
   hasBook,
-  notesScope = false,
-  bookKey,
+  library = false,
   disabled,
   conversation = false,
   format,
   hasLocation = false,
   parameters,
   model,
-  associate,
-  newForBook,
 }: {
   parameters?: React.ReactNode;
   model?: React.ReactNode;
-  associate?: () => void;
-  newForBook?: boolean;
   permissions: ToolPermissions;
   conversation?: boolean;
   format?: string;
@@ -108,8 +95,8 @@ export function ReadingTools({
   options: TurnOptions;
   change: (options: TurnOptions) => void;
   hasBook: boolean;
-  notesScope?: boolean;
   bookKey?: string;
+  library?: boolean;
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -158,9 +145,10 @@ export function ReadingTools({
           ? defaultMemory
           : memoryOptions.find((m) => m.route === options.memoryAgent)
         )?.label ?? '原模型或地址已变化，请重新选择');
+  const webEnabled = options.webSearch !== undefined;
   const prepared =
-    conversation && options.webSearch
-      ? conversationTools({ webSearch: options.webSearch, webAgent: options.webAgent }, providers.data)
+    conversation && webEnabled && providers.data
+      ? conversationTools({ webSearch: options.webSearch }, providers.data)
       : null;
   const webIssue = typeof prepared === 'string' ? prepared : null;
   const grants = options.grants ?? [];
@@ -195,8 +183,8 @@ export function ReadingTools({
   };
   const count =
     grants.filter((id) => id !== 'personal_memory').length +
-    Number(!!(options.searchBook || options.otherBooks?.some((b) => b.passages))) +
-    Number(!!(options.searchNotes || options.otherBooks?.some((b) => b.annotations)));
+    Number(!!options.searchBook) +
+    Number(!!options.searchNotes);
   const settings = (
     <fieldset className="grid gap-3" disabled={disabled}>
       {parameters}
@@ -317,127 +305,36 @@ export function ReadingTools({
       <small>选中的记忆随本次请求发送给模型。技能不会额外授予读取、写入或联网权限。</small>
     </fieldset>
   );
+  const permission = (id: 'search_book' | 'search_notes') => {
+    const [, name, , hint] = otherTools.find(([key]) => key === id)!;
+    const field = id === 'search_book' ? 'searchBook' : 'searchNotes';
+    return (
+      <label className="flex items-start gap-2 py-1">
+        <input
+          className="mt-1"
+          type="checkbox"
+          aria-label={name}
+          disabled={permissions.allOff || permissions.blocked(id)}
+          checked={!!options[field]}
+          onChange={(e) => change({ ...options, [field]: e.target.checked })}
+        />
+        <span>
+          {name}
+          {permissions.blocked(id) && '（云库已禁用）'}
+          <small className="block opacity-75">{hint}</small>
+        </span>
+      </label>
+    );
+  };
   const search = (
     <>
-      {conversation && !hasBook && (
-        <small>
-          书内搜索和搜索笔记需先关联书籍。
-          <button type="button" className="underline" onClick={associate}>
-            {newForBook ? '新开对话并关联书籍' : '关联书籍'}
-          </button>
-        </small>
-      )}
-      {hasBook && (
-        <label>
-          <input
-            type="checkbox"
-            disabled={permissions.allOff || permissions.blocked('search_book')}
-            checked={!!options.searchBook}
-            onChange={(e) =>
-              change({
-                ...options,
-                searchBook: e.target.checked,
-                bookTrail: e.target.checked ? freshTrail() : undefined,
-                semanticModel: e.target.checked ? options.semanticModel : undefined,
-                bookAgent: e.target.checked ? options.bookAgent : undefined,
-              })
-            }
-          />{' '}
-          书内搜索 · 允许模型自行在这本书里查原文
-          {permissions.blocked('search_book') && '（云库已禁用）'}
-        </label>
-      )}
-      {conversation && hasBook && bookKey && options.searchBook && (
-        <SemanticTool
-          bookKey={bookKey}
-          value={options.semanticModel}
-          change={(semanticModel) => change({ ...options, semanticModel })}
-        />
-      )}
-      {conversation && hasBook && options.searchBook && (
-        <AgentModelSelect
-          task="bookAgent"
-          config={providers.data}
-          value={options.bookAgent}
-          change={(bookAgent) => change({ ...options, bookAgent, bookTrail: freshTrail() })}
-        />
-      )}
-      {open && conversation && !permissions.allOff && (
-        <OtherBookTools
-          current={bookKey}
-          selected={options.otherBooks ?? []}
-          blocked={permissions.blocked}
-          config={providers.data}
-          agent={options.otherBookAgent}
-          changeAgent={(otherBookAgent) => change({ ...options, otherBookAgent })}
-          change={(otherBooks) => {
-            const originals = otherBooks.filter((b) => b.passages);
-            // Never extend a previous agent grant to a newly added edition.
-            const keep =
-              originals.length > 0 &&
-              originals.every((b) =>
-                options.otherBooks?.some(
-                  (prev) => prev.passages && prev.bookKey === b.bookKey && prev.fileSha256 === b.fileSha256,
-                ),
-              );
-            change({ ...options, otherBooks, otherBookAgent: keep ? options.otherBookAgent : undefined });
-          }}
-        />
+      {permission('search_book')}
+      {conversation && !hasBook && !library && !options.otherBooks?.length && (
+        <small>尚未选书。点「＋」选书，或在「对话参数」中选择全库。</small>
       )}
     </>
   );
-  const notes = (
-    <>
-      {hasBook && (
-        <label>
-          <input
-            type="checkbox"
-            disabled={permissions.allOff || permissions.blocked('search_notes')}
-            checked={!!options.searchNotes}
-            onChange={(e) =>
-              change({
-                ...options,
-                searchNotes: e.target.checked,
-                discussionGrant: undefined,
-                replyGrant: undefined,
-              })
-            }
-          />{' '}
-          搜索笔记 · 允许模型自行查本书标注和书签
-          {permissions.blocked('search_notes') && '（云库已禁用）'}
-        </label>
-      )}
-      {hasBook && bookKey && (notesScope || options.searchNotes) && (
-        <fieldset className="space-y-2 pl-4">
-          <label className="block">
-            <input
-              type="checkbox"
-              checked={options.discussionGrant === bookKey}
-              onChange={(e) =>
-                change({
-                  ...options,
-                  discussionGrant: e.target.checked ? bookKey : undefined,
-                  replyGrant: undefined,
-                })
-              }
-            />{' '}
-            本轮也允许查本书想法
-          </label>
-          {options.discussionGrant === bookKey && (
-            <label className="block">
-              <input
-                type="checkbox"
-                checked={options.replyGrant === bookKey}
-                onChange={(e) => change({ ...options, replyGrant: e.target.checked ? bookKey : undefined })}
-              />{' '}
-              本轮同时允许查 AI 回复
-            </label>
-          )}
-          <small className="block">检索到的内容会发送给本轮模型，下一轮自动关闭。</small>
-        </fieldset>
-      )}
-    </>
-  );
+  const notes = permission('search_notes');
   return (
     <>
       <ChatMenu
@@ -454,11 +351,11 @@ export function ReadingTools({
         }
         onOpen={setOpen}
       >
-        <fieldset className="grid gap-2" disabled={disabled}>
+        <fieldset className="grid gap-2 accent-[var(--anx-primary)]" disabled={disabled}>
           {conversation ? (
             <>
               {permissions.controls}
-              <small>工具数按已授权项计算，同类搜索跨书只算一次。不含联网、调用技能和个人记忆。</small>
+              <small>工具数不含联网、技能和个人记忆。</small>
               <ToolGroups render={field} conversation={{ search, notes, grants }} />
             </>
           ) : (
@@ -471,53 +368,55 @@ export function ReadingTools({
         {!conversation && settings}
       </ChatMenu>
       {conversation && (
-        <ChatMenu
-          className="anx-web-picker"
-          label="联网搜索"
-          pressed={!!options.webSearch}
-          icon={<Globe size={17} />}
-        >
-          <fieldset className="grid gap-2" disabled={disabled}>
-            {conversation && (providers.data?.search?.baseUrl || options.webSearch) && (
+        <ChatMenu className="anx-web-picker" label="联网搜索" pressed={webEnabled} icon={<Globe size={17} />}>
+          <fieldset className="grid gap-2 accent-[var(--anx-primary)]" disabled={disabled}>
+            <label>
+              <input
+                type="checkbox"
+                disabled={
+                  permissions.allOff ||
+                  permissions.blocked('search_web') ||
+                  (!webEnabled && !providers.data?.search?.baseUrl)
+                }
+                checked={webEnabled}
+                onChange={(e) =>
+                  change({
+                    ...options,
+                    webSearch: e.target.checked ? providers.data?.search?.baseUrl : undefined,
+                  })
+                }
+              />{' '}
+              允许联网搜索
+              {permissions.blocked('search_web')
+                ? '（云库已禁用）'
+                : permissions.allOff
+                  ? '（本对话已关闭工具）'
+                  : ''}
+            </label>
+            {!permissions.blocked('search_web') && (
               <>
-                <label>
-                  <input
-                    type="checkbox"
-                    disabled={permissions.allOff || permissions.blocked('search_web')}
-                    checked={!!options.webSearch}
-                    onChange={(e) =>
-                      change({
-                        ...options,
-                        webSearch: e.target.checked ? providers.data?.search?.baseUrl : undefined,
-                        webTrail: e.target.checked ? freshTrail() : undefined,
-                      })
-                    }
-                  />{' '}
-                  允许联网搜索
-                  {permissions.blocked('search_web') && '（云库已禁用）'}
-                </label>
-                <AgentModelSelect
-                  task="webAgent"
-                  config={providers.data}
-                  value={options.webAgent}
-                  change={(webAgent) =>
-                    change({ ...options, webAgent, webTrail: options.webSearch ? freshTrail() : undefined })
-                  }
-                />
-                {webIssue && <small role="alert">{webIssue}</small>}
-                <small className="block break-all">
-                  {options.webSearch
-                    ? '仅此对话允许联网，重新打开仍有效。搜索词会提交到 ' + options.webSearch
-                    : '选择模型不会自动允许联网。'}
+                <small>
+                  {permissions.web.inherited ? '跟随云库默认' : '已单独设置本对话 · 云库默认'}
+                  {permissions.web.defaultEnabled ? '开启' : '关闭'}
                 </small>
+                {!permissions.web.inherited && (
+                  <button
+                    type="button"
+                    className="justify-self-start rounded-lg border px-2 py-1"
+                    onClick={permissions.web.reset}
+                  >
+                    恢复云库默认
+                  </button>
+                )}
+                {webIssue && <small role="alert">{webIssue}</small>}
+                {!providers.data?.search?.baseUrl ? (
+                  <ChatSettingsLink item="search">配置联网搜索服务</ChatSettingsLink>
+                ) : webIssue && options.webSearch === providers.data.search.baseUrl ? (
+                  <ChatSettingsLink item="webAgent">设置联网搜索执行方式</ChatSettingsLink>
+                ) : (
+                  <small className="block break-all">搜索词会发送到 {providers.data.search.baseUrl}</small>
+                )}
               </>
-            )}
-
-            {!providers.data?.search?.baseUrl && !options.webSearch && (
-              <ChatSettingsLink item="search">配置联网搜索（Tavily）</ChatSettingsLink>
-            )}
-            {webIssue && options.webAgent && (
-              <ChatSettingsLink item="webAgent">配置联网搜索子代理</ChatSettingsLink>
             )}
           </fieldset>
         </ChatMenu>

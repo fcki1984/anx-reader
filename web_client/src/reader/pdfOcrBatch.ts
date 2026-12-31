@@ -209,10 +209,12 @@ export function useOcrBatch(
       if (id !== active.current) return;
       setSnapshot({
         protectedPages: snapshot.protectedPages,
+        confirmedPages: snapshot.confirmedPages,
         ...next,
         pages: discard ? snapshot.pages : snapshot.pages.filter((item) => page && item.page !== page),
       });
       setStatus(discard ? '已放弃剩余任务。' : page ? '已清除本页识别结果。' : '已清除本书识别结果。');
+      if (!discard && snapshot.confirmedPages?.length) await reload();
     } catch (error) {
       if (id !== active.current) return;
       setStatus(error instanceof ApiError ? error.message : '云库操作未确认，请刷新核对。');
@@ -250,21 +252,24 @@ export function useOcrBatch(
       }
       const pagesByNumber = new Map(fresh.pages.map((item) => [item.page, item]));
       const protectedPages = new Set(fresh.protectedPages);
+      const confirmed = new Set(fresh.confirmedPages);
+      const single = !job.batch && job.total === 1;
       const pages = job.pages.filter(
         (p) =>
           !protectedPages.has(p) &&
           !latest.current.has(p) &&
-          ((!job.batch && job.total === 1) || !pagesByNumber.has(p) || pagesByNumber.get(p)?.partial),
+          (single || (!confirmed.has(p) && (!pagesByNumber.has(p) || pagesByNumber.get(p)?.partial))),
       );
       let skipped = job.pages.length - pages.length;
       if (!pages.length) {
-        if (resume) setSnapshot({ ...(await changeJob(scope, fresh.revision, null)), pages: fresh.pages });
-        setStatus('已跳过 ' + skipped + ' 页，已有校正、草稿或完整识别。');
+        if (resume) setSnapshot({ ...fresh, job: undefined, ...(await changeJob(scope, fresh.revision, null)) });
+        setStatus('已跳过 ' + skipped + ' 页，已有校正、草稿、人工确认或完整识别。');
         return;
       }
       const description = '第 ' + formatPages(pages) + ' 页的整页图像';
       const notice =
         (job.scope && job.scope !== engine.scope ? '识别服务已变更，请重新核对。\n' : '') +
+        (single && confirmed.has(pages[0]) ? '本页已人工确认。识别后文字变化时需要重新核对。\n' : '') +
         (job.total === 1 && !job.batch && pagesByNumber.has(pages[0])
           ? '重新识别会更新本页机器结果，已有校正和草稿将保留。\n'
           : '') +
@@ -287,7 +292,8 @@ export function useOcrBatch(
         failed: false,
       });
       if (active.current !== id) return;
-      setSnapshot({ protectedPages: fresh.protectedPages, ...work, pages: fresh.pages });
+      const protections = { protectedPages: fresh.protectedPages, confirmedPages: fresh.confirmedPages };
+      setSnapshot({ ...protections, ...work, pages: fresh.pages });
       for (let i = 0; i < pages.length; i++) {
         if (active.current !== id || pausing.current) break;
         const page = pages[i];
@@ -321,13 +327,13 @@ export function useOcrBatch(
           if (value.lines.some((line) => line.text.trim())) done++;
           else blank++;
         }
-        setSnapshot({ protectedPages: fresh.protectedPages, ...work, pages: [...pagesByNumber.values()] });
+        setSnapshot({ ...protections, ...work, pages: [...pagesByNumber.values()] });
       }
       if (active.current !== id) return;
       if (failed.length && work.job && work.job.pages.length === failed.length) {
         work = await changeJob(scope, work.revision, { ...work.job, failed: true });
         if (active.current !== id) return;
-        setSnapshot({ protectedPages: fresh.protectedPages, ...work, pages: [...pagesByNumber.values()] });
+        setSnapshot({ ...protections, ...work, pages: [...pagesByNumber.values()] });
       }
       setStatus(
         (pausing.current ? '已暂停，已完成的页面仍可查看。' : '') +
@@ -368,6 +374,7 @@ export function useOcrBatch(
     setName,
     textRevision: snapshot?.textRevision ?? '',
     protectedPages: snapshot?.protectedPages ?? [],
+    confirmedPages: snapshot?.confirmedPages ?? [],
     checking: providers.isFetching,
     unavailable: providers.isError || !!providers.data?.locked,
     refresh: async () => {

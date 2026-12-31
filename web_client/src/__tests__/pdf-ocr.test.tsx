@@ -396,6 +396,19 @@ it('skips cloud drafts for a batch, including a one-page range, until released',
   expect(job).not.toHaveProperty('preferOcr');
 });
 
+it('protects confirmed pages from a range or a whole book but permits an explicit single retry', async () => {
+  manifest().confirmedPages = [1,2];
+  await render();
+  await act(async () => batch.run([1],true));
+  await act(async () => batch.run([1,2]));
+  expect(ask).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(response(machine));
+  await act(async () => batch.run([1], false));
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining('本页已人工确认'));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it('loads only displayed text, shares in-flight reads and drops cleared or changed revisions', async () => {
   records.set(edition(), { revision: 'one', pages: [{ page: 1, revision: 'a' }, { page: 2, revision: 'b' }] });
   texts.set('a', machine);

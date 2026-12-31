@@ -1,7 +1,7 @@
 import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
 import type { AiChatMessage, AiCitation, RequestUsage } from '../api/types';
 import { ChatMenu } from './ChatMenu';
-import { MessageExtras } from './ConversationDetails';
+import { MessageExtras, ToolSteps } from './ConversationDetails';
 import { InteractiveReply } from './InteractiveReply';
 import { ReadingMarkdown } from './ReadingMarkdown';
 
@@ -94,6 +94,7 @@ function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
 export function ChatBubble({
   message,
   imagePreview,
+  generating,
   extra,
   actions,
   versions,
@@ -104,6 +105,7 @@ export function ChatBubble({
 }: {
   message: AiChatMessage;
   imagePreview?: string;
+  generating?: boolean;
   extra?: React.ReactNode;
   actions?: React.ReactNode;
   versions?: React.ReactNode;
@@ -129,6 +131,12 @@ export function ChatBubble({
           borderColor: isUser ? 'transparent' : 'var(--anx-outline-variant)',
         }}
       >
+        {message.role === 'assistant' && (
+          <ToolSteps
+            steps={message.toolSteps}
+            live={streaming && !message.interruption && (generating ?? true)}
+          />
+        )}
         <div data-chat-answer={(!isUser && !streaming) || undefined}>
           {streaming ? (
             <ReadingMarkdown text={message.content} book={book} />
@@ -136,7 +144,7 @@ export function ChatBubble({
             <InteractiveReply message={message} book={book} onPick={onPick} onCite={onJumpCitation} />
           )}
         </div>
-        <MessageExtras message={message} live={streaming} imagePreview={imagePreview} />
+        <MessageExtras message={message} imagePreview={imagePreview} />
         {extra}
         {message.interruption && (
           <small className="block">

@@ -114,6 +114,7 @@ class ReadingAgents {
             {
               'id': j + 1,
               'title': hit['chapter'] ?? hit['title'],
+              if (hit['bookTitle'] is String) 'bookTitle': hit['bookTitle'],
               if (hit['locator'] is String) 'locator': hit['locator'],
               if (hit['url'] is String) 'url': hit['url'],
               'text': hit['excerpt'] ?? hit['snippet']

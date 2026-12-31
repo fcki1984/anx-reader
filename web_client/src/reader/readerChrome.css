@@ -27,9 +27,6 @@
   touch-action: pan-y pinch-zoom;
 }
 .reader-page-arrow:enabled { cursor: pointer; }
-.reader-page-arrow:enabled:is(:hover, :focus-visible), .reader-edge-indicator[data-side] {
-  background: color-mix(in srgb, currentColor 7%, transparent);
-}
 .reader-edge-indicator { display: none; pointer-events: none; }
 .reader-edge-indicator[data-side] { display: block; }
 .reader-edge-indicator[data-side=left] { left: 0; }
@@ -43,8 +40,7 @@
   top: clamp(16px, var(--reader-pointer-y, 50%), calc(100% - 16px));
   left: 50%;
   transform: translate(-50%, -50%);
-  filter: drop-shadow(0 1px 3px var(--anx-surface));
 }
-.reader-page-arrow:enabled:is(:hover, :focus-visible) svg,
+.reader-page-arrow:enabled:is([data-hover], :focus-visible) svg,
 .reader-edge-indicator[data-side=left] svg:first-child,
 .reader-edge-indicator[data-side=right] svg:last-child { display: block; }

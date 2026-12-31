@@ -19,6 +19,7 @@ class SearchRoutes {
     final r = Router();
     r.get('/api/search', _search);
     r.get('/api/search/status', _status);
+    r.get('/api/search/catalog', (Request request) => jsonOk(fts.catalog()));
     r.get('/api/search/pending',
         (Request request) => jsonOk({'books': fts.pendingBooks()}));
     r.get('/api/search/schedule', (Request request) => jsonOk(schedule.status));
@@ -211,13 +212,20 @@ class SearchRoutes {
 
   Future<Response> _semanticChange(Request req) async {
     final body = await readJsonBody(req, maxBytes: 2 << 20);
-    final selection = body['selection'], batch = body['batchSize'];
+    final selection = body['selection'],
+        batch = body['batchSize'],
+        sha = body['fileSha256'];
     final action = body['action'],
         model = body['model'],
         book = body['bookKey'];
     if (action is! String ||
         model is! String ||
         (book != null && (book is! String || book.trim().isEmpty)) ||
+        (sha != null &&
+            (action != 'clear' ||
+                book == null ||
+                sha is! String ||
+                sha.isEmpty)) ||
         (batch != null && (batch is! int || action != 'batch')) ||
         (selection != null &&
             (book != null ||
@@ -240,6 +248,15 @@ class SearchRoutes {
       return jsonError(400, 'invalid_search', '索引操作无效。');
     }
     try {
+      if (sha != null) {
+        final current = fts.db.getBook(book);
+        if (current == null ||
+            current.record.isDeleted ||
+            current.fileSha256 != sha ||
+            fts.semantics.selected?.key != model) {
+          return jsonError(409, 'source_changed', '原件或语义模型已变化，请刷新后重试。');
+        }
+      }
       if ((action == 'build' || action == 'rebuild') && fts.building) {
         return jsonError(409, 'index_busy', '请等待当前关键词索引完成。');
       }
@@ -269,7 +286,7 @@ class SearchRoutes {
 
   Future<Response> _reindex(Request req) async {
     try {
-      final body = await readJsonBody(req, maxBytes: 1024);
+      final body = await readJsonBody(req, maxBytes: 2 << 20);
       final force = body['force'] ?? false;
       final background = body['background'] ?? false;
       if (force is! bool || background is! bool) throw const FormatException();
@@ -277,6 +294,23 @@ class SearchRoutes {
         return jsonError(409, 'index_busy', '已有建索引任务正在运行。');
       }
       final key = body['bookKey'], sha = body['fileSha256'];
+      final selected = body['selection'];
+      Map<String, String>? selection;
+      if (selected != null) {
+        if (key != null ||
+            sha != null ||
+            !background ||
+            force ||
+            selected is! Map ||
+            selected.isEmpty ||
+            selected.values.any((v) => v is! String || v.isEmpty)) {
+          throw const FormatException();
+        }
+        selection = Map<String, String>.from(selected);
+        if (!fts.selectionCurrent(selection)) {
+          return jsonError(409, 'source_changed', '所选书籍或版本已变化，请刷新后重试。');
+        }
+      }
       if (key != null || sha != null) {
         if (key is! String || sha is! String || !background || force) {
           throw const FormatException();
@@ -287,7 +321,7 @@ class SearchRoutes {
         }
       }
       if (background) {
-        fts.startBuild(force: force, bookKey: key);
+        fts.startBuild(force: force, bookKey: key, selection: selection);
         return jsonOk({'ok': true, ...fts.getStatus()}, status: 202);
       }
       final report = await fts.reindexLibrary(force: force);

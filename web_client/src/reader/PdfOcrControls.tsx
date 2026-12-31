@@ -135,6 +135,7 @@ export function PdfOcrControls({
   const url = pageImage(bookKey, page, sha);
   const selectedPages = new Set(pages);
   const protectedPages = (batch.protectedPages ?? []).filter((protectedPage) => selectedPages.has(protectedPage));
+  const confirmedPages = (batch.confirmedPages ?? []).filter((p) => selectedPages.has(p));
   const hasPending = !!pending;
   const oldRegionJob = !!pending?.area;
   const isBatch = mode !== 'page';
@@ -210,6 +211,13 @@ export function PdfOcrControls({
       )}
       {saved && mode === 'page' && page === pages[0] && (
         <p className="text-xs">本页已有校正。如需重新识别，请先撤销本页校正。</p>
+      )}
+      {confirmedPages.length > 0 && (
+        <p className="text-xs">
+          {isBatch
+            ? '批量识别会跳过已人工确认的第 ' + formatPages(confirmedPages) + ' 页。'
+            : '本页已人工确认，可在「对照校正」中撤销确认。'}
+        </p>
       )}
 
       {progress ? (

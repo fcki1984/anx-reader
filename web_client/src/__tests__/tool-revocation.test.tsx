@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, libraryStorageKey, outbox } from '../api/client';
+import { conversationTools } from '../api/conversationTools';
 import { rememberChat } from '../api/sessionChoice';
 import type { CloudServicesConfig } from '../api/types';
 import { useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
@@ -13,6 +14,15 @@ import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
 const question = [{ role: 'user', content: 'Synthetic question' }];
 const defaults = () => libraryStorageKey('tool-defaults-v1');
 const conversation = (id: string) => libraryStorageKey('chat-tools-v1.' + id);
+
+function authorized(state: ToolPermissions) {
+  const tools = conversationTools(state.options, {
+    ai: { providers: [] },
+    search: { baseUrl: 'https://search.invalid' },
+  } as unknown as CloudServicesConfig);
+  if (typeof tools === 'string') throw Error(tools);
+  return tools;
+}
 
 function fixture() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -42,7 +52,7 @@ it('checks grants at dispatch without waiting for a storage event and never seri
   try {
     act(() => root.render(<Reader id="chat" />));
     act(() => state.change({ ...state.options, grants: ['bookshelf_lookup', 'calculator'] }));
-    const saved = { ...state.options, messages: question, sessionId: 'chat' };
+    const saved = { ...authorized(state), messages: question, sessionId: 'chat' };
     await api.streamAiChat(saved, {});
     expect(calls[0].grants).toEqual(['calculator', 'bookshelf_lookup']);
     expect(calls[0]).not.toHaveProperty('verifyTools');
@@ -79,7 +89,7 @@ it('invalidates an in-flight turn when the same conversation turns web off and b
     act(() => root.render(<Reader />));
     const webSearch = 'https://search.invalid';
     act(() => state.change({ ...state.options, webSearch }));
-    const saved = { ...state.options, sessionId: 'current', messages: question };
+    const saved = { ...authorized(state), sessionId: 'current', messages: question };
     act(() => state.change({ ...state.options, webSearch: undefined }));
     act(() => state.change({ ...state.options, webSearch }));
     await expect(api.streamAiChat(saved, {})).rejects.toThrow('权限已变化');
@@ -109,8 +119,16 @@ it('cannot carry a saved or temporary grant into a new generation of the same li
     await api.me();
     cloudState.setItem(conversation('chat'), '{"calculator":true}');
     act(() => root.render(<Reader />));
-    act(() => state.change({ ...state.options, useSkills: true }));
-    const saved = { ...state.options, sessionId: 'chat', messages: question };
+    act(() =>
+      state.change({
+        ...state.options,
+        useSkills: true,
+        searchBook: true,
+        otherBooks: [{ bookKey: 'selected', fileSha256: 'test', title: '另选书' }],
+      }),
+    );
+    expect(state.options.otherBooks).toHaveLength(1);
+    const saved = { ...authorized(state), sessionId: 'chat', messages: question };
     expect(saved.grants).toEqual(['calculator']);
     expect(saved.useSkills).toBe(true);
     await api.logout();
@@ -121,6 +139,7 @@ it('cannot carry a saved or temporary grant into a new generation of the same li
     act(() => root.render(<Reader />));
     expect(state.options.grants).toEqual([]);
     expect(state.options.useSkills).toBe(false);
+    expect(state.options.otherBooks).toBeUndefined();
   } finally {
     act(() => root.unmount());
     await api.logout();
@@ -143,7 +162,10 @@ it('saves draft grants with the first question and restores them only for that s
     });
     expect(first.verifyTools?.('created')).toBe(true);
     expect(first.verifyTools?.('other')).toBe(false);
-    expect(JSON.parse(cloudState.getItem(conversation('created'))!)).toMatchObject({ calculator: true, load_reading_skill: true });
+    expect(JSON.parse(cloudState.getItem(conversation('created'))!)).toMatchObject({
+      calculator: true,
+      load_reading_skill: true,
+    });
     act(() => root.render(<Reader id="created" />));
     expect(state.options.useSkills).toBe(true);
     expect(state.options.grants).toEqual(['calculator']);
@@ -158,29 +180,36 @@ it('saves draft grants with the first question and restores them only for that s
   }
 });
 
-it('drops the extra text model and worker on revocation without discarding the note grant', () => {
+it('recomputes permissions for the same selected book after a library revocation', () => {
   const { root } = fixture();
   let state!: ToolPermissions;
   function Reader() {
     state = useToolPermissions('current', {});
     return null;
   }
-  const book = { bookKey: 'b', fileSha256: 'f', annotations: true };
+  const book = { bookKey: 'b', fileSha256: 'f', title: '合成书' };
   try {
     act(() => root.render(<Reader />));
-    act(() => state.change({
-      ...state.options, otherBookAgent: 'helper',
-      otherBooks: [{ ...book, passages: true, semanticModel: 'e5' }],
-    }));
-    expect(state.options.otherBookAgent).toBe('helper');
-    expect(state.options.otherBooks?.[0].semanticModel).toBe('e5');
-    for (const disabled of [true, false]) {
-      cloudState.setItem(defaults(), JSON.stringify(disabled ? { search_book: false } : {}));
-      act(() => root.render(<Reader />));
-      expect(state.options.otherBooks).toEqual([{ ...book, passages: false }]);
-      expect(state.options.otherBooks?.[0].semanticModel).toBeUndefined();
-      expect(state.options.otherBookAgent).toBeUndefined();
-    }
+    act(() => state.change({ ...state.options, searchBook: true, searchNotes: true, otherBooks: [book] }));
+    expect(authorized(state)).toMatchObject({
+      searchBook: true,
+      searchNotes: true,
+      otherBooks: [{ bookKey: 'b', fileSha256: 'f' }],
+    });
+    cloudState.setItem(defaults(), '{"search_book":false}');
+    act(() => root.render(<Reader />));
+    expect(authorized(state)).toMatchObject({
+      searchBook: false,
+      searchNotes: true,
+      otherBooks: [{ bookKey: 'b', fileSha256: 'f' }],
+    });
+    cloudState.setItem(defaults(), '{"search_book":false,"search_notes":false}');
+    act(() => root.render(<Reader />));
+    expect(authorized(state).otherBooks).toBeUndefined();
+    expect(state.options.otherBooks).toBeUndefined();
+    cloudState.setItem(defaults(), '{}');
+    act(() => root.render(<Reader />));
+    expect(state.options.otherBooks).toBeUndefined();
   } finally {
     act(() => root.unmount());
   }
@@ -200,17 +229,12 @@ it.each(['passages', 'annotations'] as const)(
       act(() =>
         state.change({
           ...state.options,
-          otherBooks: [
-            {
-              bookKey: 'b',
-              fileSha256: 'f',
-              annotations: field === 'annotations',
-              passages: field === 'passages',
-            },
-          ],
+          searchNotes: field === 'annotations',
+          searchBook: field === 'passages',
+          otherBooks: [{ bookKey: 'b', fileSha256: 'f', title: '合成书' }],
         }),
       );
-      const payload = { ...state.options, messages: question, sessionId: 'new' };
+      const payload = { ...authorized(state), messages: question, sessionId: 'new' };
       act(() => {
         expect(state.remember('new')).toBe(true);
       });
@@ -305,7 +329,7 @@ it.each([
         input.dispatchEvent(new Event('input', { bubbles: true }));
       });
       const toggle = [...target.querySelectorAll('label')]
-        .find((el) => el.textContent?.includes('允许模型自行查本书标注'))!
+        .find((el) => el.textContent?.includes('搜索笔记'))!
         .querySelector('input')!;
       await act(async () => toggle.click());
       expect(toggle.checked).toBe(true);

@@ -4,11 +4,16 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { compressionOptions, compressionTurn, requestCompression, saveCompression } from '../api/compaction';
-import { defaultLabel, modelTargets, optionalChoices, taskDefault, supportsTaskEffort } from '../api/optionalModels';
+import {
+  defaultLabel,
+  modelTargets,
+  optionalChoices,
+  taskDefault,
+  supportsTaskEffort,
+} from '../api/optionalModels';
 import { memoryRequest, memorySettings, saveMemorySettings } from '../api/personalMemory';
 import type { AiProviderConfig, CloudServicesConfig, OptionalModels } from '../api/types';
 import { dependentUses, ModelRoutes, remainingModels } from '../components/ModelRoutes';
-import { AgentModelSelect } from '../components/AgentModelSelect';
 import { CompanionSettings } from '../components/CompanionSettings';
 import { CompressionSettings } from '../components/CompressionSettings';
 import { AutomaticMemory } from '../components/PersonalMemory';
@@ -87,20 +92,27 @@ it('matches both model and provider, excludes invalid routes, and never derives 
     ai: { ...config.ai, taskDefaults: undefined, optionalModels: config.ai.taskDefaults },
   };
   expect(taskDefault(legacy, 'webAgent')).toBeUndefined();
-  expect(conversationTools({ searchBook: true }, legacy)).toContain('未配置');
+  const direct = conversationTools({ searchBook: true }, legacy, { bookKey: 'main' });
+  expect(direct).toMatchObject({ searchBook: true });
+  expect(direct).not.toHaveProperty('bookAgent');
   expect(supportsTaskEffort('responses', 'gpt-4o-mini')).toBe(false);
   expect(supportsTaskEffort('anthropic', 'analysis')).toBe(false);
   expect(supportsTaskEffort('responses', 'analysis')).toBe(true);
-  const inactive = { bookAgent: full, bookTrail: 'one', webAgent: full, webTrail: 'two' };
-  expect(conversationTools(inactive, config)).toMatchObject({ bookAgent: undefined });
-  expect(conversationTools(inactive, config)).not.toHaveProperty('webAgent');
-  for (const change of [
-    { baseUrl: 'https://changed.invalid' },
-    { modelProtocols: { analysis: 'gemini' } } as const,
-  ]) {
-    const changed = { ...config, ai: { ...config.ai, providers: [{ ...agent, ...change }] } };
-    expect(optionalChoices(changed, 'webAgent')[0].label).not.toContain('上次选择');
-    expect(conversationTools({ ...inactive, searchBook: true }, changed)).toContain('请重新选择');
+  const inactive = { bookTrail: 'one', webTrail: 'two' };
+  const withoutTools = conversationTools(inactive, config);
+  for (const field of ['bookAgent', 'webAgent', 'webTrail', 'bookTrail', 'webSearch'])
+    expect(withoutTools).not.toHaveProperty(field);
+  for (const change of [{ enabled: false }, { available: false }, { models: [] }]) {
+    const changed = {
+      ...config,
+      ai: { ...config.ai, taskDefaults: { bookAgent: route }, providers: [{ ...agent, ...change }] },
+    };
+    expect(conversationTools({ ...inactive, searchBook: true }, changed, { bookKey: 'main' })).toContain(
+      '重新选择',
+    );
+    expect(conversationTools({ ...inactive, searchBook: true }, changed)).toMatchObject({
+      searchBook: false,
+    });
   }
 });
 
@@ -116,29 +128,42 @@ it('uses provider names only for ambiguous aliases and distinguishes unavailable
   expect(describe({ bookAgent: route })).toBe('可选服务 · analysis');
 });
 
-it('keeps additional-book routing separate and requires an authorized text edition', () => {
-  const book = { bookKey: 'b', fileSha256: 'sha', passages: true, annotations: false };
-  const onlyNotes = { ...book, bookKey: 'notes', passages: false, annotations: true };
-  for (const otherBooks of [[], [onlyNotes]]) {
-    const sent = conversationTools({ otherBookAgent: full, otherBooks }, config);
-    expect(sent).not.toHaveProperty('otherBookAgent');
-    expect(sent).not.toHaveProperty('otherBookTarget');
+it('uses the same permissions and execution for each selected edition, without sending labels', () => {
+  const otherBooks = [
+    { bookKey: 'b', fileSha256: 'sha', title: '另选书' },
+    { bookKey: 'c', fileSha256: 'sha2', title: '另选书二' },
+  ];
+  const services = { ...config, ai: { ...config.ai, taskDefaults: { bookAgent: route } } };
+  for (const searchBook of [false, true]) {
+    for (const searchNotes of [false, true]) {
+      const sent = conversationTools({ otherBooks, searchBook, searchNotes }, services, { bookKey: 'main' });
+      expect(sent).toMatchObject({ searchBook, searchNotes });
+      if (searchBook || searchNotes) {
+        expect(sent).toMatchObject({
+          otherBooks: otherBooks.map(({ bookKey, fileSha256 }) => ({ bookKey, fileSha256 })),
+        });
+        expect(JSON.stringify(sent)).not.toMatch(
+          /另选书|passages|annotations|otherBookAgent|otherBookTarget|otherBookDefault/,
+        );
+      } else expect(sent).not.toHaveProperty('otherBooks');
+      if (searchBook) {
+        expect(sent).toMatchObject({
+          bookAgent: pair,
+          bookTarget: address,
+          bookDefault: true,
+        });
+      } else {
+        for (const field of ['bookAgent', 'bookTarget', 'bookDefault', 'otherBookAgent', 'otherBookTarget'])
+          expect(sent).not.toHaveProperty(field);
+      }
+    }
   }
-  const selection = { otherBooks: [{ ...book, semanticModel: 'e5' }, onlyNotes], otherBookAgent: full };
-  expect(conversationTools(selection, config)).toMatchObject({
-    otherBooks: selection.otherBooks,
-    otherBookAgent: pair,
-    otherBookTarget: address,
+  const whole = conversationTools({ otherBooks, searchBook: true, searchNotes: true }, services, {
+    scope: 'library',
   });
-  expect(conversationTools(selection, { ...config, ai: { ...config.ai, providers: [] } })).toContain(
-    '请重新选择',
-  );
-  const currentOnly = conversationTools(
-    { ...selection, searchBook: true, bookAgent: full, otherBookAgent: 'direct' },
-    config,
-  );
-  expect(currentOnly).toMatchObject({ bookAgent: pair, bookTarget: address });
-  expect(currentOnly).not.toHaveProperty('otherBookAgent');
+  expect(whole).toMatchObject({ searchBook: true, searchNotes: true, bookAgent: pair });
+  expect(whole).not.toHaveProperty('otherBooks');
+  expect(whole).not.toHaveProperty('otherBookAgent');
 });
 
 async function choose(select: HTMLSelectElement, text: string) {
@@ -262,33 +287,28 @@ it('uses the single shared default only for separately authorized tasks and foll
   }
 });
 
-it('uses no recent choice as a grant and keeps direct lookup explicit', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  function Panel() {
-    const [active, set] = useState<string>();
-    return <AgentModelSelect task="webAgent" config={config} value={active} change={set} />;
-  }
-  try {
-    await act(async () => root.render(<Panel />));
-    const input = document.querySelector('select')!;
-    expect(input.selectedOptions[0].textContent).toBe('跟随默认');
-    expect(input.parentElement?.querySelector('[data-resolved-choice]')?.textContent).toBe('可选服务 · analysis');
-    expect([...input.options].filter((o) => o.textContent === '可选服务 · analysis')).toHaveLength(1);
-    await choose(input, '同名模型 · chat');
-    expect(input.value).toContain('https://other.invalid');
-    await choose(input, '跟随默认');
-    expect(input.value).toBe('');
-    expect(localStorage.length).toBe(0);
-    expect(cloudState.keys()).toEqual([]);
-    expect(conversationTools({ searchBook: true }, config)).toContain('未配置');
-    expect(conversationTools({ searchBook: true, bookAgent: 'direct' }, config)).toMatchObject({
-      searchBook: true,
-      bookAgent: undefined,
-    });
-  } finally {
-    await act(async () => root.unmount());
-  }
+it('routes direct search without an agent, checks service pins and ignores unrelated configuration', () => {
+  const url = 'https://search.invalid';
+  const direct = {
+    ...config,
+    search: { baseUrl: url },
+    ai: { ...config.ai, taskDefaults: { webAgent: null } },
+  };
+  const enabled = { webSearch: url, searchBook: true, searchNotes: true, webTrail: 'abc', bookTrail: 'def' };
+  const sent = conversationTools(enabled, direct, { scope: 'library' });
+  expect(sent).toMatchObject({ webSearch: url, searchBook: true, searchNotes: true });
+  for (const field of ['webAgent', 'bookAgent', 'webTrail', 'bookTrail', 'otherBooks', 'semanticModel'])
+    expect(sent).not.toHaveProperty(field);
+  expect(conversationTools(enabled, config)).toContain('尚未配置联网搜索服务');
+  expect(conversationTools(enabled, { ...direct, search: { baseUrl: url + '/new' } })).toContain(
+    '地址已变化',
+  );
+  expect(conversationTools(enabled, { ...direct, ai: { ...config.ai, providers: [] } })).toContain(
+    '子代理不可用',
+  );
+  expect(conversationTools({}, { ...direct, ai: { ...config.ai, providers: [] } })).not.toHaveProperty(
+    'webSearch',
+  );
 });
 
 it('a saved default supersedes a legacy device choice, never an explicit override or opt-out', async () => {
@@ -353,11 +373,14 @@ it('all five saved routes share the same model editor and stop explicitly on rem
   }
   try {
     await act(async () => root.render(<Panel />));
-    for (const name of ['书内检索子代理', '联网搜索子代理', '智能追问', '自动记忆', '会话压缩']) {
+    for (const name of ['书内搜索', '联网搜索', '智能追问', '自动记忆', '会话压缩']) {
+      const search = name.endsWith('搜索');
       const field = (suffix: string) =>
         document.querySelector<HTMLSelectElement>('select[aria-label="' + name + suffix + '"]')!;
-      expect(field('默认模型').selectedOptions[0].textContent).toBe('未配置');
-      await choose(field('默认模型'), 'analysis');
+      const select = field(search ? '执行方式' : '默认模型');
+      expect(select.selectedOptions[0].textContent).toBe(search ? '主模型直接查' : '未配置');
+      await choose(select, 'analysis');
+      if (search) expect(select.selectedOptions[0].textContent).toContain('指定子代理');
       await choose(field('推理强度'), '高');
     }
     expect(Object.values(values)).toHaveLength(5);
@@ -369,6 +392,12 @@ it('all five saved routes share the same model editor and stop explicitly on rem
     );
     expect(values.memory).toBeNull();
     expect(values.bookAgent?.model).toBe('analysis');
+    await choose(
+      document.querySelector<HTMLSelectElement>('select[aria-label="书内搜索执行方式"]')!,
+      '主模型直接查',
+    );
+    expect(values.bookAgent).toBeNull();
+    expect(values.webAgent?.model).toBe('analysis');
   } finally {
     await act(async () => root.unmount());
   }

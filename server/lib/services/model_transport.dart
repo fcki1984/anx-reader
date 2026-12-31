@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'cloud_services_config.dart';
 import 'tool_receipts.dart';
 import 'package:anx_sync_core/chat_transcript.dart';
 import 'package:anx_sync_core/model_generation.dart';
 import 'package:http/http.dart' as http;
+
+part 'model_stream.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -372,53 +375,39 @@ Future<void> streamModel(
 
   restorePins(0);
   final visited = <String, int>{};
+  final callIds = <String>{};
+  var cancelled = false;
+  abort?.then((_) => cancelled = true, onError: (Object _) => cancelled = true);
+  void checkAccess() {
+    if (cancelled || !(allowed?.call() ?? true)) throw const ServicesChanged();
+    access?.checkProvider(provider);
+  }
+
   final receipts = <Json>[];
   var wrote = false;
   void emit(dynamic value) {
+    if (cancelled) throw const ServicesChanged();
     if (value is String && value.isNotEmpty) {
       if (value.trim().isNotEmpty) wrote = true;
       onDelta(value);
     }
   }
 
-  void answer(Json obj, {required bool delta}) {
-    if (obj['error'] != null ||
-        ['error', 'response.failed', 'response.incomplete']
-            .contains(obj['type']) ||
-        ['failed', 'incomplete', 'cancelled'].contains(obj['status']))
-      throw const FormatException('Incomplete model reply');
+  void answer(Json obj) {
     if (responses) {
-      if (delta) {
-        if (obj['type'] == 'response.output_text.delta') emit(obj['delta']);
-      } else {
-        for (final out in obj['output'] ?? []) {
-          if (out['type'] == 'message')
-            for (final p in out['content'] ?? [])
-              if (p['type'] == 'output_text') emit(p['text']);
-        }
-      }
+      _responseText(obj['output'] ?? []).forEach(emit);
     } else if (gemini) {
       final candidate = (obj['candidates'] as List?)?.firstOrNull;
-      if (candidate?['finishReason'] != null &&
-          candidate['finishReason'] != 'STOP')
-        throw const FormatException('Generation stopped');
-      for (final p in candidate?['content']?['parts'] ?? [])
+      for (final p in candidate?['content']?['parts'] ?? []) {
         if (p['thought'] != true) emit(p['text']);
+      }
     } else if (claude) {
-      if (obj['stop_reason'] == 'max_tokens' ||
-          obj['delta']?['stop_reason'] == 'max_tokens')
-        throw const FormatException('Generation stopped');
-      if (delta) {
-        if (obj['type'] == 'content_block_delta') emit(obj['delta']?['text']);
-      } else {
-        for (final p in obj['content'] ?? [])
-          if (p['type'] == 'text') emit(p['text']);
+      for (final p in obj['content'] ?? []) {
+        if (p['type'] == 'text') emit(p['text']);
       }
     } else {
       final choice = (obj['choices'] as List?)?.firstOrNull;
-      if (['length', 'content_filter'].contains(choice?['finish_reason']))
-        throw const FormatException('Generation stopped');
-      emit(choice?[delta ? 'delta' : 'message']?['content']);
+      emit(choice?['message']?['content']);
     }
   }
 
@@ -432,7 +421,6 @@ Future<void> streamModel(
         .where((t) => steps < 12 && (visited[t.key] ?? 0) < t.value.maxUses)
         .toList()
       ..sort((a, b) => a.key.compareTo(b.key));
-    final live = stream && available.isEmpty;
     final declarations = [
       for (final t in available)
         {
@@ -458,8 +446,8 @@ Future<void> streamModel(
             },
           } else ...{
             'model': model,
-            'stream': live,
-            if (live && !responses && !claude && usage != null)
+            'stream': stream,
+            if (stream && !responses && !claude && usage != null)
               'stream_options': {'include_usage': true},
             if (useEffort && responses) 'reasoning': {'effort': effort},
             if (useEffort && !responses) 'reasoning_effort': effort,
@@ -468,6 +456,10 @@ Future<void> streamModel(
             if (responses) 'instructions': systemPrompt,
             if (sendPromptCacheKey) 'prompt_cache_key': promptCacheKey,
             if (responses) 'store': false,
+            // As in the native client, stateless reasoning models need the
+            // encrypted item back with tool outputs. It stays in this turn.
+            if (responses && declarations.isNotEmpty)
+              'include': ['reasoning.encrypted_content'],
             if (claude) 'system': systemPrompt,
             (responses ? 'input' : 'messages'): history,
           },
@@ -550,9 +542,8 @@ Future<void> streamModel(
     Future<http.StreamedResponse> send() async {
       // The edition or destination can change while the provider rejects
       // a cache key. Recheck even for the one compatibility retry.
-      if (allowed != null && !allowed()) throw const ServicesChanged();
-      access?.checkProvider(provider);
-      final req = modelRequest(provider, key!, live, abort: cancel)
+      checkAccess();
+      final req = modelRequest(provider, key!, stream, abort: cancel)
         ..body = jsonEncode(envelope());
       return client.send(req).timeout(timeout, onTimeout: () {
         expired.complete();
@@ -562,7 +553,8 @@ Future<void> streamModel(
 
     var resp = await send();
     if (sendPromptCacheKey && const [400, 422].contains(resp.statusCode)) {
-      final body = await resp.stream.bytesToString();
+      final body =
+          await resp.stream.timeout(timeout).transform(utf8.decoder).join();
       if (_explicitPromptCacheKeyRejection(body)) {
         sendPromptCacheKey = false;
         promptCacheKeyRejected = true;
@@ -576,33 +568,28 @@ Future<void> streamModel(
       throw const FormatException('Service request failed');
     }
     final chunks = resp.stream.timeout(timeout).transform(utf8.decoder);
-    if ((resp.headers['content-type'] ?? '').contains('event-stream')) {
-      var complete = false;
-      await for (final line in chunks.transform(const LineSplitter())) {
-        if (!line.startsWith('data:')) continue;
-        final data = line.substring(5).trim();
-        if (data == '[DONE]') {
-          if (!responses && !claude && !gemini) complete = true;
-          break;
-        }
-        if (data.isEmpty) continue;
-        final obj = jsonDecode(data) as Json;
-        usage?.observe(obj);
-        answer(obj, delta: true);
-        if (obj['type'] == 'response.completed' ||
-            obj['type'] == 'message_stop' ||
-            (obj['candidates'] as List?)?.firstOrNull?['finishReason'] ==
-                'STOP' ||
-            (obj['choices'] as List?)?.firstOrNull?['finish_reason'] == 'stop')
-          complete = true;
+    final sse = (resp.headers['content-type'] ?? '')
+        .toLowerCase()
+        .contains('event-stream');
+    final Json obj;
+    if (sse) {
+      final Json? reply;
+      try {
+        reply = await _readModelStream(chunks, protocol, usage, emit);
+      } finally {
+        // A dropped stream may still have reported billable tokens.
+        usage?.finish();
       }
+      if (reply == null) break;
+      obj = reply;
+    } else {
+      // Some providers ignore stream=true and return the entire JSON result.
+      // Consume it once, without resending the request or replaying a stream.
+      obj = jsonDecode(await chunks.join()) as Json;
+      usage?.observe(obj);
       usage?.finish();
-      if (!complete) throw const FormatException('Incomplete stream');
-      break;
+      _checkModelReply(obj);
     }
-    final obj = jsonDecode(await chunks.join()) as Json;
-    usage?.observe(obj);
-    usage?.finish();
     final msg = gemini
         ? ((obj['candidates'] as List?)?.firstOrNull?['content'])
         : (obj['choices'] as List?)?.firstOrNull?['message'];
@@ -623,16 +610,40 @@ Future<void> streamModel(
                   ]
                 : msg?['tool_calls'] ?? [];
     if (calls.isEmpty) {
-      answer(obj, delta: false);
+      answer(obj);
       break;
     }
-    if (calls.length > 12 - steps ||
-        calls.length >
-            available.fold<int>(
-                0, (n, t) => n + t.value.maxUses - (visited[t.key] ?? 0))) {
+    if (calls.length > 12 - steps) {
       throw const FormatException('Unexpected tool calls');
     }
     final advertised = Map.fromEntries(available);
+    // Check the whole batch before dispatch. A malformed parallel call must
+    // not cause a valid sibling to run on a partial or replayed request.
+    final batch = <({Json call, String name, ReaderTool handler, Json args})>[];
+    for (final call in calls) {
+      if (responses &&
+          call['status'] != null &&
+          call['status'] != 'completed') {
+        throw _incomplete;
+      }
+      final id = call[responses ? 'call_id' : 'id'];
+      if ((id != null || sse && !gemini) &&
+          (id is! String || id.isEmpty || !callIds.add(id))) {
+        throw const FormatException('Invalid tool call ID');
+      }
+      final fn = call['function'] ?? call;
+      final name = fn['name'];
+      final handler = advertised[name];
+      if (handler == null || (visited[name] ?? 0) >= handler.maxUses) {
+        throw const FormatException('Unknown tool');
+      }
+      visited[name as String] = (visited[name] ?? 0) + 1;
+      final raw = fn['arguments'] ?? fn['args'] ?? fn['input'];
+      final args = raw is String ? jsonDecode(raw) : raw;
+      if (args is! Json) throw const FormatException('Invalid tool arguments');
+      batch.add((call: call as Json, name: name, handler: handler, args: args));
+    }
+    wrote = false;
     steps += calls.length;
     if (responses) {
       history.addAll(obj['output']);
@@ -642,23 +653,15 @@ Future<void> streamModel(
       history.add(msg);
     }
     final results = <Json>[];
-    for (final call in calls) {
-      if (allowed != null && !allowed()) throw const ServicesChanged();
-      final fn = call['function'] ?? call;
-      final name = fn['name'];
-      final handler = advertised[name];
-      if (handler == null || (visited[name] ?? 0) >= handler.maxUses) {
-        throw const FormatException('Unknown tool');
-      }
-      visited[name as String] = (visited[name] ?? 0) + 1;
+    for (final (:call, :name, :handler, :args) in batch) {
+      checkAccess();
       // A receipt starts only when we dispatch an advertised tool. The
       // provider's call ID, arguments, result and errors stay in this turn.
       receipts.add(toolReceipt(name, 'pending'));
       onToolSteps?.call(List.unmodifiable(receipts));
       final Json result;
       try {
-        result =
-            await handler.invoke(fn['arguments'] ?? fn['args'] ?? fn['input']);
+        result = await handler.invoke(args);
       } catch (_) {
         receipts.last = toolReceipt(name, 'failed');
         onToolSteps?.call(List.unmodifiable(receipts));

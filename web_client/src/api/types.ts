@@ -42,6 +42,9 @@ export interface ConflictHead {
 }
 
 export interface CloudNote {
+  /** Server-only display details of this AI reply. Excluded from note exports. */
+  toolSteps?: ToolReceipt[];
+  interruption?: 'stopped' | 'interrupted';
   pendingId?: string;
   noteKey: string;
   bookKey: string;
@@ -292,6 +295,7 @@ export interface SearchIndexStatus {
   pendingBooks?: number;
   unavailableBooks?: number;
   emptyBooks?: number;
+  extractionFailedBooks?: number;
   pdfGapBooks?: number;
   pdfGapPages?: number;
   failedBooks?: number;
@@ -412,7 +416,22 @@ export interface AiCitation {
   excerpt: string;
 }
 
+export type ToolSource =
+  | { kind: 'web'; title: string; url: string }
+  | {
+      kind: 'passage' | 'note' | 'thought' | 'reply' | 'bookmark';
+      excerpt: string;
+      index?: number;
+      bookTitle?: string;
+      chapter?: string;
+    };
+
 export interface ToolReceipt {
+  executor?: 'main' | 'agent';
+  retrieval?: 'keyword' | 'semantic' | 'hybrid' | 'none';
+  indexStatus?: 'ready' | 'limited' | 'missing' | 'stale' | 'empty' | 'unavailable' | 'failed';
+  bookTitle?: string;
+  details?: ToolSource[];
   name: string;
   skill?: string;
   skillName?: string;

@@ -3,6 +3,7 @@ import { TtsControlBar } from './TtsControlBar';
 
 type Highlight = { page: number; start: number; end: number };
 interface Props {
+  bookKey?: string;
   closing?: boolean;
   page: number;
   total: number;
@@ -130,6 +131,7 @@ export function PdfTtsControl(props: Props) {
   active.current = bridge;
   return (
     <TtsControlBar
+      bookKey={props.bookKey}
       key={revision.current}
       bridge={bridge}
       backRef={props.backRef}

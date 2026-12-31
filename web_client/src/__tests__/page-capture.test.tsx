@@ -16,7 +16,10 @@ function Composer({ capture, page, scope }: { capture: CapturePage; page: string
   return (
     <>
       <AttachedImage draft={draft} disabled={false} />
-      <ChatImage key={scope} draft={draft} capturePage={capture} pageKey={page} disabled={false} />
+      <details className="anx-chat-add">
+        <summary>添加</summary>
+        <ChatImage key={scope} draft={draft} capturePage={capture} pageKey={page} disabled={false} />
+      </details>
     </>
   );
 }
@@ -39,8 +42,12 @@ it('discards late captures after cancellation, page changes and switching conver
     });
   };
   const picture = { url: 'data:image/png;base64,dGVzdA==', description: '正文' };
+  const menu = () => target.querySelector('details')!;
   const open = () =>
-    act(async () => target.querySelector<HTMLButtonElement>('[aria-label="截取当前页"]')!.click());
+    act(async () => {
+      menu().open = true;
+      target.querySelector<HTMLButtonElement>('[aria-label="截取当前页"]')!.click();
+    });
   const click = (button: string) =>
     act(async () =>
       Array.from(target.querySelectorAll('button'))
@@ -51,6 +58,7 @@ it('discards late captures after cancellation, page changes and switching conver
     await render('1', 'a');
     await open();
     await click('放弃');
+    expect(menu().open).toBe(false);
     expect(signal.aborted).toBe(true);
     await act(async () => finish(picture));
     expect(target.querySelector('img')).toBeNull();
@@ -62,6 +70,7 @@ it('discards late captures after cancellation, page changes and switching conver
     await open();
     await act(async () => finish(picture));
     await click('用作附图');
+    expect(menu().open).toBe(false);
     expect(target.querySelector('img')?.src).toBe(picture.url);
     await open();
     await render('2', 'b');

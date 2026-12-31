@@ -107,6 +107,9 @@ try {
           ...(process.env.CHECK_CHAT_UI && { search: { baseUrl: url + '/never-search' } }),
           ai: {
             activeProviderId: 'local',
+            ...(process.env.CHECK_CHAT_UI && {
+              taskDefaults: { webAgent: { id: 'retired', model: 'offline' } },
+            }),
             providers: [{
               id: 'local', name: '合成服务', model: 'picture', models: ['gpt-3.5-turbo'],
               protocol: 'openai', baseUrl: url + '/never-contacted',
@@ -288,7 +291,7 @@ try {
   await input().fill('全局空稿');
   const book = page.getByTestId('ai-book-select');
   const chooseBook = async (value) => {
-    if (!await book.isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+    if (!await book.isVisible()) await page.locator('.anx-chat-add > summary').click();
     await book.selectOption(value);
   };
   await chooseBook('a');

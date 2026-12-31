@@ -1,5 +1,6 @@
-import { ArrowUp, Square, X } from 'lucide-react';
-import type { ComponentProps, ReactNode, Ref } from 'react';
+import { ArrowUp, BookOpen, Square, X } from 'lucide-react';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { OtherBookTools } from './OtherBookTools';
 import { ChatImage, AttachedImage } from './ChatImage';
 import { ChatReferences } from './ChatReferences';
 import { ChatAdd } from './ChatMenu';
@@ -10,7 +11,6 @@ import './composer.css';
 
 interface ComposerProps {
   book?: boolean;
-  commands?: Ref<HTMLDivElement>;
   input: ComponentProps<typeof MessageInput>;
   disabled: boolean;
   streaming: boolean;
@@ -26,6 +26,9 @@ interface ComposerProps {
   imageScope: string;
   imageBusy: boolean;
   associated?: boolean;
+  bookTitle?: string;
+  library?: boolean;
+  leaveLibrary?: () => void;
   association: ReactNode;
   children: ReactNode;
 }
@@ -34,7 +37,6 @@ interface ComposerProps {
 // submission form so Enter inside a menu cannot accidentally send a message.
 export function Composer({
   book,
-  commands,
   input,
   disabled,
   streaming,
@@ -50,11 +52,21 @@ export function Composer({
   imageScope,
   imageBusy,
   associated,
+  bookTitle,
+  library = false,
+  leaveLibrary,
   association,
   children,
 }: ComposerProps) {
+  const [bookPicker, setBookPicker] = useState<string>();
+  const { options, change } = permissions;
+  const selected = library ? [] : (options.otherBooks ?? []);
+  const searching = options.searchBook || options.searchNotes;
+  useEffect(() => {
+    if (!searching || referencesDisabled || bookPicker !== refs.scope) setBookPicker(undefined);
+  }, [searching, referencesDisabled, refs.scope, bookPicker]);
   return (
-    <div ref={commands} className="anx-composer">
+    <div className="anx-composer">
       <div className="anx-composer-memory">
         <SuggestedMemory
           text={input.value}
@@ -70,6 +82,47 @@ export function Composer({
         disabled={referencesDisabled}
         attachments={
           <>
+            {library ? (
+              <div className="anx-composer-quote">
+                <span>全库{!searching && ' · 搜索已关'}</span>
+                <button
+                  type="button"
+                  aria-label="退出全库范围"
+                  disabled={referencesDisabled}
+                  onClick={leaveLibrary}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            ) : (
+              <>
+                {bookTitle && (searching || selected.length > 0) && (
+                  <span className="max-w-40 shrink-0 truncate" title={bookTitle}>
+                    本书 · 《{bookTitle}》
+                  </span>
+                )}
+                {selected.map((item) => (
+                  <div className="anx-composer-quote" key={item.bookKey}>
+                    <span
+                      className="max-w-44 truncate"
+                      title={[item.title, item.detail].filter(Boolean).join(' · ')}
+                    >
+                      本轮 · 《{item.title}》{item.detail && ' · ' + item.detail}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={'移除《' + item.title + '》' + (item.detail ?? '')}
+                      disabled={referencesDisabled}
+                      onClick={() =>
+                        change({ ...options, otherBooks: selected.filter((book) => book !== item) })
+                      }
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
             {quote && (
               <div className="anx-composer-quote">
                 <span className="line-clamp-2 min-w-0">「{quote}」</span>
@@ -82,7 +135,20 @@ export function Composer({
           </>
         }
         add={(picker, attached) => (
-          <ChatAdd attached={attached || !!image.draft.image || !!quote || !!associated}>
+          <ChatAdd attached={attached || !!image.draft.image || !!quote || !!associated || !!selected.length}>
+            <button
+              type="button"
+              className="flex items-center gap-1 py-1.5 text-[var(--anx-primary)] disabled:opacity-60"
+              disabled={referencesDisabled || !searching}
+              onClick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                setBookPicker(refs.scope);
+              }}
+            >
+              <BookOpen size={15} />
+              选书
+            </button>
+            {!searching && <small>选书前请先开启「书内搜索」或「搜索笔记」。</small>}
             {picker}
             <div className="anx-chat-menu-row">
               <ChatImage key={imageScope} {...image} />
@@ -91,6 +157,18 @@ export function Composer({
           </ChatAdd>
         )}
       />
+      {bookPicker === refs.scope && !referencesDisabled && searching && (
+        <OtherBookTools
+          current={refs.book}
+          selected={selected}
+          library={library}
+          close={() => setBookPicker(undefined)}
+          change={(otherBooks) => {
+            if (otherBooks.length && library) leaveLibrary?.();
+            change({ ...options, otherBooks });
+          }}
+        />
+      )}
       <form
         className="anx-composer-form"
         onSubmit={(event) => {

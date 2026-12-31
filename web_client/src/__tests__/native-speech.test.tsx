@@ -57,7 +57,7 @@ async function mount(engine = 'browser', voice = 'sample') {
   query.setQueryData(['servicesConfig'], { revision: 3, tts: { ...config, engine, voice } });
   query.setQueryData(['preferences', 'narration'], { values: { ttsRate: 1.4, ttsPitch: .8 }, conflicts: [] });
   await act(async () => root.render(
-    <QueryClientProvider client={query}><TtsControlBar bridge={reader} narrating={narrating} onClose={vi.fn()} /></QueryClientProvider>,
+    <QueryClientProvider client={query}><TtsControlBar bookKey="k" bridge={reader} narrating={narrating} onClose={vi.fn()} /></QueryClientProvider>,
   ));
   await ready();
 }
@@ -72,6 +72,7 @@ beforeEach(() => {
     if (op === 'voices') fire({ event: 'voices', id, voices: [['zh', '中文', 'zh-CN'], ['en', 'English', 'en-US']] });
     return true;
   });
+  vi.spyOn(api, 'getServicesConfig').mockResolvedValue({ tts: config, revision: 3 } as Awaited<ReturnType<typeof api.getServicesConfig>>);
   synth = vi.spyOn(api, 'synthesizeTts').mockResolvedValue(new Blob(['synthetic'], {type: 'audio/mpeg'}));
   query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   root = createRoot(target);
@@ -251,7 +252,7 @@ it('does not silently replace the chosen service or retry a failed synthesis', a
   expect(latest()).not.toHaveProperty('text');
 });
 
-it('does not open a second media session while the active reader owns playback', async () => {
+it('yields the native session to a selection and resumes only at the same sentence on request', async () => {
   await mount();
   await click('play');
   await emit('playing');
@@ -261,10 +262,18 @@ it('does not open a second media session while the active reader owns playback',
     await act(async () => result.render(<SelectionResult bookKey="k" source="甲" context="" explain={false}
       rules={async () => []} onClose={vi.fn()} />));
     await act(async () => extra.querySelector<HTMLButtonElement>('[title=试听原文]')!.click());
-    expect(extra.textContent).toContain('请先停止正在播放的朗读');
-    expect(commands('begin')).toHaveLength(1);
-    expect(commands('stop')).toHaveLength(0);
-    expect(narrating.current).toBe(true);
+    expect(commands('begin')).toHaveLength(2);
+    expect(commands('begin').at(-1)?.preview).toBe(true);
+    expect(commands('stop')).toHaveLength(1);
+    expect(narrating.current).toBe(false);
+    expect(latest()).toMatchObject({ text: '甲', rate: 1.4, pitch: .8 });
+    await emit('ended');
+    expect(target.textContent).toContain('继续');
+    expect(reader.ttsNext).not.toHaveBeenCalled();
+    await click('play');
+    expect(latest()).toMatchObject({ text: '甲。' });
+    expect(reader.ttsHere).toHaveBeenCalledOnce();
+    expect(reader.ttsStop).not.toHaveBeenCalled();
   } finally {
     await act(async () => result.unmount());
   }

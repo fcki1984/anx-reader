@@ -1,10 +1,12 @@
 import { act } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { indexApi, type IndexBook, type Catalog } from '../api/indexCatalog';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IndexManagement } from '../components/IndexManagement';
 import { api, ApiError } from '../api/client';
-import type { IndexSchedule } from '../api/types';
+import type { IndexSchedule, SemanticStatus } from '../api/types';
 
 const manual: IndexSchedule = {
   revision: 0,
@@ -13,7 +15,25 @@ const manual: IndexSchedule = {
   time: '03:00',
   utcOffsetMinutes: 0,
 };
-const update = { bookKey: 'key', fileSha256: 'sha', title: '山下', state: 'stale' as const };
+const update: IndexBook = {
+  bookKey: 'key',
+  fileSha256: 'sha',
+  title: '山下',
+  author: '李云',
+  keywords: 'stale',
+  format: 'epub',
+  passages: 0,
+};
+const library: Catalog = {
+  selected: 'off',
+  tasks: [],
+  books: [
+    update,
+    { ...update, bookKey: 'new', fileSha256: 'new', title: '山上', keywords: 'missing' },
+    { ...update, bookKey: 'lost', fileSha256: null, title: '远山', keywords: 'unavailable' },
+    { ...update, bookKey: 'done', title: '归来', keywords: 'current' },
+  ],
+};
 const status = {
   totalBooks: 4,
   indexedBooks: 1,
@@ -29,25 +49,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-async function fixture(initial = manual) {
+async function fixture(initial = manual, data = library) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const el = document.createElement('main');
   const root = createRoot(el);
   document.body.append(el);
-  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
-    selected: 'off',
-    books: 1,
-    models: [],
+  const model: SemanticStatus = {
+    selected: data.selected,
+    books: data.books.length,
     runtime: true,
     running: false,
     paused: false,
-    failed: 0,
-  });
+    failed: 1,
+    models: ['e5', 'bge'].map((key) => ({
+      key,
+      id: key,
+      title: key.toUpperCase(),
+      dimensions: 384,
+      modelBytes: 128,
+      tokenizerBytes: 100,
+      stored: 0,
+      source: 'mounted',
+      imported: false,
+      available: true,
+      readyBooks: 1,
+      total: 5,
+      done: 2,
+    })),
+  };
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue(model);
+  const semantic = vi.spyOn(api, 'changeSemantic').mockResolvedValue(model);
+  const catalog = vi.spyOn(indexApi, 'catalog').mockResolvedValue(data);
+  const keyword = vi.spyOn(indexApi, 'updateKeywords').mockResolvedValue(status);
   const read = vi.spyOn(api, 'getIndexSchedule').mockResolvedValue(initial);
   vi.spyOn(api, 'getSearchStatus').mockResolvedValue(status);
-  vi.spyOn(api, 'getPendingBooks').mockResolvedValue({ books: [update] });
   const start = vi.spyOn(api, 'startKeywordIndex').mockResolvedValue(status);
   const save = vi
     .spyOn(api, 'saveIndexSchedule')
@@ -65,7 +102,9 @@ async function fixture(initial = manual) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <IndexManagement />
+        <MemoryRouter>
+          <IndexManagement />
+        </MemoryRouter>
       </QueryClientProvider>,
     ),
   );
@@ -75,32 +114,183 @@ async function fixture(initial = manual) {
     el.remove();
     client.clear();
   };
-  return { el, read, save, start, click, button, advance, close };
+  return { el, read, save, start, click, button, advance, close, keyword, semantic, catalog, client };
 }
 
-it('requires explicit actions for all updates and queries pending titles on demand', async () => {
-  const { el, start, click, button, advance, close } = await fixture();
+it('sends only actionable editions and requires explicit confirmation to rebuild', async () => {
+  const { el, start, keyword, click, button, close } = await fixture();
   try {
     expect(start).not.toHaveBeenCalled();
-    expect(api.getPendingBooks).not.toHaveBeenCalled();
-    expect(el.textContent).toContain('未建 1 本 · 已过期 1 本 · 缺原件 1 本');
-    const pending = el.querySelector('details')!;
+    expect(keyword).not.toHaveBeenCalled();
+    expect(api.changeSemantic).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('关键词 1 / 3 本');
+    expect(el.textContent).toContain('另有 1 本缺原件');
+    expect(el.textContent).not.toContain('更新语义');
+    expect(el.querySelectorAll('article')).toHaveLength(3);
+    await click(el.querySelector('[aria-label="更新《山下》关键词索引"]')!);
+    expect(keyword).toHaveBeenLastCalledWith({ key: 'sha' });
+    await click(button('更新关键词（2）'));
+    expect(keyword).toHaveBeenLastCalledWith({ key: 'sha', new: 'new' });
+    await click(button('未建'));
+    expect(el.querySelectorAll('article')).toHaveLength(1);
+    await click(button('更新关键词（1）'));
+    expect(keyword).toHaveBeenLastCalledWith({ new: 'new' });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await click(button('重建全部关键词索引'));
+    expect(start).not.toHaveBeenCalled();
+    await click(button('重建全部关键词索引'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledWith(true);
+  } finally {
+    close();
+  }
+});
+
+it('keeps the active model separate and filters, selects and continues only missing work', async () => {
+  const books: IndexBook[] = [
+    { ...update, keywords: 'current', semantic: 'partial', done: 2, total: 5 },
+    {
+      ...update,
+      bookKey: 'second',
+      title: '河畔',
+      fileSha256: 'new',
+      keywords: 'stale',
+      semantic: 'current',
+    },
+    { ...update, bookKey: 'both', title: '海边', fileSha256: 'both', keywords: 'stale', semantic: 'missing' },
+    {
+      ...update,
+      bookKey: 'bad',
+      title: '破损书',
+      keywords: 'failed',
+      semantic: 'failed',
+      format: 'pdf',
+      reason: '提取 PDF 页文字失败',
+    },
+    {
+      ...update,
+      bookKey: 'out',
+      title: '图册',
+      keywords: 'unsupported',
+      semantic: 'unsupported',
+      format: 'cbz',
+    },
+    { ...update, bookKey: 'empty', title: '空白页', keywords: 'empty', semantic: 'empty', format: 'pdf' },
+    { ...update, bookKey: 'limit', title: '长书', keywords: 'limited', semantic: 'limited', format: 'pdf' },
+  ];
+  const { el, keyword, click, button, close, semantic, advance, client, catalog } = await fixture(manual, {
+    selected: 'e5',
+    books,
+    tasks: [{ kind: 'e5', atMs: 42, failures: [{ bookKey: 'bad', reason: 'PDF 缺少完整的可用正文' }] }],
+  });
+  try {
+    expect(el.textContent).toContain('语义 · E5');
+    expect(el.textContent).not.toContain('语义 · BGE');
+    expect(el.textContent).not.toContain('本未完成');
+    expect(el.textContent).toContain('2 / 5 段');
+    expect(el.textContent).toContain('《破损书》 · PDF 缺少完整的可用正文');
+    expect(el.querySelector('article[aria-label="河畔 索引状态"]')?.textContent).not.toContain('失败');
+    expect(el.querySelector('article[aria-label="空白页 索引状态"] button')).toBeNull();
+    expect(el.querySelector('article[aria-label="长书 索引状态"] button')).toBeNull();
+    expect(el.querySelector('article[aria-label="破损书 索引状态"]')?.textContent).toContain(
+      '请先重试关键词提取',
+    );
+    await click(button('更新语义（2）'));
+    expect(semantic).toHaveBeenLastCalledWith('build', 'e5', undefined, {
+      selection: { key: 'sha', both: 'both' },
+    });
+    expect(keyword).not.toHaveBeenCalled();
+    await click(button('待继续'));
+    await click(el.querySelector('[aria-label="继续《山下》语义索引"]')!);
+    expect(semantic).toHaveBeenLastCalledWith('build', 'e5', undefined, { selection: { key: 'sha' } });
+    await click(button('已过期'));
+    expect(button('更新语义（0）').disabled).toBe(true);
+    await click(el.querySelector('[aria-label="选择《河畔》"]')!);
+    await click(button('更新所选关键词（1）'));
+    expect(keyword).toHaveBeenLastCalledWith({ second: 'new' });
+    expect(button('更新所选关键词（1）')).toBeDefined();
+    await click(button('全部'));
+    expect(el.querySelector('article[aria-label="图册 索引状态"]')?.textContent).toContain('不适用');
+    await click(el.querySelector('[aria-label="选择《河畔》"]')!);
+    catalog.mockResolvedValue({
+      selected: 'e5',
+      books: books.filter((b) => b.bookKey !== 'second'),
+      tasks: [],
+    });
     await act(async () => {
-      pending.open = true;
-      pending.dispatchEvent(new Event('toggle'));
+      await client.invalidateQueries({ queryKey: ['searchStatus', 'catalog'] });
     });
     await advance();
-    expect(el.textContent).toContain('山下');
-    await click(button('仅更新这本'));
-    expect(start).toHaveBeenLastCalledWith(undefined, update);
-    await click(button('更新待处理'));
-    expect(start).toHaveBeenLastCalledWith(undefined, undefined);
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    await click(button('重建全部'));
-    expect(start).toHaveBeenCalledTimes(2);
-    await click(button('重建全部'));
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(start).toHaveBeenCalledWith(true, undefined);
+    expect(el.textContent).toContain('所选书籍或版本已变化');
+    expect(button('更新所选关键词（0）').disabled).toBe(true);
+    expect(keyword).toHaveBeenCalledTimes(1);
+  } finally {
+    close();
+  }
+});
+
+it('keeps homonymous editions distinguishable and protects single-book removal', async () => {
+  const books: IndexBook[] = ['abcdef012345', '0123456789ab'].map((sha) => ({
+    ...update,
+    bookKey: sha,
+    fileSha256: sha,
+    keywords: 'current',
+    semantic: 'current',
+  }));
+  const { el, click, button, close } = await fixture(manual, { selected: 'e5', books, tasks: [] });
+  const clear = vi.spyOn(indexApi, 'clearSemantic').mockResolvedValue({});
+  const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    await click(button('全部'));
+    expect(el.textContent).toContain('山下 · abcdef01');
+    expect(el.textContent).toContain('山下 · 01234567');
+    const remove = button('清除本书语义索引');
+    await click(remove);
+    expect(clear).not.toHaveBeenCalled();
+    await click(remove);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledWith('e5', books[0]);
+  } finally {
+    close();
+  }
+});
+
+it('previews physical PDF pages, binds the manual review link and never starts a job', async () => {
+  const { el, start, keyword, click, button, close, semantic } = await fixture(manual, {
+    selected: 'off',
+    tasks: [],
+    books: [
+      {
+        ...update,
+        format: 'pdf',
+        keywords: 'current',
+        gapPages: 3,
+        ranges: [
+          [2, 2, 'sparse'],
+          [5, 5, 'sparse'],
+          [8, 8, 'empty'],
+        ],
+      },
+    ],
+  });
+  try {
+    expect(el.textContent).toContain('PDF 待核对 3 页');
+    expect(el.querySelector('img')).toBeNull();
+    await click(button('PDF 核对'));
+    expect(el.textContent).toContain('未提取到文字第 8 页');
+    expect(el.textContent).toContain('文字较少第 2 页第 5 页');
+    await click(button('第 5 页'));
+    expect(el.querySelector('img')!.getAttribute('src')).toContain('/api/pdf/key/thumbnail/5?sha=sha');
+    const link = new URL(el.querySelector('a')!.getAttribute('href')!, 'http://localhost');
+    expect(link.pathname).toBe('/read/key');
+    expect(Object.fromEntries(link.searchParams)).toEqual({ cfi: 'epubcfi(/6/10)', sha: 'sha', review: '1' });
+    await click(button('第 8 页'));
+    expect(el.querySelector('img')!.getAttribute('src')).toContain('/thumbnail/8?sha=sha');
+    await click(button('收起预览'));
+    expect(el.querySelector('img')).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+    expect(keyword).not.toHaveBeenCalled();
+    expect(semantic).not.toHaveBeenCalled();
   } finally {
     close();
   }

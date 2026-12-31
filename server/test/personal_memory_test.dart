@@ -467,8 +467,21 @@ void main() {
       }
       final stored = await list();
       expect(stored, hasLength(3));
-      for (final row in stored) {
-        expect((row['data'] as Map).keys, unorderedEquals(['tags', 'text']));
+      const preference = 'I prefer short examples.';
+      final sessions =
+          (await ok('ai/sessions', method: 'GET'))['sessions'] as List;
+      final source = [
+        for (final session in sessions)
+          for (final message in session['messages'])
+            if (message['role'] == 'user' && message['content'] == preference)
+              {'sessionId': session['id'], 'messageId': message['id']}
+      ];
+      expect(source, hasLength(1));
+      final automatic = stored.singleWhere((r) => r['data']['text'] == preference);
+      expect(automatic['data'], {'text': preference, 'tags': [], 'sources': source});
+      for (final text in ['secret-one', 'secret-two']) {
+        final manual = stored.singleWhere((r) => r['data']['text'] == text);
+        expect((manual['data'] as Map).keys, unorderedEquals(['tags', 'text']));
       }
     }, timeout: const Timeout(Duration(minutes: 2)));
   }

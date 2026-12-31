@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GlobalSearchModal, searchDestination } from '../components/GlobalSearchModal';
 import type { SearchHit } from '../api/types';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 
 const hit: SearchHit = {
   entityType: 'passage',
@@ -58,7 +58,9 @@ it('hides stale hits during debounce, cancels slow requests, and distinguishes e
   vi.useFakeTimers();
   Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
   const status = { totalBooks: 2, indexedBooks: 1, totalPassages: 1, lastIndexedAtMs: 5 };
-  vi.spyOn(api, 'getSearchStatus').mockResolvedValue(status);
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', books: 0, failed: 0, paused: false, running: false, models: [],
+  });
   let slow: AbortSignal | undefined;
   const fn = vi.spyOn(api, 'searchLibrary').mockImplementation(async (params, signal) => {
     if (params.q === 'slow') {
@@ -115,80 +117,64 @@ it('hides stale hits during debounce, cancels slow requests, and distinguishes e
   }
 });
 
-it('opens physical PDF gap pages in a read-only preview and invalidates a replaced edition', async () => {
+it('links to settings only for affected results, and never opens PDF lists or rebuilds in search', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
   const status = {
-    totalBooks: 1,
-    indexedBooks: 0,
-    totalPassages: 0,
-    lastIndexedAtMs: 5,
-    pdfGapBooks: 1,
-    pdfGapPages: 291,
+    totalBooks: 3, indexedBooks: 1, totalPassages: 1, lastIndexedAtMs: 5,
+    staleBooks: 1, extractionFailedBooks: 1, pdfGapBooks: 1, pdfGapPages: 12,
   };
-  const page = {
-    bookKey: 'book:1',
-    title: '翻过山丘',
-    fileSha256: 'edition',
-    totalPages: 291,
-    gapPages: 291,
-    ranges: [
-      [1, 75, 'sparse'],
-      [76, 291, 'empty'],
-    ] as [number, number, 'sparse' | 'empty'][],
-  };
-  vi.spyOn(api, 'getSearchStatus').mockResolvedValue(status);
-  const details = vi.spyOn(api, 'getPdfTextGaps').mockResolvedValue({ books: [page], hasMore: false });
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', books: 2, failed: 1, paused: false, running: false, models: [],
+  });
+  const details = vi.spyOn(api, 'getPdfTextGaps');
+  const rebuild = vi.spyOn(api, 'startKeywordIndex');
+  const search = vi.spyOn(api, 'searchLibrary').mockImplementation(async ({ q, scope }) => ({
+    hits: [], query: q, scope: scope!, count: 0, status,
+  }));
   const close = vi.fn();
   const client = new QueryClient();
   const el = document.createElement('div');
   const root = createRoot(el);
-  const settle = async () =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
-  const click = async (text: string) => {
-    const target = [...el.querySelectorAll('button')].find((item) => item.textContent?.includes(text));
-    expect(target, text).toBeTruthy();
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  const click = async (label: string) => {
+    const target = [...el.querySelectorAll('button')].find((item) => item.textContent === label);
+    expect(target, label).toBeTruthy();
     await act(async () => target!.click());
     await settle();
   };
   try {
-    await act(async () =>
-      root.render(
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <GlobalSearchModal open onClose={close} />
-          </QueryClientProvider>
-        </MemoryRouter>,
-      ),
-    );
+    await act(async () => root.render(
+      <MemoryRouter><QueryClientProvider client={client}>
+        <GlobalSearchModal open initialQuery="渡口" onClose={close} />
+      </QueryClientProvider></MemoryRouter>,
+    ));
     await settle();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('input')?.value).toBe('渡口');
+    expect(el.textContent).toContain('1 本关键词索引已过期');
+    expect(el.textContent).toContain('1 本正文提取失败');
+    expect(el.textContent).toContain('12 页 PDF 文字缺失或较少');
+    expect(el.querySelector('a')?.getAttribute('href')).toBe('/settings?section=index');
+    expect(el.textContent).not.toMatch(/更新关键词索引|管理语义索引|查看书名和页码|语义检索未启用/);
+    expect(el.querySelector('[data-testid="global-search-pdf-gaps"]')).toBeNull();
+    for (const scope of ['书目', '笔记与想法', 'AI 对话']) {
+      await click(scope);
+      expect(el.querySelector('a')).toBeNull();
+      expect(el.textContent).not.toMatch(/索引|PDF|语义/);
+    }
+    await click('正文');
+    expect(search.mock.calls.at(-1)?.[0]).toMatchObject({ scope: 'passages', exact: true });
+    expect(el.textContent).not.toContain('语义检索未启用');
+    await click('语义');
+    expect(el.textContent).toContain('语义检索未启用');
+    expect(search.mock.calls.every(([request]) => !request.semanticModel)).toBe(true);
+    expect(el.querySelectorAll('a')).toHaveLength(1);
+    await act(async () => el.querySelector('a')!.click());
+    expect(close).toHaveBeenCalledOnce();
     expect(details).not.toHaveBeenCalled();
-    await click('查看书名和页码');
-    expect(el.textContent).toContain('翻过山丘');
-    expect(el.textContent).toContain('第 1–75 页 · 文字较少');
-    expect(el.textContent).toContain('保存校正');
-    expect(el.textContent).toContain('手动更新索引');
-    expect(el.textContent).toContain('已设置的定时任务');
-    await click('第 76–291 页');
-    expect(el.querySelector('img')?.src).toContain('/api/pdf/book%3A1/thumbnail/76?sha=edition');
-    await click('下一页');
-    expect(el.querySelector('img')?.src).toContain('/thumbnail/77?sha=edition');
-    expect(close).not.toHaveBeenCalled();
-    details.mockResolvedValue({ books: [{ ...page, fileSha256: 'replacement' }], hasMore: false });
-    await act(async () => {
-      await client.invalidateQueries({ queryKey: ['searchStatus'] });
-    });
-    await settle();
-    expect(el.textContent).toContain('书籍或文字层已更新');
-    expect(el.textContent).not.toContain('从这里继续读');
-    expect(el.querySelector('img')).toBeNull();
-    await click('返回页码');
-    await click('第 1–75 页');
-    await click('从这里继续读');
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(rebuild).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -200,7 +186,6 @@ it('keeps exact sources and related passages distinct, including when the model 
   vi.useFakeTimers();
   Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
   const status = { totalBooks: 2, indexedBooks: 2, totalPassages: 4, lastIndexedAtMs: 5 };
-  vi.spyOn(api, 'getSearchStatus').mockResolvedValue(status);
   vi.spyOn(api, 'semanticStatus').mockResolvedValue({
     runtime: true, selected: 'bge', books: 2, failed: 0, paused: false, running: false,
     models: [{ key: 'bge', id: 'bge', title: 'BGE', dimensions: 512, modelBytes: 24010842,
@@ -215,8 +200,9 @@ it('keeps exact sources and related passages distinct, including when the model 
     ...hit, format: 'pdf', bookKey: 'pdf', entityKey: 'pdf#0', chapter: '第 1 页', locator: 'epubcfi(/6/2)',
     preview: '渡口边的旧码头', snippet: { pre: '', match: '渡口', post: '边的旧码头' },
   };
-  let fail = false, failLiteral = false;
+  let fail = false, failLiteral = false, changed = false;
   const search = vi.spyOn(api, 'searchLibrary').mockImplementation(async (params) => {
+    if (params.semanticModel && changed) throw new ApiError(409, 'semantic_changed', 'changed');
     if (params.semanticModel && fail) throw Error('encoder unavailable');
     if (!params.semanticModel && failLiteral) throw Error('index unavailable');
     const hits = params.semanticModel ? [
@@ -225,7 +211,8 @@ it('keeps exact sources and related passages distinct, including when the model 
         snippet: { pre: '', match: '', post: '水边有一艘小船' } },
       { ...pdfPage, entityKey: 'semantic:page1' },
       { ...pdfPage, entityKey: 'semantic:page2', chapter: '第 2 页', locator: 'epubcfi(/6/4)', sectionIndex: 1 },
-    ] : [hit, { ...hit, entityKey: 'old#1', preview: '渡船抵达港口' }, pdfPage];
+    ] : [hit, { ...hit, entityKey: 'old#1', preview: '渡船抵达港口' }, pdfPage,
+      { ...hit, entityKey: 'more', preview: '渡口还有一棵树', snippet: { pre: '', match: '渡口', post: '还有一棵树' } }];
     return { hits, query: params.q, scope: 'passages', count: hits.length, status };
   });
   const client = new QueryClient();
@@ -245,6 +232,9 @@ it('keeps exact sources and related passages distinct, including when the model 
       </QueryClientProvider></MemoryRouter>,
     ));
     await settle();
+    expect(el.querySelector('a')).toBeNull();
+    await click('正文');
+    expect(el.querySelector('a')).toBeNull();
     await click('语义');
     const input = el.querySelector('input')!;
     await act(async () => {
@@ -258,11 +248,17 @@ it('keeps exact sources and related passages distinct, including when the model 
       expect.arrayContaining([['渡口', true, undefined], ['渡口', undefined, 'bge']]),
     );
     expect(el.textContent).toContain('精确匹配');
+    expect(el.textContent).toContain('1 本未建语义索引');
     expect(el.textContent).toContain('相关段落');
     const rows = [...el.querySelectorAll('[data-testid^="global-search-hit-"]')];
     expect(rows.filter((r) => r.textContent?.includes('第 1 页'))).toHaveLength(1);
     expect(rows.filter((r) => r.textContent?.includes('第 2 页'))).toHaveLength(1);
     expect(rows).toHaveLength(4);
+    expect(el.textContent).not.toContain('还有一棵树');
+    await click('查看本页全部 3 处原句');
+    expect(el.textContent).toContain('还有一棵树');
+    await click('收起原句');
+    expect(el.textContent).not.toContain('还有一棵树');
     await click('渡口明月');
     expect(preview).toHaveBeenCalledTimes(1);
     expect(el.querySelector('[data-testid="global-search-continue"]')).toBeTruthy();
@@ -278,6 +274,14 @@ it('keeps exact sources and related passages distinct, including when the model 
     expect(el.textContent).toContain('渡口明月');
     expect(el.textContent).not.toContain('水边有一艘小船');
     fail = false;
+    changed = true;
+    const checks = vi.mocked(api.semanticStatus).mock.calls.length;
+    await act(async () => { await client.invalidateQueries({ queryKey: ['globalSearch', 'related'] }); });
+    await settle();
+    expect(api.semanticStatus).toHaveBeenCalledTimes(checks + 1);
+    expect(el.textContent).toContain('语义索引已变化');
+    expect(el.textContent).toContain('渡口明月');
+    changed = false;
     failLiteral = true;
     await act(async () => { await client.invalidateQueries({ queryKey: ['globalSearch'] }); });
     await settle();

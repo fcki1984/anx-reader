@@ -17,30 +17,73 @@ class ConversationConflict implements Exception {
   const ConversationConflict();
 }
 
-/// Keep plain text streaming. If a provider embeds native reasoning or a
-/// receipt inside its response, wait for the full parser before displaying it.
-/// The marker itself may be split across network chunks.
+/// Strip private model envelopes while streaming. Keep only a potential tag
+/// prefix across chunks, never the contents of an unfinished reasoning block.
 class PublicChatDeltas {
-  static const _markers = ['<think>', '<tool-step ', '<think-block ', '<reply ', '<followup'];
-  var _pending = '';
-  var _withheld = false;
+  static const _names = [
+    'think', 'think-block', 'tool-step', 'reply', 'followup', 'followups'
+  ];
+  static final _marker = RegExp(
+      '</?(${_names.join("|")})(?=[\\s/>])',
+      caseSensitive: false);
+  final _hidden = <String>[];
+  String _pending = '';
+  String? _tag;
+  int? _quote;
+  bool _slash = false;
 
   String add(String chunk) {
-    if (_withheld) return '';
     final text = _pending + chunk;
     _pending = '';
-    for (var i = text.indexOf('<'); i >= 0; i = text.indexOf('<', i + 1)) {
-      if (_markers.any((tag) => text.startsWith(tag, i))) {
-        _withheld = true;
-        return text.substring(0, i);
+    final out = StringBuffer();
+    var i = 0;
+    while (i < text.length) {
+      // Attributes may contain >, or even an apparent closing tag. Skip
+      // them through the matching quote, including across chunk boundaries.
+      if (_tag != null) {
+        final c = text.codeUnitAt(i++);
+        if (_quote != null) {
+          if (c == _quote) _quote = null;
+        } else if (c == 34 || c == 39) {
+          _quote = c;
+        } else if (c == 62) {
+          final tag = _tag!;
+          if (tag.startsWith('/')) {
+            if (_hidden.lastOrNull == tag.substring(1)) _hidden.removeLast();
+          } else if (!_slash) {
+            _hidden.add(tag);
+          }
+          _tag = null;
+          _slash = false;
+        } else {
+          _slash = c == 47;
+        }
+        continue;
       }
-      if (_markers.any((tag) =>
-          text.length - i < tag.length && tag.startsWith(text.substring(i)))) {
-        _pending = text.substring(i);
-        return text.substring(0, i);
+
+      final start = text.indexOf('<', i);
+      if (_hidden.isEmpty) {
+        out.write(text.substring(i, start < 0 ? text.length : start));
       }
+      if (start < 0) break;
+      final match = _marker.matchAsPrefix(text, start);
+      if (match != null) {
+        _tag = match[0]!.substring(1).toLowerCase();
+        i = match.end;
+        continue;
+      }
+      if (text.length - start <= 13) {
+        final tail = text.substring(start).toLowerCase();
+        if (_names.any((name) =>
+            '<$name'.startsWith(tail) || '</$name'.startsWith(tail))) {
+          _pending = text.substring(start);
+          break;
+        }
+      }
+      if (_hidden.isEmpty) out.write('<');
+      i = start + 1;
     }
-    return text;
+    return out.toString();
   }
 }
 

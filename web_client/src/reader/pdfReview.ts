@@ -16,12 +16,14 @@ export type ReviewRow = {
   revision: string;
   status: 'draft' | 'checked' | 'pending' | 'reviewed' | 'failed' | 'checking';
   dirty: boolean;
+  confirmation?: 'correct' | 'empty';
   base?: string;
   boxes?: Box[];
   text?: string;
   changes?: Suggestion[];
 };
 export type PageRef = Pick<ReviewRow, 'page' | 'revision' | 'source'>;
+export type ConfirmationAction = 'confirm' | 'confirmEmpty' | 'confirmChecked' | 'unconfirm';
 export type ProofContext = {
   bookKey: string;
   sha: string;
@@ -116,6 +118,26 @@ export function sourceName(source: string) {
   return 'PDF 自带文字';
 }
 
+// Compare the AI verdict with this edition's current page manifest, without
+// downloading the text of every page or including human corrections.
+export function eligibleChecks(context: ProofContext, rows: ReviewRow[]) {
+  const pages = new Map(context.batch.pages?.map((row) => [row.page, row]));
+  return rows.filter((row) => {
+    if (
+      row.status !== 'checked' ||
+      row.confirmation ||
+      row.dirty ||
+      row.changes?.length ||
+      context.edits.has(row.page) ||
+      legacyDraft(context, row.page)
+    )
+      return false;
+    const item = pages.get(row.page);
+    const source = item && !item.partial && !item.empty ? 'ocr:' + item.revision : 'native';
+    return row.source === source;
+  });
+}
+
 export async function proofInput(context: ProofContext, page: number) {
   const saved = context.edits.get(page);
   if (saved?.hasConflict || saved?.data.partial || legacyDraft(context, page)) return;
@@ -126,7 +148,12 @@ export async function proofInput(context: ProofContext, page: number) {
     if (machine) return { source: 'ocr:' + item.revision, base: ocrText(machine), geometry: machine };
   }
   const geometry = await nativePage(context.doc, page);
-  return { source: 'native', base: ocrText(geometry), boxes: geometry.lines.map((line) => line.box), geometry };
+  return {
+    source: 'native',
+    base: ocrText(geometry),
+    boxes: geometry.lines.map((line) => line.box),
+    geometry,
+  };
 }
 
 export function patchLine(row: ReviewRow, index: number, value: string, choice?: Choice): ReviewRow {
@@ -172,7 +199,7 @@ export async function discardReview(context: Pick<ProofContext, 'bookKey' | 'sha
 
 export async function reviewBatch(
   context: Pick<ProofContext, 'bookKey' | 'sha'>,
-  action: 'save' | 'accept' | 'undo',
+  action: 'save' | 'accept' | 'undo' | ConfirmationAction,
   refs: PageRef[],
   active: () => boolean = () => true,
 ) {

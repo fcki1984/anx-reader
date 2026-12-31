@@ -1,6 +1,9 @@
 import type { BookFileResult } from './bookFile';
 import type { PageWheel } from './pageGestures';
-export type EpubPointer = { x: number; y: number; left: number; right: number; width: number; em: number; touch?: boolean };
+export type EpubPointer = {
+  x: number; y: number; left: number; right: number; width: number; em: number;
+  touch?: boolean; atStart?: boolean; atEnd?: boolean;
+};
 
 export interface TocItem {
   label: string;
@@ -294,7 +297,7 @@ export class FoliateBridge {
           this.pending.delete(id);
           reject(new Error(`Foliate call timeout: ${method}`));
         },
-        method === 'scanEpubOutline' ? 120000 : 15000,
+        method === 'scanEpubOutline' || method === 'search' ? 120000 : 15000,
       );
       this.pending.set(id, {
         resolve: (v) => {

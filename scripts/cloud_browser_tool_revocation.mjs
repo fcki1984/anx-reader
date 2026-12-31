@@ -26,7 +26,7 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     await page.locator('summary[aria-label="联网搜索"]').click();
     const web = page.getByLabel(/允许联网搜索/);
     await web.check();
-    await page.getByLabel('联网搜索子代理', { exact: true }).selectOption({ index: 1 });
+    assert.equal(await page.locator('.anx-web-picker select').count(), 0);
     const sent = [];
     page.on('request', (r) => {
       if (r.url().endsWith('/api/ai/chat/stream')) sent.push(r.postDataJSON());
@@ -105,8 +105,7 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
   const clean = await reopen();
   const selected = clean.getByLabel(/允许联网搜索/);
   assert(await selected.isChecked());
-  const agent = await clean.getByLabel('联网搜索子代理', { exact: true }).inputValue();
-  assert(agent);
+  assert.equal(await clean.locator('.anx-web-picker select').count(), 0);
   await clean.locator('summary[aria-label="联网搜索"]').click();
   assert(await clean.getByLabel('允许按需调用阅读技能').isChecked());
   assert(await clean.getByLabel('计算器', { exact: true }).isChecked());
@@ -117,7 +116,9 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
   await clean.getByTestId('ai-chat-send-btn').click();
   const body = (await request).postDataJSON();
   assert.equal(body.sessionId, bound.id);
-  assert.equal(body.webAgent, JSON.stringify(JSON.parse(agent).slice(0, 2)));
+  assert.equal(body.webAgent, undefined);
+  assert.equal(body.webTarget, undefined);
+  assert.equal(body.webDefault, undefined);
   assert.match(body.webSearch, /^http:\/\/127\.0\.0\.1:\d+\/v1\/search$/);
   assert.equal(body.useSkills, true);
   assert(!body.otherBooks && !body.discussionGrant && !body.replyGrant);
@@ -129,8 +130,8 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
   await clean.close();
   const again = await reopen();
   assert(!(await again.getByLabel(/允许联网搜索/).isChecked()));
-  assert.equal(await again.getByLabel('联网搜索子代理', { exact: true }).inputValue(), agent);
+  await again.getByText('已单独设置本对话 · 云库默认关闭').waitFor();
   await again.close();
-  console.log('PASS two clean logins resume the session, apply tool defaults, send via the saved web agent, then restore web off');
+  console.log('PASS two clean logins resume the session, apply tool defaults, send with direct web search, then restore the explicit web-off choice');
 
 }

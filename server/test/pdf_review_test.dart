@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/pdf_corrections.dart';
 import 'package:anx_cloud_server/storage/pdf_ocr_engines.dart';
+import 'package:anx_cloud_server/storage/pdf_review.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -172,6 +173,170 @@ void main() {
   });
 
   test(
+      'human confirmations survive reopening without writing or reindexing text',
+      () async {
+    final key = Uri.decodeComponent(pdf.substring(4));
+    final second =
+        await app.auth.issueDeviceToken(deviceName: 'other', platform: 'web');
+    final other = {...headers, 'authorization': 'Bearer ${second.token}'};
+    await app.fts.indexBookIfNeeded(key);
+    final indexed = app.db.db
+        .select('SELECT * FROM fts_current WHERE book_key=?', [key]).single;
+    final dirty = app.db.db.select('SELECT * FROM fts_dirty WHERE id=?', [key]);
+    final seq = app.db.latestSeq;
+    Map native(int page) => {'page': page, 'source': 'native', 'revision': ''};
+    expect(jsonDecode((await batch('confirm', [native(1)])).body), {
+      'pages': [1],
+      'conflicts': [],
+    });
+    expect(jsonDecode((await batch('confirmEmpty', [native(3)])).body)['pages'],
+        [3]);
+    expect((await batch('confirm', [native(1), native(3)])).statusCode, 400);
+    final reopened = jsonDecode(
+        (await http.get(api('$pdf/review?sha=$sha'), headers: other)).body);
+    final confirmed = reviewItem(reopened['items'], 1);
+    final empty = reviewItem(reopened['items'], 3);
+    expect(confirmed['confirmation'], 'correct');
+    expect(empty['confirmation'], 'empty');
+    for (final item in [confirmed, empty]) {
+      expect(
+          item.keys,
+          unorderedEquals([
+            'page',
+            'source',
+            'revision',
+            'status',
+            'dirty',
+            'confirmation'
+          ]));
+      expect(item['dirty'], false);
+    }
+    expect(PdfReview.confirmedPages(app.db, key, sha), {1, 3});
+    expect(PdfReview.confirmedPages(app.db, key, 'different'), isEmpty);
+    expect((await batch('unconfirm', [confirmed, empty])).statusCode, 400);
+    expect(
+        jsonDecode((await batch('unconfirm', [native(1)])).body)['conflicts'],
+        [1]);
+    expect(
+        jsonDecode((await batch('unconfirm', [confirmed])).body)['pages'], [1]);
+    expect(PdfReview.confirmedPages(app.db, key, sha), {3});
+    expect((await allReviews())['items'], [empty]);
+    expect(jsonDecode((await batch('unconfirm', [empty])).body)['pages'], [3]);
+    expect(PdfReview.confirmedPages(app.db, key, sha), isEmpty);
+    expect(app.db.latestSeq, seq);
+    expect(
+        app.db.db.select(
+            "SELECT * FROM reading_data_items WHERE kind='corrections'"),
+        isEmpty);
+    expect(app.db.db.select('SELECT * FROM pdf_ocr_work'), isEmpty);
+    expect(
+        app.db.db
+            .select('SELECT * FROM fts_current WHERE book_key=?', [key]).single,
+        indexed);
+    expect(
+        app.db.db.select('SELECT * FROM fts_dirty WHERE id=?', [key]), dirty);
+    expect(calls, 0);
+
+    // Recording a missing character is still a real, separate correction.
+    final draft = jsonDecode((await pageDraft(3, {
+      ...native(3),
+      'base': '',
+      'text': '一',
+      'choices': {},
+    }))
+        .body);
+    expect(jsonDecode((await batch('save', [draft])).body)['pages'], [3]);
+    final source = editToken(3);
+    final ref = {...native(3), 'source': source};
+    expect(jsonDecode((await batch('confirmEmpty', [ref])).body)['conflicts'],
+        [3]);
+    expect(jsonDecode((await batch('confirm', [ref])).body)['pages'], [3]);
+    expect(PdfReview.confirmedPages(app.db, key, sha), {3});
+    final row = reviewItem((await allReviews())['items'], 3);
+    expect(jsonDecode((await batch('unconfirm', [row])).body)['pages'], [3]);
+    expect(editToken(3), source);
+    final edits = jsonDecode(
+        (await http.get(api('$pdf/corrections?sha=$sha'), headers: other))
+            .body);
+    expect(edits['items'].single['data']['lines'].single['text'], '一');
+    expect(calls, 0);
+  });
+
+  test(
+      'only current clean AI checks can be confirmed in a batch and undone separately',
+      () async {
+    final key = Uri.decodeComponent(pdf.substring(4));
+    final refs = <Map>[];
+    for (var page = 1; page <= 3; page++) {
+      refs.add(jsonDecode((await runProof(page, '第$page章')).body));
+    }
+    expect(PdfReview.confirmedPages(app.db, key, sha), isEmpty);
+    expect(
+        jsonDecode(
+            (await batch('confirmEmpty', [refs.first])).body)['conflicts'],
+        [1]);
+    final wrongSource = {...refs.first, 'source': 'ocr:other'};
+    expect(
+        jsonDecode(
+            (await batch('confirmChecked', [wrongSource])).body)['conflicts'],
+        [1]);
+    final dirty = jsonDecode((await pageDraft(3, {
+      ...refs.last,
+      'base': '第3章',
+      'text': '第三章',
+      'choices': {},
+    }))
+        .body);
+    expect(dirty['dirty'], true);
+    final result = jsonDecode((await batch('confirmChecked', refs)).body);
+    expect(result, {
+      'pages': [1, 2],
+      'conflicts': [3]
+    });
+    expect(PdfReview.confirmedPages(app.db, key, sha), {1, 2});
+    final snapshot = (await allReviews())['items'] as List;
+    final first = reviewItem(snapshot, 1);
+    final next = reviewItem(snapshot, 2);
+    expect(first['status'], 'checked');
+    expect(first['confirmation'], 'correct');
+    expect(first['base'], isNull);
+    expect(reviewItem(snapshot, 3), dirty);
+    expect(
+        jsonDecode(
+            (await batch('confirmChecked', [first, dirty])).body)['conflicts'],
+        [1, 3]);
+    expect((await runProof(1, '第1章', revision: first['revision'])).statusCode,
+        409);
+    expect(calls, 3);
+    expect(jsonDecode((await batch('unconfirm', [first])).body)['pages'], [1]);
+    final undone = reviewItem((await allReviews())['items'], 1);
+    expect(undone['status'], 'checked');
+    expect(undone['confirmation'], isNull);
+    expect(PdfReview.confirmedPages(app.db, key, sha), {2});
+    expect(reviewItem((await allReviews())['items'], 2), next);
+    await putCorrection(1, '新校正', 'other');
+    await putCorrection(1, '另一版本', 'third');
+    expect(
+        jsonDecode((await batch('confirmChecked', [undone])).body)['conflicts'],
+        [1]);
+    await putCorrection(2, '更新', 'other');
+    expect(PdfReview.confirmedPages(app.db, key, sha), isEmpty);
+    expect(
+        reviewItem((await allReviews())['items'], 2)['confirmation'], isNull);
+    expect(
+        jsonDecode((await batch('unconfirm', [next])).body)['conflicts'], [2]);
+    final checkedEdit = jsonDecode((await runProof(2, '更新',
+            source: editToken(2), revision: next['revision'], single: true))
+        .body);
+    expect(checkedEdit['status'], 'checked');
+    expect(
+        jsonDecode(
+            (await batch('confirmChecked', [checkedEdit])).body)['conflicts'],
+        [2]);
+    expect(calls, 4);
+  });
+
+  test(
       'cloud proof resolves an OCR revision directly and refuses a stale one before dispatch',
       () async {
     final key = Uri.decodeComponent(pdf.substring(4));
@@ -221,6 +386,10 @@ void main() {
     expect(changed.statusCode, 200, reason: changed.body);
     final pending = jsonDecode(changed.body);
     expect(pending['status'], 'pending');
+    for (final action in ['confirm', 'confirmChecked']) {
+      expect(
+          jsonDecode((await batch(action, [pending])).body)['conflicts'], [2]);
+    }
     expect(pending['changes'], [
       {'line': 1, 'before': '第二行', 'after': '第2行'}
     ]);
@@ -253,6 +422,52 @@ void main() {
     expect(explicitRetry.statusCode, 200, reason: explicitRetry.body);
     expect(jsonDecode(explicitRetry.body)['status'], 'checked');
     expect(calls, 4);
+  });
+
+  test(
+      'rejecting all changes allows a separate human decision without erasing the AI proposal',
+      () async {
+    modelAnswer = jsonEncode(modelResponse(1, [
+      {'line': 1, 'before': '序', 'after': '序言'}
+    ]));
+    final proposal = jsonDecode((await runProof(2, '序')).body);
+    final rejected = jsonDecode((await pageDraft(2, {
+      ...proposal,
+      'text': '序',
+      'choices': {'0': 'reject'},
+    }))
+        .body);
+    expect(rejected['dirty'], false);
+    expect(rejected['status'], 'reviewed');
+    expect(
+        jsonDecode(
+            (await batch('confirmChecked', [rejected])).body)['conflicts'],
+        [2]);
+    expect(jsonDecode((await batch('confirm', [rejected])).body)['pages'], [2]);
+    final reviewed = reviewItem((await allReviews())['items'], 2);
+    expect(reviewed['confirmation'], 'correct');
+    expect(
+        (await http.delete(api(reviewEndpoint(2)),
+                headers: headers,
+                body: jsonEncode(
+                    {'revision': reviewed['revision'], 'confirm': true})))
+            .statusCode,
+        409);
+    expect(
+        (await pageDraft(2, {
+          ...reviewed,
+          'text': '序言',
+          'choices': {'0': 'accept'},
+        }))
+            .statusCode,
+        409);
+    expect(
+        jsonDecode((await batch('unconfirm', [reviewed])).body)['pages'], [2]);
+    final undone = reviewItem((await allReviews())['items'], 2);
+    expect(undone['changes'], rejected['changes']);
+    expect(undone['confirmation'], isNull);
+    expect(undone['text'], '序');
+    expect(calls, 1);
   });
 
   test(

@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { PdfProofSheet, reliableLineBox } from './PdfProofSheet';
 import { PdfPageRange, type PdfPageRangeMode } from './PdfOcrControls';
@@ -7,10 +8,12 @@ import { ProofDiff } from './PdfOcrRegion';
 import { parsePages } from './pdfOcrBatch';
 import {
   discardReview,
+  eligibleChecks,
   patchLine,
   proofInput,
   reviewBatch,
   sourceName,
+  type ConfirmationAction,
   type ProofContext,
   type ReviewRow,
   type Suggestion,
@@ -23,17 +26,31 @@ type Props = {
   readingViewport: RefObject<HTMLDivElement | null>;
   readingPage: number;
   initial: number;
+  focusInitial?: boolean;
   total: number;
   allowCopy: boolean;
   refresh: () => Promise<unknown>;
-  onClose: () => void;
+  onClose: (recognizePage?: number) => void;
 };
 type Input = Awaited<ReturnType<typeof proofInput>>;
 type Position = { page: number; line: number };
 type ReviewLine = Position & { row: ReviewRow; value: string; change?: Suggestion };
 const pending = (row: ReviewRow) => row.changes?.some((change) => !change.choice);
+function pageStatus(row: ReviewRow) {
+  if (row.confirmation) return row.confirmation === 'empty' ? '已人工确认无正文' : '已人工确认无误';
+  if (row.dirty) return '本页有修改，保存校正后需更新索引。';
+  if (row.status === 'checked') return 'AI 未发现差异，尚未人工确认。';
+  if (row.status === 'checking') return 'AI 校对结果待确认';
+  if (pending(row)) return '本页有待处理的差异';
+  if (!row.base?.trim()) return '未检出文字。对照原页，可直接补录或确认无正文。';
+  let count = 0;
+  for (const _ of row.base.matchAll(/[\p{L}\p{N}]/gu)) if (++count >= 10) return '待核对';
+  return count ? '文字较少 · ' + count + ' 字，待核对' : '仅含符号，待核对';
+}
 const feedback = (error: unknown) =>
-  error instanceof Error && !(error instanceof TypeError) ? error.message : '云端没有确认结果，请重新读取后核对。';
+  error instanceof Error && !(error instanceof TypeError)
+    ? error.message
+    : '云端没有确认结果，请重新读取后核对。';
 
 function Editor({
   value,
@@ -81,11 +98,13 @@ export function PdfReviewDialog({
   readingViewport,
   readingPage,
   initial,
+  focusInitial,
   total,
   allowCopy,
   refresh,
   onClose,
 }: Props) {
+  const queryClient = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const { queue, rows, ready, waiting, error, unconfirmed } = useReviewQueue(context);
@@ -100,7 +119,7 @@ export function PdfReviewDialog({
   const [mode, setMode] = useState<PdfPageRangeMode>('page');
   const [range, setRange] = useState(String(initial));
   const [showPlan, setShowPlan] = useState(false);
-  const [filter, setFilter] = useState<boolean>();
+  const [filter, setFilter] = useState<boolean | undefined>(focusInitial ? false : undefined);
   const [message, setMessage] = useState('');
   const [operation, setOperation] = useState('');
   const [limit, setLimit] = useState(60);
@@ -117,12 +136,17 @@ export function PdfReviewDialog({
   const open = ordered.filter(pending);
   const count = open.reduce((n, row) => n + (row.changes?.filter((c) => !c.choice).length ?? 0), 0);
   const failed = ordered
-    .filter((row) => row.status === 'failed' || row.status === 'checking')
+    .filter((row) => !row.confirmation && (row.status === 'failed' || row.status === 'checking'))
     .map((row) => row.page);
-  const checked = ordered.filter((row) => row.status === 'checked').length;
+  const confirmed = ordered.filter((row) => row.confirmation).length;
+  const checked = useMemo(
+    () => eligibleChecks(context, ordered),
+    [ordered, context.batch.pages, context.edits, context.bookKey, context.sha],
+  );
   const diffs = useMemo(
     () =>
       ordered.flatMap((row) => {
+        if (row.confirmation) return [];
         const values = (row.text ?? row.base ?? '').split('\n');
         return (row.changes ?? []).map((change) => ({
           row,
@@ -134,7 +158,8 @@ export function PdfReviewDialog({
       }),
     [ordered],
   );
-  const onlyDiffs = !!diffs.length && (filter ?? true);
+  const initialDiffs = !rows.get(initial)?.confirmation && !!rows.get(initial)?.changes?.length;
+  const onlyDiffs = !!diffs.length && (filter ?? initialDiffs);
   const source = entry?.page === page ? entry.value : undefined;
   const original = rows.get(page);
   const stale =
@@ -156,9 +181,16 @@ export function PdfReviewDialog({
         }
       : undefined;
   const text = current?.text ?? source?.base ?? '';
+  const blank = current && !onlyDiffs && !current.base?.trim() && !current.changes?.length;
+  const canConfirm =
+    current &&
+    (!onlyDiffs || !!current.changes?.length) &&
+    !current.dirty &&
+    !pending(current) &&
+    current.status !== 'checking';
   const values = text.split('\n');
   const mapped = values.length === source?.geometry.lines.length;
-  const suggestions = new Map(current?.changes?.map((s) => [s.line, s]));
+  const suggestions = new Map(current?.confirmation ? [] : current?.changes?.map((s) => [s.line, s]));
   const entries: ReviewLine[] = onlyDiffs
     ? diffs.slice(0, limit)
     : current
@@ -182,7 +214,8 @@ export function PdfReviewDialog({
     const slot = reader?.querySelector<HTMLElement>('[data-pdf-slot="' + readingPage + '"]');
     const left = reader?.scrollLeft ?? 0;
     const top = reader?.scrollTop ?? 0;
-    const paperTop = slot && reader ? slot.getBoundingClientRect().top - reader.getBoundingClientRect().top : 0;
+    const paperTop =
+      slot && reader ? slot.getBoundingClientRect().top - reader.getBoundingClientRect().top : 0;
     const height = slot?.clientHeight ?? 0;
     node.showModal();
     const fit = () => {
@@ -222,12 +255,12 @@ export function PdfReviewDialog({
     };
   }, [page, reading?.revision, machineRevision, context.doc]);
   useEffect(() => {
-    if (ready && filter === undefined && diffs.length && !busy) {
+    if (ready && filter === undefined && initialDiffs && diffs.length && !busy) {
       setFilter(true);
       keepLine.current = true;
       setPosition({ page: diffs[0].page, line: diffs[0].line });
     }
-  }, [ready, filter, diffs, busy]);
+  }, [ready, filter, initialDiffs, diffs, busy]);
   // Position changes caused by actual scrolling should follow the list.
   // A resize (including the soft keyboard) should instead follow the reader's
   // selected line. Keep this scroll local to the list, never the book beneath.
@@ -257,6 +290,7 @@ export function PdfReviewDialog({
   }, [entry, editing, position, onlyDiffs, ready]);
   function go(p: number, index = 0, all = true) {
     if (p < 1 || p > total || !Number.isInteger(p)) return;
+    if (p !== page && !active.current) setMessage('');
     followScroll.current = false;
     if (all) setFilter(false);
     setEditing('');
@@ -264,20 +298,25 @@ export function PdfReviewDialog({
     setPosition({ page: p, line: index });
     keepLine.current = true;
   }
-  async function close() {
-    if (active.current === 'save' || active.current === 'accept' || active.current === 'discard') return;
+  async function close(recognizePage?: number) {
+    if (active.current && active.current !== 'proof') return;
     stop.current = true;
     if (await queue.flush()) {
-      if (queue.live()) onClose();
-    } else if (queue.live() && window.confirm('有草稿尚未得到云端确认。退出会丢失这些未确认的修改。仍要退出吗？'))
-      onClose();
+      if (queue.live()) onClose(recognizePage);
+    } else if (
+      queue.live() &&
+      window.confirm('有草稿尚未得到云端确认。退出会丢失这些未确认的修改。仍要退出吗？')
+    )
+      onClose(recognizePage);
   }
   async function reload(discard = false) {
     if (
       discard &&
       waiting &&
       !window.confirm(
-        '放弃第 ' + rangeSummary(unconfirmed) + ' 页未获确认的修改，重新读取云端版本？其他已确认的草稿会保留。',
+        '放弃第 ' +
+          rangeSummary(unconfirmed) +
+          ' 页未获确认的修改，重新读取云端版本？其他已确认的草稿会保留。',
       )
     )
       return;
@@ -298,6 +337,8 @@ export function PdfReviewDialog({
       if (queue.live()) setMessage(feedback(cause));
     } finally {
       if (queue.live()) {
+        if (name === 'save' || name === 'confirmation')
+          void queryClient.invalidateQueries({ queryKey: ['searchStatus'] });
         if (!queue.get().waiting)
           await reload().catch(() => {
             setMessage('未能重新读取云端版本，请核对后继续。');
@@ -306,6 +347,25 @@ export function PdfReviewDialog({
         setOperation('');
       }
     }
+  }
+  function confirmPages(action: ConfirmationAction, refs: ReviewRow[]) {
+    void act('confirmation', async () => {
+      const result = await reviewBatch(context, action, refs, queue.live);
+      if (!queue.live()) return;
+      const done = result.pages.length
+        ? action === 'unconfirm'
+          ? '已撤销第 ' + result.pages[0] + ' 页的人工确认，原文字保留。'
+          : '已人工确认第 ' + rangeSummary(result.pages) + ' 页。'
+        : '';
+      setMessage(
+        done +
+          (result.conflicts.length
+            ? '第 ' + rangeSummary(result.conflicts) + ' 页的文字或校对记录已变更，请重新核对。'
+            : ''),
+      );
+      if (result.conflicts.length) go(result.conflicts[0]);
+      else if (onlyDiffs && action === 'confirm') go(page);
+    });
   }
   function apply(action: 'accept' | 'save') {
     void act(action, async () => {
@@ -353,7 +413,8 @@ export function PdfReviewDialog({
     });
   }
   function discard() {
-    if (!original || !window.confirm('放弃第 ' + page + ' 页的校对草稿和建议？已保存校正和识别文字不变。')) return;
+    if (!original || !window.confirm('放弃第 ' + page + ' 页的校对草稿和建议？已保存校正和识别文字不变。'))
+      return;
     void act('discard', async () => {
       const row = queue.get().rows.get(page);
       if (row) await discardReview(context, row);
@@ -446,7 +507,7 @@ export function PdfReviewDialog({
           <PdfProofSheet
             doc={context.doc}
             page={page}
-            source={mapped ? source?.geometry : undefined}
+            source={mapped && source?.base.trim() ? source.geometry : undefined}
             active={line}
             onSelect={(index) => go(page, index)}
           />
@@ -455,7 +516,7 @@ export function PdfReviewDialog({
           <div className="pdf-review-tools">
             <div className="pdf-review-meta">
               <strong>
-                {source ? sourceName(source.source) : 'PDF 原页'} · {page}
+                {source?.base.trim() ? sourceName(source.source) : 'PDF 原页'} · {page}
               </strong>
               {diffs.length > 0 && (
                 <label>
@@ -472,7 +533,16 @@ export function PdfReviewDialog({
                   只看差异（{diffs.length}）
                 </label>
               )}
-              {current && !onlyDiffs && !current.changes?.length && (
+              {blank && canConfirm && !current?.confirmation && !reading && (
+                <button
+                  className="pdf-review-link"
+                  disabled={busy || !ready}
+                  onClick={() => void close(page)}
+                >
+                  去第 {page} 页识别
+                </button>
+              )}
+              {current && !blank && !onlyDiffs && !current.confirmation && !current.changes?.length && (
                 <button
                   className="pdf-review-link"
                   disabled={busy || !ready || current.status === 'checking'}
@@ -540,14 +610,16 @@ export function PdfReviewDialog({
               </div>
             )}
             {message && <p role="status">{message}</p>}
-            {(checked > 0 || failed.length > 0) && (
+            {current && !onlyDiffs && ready && (
+              <p className="pdf-review-state" data-confirmed={!!current.confirmation}>
+                {pageStatus(current)}
+              </p>
+            )}
+            {failed.length > 0 && (
               <p>
-                {checked > 0 && <span>{checked} 页未发现差异。 </span>}
-                {failed.length > 0 && (
-                  <button className="pdf-review-link" onClick={() => go(failed[0])}>
-                    第 {rangeSummary(failed)} 页待核对
-                  </button>
-                )}
+                <button className="pdf-review-link" onClick={() => go(failed[0])}>
+                  第 {rangeSummary(failed)} 页待核对
+                </button>
               </p>
             )}
             {original?.status === 'checking' && !busy && (
@@ -560,14 +632,15 @@ export function PdfReviewDialog({
               </p>
             )}
             {stale && <div role="alert">本页来源已变更，请核对云端版本。草稿保留在下方。</div>}
-            {original && (original.dirty || original.status === 'pending' || original.status === 'checking') && (
-              <details key={page} className="pdf-review-discard">
-                <summary>本页校对记录</summary>
-                <button className="pdf-review-link" disabled={busy} onClick={discard}>
-                  放弃本页草稿与建议
-                </button>
-              </details>
-            )}
+            {original &&
+              (original.dirty || original.status === 'pending' || original.status === 'checking') && (
+                <details key={page} className="pdf-review-discard">
+                  <summary>本页校对记录</summary>
+                  <button className="pdf-review-link" disabled={busy} onClick={discard}>
+                    放弃本页草稿与建议
+                  </button>
+                </details>
+              )}
           </div>
           <div
             className="pdf-review-list"
@@ -592,13 +665,30 @@ export function PdfReviewDialog({
             )}
             {stale && <pre>{original?.text ?? original?.base}</pre>}
             {!onlyDiffs && source && !mapped && <p>文字行数已变，请对照整页。</p>}
-            {!onlyDiffs && source && !source.base.trim() && (
-              <p>待识别 · 本页没有可用文字，可先录入或回到识别面板。</p>
-            )}
-            {!onlyDiffs && mapped && !reliableLineBox(source?.geometry.lines[line]?.box) && (
-              <p>本行没有可靠位置，请对照 PDF 原页。</p>
-            )}
-            {editing === 'whole' && current ? (
+            {!onlyDiffs &&
+              mapped &&
+              source?.base.trim() &&
+              !reliableLineBox(source?.geometry.lines[line]?.box) && (
+                <p>本行没有可靠位置，请对照 PDF 原页。</p>
+              )}
+            {blank && current ? (
+              current.confirmation ? null : (
+                <textarea
+                  key={page}
+                  rows={3}
+                  aria-label="补录本页文字"
+                  placeholder="可直接补录本页文字"
+                  disabled={busy || !ready || current.status === 'checking'}
+                  value={text}
+                  onFocus={() => setEditing('blank')}
+                  onBlur={() => setEditing('')}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value;
+                    queue.edit({ ...current, text: value, dirty: value !== current.base });
+                  }}
+                />
+              )
+            ) : editing === 'whole' && current ? (
               <Editor
                 block
                 label="编辑整页文字"
@@ -611,7 +701,8 @@ export function PdfReviewDialog({
                 const id = p + '-' + i;
                 const selected = page === p && line === i;
                 const label = '第 ' + p + ' 页 · 第 ' + (i + 1) + ' 行';
-                const editable = !busy && ready && row.status !== 'checking' && !(stale && p === page);
+                const editable =
+                  !busy && ready && !row.confirmation && row.status !== 'checking' && !(stale && p === page);
                 const select = () => {
                   followScroll.current = false;
                   setPosition({ page: p, line: i });
@@ -660,38 +751,40 @@ export function PdfReviewDialog({
                         </p>
                       )
                     )}
-                    <div className="pdf-review-actions">
-                      {change && (
-                        <>
-                          <button
-                            disabled={!editable}
-                            aria-pressed={change.choice === 'accept'}
-                            onClick={() => queue.edit(patchLine(row, i, change.after, 'accept'))}
-                          >
-                            采纳
-                          </button>
-                          <button
-                            disabled={!editable}
-                            aria-pressed={change.choice === 'reject'}
-                            onClick={() => {
-                              queue.edit(
-                                patchLine(
-                                  row,
-                                  i,
-                                  change.manual ?? (change.choice === 'accept' ? change.before : value),
-                                  'reject',
-                                ),
-                              );
-                            }}
-                          >
-                            不采纳
-                          </button>
-                        </>
-                      )}
-                      <button disabled={!editable} onClick={start}>
-                        修改
-                      </button>
-                    </div>
+                    {!row.confirmation && (
+                      <div className="pdf-review-actions">
+                        {change && (
+                          <>
+                            <button
+                              disabled={!editable}
+                              aria-pressed={change.choice === 'accept'}
+                              onClick={() => queue.edit(patchLine(row, i, change.after, 'accept'))}
+                            >
+                              采纳
+                            </button>
+                            <button
+                              disabled={!editable}
+                              aria-pressed={change.choice === 'reject'}
+                              onClick={() => {
+                                queue.edit(
+                                  patchLine(
+                                    row,
+                                    i,
+                                    change.manual ?? (change.choice === 'accept' ? change.before : value),
+                                    'reject',
+                                  ),
+                                );
+                              }}
+                            >
+                              不采纳
+                            </button>
+                          </>
+                        )}
+                        <button disabled={!editable} onClick={start}>
+                          修改
+                        </button>
+                      </div>
+                    )}
                   </article>
                 );
               })
@@ -709,7 +802,17 @@ export function PdfReviewDialog({
       </div>
       <footer>
         <span role="status" data-waiting={waiting || !!error}>
-          {error ? '云端未确认，请核对' : waiting ? '草稿等待云端确认' : ready ? '云端已记录' : '正在核对'}
+          {error
+            ? '云端未确认，请核对'
+            : waiting
+              ? '草稿等待云端确认'
+              : !ready
+                ? '正在核对'
+                : dirty.length
+                  ? '草稿已记录'
+                  : confirmed
+                    ? confirmed + ' 页已人工确认'
+                    : '无需改字可直接确认'}
           {dirty.length > 0 && <> · 第 {rangeSummary(dirty.map((row) => row.page))} 页</>}
         </span>
         {count > 0 && (
@@ -717,14 +820,42 @@ export function PdfReviewDialog({
             采纳待处理建议（{count}）
           </button>
         )}
-        <button
-          className="pdf-review-primary"
-          disabled={busy || !ready || !dirty.length || !!error}
-          onClick={() => apply('save')}
-        >
-          保存校正{dirty.length ? '（' + dirty.length + ' 页）' : ''}
-        </button>
+        {canConfirm && current && (
+          <button
+            className={current.confirmation || dirty.length ? undefined : 'pdf-review-primary'}
+            disabled={busy || !ready || !!error || waiting}
+            onClick={() =>
+              confirmPages(current.confirmation ? 'unconfirm' : text.trim() ? 'confirm' : 'confirmEmpty', [
+                current,
+              ])
+            }
+          >
+            {current.confirmation ? '撤销本页确认' : text.trim() ? '确认本页无误' : '确认本页无正文'}
+          </button>
+        )}
+        {dirty.length > 0 && (
+          <button
+            className="pdf-review-primary"
+            disabled={busy || !ready || !!error}
+            onClick={() => apply('save')}
+          >
+            保存校正（{dirty.length} 页）
+          </button>
+        )}
       </footer>
+      {checked.length > 0 && (
+        <div className="pdf-review-batch">
+          <button className="pdf-review-link" onClick={() => go(checked[0].page)}>
+            AI 无差异 · 第 {rangeSummary(checked.map((row) => row.page))} 页
+          </button>
+          <button
+            disabled={busy || !ready || !!error || waiting}
+            onClick={() => confirmPages('confirmChecked', checked)}
+          >
+            确认无差异页（{checked.length}）
+          </button>
+        </div>
+      )}
     </dialog>,
     document.body,
   );

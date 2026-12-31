@@ -330,8 +330,8 @@ try {
   const usage = page.locator('details[aria-label="模型用量"]');
   await openActions();
   await usage.locator('summary').click();
-  assert.match(await usage.innerText(), /输入 8/);
-  assert.match(await usage.innerText(), /输出 6/);
+  assert.match(await usage.innerText(), /输入合计 8 tokens/);
+  assert.match(await usage.innerText(), /输出合计 6 tokens/);
   assert.match(await usage.innerText(), /缓存命中 4 tokens（50.0%）/);
   console.log('PASS usage aggregated over the tool turn, including provider-reported cache hit rate');
   await snap('global-history');
@@ -384,7 +384,8 @@ try {
   });
   const raw = await response.text();
   assert.match(raw, /公开楼层/);
-  assert.doesNotMatch(raw, /PRIVATE|tool-step|toolSteps|event: delta|event: citations/);
+  assert.match(raw, /event: delta\ndata: .*公开楼层/);
+  assert.doesNotMatch(raw, /PRIVATE|tool-step|toolSteps|event: citations/);
   assert.equal((await notes()).find((n) => n.isAiThought)?.readerNote, '公开楼层');
   assert.deepEqual(errors, []);
   console.log('PASS only public answer in @AI event and thought; no external traffic');

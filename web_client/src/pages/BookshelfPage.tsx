@@ -1,5 +1,6 @@
 import { useMedia } from '../theme/useMedia';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
+import { GlobalSearchModal, useSearchShortcut } from '../components/GlobalSearchModal';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +10,7 @@ import {
   ArrowUp,
   BookOpen,
   ArrowLeft,
+  ArrowRight,
   Folder,
   FolderPlus,
   LayoutGrid,
@@ -84,6 +86,8 @@ export function BookshelfPage() {
   const [saved] = useState(() => shelfPosition(key));
   const pendingReturn = useRef(saved);
   const shelf = useRef<HTMLDivElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [trashAction, setTrashAction] = useState<TrashSelection>();
   const rootScroll = useRef(saved?.rootScroll ?? 0);
   const lastLocation = useRef(key);
@@ -338,6 +342,25 @@ export function BookshelfPage() {
       refresh();
     }
   }
+  useSearchShortcut(() => {
+    if (trash) {
+      filterInput.current?.focus();
+      filterInput.current?.select();
+    } else setLibraryOpen(true);
+  });
+  function rememberPosition(bookKey = '') {
+    const container = shelf.current!;
+    const card = bookKey ? Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
+      .find((el) => el.dataset.book === bookKey)
+      ?.getBoundingClientRect() : undefined;
+    return rememberShelf(key, {
+      status, format, query, group, tags, more, limit,
+      scrollTop: container.scrollTop,
+      rootScroll: rootScroll.current,
+      bookKey,
+      top: card && card.bottom > 0 && card.top < innerHeight ? card.top : undefined,
+    });
+  }
   function open(b: CloudBook) {
     if (selection) {
       setSelection(
@@ -349,23 +372,7 @@ export function BookshelfPage() {
       setDetail(b);
       return;
     }
-    const container = shelf.current!;
-    const card = Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
-      .find((el) => el.dataset.book === b.bookKey)
-      ?.getBoundingClientRect();
-    const shelfPage = rememberShelf(key, {
-      status,
-      format,
-      query,
-      group,
-      tags,
-      more,
-      limit,
-      scrollTop: container.scrollTop,
-      rootScroll: rootScroll.current,
-      bookKey: b.bookKey,
-      top: card && card.bottom > 0 && card.top < innerHeight ? card.top : undefined,
-    });
+    const shelfPage = rememberPosition(b.bookKey);
     navigate('/read/' + encodeURIComponent(b.bookKey), {
       state: { shelfPage, animateOpen: theme.openBookAnimation && !reduceMotion },
     });
@@ -505,15 +512,36 @@ export function BookshelfPage() {
       </header>
       <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className={pill + ' min-w-0 flex-1'}>
-          <Search size={16} />
-          <input
-            className="min-w-24 flex-1 bg-transparent outline-none"
-            type="search"
-            placeholder="搜书名或作者…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+        <div className={pill + ' min-w-0 flex-[1_1_18rem] focus-within:outline-2 focus-within:outline-[var(--anx-primary)]' + (libraryOpen ? ' invisible' : '')}>
+          <Search size={16} className="shrink-0" />
+          {!libraryOpen && (
+            <input
+              ref={filterInput}
+              className="min-w-0 flex-1 bg-transparent py-2 text-base focus-visible:outline-none!"
+              type="search"
+              aria-label={trash ? '在回收站搜书名或作者' : '在当前书架搜书名或作者'}
+              placeholder="搜书名或作者…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || trash || !query.trim()) return;
+                event.preventDefault();
+                setLibraryOpen(true);
+              }}
+            />
+          )}
+          {!trash && (
+            <button
+              type="button"
+              data-testid="global-search-btn"
+              aria-keyshortcuts="Control+k Meta+k"
+              title="在全库查找 (Ctrl+K)"
+              className="flex shrink-0 items-center gap-1 py-2 text-[var(--anx-primary)]"
+              onClick={() => setLibraryOpen(true)}
+            >
+              在全库查找 <ArrowRight size={15} />
+            </button>
+          )}
         </div>
         <button
           className={choice(more || !!status || !!chosen.length)}
@@ -886,6 +914,15 @@ export function BookshelfPage() {
           显示更多（还有 {cells.length - limit} 项）
         </button>
       )}
+      <GlobalSearchModal
+        open={libraryOpen && !trash}
+        initialQuery={query}
+        rememberShelf={() => rememberPosition()}
+        onClose={() => {
+          setLibraryOpen(false);
+          requestAnimationFrame(() => filterInput.current?.focus({ preventScroll: true }));
+        }}
+      />
       {drag && (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-black/40">
           <div className="anx-panel max-w-full p-6 [overflow-wrap:anywhere]">松开导入到{drag}</div>

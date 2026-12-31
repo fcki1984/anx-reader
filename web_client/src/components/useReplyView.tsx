@@ -23,6 +23,7 @@ type Pending = {
     text: string;
     revision?: number;
     citations: AiChatMessage['citations'];
+    interruption?: AiChatMessage['interruption'];
     model?: string;
   };
   partial?: string;
@@ -129,9 +130,10 @@ export function useReplyView() {
     const final = pending?.final;
     const message = {
       ...stream,
-      content: final?.text || pending?.partial || stream.content,
+      content: final?.text || pending?.partial || (final?.interruption ? '' : stream.content),
       citations: final?.citations?.length ? final.citations : stream.citations,
       model: final?.model ?? stream.model,
+      interruption: final?.interruption,
     };
     const last = path.at(-1);
     const unanswered =
@@ -143,11 +145,15 @@ export function useReplyView() {
       last?.role === 'user' &&
       last.id !== verified;
     const waiting = !generating && (!!pending || !!saved?.replying || checking);
+    const answerId = record?.final?.messageId ?? recovered?.id;
     return {
       rows: pending ? [...pending.path, message] : path,
+      // A failed retry can leave an older assistant answer last. Only this
+      // turn's live or saved bubble can own the current receipt.
+      errorSteps: record && !pending && !answerId ? stream.toolSteps : undefined,
       // Transition the same React row to the saved response, including when
       // the server replaced the provisional Markdown or added citations.
-      rowKey: (id: string) => ((record?.final?.messageId ?? recovered?.id) === id ? 'streaming' : id),
+      rowKey: (id: string) => (answerId === id ? 'streaming' : id),
       waiting,
       retry:
         !pending && !saved?.replying && path.at(-1)?.role === 'user' && path.at(-1)?.id === verified

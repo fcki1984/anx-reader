@@ -36,6 +36,7 @@ export async function planProof(
       saved?.hasConflict ||
       saved?.data.partial ||
       old?.dirty ||
+      (old?.source === token && old.confirmation) ||
       old?.status === 'pending' ||
       (!single && (saved || (old?.source === token && old.status !== 'draft')))
     ) {

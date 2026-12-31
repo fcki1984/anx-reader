@@ -46,6 +46,7 @@ export class NativeSpeech {
   readonly id = nextId();
   private turn = 0;
   private signal: AbortSignal;
+  private available?: Promise<SystemVoice[]>;
   private playing?: () => void;
   private finish?: (error?: Error) => void;
   private wake?: () => void;
@@ -54,6 +55,11 @@ export class NativeSpeech {
   replacing = false;
   constructor(signal: AbortSignal, private action?: (key: Control) => void) {
     this.signal = visitSignal(signal);
+  }
+
+  // One host session may contain many sentences or a long selection.
+  voices() {
+    return this.available ??= systemVoices(this.signal);
   }
 
   async open() {

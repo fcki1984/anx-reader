@@ -40,17 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Chat({
-  format,
-  location,
-  thought,
-  notesScope,
-}: {
-  format?: string;
-  location?: boolean;
-  thought?: boolean;
-  notesScope?: boolean;
-}) {
+function Chat({ format, location, thought }: { format?: string; location?: boolean; thought?: boolean }) {
   state = useToolPermissions(thought ? '' : 'sample', { book: !!format, format, location, thought });
   return (
     <QueryClientProvider client={client}>
@@ -61,7 +51,6 @@ function Chat({
         bookKey={format ? 'book' : undefined}
         format={format}
         hasLocation={location}
-        notesScope={notesScope}
         options={state.options}
         change={state.change}
         disabled={false}
@@ -97,9 +86,9 @@ it('groups every default exactly once, keeps web opt-in and stores paired choice
   expect(el.querySelectorAll('select')).toHaveLength(names.length);
   for (const [id, name] of names) {
     expect(select(name).value).toBe('ask');
-    expect([...select(name).options].map((o) => o.value)).toEqual(
-      id === 'search_web' ? ['ask', 'off'] : ['ask', 'on', 'off'],
-    );
+    expect([...select(name).options].map((o) => o.value)).toEqual(['ask', 'on', 'off']);
+    if (id === 'search_web')
+      expect([...select(name).options].map((o) => o.textContent)).toEqual(['默认关闭', '默认开启', '禁用']);
   }
   for (const [title, ...fields] of pairs) {
     const group = select(fields[0]).closest('section,details')!;
@@ -139,7 +128,7 @@ it('preserves independent access to every read and proposal in the conversation 
     ...proposalTools,
     ...otherTools.filter(([id]) => id === 'render_visualization'),
   ];
-  expect(el.querySelectorAll('.anx-tools-picker input[aria-label]')).toHaveLength(permissions.length);
+  expect(el.querySelectorAll('.anx-tools-picker input[aria-label]')).toHaveLength(permissions.length + 2);
   expect(el.querySelectorAll('.anx-tools-picker input[type=checkbox]')).toHaveLength(permissions.length + 3);
   for (const [title, ...fields] of pairs) {
     const group = input(fields[0]).closest('details')!;
@@ -150,7 +139,7 @@ it('preserves independent access to every read and proposal in the conversation 
     for (const name of fields) expect(group.contains(input(name))).toBe(true);
   }
   for (const [id, name] of permissions) {
-    expect(input(name).closest('label')!.textContent?.includes('提议修改')).toBe(
+    expect(input(name).closest('label')!.textContent?.includes('需确认')).toBe(
       proposalTools.some(([key]) => key === id),
     );
     act(() => input(name).click());
@@ -173,7 +162,9 @@ it('preserves independent access to every read and proposal in the conversation 
 
 it('respects unbound, associated, PDF and EPUB contexts without erasing saved choices', () => {
   act(() => root.render(<Chat />));
-  expect(labeled('搜索笔记')).toBeUndefined();
+  expect(input('搜索笔记').disabled).toBe(false);
+  expect(input('书内搜索').disabled).toBe(false);
+  expect(el.textContent).toContain('尚未选书');
   expect(input('当前位置的章节或页').closest('label')?.textContent).toContain('需先关联书籍');
   expect(input('读取指定章节或页').disabled).toBe(true);
   expect(input('查看书架').disabled).toBe(false);
@@ -191,37 +182,35 @@ it('respects unbound, associated, PDF and EPUB contexts without erasing saved ch
   expect(input('分章规则名称').checked).toBe(false);
 });
 
-it('keeps note discussion and replies per turn and counts same-kind searches across books once', () => {
+it('uses one grant per kind for all books and includes discussions without extra checkboxes', () => {
   act(() => root.render(<Chat format="epub" />));
-  expect(labeled('搜索笔记')?.closest('section')?.contains(input('写笔记'))).toBe(true);
+  expect(input('搜索笔记').closest('section')?.contains(input('写笔记'))).toBe(true);
+  expect(input('搜索笔记').closest('label')?.textContent).toContain('标注、书签、想法和楼内回复（含 AI）');
+  expect(el.textContent).toContain('不包括独立 AI 会话和个人记忆');
+  expect(el.textContent).not.toContain('提议修改');
+  expect(el.textContent).toContain('先展示方案');
+  act(() => input('搜索笔记').click());
   expect(labeled('本轮也允许')).toBeUndefined();
-  act(() => labeled('搜索笔记')!.click());
   expect(labeled('本轮同时允许')).toBeUndefined();
-  act(() => labeled('本轮也允许')!.click());
-  act(() => labeled('本轮同时允许')!.click());
-  expect(state.options).toMatchObject({ discussionGrant: 'book', replyGrant: 'book', grants: [] });
-  expect(cloudState.getItem(libraryStorageKey('chat-tools-v1.sample'))).not.toMatch(
-    /discussionGrant|replyGrant/,
-  );
+  expect(state.options).toMatchObject({ searchNotes: true, searchBook: false, grants: [] });
   expect(count()).toBe(1);
   act(() =>
     state.change({
       ...state.options,
       useSkills: true,
       webSearch: 'https://mock.invalid',
-      otherBooks: [{ bookKey: 'extra', fileSha256: 'hash', passages: true, annotations: true }],
+      otherBooks: [{ bookKey: 'extra', fileSha256: 'hash', title: '对照书' }],
     }),
   );
+  expect(count()).toBe(1);
+  act(() => input('书内搜索').click());
   expect(count()).toBe(2);
-  act(() => labeled('书内搜索')!.click());
-  expect(state.options.searchBook).toBe(true);
-  expect(count()).toBe(2);
-  act(() => labeled('搜索笔记')!.click());
-  expect(state.options.discussionGrant).toBeUndefined();
-  expect(state.options.replyGrant).toBeUndefined();
-  expect(count()).toBe(2);
-  act(() => root.render(<Chat format="epub" notesScope />));
-  expect(labeled('本轮也允许')!.checked).toBe(false);
+  act(() => input('搜索笔记').click());
+  expect(state.options).toMatchObject({ searchNotes: false, searchBook: true });
+  expect(count()).toBe(1);
+  expect(cloudState.getItem(libraryStorageKey('chat-tools-v1.sample'))).not.toMatch(
+    /discussionGrant|replyGrant|otherBooks|对照书/,
+  );
   act(() => root.render(<Chat key="thought" format="epub" thought />));
   expect(input('写笔记')).toBeNull();
   expect(labeled('本对话使用工具与技能')).toBeUndefined();

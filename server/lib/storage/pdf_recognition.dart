@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../db/cloud_database.dart';
@@ -59,6 +60,8 @@ class PdfRecognition {
   Map<String, dynamic> manifest() => {
         ...state(),
         'protectedPages': _protected().toList()..sort(),
+        if (confirmedPages() case final confirmed when confirmed.isNotEmpty)
+          'confirmedPages': confirmed.toList()..sort(),
         'pages': [
           for (final row in cloud.db.select(r'''
         SELECT page, revision, partial,
@@ -207,6 +210,57 @@ class PdfRecognition {
 
   bool corrected(int page) => _corrections(_id, page).isNotEmpty;
 
+  String _legacyPrefix(String id) {
+    final empty = jsonEncode(['pdf-ocr', key, sha, '$id/']);
+    return 'draft.${empty.substring(0, empty.length - 2)}';
+  }
+
+  // Confirmations name the active reading layer. A new correction, including
+  // a conflict from another writer, can supersede an OCR or native decision
+  // without going through the PDF routes. Check it at read time too.
+  Set<int> confirmedPages({int? onlyPage}) {
+    if (!current) return {};
+    final id = _id;
+    final rows = cloud.db.select(
+        r'''
+      SELECT r.page,r.source,p.revision AS ocr,c.payload_json AS correction,
+        CASE WHEN r.source='native'
+          THEN substr(json_extract(p.data_json,'$.lines[0].text'),1,8) END AS sample
+      FROM pdf_review_pages r
+      LEFT JOIN pdf_ocr_pages p ON p.book_key=r.book_key AND
+        p.file_sha256=r.file_sha256 AND p.page=r.page AND p.partial=0
+      LEFT JOIN reading_data_items c ON c.kind='corrections' AND
+        c.item_key=?||r.page AND c.is_deleted=0
+      WHERE r.book_key=? AND r.file_sha256=? AND r.dirty=0
+        AND r.status NOT IN ('checking','pending')
+        AND json_extract(r.data_json,'$.confirmation') IN ('correct','empty')
+        AND NOT EXISTS (SELECT 1 FROM web_state WHERE state_key=?||r.page||'"]')
+    ''' +
+            (onlyPage == null ? '' : ' AND r.page=?'),
+        ['$id/', key, sha, _legacyPrefix(id), if (onlyPage != null) onlyPage]);
+    final result = <int>{};
+    for (final row in rows) {
+      final page = row['page'] as int;
+      final source = row['source'] as String;
+      final correction = row['correction'] as String?;
+      if (correction != null) {
+        if (!source.startsWith('edit:')) continue;
+        final versions =
+            ThoughtVersions.fromJson(jsonDecode(correction) as Map);
+        if (versions.pending ||
+            versions.deleted ||
+            source != 'edit:${PdfCorrections.version(versions)}' ||
+            jsonDecode(versions.visible!)['partial'] == true) continue;
+      } else if (source == 'native') {
+        if (!_emptyPage(page, row['sample'])) continue;
+      } else if (row['ocr'] == null || source != 'ocr:${row['ocr']}') {
+        continue;
+      }
+      result.add(page);
+    }
+    return result;
+  }
+
   Set<int> _protected({int? page, bool draftsOnly = false}) {
     final id = _id;
     final protected = <int>{
@@ -219,8 +273,7 @@ class PdfRecognition {
     };
     // 2.1.5 stored drafts under draft.["pdf-ocr",bookKey,sha,"id/page"].
     // Keep the lookup bounded to the current edition, including unusual keys.
-    final empty = jsonEncode(['pdf-ocr', key, sha, '$id/']);
-    final prefix = 'draft.${empty.substring(0, empty.length - 2)}';
+    final prefix = _legacyPrefix(id);
     final rows = page == null
         ? cloud.db.select('''
             SELECT state_key FROM web_state WHERE state_key>=? AND state_key<?
@@ -251,10 +304,12 @@ class PdfRecognition {
 
   bool skipPage(int page, Map<String, dynamic> job) =>
       _protected(page: page).isNotEmpty ||
-      ((job['total'] > 1 || job['batch'] == true) && cloud.db.select('''
+      ((job['total'] > 1 || job['batch'] == true) &&
+          (cloud.db.select('''
         SELECT 1 FROM pdf_ocr_pages
         WHERE book_key=? AND file_sha256=? AND page=? AND partial=0
-      ''', [key, sha, page]).isNotEmpty);
+      ''', [key, sha, page]).isNotEmpty ||
+              confirmedPages(onlyPage: page).isNotEmpty));
 
   static bool _hasText(List lines) =>
       lines.any((line) => (line['text'] as String).trim().isNotEmpty);
@@ -285,15 +340,25 @@ class PdfRecognition {
 
     final result = {'lines': hasText ? lines : const <Map<String, dynamic>>[]};
     final data = jsonEncode(result);
-    final next = _save(saved, pending,
-        changed: old != data || previous?['partial'] != 0);
+    // A renderer or OCR engine may only have updated the line geometry.
+    // Keep the text revision and review decisions in that case.
+    final sameText = old != null &&
+        previous?['partial'] == 0 &&
+        (old == data ||
+            (jsonDecode(old)['lines'] as List)
+                    .map((line) => line['text'])
+                    .join('\n') ==
+                (result['lines'] as List)
+                    .map((line) => line['text'])
+                    .join('\n'));
+    final next = _save(saved, pending, changed: !sameText);
     cloud.db.execute('''
       INSERT OR REPLACE INTO pdf_ocr_pages(book_key,file_sha256,page,revision,partial,data_json)
       VALUES(?,?,?,?,0,?)
     ''', [key, sha, page, next['revision'], data]);
     // A previous decision or clean check belongs to that text only.
     // Pending proposals and human edits were protected by skipPage.
-    if (hasText && old == data && previous?['partial'] == 0) {
+    if (hasText && sameText) {
       cloud.db.execute("""
         UPDATE pdf_review_pages SET source=?
         WHERE book_key=? AND file_sha256=? AND page=? AND source LIKE 'ocr:%'

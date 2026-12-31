@@ -1,4 +1,5 @@
 import '../services/conversation_codec.dart';
+import '../services/tool_receipts.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -63,10 +64,33 @@ class CloudNoteRow {
   const CloudNoteRow({
     required this.record,
     required this.serverSeq,
+    this.aiReplyJson,
   });
 
   final SyncNoteRecord record;
   final int serverSeq;
+  final String? aiReplyJson;
+
+  // This is Web presentation metadata, never part of the note body, sync
+  // record, search index, reader edits or model history.
+  Map<String, dynamic> _replyDetails() {
+    if (!record.isAiThought || record.isDeleted || aiReplyJson == null) {
+      return const {};
+    }
+    try {
+      final data = jsonDecode(aiReplyJson!);
+      if (data is! Map) return const {};
+      final steps = messageToolReceipts(
+          const {'type': 'ai'}, data['toolSteps'], allowLegacy: false);
+      return {
+        if (steps.isNotEmpty) 'toolSteps': steps,
+        if (const {'stopped', 'interrupted'}.contains(data['interruption']))
+          'interruption': data['interruption'],
+      };
+    } on FormatException {
+      return const {};
+    }
+  }
 
   Map<String, dynamic> toApiJson() {
     final versions = record.versions;
@@ -76,6 +100,7 @@ class CloudNoteRow {
       'serverSeq': serverSeq,
       'isThought': record.isThought,
       'isAiThought': record.isAiThought,
+      ..._replyDetails(),
       'thoughtId': record.thoughtId,
       'replyTo': record.replyTo,
       'hasConflict': hasConflict,
@@ -163,6 +188,9 @@ class CloudDatabase {
 
     for (final sql in cloudSchemaStatements) {
       db.execute(sql);
+    }
+    if (!db.select('PRAGMA table_info(notes)').any((c) => c['name'] == 'ai_reply_json')) {
+      db.execute('ALTER TABLE notes ADD COLUMN ai_reply_json TEXT');
     }
     final ocrColumns = db.select('PRAGMA table_info(pdf_ocr_work)');
     if (!ocrColumns.any((c) => c['name'] == 'text_revision')) {
@@ -860,12 +888,15 @@ class CloudDatabase {
     );
   }
 
+  CloudNoteRow _cloudNote(Row r) => CloudNoteRow(
+        record: _noteFromRow(r),
+        serverSeq: r['server_seq'] as int,
+        aiReplyJson: r['ai_reply_json'] as String?,
+      );
+
   CloudNoteRow? getNote(String noteKey) {
     final rows = db.select('SELECT * FROM notes WHERE note_key = ?', [noteKey]);
-    if (rows.isEmpty) return null;
-    final r = rows.first;
-    return CloudNoteRow(
-        record: _noteFromRow(r), serverSeq: r['server_seq'] as int);
+    return rows.isEmpty ? null : _cloudNote(rows.first);
   }
 
   List<CloudNoteRow> listNotes({
@@ -893,16 +924,13 @@ class CloudDatabase {
     }
     final sql =
         'SELECT * FROM notes ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY update_time_iso DESC';
-    return [
-      for (final r in db.select(sql, args))
-        CloudNoteRow(
-            record: _noteFromRow(r), serverSeq: r['server_seq'] as int),
-    ];
+    return [for (final r in db.select(sql, args)) _cloudNote(r)];
   }
 
   (SyncNoteRecord, bool, int) upsertMergedNoteInTxn(
     SyncNoteRecord incoming, {
     required String sourceDevice,
+    Map<String, dynamic>? aiReply,
   }) {
     final existingRows =
         db.select('SELECT * FROM notes WHERE note_key = ?', [incoming.noteKey]);
@@ -952,8 +980,8 @@ class CloudDatabase {
         note_key, book_key, cfi, type, content, chapter, color, style_hlc,
         reader_note, reader_note_hlc, thought_versions_json, excerpt_sources_json,
         reference_json, reference_hlc, create_time_iso, update_time_iso,
-        is_deleted, delete_hlc, server_seq
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_deleted, delete_hlc, server_seq, ai_reply_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ''',
       [
         finalRec.noteKey,
@@ -975,6 +1003,16 @@ class CloudDatabase {
         finalRec.isDeleted ? 1 : 0,
         finalRec.deleteHlc.encode(),
         seq,
+        // A rewritten or deleted answer no longer describes this tool run.
+        if (aiReply != null)
+          jsonEncode(aiReply)
+        else if (existingRows.isNotEmpty &&
+            finalRec.isAiThought &&
+            !finalRec.isDeleted &&
+            finalRec.readerNoteHlc.encode() == existingRows.first['reader_note_hlc'])
+          existingRows.first['ai_reply_json']
+        else
+          null,
       ],
     );
 

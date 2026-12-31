@@ -102,7 +102,13 @@ function BookConversation({
       sourceEditions.current.get(JSON.stringify([sessionId, message.id]))?.get(citation.bookKey);
     setPreview({ citation, sha });
   };
-  const permissions = useToolPermissions(revision.current ? sessionId : '', { book: true, location: !!currentCfi, format });
+  const modelConfig = useQuery({
+    queryKey: ['servicesConfig'],
+    queryFn: () => api.getServicesConfig(),
+  });
+  const permissions = useToolPermissions(revision.current ? sessionId : '', {
+    book: true, location: !!currentCfi, format, webUrl: modelConfig.data?.search?.baseUrl,
+  });
   const { options, setOptions } = permissions;
   const [current, setCurrent] = useState<AiSession>();
   const [ready, setReady] = useState(false);
@@ -228,7 +234,7 @@ function BookConversation({
       role: 'assistant',
       toolSteps: streamSteps,
       citations: streamCitations,
-      content: streamText || '正在生成回复…',
+      content: streamText || (streamSteps?.length ? '' : '正在生成回复…'),
     },
     refresh,
   );
@@ -243,12 +249,9 @@ function BookConversation({
   const refs = useChatReferences(sessionId, bookKey, displayedMessages, parts, tip, reset);
   const imageScope = JSON.stringify([refs.scope, fileSha256]);
   const attachment = useChatImage(imageScope, parts);
-  const modelConfig = useQuery({
-    queryKey: ['servicesConfig'],
-    queryFn: () => api.getServicesConfig(),
-  });
   const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null));
   const scope = chatModel.scope || current?.scope || defaultScope;
+  const range = { bookKey, scope };
   const scopeIssue = !['current_chapter', 'whole_book', 'notes'].includes(scope);
   const [compressing, setCompressing] = useState(false);
   const branches = useChatBranches(
@@ -371,7 +374,7 @@ function BookConversation({
         return;
       }
     }
-    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
+    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
     setErrorMsg(null);
     if (typeof tools === 'string') return;
 
@@ -441,8 +444,11 @@ function BookConversation({
       if (!(await role.verify()) || !(await chatModel.verify())) return;
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
-      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']));
-      if (typeof tools === 'string') return;
+      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+      if (typeof tools === 'string') {
+        setErrorMsg(tools);
+        return;
+      }
       const checkpoint = resend ? undefined : preparedSummary(current, tip);
       if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
       const turn =
@@ -479,11 +485,8 @@ function BookConversation({
       setOptions((prev) => ({
         ...prev,
         otherBooks: undefined,
-        otherBookAgent: undefined,
         memory: undefined,
         additionalMemories: undefined,
-        discussionGrant: undefined,
-        replyGrant: undefined,
       }));
       if (!retry) {
         setTip(undefined);
@@ -510,16 +513,6 @@ function BookConversation({
           ...chatModel.request,
           verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
           ...assistance.startTurn(),
-          discussionGrant:
-            (scope === 'notes' || options.searchNotes) && options.discussionGrant === bookKey
-              ? bookKey
-              : undefined,
-          replyGrant:
-            (scope === 'notes' || options.searchNotes) &&
-            options.discussionGrant === bookKey &&
-            options.replyGrant === bookKey
-              ? bookKey
-              : undefined,
           currentCfi,
           fileSha256,
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
@@ -837,6 +830,7 @@ function BookConversation({
           {displayedMessages.map((m, index) => (
             <ChatBubble
               key={JSON.stringify([sessionId, view.rowKey(m.id)])}
+              generating={streaming}
               book
               message={m}
               imagePreview={attachment.preview(sessionId, m.id)}
@@ -951,9 +945,10 @@ function BookConversation({
       )}
       <ChatFeedback
         error={errorMsg}
-        steps={!streaming ? streamSteps : undefined}
+        steps={view.errorSteps}
         model={chatModel}
         config={modelConfig.data}
+        range={range}
         options={options}
         image={attachment.image}
         removeImage={attachment.remove}
@@ -992,6 +987,7 @@ function BookConversation({
         }}
         imageScope={imageScope}
         imageBusy={turnBusy || compressing}
+        bookTitle={bookTitle}
         association={<small>关联书籍 · 《{bookTitle}》</small>}
         streaming={streaming}
         send={() => void handleSend()}
@@ -1039,7 +1035,6 @@ function BookConversation({
                     onClick={() => {
                       chatModel.chooseScope(val);
                       setScope(val);
-                      setOptions((prev) => ({ ...prev, discussionGrant: undefined, replyGrant: undefined }));
                     }}
                     className="rounded-lg py-1 font-medium"
                     style={{
@@ -1056,18 +1051,12 @@ function BookConversation({
           }
           permissions={permissions}
           bookKey={bookKey}
-          notesScope={scope === 'notes'}
           format={format}
           hasLocation={!!currentCfi}
           conversation
           options={options}
           change={(next) => {
-            if (
-              next.webSearch !== options.webSearch ||
-              next.webAgent !== options.webAgent ||
-              next.bookAgent !== options.bookAgent ||
-              next.otherBookAgent !== options.otherBookAgent
-            )
+            if (next.webSearch !== options.webSearch || next.searchBook !== options.searchBook)
               setErrorMsg(null);
             permissions.change(next);
           }}

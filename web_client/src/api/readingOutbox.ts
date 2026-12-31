@@ -39,6 +39,11 @@ export const inspectProgressEvent = 'anx:inspect-progress';
 export const resolvedProgressEvent = 'anx:resolved-progress';
 export const noteReceiptEvent = 'anx:note-receipt';
 export const outboxEvent = 'anx:reading-outbox';
+
+// Both ordinary HTTP writes and a completed AI stream can confirm a new note.
+export function notifyNoteReceipt(item: ReadingWrite, note: CloudNote) {
+  window.dispatchEvent(new CustomEvent(noteReceiptEvent, { detail: { item, note } }));
+}
 const changed = (detail = '') => window.dispatchEvent(new CustomEvent(outboxEvent, { detail }));
 export function storageWarning() {
   changed('storage');
@@ -382,7 +387,7 @@ export function readingOutbox(
     });
   }
 
-  async function saveWithId(write: ReadingWrite) {
+  async function saveWithId(write: ReadingWrite, onNote?: (note: CloudNote) => void) {
     if (!current()) throw Error('无法连接云库，未提交修改。');
     const start = generation;
     const item: Pending = { ...write, id: operationId(), created: Date.now() };
@@ -452,7 +457,8 @@ export function readingOutbox(
         )
           throw Error('未能确认手记已保留，请核对云端笔记。');
       }
-      window.dispatchEvent(new CustomEvent(noteReceiptEvent, { detail: { item, note } }));
+      notifyNoteReceipt(item, note);
+      onNote?.(note);
       changed(item.kind);
     }
     return item.id;

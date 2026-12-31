@@ -8,6 +8,7 @@ import 'package:anx_sync_core/epub_extractor.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:test/test.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import 'pdf_fixture.dart';
 
@@ -280,6 +281,76 @@ void main() {
           ? false
           : 'Requires the two pinned ANX_TEST_MODELS pairs without a mount',
       timeout: const Timeout(Duration(minutes: 2)));
+  test(
+      'catalogue uses only the chosen semantic model and isolates failures and resumable editions',
+      () async {
+    final first = await add(
+        'first.txt', utf8.encode('第一章 海边\n海上明月映在水面上。\n第二章 风铃\n夜雨中的风铃叮当作响。'));
+    final second = await add('second.txt', utf8.encode('第一章 云海\n春天的草地上有清风。'));
+    await upload(SemanticModel.bge);
+    await change('select', bge);
+    await change('build', bge, key: first);
+    await app.fts.semantics.idle;
+    Map book(String key) => (app.fts.catalog()['books'] as List)
+        .singleWhere((b) => b['bookKey'] == key);
+    expect(book(first)['keywords'], 'missing');
+    expect(book(first)['semantic'], 'current');
+    expect(book(second)['semantic'], 'missing');
+    await change('clear', bge,
+        key: first, code: 409, options: {'fileSha256': 'wrong-edition'});
+    await change('clear', e5,
+        key: first,
+        code: 409,
+        options: {'fileSha256': app.db.getBook(first)!.fileSha256!});
+    expect(book(first)['semantic'], 'current');
+    final sidecar = sqlite3.open('${app.db.dbPath}.semantic');
+    addTearDown(sidecar.dispose);
+    final id = sidecar
+        .select('SELECT id FROM editions WHERE book=?', [first]).single['id'];
+    sidecar.execute('DELETE FROM segments WHERE id=? AND n>=1', [id]);
+    sidecar.execute('UPDATE editions SET done=1 WHERE id=?', [id]);
+    expect(book(first)['semantic'], 'partial');
+    expect(book(first)['done'], 1);
+    expect(book(first)['total'], greaterThan(1));
+    expect(app.fts.semantics.pending(SemanticModel.bge).keys, contains(first));
+    await change('build', bge, key: first);
+    await app.fts.semantics.idle;
+    expect(book(first)['semantic'], 'current');
+    final old = app.db.getBook(second)!.fileSha256;
+    final broken = await app.blobStore.putBytes(utf8.encode('broken'),
+        kind: 'book', originalFileName: 'b.epub');
+    app.db.registerBlob(broken);
+    app.db.db.execute('UPDATE books SET file_sha256=? WHERE book_key=?',
+        [broken.sha256, second]);
+    await change('build', bge, key: second);
+    await app.fts.semantics.idle;
+    expect((await status(first))['failed'], 0);
+    expect((await status(first))['error'], isNull);
+    expect(book(first)['semantic'], 'current');
+    expect(book(second)['semantic'], 'failed');
+    final task = app.fts.catalog()['tasks'].single;
+    expect(task['kind'], bge);
+    expect(task['failures'].single['bookKey'], second);
+    expect(task['failures'].single['reason'], isNotEmpty);
+    expect(app.fts.semantics.pending(SemanticModel.bge), isEmpty);
+    app.db.setMeta('search_semantic_model', e5);
+    expect(book(first)['semantic'], 'missing');
+    expect(app.fts.catalog()['tasks'], isEmpty);
+    app.db.setMeta('search_semantic_model', bge);
+    expect(book(first)['semantic'], 'current');
+    expect(app.fts.catalog()['tasks'], hasLength(1));
+    app.db.db.execute('UPDATE books SET file_sha256=? WHERE book_key IN (?,?)',
+        [old, first, second]);
+    expect(book(first)['semantic'], 'stale');
+    expect(book(second)['semantic'], 'missing');
+    expect(app.fts.catalog()['tasks'], isEmpty);
+    expect(app.fts.getStatus()['indexedBooks'], 0);
+    await change('clear', bge,
+        key: first,
+        options: {'fileSha256': app.db.getBook(first)!.fileSha256!});
+    expect(book(first)['semantic'], 'missing');
+  }, skip: actual ? false : 'Requires the pinned BGE test files');
+
   test('daily semantic and combined builds process only pending editions',
       () async {
     final a = await add('first.txt', utf8.encode('第一章 春晓\n微风吹过校园里的桂花树。'));

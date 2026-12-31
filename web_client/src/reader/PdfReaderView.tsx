@@ -4,7 +4,7 @@ import { useThoughtActions } from './useThoughtActions';
 import { outbox } from '../api/client';
 import { useReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
-import { SemanticBookSearch } from '../components/SemanticIndex';
+import { SemanticBookSearch } from '../components/SemanticBookSearch';
 import { BookNotesPanel, useBookNotesView } from './BookNotesPanel';
 import { useReaderExit } from './readerReturn';
 import { useReaderOverlay, useSpeechBar } from './useReaderOverlay';
@@ -921,6 +921,8 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   if (display.fit === 'manual' || display.fit === 'fit-page') prefs.fit = display.fit;
   if (typeof display.zoom === 'number' && display.zoom >= 0.5 && display.zoom <= 3) prefs.zoom = display.zoom;
   const [requestedPanel, setSidePanel] = useState<PdfSidePanel>('none');
+  const [reviewOnOpen, setReviewOnOpen] = useState<number>();
+  const reviewPosition = useRef<number | null>(null);
   const chatPanel = useReaderChatLayout(requestedPanel === 'ai');
   const overlay = useReaderOverlay(requestedPanel, 721, chatPanel.layout === 'popup', closePanel);
   const { panel: sidePanel } = overlay;
@@ -961,6 +963,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   }, [highlightedCfi, loading]);
   const [thoughtAnchor, setThoughtAnchor] = useState<(ThoughtAnchor & { fromNotes?: boolean }) | null>(null);
   function closePanel() {
+    setReviewOnOpen(undefined);
     setSidePanel(requestedPanel === 'thought' && thoughtAnchor?.fromNotes ? 'notes' : 'none');
   }
   const [shareQuote, setShareQuote] = useState<PdfTextSelectionPopup | null>(null);
@@ -1216,7 +1219,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
             : 1);
         // A clamped or percentage-based fallback is not a new reading position.
         // Only a valid, explicit "continue reading" link may save on opening.
-        if (!validTarget) lastSavedPageRef.current = startPage;
+        const review = params.get('review') === '1' && validTarget;
+        if (!validTarget || review) lastSavedPageRef.current = startPage;
+        if (review) {
+          reviewPosition.current = startPage;
+          setReviewOnOpen(startPage);
+          setSidePanel('ocr');
+        }
         setCurrentPage(startPage);
         setPageInput(String(startPage));
         setLoading(false);
@@ -1299,6 +1308,10 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   useEffect(() => {
     if (numPages <= 0 || loading) return;
     if (!readablePage) return;
+    // Visiting a flagged page from settings must not replace the reading
+    // position. Resume normal progress updates after a real page change.
+    if (reviewOnOpen || currentPage === reviewPosition.current) return;
+    reviewPosition.current = null;
     lastReadable.current = currentPage;
     setReadingStarted(true);
     outbox.markPosition(bookKey, {
@@ -1312,7 +1325,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
       flushProgress(currentPage, numPages);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [currentPage, numPages, loading, readablePage, flushProgress]);
+  }, [currentPage, numPages, loading, readablePage, flushProgress, reviewOnOpen]);
 
   const recordActivity = useReadingClock(
     bookKey,
@@ -2077,6 +2090,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
           </footer>
           {renderSpeechBar && (
             <PdfTtsControl
+              bookKey={bookKey}
               closing={!showTts}
               key={speechStart ?? -1}
               backRef={ttsBack}
@@ -2198,7 +2212,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                 </div>
 
                 <div
-                  className={sidePanel === 'notes' ? 'flex min-h-0 flex-1 flex-col' :
+                  className={sidePanel === 'notes' || sidePanel === 'search' ? 'flex min-h-0 flex-1 flex-col' :
                     sidePanel === 'toc' ? 'flex min-h-0 flex-1 flex-col p-3' : 'flex-1 overflow-y-auto p-3'}
                 >
                   {sidePanel === 'display' && (
@@ -2342,6 +2356,8 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                       {corrections.data && pdfDoc ? (
                         <PdfOcr
                           key={JSON.stringify([bookKey, fileSha256])}
+                          reviewOnOpen={reviewOnOpen}
+                          onReviewClosed={() => setReviewOnOpen(undefined)}
                           doc={pdfDoc}
                           edits={edits}
                           readingViewport={viewportRef}
@@ -2417,119 +2433,100 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                   )}
 
                   {sidePanel === 'search' && (
-                    <div className="space-y-3">
-                      <SemanticBookSearch bookKey={bookKey} sha={book.fileSha256} open={(hit) => {
+                    <SemanticBookSearch
+                      bookKey={bookKey}
+                      sha={book.fileSha256}
+                      query={searchQuery}
+                      placeholder="输入页内关键词…"
+                      change={(text) => {
+                        searchAbortRef.current++;
+                        submittedQuery.current = '';
+                        refreshSearch.current = false;
+                        setSearching(false);
+                        setSearch(emptySearch);
+                        setSearchQuery(text);
+                      }}
+                      search={() => void runSearch()}
+                      matchCount={searchHits.length}
+                      disabled={corrections.isPending}
+                      open={(hit) => {
                         const page = extractPdfPageNumber(hit.locator, numPages);
-                          if (page) jumpToPage(page);
-                      }}>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void runSearch();
-                        }}
-                        className="flex gap-2"
-                      >
-                        <input
-                          value={searchQuery}
-                          onChange={(e) => {
-                            searchAbortRef.current++;
-                            submittedQuery.current = '';
-                            refreshSearch.current = false;
-                            setSearching(false);
-                            setSearch(emptySearch);
-                            setSearchQuery(e.target.value);
-                          }}
-                          placeholder="输入页内关键词…"
-                          className="min-w-0 flex-1 rounded-xl border px-3 py-1.5 text-[13.5px] outline-none"
-                          style={{
-                            backgroundColor: 'var(--anx-surface)',
-                            borderColor: 'var(--anx-outline-variant)',
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={corrections.isPending}
-                          className="rounded-xl px-3 py-1.5 text-[13px] font-medium"
-                          style={{
-                            backgroundColor: 'var(--anx-primary)',
-                            color: 'var(--anx-on-primary)',
-                          }}
-                        >
-                          搜索
-                        </button>
-                      </form>
-                      {searching && (
-                        <div className="text-[12px] opacity-70">
-                          正在搜索，已查 {scanned} / {numPages} 页…
-                        </div>
-                      )}
-                      {!searching && failed.length > 0 && (
-                        <div role="alert" className="space-y-2 break-words text-sm">
-                          <p>结果不完整，已查 {scanned} / {numPages} 页。第 {formatPages(failed)} 页读取失败。</p>
-                          <button
-                            type="button"
-                            className="rounded-lg border px-3 py-2"
-                            onClick={() => void runSearch(true)}
-                            disabled={corrections.isPending}
-                          >
-                            重试失败页
-                          </button>
-                        </div>
-                      )}
-                      {!searching && attempted > 0 && attempted < numPages && (
-                        <p className="text-xs">第 {attempted + 1}–{numPages} 页尚未搜索。</p>
-                      )}
-                      {!searching &&
-                        scanned === numPages &&
-                        numPages > 0 &&
-                        searchHits.length === 0 &&
-                        searchQuery.trim() && (
-                          <div className="py-6 text-center text-[13px] opacity-65">
-                            未找到匹配文字。扫描件可先用「识别与校正」。
+                        if (page) jumpToPage(page);
+                      }}
+                    >
+                      {(compact) => <>
+                        {searching && (
+                          <div className="text-[12px] opacity-70">
+                            正在搜索，已查 {scanned} / {numPages} 页…
                           </div>
                         )}
-                      {searchHits.length === 200 && (
-                        <p className="text-xs">显示前 200 处匹配，请缩小查找范围。</p>
-                      )}
-                      <div className="space-y-2">
-                        {searchHits.map((hit, idx) => (
-                          <button
-                            key={`${hit.pageNumber}-${hit.matchIndex}-${idx}`}
-                            type="button"
-                            onClick={() => setPreviewHit(hit)}
-                            className="block w-full rounded-xl border p-2.5 text-left text-[13px] hover:opacity-85"
-                            style={{
-                              backgroundColor: 'var(--anx-surface)',
-                              borderColor: 'var(--anx-outline-variant)',
+                        {!searching && failed.length > 0 && (
+                          <div role="alert" className="space-y-2 break-words text-sm">
+                            <p>结果不完整，已查 {scanned} / {numPages} 页。第 {formatPages(failed)} 页读取失败。</p>
+                            <button
+                              type="button"
+                              className="rounded-lg border px-3 py-2"
+                              onClick={() => void runSearch(true)}
+                              disabled={corrections.isPending}
+                            >
+                              重试失败页
+                            </button>
+                          </div>
+                        )}
+                        {!searching && attempted > 0 && attempted < numPages && (
+                          <p className="text-xs">第 {attempted + 1}–{numPages} 页尚未搜索。</p>
+                        )}
+                        {!searching &&
+                          scanned === numPages &&
+                          numPages > 0 &&
+                          searchHits.length === 0 &&
+                          searchQuery.trim() && (
+                            <div className="py-6 text-center text-[13px] opacity-65">
+                              未找到匹配文字。扫描件可先用「识别与校正」。
+                            </div>
+                          )}
+                        {searchHits.length === 200 && (
+                          <p className="text-xs">显示前 200 处匹配，请缩小查找范围。</p>
+                        )}
+                        <div className="space-y-2">
+                          {searchHits.slice(0, compact ? 2 : undefined).map((hit, idx) => (
+                            <button
+                              key={`${hit.pageNumber}-${hit.matchIndex}-${idx}`}
+                              type="button"
+                              onClick={() => setPreviewHit(hit)}
+                              className="block w-full rounded-xl border p-2.5 text-left text-[13px] hover:opacity-85"
+                              style={{
+                                backgroundColor: 'var(--anx-surface)',
+                                borderColor: 'var(--anx-outline-variant)',
+                              }}
+                            >
+                              <div
+                                className="mb-1 text-[11.5px] font-semibold"
+                                style={{ color: 'var(--anx-primary)' }}
+                              >
+                                第 {hit.pageNumber} 页
+                              </div>
+                              <div className="leading-relaxed opacity-90">{hit.snippet}</div>
+                            </button>
+                          ))}
+                        </div>
+                        {previewHit && (
+                          <SearchPreview
+                            title={`第 ${previewHit.pageNumber} 页`}
+                            onClose={() => setPreviewHit(undefined)}
+                            onRead={() => {
+                              setReflow(false);
+                              jumpToPage(previewHit.pageNumber, { page: previewHit.pageNumber,
+                                text: searchQuery.trim(), offset: previewHit.matchIndex });
                             }}
                           >
-                            <div
-                              className="mb-1 text-[11.5px] font-semibold"
-                              style={{ color: 'var(--anx-primary)' }}
-                            >
-                              第 {hit.pageNumber} 页
-                            </div>
-                            <div className="leading-relaxed opacity-90">{hit.snippet}</div>
-                          </button>
-                        ))}
-                      </div>
-                      {previewHit && (
-                        <SearchPreview
-                          title={`第 ${previewHit.pageNumber} 页`}
-                          onClose={() => setPreviewHit(undefined)}
-                          onRead={() => {
-                            setReflow(false);
-                            jumpToPage(previewHit.pageNumber, { page: previewHit.pageNumber,
-                              text: searchQuery.trim(), offset: previewHit.matchIndex });
-                          }}
-                        >
-                          {previewHit.snippet.slice(0, previewHit.snippetOffset)}
-                          <mark>{previewHit.snippet.slice(previewHit.snippetOffset, previewHit.snippetOffset + searchQuery.trim().length)}</mark>
-                          {previewHit.snippet.slice(previewHit.snippetOffset + searchQuery.trim().length)}
-                        </SearchPreview>
-                      )}
-                      </SemanticBookSearch>
-                    </div>
+                            {previewHit.snippet.slice(0, previewHit.snippetOffset)}
+                            <mark>{previewHit.snippet.slice(previewHit.snippetOffset, previewHit.snippetOffset + searchQuery.trim().length)}</mark>
+                            {previewHit.snippet.slice(previewHit.snippetOffset + searchQuery.trim().length)}
+                          </SearchPreview>
+                        )}
+                      </>}
+                    </SemanticBookSearch>
                   )}
 
                   {sidePanel === 'notes' && (

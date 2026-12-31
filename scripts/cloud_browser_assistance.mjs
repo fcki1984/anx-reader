@@ -508,10 +508,15 @@ try {
   await page.reload();
   await ai.waitFor();
   await wait(async () => (await page.getByText('已应用', { exact: true }).count()) > 0);
-  assert.equal(await view.count(), 0);
+  await view.waitFor();
+  await page.locator('summary[aria-label^="工具"]').first().click();
+  const visualization = page.getByLabel('交互展示', { exact: true });
+  assert(await visualization.isChecked());
+  await visualization.uncheck();
+  await view.waitFor({ state: 'detached' });
   assert.equal(hits.length, 9);
   console.log(
-    'PASS opted-out settings, per-turn grants, role proposal confirmed once, interactive view, no new calls or inherited grants on reload',
+    'PASS role proposal confirmed once, saved interaction permission survives reload, revoking hides the view without new calls',
   );
   await tab('设置');
   await button('AI 设置').click();
@@ -606,49 +611,34 @@ try {
   await note('thought', 'elsewhere', '论坛人工智能回复', { replyTo: rootPost.thoughtId, isAi: true });
   await page.locator('summary[aria-label="对话参数"]').click();
   await page.getByTestId('inbook-ai-scope-notes').click();
-  const question = async (count) => {
+  const tools = page.locator('summary[aria-label^="工具"]').first();
+  const consent = page.getByRole('checkbox', { name: '搜索笔记', exact: true });
+  const question = async (enabled) => {
+    const before = hits.length;
     await inside.fill('观察细节');
     await page.getByTestId('inbook-ai-send-btn').click();
-    await wait(() => hits.length >= count);
+    await wait(() => hits.length >= before + (enabled ? 2 : 1));
     await wait(async () => (await inside.isEnabled()) && (await inside.inputValue()) === '');
-    const req = JSON.stringify(hits.at(-1));
-    assert(req.includes('普通笔记'), req.slice(0, 320));
-    return req;
+    const turn = hits.slice(before);
+    assert.equal(turn.length, enabled ? 2 : 1);
+    assert.equal(!!turn[0].tools?.some((t) => t.function.name === 'search_notes'), enabled);
+    for (const text of ['普通笔记', '读者私密文字', '论坛人工智能回复']) {
+      assert(!JSON.stringify(turn[0]).includes(text), 'no lookup before a tool call');
+      assert.equal(JSON.stringify(turn.at(-1)).includes(text), enabled, text);
+    }
   };
-  const without = (req) => assert(!req.includes('读者私密文字') && !req.includes('论坛人工智能回复'));
-  const withDiscussion = (req) => assert(req.includes('读者私密文字') && req.includes('论坛人工智能回复'));
-  without(await question(12));
-  const consent = page.getByRole('checkbox', { name: /本轮也允许查本书想法/ });
-  await page.locator('summary[aria-label^="工具"]').first().click();
-  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
+  await question(false);
+  await tools.click();
   await consent.check();
-  const mineOnly = (req) => assert(req.includes('读者私密文字') && !req.includes('论坛人工智能回复'));
-  const aiConsent = page.getByRole('checkbox', { name: /本轮同时允许查 AI 回复/ });
-  mineOnly(await question(13));
-  await page.locator('summary[aria-label^="工具"]').first().click();
-  assert.equal(await consent.isChecked(), false);
-  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
-  await consent.check();
-  await aiConsent.check();
-  withDiscussion(await question(14));
-  await page.locator('summary[aria-label^="工具"]').first().click();
-  assert.equal(await consent.isChecked(), false);
-  without(await question(15));
-  await page.locator('summary[aria-label^="工具"]').first().click();
-  await page.getByRole('checkbox', { name: /允许模型自行查本书标注/ }).check();
-  without(await question(17));
-  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
-  await consent.check();
-  mineOnly(await question(19));
-  if (!await consent.isVisible()) await page.locator('summary[aria-label^="工具"]').first().click();
-  await consent.check();
-  await aiConsent.check();
-  withDiscussion(await question(21));
-  without(await question(23));
-  assert.equal(hits.length, 23);
-  console.log(
-    'PASS explicit grant for private discussions expires after one question in both direct and tool-driven searches',
-  );
+  await tools.click();
+  await question(true);
+  await question(true);
+  await tools.click();
+  assert(await consent.isChecked());
+  await consent.uncheck();
+  await tools.click();
+  await question(false);
+  console.log('PASS notes scope alone grants no access. One saved switch includes notes, thoughts and AI replies until disabled.');
   assert.deepEqual(errors, []);
   console.log(
     'PASS in-book turn in a separate thread, no opt-in model or inherited tool calls, no external traffic',

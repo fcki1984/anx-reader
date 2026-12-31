@@ -241,7 +241,7 @@ try {
     stagePassage({ ...stagedPassages()[0], bookKey: 'other', bookTitle: '另一本书', content: '不同的选文' });
   });
   await page.getByTitle('AI 对话', { exact: true }).click();
-  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+  if (!await button('添加引用').isVisible()) await page.locator('.anx-chat-add > summary').click();
   await button('添加引用').click();
   const picker = page.getByRole('dialog', { name: '添加引用' });
   const choose = (text) => picker.locator('label').filter({ hasText: text }).locator('input').check();
@@ -261,7 +261,7 @@ try {
   await picker.getByLabel(/固定在本会话/).check();
   await snap('picker');
   await button('确认 · 4').click();
-  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+  if (!await button('添加引用').isVisible()) await page.locator('.anx-chat-add > summary').click();
   await button('添加引用').click();
   await choose('不同的选文');
   assert.equal(await picker.getByLabel(/固定在本会话/).isChecked(), false);
@@ -286,7 +286,18 @@ try {
     assert(full.includes(piece), piece);
   assert.equal(full.split('> 【').length, 5);
   assert(!full.includes('不同的选文'));
-  assert.equal(hits[1].messages.at(-1).content, full);
+  // The model gets the current book and page after the exact saved question.
+  // This transient context must not enter the transcript or unbound turns.
+  const currentTurn = (index) => {
+    const [content, context, ...rest] = hits[index].messages.at(-1).content.split('\n\n【当前书籍】');
+    assert.equal(rest.length, 0);
+    assert.match(context, /^《sample》（作者：，当前进度：\d+%）/);
+    return { content, context };
+  };
+  assert.equal(currentTurn(1).content, full);
+  assert.match(currentTurn(1).context, /【当前章节正文（第 2 页）】\n海上明月海上明月\n中文检索第三节$/);
+  assert(!full.includes('【当前章节正文'));
+  assert(!full.includes('【当前书籍】'));
   await snap('inbook');
   console.log(
     'PASS PDF selection offset 4..8, preview, manual multi-select across four tabs and references-only turn',
@@ -311,7 +322,7 @@ try {
     });
   await button('引用选中文字').click();
   await button('移除引用').click();
-  if (!await button('添加引用').isVisible()) await page.locator('summary[aria-label="添加引用、附图或关联书籍"]').click();
+  if (!await button('添加引用').isVisible()) await page.locator('.anx-chat-add > summary').click();
   await button('添加引用').click();
   await button('会话').click();
   await picker.getByText('已固定到本会话').first().waitFor();
@@ -320,7 +331,8 @@ try {
   const send = page.getByTestId('ai-chat-send-btn');
   await send.click();
   await page.locator('[data-chat-answer]').getByText('合成答复第3次', { exact: true }).waitFor();
-  assert.equal(hits[2].messages.at(-1).content, '下一轮');
+  assert.equal(currentTurn(2).content, '下一轮');
+  assert(!currentTurn(2).context.includes('【当前章节正文'));
   await page.locator('summary[aria-label="会话菜单"]').click();
   await button('压缩上下文').click();
   await button('立即压缩').click();
@@ -332,7 +344,7 @@ try {
   await send.click();
   await page.locator('[data-chat-answer]').getByText('合成答复第5次', { exact: true }).waitFor();
   await snap('compressed');
-  const prompt = hits[4].messages.at(-1).content;
+  const prompt = currentTurn(4).content;
   assert(prompt.includes('跨页的个人想法') && prompt.endsWith('摘要后追问'));
   const native = (await read('sync/ai-history')).conversations.find((s) => s.id === saved.id);
   assert.equal(native.messages[0].content.content, full);

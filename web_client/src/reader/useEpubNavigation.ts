@@ -73,8 +73,10 @@ export function useEpubNavigation(options: {
     const current = ui.current;
     const edge = epubEdge(position);
     const indicator = pointer.current;
-    if (current.blocked) return clearEdge();
-    if (indicator && edge && !current.word && !current.dismiss && !current.dismissSelection) {
+    if (current.blocked || position.touch || document.querySelector('dialog[open]')) return clearEdge();
+    const previous = (edge?.side === 'left') !== current.rtl;
+    const unavailable = previous ? position.atStart : position.atEnd;
+    if (indicator && edge && !unavailable && !current.word && !current.dismiss && !current.dismissSelection) {
       indicator.dataset.side = edge.side;
       indicator.style.width = edge.size + 'px';
       indicator.style.setProperty('--reader-pointer-y', position.y + 'px');
@@ -83,6 +85,7 @@ export function useEpubNavigation(options: {
     else current.chrome.leave();
   }, [clearEdge]);
   const onClick = useCallback((position?: EpubPointer) => {
+    if (position?.touch) clearEdge();
     const current = ui.current;
     if (current.blocked || document.querySelector('dialog[open]')) return;
     if (current.word) return clearWord();
@@ -92,7 +95,7 @@ export function useEpubNavigation(options: {
     if (edge) turn((edge.side === 'left') !== current.rtl ? 'prev' : 'next');
     else if (position?.touch && position.y <= 44) current.chrome.show();
     else if (position?.touch && !current.locked) current.chrome.hide();
-  }, [clearWord, turn]);
+  }, [clearEdge, clearWord, turn]);
   const onReaderWheel = useCallback((sample: PageWheel) => {
     const current = ui.current;
     const direction = wheel(sample);

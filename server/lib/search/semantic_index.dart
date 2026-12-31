@@ -12,6 +12,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../db/cloud_database.dart';
 import '../storage/blob_store.dart';
+import 'index_task.dart';
 import 'local_semantic.dart';
 import 'semantic_model.dart';
 
@@ -28,6 +29,8 @@ typedef _Source = ({
   String path,
   String revision
 });
+typedef SemanticBookState = ({String state, int done, int total});
+
 typedef SemanticHit = ({
   String id,
   int n,
@@ -57,7 +60,9 @@ class SemanticIndex {
   bool _closed = false;
   int _epoch = 0;
   bool _pause = false;
-  int _failed = 0;
+  IndexTask? _lastTask;
+  IndexTask taskFor(SemanticModel model) =>
+      _lastTask?.kind == model.key ? _lastTask! : IndexTask(db, model.key);
   String? _error, _current;
   LocalSemantic? _encoder;
   Future<void>? _task;
@@ -68,7 +73,7 @@ class SemanticIndex {
   }
 
   bool get paused => _pause;
-  bool get hasErrors => _error != null || _failed > 0;
+  bool get hasErrors => _error != null || (_lastTask?.failed ?? 0) > 0;
   bool get running => _task != null;
   Future<void> get idle => _task ?? Future.value();
 
@@ -85,6 +90,10 @@ class SemanticIndex {
         model TEXT NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL,
         UNIQUE(book,model)
       );
+      CREATE TABLE IF NOT EXISTS extraction_issues (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, book TEXT NOT NULL,
+        model TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(book,model)
+      );
       CREATE TABLE IF NOT EXISTS segments (
         id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         n INTEGER NOT NULL, chapter TEXT NOT NULL, locator TEXT NOT NULL,
@@ -93,6 +102,7 @@ class SemanticIndex {
       ) WITHOUT ROWID;
     ''');
     c.execute('DELETE FROM editions WHERE scope<>?', [_scope]);
+    c.execute('DELETE FROM extraction_issues WHERE scope<>?', [_scope]);
     _opened = true;
     return c;
   }
@@ -123,7 +133,7 @@ class SemanticIndex {
   List<_Source> _sources(String? book) => [
         for (final r in db.db.select('''
       SELECT b.book_key,b.title,b.file_sha256,lower(b.format) AS format,
-             bl.rel_path,CASE WHEN lower(b.format)='pdf' AND s.limited=0
+             bl.rel_path,CASE WHEN lower(b.format)='pdf' AND s.limited=0 AND s.passage_count>0
                THEN s.revision END AS revision FROM books b
       JOIN blobs bl ON bl.sha256=b.file_sha256
       LEFT JOIN fts_current s ON s.book_key=b.book_key
@@ -158,17 +168,63 @@ class SemanticIndex {
     };
   }
 
-  // Always recheck the published edition when building. An empty or
-  // truncated PDF is not ready to embed until the reader changes its text.
+  // The settings catalogue, model statistics and scheduler all compare the
+  // same edition key. A partial batch is reusable only for that edition.
+  ({Map<String, SemanticBookState> books, int stored}) _stats(
+      SemanticModel model, List<_Source> sources, String? book) {
+    final books = {
+      for (final s in sources) s.book: (state: 'missing', done: 0, total: 0)
+    };
+    var stored = 0;
+    if (_opened || File(_path).existsSync()) {
+      final valid = {
+        for (final s in sources)
+          if (_valid(s)) s.book: _id(s, model)
+      };
+      final where = "WHERE model=? ${book == null ? '' : 'AND book=?'}";
+      final args = [model.key, if (book != null) book];
+      for (final r in _cache.select(
+          'SELECT id,book,done,total FROM editions $where', args)) {
+        final key = r['book'] as String;
+        final done = r['done'] as int, total = r['total'] as int;
+        stored += done;
+        if (!books.containsKey(key)) continue;
+        books[key] = valid[key] != r['id']
+            ? (state: 'stale', done: 0, total: 0)
+            : (
+                state: done == total && total > 0 ? 'current' : 'partial',
+                done: done,
+                total: total
+              );
+      }
+      for (final r in _cache.select(
+          'SELECT id,book,state FROM extraction_issues $where', args)) {
+        final key = r['book'] as String;
+        if (valid[key] != r['id'] || books[key]?.state == 'current') continue;
+        books[key] = (state: r['state'] as String, done: 0, total: 0);
+      }
+    }
+    return (books: books, stored: stored);
+  }
+
+  Map<String, SemanticBookState> bookStates(SemanticModel model,
+          [String? book]) =>
+      _stats(model, _sources(book), book).books;
+
+  // Empty or truncated PDFs need a change of text. Re-reading them on each
+  // scheduled run would not make their vectors usable.
   Map<String, String> pending(SemanticModel model) {
-    final ready = _ready(model, null);
+    final sources = _sources(null);
+    final states = _stats(model, sources, null).books;
     final empty = db.db.select('''
       SELECT b.book_key FROM books b JOIN fts_current s ON s.book_key=b.book_key
       WHERE lower(b.format)='pdf' AND (s.passage_count=0 OR s.limited!=0)
     ''').map((r) => r['book_key']).toSet();
     return {
-      for (final s in _sources(null))
-        if (!empty.contains(s.book) && !ready.containsKey(_id(s, model)))
+      for (final s in sources)
+        if (!empty.contains(s.book) &&
+            const {'missing', 'stale', 'partial'}
+                .contains(states[s.book]?.state))
           s.book: s.sha
     };
   }
@@ -186,6 +242,7 @@ class SemanticIndex {
     if (_closed || !_opened && !File(_path).existsSync()) return;
     try {
       _cache.execute('DELETE FROM editions WHERE book=?', [book]);
+      _cache.execute('DELETE FROM extraction_issues WHERE book=?', [book]);
     } on SqliteException {
       // The auxiliary cache must never block library or keyword updates.
     }
@@ -210,29 +267,9 @@ class SemanticIndex {
     final model = selected;
     final items = <Map<String, Object>>[];
     for (final m in SemanticModel.values) {
-      var done = 0, total = 0, complete = 0, stored = 0;
-      final states = {for (final s in sources) s.book: 'missing'};
-      if (_opened || File(_path).existsSync()) {
-        final valid = {
-          for (final s in sources)
-            if (_valid(s)) _id(s, m)
-        };
-        for (final r in _cache.select(
-            "SELECT id,book,done,total FROM editions WHERE model=? ${book == null ? '' : 'AND book=?'}",
-            [m.key, if (book != null) book])) {
-          stored += r['done'] as int;
-          final id = r['book'] as String;
-          if (!valid.contains(r['id'])) {
-            if (states.containsKey(id)) states[id] = 'stale';
-            continue;
-          }
-          states[id] =
-              r['done'] == r['total'] && r['total'] > 0 ? 'current' : 'partial';
-          done += r['done'] as int;
-          total += r['total'] as int;
-          if (r['done'] == r['total'] && r['total'] > 0) complete++;
-        }
-      }
+      final stats = _stats(m, sources, book);
+      final states = stats.books.values;
+      int count(String state) => states.where((s) => s.state == state).length;
       items.add({
         'key': m.key,
         'id': m.name,
@@ -246,13 +283,13 @@ class SemanticIndex {
         'downloading': files.downloading == m,
         'downloaded': files.downloaded(m),
         if (files.errors[m] case final message?) 'downloadError': message,
-        'readyBooks': complete,
-        'staleBooks': states.values.where((v) => v == 'stale').length,
-        'unindexedBooks': states.values.where((v) => v == 'missing').length,
-        'partialBooks': states.values.where((v) => v == 'partial').length,
-        'done': done,
-        'total': total,
-        'stored': stored
+        'readyBooks': count('current'),
+        'staleBooks': count('stale'),
+        'unindexedBooks': count('missing'),
+        'partialBooks': count('partial'),
+        'done': states.fold<int>(0, (n, s) => n + s.done),
+        'total': states.fold<int>(0, (n, s) => n + s.total),
+        'stored': stats.stored
       });
     }
     return {
@@ -263,9 +300,9 @@ class SemanticIndex {
       'batchSize': batchSize,
       'running': running,
       'paused': _pause,
-      'failed': _failed,
-      'current': _current,
-      'error': _error
+      'failed': book == null ? _lastTask?.failed ?? 0 : 0,
+      'current': book == null ? _current : null,
+      'error': book == null ? _error : null
     };
   }
 
@@ -334,10 +371,13 @@ class SemanticIndex {
     if (action == 'clear' && m != null) {
       if (running) throw const SemanticUnavailable('请先暂停建索引。');
       _epoch++;
-      if (_opened || File(_path).existsSync())
-        _cache.execute(
-            "DELETE FROM editions WHERE model=? ${book == null ? '' : 'AND book=?'}",
-            [m.key, if (book != null) book]);
+      if (_opened || File(_path).existsSync()) {
+        for (final table in const ['editions', 'extraction_issues']) {
+          _cache.execute(
+              "DELETE FROM $table WHERE model=? ${book == null ? '' : 'AND book=?'}",
+              [m.key, if (book != null) book]);
+        }
+      }
       _reset();
       return;
     }
@@ -369,7 +409,10 @@ class SemanticIndex {
       throw const SemanticUnavailable('未找到可建索引的 EPUB 或 PDF 原件。');
     _epoch++;
     _reset();
-    _task = _build(m, sources, action == 'rebuild').catchError((Object error) {
+    _lastTask = IndexTask(db, m.key)..start();
+    _task = _build(m, sources, action == 'rebuild')
+        .whenComplete(_lastTask!.finish)
+        .catchError((Object error) {
       _error = '建索引中断，请检查模型和剩余空间后继续。';
     }).whenComplete(() {
       _current = null;
@@ -379,7 +422,7 @@ class SemanticIndex {
 
   void _reset() {
     _error = null;
-    _failed = 0;
+    _lastTask = null;
     _pause = false;
   }
 
@@ -389,15 +432,36 @@ class SemanticIndex {
     for (final original in sources) {
       if (_closed || _pause) return;
       _current = original.title;
+      var encoding = false;
+      void fail(String reason, {String? state}) {
+        _lastTask!.fail(original.book, original.sha, reason);
+        // Keep the reason for an unreadable EPUB across restarts without
+        // throwing away any completed edition or interrupted vector batch.
+        if (state != null && original.format == 'epub' && _same(original)) {
+          _cache.execute(
+              'INSERT OR REPLACE INTO extraction_issues(id,scope,book,model,state) VALUES(?,?,?,?,?)',
+              [_id(original, model), _scope, original.book, model.key, state]);
+        }
+      }
+
       try {
-        if (original.format == 'pdf') await prepareBook(original.book);
+        if (!_same(original)) {
+          fail('原件或页文字已变化，请刷新后重试。');
+          continue;
+        }
+        if (original.format == 'pdf' && !_valid(original)) {
+          await prepareBook(original.book);
+        }
         if (_closed || _pause) return;
         final source = _sources(original.book).firstOrNull;
         if (source == null ||
             source.sha != original.sha ||
-            source.format != original.format ||
-            !_valid(source)) {
-          _failed++;
+            source.format != original.format) {
+          fail('原件已变化，请刷新后重试。');
+          continue;
+        }
+        if (!_valid(source)) {
+          fail('PDF 缺少完整的可用正文，请检查关键词索引和页文字。');
           continue;
         }
         final id = _id(source, model);
@@ -408,10 +472,17 @@ class SemanticIndex {
             ? await extractEpub(source.path, bounded: true)
             : _pdf(source.book);
         if (_closed || _pause) return;
-        if (chunks.isEmpty || !_same(source)) {
-          _failed++;
+        if (!_same(source)) {
+          fail('提取期间原件或页文字已变化，请刷新后重试。');
           continue;
         }
+        if (chunks.isEmpty) {
+          fail('没有提取到可用正文。', state: 'empty');
+          continue;
+        }
+        _cache.execute('DELETE FROM extraction_issues WHERE book=? AND model=?',
+            [source.book, model.key]);
+        encoding = true;
         var offset = !force && old != null && old['total'] == chunks.length
             ? old['done'] as int
             : 0;
@@ -428,7 +499,7 @@ class SemanticIndex {
               .encode([for (final p in batch) p.text]);
           if (_closed) return;
           if (!_same(source)) {
-            _failed++;
+            fail('编码期间原件或页文字已变化，请刷新后重试。');
             break;
           }
           _cache.execute('BEGIN IMMEDIATE');
@@ -445,10 +516,19 @@ class SemanticIndex {
             rethrow;
           }
         }
-      } on FormatException {
-        _failed++;
+      } on FormatException catch (error) {
+        if (encoding) {
+          fail('模型返回的向量无效，请检查模型后继续。');
+        } else if (error.message.contains('too large')) {
+          fail('超出本地语义提取上限。', state: 'limited');
+        } else {
+          fail('无法解析原件，请检查文件是否完整。', state: 'failed');
+        }
       } on FileSystemException {
-        _failed++;
+        fail('无法读取原件或模型文件，请检查文件和权限。', state: encoding ? null : 'failed');
+      } catch (_) {
+        fail(encoding ? '编码中断，请检查模型和剩余空间后继续。' : '提取失败，请核对原件。');
+        rethrow;
       }
     }
   }

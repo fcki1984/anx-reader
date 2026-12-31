@@ -1,7 +1,5 @@
 import { useState } from 'react';
 import { useNativeHost } from '../nativeHost';
-import { toolName } from './ReadingTools';
-import { skillLabel } from './SkillChoices';
 import { ReadingProposals } from './ReadingProposals';
 import { ReadingVisualization } from './ReadingVisualization';
 import { libraryStorageKey, libraryUrl, requestJson } from '../api/client';
@@ -9,7 +7,7 @@ import { requireScene, sceneOff, useSceneEnabled } from '../api/scenePermissions
 import { useQueryClient } from '@tanstack/react-query';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { chatTags } from './SessionManagement';
-import type { AiChatMessage, AiSession, CloudServicesConfig, ToolReceipt } from '../api/types';
+import type { AiChatMessage, AiSession, CloudServicesConfig } from '../api/types';
 
 export function BranchPicker({
   session,
@@ -161,55 +159,13 @@ export function TurnResults({
   );
 }
 
-function toolSummary(s: ToolReceipt) {
-  const total = s.total ?? s.totalEntries;
-  const shortened = s.skippedOrShortened ?? s.shortened;
-  return [
-    s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),
-    s.name === 'discover_tools' && !!s.added?.length && '已找到 ' + s.added.map(toolName).join('、'),
-    s.expression && s.result != null && s.expression + ' = ' + s.result,
-    s.returned != null && (s.offset != null && s.returned > 0
-      ? '第 ' + (s.offset + 1) + '–' + (s.offset + s.returned) + ' 条'
-      : '返回 ' + s.returned + ' 条'),
-    total != null && '共 ' + total + ' 条',
-    s.covered != null && '本轮已覆盖 ' + s.covered + ' 条',
-    !!shortened && '省略或截短 ' + shortened + ' 条',
-    (s.complete === false || s.hasMore) && '仅部分结果',
-    s.thoughtsDenied && '未获准读取想法',
-    s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页' + (s.originalPage ? ' · 本轮已附原图' : ''),
-    s.characters != null && '读取 ' + s.characters + ' 字',
-    s.truncated && '已截短',
-    s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',
-  ].filter(Boolean).join(' · ');
-}
+export { ToolSteps } from './ToolSteps';
 
-export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boolean }) {
-  if (!steps?.length) return null;
-  return (
-    <details aria-label="工具过程" className="my-1 whitespace-normal text-xs leading-relaxed">
-      <summary className="cursor-pointer py-1 text-[var(--anx-primary)]">
-        工具过程 · {steps.length} 步{live && ' · ' + toolName(steps.at(-1)!.name)}
-      </summary>
-      <ol className="ml-5 list-decimal space-y-1">
-        {steps.map((step, index) => (
-          <li key={index} className="[overflow-wrap:anywhere]">
-            {toolName(step.name)} · {step.status === 'success' ? '已完成' :
-              step.status === 'failed' ? '失败' : step.status === 'pending' && live ? '进行中' : '未确认完成'}
-            {toolSummary(step) && <div className="opacity-80">{toolSummary(step)}</div>}
-          </li>
-        ))}
-      </ol>
-      <p className="mt-1 opacity-70">只显示执行摘要。提议是否已应用，请查看确认记录。</p>
-    </details>
-  );
-}
-
-export function MessageExtras({ message: m, live, imagePreview }: {
-  message: AiChatMessage; live?: boolean; imagePreview?: string;
+export function MessageExtras({ message: m, imagePreview }: {
+  message: AiChatMessage; imagePreview?: string;
 }) {
   return (
     <>
-      {m.role === 'assistant' && <ToolSteps steps={m.toolSteps} live={live} />}
       {imagePreview ? (
         <Attachment key={m.id} src={imagePreview} draft />
       ) : m.images?.map((ref) => {

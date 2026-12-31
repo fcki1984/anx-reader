@@ -154,6 +154,7 @@ class IndexSchedule {
       final report = await fts.reindexLibrary();
       last['keywords'] = report['booksWithText'];
       if (report['indexError'] == true ||
+          (report['incompleteBooks'] ?? 0) > 0 ||
           report['booksProcessed'] != report['booksWithText'] ||
           (report['pendingBooks'] ?? 0) > 0) last['keywordError'] = true;
     }

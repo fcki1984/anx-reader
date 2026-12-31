@@ -15,7 +15,10 @@ const dev = await createServer({
   root: resolve('web_client'),
   cacheDir: join(root, 'vite'),
   logLevel: 'error',
-  optimizeDeps: { entries: ['src/components/SpeechSettings.tsx'], include: ['react-dom/client'] },
+  optimizeDeps: {
+    entries: ['src/components/SpeechSettings.tsx', 'src/reader/EpubSelectionMenu.tsx', 'src/reader/PdfSelectionMenu.tsx'],
+    include: ['react-dom/client'],
+  },
   server: { host: '127.0.0.1', port: 0, watch: null, hmr: false, ws: false },
   plugins: [
     {
@@ -42,6 +45,10 @@ import {createElement as h} from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SpeechSettings } from '/src/components/SpeechSettings.tsx';
 import { TtsControlBar } from '/src/reader/TtsControlBar.tsx';
+import { PdfTtsControl } from '/src/reader/PdfTtsControl.tsx';
+import { EpubSelectionMenu } from '/src/reader/EpubSelectionMenu.tsx';
+import { PdfSelectionMenu } from '/src/reader/PdfSelectionMenu.tsx';
+import { encodePdfSelectionAnchor } from '/src/reader/locators.ts';
 import '/src/index.css';
 const root=createRoot(document.getElementById('root'));
 const query=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}});
@@ -65,6 +72,36 @@ window.show=(mode)=>{
     mode==='away'?null:h(SpeechSettings,{key:mode,initial:mode==='browser'?service:{...service,engine:mode,voice:'manual',baseUrl:location.origin+'/synthetic'},
       busy:false,save:async config=>{saves.push(config)}});
   root.render(h(QueryClientProvider,{client:query},content));
+};
+const AudioBase=window.Audio;
+window.showSelection=pdf=>{
+  window.locations=[];
+  window.media=[];
+  window.Audio=function(...args){
+    const player=new AudioBase(...args);
+    media.push(player);
+    return player;
+  };
+  window.voices=[];
+  query.setQueryData(['servicesConfig'], {revision:7,tts:{
+    engine:'openai',model:'test',speed:1,voice:'saved',baseUrl:'https://speech.invalid/v1'
+  }});
+  const noop=()=>{};
+  const entry={text:'选文。',cfi:encodePdfSelectionAnchor({startPage:1,startOffset:1,endOffset:4}),
+    pageNumber:1,x:180,y:340,bottom:.45,contextText:'不要发送上下文'};
+  const common={bookKey:'id', close:noop,backRef:null,mark:noop,share:noop,stage:noop,thought:noop,
+    ask:noop,marks:{values:{},markType:'underline',color:'143556',error:'',rememberColor:noop,setMarkType:noop}};
+  const menu=pdf?h(PdfSelectionMenu,{...common,selection:{...entry,bottom:360},allowCopy:true,narrate:noop}):
+    h(EpubSelectionMenu,{...common,original:entry,bridge:null,rules:async()=>[]});
+  const bar=pdf?h(PdfTtsControl,{bookKey:'id',page:1,total:1,goToPage:()=>locations.push('page'),onClose:noop,
+    onHighlight:r=>locations.push(r),readPage:async()=>({text:'首句。次句。',native:true})}):
+    h(TtsControlBar,{bookKey:'id',onClose:noop,bridge:{ttsHere:async()=>{locations.push('here');return '首句。'},
+      ttsNext:async()=>{locations.push('next');return '次句。'},ttsPrev:async()=>'',ttsStop:async()=>locations.push('stop')}});
+  window.selectText=selected=>root.render(h(QueryClientProvider,{client:query},
+    h('div',{className:'relative h-dvh'+(pdf?' anx-pdf-book':'')},
+      h('div',{className:'relative h-full overflow-hidden',style:pdf?{}:{containerType:'inline-size'},
+        onClick:e=>{if(e.target===e.currentTarget) window.selectText(false);}},selected?menu:null),bar)));
+  window.selectText(false);
 };
 window.show('browser');
 </script></body></html>`,
@@ -104,6 +141,9 @@ try {
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
   wav.writeUInt32LE(wav.length - 44, 40);
+  const longWav = Buffer.concat([wav, Buffer.alloc(16000 * 5)]);
+  longWav.writeUInt32LE(longWav.length - 8, 4);
+  longWav.writeUInt32LE(longWav.length - 44, 40);
   page.on('pageerror', (e) => {
     errors.push(e.message);
     console.log(String(e));
@@ -117,10 +157,20 @@ try {
     }
     if (!u.pathname.startsWith('/api/')) return route.continue();
     if (u.pathname === '/api/tts/synthesize') {
-      synth.push(req.postDataJSON());
+      const body = req.postDataJSON();
+      synth.push(body);
+      if (body.target.engine === 'openai' && req.headers()['x-anx-services-version'] !== '7')
+        errors.push('missing service revision');
       if (testFailure) return route.fulfill({ status: 502, json: { message: '模拟服务不可用' } });
-      return route.fulfill({ contentType: 'audio/wav', body: wav });
+      return route.fulfill({ contentType: 'audio/wav', body: body.text.endsWith('。') && body.target.engine === 'openai' ? longWav : wav });
     }
+    if (u.pathname === '/api/preferences/values/translation') return route.fulfill({ json: { values: {}, conflicts: [] } });
+    if (u.pathname === '/api/translate/profile') return route.fulfill({ json: {
+      provider: 'custom', scope: 'bound', host: 'translator.invalid', model: '',
+      sourceLang: 'zh-CN', targetLang: 'en', independent: true,
+    } });
+    if (u.pathname === '/api/translate') return route.fulfill({ json: { translation: 'Sample translation.' } });
+    if (u.pathname === '/api/reading-data/replacements') return route.fulfill({ json: { items: [] } });
     if (!u.pathname.endsWith('/narration')) {
       errors.push(u.pathname);
       return route.abort();
@@ -246,6 +296,63 @@ try {
   assert.equal(await page.evaluate(() => saves.at(-1).voice), 'custom-voice');
   assert.equal(synth.length, 1);
   console.log('PASS offline examples and manual IDs, preview body and rate, no automatic requests');
+  // A mid-page range on a small screen used to put the audition buttons
+  // under the floating voice controls. Exercise real hit testing here.
+  for (const pdf of [false, true]) {
+    const start = synth.length;
+    await page.evaluate(pdf => window.showSelection(pdf), pdf);
+    const voice = page.getByTestId('tts-control-bar').getByLabel('在线音色', { exact: true });
+    await voice.fill('only-this-book');
+    assert.equal(await voice.inputValue(), 'only-this-book');
+    const play = page.getByTestId('tts-play-btn');
+    const active = count => page.waitForFunction(count =>
+      media.length === count && media.at(-1).currentTime > 0 && media.filter(a => !a.paused).length === 1, count);
+    if (!testFailure) {
+      await play.click();
+      await active(1);
+      if (pdf) await page.waitForFunction(() => media[0].currentTime > .1);
+    }
+    const beforeOpening = synth.length;
+    await page.evaluate(() => window.selectText(true));
+    await page.getByTitle('翻译', { exact: true }).click();
+    await page.getByTitle('试听译文').waitFor();
+    assert.equal(synth.length, beforeOpening);
+    if (!testFailure) {
+      await page.getByTitle('试听原文').click();
+      await active(2);
+      assert.equal(await play.textContent(), '继续');
+    }
+    const before = synth.length;
+    await page.getByTitle('试听译文').click();
+    if (testFailure) {
+      await page.getByText('模拟服务不可用', { exact: false }).waitFor();
+      assert.equal(await page.getByRole('link', { name: '朗读设置' }).getAttribute('href'), '/settings?section=narration');
+      assert.equal(await page.evaluate(() => media.length), 0);
+    } else {
+      await page.waitForFunction(() => media.length === 3 && media.at(-1).ended);
+      assert.equal(await play.textContent(), '继续');
+      const positions = await page.evaluate(() => locations);
+      assert.equal(positions.length, 1);
+      await page.getByTitle('关闭结果').click();
+      await page.mouse.click(100, 100);
+      await page.getByTitle('翻译', { exact: true }).waitFor({ state: 'detached' });
+      await play.click();
+      await active(4);
+      assert.deepEqual(await page.evaluate(() => locations), positions);
+      assert.equal(await page.getByTestId('tts-current-sentence').textContent(), '首句。');
+      assert.equal(synth.slice(start).filter(p => p.text === '首句。').length, 1);
+      assert.equal(synth.slice(start).filter(p => p.text === '选文。').length, 1);
+    }
+    assert.equal(synth.length, before + 1);
+    assert.equal(synth.at(-1).text, 'Sample translation.');
+    assert(synth.slice(start).every(p => p.voice === 'only-this-book' && p.speed === 1.3 &&
+      p.target.engine === 'openai' && !p.text.includes('上下文')), JSON.stringify(synth.slice(start)));
+    await show('away');
+    await page.getByTestId('tts-control-bar').waitFor({ state: 'detached' });
+    console.log(pdf ? 'PDF' : 'EPUB', testFailure
+      ? 'PASS selected text failure stays visible with settings link and no fallback'
+      : 'PASS explicit selection playback, interrupted audio, original cursor, manual cache replay');
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

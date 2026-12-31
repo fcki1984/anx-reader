@@ -1,6 +1,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { AppShell } from '../components/AppShell';
+import { api } from '../api/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CloudBook, CloudGroup } from '../api/types';
@@ -97,6 +99,7 @@ const cleanups: (() => void)[] = [];
 afterEach(async () => {
   await act(async () => { while (cleanups.length) cleanups.pop()!(); });
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function render(element: React.ReactNode, items = books, groups = folders) {
@@ -109,6 +112,7 @@ async function render(element: React.ReactNode, items = books, groups = folders)
   const app = createRoot(host);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(['books', { showTrash: false }], { books: items });
+  client.setQueryData(['books', { showTrash: true }], { books: [{ ...book('已删除'), isDeleted: true }] });
   client.setQueryData(['groups'], { groups });
   client.setQueryData(['tags'], { tags: [] });
   cleanups.push(() => { app.unmount(); client.clear(); });
@@ -178,4 +182,99 @@ it('warns about both shelves only when renaming or dissolving a shared folder', 
     await click('解散文件夹');
     expect(confirm.mock.calls.at(-1)![0].includes('书籍和漫画')).toBe(owner === 'mixed');
   }
+});
+
+it('continues a shelf filter into explicit library searches and restores it after closing or reading', async () => {
+  const versions = books.map(b => ({ ...b, author: b.bookKey === 'B' ? '江岸' : '海边' }));
+  const semantic = vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', models: [], books: 3, running: false, paused: false, failed: 0,
+  });
+  const library = vi.spyOn(api, 'searchLibrary').mockImplementation(async ({ q }) => ({
+    query: q, scope: 'all', count: 1,
+    hits: [{
+      entityType: 'book', entityKey: 'D', bookKey: 'D', title: '另一架的书', fileSha256: 'v1',
+      format: 'epub', chapter: '', locator: '', snippet: { pre: '', match: q, post: '' },
+      sectionIndex: 0, sectionTotal: 1, rank: 0,
+    }],
+    status: { indexedBooks: 3, totalBooks: 3, totalPassages: 30, lastIndexedAtMs: 1, indexError: true },
+  }));
+  function Read() {
+    const { state } = useLocation();
+    const navigate = useNavigate();
+    return <button onClick={() => navigate(-1)}>{state.shelfPage ? '从阅读返回' : '未保存书架'}</button>;
+  }
+  const { host, click } = await render(
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route path="/" element={<BookshelfPage />} />
+        <Route path="/settings" element={<p>设置页</p>} />
+      </Route>
+      <Route path="/read/:key" element={<Read />} />
+    </Routes>, versions,
+  );
+  document.body.append(host);
+  cleanups.push(() => host.remove());
+  const filter = () => host.querySelector<HTMLInputElement>('input[type=search]')!;
+  const modal = () => host.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const type = (input: HTMLInputElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const press = async (target: EventTarget, key: string, init?: KeyboardEventInit) => {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...init }));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  expect(host.querySelector('nav [data-testid="global-search-btn"]')).toBeNull();
+  expect(host.querySelectorAll('[data-testid="global-search-btn"]')).toHaveLength(1);
+  await act(async () => host.querySelector<HTMLElement>('[data-folder="BookOnly"]')!.click());
+  await click('书架管理');
+  await type(filter(), '江岸');
+  expect(host.querySelectorAll('[data-book]')).toHaveLength(1);
+  expect(host.querySelector('[data-book="B"]')).not.toBeNull();
+  await press(filter(), 'Enter', { isComposing: true });
+  expect(semantic).not.toHaveBeenCalled();
+  expect(library).not.toHaveBeenCalled();
+  const shelf = host.querySelector<HTMLElement>('main > .overflow-y-auto')!;
+  shelf.scrollTop = 137;
+  await press(filter(), 'Enter');
+  expect(library).toHaveBeenCalledTimes(1);
+  expect(library.mock.calls[0][0]).toMatchObject({ q: '江岸', scope: 'all' });
+  expect(modal().querySelector('input')?.value).toBe('江岸');
+  expect(host.querySelectorAll('input')).toHaveLength(1);
+  expect(modal().querySelector('a')).toBeNull();
+  await type(modal().querySelector('input')!, '仅全库使用');
+  await act(async () => modal().dispatchEvent(new Event('cancel', { cancelable: true })));
+  expect(filter().value).toBe('江岸');
+  expect(shelf.scrollTop).toBe(137);
+  expect(host.querySelector('select[aria-label="排序方式"]')).toBeTruthy();
+  await press(window, 'k', { ctrlKey: true });
+  expect(modal().querySelector('input')?.value).toBe('江岸');
+  await act(async () => [...modal().querySelectorAll('button')]
+    .find(button => button.textContent?.trim() === '返回书架')!.click());
+  expect(filter().value).toBe('江岸');
+  await click('在全库查找');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => modal().querySelector<HTMLButtonElement>('[data-testid="global-search-hit-0"]')!.click());
+  await click('打开书籍');
+  await click('从阅读返回');
+  expect(filter().value).toBe('江岸');
+  expect(host.querySelector('select[aria-label="排序方式"]')).toBeTruthy();
+  expect(host.querySelector<HTMLElement>('main > .overflow-y-auto')?.scrollTop).toBe(137);
+  expect(host.querySelector('[data-book="B"]')).not.toBeNull();
+  await click('回收站');
+  const count = library.mock.calls.length;
+  await type(filter(), '删除');
+  await press(filter(), 'Enter');
+  await press(window, 'k', { metaKey: true });
+  expect(document.activeElement).toBe(filter());
+  expect(host.querySelector('[data-testid="global-search-btn"]')).toBeNull();
+  expect(modal()).toBeNull();
+  expect(library).toHaveBeenCalledTimes(count);
+  expect(host.querySelector('[data-book="已删除"]')).not.toBeNull();
+  await act(async () => host.querySelector<HTMLAnchorElement>('nav a[href="/settings"]')!.click());
+  expect(host.querySelector('nav [data-testid="global-search-btn"]')).not.toBeNull();
+  await press(window, 'k', { ctrlKey: true });
+  expect(modal().querySelector('input')?.value).toBe('');
 });

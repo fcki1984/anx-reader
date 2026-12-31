@@ -3,7 +3,7 @@ import { notify } from '../components/Notifications';
 import { useBookExercises } from '../reader/BookScriptSetting';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
-import { SemanticBookSearch } from '../components/SemanticIndex';
+import { SemanticBookSearch } from '../components/SemanticBookSearch';
 import { BookmarkDeleteButton, BookNotesPanel, useBookNotesView } from '../reader/BookNotesPanel';
 import { useReaderExit } from '../reader/readerReturn';
 import { useReaderOverlay, useSpeechBar } from '../reader/useReaderOverlay';
@@ -327,6 +327,8 @@ function EpubReaderView({
     label?: string; hit: NonNullable<SearchResultPayload['subitems']>[number];
   }>();
   const [searchQuery, setSearchQuery] = useState('');
+  const searchTerm = useRef('');
+  const [searchFailed, setSearchFailed] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResultPayload[]>([]);
   const [searchProgress, setSearchProgress] = useState<number>(1);
 
@@ -682,6 +684,8 @@ function EpubReaderView({
         if (/^https?:\/\//i.test(url)) setExternalLink(url);
       },
       onSearch: (res) => {
+        if (!searchTerm.current) return;
+        setSearchFailed(false);
         if (typeof res.process === 'number') {
           setSearchProgress(res.process);
         } else if (res.subitems?.length) {
@@ -831,13 +835,22 @@ function EpubReaderView({
     setSidePanel('thought');
   };
 
-  const handleRunSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim() || !bridgeRef.current) return;
+  const handleRunSearch = async () => {
+    const bridge = bridgeRef.current;
+    const term = searchQuery.trim();
+    if (!term || !bridge) return;
+    searchTerm.current = term;
     setSearchResults([]);
+    setSearchFailed(false);
     setSearchProgress(0);
-    await bridgeRef.current.clearSearch();
-    await bridgeRef.current.search(searchQuery.trim());
+    try {
+      // Foliate starts a fresh search and cancels its predecessor.
+      await bridge.search(term);
+    } catch {
+      if (searchTerm.current !== term || bridgeRef.current !== bridge) return;
+      setSearchProgress(1);
+      setSearchFailed(true);
+    }
   };
 
   const activePaper = prefs.eInk ? tokens.paper : styleCfg.customPaperColor || tokens.paper;
@@ -1459,85 +1472,81 @@ function EpubReaderView({
               <SemanticBookSearch
                 bookKey={bookKey}
                 sha={book.fileSha256}
+                query={searchQuery}
+                placeholder="输入原文关键词…"
+                autoFocus
+                change={(text) => {
+                  if (searchTerm.current) void bridgeRef.current?.clearSearch().catch(() => {});
+                  searchTerm.current = '';
+                  setSearchProgress(1);
+                  setSearchResults([]);
+                  setSearchFailed(false);
+                  setSearchQuery(text);
+                }}
+                search={handleRunSearch}
+                matchCount={searchResults.reduce((count, group) => count + (group.subitems?.length ?? 0), 0)}
                 open={(hit) => {
                   if (reference || window.innerWidth < 840) setSidePanel('none');
                   void bridgeRef.current?.goToCfi(hit.locator);
                 }}
               >
-                <form onSubmit={handleRunSearch} className="flex gap-2 p-3">
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="输入原文关键词…"
-                    autoFocus
-                    className="h-10 flex-1 rounded-xl border px-3 text-[14px] outline-none"
-                    style={{
-                      borderColor: 'var(--anx-outline-variant)',
-                      backgroundColor: 'var(--anx-surface)',
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-xl px-4 text-[13.5px] font-medium"
-                    style={{
-                      backgroundColor: 'var(--anx-primary)',
-                      color: 'var(--anx-on-primary)',
-                    }}
-                  >
-                    搜索
-                  </button>
-                </form>
-                {searchProgress < 1 && (
-                  <div className="px-4 text-[12px] opacity-70">
-                    检索进度 {Math.round(searchProgress * 100)}%…
-                  </div>
-                )}
-                <div className="flex-1 space-y-2 overflow-y-auto px-3 pb-4">
-                  {searchResults.map((group, gi) => (
-                    <div key={gi}>
-                      {group.label && (
-                        <div
-                          className="mb-1 px-1 font-semibold text-[12px]"
-                          style={{ color: 'var(--anx-primary)' }}
-                        >
-                          {group.label}
-                        </div>
-                      )}
-                      {group.subitems?.map((item, si) => (
-                        <button
-                          key={si}
-                          type="button"
-                          onClick={() => setSearchPreview({ label: group.label, hit: item })}
-                          className="mb-1.5 w-full rounded-xl border p-2.5 text-left text-[13px] leading-relaxed hover:opacity-90"
-                          style={{
-                            borderColor: 'var(--anx-outline-variant)',
-                            backgroundColor: 'var(--anx-surface)',
-                          }}
-                        >
-                          <span>{item.excerpt?.pre}</span>
-                          <mark className="rounded bg-amber-300/60 px-0.5 text-inherit">
-                            {item.excerpt?.match}
-                          </mark>
-                          <span>{item.excerpt?.post}</span>
-                        </button>
-                      ))}
+                {(compact) => <>
+                  {searchFailed && <p role="alert">原文搜索未完成，请重试。</p>}
+                  {!searchFailed && searchTerm.current && searchProgress === 1 && !searchResults.length && (
+                    <p className="text-center text-sm opacity-75">未找到匹配文字。</p>
+                  )}
+                  {searchProgress < 1 && (
+                    <div className="px-4 text-[12px] opacity-70">
+                      检索进度 {Math.round(searchProgress * 100)}%…
                     </div>
-                  ))}
-                </div>
-                {searchPreview && (
-                  <SearchPreview
-                    title={searchPreview.label || book.title}
-                    onClose={() => setSearchPreview(undefined)}
-                    onRead={() => {
-                      if (reference || window.innerWidth < 840) setSidePanel('none');
-                      void bridgeRef.current?.goToCfi(searchPreview.hit.cfi);
-                    }}
-                  >
-                    {searchPreview.hit.excerpt?.pre}
-                    <mark>{searchPreview.hit.excerpt?.match}</mark>
-                    {searchPreview.hit.excerpt?.post}
-                  </SearchPreview>
-                )}
+                  )}
+                  <div className="space-y-2">
+                    {(compact ? searchResults.slice(0, 1) : searchResults).map((group, gi) => (
+                      <div key={gi}>
+                        {group.label && (
+                          <div
+                            className="mb-1 px-1 font-semibold text-[12px]"
+                            style={{ color: 'var(--anx-primary)' }}
+                          >
+                            {group.label}
+                          </div>
+                        )}
+                        {group.subitems?.slice(0, compact ? 2 : undefined).map((item, si) => (
+                          <button
+                            key={si}
+                            type="button"
+                            onClick={() => setSearchPreview({ label: group.label, hit: item })}
+                            className="mb-1.5 w-full rounded-xl border p-2.5 text-left text-[13px] leading-relaxed hover:opacity-90"
+                            style={{
+                              borderColor: 'var(--anx-outline-variant)',
+                              backgroundColor: 'var(--anx-surface)',
+                            }}
+                          >
+                            <span>{item.excerpt?.pre}</span>
+                            <mark className="rounded bg-amber-300/60 px-0.5 text-inherit">
+                              {item.excerpt?.match}
+                            </mark>
+                            <span>{item.excerpt?.post}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                  {searchPreview && (
+                    <SearchPreview
+                      title={searchPreview.label || book.title}
+                      onClose={() => setSearchPreview(undefined)}
+                      onRead={() => {
+                        if (reference || window.innerWidth < 840) setSidePanel('none');
+                        void bridgeRef.current?.goToCfi(searchPreview.hit.cfi);
+                      }}
+                    >
+                      {searchPreview.hit.excerpt?.pre}
+                      <mark>{searchPreview.hit.excerpt?.match}</mark>
+                      {searchPreview.hit.excerpt?.post}
+                    </SearchPreview>
+                  )}
+                </>}
               </SemanticBookSearch>
             </div>
           )}
@@ -1621,6 +1630,7 @@ function EpubReaderView({
       {/* Floating TTS Read-Aloud Controller */}
       {renderSpeechBar && (
         <TtsControlBar
+          bookKey={bookKey}
           closing={!showTtsBar}
           backRef={ttsBack}
           narrating={narrating}

@@ -151,6 +151,7 @@ final List<String> cloudSchemaStatements = [
     style_hlc             TEXT NOT NULL,
     reader_note           TEXT,
     reader_note_hlc       TEXT NOT NULL,
+    ai_reply_json         TEXT,
     thought_versions_json TEXT,
     excerpt_sources_json  TEXT,
     reference_json        TEXT,
@@ -409,6 +410,12 @@ final List<String> cloudSchemaStatements = [
     total_pages INTEGER NOT NULL,
     gap_pages INTEGER NOT NULL,
     ranges_json TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS fts_extraction_errors (
+    book_key TEXT PRIMARY KEY REFERENCES fts_book_status(book_key) ON DELETE CASCADE,
+    reason TEXT NOT NULL
   )
   ''',
   '''

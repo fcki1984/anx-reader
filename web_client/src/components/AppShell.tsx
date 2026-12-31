@@ -6,7 +6,7 @@ import { ArrowLeft, BarChart3, BookOpen, Search, Settings, Sparkles, StickyNote 
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { ReaderHelp } from './ReaderHelp';
-import { GlobalSearchModal } from './GlobalSearchModal';
+import { GlobalSearchModal, useSearchShortcut } from './GlobalSearchModal';
 import { ImportReportDialog } from './ImportReport';
 
 export function AppShell() {
@@ -18,17 +18,10 @@ export function AppShell() {
   const [hidden, setHidden] = useState(false);
   const previous = useRef(new WeakMap<HTMLElement, number>());
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((v) => !v);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  // The shelf owns its shortcut so the current query, folder and trash
+  // scope never have to be copied into the navigation shell.
+  useSearchShortcut(pathname === '/' ? undefined : () => setSearchOpen(true));
+  useEffect(() => setSearchOpen(false), [pathname]);
 
   useEffect(() => {
     setHidden(false);
@@ -47,7 +40,7 @@ export function AppShell() {
 
   const searchButton = (
     <div key="search" className="anx-search-group">
-      <button
+      {pathname !== '/' && <button
         type="button"
         data-testid="global-search-btn"
         className="anx-search"
@@ -57,7 +50,7 @@ export function AppShell() {
       >
         <Search size={22} />
         <span>搜索</span>
-      </button>
+      </button>}
       {!narrow && <ReadingAlert home />}
     </div>
   );
@@ -72,9 +65,9 @@ export function AppShell() {
         {!narrow && searchButton}
         {items.map(({ to, label, icon: Icon }) => (
           <React.Fragment key={to}>
-            {narrow && to === '/settings' && (
+            {narrow && pathname !== '/' && to === '/settings' && (
               <>
-                {pathname !== '/' && <ReadingAlert />}
+                <ReadingAlert />
                 {searchButton}
               </>
             )}

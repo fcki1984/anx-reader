@@ -58,22 +58,22 @@ it('probes one explicitly enabled key at a pinned destination and omits unrelate
 
 it('book retrieval pins the selected model, address and effective protocol, without enabling web', () => {
   const config = (patch: Partial<AiProviderConfig>) =>
-    ({ ai: { providers: [{ ...provider, ...patch }] } }) as CloudServicesConfig;
-  const bookAgent = JSON.stringify(['p', 'fast', provider.baseUrl, 'responses']);
-  const selected = { searchBook: true, bookAgent };
-  expect(conversationTools(selected, config({}))).toEqual({
+    ({
+      ai: { providers: [{ ...provider, ...patch }], taskDefaults: { bookAgent: { id: 'p', model: 'fast' } } },
+    }) as CloudServicesConfig;
+  const selected = { searchBook: true };
+  const range = { bookKey: 'book' };
+  const sent = conversationTools(selected, config({}), range);
+  expect(sent).toMatchObject({
     searchBook: true,
+    bookDefault: true,
     bookAgent: JSON.stringify(['p', 'fast']),
     bookTarget: JSON.stringify([provider.baseUrl, 'responses']),
   });
-  for (const stale of [
-    config({ models: [] }),
-    config({ available: false }),
-    config({ baseUrl: 'https://other.invalid' }),
-    config({ modelProtocols: { fast: 'openai' } }),
-    undefined,
-  ])
-    expect(conversationTools(selected, stale)).toEqual(expect.stringContaining('子代理'));
+  expect(sent).not.toHaveProperty('webSearch');
+  for (const stale of [config({ models: [] }), config({ available: false }), config({ enabled: false })])
+    expect(conversationTools(selected, stale, range)).toEqual(expect.stringContaining('子代理不可用'));
+  expect(conversationTools(selected, undefined, range)).toContain('无法核对');
 });
 
 it('a library denial overrides saved or draft choices and thoughts never inherit positive defaults', () => {
@@ -88,14 +88,19 @@ it('a library denial overrides saved or draft choices and thoughts never inherit
   cloudState.setItem(session, JSON.stringify({ calculator: false, current_time: true, search_web: true }));
   let state!: ToolPermissions;
   function Reader({ thought = false }: { thought?: boolean }) {
-    state = useToolPermissions(thought ? '' : 'test', { book: true, thought });
+    state = useToolPermissions(thought ? '' : 'test', {
+      book: true,
+      thought,
+      webUrl: 'https://search.invalid',
+    });
     return state.controls;
   }
   try {
     act(() => root.render(<Reader />));
     expect(state.options.grants).toEqual([]);
     expect(state.options.searchBook).toBe(true);
-    expect(state.options.webSearch).toBeUndefined();
+    expect(state.options.webSearch).toBe('https://search.invalid');
+    act(() => state.change({ ...state.options, webSearch: undefined }));
     act(() =>
       state.change({ ...state.options, grants: ['calculator'], webSearch: 'https://search.invalid' }),
     );

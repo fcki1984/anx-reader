@@ -223,8 +223,12 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
     assert.equal(await cfi(0), original);
     await page.touchscreen.tap(width / 2, main.root.y);
     await reader.waitFor({ state: 'hidden' });
+    await page.mouse.move(width - 1, main.root.y);
+    const indicator = page.locator('[data-epub-main] .reader-edge-indicator[data-side]');
+    await indicator.waitFor();
     await page.touchscreen.tap(width - 1, main.root.y);
     await changed(original);
+    assert(await indicator.isHidden(), 'a touch under a mouse hover must clear the EPUB edge');
     assert.equal(await cfi(0), second);
     await page.touchscreen.tap(1, main.root.y);
     await changed(second);
@@ -236,7 +240,10 @@ export async function check({ page, choose, click, shot, notes, writes, width, c
         type, touchPoints: x == null ? [] : [{ x, y: main.root.y }],
       });
       try {
+        await page.mouse.move(width - 1, main.root.y);
+        await indicator.waitFor();
         await touch('touchStart', 315);
+        await indicator.waitFor({ state: 'hidden' });
         for (let x = 285; x >= 45; x -= 30) await touch('touchMove', x);
         await touch('touchEnd');
         await changed(original);
@@ -294,6 +301,10 @@ async function arrow(page, index, side) {
     const y = box.y + box.height * fraction;
     await page.mouse.move(x, y);
     await arrow.waitFor();
+    assert.deepEqual(await arrow.evaluate((icon) => {
+      const strip = getComputedStyle(icon.parentElement);
+      return [strip.backgroundColor, strip.boxShadow, getComputedStyle(icon).filter];
+    }), ['rgba(0, 0, 0, 0)', 'none', 'none'], 'only the arrow is painted over the paper');
     await page.waitForFunction(([selector, y]) => {
       const button = document.querySelector(selector + ' .reader-edge-indicator[data-side]');
       const rect = button && [...button.querySelectorAll('svg')].find(el => el.getBoundingClientRect().width)?.getBoundingClientRect();
@@ -350,6 +361,20 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
   };
   const header = page.locator('.anx-reader-header');
 
+  if (width === 3840) {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await delay(500);
+  }
+  const firstBox = await panel();
+  const indicator = page.locator('[data-epub-main] .reader-edge-indicator[data-side]');
+  await page.mouse.move(width - 1, firstBox.y);
+  await indicator.waitFor();
+  await shot('arrow');
+  await page.mouse.move(1, firstBox.y);
+  await indicator.waitFor({ state: 'hidden' });
+  assert(await frame(0).evaluate(f => f.contentWindow.reader.view.renderer.atStart));
+  console.log(width, 'PASS first-page disabled edge hidden, theme', await page.evaluate(() => document.documentElement.dataset.theme));
   await exercise(0, 2, 'two columns');
   const first = await cfi(0);
   const layout = await panel();
@@ -401,6 +426,17 @@ async function checkMargins({ page, width, click, shot, choose, frame, cfi }) {
       await exercise(0, 1, 'smaller CSS viewport');
     }
   } else {
+    await revealReaderToolbar(page);
+    const progress = page.getByRole('slider', { name: '阅读进度' });
+    await progress.press('End');
+    await page.waitForFunction(() => document.querySelector('iframe').contentWindow.reader.view.renderer.atEnd);
+    await page.mouse.move(1, firstBox.y);
+    await indicator.waitFor();
+    await page.mouse.move(width - 1, firstBox.y);
+    await indicator.waitFor({ state: 'hidden' });
+    await progress.press('Home');
+    await page.waitForFunction(() => document.querySelector('iframe').contentWindow.reader.view.renderer.atStart);
+    console.log(width, 'PASS last-page disabled edge hidden, keyboard seek to end and back');
     await page.setViewportSize({ width: 3840, height: 1060 });
     await click('排版与主题');
     await page.getByRole('button', { name: '滚动', exact: true }).click();

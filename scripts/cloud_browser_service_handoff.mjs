@@ -86,10 +86,13 @@ try {
   await ai('models');
   await field('文字识别模型').selectOption({ label: 'recognize' });
   await field('对话推理强度').selectOption('medium');
-  const tasks = ['书内检索子代理', '联网搜索子代理', '智能追问', '自动记忆', '会话压缩'];
+  const tasks = ['书内搜索', '联网搜索', '智能追问', '自动记忆', '会话压缩'];
+  const modelField = (i) => field(tasks[i] + (i < 2 ? '执行方式' : '默认模型'));
+  const modelLabel = (i) => (i < 2 ? '指定子代理 · ' : '') + models[i];
   const efforts = ['low', 'medium', 'high', 'medium', 'low'];
   for (const [i, task] of tasks.entries()) {
-    await field(task + '默认模型').selectOption({ label: models[i] });
+    if (i < 2) assert.equal(await modelField(i).locator('option:checked').innerText(), '主模型直接查');
+    await modelField(i).selectOption({ label: modelLabel(i) });
     await field(task + '推理强度').selectOption(efforts[i]);
   }
   await save();
@@ -99,15 +102,10 @@ try {
   assert.equal(await field('模型密钥').inputValue(), '');
   await ai('models');
   for (const [i, task] of tasks.entries()) {
-    assert.equal(
-      await field(task + '默认模型')
-        .locator('option:checked')
-        .innerText(),
-      models[i],
-    );
+    assert.equal(await modelField(i).locator('option:checked').innerText(), modelLabel(i));
     assert.equal(await field(task + '推理强度').inputValue(), efforts[i]);
   }
-  await field('书内检索子代理默认模型').evaluate((s) => s.scrollIntoView({ block: 'start' }));
+  await modelField(0).evaluate((s) => s.scrollIntoView({ block: 'start' }));
   await page.evaluate(() => document.fonts.ready);
   if (out) {
     await mkdir(out, { recursive: true });

@@ -126,11 +126,11 @@ void main() {
   });
 
   test(
-      'other books use independent passage/note grants and exact current file, never private discussion',
+      'other books use the same search scopes, include attributed discussion and require an exact edition',
       () async {
     final stamp = app.db.nextServerHlc(nodeId: 'test');
     await app.db.writeTxn(() {
-      for (final type in ['highlight', 'thought:v1:user:private']) {
+      for (final type in ['highlight', 'bookmark', 'thought:v1:user:private', 'thought:v1:ai:reply:private']) {
         app.db.upsertMergedNoteInTxn(
             SyncNoteRecord(
               noteKey: type,
@@ -215,21 +215,25 @@ void main() {
       {},
       {'bookKey': 'one'},
       {'bookKey': 'deleted'},
-      {'bookKey': 'two', 'kind': 'discussion'},
-      {'bookKey': 'two', 'kind': 'thoughts'},
+      {'bookKey': 'two', 'kind': 'private-memory'},
       {'bookKey': 'two', 'thread': 'private'}
     ]) {
       await expectLater(notes.invoke(args), throwsFormatException);
     }
     final result = await notes.invoke({'bookKey': 'two'});
     expect(jsonEncode(result), contains('highlight'));
-    expect(jsonEncode(result), isNot(contains('private')));
-    expect(citations.single['bookKey'], 'two');
+    expect(result['total'], 4);
+    expect(result['notes'].map((m) => m['author']),
+        unorderedEquals(['读者笔记','书签','读者想法','AI 回复']));
+    expect((await notes.invoke({'bookKey':'two', 'kind':'thoughts'}))['total'], 1);
+    expect((await notes.invoke({'bookKey':'two', 'kind':'discussion'}))['total'], 2);
+    expect((await notes.invoke({'bookKey':'two', 'kind':'all'}))['total'], 4);
+    expect(citations.every((item) => item['bookKey'] == 'two'), isTrue);
     final original = ReaderTool.structured(
         'only attachment', notes.schema, (args) async => {'attached': true});
     final combined = build([selected], current: original)['search_notes']!;
     expect(await combined.invoke({}), {'attached': true});
-    expect((await combined.invoke({'bookKey': 'two'}))['total'], 1);
+    expect((await combined.invoke({'bookKey': 'two'}))['total'], 4);
     final selectedPassages = {
       ...selected,
       'passages': true,
@@ -450,6 +454,54 @@ void main() {
     await expectLater(
         compare.invoke({'scope': 'library'}), throwsFormatException);
   });
+  test('passage receipts distinguish a skipped search from empty and selected hits',
+      () async {
+    var selections = 0;
+    final citations = <Document>[];
+    Future<Document> search(String query, {bool delegate = false}) async {
+      final tool = passageTool(
+          fts: app.fts,
+          key: 'one',
+          model: null,
+          citations: citations,
+          verify: () {},
+          abort: Future<void>.delayed(const Duration(seconds: 5)),
+          select: !delegate ? null : (term, lookup, verify) async {
+            selections++;
+            final hits = await lookup(term);
+            verify();
+            return hits.take(1).toList();
+          });
+      return toolReceipt('search_book', 'success', await tool.invoke({'query': query}));
+    }
+
+    final skipped = await search('渡口', delegate: true);
+    expect(selections, 0);
+    expect(skipped['bookTitle'], '同名书');
+    expect(skipped['indexStatus'], 'missing');
+    expect(skipped['retrieval'], 'none');
+    expect(skipped['executor'], isNull);
+    expect(skipped['details'], isNull);
+    await app.fts.indexBookIfNeeded('one');
+    final empty = await search('无关词句');
+    expect(empty['executor'], 'main');
+    expect(empty['retrieval'], 'keyword');
+    expect(empty['indexStatus'], 'ready');
+    expect(empty['returned'], 0);
+    expect(empty['details'], isNull);
+    final matched = await search('渡口', delegate: true);
+    expect(selections, 1);
+    expect(matched['executor'], 'agent');
+    expect(matched['retrieval'], 'keyword');
+    expect(matched['details'], hasLength(1));
+    final hit = matched['details'].single;
+    expect(hit['index'], citations.single['index']);
+    expect(hit['bookTitle'], '同名书');
+    expect(hit['chapter'], citations.single['chapter']);
+    expect(hit['excerpt'], contains('渡口'));
+    expect(jsonEncode(matched), isNot(contains('epubcfi(')));
+  });
+
   test(
       'read exactly current or requested chapter, check edition and revocation without changing progress',
       () async {
@@ -465,7 +517,13 @@ void main() {
     final current =
         grant({'current_chapter_content'}, '当前章原文')['read_chapter']!;
     final other = grant({'chapter_content_by_href'}, '第二章原文')['read_chapter']!;
-    expect((await current.invoke({}))['content'], '起点\n北风和渡口');
+    final read = await current.invoke({});
+    expect(read['content'], '起点\n北风和渡口');
+    final detail = toolReceipt('read_chapter', 'success', read)['details'].single;
+    expect(detail['bookTitle'], '同名书');
+    expect(detail['chapter'], read['title']);
+    expect(detail['excerpt'], '起点 北风和渡口');
+    expect(detail.containsKey('locator'), isFalse);
     expect(current.invoke({'href': list.last['href']}), throwsFormatException);
     expect(other.invoke({}), throwsFormatException);
     expect(other.invoke({'href': 'unknown'}), throwsFormatException);
@@ -531,6 +589,10 @@ void main() {
     final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
     final selected = await chapter.invoke({'page': 2});
     expect(selected['title'], '第 2 页');
+    final detail = toolReceipt('read_chapter', 'success', selected)['details'].single;
+    expect(detail['bookTitle'], '同名书');
+    expect(detail['chapter'], '第 2 页');
+    expect(detail['excerpt'], contains('中文检索第三节'));
     expect(selected['content'], contains('中文检索第三节'));
     expect(selected['locator'], 'epubcfi(/6/4)');
     expect(selected.containsKey('image'), isFalse);

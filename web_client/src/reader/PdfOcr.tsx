@@ -60,6 +60,8 @@ function readDraft(raw: string): { text: string; revision?: string } | null {
 }
 
 interface Props {
+  reviewOnOpen?: number;
+  onReviewClosed?: () => void;
   doc: PDFDocumentProxy;
   edits: Map<number, Correction>;
   visiblePages: number[];
@@ -81,11 +83,20 @@ interface Props {
 
 export function PdfOcr(props: Props) {
   const { page, visiblePages, doc, edits, batch, original } = props;
-  const [reviewPage, setReviewPage] = useState<number>();
+  const [reviewPage, setReviewPage] = useState(props.reviewOnOpen);
+  const [recognizePage, setRecognizePage] = useState<number>();
   const [picked, setPicked] = useState<number>();
   const target = picked && visiblePages.includes(picked) ? picked : page;
   const [alternate, setAlternate] = useState<{ page: number; text: string }>();
   const [busy, setBusy] = useState(false);
+  // The reader deliberately ignores jumps while the review dialog is open.
+  // A request for OCR options selects its page only after the dialog closes.
+  useEffect(() => {
+    if (!recognizePage || reviewPage) return;
+    if (!visiblePages.includes(recognizePage)) props.jump(recognizePage);
+    setPicked(recognizePage);
+    setRecognizePage(undefined);
+  }, [recognizePage, reviewPage, visiblePages, props.jump]);
   useEffect(() => {
     if (target === page) return;
     let active = true;
@@ -134,11 +145,14 @@ export function PdfOcr(props: Props) {
           readingViewport={props.readingViewport}
           readingPage={page}
           initial={reviewPage}
+          focusInitial={!!props.reviewOnOpen}
           total={props.total}
           allowCopy={props.allowCopy}
           refresh={props.refresh}
-          onClose={() => {
+          onClose={(target) => {
             setReviewPage(undefined);
+            setRecognizePage(target);
+            props.onReviewClosed?.();
             void props.refresh();
           }}
         />

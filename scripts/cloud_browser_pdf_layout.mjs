@@ -195,6 +195,17 @@ try {
   const rightArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="right"]');
   const leftArrow = page.locator('.anx-pdf-book > .reader-page-arrow[data-side="left"]');
 
+  async function checkArrow() {
+    const edge = await rightArrow.boundingBox();
+    assert(edge && edge.width > 0);
+    await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+    await rightArrow.locator('svg').waitFor();
+    assert.deepEqual(await rightArrow.evaluate((strip) => {
+      const css = getComputedStyle(strip);
+      return [css.backgroundColor, css.boxShadow, getComputedStyle(strip.querySelector('svg')).filter];
+    }), ['rgba(0, 0, 0, 0)', 'none', 'none'], 'PDF margin stays transparent');
+    return edge;
+  }
   async function checkWidthEdges(next) {
     await frame.evaluate((el) => { el.scrollTop = 90; });
     await toggle(true);
@@ -254,10 +265,14 @@ try {
     await page.setViewportSize({ width, height });
     await stationary('single ' + width + 'x' + height);
     await ensureHit(firstLink);
-    const edge = await rightArrow.boundingBox();
-    assert(edge && edge.width > 0);
+    const edge = await checkArrow();
+    await page.touchscreen.tap(width / 2, height / 2);
+    assert(await rightArrow.locator('svg').isHidden(), 'a touch on the body also clears a stationary cursor');
+    await page.mouse.move(width / 2, height / 2);
+    await checkArrow();
     await page.touchscreen.tap(edge.x + edge.width / 2, height / 2);
     await pageNumber(2);
+    assert(await rightArrow.locator('svg').isHidden(), 'a tap clears mouse hover, even on a hybrid display');
     await leftArrow.tap();
     await pageNumber(1);
     await delay(150);
@@ -469,6 +484,8 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await paint('paper-night', [[21, 35, 30], [220, 234, 223]]);
+  await checkArrow();
+  if (evidence) await page.screenshot({ path: resolve(evidence, 'arrow-night.png') });
   await filter.click();
   await page.locator('[data-pdf-tool="filter"][aria-label$="原色"]').waitFor();
   await paint('paper-original', [[255, 255, 255], [0, 0, 0]]);

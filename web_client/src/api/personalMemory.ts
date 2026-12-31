@@ -106,9 +106,7 @@ const materialsKey = (session: string, message: string) =>
 type Receipt = { ids?: string[]; messageId?: string; revision?: number };
 type Materials = {
   ids?: string[];
-  discussionGrant?: string;
-  replyGrant?: string;
-  otherBooks?: { bookKey: string; fileSha256: string; passages: boolean; annotations: boolean }[];
+  otherBooks?: { bookKey: string; fileSha256: string }[];
 };
 function inLibrary(key: string, prefix: string) {
   try {
@@ -171,15 +169,12 @@ export function recordLastUse(
 ) {
   try {
     if (!session) return;
-    if (messageId && (ids.length || turn.otherBooks?.length || turn.discussionGrant)) {
+    if (messageId && (ids.length || turn.otherBooks?.length)) {
       const receipt: Materials = {
         ...(ids.length && { ids }),
-        ...(turn.discussionGrant && { discussionGrant: turn.discussionGrant, replyGrant: turn.replyGrant }),
-        otherBooks: turn.otherBooks?.map(({ bookKey, fileSha256, passages, annotations }) => ({
+        otherBooks: turn.otherBooks?.map(({ bookKey, fileSha256 }) => ({
           bookKey,
           fileSha256,
-          passages,
-          annotations,
         })),
       };
       write(materialsKey(session, messageId), receipt);

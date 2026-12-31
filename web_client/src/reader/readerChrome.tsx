@@ -2,6 +2,11 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type FocusEvent, type MouseEvent, type RefObject } from 'react';
 import './readerChrome.css';
 
+function clearArrow(button: HTMLElement) {
+  delete button.dataset.hover;
+  button.style.removeProperty('--reader-pointer-y');
+}
+
 // A transient toolbar isn't a navigation layer. Let useReaderBack handle
 // dialogs, menus and panels first, without writing history on mouse movement.
 export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: {
@@ -78,6 +83,10 @@ export function useReaderChrome({ blocked, defaultVisible = true, label = '' }: 
     },
     onPointerDownCapture(e: PointerEvent<HTMLElement>) {
       touch.current = e.isPrimary && e.pointerType === 'touch';
+      // A finger can land anywhere on the page while a mouse remains
+      // stationary on the edge. That mouse will not get a pointerleave.
+      if (touch.current)
+        e.currentTarget.querySelectorAll<HTMLElement>('.reader-page-arrow[data-hover]').forEach(clearArrow);
     },
     onClickCapture(e: MouseEvent<HTMLElement>) {
       if (!touch.current || !e.detail || blocked ||
@@ -119,8 +128,13 @@ export function PageArrows({
   sizes: EdgeSize;
   label?: string;
 }) {
+  const clear = (e: PointerEvent<HTMLButtonElement>) => clearArrow(e.currentTarget);
   const move = (e: PointerEvent<HTMLButtonElement>) => {
+    // A touch tap can leave :hover latched until the next tap, including
+    // on a laptop with a mouse attached. Track the actual pointer instead.
+    if (e.pointerType === 'touch' || e.buttons) return clear(e);
     const button = e.currentTarget;
+    button.dataset.hover = '';
     button.style.setProperty('--reader-pointer-y', (e.clientY - button.getBoundingClientRect().top) + 'px');
   };
   return (['left', 'right'] as Side[]).map(side => {
@@ -132,7 +146,7 @@ export function PageArrows({
       <button key={side} type="button" aria-label={title} className="reader-page-arrow" data-side={side}
         style={{ width: sizes[side], [side]: isLeft ? 0 : sizes.scrollbar ?? 0 }}
         disabled={previous ? previousDisabled : nextDisabled}
-        onPointerMove={move} onPointerEnter={move}
+        onPointerMove={move} onPointerLeave={clear} onPointerCancel={clear}
         onClick={(event) => {
           event.stopPropagation();
           if (previous) onPrevious();

@@ -167,6 +167,7 @@ export function useChatReferences(
   };
   return {
     scope,
+    book,
     items,
     saved,
     choose,

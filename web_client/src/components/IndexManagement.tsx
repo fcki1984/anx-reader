@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Search } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { IndexPlan, IndexSchedule, PendingBook } from '../api/types';
+import type { IndexPlan, IndexSchedule } from '../api/types';
+import { indexApi, type IndexBook, type IndexKind } from '../api/indexCatalog';
+import { IndexCatalog } from './IndexCatalog';
 import { SemanticIndex, useSemanticIndex } from './SemanticIndex';
 
 const button = 'rounded-full border px-3 py-2 text-sm disabled:opacity-45';
@@ -63,6 +65,7 @@ function DailyIndex({ modelAvailable }: { modelAvailable: boolean }) {
     if (!lastState) return;
     void client.invalidateQueries({ queryKey: ['searchStatus'], exact: true });
     void client.invalidateQueries({ queryKey: ['searchStatus', 'semanticIndex'] });
+    void client.invalidateQueries({ queryKey: ['searchStatus', 'catalog'] });
     void client.invalidateQueries({ queryKey: ['globalSearch'] });
   }, [client, last?.atMs, lastState]);
   const save = useMutation({
@@ -191,8 +194,6 @@ function DailyIndex({ modelAvailable }: { modelAvailable: boolean }) {
 export function IndexManagement() {
   const client = useQueryClient();
   const semantic = useSemanticIndex();
-  const [expanded, setExpanded] = useState(false);
-  const [limit, setLimit] = useState(40);
   const status = useQuery({
     queryKey: ['searchStatus'],
     queryFn: api.getSearchStatus,
@@ -200,130 +201,112 @@ export function IndexManagement() {
     refetchInterval: (q) => (q.state.data?.indexing ? 1000 : false),
   });
   const info = status.data;
+  const catalog = useQuery({
+    queryKey: ['searchStatus', 'catalog', semantic.status?.selected],
+    queryFn: ({ signal }) => indexApi.catalog(signal),
+    enabled: !!semantic.status || semantic.query.isError,
+    staleTime: 0,
+    retry: false,
+  });
+  const model = semantic.model;
   const update = useMutation({
-    mutationFn: ({ force, book }: { force?: boolean; book?: PendingBook }) =>
-      api.startKeywordIndex(force, book),
-    onSuccess: (data) => client.setQueryData(['searchStatus'], data),
-    onSettled: () => void client.invalidateQueries({ queryKey: ['searchStatus'] }),
+    mutationFn: async ({ kind, books }: { kind: IndexKind | 'rebuild' | 'clear'; books: IndexBook[] }) => {
+      const selection = Object.fromEntries(books.map((b) => [b.bookKey, b.fileSha256!]));
+      if (kind === 'keywords' || kind === 'rebuild') {
+        const data =
+          kind === 'rebuild' ? await api.startKeywordIndex(true) : await indexApi.updateKeywords(selection);
+        client.setQueryData(['searchStatus'], data);
+      } else if (kind === 'clear') {
+        await indexApi.clearSemantic(model!.key, books[0]);
+      } else {
+        const result = await api.changeSemantic('build', model!.key, undefined, { selection });
+        client.setQueryData(['searchStatus', 'semanticIndex', ''], result);
+      }
+    },
+    onSettled: () => {
+      for (const key of ['searchStatus', 'globalSearch', 'servicesConfig']) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
   const running = !!info?.indexing || !!semantic.status?.running || update.isPending;
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
-      void client.invalidateQueries({ queryKey: ['searchStatus'] });
-      void client.invalidateQueries({ queryKey: ['globalSearch'] });
+      for (const key of ['searchStatus', 'globalSearch', 'servicesConfig']) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
     }
     wasRunning.current = running;
   }, [client, running]);
-  const pending = useQuery({
-    queryKey: ['searchStatus', 'pending'],
-    queryFn: api.getPendingBooks,
-    enabled: expanded && !!info?.pendingBooks && !running,
-    staleTime: 0,
-  });
+  const list = catalog.data;
+  const refresh = () => void client.invalidateQueries({ queryKey: ['searchStatus'] });
+  const busy = running || !info || status.isError || catalog.isError;
   return (
-    <div className="space-y-4">
-      <section className="anx-panel space-y-3 p-5 text-sm" aria-label="全库关键词索引">
+    <div className="min-w-0 space-y-4">
+      <section className="anx-panel min-w-0 space-y-3 p-3 text-sm sm:p-5" aria-label="全库索引">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           <Search size={18} className="text-[var(--anx-primary)]" />
-          全库关键词索引
+          全库索引
+          <button
+            type="button"
+            className="ml-auto py-1 text-xs font-normal text-[var(--anx-primary)] underline"
+            onClick={refresh}
+          >
+            刷新状态
+          </button>
         </h3>
         <p className="text-xs leading-relaxed opacity-80">
-          书名、笔记和会话可直接搜索。新书或 PDF 文字变更后，更新索引才能检索对应正文。按 Ctrl+K
-          打开全库搜索。
+          书名、笔记和会话可直接搜索。新书或 PDF 文字变更后，请手动更新正文索引，或在下方开启定时索引。
         </p>
-        {info && (
-          <div className="space-y-1 rounded-xl bg-[var(--anx-surface)] p-3" role="status">
-            <p>
-              {info.indexing ? '正在整理正文' : '正文已就绪'}{' '}
-              <strong>
-                {info.indexedBooks} / {info.totalBooks}
-              </strong>{' '}
-              本 · {info.totalPassages} 段
-            </p>
-            <p>
-              未建 {info.unindexedBooks ?? 0} 本 · 已过期 {info.staleBooks ?? 0} 本 · 缺原件{' '}
-              {info.unavailableBooks ?? 0} 本
-            </p>
-            {!!info.emptyBooks && <p>{info.emptyBooks} 本未提取到正文，请检查文字层。</p>}
-            {!!info.limitedBooks && <p>{info.limitedBooks} 本达到提取上限，只包含部分正文。</p>}
-            {info.metadataPending && (
-              <p className="text-xs opacity-75">书目、笔记或会话有改动。更新前仍可直接查找。</p>
-            )}
-          </div>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            data-testid="settings-reindex-btn"
-            type="button"
-            className={primary}
-            disabled={running || !info}
-            onClick={() => update.mutate({})}
-          >
-            更新待处理
-          </button>
-          <button
-            type="button"
-            className={button}
-            disabled={running || !info}
-            onClick={() => {
-              if (window.confirm('重新提取全库所有可用原件并重建关键词索引？已就绪的书也会重新处理。'))
-                update.mutate({ force: true });
-            }}
-          >
-            重建全部
-          </button>
-        </div>
-        {(status.isError || info?.indexError || update.isError) && (
-          <p role="alert">
-            {update.error instanceof ApiError
-              ? update.error.message
-              : '关键词索引或状态更新未完成，请检查后重试。'}
+        {running && (
+          <p role="status">
+            {semantic.status?.running
+              ? `正在建立语义索引 · ${semantic.status.current || '准备中'}`
+              : '正在更新索引…'}
           </p>
         )}
-        {!!info?.pendingBooks && (
-          <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
-            <summary className="cursor-pointer py-1 text-[var(--anx-primary)]">
-              查看待更新书籍（{info.pendingBooks}）
-            </summary>
-            {expanded && (
-              <div className="max-h-72 overflow-auto">
-                {pending.isError && (
-                  <button className={button} type="button" onClick={() => void pending.refetch()}>
-                    重新获取待更新书籍
-                  </button>
-                )}
-                {running ? (
-                  <p>任务完成后自动更新列表。</p>
-                ) : (
-                  pending.data?.books.slice(0, limit).map((book) => (
-                    <div key={book.bookKey} className="flex items-center gap-2 border-b py-1.5">
-                      <span className="min-w-0 flex-1 break-words">
-                        {book.title} <small>· {book.state === 'stale' ? '已过期' : '未建'}</small>
-                      </span>
-                      <button
-                        type="button"
-                        className="shrink-0 py-2 text-[var(--anx-primary)]"
-                        onClick={() => update.mutate({ book })}
-                      >
-                        仅更新这本
-                      </button>
-                    </div>
-                  ))
-                )}
-                {!running && (pending.data?.books.length ?? 0) > limit && (
-                  <button type="button" className={button} onClick={() => setLimit((n) => n + 40)}>
-                    显示更多
-                  </button>
-                )}
-              </div>
-            )}
-          </details>
+        {(status.isError || catalog.isError) && (
+          <button type="button" className={button} onClick={refresh}>
+            无法读取索引清单，点击重试
+          </button>
         )}
+        {update.isError && (
+          <p role="alert">
+            {update.error instanceof ApiError ? update.error.message : '索引操作未完成，请刷新重试。'}
+          </p>
+        )}
+        {info?.indexError && <p role="alert">上次关键词索引未完成，请查看任务记录或检查服务器剩余空间。</p>}
+        {list ? (
+          <IndexCatalog
+            key={list.selected}
+            data={list}
+            model={semantic.query.isError ? undefined : model}
+            busy={busy}
+            update={(kind, books) => update.mutate({ kind, books })}
+            clear={(book, name) => {
+              if (window.confirm(`清除《${name}》的 ${model?.title} 语义索引？原书、关键词索引和笔记不变。`))
+                update.mutate({ kind: 'clear', books: [book] });
+            }}
+          />
+        ) : (
+          !catalog.isError && <p>正在读取索引清单…</p>
+        )}
+        <button
+          type="button"
+          className={button}
+          disabled={busy || !info?.totalBooks}
+          onClick={() => {
+            if (window.confirm('重新提取全库所有可用原件并重建关键词索引？已就绪的书也会重新处理。'))
+              update.mutate({ kind: 'rebuild', books: [] });
+          }}
+        >
+          重建全部关键词索引
+        </button>
       </section>
-      <DailyIndex modelAvailable={!!semantic.model?.available} />
-      <section className="anx-panel p-5">
-        <SemanticIndex />
+      <DailyIndex modelAvailable={!!model?.available} />
+      <section className="anx-panel min-w-0 p-3 sm:p-5">
+        <SemanticIndex keywordBusy={!!info?.indexing || update.isPending} />
       </section>
     </div>
   );

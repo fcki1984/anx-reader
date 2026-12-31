@@ -1,0 +1,251 @@
+import { useEffect, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
+import type { ToolReceipt, ToolSource } from '../api/types';
+import { nativeExternalLink } from '../nativeHost';
+import { toolName } from './ReadingTools';
+import { skillLabel } from './SkillChoices';
+import { proposalTools } from './ToolPermissions';
+
+const searchKinds = new Map([
+  ['search_book', '正文'],
+  ['book_content_search', '正文'],
+  ['search_notes', '笔记'],
+  ['notes_search', '笔记'],
+  ['search_web', '网页'],
+  ['web_search', '网页'],
+]);
+
+function unavailable(s: ToolReceipt) {
+  switch (s.indexStatus) {
+    case 'missing':
+      return '未建索引';
+    case 'stale':
+      return '正文已变更，索引已过期';
+    case 'empty':
+      return '没有可检索的正文';
+    case 'failed':
+      return '索引处理失败，未检索正文';
+    case 'unavailable':
+      return '索引暂不可用';
+  }
+  return s.retrieval === 'none' ? '未检索正文' : undefined;
+}
+
+function resultStatus(s: ToolReceipt, live?: boolean) {
+  if (s.status === 'failed') return '失败';
+  if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
+  if (s.requiresConfirmation) return '已生成提议';
+  if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
+  return (
+    unavailable(s) ??
+    (searchKinds.has(s.name) && s.returned === 0 ? (s.total ? '本次未返回结果' : '未找到结果') : '已完成')
+  );
+}
+
+function progress(steps: ToolReceipt[]) {
+  const count = steps.length;
+  const last = steps[count - 1];
+  if (count === 1 && resultStatus(last) !== '已完成') {
+    return toolName(last.name) + ' · ' + resultStatus(last);
+  }
+  const failures = steps.filter((s) => s.status === 'failed').length;
+  const skipped = steps.filter((s) => unavailable(s)).length;
+  const empty = steps.filter((s) => !unavailable(s) && searchKinds.has(s.name) && s.returned === 0).length;
+  const limited = steps.some((s) => s.indexStatus === 'limited');
+  const unfinished = steps.some((s) => s.status === 'pending' || s.status === 'unknown');
+  const searches = steps.map((s) => searchKinds.get(s.name));
+  if (searches.every(Boolean) && !failures && !skipped && !unfinished) {
+    const kinds = [...new Set(searches)];
+    const what = kinds.length === 3 ? '正文、笔记和网页' : kinds.join('和');
+    return (
+      '已查' +
+      what +
+      ' · ' +
+      count +
+      ' 次' +
+      (limited ? ' · 仅部分正文' : empty ? ' · ' + empty + ' 次无结果' : '')
+    );
+  }
+  if (count === 1) return toolName(last.name) + ' · 已完成';
+  return [
+    '工具过程 · ' + count + ' 步',
+    !!failures && failures + ' 次失败',
+    !!skipped && skipped + ' 次未检索',
+    unfinished && '有操作未确认完成',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+// The timer belongs to a single dispatched call. Text deltas and updated
+// receipt arrays must not restart it or close the disclosure.
+function PendingCall({ step, previous }: { step: ToolReceipt; previous?: ToolReceipt }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const prior = previous && resultStatus(previous) === '已完成' && searchKinds.get(previous.name);
+  const kind = searchKinds.get(step.name);
+  const action = kind
+    ? '查' + kind
+    : step.name === 'calculator'
+      ? '计算'
+      : step.name === 'current_time'
+        ? '查询当前时间'
+        : proposalTools.some(([id]) => id === step.name)
+          ? '准备「' + toolName(step.name) + '」提议'
+          : '调用「' + toolName(step.name) + '」';
+  return (
+    <>
+      {prior && '已查' + prior + ' · '}
+      {slow ? '仍在' : '正在'}
+      {action}…
+    </>
+  );
+}
+
+function toolSummary(s: ToolReceipt) {
+  if (s.status !== 'success') return '';
+  const total = s.total ?? s.totalEntries;
+  const shortened = s.skippedOrShortened ?? s.shortened;
+  const method =
+    s.retrieval === 'hybrid'
+      ? '混合检索'
+      : s.retrieval === 'semantic'
+        ? '语义检索'
+        : s.retrieval === 'keyword'
+          ? '关键词检索'
+          : undefined;
+  return [
+    s.bookTitle && !s.details?.length && '《' + s.bookTitle + '》',
+    s.executor === 'agent' ? '子代理' : s.executor === 'main' && '主模型',
+    !unavailable(s) && method,
+    s.indexStatus === 'limited' && '正文索引覆盖不完整',
+    s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),
+    s.name === 'discover_tools' && !!s.added?.length && '已找到 ' + s.added.map(toolName).join('、'),
+    s.expression && s.result != null && s.expression + ' = ' + s.result,
+    !unavailable(s) &&
+      s.returned != null &&
+      (s.offset != null && s.returned > 0
+        ? '第 ' + (s.offset + 1) + '–' + (s.offset + s.returned) + ' 条'
+        : '返回 ' + s.returned + ' 条'),
+    total != null && '共 ' + total + ' 条',
+    s.covered != null && '本轮已覆盖 ' + s.covered + ' 条',
+    !!shortened && '省略或截短 ' + shortened + ' 条',
+    (s.complete === false || s.hasMore) && '仅部分结果',
+    s.thoughtsDenied && '未获准读取想法',
+    s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页' + (s.originalPage ? ' · 本轮已附原图' : ''),
+    s.characters != null && '读取 ' + s.characters + ' 字',
+    s.truncated && '已截短',
+    s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',
+    !unavailable(s) &&
+      searchKinds.has(s.name) &&
+      (s.returned ?? 0) > 0 &&
+      !s.details?.length &&
+      '没有可显示的摘要',
+    !!s.details?.length && (s.returned ?? 0) > s.details.length && '展示 ' + s.details.length + ' 条摘要',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function publicLink(value: string) {
+  try {
+    if (!/^https?:\/\//i.test(value) || value.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(value)) return;
+    const url = new URL(value);
+    if (
+      url.username ||
+      url.password ||
+      url.port === '0' ||
+      /\b(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|authorization|password|secret|signature|x-amz-signature|x-goog-signature|credential|session[_-]?id|auth|sig|key)\s*[:=]/i.test(
+        decodeURIComponent(value),
+      )
+    )
+      return;
+    return url;
+  } catch {
+    return;
+  }
+}
+
+const sourceLabels = {
+  thought: '我的想法',
+  reply: 'AI 回复',
+  note: '普通笔记',
+  bookmark: '书签',
+  passage: '原文',
+};
+
+function Source({ source, bookTitle }: { source: ToolSource; bookTitle?: string }) {
+  if (source.kind === 'web') {
+    const link = publicLink(source.url);
+    return link ? (
+      <a
+        href={link.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={nativeExternalLink}
+        className="block py-1 text-[var(--anx-primary)] underline"
+      >
+        {source.title} · {link.host}
+      </a>
+    ) : null;
+  }
+  const title = source.bookTitle || bookTitle;
+  const excerpt =
+    source.kind === 'passage'
+      ? source.excerpt
+      : source.excerpt.replace(/^(?:读者想法|我的想法|AI 回复|读者笔记|书签)：/, '');
+  return (
+    <div className="mt-1.5 border-l-2 border-[var(--anx-outline-variant)] pl-2">
+      <div className="text-[var(--anx-on-surface-variant)]">
+        {[
+          source.index && '[' + source.index + ']',
+          sourceLabels[source.kind],
+          title && '《' + title + '》',
+          source.chapter,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </div>
+      <p className="text-[13px]">{excerpt}</p>
+    </div>
+  );
+}
+
+export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boolean }) {
+  if (!steps?.length) return null;
+  const last = steps.at(-1)!;
+  return (
+    <details aria-label="工具过程" className="group/steps min-w-0 whitespace-normal text-xs leading-relaxed">
+      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-1 text-[var(--anx-primary)] [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={14} className="shrink-0 group-open/steps:rotate-90" aria-hidden />
+        <span className="truncate" aria-live={live ? 'polite' : undefined}>
+          {live && last.status === 'pending' ? (
+            <PendingCall key={steps.length + last.name} step={last} previous={steps.at(-2)} />
+          ) : (
+            progress(steps)
+          )}
+        </span>
+      </summary>
+      <ol className="mb-1.5 max-h-[min(42dvh,22rem)] list-decimal space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--anx-outline-variant)] pt-1 pr-1 pb-2 pl-5">
+        {steps.map((step, index) => {
+          const summary = toolSummary(step);
+          return (
+            <li key={index} className="[overflow-wrap:anywhere]">
+              <strong>
+                {toolName(step.name)} · {resultStatus(step, live)}
+              </strong>
+              {summary && <div className="text-[var(--anx-on-surface-variant)]">{summary}</div>}
+              {step.status === 'success' &&
+                !unavailable(step) &&
+                step.details?.map((row, i) => <Source key={i} source={row} bookTitle={step.bookTitle} />)}
+              {step.requiresConfirmation && <p>提议是否已应用，请查看确认记录。</p>}
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}

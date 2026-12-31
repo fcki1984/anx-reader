@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from '../web_client/node_modules/vite/dist/node/index.js';
 import { epub } from './cloud_browser_epub_fixture.mjs';
 import { makePdf } from './cloud_browser_pdf_fixture.mjs';
+import { createMockState } from './cloud_browser_mock_state.mjs';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
+import { pdfTool } from './cloud_browser_pdf_tools.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 
 const dev = await createServer({
@@ -28,12 +31,14 @@ try {
       lastReadPosition: '', readingPercentage: 0, progressUpdateTimeIso: new Date(0).toISOString() };
     const writes = [];
     let notes = [];
+    let partial = true;
     const deletes = [];
     const preferences = {};
+    const state = createMockState();
     page = await browser.newPage({ viewport: { width: 1360, height: 800 }, reducedMotion: 'reduce' });
     page.setDefaultTimeout(10000);
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
+    await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.sync = this; } close() {} }; });
     await page.route('**/*', (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -43,14 +48,15 @@ try {
       }
       const path = url.pathname;
       if (!path.startsWith('/api/')) return route.continue();
-      if (path.endsWith('.' + format)) return route.fulfill({
+      if (path === '/api/web/state') return state(route);
+      if (path.endsWith('.' + format) || (pdf && path === '/api/pdf/pdf/block/0')) return route.fulfill({
         contentType: pdf ? 'application/pdf' : 'application/epub+zip', body: pdf ? makePdf() : epub,
       });
       if (pdf && path === '/api/pdf/pdf/thumbnail/2') return route.fulfill({
         contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="740"><rect width="480" height="740" fill="#ddd"/></svg>',
       });
       if (pdf && path === '/api/pdf/pdf/corrections') return route.fulfill({ json: {
-        id: 'pdf', items: [{ id: 'pdf/2', data: { partial: true, lines: [
+        id: 'pdf', items: [{ id: 'pdf/2', data: { partial, lines: [
           { text: 'market market', box: [.12, .4, .72, .45] },
           { text: 'manual', box: [0, 0, 0, 0] },
         ] } }],
@@ -62,7 +68,7 @@ try {
         const target = notes.find((n) => '/api/notes/' + encodeURIComponent(n.noteKey) === path);
         if (!target || String(target.serverSeq) !== req.headers()['x-anx-base-seq']) return route.fulfill({ status: 409, json: {} });
         notes = notes.filter((n) => n !== target);
-        return route.fulfill({ json: { ...target, isDeleted: true, serverSeq: target.serverSeq + 1 } });
+        return route.fulfill({ json: { ok: true, noteKey: target.noteKey, seq: target.serverSeq + 1 } });
       }
       if (path === '/api/books/' + format + '/notes') return route.fulfill({ json: { bookKey: format, notes } });
       if (path === '/api/preferences/values/notes' || path === '/api/preferences/notes') {
@@ -153,6 +159,13 @@ try {
       await title('搜索').click();
       await input.fill('market');
       await input.press('Enter');
+      // A cropped recognition has no offsets for the full page. Only the
+      // complete correction can replace native text and supply search hits.
+      await page.locator('aside').getByText(/未找到匹配文字/).waitFor();
+      partial = false;
+      await page.evaluate(() => window.sync.dispatchEvent(new MessageEvent('sync', {
+        data: JSON.stringify({ seq: 5, changes: [{ type: 'pdf.ocr', bookKey: 'pdf' }] }),
+      })));
       await page.locator('aside button').filter({ hasText: 'market' }).nth(1).click();
       await dialog.getByText('从此处阅读').click();
       const mark = page.locator('[data-pdf-match]');
@@ -170,7 +183,7 @@ try {
       assert.equal(await mark.evaluate((node) => parseFloat(node.style.left)), left);
       await back.click();
       await first();
-      console.log('PASS PDF partial OCR second occurrence, no false rectangle for a manual edit');
+      console.log('PASS PDF skipped cropped OCR, refreshed full-page correction, second occurrence, no false rectangle for a manual edit');
     }
     assert.equal(await page.evaluate(() => history.length), length);
     await page.evaluate(() => history.back());
@@ -180,6 +193,7 @@ try {
     assert.deepEqual(errors, []);
     console.log('PASS', format, 'preview/cancel without progress, explicit continue, back/forward, filter, branch, browser history');
     // Reload with notes to leave the search/history checks above independent.
+    partial = true;
     const note = (noteKey, day, extra = {}) => ({
       noteKey, bookKey: format, color: '#AAbBcc', content: pdf ? 'first' : 'b Line',
       chapter: 'Second', type: 'highlight', serverSeq: 1, hasConflict: false,
@@ -206,7 +220,11 @@ try {
     await first();
     await delay(1800);
     const before = writes.length;
-    const openNotes = () => title(pdf ? '笔记与批注' : '笔记与想法').click();
+    const openNotes = async () => {
+      if (pdf) return pdfTool(page, '笔记与批注');
+      await revealReaderToolbar(page);
+      await title('笔记与想法').click();
+    };
     await openNotes();
     const list = page.getByTestId('book-note-list');
     const row = (key) => list.locator('[data-book-note="' + key + '"]');

@@ -199,7 +199,7 @@ export function exportNotesAsJson(notes: CloudNote[], bookMap: Map<string, Cloud
       : {}),
     exportedAt: new Date().toISOString(),
     count: notes.length,
-    notes: notes.map(({ pendingId, ...n }) => {
+    notes: notes.map(({ pendingId, toolSteps: _steps, interruption: _interruption, ...n }) => {
       const book = bookMap.get(n.bookKey);
       return {
         ...n,

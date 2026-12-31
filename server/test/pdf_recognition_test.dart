@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/pdf_recognition.dart';
+import 'package:anx_cloud_server/storage/pdf_review.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -399,6 +400,66 @@ void main() {
     await finish(1, '完整替代');
     expect(store.read(1), {'lines': lines('完整替代')});
     expect((await manifest())['pages'].single['partial'], isNull);
+  });
+
+  test(
+      'confirmed native and empty pages survive late batches and only changed text invalidates confirmation',
+      () async {
+    final work = PdfReview(store);
+    Future<Map> mark(int page, String source, {bool empty = false}) =>
+        app.db.writeTxn(() => work.batch(
+            empty ? 'confirmEmpty' : 'confirm',
+            [
+              {'page': page, 'source': source, 'revision': ''}
+            ],
+            'reviewer'));
+    final plan = await start([1, 2]);
+    expect(store.skipPage(1, plan['job']), false);
+    expect((await mark(1, 'native'))['pages'], [1]);
+    expect((await mark(2, 'native', empty: true))['pages'], [2]);
+    expect((await manifest())['confirmedPages'], [1, 2]);
+    expect((await manifest())['protectedPages'], isEmpty);
+    expect(store.skipPage(1, plan['job']), true);
+    expect((await finish(1, '迟到结果'))['skipped'], true);
+    expect((await finish(2, '覆盖无正文页'))['skipped'], true);
+    expect(store.read(1), isNull);
+    expect(store.read(2), isNull);
+    await start([2], batch: true);
+    expect((await finish(2, '指定页码也是批量'))['skipped'], true);
+    await start([2]);
+    await finish(2, '');
+    expect(store.confirmedPages(), {1, 2});
+    await start([2]);
+    await finish(2, '序');
+    expect(store.confirmedPages(), {1});
+    expect(work.read(2), isNull);
+    expect((await mark(2, 'ocr:stale'))['conflicts'], [2]);
+    expect((await mark(2, 'ocr:${currentRevision()}'))['pages'], [2]);
+    final revision = store.state()['textRevision'];
+    await start([2]);
+    await app.db.writeTxn(() => store.finish(
+        currentRevision(),
+        2,
+        [
+          {
+            'text': '序',
+            'box': [0.1, 0.2, 0.6, 0.8]
+          }
+        ],
+        null));
+    expect(store.confirmedPages(), {1, 2});
+    expect(store.state()['textRevision'], revision);
+    expect(work.read(2)!['source'], 'ocr:${currentRevision()}');
+    await start([2]);
+    await finish(2, '序言');
+    expect(store.confirmedPages(), {1});
+    expect(work.read(2), isNull);
+    expect((await mark(2, 'ocr:${currentRevision()}'))['pages'], [2]);
+    await clearPage(2);
+    expect(store.confirmedPages(), {1});
+    await legacyDraft(1);
+    expect(store.confirmedPages(), isEmpty);
+    expect(work.pages().single['confirmation'], isNull);
   });
 
   test(

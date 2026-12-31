@@ -1051,23 +1051,25 @@ void main() {
     final edition = {
       'bookKey': otherKey,
       'fileSha256': app.db.getBook(otherKey)!.fileSha256,
-      'passages': true,
-      'annotations': false,
     };
     final extraTurn = {
       ...extra,
+      'searchBook': true,
       'otherBooks': [edition],
-      'otherBookAgent': jsonEncode(['worker', 'review']),
-      'otherBookTarget': jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai']),
+      'bookAgent': jsonEncode(['worker', 'worker']),
+      'bookTarget': jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai']),
+      'bookDefault': true,
     };
     final prior = requests.length;
     for (final (override, code) in <(Map, int)>[
-      ({'otherBooks': []}, 400),
+      ({'scope': 'library'}, 400),
+      ({'searchBook': false}, 400),
       ({'otherBooks': [{...edition, 'annotations': true, 'passages': false}]}, 400),
       ({'otherBookTarget': 'removed'}, 409),
-      ({'otherBookTarget': null}, 409),
-      ({'otherBookAgent': 'disabled'}, 409),
-      ({'otherBooks': [{...edition, 'semanticModel': 'unavailable'}]}, 409),
+      ({'bookTarget': 'changed'}, 409),
+      ({'bookAgent': 'disabled'}, 409),
+      ({'bookAgent': jsonEncode(['worker', 'review'])}, 409),
+      ({'otherBooks': [{...edition, 'semanticModel': 'unavailable'}]}, 400),
       ({'otherBooks': [{...edition, 'fileSha256': 'another'}]}, 409),
     ]) {
       final response = await post('ai/chat/stream', {...extraTurn, ...override});
@@ -1100,7 +1102,7 @@ void main() {
     final extraReply = await post('ai/chat/stream', extraTurn);
     expect(extraReply.body, contains('event: done'), reason: extraReply.body);
     final callsForExtra = requests.skip(prior).toList();
-    expect(callsForExtra.map((r) => r['model']), ['test', 'review', 'test']);
+    expect(callsForExtra.map((r) => r['model']), ['test', 'worker', 'test']);
     final workerRequest = callsForExtra[1];
     expect(workerRequest.containsKey('tools'), isFalse);
     expect(jsonEncode(workerRequest), contains('wrong volume'));
@@ -1122,14 +1124,32 @@ void main() {
             .statusCode,
         isNot(200));
     final notesTurn = await saveTurn('notes-worker', 'first-floor');
-    replies.add(sse('note reply'));
+    replies.addAll([
+      {
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': 'note-search', 'type': 'function',
+                  'function': {'name':'search_notes', 'arguments': jsonEncode({'query':'first-floor'})}
+                },
+              ]
+            }
+          }
+        ]
+      },
+      sse('note reply')
+    ]);
     final notesReply = await post('ai/chat/stream',
-        {...notesTurn, 'scope': 'notes', 'discussionGrant': key});
+        {...notesTurn, 'scope': 'notes', 'searchNotes': true});
     expect(notesReply.body, contains('event: done'), reason: notesReply.body);
+    expect(jsonEncode(requests[beforeNotes + 1]), isNot(contains('读者想法：first-floor')));
     expect(jsonEncode(requests.last), contains('读者想法：first-floor'));
     expect(jsonEncode(requests.last), isNot(contains('other-place')));
     expect((await post('ai/compress', {...turn, 'tip': 2})).statusCode, 409);
-    expect(requests, hasLength(beforeNotes + 2));
+    expect(requests, hasLength(beforeNotes + 3));
     final compact = await saveTurn('to-compact', 'protected new question');
     replies.add(sse('earlier conversation'));
     final summary = await post('ai/compress', {
@@ -1166,9 +1186,8 @@ void main() {
           jsonEncode(['http://127.0.0.1:${upstream.port}/v1', 'openai'])
     };
     final beforeWeb = requests.length;
-    // Old pages could request direct web lookup, or name just a provider.
-    // Neither authorizes a particular model. Reject before calling even the
-    // main model, so the same committed question remains available.
+    // A worker is assigned here. A stale page cannot turn this into direct
+    // lookup or name another provider. Neither model may be called.
     for (final invalid in [
       {'webSearch': endpoint},
       {'webSearch': endpoint, 'webAgent': 'worker'},
@@ -1276,7 +1295,8 @@ void main() {
     expect(jsonEncode(requests.last), isNot(contains('discarded-result')));
     expect(jsonEncode(requests.last), contains('https://source.example/book'));
     expect(jsonEncode(requests.last), isNot(contains('local-fixture-private')));
-    // Reopening on another client never inherits the previous web grant.
+    // Grants live in the library settings and are rechecked every turn.
+    // Message history by itself must never grant any access.
     final otherDevice =
         await app.auth.issueDeviceToken(deviceName: 'web-b', platform: 'web');
     final savedWeb = jsonDecode((await http
@@ -2565,6 +2585,26 @@ void main() {
 
       if (req.uri.path == '/v1/chat/completions') {
         chatCalls++;
+        if (chatCalls == 1) {
+          expect(jsonEncode(body['tools']), contains('search_book'));
+          expect(jsonEncode(body['messages']), isNot(contains('OEBPS/ch2.xhtml')));
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'role': 'assistant',
+                  'tool_calls': [
+                    {'id':'retrieve','type':'function','function':{'name':'search_book','arguments':'{"query":"渡口"}'}}
+                  ]
+                }
+              }
+            ]
+          }));
+          await req.response.close();
+          return;
+        }
+        expect(jsonEncode(body['messages']),contains('OEBPS/ch2.xhtml'));
         expect(req.headers.value('authorization'),
             'Bearer sk-super-secret-ai-key-9999');
         req.response.statusCode = 200;
@@ -2829,6 +2869,7 @@ void main() {
       ..body = jsonEncode({
         'sessionId': 'sess_m4_e2e',
         'bookKey': bookKey,
+        'searchBook': true,
         'scope': 'whole_book',
         'messages': [
           {'role': 'user', 'content': '渡口意味着什么？'},
@@ -2871,7 +2912,7 @@ void main() {
     final seq = await app.db.writeTxn(() => app.db.putAiHistoryBundleInTxn(
         bundle: {...bundle, 'baseRevision': bundle['revision']},
         sourceDevice: 'other'));
-    expect(chatCalls, 1);
+    expect(chatCalls, 2);
     final refusal = await http.post(Uri.parse('$baseUrl/api/ai/chat/stream'),
         headers: {...authHeaders, 'content-type': 'application/json'},
         body: jsonEncode({
@@ -2883,7 +2924,7 @@ void main() {
         }));
     expect(refusal.statusCode, 409);
     expect(jsonDecode(refusal.body)['error'], 'conversation_changed');
-    expect(chatCalls, 1);
+    expect(chatCalls, 2);
 
     for (final protocol in ['anthropic', 'gemini']) {
       final response = await http.post(Uri.parse('$baseUrl/api/ai/chat/stream'),

@@ -1,7 +1,14 @@
 import { Copy, Volume2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNativeHost } from '../nativeHost';
-import { NativeSpeech, systemVoices } from './nativeSpeech';
+import { NativeSpeech } from './nativeSpeech';
+import { cloudAvailable } from '../api/cloudConnection';
+import { claimSelectionSpeech, savedSpeech, speechProblem } from './speechSession';
+import { speakLine, speechSegments } from './speechOutput';
+import { SpeechPlayback } from './speechPlayback';
+import { SpeechSettingsLink } from './SpeechSettingsLink';
+import { speechLimit, speechLimitChanged, speechLimitKey } from './speechMemory';
+import { onReaderStateChange } from './readerState';
 import { api } from '../api/client';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { TranslationLanguages } from '../components/TranslationLanguages';
@@ -15,90 +22,73 @@ import { translateSelection, translationLabel, type TranslationTarget } from './
 type Languages = Pick<TranslationTarget, 'sourceLang' | 'targetLang'>;
 type Part = '原文' | '译文';
 
-function useSelectionAudio() {
+function useSelectionAudio(bookKey: string, source: string) {
   const [notice, setNotice] = useState('');
+  const [problem, setProblem] = useState<{ part: Part; message: string }>();
   const [playing, setPlaying] = useState<Part>();
-  const speech = useRef<SpeechSynthesisUtterance | null>(null);
   const native = useNativeHost();
   const pending = useRef<AbortController | null>(null);
-  const stop = () => {
+  const ownPlayback = useRef<SpeechPlayback | null>(null);
+  const reset = () => {
     pending.current?.abort();
-    pending.current = null;
-    if (!speech.current) return;
-    speech.current = null;
-    window.speechSynthesis?.cancel();
-  };
-  useEffect(() => {
-    window.addEventListener('anx:native-leave', stop);
-    window.addEventListener('anx:cloud-paused', stop);
-    window.addEventListener('pagehide', stop);
-    window.addEventListener('offline', stop);
-    return () => {
-      stop();
-      window.removeEventListener('anx:native-leave', stop);
-      window.removeEventListener('anx:cloud-paused', stop);
-      window.removeEventListener('pagehide', stop);
-      window.removeEventListener('offline', stop);
-    };
-  }, []);
-  function play(part: Part, text: string, language: string) {
-    stop();
     setNotice('');
-    setPlaying(undefined);
-    if (playing === part) return;
-    const lang = language !== 'auto' ? language :
-      /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' :
-      /\p{Script=Hangul}/u.test(text) ? 'ko' :
-      /\p{Script=Han}/u.test(text) ? 'zh' : '';
-    if (native) {
-      const controller = new AbortController();
-      pending.current = controller;
-      setPlaying(part);
-      const host = new NativeSpeech(controller.signal);
-      void (async () => {
-        try {
-          const voices = await systemVoices(controller.signal);
-          if (controller.signal.aborted) return;
-          const voice = voices.find(v => v[2] === lang) ??
-            voices.find(v => !lang || v[2].split('-')[0] === lang.split('-')[0]);
-          if (!voice) return setNotice('未找到对应的本地语音，请检查系统音色和选文语言。');
-          await host.open();
-          await host.play({ text, voice: voice[0], rate: 1, pitch: 1, volume: 1 });
-        } catch (error) {
-          if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : '试听失败');
-        } finally {
-          host.close();
-          if (pending.current === controller) {
-            pending.current = null;
-            setPlaying(undefined);
-          }
-        }
-      })();
-      return;
-    }
-    const synth = window.speechSynthesis;
-    if (!synth || !window.SpeechSynthesisUtterance) return setNotice('此浏览器不支持语音试听。');
-    if (synth.speaking || synth.pending) return setNotice('请先停止正在播放的朗读。');
-    const voices = synth.getVoices().filter((v) => v.localService);
-    const voice = voices.find((v) => v.lang === lang) ??
-      voices.find((v) => lang ? v.lang.split('-')[0] === lang.split('-')[0] : v.default) ??
-      (!lang ? voices[0] : undefined);
-    if (!voice) return setNotice('未找到对应的本地语音，请检查系统音色和选文语言。');
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.voice = voice;
-    utterance.lang = voice.lang;
-    const done = (failed: boolean) => {
-      if (speech.current !== utterance) return;
-      speech.current = null;
-      setPlaying(undefined);
-      if (failed) setNotice('试听失败，请检查系统语音服务。');
+    setProblem(undefined);
+  };
+  useLayoutEffect(() => {
+    const leave = () => {
+      reset();
+      ownPlayback.current?.memory.clear();
+      ownPlayback.current = null;
     };
-    utterance.onend = () => done(false);
-    utterance.onerror = () => done(true);
-    speech.current = utterance;
+    const limit = () => ownPlayback.current?.memory.setLimit(speechLimit());
+    const unsubscribe = onReaderStateChange(keys => {
+      if (keys.includes(speechLimitKey())) limit();
+    });
+    const events = ['anx:native-leave', 'anx:cloud-paused', 'pagehide', 'offline'];
+    events.forEach(event => window.addEventListener(event, leave));
+    window.addEventListener(speechLimitChanged, limit);
+    return () => {
+      leave();
+      unsubscribe();
+      events.forEach(event => window.removeEventListener(event, leave));
+      window.removeEventListener(speechLimitChanged, limit);
+    };
+  }, [bookKey, source]);
+
+  async function play(part: Part, text: string, language: string) {
+    reset();
+    if (playing === part || !text.trim()) return;
+    const warn = (message: string) => setProblem({ part, message });
+    if (!cloudAvailable() || !navigator.onLine) return warn('云库连接已中断，请重新连接后再试听。');
+    const controller = new AbortController();
+    const { signal } = controller;
+    pending.current = controller;
     setPlaying(part);
-    try { synth.speak(utterance); } catch { done(true); }
+    signal.addEventListener('abort', () => {
+      if (pending.current !== controller) return;
+      pending.current = null;
+      setPlaying(undefined);
+    }, { once: true });
+    try {
+      const reader = claimSelectionSpeech(bookKey, controller);
+      const options = reader?.options ?? await savedSpeech(signal);
+      signal.throwIfAborted();
+      const error = speechProblem(options);
+      if (error) throw Error(error);
+      const playback = reader?.playback ?? (ownPlayback.current ??= new SpeechPlayback(() => {}));
+      const host = native ? new NativeSpeech(signal) : null;
+      if (host) await host.open();
+      for (const segment of speechSegments(text, options)) {
+        signal.throwIfAborted();
+        await speakLine(segment, { signal, options, playback, host, language, warn });
+      }
+    } catch (error) {
+      if (!signal.aborted) warn(error instanceof Error ? error.message : '试听失败，请检查朗读设置。');
+    } finally {
+      controller.abort();
+    }
   }
+
   async function copy(part: Part, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -110,15 +100,20 @@ function useSelectionAudio() {
   function tools(part: Part, text: string, lang: string, allowCopy: boolean) {
     const title = playing === part ? '停止试听' : '试听' + part;
     return (
-      <div className="flex items-center gap-3 text-xs">
-        <button type="button" className="flex min-h-10 items-center gap-1" title={title}
-          onClick={() => play(part, text, lang)}><Volume2 size={16} />{title}</button>
-        {allowCopy && <button type="button" className="flex min-h-10 items-center gap-1" title={'复制' + part}
-          onClick={() => void copy(part, text)}><Copy size={16} />复制{part}</button>}
-      </div>
+      <>
+        <div className="flex items-center gap-3 text-xs">
+          <button type="button" className="flex min-h-10 items-center gap-1" title={title}
+            onClick={() => void play(part, text, lang)}><Volume2 size={16} />{title}</button>
+          {allowCopy && <button type="button" className="flex min-h-10 items-center gap-1" title={'复制' + part}
+            onClick={() => void copy(part, text)}><Copy size={16} />复制{part}</button>}
+        </div>
+        {problem?.part === part && (
+          <p role="alert" className="text-xs">{problem.message} <SpeechSettingsLink /></p>
+        )}
+      </>
     );
   }
-  return { tools, notice, reset: () => { stop(); setPlaying(undefined); setNotice(''); } };
+  return { tools, notice, reset };
 }
 
 export function SelectionResult({
@@ -138,9 +133,15 @@ export function SelectionResult({
   const [target, setTarget] = useState<TranslationTarget>();
   const [languages, setLanguages] = useState<Languages>();
   const [retry, setRetry] = useState<{ languages?: Languages; destination?: string }>();
-  const audio = useSelectionAudio();
+  const audio = useSelectionAudio(bookKey, source);
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
+  useLayoutEffect(() => {
+    setValue('');
+    setError('');
+    setTarget(undefined);
+    setLanguages(undefined);
+  }, [source, bookKey, context, explain]);
   useEffect(() => {
     let active = true;
     // StrictMode's discarded mount must never send a second request.
@@ -165,7 +166,10 @@ export function SelectionResult({
           if (!active) return;
           text = (await displayEdits([text], edits, bookKey, true))[0]?.[1] ?? text;
         }
-        if (active) setValue(text || '没有返回内容。');
+        if (active) {
+          if (text.trim()) setValue(text);
+          else setError('没有返回内容。');
+        }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : '服务暂时不可用。');
       }
@@ -180,7 +184,7 @@ export function SelectionResult({
         <strong className="text-sm text-[var(--anx-primary)]">{explain ? '临时解释' : '选文译文'}</strong>
         {target && <span className="min-w-0 flex-1 truncate text-xs">{translationLabel(target)}</span>}
         <button type="button" className="grid size-12 place-items-center rounded-full"
-          title="关闭结果" aria-label="关闭结果" onClick={onClose}><X size={20} /></button>
+          title="关闭结果" aria-label="关闭结果" onClick={() => { audio.reset(); onClose(); }}><X size={20} /></button>
       </div>
       {!explain && languages && (
         <div className="mb-2 flex items-center gap-1 text-xs">
@@ -188,7 +192,10 @@ export function SelectionResult({
             <select key={field} className="anx-field min-w-0 flex-1"
               aria-label={field === 'sourceLang' ? '本次源语言' : '本次目标语言'}
               value={languages[field]}
-              onChange={(e) => setLanguages({ ...languages, [field]: e.target.value })}>
+              onChange={(e) => {
+                audio.reset();
+                setLanguages({ ...languages, [field]: e.target.value });
+              }}>
               <TranslationLanguages value={languages[field]} source={field === 'sourceLang'} />
             </select>
           ))}

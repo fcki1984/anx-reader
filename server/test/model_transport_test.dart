@@ -18,6 +18,11 @@ void main() {
       var requests = 0;
       final client = MockClient((request) async {
         final data = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+        if (protocol == 'gemini') {
+          expect(request.url.path, endsWith(':streamGenerateContent'));
+        } else {
+          expect(data['stream'], isTrue);
+        }
         final options = data['generationConfig'] ?? data;
         final field = switch (protocol) {
           'responses' => 'max_output_tokens',
@@ -323,6 +328,7 @@ void main() {
       final data = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
       requestNo++;
       keys.add(data['prompt_cache_key'] as String?);
+      expect(data['stream'], isFalse);
       expect(data['store'], false);
       final declared = [
         for (final item in (data['tools'] as List? ?? const []))

@@ -16,6 +16,7 @@ export type OcrWork = { revision: string; job?: Job; textRevision?: string };
 export type OcrManifest = OcrWork & {
   pages: { page: number; revision: string; partial?: boolean; empty?: boolean }[];
   protectedPages?: number[];
+  confirmedPages?: number[];
 };
 export type OcrReceipt = { work: OcrWork } & ({ skipped: true; kept?: boolean } | (OcrPage & { skipped?: false }));
 

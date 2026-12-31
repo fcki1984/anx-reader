@@ -11,12 +11,15 @@ import '../services/conversation_codec.dart';
 import '../storage/blob_store.dart';
 import '../storage/book_text_extractor.dart';
 import '../storage/pdf_corrections.dart';
+import 'index_task.dart';
+import 'pdf_coverage.dart';
 import 'semantic_index.dart';
 
 typedef _PassageBatch = ({
   List<List<Object>> rows,
   bool limited,
   _PdfGaps? gaps,
+  String? failure,
   SendPort? next
 });
 
@@ -243,8 +246,7 @@ class FtsSearchService {
         rank: 0);
   }
 
-  /// Fuse by rank, without comparing incompatible BM25 and cosine scores.
-  /// Only the currently attached, active book can provide evidence.
+  /// Keep an explicitly selected edition separate from a library-wide search.
   Future<List<SearchHit>> searchBook(String book, String query,
       {String? model, Future<void>? abort}) async {
     final snapshot = currentPassageSource(book, semantic: model != null);
@@ -261,6 +263,26 @@ class FtsSearchService {
     final ranked =
         await searchSemantic(query, model, book: book, limit: 10, abort: abort);
     if (snapshot != currentPassageSource(book, semantic: true)) return [];
+    return fusePassages(words, ranked);
+  }
+
+  /// Called only when the reader explicitly selected the entire library.
+  /// One query embedding searches all current editions, not one per book.
+  Future<List<SearchHit>> searchLibrary(String query,
+      {String? model, Future<void>? abort}) async {
+    final words = search(
+        query: query,
+        scope: 'passages',
+        relaxed: true,
+        limit: model == null ? 5 : 10);
+    if (model == null) return words;
+    final ranked = await searchSemantic(query, model, limit: 10, abort: abort);
+    return fusePassages(words, ranked);
+  }
+
+  /// Fuse by rank, without comparing incompatible BM25 and cosine scores.
+  static List<SearchHit> fusePassages(
+      List<SearchHit> words, List<SearchHit> ranked) {
     final scores = <String, double>{}, hits = <String, SearchHit>{};
     void add(SearchHit hit, int rank) {
       scores[hit.entityKey] = (scores[hit.entityKey] ?? 0) + 1 / (60 + rank);
@@ -288,6 +310,9 @@ class FtsSearchService {
   }
 
   static bool _overlaps(SearchHit word, SearchHit hit) {
+    if (word.bookKey != hit.bookKey ||
+        word.fileSha256 != hit.fileSha256 ||
+        word.pdfRevision != hit.pdfRevision) return false;
     if (hit.format != 'pdf') {
       return word.snippetMatch.isNotEmpty &&
           hit.snippetPost.contains(word.snippetMatch);
@@ -679,6 +704,9 @@ class FtsSearchService {
   bool _forcing = false;
   String? _buildingBook;
   bool _error = false;
+  late final _keywordTask = IndexTask(db, 'keywords');
+  late final _coveragePages = PdfCoverage(db);
+  bool _selectedBuild = false;
 
   Future<void> close() async {
     _closed = true;
@@ -696,11 +724,13 @@ class FtsSearchService {
         final batch = <List<Object>>[];
         final gaps = format == 'pdf' ? _PdfGaps() : null;
         var limited = false, chars = 0;
+        String? failure;
         await for (final p in BookTextExtractor.passages(
           filePath: path,
           format: format,
           pdfText: pdf,
           onLimit: () => limited = true,
+          onError: (reason) => failure = reason,
           onPdfGap: gaps?.add,
         )) {
           chars += p.body.length;
@@ -715,17 +745,28 @@ class FtsSearchService {
           ]);
           if (batch.length == 48) {
             final ack = ReceivePort();
-            send.send(
-                (rows: batch, limited: false, gaps: null, next: ack.sendPort));
+            send.send((
+              rows: batch,
+              limited: false,
+              gaps: null,
+              failure: null,
+              next: ack.sendPort
+            ));
             if (await ack.first != true) break;
             batch.clear();
           }
         }
         if (!const {'epub', 'fb2', 'fb2.zip', 'mobi', 'azw3'}
             .contains(format)) {
-          limited = chars >= BookTextExtractor.maxTotalChars;
+          limited = limited || chars >= BookTextExtractor.maxTotalChars;
         }
-        return (rows: batch, limited: limited, gaps: gaps, next: null);
+        return (
+          rows: batch,
+          limited: limited || failure != null && chars > 0,
+          gaps: gaps,
+          failure: limited ? null : failure,
+          next: null
+        );
       });
 
   Future<int> indexBookIfNeeded(String bookKey, {bool force = false}) {
@@ -758,12 +799,18 @@ class FtsSearchService {
     final work = _produce(blobStore.absolutePath(row['rel_path']), format,
         pdf ?? const PdfReadingText(), inbox.sendPort);
     final done = work.then<void>(inbox.sendPort.send,
-        onError: (Object _) => inbox.sendPort.send(null));
+        onError: (Object _) => inbox.sendPort.send((
+              rows: <List<Object>>[],
+              limited: false,
+              gaps: null,
+              failure: format == 'pdf' ? 'pdf' : 'read',
+              next: null
+            )));
     int? first, last;
     var count = 0;
     try {
       await for (final message in inbox) {
-        final batch = message as _PassageBatch?;
+        final batch = message as _PassageBatch;
         var current = false;
         try {
           current = await db.writeTxn(() {
@@ -771,25 +818,23 @@ class FtsSearchService {
               SELECT 1 FROM books WHERE book_key=? AND is_deleted=0
               AND file_sha256=? AND lower(format)=? AND file_md5 IS ?
             ''', [bookKey, sha, format, md5]).isEmpty) return false;
-            if (count == 0 || batch == null) {
+            if (count == 0 || batch.failure != null && !batch.limited) {
               _remove('passage', bookKey);
               count = 0;
               first = last = null;
             }
             final stmt = db.db.prepare(_insert);
             try {
-              if (batch != null) {
-                for (final passage in batch.rows) {
-                  stmt.execute([
-                    'passage',
-                    '$bookKey#${count++}',
-                    bookKey,
-                    row['title'],
-                    ...passage
-                  ]);
-                  last = db.db.lastInsertRowId;
-                  first ??= last;
-                }
+              for (final passage in batch.rows) {
+                stmt.execute([
+                  'passage',
+                  '$bookKey#${count++}',
+                  bookKey,
+                  row['title'],
+                  ...passage
+                ]);
+                last = db.db.lastInsertRowId;
+                first ??= last;
               }
             } finally {
               stmt.dispose();
@@ -805,10 +850,10 @@ class FtsSearchService {
               md5,
               pdf?.id,
               pdf?.revision,
-              batch?.limited == true ? 1 : 0
+              batch.limited ? 1 : 0
             ]);
             // Ranges remain private until the final batch is committed.
-            if (batch?.next == null) {
+            if (batch.next == null) {
               if (pdf != null && !pdf.current(db, bookKey, sha, md5))
                 return false;
               db.db.execute('''
@@ -816,7 +861,12 @@ class FtsSearchService {
                 VALUES(?,?,?,?)
               ''',
                   [bookKey, sha, count, DateTime.now().millisecondsSinceEpoch]);
-              final gaps = batch?.gaps;
+              if (batch.failure case final reason?) {
+                db.db.execute(
+                    'INSERT INTO fts_extraction_errors(book_key,reason) VALUES(?,?)',
+                    [bookKey, reason]);
+              }
+              final gaps = batch.gaps;
               if (gaps != null && gaps.pages > 0) {
                 db.db.execute('''
                   INSERT INTO fts_pdf_coverage(book_key,total_pages,gap_pages,ranges_json) VALUES(?,?,?,?)
@@ -827,10 +877,10 @@ class FtsSearchService {
             return true;
           });
         } finally {
-          batch?.next?.send(current && !_closed);
+          batch.next?.send(current && !_closed);
         }
         if (!current || _closed) return 0;
-        if (batch?.next == null) return count;
+        if (batch.next == null) return count;
       }
       return 0;
     } finally {
@@ -992,84 +1042,192 @@ class FtsSearchService {
 
   // Return immediately for a browser request. Waiters and shutdown share
   // the same scan, so disconnecting or changing pages cannot duplicate it.
-  void startBuild({bool force = false, String? bookKey}) {
-    unawaited(reindexLibrary(force: force, bookKey: bookKey).then<void>((_) {},
-        onError: (Object _) {
+  void startBuild(
+      {bool force = false, String? bookKey, Map<String, String>? selection}) {
+    unawaited(
+        reindexLibrary(force: force, bookKey: bookKey, selection: selection)
+            .then<void>((_) {}, onError: (Object _) {
       _error = true;
     }));
   }
 
   Future<Map<String, dynamic>> reindexLibrary(
-      {bool force = false, String? bookKey}) async {
+      {bool force = false,
+      String? bookKey,
+      Map<String, String>? selection}) async {
     if (_library != null) {
-      if ((_buildingBook == null || _buildingBook == bookKey) &&
+      if (!_selectedBuild &&
+          selection == null &&
+          (_buildingBook == null || _buildingBook == bookKey) &&
           (!force || _forcing)) {
         final report = await _library!;
         return {...report, ...getStatus()};
       }
       await _library;
       if (_closed) return getStatus();
-      return reindexLibrary(force: force, bookKey: bookKey);
+      return reindexLibrary(
+          force: force, bookKey: bookKey, selection: selection);
     }
     _forcing = force;
+    _selectedBuild = selection != null;
     _buildingBook = bookKey;
     _error = false;
-    final report = await (_library =
-        _scan(force, bookKey).whenComplete(() => _library = null));
+    _keywordTask.start();
+    final report = await (_library = _scan(force, bookKey, selection)
+        .whenComplete(_keywordTask.finish)
+        .whenComplete(() => _library = null));
     return {...report, ...getStatus()};
   }
 
-  Future<Map<String, dynamic>> _scan(bool force, String? bookKey) async {
+  // Check an entire selection before starting. Never use a changed edition
+  // just because it has the same book key as a row in a previous browser tab.
+  bool selectionCurrent(Map<String, String> selection) {
+    final available = db.db.select('''
+      SELECT b.book_key,b.file_sha256 FROM books b
+      JOIN blobs bl ON bl.sha256=b.file_sha256 WHERE $_eligible
+    ''');
+    return available
+            .where((r) => selection[r['book_key']] == r['file_sha256'])
+            .length ==
+        selection.length;
+  }
+
+  Future<Map<String, dynamic>> _scan(
+      bool force, String? bookKey, Map<String, String>? selection) async {
     final books = db.db.select('''
-      SELECT b.book_key FROM books b JOIN blobs bl ON bl.sha256=b.file_sha256
+      SELECT b.book_key,b.file_sha256,e.reason FROM books b
+      JOIN blobs bl ON bl.sha256=b.file_sha256
+      LEFT JOIN fts_current s ON s.book_key=b.book_key
+      LEFT JOIN fts_extraction_errors e ON e.book_key=s.book_key
       WHERE $_eligible ${bookKey == null ? '' : 'AND b.book_key=?'}
-      AND (? OR NOT EXISTS (SELECT 1 FROM fts_current s WHERE s.book_key=b.book_key))
-    ''', [if (bookKey != null) bookKey, force ? 1 : 0]);
+      AND (? OR s.book_key IS NULL OR (? AND e.reason IS NOT NULL))
+    ''', [
+      if (bookKey != null) bookKey,
+      force ? 1 : 0,
+      selection != null || bookKey != null ? 1 : 0
+    ]);
     var processed = 0, readable = 0, passages = 0;
     for (final b in books) {
       if (_closed) break;
+      final key = b['book_key'] as String, sha = b['file_sha256'] as String;
+      if (selection != null && selection[key] != sha) continue;
       try {
-        final count = await indexBookIfNeeded(b['book_key'], force: force);
+        if (db.getBook(key)?.fileSha256 != sha) {
+          _keywordTask.fail(key, sha, '原件已变化，请刷新后重试。');
+          continue;
+        }
+        final count =
+            await indexBookIfNeeded(key, force: force || b['reason'] != null);
         passages += count;
         if (count > 0) readable++;
         processed++;
+        final row = db.db.select('''
+          SELECT s.limited,e.reason FROM fts_current s
+          LEFT JOIN fts_extraction_errors e ON e.book_key=s.book_key
+          WHERE s.book_key=? AND s.file_sha256=?
+        ''', [key, sha]).firstOrNull;
+        if (row == null) {
+          _keywordTask.fail(key, sha, '索引期间原件或文字已变化，请刷新后重试。');
+        } else if (row['reason'] != null) {
+          _keywordTask.fail(key, sha, _extractionReason(row['reason']));
+        } else if (row['limited'] == 1) {
+          _keywordTask.fail(key, sha, '提取受限，部分内容无法读取或超出上限。');
+        } else if (count == 0) {
+          _keywordTask.fail(key, sha, '没有提取到可用正文，请核对原件或 PDF 文字层。');
+        }
       } catch (_) {
+        _keywordTask.fail(key, sha, '索引写入失败，请检查原件与剩余空间后重试。');
         _error = true;
       }
     }
-    if (bookKey == null) {
+    if (bookKey == null && selection == null) {
       if (force && !_closed) await db.writeTxn(_queueAllMetadata);
       await syncMetadataIndex();
     }
     return {
       'booksProcessed': processed,
       'booksWithText': readable,
+      'incompleteBooks': _keywordTask.failed,
       'passagesIndexed': passages
     };
   }
 
-  // The modal loads page details on demand, separate from ordinary searches.
+  static String _extractionReason(String code) => switch (code) {
+        'unavailable' => '找不到原件，请补齐原件后再试。',
+        'format' => '无法解析原件，请检查文件是否完整、格式是否正确。',
+        'pdf' => '无法提取 PDF 页文字，请检查原件、保护限制和服务器的 PDF 工具。',
+        _ => '无法读取原件，请检查文件和权限后重试。'
+      };
+
   Map<String, dynamic> pdfGaps(int offset) {
     const limit = 5;
-    final rows = db.db.select('''
-      SELECT b.book_key,b.title,s.file_sha256,g.total_pages,g.gap_pages,g.ranges_json
-      FROM fts_pdf_coverage g JOIN fts_current s ON s.book_key=g.book_key
-        JOIN books b ON b.book_key=s.book_key
-      ORDER BY g.book_key LIMIT ? OFFSET ?
-    ''', [limit + 1, offset]);
+    final rows = _coveragePages.books().skip(offset).take(limit + 1).toList();
+    return {'books': rows.take(limit).toList(), 'hasMore': rows.length > limit};
+  }
+
+  // Only the dedicated settings request includes titles, edition hashes,
+  // task failures and page ranges. Ordinary searches keep aggregate counts.
+  Map<String, dynamic> catalog() {
+    final model = semantics.selected;
+    final vectors = model == null ? null : semantics.bookStates(model);
+    final gaps = {
+      for (final item in _coveragePages.books()) item['bookKey']: item
+    };
+    final editions = <String, String?>{};
+    final books = <Map<String, dynamic>>[];
+    for (final r in db.db.select('''
+      SELECT b.book_key,b.title,b.author,lower(b.format) AS format,
+        b.file_sha256,c.state,c.passage_count,c.limited,c.reason
+      FROM books b LEFT JOIN (${_coverage(false)}) c ON c.book_key=b.book_key
+      WHERE b.is_deleted=0 ORDER BY b.title,b.book_key
+    ''')) {
+      final key = r['book_key'] as String;
+      editions[key] = r['file_sha256'] as String?;
+      final format = r['format'] as String;
+      final keyword = switch (r['state']) {
+        null => 'unsupported',
+        'current' when r['limited'] == 1 => 'limited',
+        'current' when r['reason'] != null => 'failed',
+        'current' when r['passage_count'] == 0 => 'empty',
+        _ => r['state'] as String
+      };
+      final state = vectors?[key];
+      final semantic = switch (format) {
+        _ when format != 'epub' && format != 'pdf' => 'unsupported',
+        _ when keyword == 'unavailable' => 'unavailable',
+        'pdf' when const {'empty', 'limited', 'failed'}.contains(keyword) =>
+          keyword,
+        _ => state?.state ?? 'missing'
+      };
+      books.add({
+        'bookKey': key,
+        'title': r['title'],
+        'author': r['author'],
+        'format': format,
+        'fileSha256': editions[key],
+        'keywords': keyword,
+        'passages': r['passage_count'] ?? 0,
+        if (r['reason'] != null) 'reason': _extractionReason(r['reason']),
+        if (model != null) 'semantic': semantic,
+        if (state != null && state.total > 0) ...{
+          'done': state.done,
+          'total': state.total
+        },
+        if (gaps[key] case final gap?) ...{
+          'gapPages': gap['gapPages'],
+          'ranges': gap['ranges']
+        }
+      });
+    }
     return {
-      'books': [
-        for (final row in rows.take(limit))
-          {
-            'bookKey': row['book_key'],
-            'title': row['title'],
-            'fileSha256': row['file_sha256'],
-            'totalPages': row['total_pages'],
-            'gapPages': row['gap_pages'],
-            'ranges': jsonDecode(row['ranges_json'] as String),
-          }
-      ],
-      'hasMore': rows.length > limit,
+      'selected': model?.key ?? 'off',
+      'books': books,
+      'tasks': [
+        if (_keywordTask.report(editions) case final report?) report,
+        if (model != null)
+          if (semantics.taskFor(model).report(editions) case final report?)
+            report,
+      ]
     };
   }
 
@@ -1077,16 +1235,17 @@ class FtsSearchService {
   // its source is current and it should not be retried on every schedule.
   static String _coverage(bool scoped) => '''
     SELECT b.book_key,
-      CASE WHEN bl.sha256 IS NULL THEN 'unavailable'
+      CASE WHEN bl.sha256 IS NULL OR e.reason='unavailable' THEN 'unavailable'
            WHEN s.book_key IS NOT NULL THEN 'current'
            WHEN x.id IS NOT NULL THEN 'stale'
            ELSE 'missing' END AS state,
-      s.passage_count,s.limited,s.indexed_at_ms,g.gap_pages
+      s.passage_count,s.limited,s.indexed_at_ms,g.gap_pages,e.reason
     FROM books b LEFT JOIN blobs bl ON b.file_sha256=bl.sha256
     LEFT JOIN fts_sources x ON x.kind='passage' AND x.id=b.book_key
     LEFT JOIN (SELECT book_key,passage_count,limited,indexed_at_ms FROM fts_current
       ${scoped ? 'WHERE book_key=?1' : ''}) s ON s.book_key=b.book_key
     LEFT JOIN fts_pdf_coverage g ON g.book_key=s.book_key
+    LEFT JOIN fts_extraction_errors e ON e.book_key=s.book_key
     WHERE b.is_deleted=0 AND $_formats ${scoped ? 'AND b.book_key=?1' : ''}
   ''';
 
@@ -1101,7 +1260,9 @@ class FtsSearchService {
     final row = db.db.select('''
       SELECT COUNT(*) AS total,
         COUNT(*) FILTER(WHERE passage_count>0) AS ready,
-        COUNT(*) FILTER(WHERE passage_count=0) AS empty,
+        COUNT(*) FILTER(WHERE passage_count=0 AND limited=0 AND reason IS NULL) AS empty,
+        COUNT(*) FILTER(WHERE state='unavailable' OR passage_count=0) AS failed,
+        COUNT(*) FILTER(WHERE state='current' AND limited=0 AND reason IS NOT NULL) AS extraction_errors,
         COUNT(*) FILTER(WHERE state='unavailable') AS unavailable,
         COUNT(*) FILTER(WHERE state='stale') AS stale,
         COUNT(*) FILTER(WHERE state='missing') AS missing,
@@ -1109,30 +1270,52 @@ class FtsSearchService {
         COUNT(gap_pages) AS pdf_books, SUM(gap_pages) AS pdf_pages
       FROM (${_coverage(scoped)})
     ''', [if (scoped) bookKey]).single;
+    final reviewed = row['pdf_books'] == 0
+        ? (books: 0, pages: 0)
+        : _coveragePages.reviewed(scoped ? bookKey : null);
     return {
       'totalBooks': row['total'],
       'indexedBooks': row['ready'],
-      'failedBooks': row['empty'] + row['unavailable'],
+      'failedBooks': row['failed'],
+      'extractionFailedBooks': row['extraction_errors'],
       'emptyBooks': row['empty'],
       'unavailableBooks': row['unavailable'],
       'staleBooks': row['stale'],
       'unindexedBooks': row['missing'],
       'pendingBooks': row['stale'] + row['missing'],
       'limitedBooks': row['limited'] ?? 0,
-      'pdfGapBooks': row['pdf_books'],
-      'pdfGapPages': row['pdf_pages'] ?? 0,
+      'pdfGapBooks': row['pdf_books'] - reviewed.books,
+      'pdfGapPages': (row['pdf_pages'] ?? 0) - reviewed.pages,
       'totalPassages': row['passages'] ?? 0,
       'lastIndexedAtMs': row['stamp'] ?? 0,
       'indexing': _library != null || _running.isNotEmpty || _metadata != null,
       'metadataPending': _dirty,
-      'indexError': _error,
+      'indexError': _error && (!scoped || _keywordTask.failedFor(bookKey)),
     };
   }
 
   /// Tell the assistant which parts of an authorized search it cannot cover.
   /// A lack of usable evidence must never be treated as a negative finding.
-  String? passageNotice({String? bookKey}) {
+  String? passageNotice({String? bookKey, bool includeSemantic = false}) {
     final status = getStatus(bookKey: bookKey);
+    // An EPUB can have complete vectors without a keyword index. Do not
+    // describe its text as missing in a combined or semantic-only query.
+    if (includeSemantic && status['pendingBooks'] > 0) {
+      final selected = semantics.selected;
+      if (selected != null) {
+        final states = bookKey == null
+            ? bookStatuses()
+            : {bookKey: status['unindexedBooks'] > 0 ? 'missing' : 'stale'};
+        for (final entry in semantics.bookStates(selected, bookKey).entries) {
+          if (entry.value.state != 'current') continue;
+          final state = states[entry.key];
+          if (state == 'missing') status['unindexedBooks']--;
+          if (state == 'stale') status['staleBooks']--;
+        }
+        status['pendingBooks'] =
+            status['staleBooks'] + status['unindexedBooks'];
+      }
+    }
     final reasons = <String>[
       if (status['totalBooks'] == 0) '没有可检索的原件',
       if (status['unindexedBooks'] > 0) '${status['unindexedBooks']} 本尚未建立正文索引',
@@ -1140,6 +1323,8 @@ class FtsSearchService {
       if (status['unavailableBooks'] > 0)
         '${status['unavailableBooks']} 本原件不可用',
       if (status['emptyBooks'] > 0) '${status['emptyBooks']} 本未提取到正文',
+      if (status['extractionFailedBooks'] > 0)
+        '${status['extractionFailedBooks']} 本正文提取失败',
       if (status['limitedBooks'] > 0) '${status['limitedBooks']} 本仅部分收录',
       if (status['pdfGapPages'] > 0) '${status['pdfGapPages']} 页 PDF 文字缺失或较少',
     ];

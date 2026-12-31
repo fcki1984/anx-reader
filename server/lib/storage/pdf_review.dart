@@ -33,11 +33,21 @@ class PdfReview {
         ...jsonDecode(row['data_json'] as String) as Map<String, dynamic>,
       };
 
-  List<Map<String, dynamic>> pages() => [
-        for (final row in cloud.db.select('''
+  static Set<int> confirmedPages(CloudDatabase db, String key, String sha) =>
+      PdfRecognition(db, key, sha).confirmedPages();
+
+  List<Map<String, dynamic>> pages() {
+    final confirmed = ocr.confirmedPages();
+    return [
+      for (final row in cloud.db.select('''
       SELECT * FROM pdf_review_pages WHERE book_key=? AND file_sha256=? ORDER BY page
-    ''', [key, sha])) _read(row),
-      ];
+    ''', [key, sha]))
+        if (confirmed.contains(row['page']))
+          _read(row)
+        else
+          _read(row)..remove('confirmation'),
+    ];
+  }
 
   Map<String, dynamic>? read(int page) {
     final row = cloud.db.select('''
@@ -122,7 +132,12 @@ class PdfReview {
   }
 
   void discard(int page, Object? revision) {
-    if (_check(page, revision) == null) throw const OcrChanged();
+    final old = _check(page, revision);
+    if (old == null || old['confirmation'] != null) throw const OcrChanged();
+    _remove(page);
+  }
+
+  void _remove(int page) {
     cloud.db.execute('''
       DELETE FROM pdf_review_pages WHERE book_key=? AND file_sha256=? AND page=?
     ''', [key, sha, page]);
@@ -166,6 +181,7 @@ class PdfReview {
     final single = body['single'] == true;
     if (old?['dirty'] == true ||
         old?['status'] == 'pending' ||
+        (old?['source'] == source && old?['confirmation'] != null) ||
         (!single &&
             (source.startsWith('edit:') ||
                 (old?['source'] == source && old?['status'] != 'draft'))))
@@ -207,6 +223,7 @@ class PdfReview {
     final source = body['source'] as String;
     if (old != null &&
         (old['status'] == 'checking' ||
+            (old['source'] == source && old['confirmation'] != null) ||
             (old['source'] != source &&
                 (old['dirty'] == true || old['status'] == 'pending')) ||
             (old['source'] == source &&
@@ -263,14 +280,64 @@ class PdfReview {
     });
   }
 
+  // Confirmation is independent of AI's verdict and of the reading layers.
+  // An unmodified page needs only a source token, never a copy of its text.
+  void _mark(int page, String action, Map ref, Map<String, dynamic>? row) {
+    final source = _string(ref['source']);
+    if (row?['dirty'] == true ||
+        const ['pending', 'checking'].contains(row?['status'])) {
+      throw const OcrChanged();
+    }
+    final original = _source(page, source);
+    final prior = row?['source'] == source ? row : null;
+    final undo = action == 'unconfirm';
+    final checked = action == 'confirmChecked';
+    if (undo != (prior?['confirmation'] != null) ||
+        (checked &&
+            (prior?['status'] != 'checked' ||
+                source.startsWith('edit:') ||
+                prior?['changes'] != null))) {
+      throw const OcrChanged();
+    }
+    final empty = action == 'confirmEmpty';
+    // PDF.js extracts native lines on the device. Their edition is bound by
+    // sha. A successful AI check also establishes that input was nonempty.
+    final base =
+        original == null ? (prior?['base'] as String?) : _text(original);
+    if (!undo &&
+        ((base != null && base.trim().isEmpty != empty) ||
+            (empty && prior?['status'] == 'checked'))) {
+      throw const OcrChanged();
+    }
+    if (undo && prior?['status'] == 'draft') {
+      _remove(page);
+      return;
+    }
+    // Keep rejected suggestions available across an explicit undo. Clean
+    // drafts and checks carry no line decisions, so drop any redundant text.
+    _put(page, source, prior?['status'] as String? ?? 'draft', {
+      if (prior?['changes'] != null) ...{
+        'base': prior!['base'],
+        if (prior['boxes'] != null) 'boxes': prior['boxes'],
+        if (prior['text'] != null) 'text': prior['text'],
+        'changes': prior['changes'],
+      },
+      if (!undo) 'confirmation': empty ? 'empty' : 'correct',
+    });
+  }
+
   // Batch operations act only on versions the user has seen in this book.
   // Never send the text of all pages back across the wire on confirmation.
   Map<String, dynamic> batch(String action, List refs, String device) {
     if (!ocr.current) throw const OcrChanged();
-    if (!['accept', 'save', 'undo'].contains(action) ||
+    const marks = ['confirm', 'confirmEmpty', 'confirmChecked', 'unconfirm'];
+    if (!['accept', 'save', 'undo', ...marks].contains(action) ||
         refs.isEmpty ||
         refs.length > 64 ||
-        (action == 'undo' && refs.length != 1)) throw const FormatException();
+        (!['accept', 'save', 'confirmChecked'].contains(action) &&
+            refs.length != 1)) {
+      throw const FormatException();
+    }
     final ok = <int>[], conflicts = <int>[];
     final published = <String, dynamic>{};
     final seen = <int>{};
@@ -281,7 +348,9 @@ class PdfReview {
       try {
         final row = _check(p, ref['revision']);
         final itemKey = '$_id/$p';
-        if (action == 'undo') {
+        if (marks.contains(action)) {
+          _mark(p, action, ref, row);
+        } else if (action == 'undo') {
           final versions = _versions(p);
           if (versions == null ||
               versions.deleted ||
@@ -293,7 +362,7 @@ class PdfReview {
           final next =
               versions.write(cloud.nextServerHlc(nodeId: device), null);
           published[itemKey] = next.toJson();
-          if (row != null) discard(p, row['revision']);
+          if (row != null) _remove(p);
         } else {
           if (row == null ||
               row['status'] == 'checking' ||
@@ -340,7 +409,7 @@ class PdfReview {
             final rest =
                 changes.where((change) => change['choice'] == null).toList();
             if (rest.isEmpty) {
-              discard(p, row['revision']);
+              _remove(p);
             } else {
               _put(p, 'edit:${PdfCorrections.version(next)}', 'pending',
                   {'base': text, 'changes': rest});
