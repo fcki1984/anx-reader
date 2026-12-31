@@ -334,3 +334,56 @@ it('keeps the final turn when a newer remote position beats a closing reader’s
   });
   expect(writer.pending()).toEqual([]);
 });
+
+it('refreshes turn alerts across tabs on changes and reads, then recovers missed events after reconnect', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let stream!: EventTarget;
+  const close = vi.fn();
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor() { super(); stream = this; }
+    close = close;
+  });
+  const client = new QueryClient();
+  const keys = [
+    ['aiTurns', 'library', undefined],
+    ['aiTurns', 'library', { sessionId: 's' }],
+    ['aiTurns', 'library', { bookKey: 'b', cfi: 'anchor' }],
+    ['aiSessions', 'book', 'b'],
+    ['auth', 'me'],
+  ];
+  const seed = () => keys.forEach(key => client.setQueryData(key, { revision: 3 }));
+  const stale = () => keys.map(key => client.getQueryState(key)?.isInvalidated);
+  function Listener({ enabled }: { enabled: boolean }) {
+    useSyncEvents({ enabled, currentDeviceId: 'same-device' });
+    return null;
+  }
+  const root = createRoot(document.createElement('div'));
+  const render = (enabled: boolean) => act(async () => root.render(
+    <QueryClientProvider client={client}><Listener enabled={enabled} /></QueryClientProvider>,
+  ));
+  try {
+    seed();
+    await render(true);
+    // Retrying or failing can leave the chat revision unchanged. This
+    // notification has neither a device filter nor a new sync sequence.
+    stream.dispatchEvent(new MessageEvent('ai-turns', { data: 'changed' }));
+    expect(stale()).toEqual([true, true, true, true, false]);
+    seed();
+    stream.dispatchEvent(new MessageEvent('ai-turns', { data: 'read' }));
+    expect(stale()).toEqual([true, true, true, false, false]);
+    seed();
+    await act(async () => {
+      stream.dispatchEvent(new Event('error'));
+      stream.dispatchEvent(new MessageEvent('ready', { data: '{}' }));
+    });
+    expect(stale()).toEqual([true, true, true, true, false]);
+    seed();
+    await render(false);
+    expect(close).toHaveBeenCalledOnce();
+    stream.dispatchEvent(new MessageEvent('ai-turns', { data: 'changed' }));
+    expect(stale()).toEqual([false, false, false, false, false]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});

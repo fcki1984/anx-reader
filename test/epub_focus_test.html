@@ -26,8 +26,8 @@ function epub() {
     mimetype: 'application/epub+zip',
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
     'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref id="chapter2" idref="b"/><itemref idref="c"/><itemref idref="notes"/></spine></package>',
-    'c.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN"><body>
-      <section><h2>标题</h2><p>开头<strong>加粗文字</strong>${'这段话需要排在不止一页，用来检查拖动手柄时的选区边界。'.repeat(160)}</p></section>
+    'c.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN"><head><title>测试章节</title></head><body>
+      <section><h2>风停了。</h2><p>开头<strong>加粗文字</strong>${'这段话需要排在不止一页，用来检查拖动手柄时的选区边界。'.repeat(160)}</p></section>
       </body></html>`,
     'a.xhtml': section('One'), 'b.xhtml': section('Two').replace('</body>', `<p><a role="doc-noteref" href="notes.xhtml#n">[1]</a></p>
       <p id="quote'part">O'Brien, don't miss this. 他说“这里”。</p></body>`),
@@ -152,6 +152,11 @@ async function exercise(dark, reopen = false) {
     check(text.textContent.startsWith(expected), 'wrong passage ' + text.textContent)
     const range = win.document.createRange()
     range.selectNodeContents(text)
+    const block = text.getBoundingClientRect()
+    check(Math.abs(block.left + block.right - bounds.left - bounds.right) < 2, 'off-center passage')
+    const glyphs = range.getBoundingClientRect()
+    if (glyphs.height < parseFloat(win.getComputedStyle(text).lineHeight) * 1.5)
+      check(Math.abs(glyphs.left + glyphs.right - bounds.left - bounds.right) < 2, 'off-center short text')
     const rect = range.getClientRects()[0]
     check(rect?.width && rect.height && rect.top < bounds.bottom &&
       rect.bottom > bounds.top && rect.left < bounds.right && rect.right > bounds.left,
@@ -161,7 +166,7 @@ async function exercise(dark, reopen = false) {
     const paper = win.getComputedStyle(focus()).backgroundColor
     check(paper === (dark ? 'rgb(24, 36, 31)' : 'rgb(250, 249, 245)'), 'wrong paper ' + paper)
     check(win.getComputedStyle(text).color === (dark ? 'rgb(221, 231, 223)' : 'rgb(35, 55, 47)'),
-      'wrong ink')
+      'wrong ink ' + win.getComputedStyle(text).color)
     const close = action('close')
     const r = close.getBoundingClientRect()
     check(r.bottom <= win.innerHeight && r.right <= win.innerWidth && r.top >= 0 &&
@@ -195,6 +200,23 @@ async function exercise(dark, reopen = false) {
     await win.goToHref('c.xhtml')
     await until(() => view.renderer.getContents()[0]?.index === 2, 'selection chapter')
     await pause(250)
+    check(win.setReadingFocus(true, labels), 'cannot open Chinese focus sample')
+    visible('风停了。')
+    action('sentence').click()
+    visible('风停了。')
+    action('paragraph').click()
+    action('next').click()
+    visible('开头')
+    const article = focus().querySelector('article')
+    check(article.scrollTop === 0 && article.scrollHeight > article.clientHeight, 'long passage must start at top')
+    const lines = win.document.createRange()
+    lines.selectNodeContents(article.querySelector('p'))
+    const rows = [...lines.getClientRects()].filter(rect => rect.width > 0)
+    const next = rows.find(row => row.top > rows[0].bottom)
+    check(next && Math.abs(rows[0].left - next.left) < 1, 'wrapped rows must start at the same edge')
+    action('previous').click()
+    win.setReadingFocus(false)
+    await pause(200)
     const page = view.lastLocation.range.cloneRange()
     const { doc } = view.renderer.getContents()[0]
     const selection = doc.getSelection()

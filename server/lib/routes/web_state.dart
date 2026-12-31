@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -97,7 +98,17 @@ class WebStateRoutes {
           proposed = current;
         }
         if (proposed != current && current != edit.previous) {
-          if (_cursor(key)) {
+          // The previous draft was consumed by an accepted chat just
+          // before this tab saved its next edit. Only that exact, different
+          // follow-up can occupy an empty slot. Never revive deleted drafts.
+          final afterSend = current == null && proposed != null &&
+              edit.previous != null && proposed != edit.previous &&
+              key.startsWith('draft.') && db.db.select(
+                'SELECT 1 FROM web_sent_drafts WHERE state_key=? AND digest=?',
+                [key, sha256.convert(utf8.encode(edit.previous!)).toString()]).isNotEmpty;
+          if (afterSend) {
+            proposed = edit.value;
+          } else if (_cursor(key)) {
             proposed = current;
           } else {
             proposed = _merge(key, edit.previous, proposed, current);
@@ -113,6 +124,9 @@ class WebStateRoutes {
         final revision = base + 1;
         db.setMeta('web_revision', '$revision');
         for (final MapEntry(key: key, value: value) in changes.entries) {
+          if (key.startsWith('draft.')) {
+            db.db.execute('DELETE FROM web_sent_drafts WHERE state_key=?',[key]);
+          }
           if (value == null) {
             db.db.execute('DELETE FROM web_state WHERE state_key=?', [key]);
             db.setMeta('web_last_delete', '$revision');
@@ -175,6 +189,7 @@ const _keys = {
   'ai-scene-off-v1.title',
 };
 const _prefixes = {
+  'chat-draft-model-v1.',
   'personal-memory-v1.',
   'pending-personal-merge.',
   'catalog-previous.',

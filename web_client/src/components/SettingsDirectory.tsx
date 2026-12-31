@@ -1,3 +1,4 @@
+import { configuredLabel } from '../api/optionalModels';
 import { useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -49,7 +50,8 @@ const aiGroups = [
     'AI 伴读体验',
     [
       ['sessions', 'AI 会话管理', '查看和整理会话'],
-      ['memory', '记忆库', '管理个人记忆与自动记忆'],
+      ['memory', '记忆库', '管理个人记忆与自动提取'],
+      ['thought', '想法与批注 @AI', '设置常用工具'],
       ['enter', '回车发送', '设置发送与换行按键'],
       ['titles', '会话标题与标签', '设置是否在首次回复后生成'],
       ['followup', '智能追问建议', '随回答生成或单独生成'],
@@ -200,15 +202,15 @@ export function SettingsDirectory({ route, archive }: { route: Route; archive: b
 }
 
 export function AiDirectory({ route, config }: { route: Route; config?: CloudServicesConfig['ai'] }) {
-  const current = config?.providers.find((p) => p.id === config.activeProviderId);
+  const current = configuredLabel(config, config?.scenes?.chat);
   const summary: Partial<Record<AiItem, string>> = {
-    providers: current?.name,
-    models: config?.scenes?.chat?.model ? 'AI 对话 · ' + config.scenes.chat.model : undefined,
+    providers: config ? `已启用 ${config.providers.filter((p) => p.enabled !== false).length} 家` : undefined,
+    models: current ? '新会话 · ' + current : undefined,
     rpm: config ? (config.rpm ? config.rpm + ' 次/分钟' : '不限') : undefined,
-    followup: config?.taskDefaults?.followUp?.model,
-    compression: config?.taskDefaults?.compression?.model,
-    bookAgent: config?.taskDefaults?.bookAgent?.model,
-    webAgent: config?.taskDefaults?.webAgent?.model,
+    followup: configuredLabel(config, config?.taskDefaults?.followUp),
+    compression: configuredLabel(config, config?.taskDefaults?.compression),
+    bookAgent: configuredLabel(config, config?.taskDefaults?.bookAgent),
+    webAgent: configuredLabel(config, config?.taskDefaults?.webAgent),
   };
   return (
     <div className="space-y-5">

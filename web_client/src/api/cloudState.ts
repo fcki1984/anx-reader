@@ -144,6 +144,13 @@ export const cloudState = {
   keys() { return [...values.keys()]; },
   setItem: (key: string, value: string) => write(key, value),
   removeItem: (key: string) => write(key, null),
+  // An accepted question consumed its own cloud draft atomically. Do not
+  // issue a second delete that could race another editor's next message.
+  acceptRemoval(key: string, previous: string) {
+    if ((visit && !live(visit)) || values.get(key) !== previous) return;
+    values.delete(key);
+    changeNumber++;
+  },
   async flush() {
     const v = visit;
     if (!v) return;

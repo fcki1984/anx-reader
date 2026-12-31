@@ -3,16 +3,17 @@ import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReaderExit } from './readerReturn';
 import { stripBookmark, useComicGestures, type StripFocus } from './useComicGestures';
 import { useReaderBack } from './useReaderBack';
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Pause, Settings2, Timer, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Grid, Languages, Pause, RotateCw, Settings2, Timer, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, comicPageUrl, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
 import { ComicSettings, comicPrefs, type ComicPrefs } from './ComicSettings';
 import { ComicPageImage } from './ComicPageImage';
-import { scanSize, type Scan } from './comicImage';
+import { pageTurns, rotateScan, scanSize, scanTransform, type Scan } from './comicImage';
+import { ComicTranslation } from './ComicTranslation';
 import { encodeComicProgress, parseComicProgress } from './locators';
 import { comicPosition, stripAtEnd, type ComicLocation } from './comicPosition';
 import { useEditionDisplay } from './useEditionDisplay';
@@ -45,7 +46,7 @@ export function ComicReaderView(props: Props) {
   const override = useBookPreferences(book);
   if (manifest.data?.pageCount && override.ready && (defaults.checked || defaults.failed)) {
     return (
-      <Comic key={book.fileSha256} {...props} count={manifest.data.pageCount} defaults={defaults.values} override={override} />
+      <Comic key={JSON.stringify([book.bookKey, book.fileSha256])} {...props} count={manifest.data.pageCount} defaults={defaults.values} override={override} />
     );
   }
   return (
@@ -120,10 +121,16 @@ function Comic({
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden');
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chrome = toolbar !== 'hidden';
-  const [drawer, setDrawer] = useState<'settings' | 'thumb' | null>(null);
+  const [drawer, setDrawer] = useState<'settings' | 'thumb' | 'rotate' | 'translate' | null>(null);
+  const [picked, setPicked] = useState(page);
   const [slider, setSlider] = useState<number | null>(null);
   const [jump, setJump] = useState('');
-  const [scans, setScans] = useState<Map<number, Scan>>(() => new Map());
+  const [rawScans, setScans] = useState<Map<number, Scan>>(() => new Map());
+  const rotation = display.rotation;
+  const scans = useMemo(() => {
+    if (!rotation) return rawScans;
+    return new Map([...rawScans].map(([n, info]) => [n, rotateScan(info, pageTurns(rotation, n))]));
+  }, [rawScans, rotation]);
   const failedPreloads = useRef(new Set<number>());
   const [, preloadFailed] = useReducer((version) => version + 1, 0);
   const [size, setSize] = useState({ w: 1, h: 1 });
@@ -205,6 +212,21 @@ function Comic({
   }
   const visible = spread(page, second, whole);
   const { start, partner, maybePair, paired, side, pages } = visible;
+  const selected = paired && pages.includes(picked) ? picked : page;
+  const degrees = 90 * pageTurns(rotation, selected);
+  function rotate(turns: number, all = false) {
+    const next = { all: rotation?.all ?? 0, pages: { ...rotation?.pages } };
+    if (all) {
+      if (!window.confirm(`将全书所有原图页设为 ${turns * 90}°？这会覆盖逐页调整，原文件保持不变。`)) return;
+      next.all = turns;
+      next.pages = {};
+    } else if (turns === next.all) delete next.pages[selected];
+    else next.pages[selected] = turns;
+    setDisplay({ rotation: next.all || Object.keys(next.pages).length ? next : undefined });
+    zoomFocus.current = undefined;
+    setWhole(false);
+    if (!strip) setLoc({ page: selected, fraction: 0, second: false });
+  }
   const finalPair = paired && partner === count;
   // A preload, thumbnail or drag preview can supply a size but never proves
   // that a displayed page loaded. Track the last readable position separately
@@ -312,6 +334,7 @@ function Comic({
       width,
       size,
       display.fit,
+      pageTurns(rotation, page),
     ]),
     canTurn: (dir) => {
       const next = target(dir * right);
@@ -409,7 +432,7 @@ function Comic({
     // never reset either axis while scrolling from one tile to the next.
     if (!strip) el.scrollTop = zoom > 1 ? (el.scrollHeight - el.clientHeight) / 2 : 0;
     el.scrollLeft = zoom > 1 ? (el.scrollWidth - el.clientWidth) / 2 : rtl ? el.scrollWidth : 0;
-  }, [strip, strip ? null : page, size, width, side, rtl, paired, display.fit]);
+  }, [strip, strip ? null : page, size, width, side, rtl, paired, display.fit, rotation]);
 
   function scroll() {
     const el = root.current;
@@ -510,6 +533,7 @@ function Comic({
       top: 0,
       bottom: 0,
     };
+    const turns = pageTurns(rotation, n);
     const h = original.height - original.top - original.bottom;
     // Split at the original centre even after asymmetric trimming. Both halves
     // include the middle pixel on an odd-width scan, like ComicReadingPage.
@@ -547,8 +571,10 @@ function Comic({
           }}
           skip={n < count ? () => visit(n + 1, 0, false, paired && n === start) : undefined}
           style={{
-            width: (original.width / w) * 100 + '%',
-            height: (original.height / h) * 100 + '%',
+            width: turns % 2 ? original.height * heightPx / h : (original.width / w) * 100 + '%',
+            height: turns % 2 ? original.width * widthPx / w : (original.height / h) * 100 + '%',
+            transformOrigin: 'top left',
+            transform: scanTransform(turns),
             left: (-left / w) * 100 + '%',
             top: (-original.top / h) * 100 + '%',
             visibility: info && (strip || !held || view !== visible) ? 'visible' : 'hidden',
@@ -571,7 +597,7 @@ function Comic({
       }}
     >
       {chrome && (
-        <header className={panel + ' absolute inset-x-0 top-0 z-10 flex items-center gap-1 px-2 py-1.5 max-[360px]:gap-0 max-[360px]:px-1'}>
+        <header className={panel + ' absolute inset-x-0 top-0 z-10 flex items-center gap-1 px-2 py-1.5 max-[410px]:gap-0 max-[410px]:px-1 max-[410px]:[&>button]:min-w-8'}>
           <button className={button} title={exit.label} onClick={exit.leave}>
             <ArrowLeft size={18} />
           </button>
@@ -717,7 +743,19 @@ function Comic({
             ))}
       </div>
       {chrome && (
-        <footer className={panel + ' absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 px-2 py-1.5'}>
+        <footer className={panel + ' absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 px-2 py-1.5 max-[410px]:gap-0 max-[410px]:px-1'}>
+          {(['rotate', 'translate'] as const).map((tool) => (
+            <button
+              key={tool}
+              className={button}
+              disabled={!screenReady || !fileSha256}
+              title={tool === 'rotate' ? '旋转漫画' : '漫画翻译'}
+              onClick={() => { setPicked(page); setDrawer(tool); }}
+            >
+              {tool === 'rotate' ? <RotateCw size={17} /> : <Languages size={17} />}
+              <span className="ml-1 text-xs max-sm:hidden">{tool === 'rotate' ? '旋转' : '翻译'}</span>
+            </button>
+          ))}
           <button
             className={button}
             title={rtl ? '下一页' : '上一页'}
@@ -774,7 +812,19 @@ function Comic({
           </button>
         </footer>
       )}
-      {drawer && (
+      {drawer === 'translate' && (
+        <ComicTranslation
+          key={JSON.stringify([selected, degrees])}
+          book={book}
+          page={selected}
+          pair={paired ? pages : []}
+          choose={setPicked}
+          turns={degrees / 90}
+          url={pageUrl(selected)}
+          close={() => setDrawer(null)}
+        />
+      )}
+      {drawer && drawer !== 'translate' && (
         <aside
           className={
             panel +
@@ -782,12 +832,37 @@ function Comic({
           }
         >
           <div className="flex items-center justify-between font-semibold">
-            {drawer === 'settings' ? '漫画阅读 · 本书设置' : '跳转到页码'}
+            {drawer === 'settings' ? '漫画阅读 · 本书设置' : drawer === 'rotate' ? '旋转漫画' : '跳转到页码'}
             <button className={button} title="关闭" onClick={() => setDrawer(null)}>
               <X size={17} />
             </button>
           </div>
-          {drawer === 'settings' ? (
+          {drawer === 'rotate' ? (
+            <div className="space-y-3 text-sm">
+              {paired && (
+                <div className="flex gap-2">
+                  {pages.map((n, i) => (
+                    <button className={button + ' flex-1 aria-pressed:bg-[var(--anx-primary-container)]'} key={n}
+                      aria-pressed={n === selected} onClick={() => setPicked(n)}>
+                      {i ? '右页' : '左页'} · 第 {n} 页
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p role="status">第 {selected} 页 · {degrees}°，仅调整这张原图的显示方向。</p>
+              <div className="flex flex-wrap gap-2">
+                <button className={button + ' gap-1 px-2 bg-[var(--anx-primary-container)]'}
+                  onClick={() => rotate((degrees / 90 + 1) % 4)}>
+                  <RotateCw size={16}/>顺时针旋转 90°
+                </button>
+                <button className={button + ' px-2'} disabled={!degrees} onClick={() => rotate(0)}>恢复原图方向</button>
+              </div>
+              <button className={button + ' px-2'} onClick={() => rotate(degrees / 90, true)}>
+                应用到全书（{degrees}°）
+              </button>
+              <p className="text-xs opacity-75">方向随本书版本保存。恢复书库默认设置时保留旋转。</p>
+            </div>
+          ) : drawer === 'settings' ? (
             <>
               <PreferenceConflicts group="books" fields={override.conflicts} book={book} />
               <fieldset disabled={!override.enabled} className="space-y-3">
@@ -857,7 +932,8 @@ function Comic({
                     onClick={() => visit(n)}
                   >
                     <img
-                      className="mb-1 h-24 w-full rounded-md object-contain"
+                      className="mx-auto mb-1 aspect-square w-full rounded-md object-contain"
+                      style={{ transform: `rotate(${pageTurns(rotation, n) * 90}deg)` }}
                       src={pageUrl(n, 'thumb')}
                       fetchPriority="low"
                       alt=""

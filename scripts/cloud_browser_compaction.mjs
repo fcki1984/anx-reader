@@ -123,6 +123,9 @@ try {
   for (const entry of ['global', 'book']) {
     await page.goto(url + '?' + entry);
     await page.getByText('archive4', { exact: true }).first().waitFor();
+    // The seeded legacy transcript has no route. Choose the main model
+    // explicitly in this two-model library, leaving compact for summaries.
+    await page.getByTestId('chat-model-select').selectOption(JSON.stringify(['fixture', 'main']));
     const dialog = (tab) => tab.getByRole('dialog', { name: '会话压缩' });
     const open = async (tab) => {
       if (!await tab.getByRole('button', { name: '压缩上下文', exact: true }).isVisible())
@@ -181,10 +184,10 @@ try {
     assert.equal(post.length, 2);
     await action(panel, '关闭');
     const write = page.waitForRequest(
-      (r) => r.method() === 'PUT' && r.url().endsWith('/api/ai/sessions/' + entry),
+      (r) => r.method() === 'POST' && r.url().endsWith('/api/ai/chat/stream') && r.postDataJSON().sessionId === entry,
     );
     await submit('localkeyword last followup');
-    const saved = (await write).postDataJSON();
+    const saved = (await write).postDataJSON().sessionWrite;
     assert.equal(saved.contextSummary.text, 'saved summary');
     assert.equal(saved.messages.length, 15);
     assert.equal(saved.messages[1].content, 'archive0');
@@ -252,10 +255,10 @@ try {
     await panel.getByText('当前分支尚未保存摘要。', { exact: true }).waitFor();
     await action(panel, '关闭');
     const next = page.waitForRequest(
-      (r) => r.method() === 'PUT' && r.url().endsWith('/api/ai/sessions/' + entry),
+      (r) => r.method() === 'POST' && r.url().endsWith('/api/ai/chat/stream') && r.postDataJSON().sessionId === entry,
     );
     await submit('after clear ' + entry);
-    assert.ok(!(await next).postDataJSON().contextSummary);
+    assert.ok(!(await next).postDataJSON().sessionWrite.contextSummary);
     await page.getByText('new answer', { exact: true }).nth(3).waitFor();
     await open(page);
     assert.equal(await pauseBox(page).isChecked(), true);

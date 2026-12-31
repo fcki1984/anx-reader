@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useNativeCloudHost } from './nativeHost';
 import { Notifications } from './components/Notifications';
 import { ReaderRoutes } from './reader/ReaderRoutes';
@@ -58,6 +59,14 @@ function AuthenticatedApp() {
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
   const navigate = useNavigate();
+  useEffect(() => {
+    const view = (event: Event) => {
+      const link = (event as CustomEvent<string>).detail;
+      if (ready && /^\/(ai|notes)\?/.test(link)) navigate(link);
+    };
+    window.addEventListener('anx:view-turn', view);
+    return () => window.removeEventListener('anx:view-turn', view);
+  }, [ready, navigate]);
   const animate = useNavigationType() === 'PUSH' && state?.animateOpen === true;
   const { connected: sseConnected } = useSyncEvents({
     enabled: ready,

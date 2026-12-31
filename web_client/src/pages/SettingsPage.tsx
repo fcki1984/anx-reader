@@ -1,3 +1,5 @@
+import { configuredLabel, modelLabel, modelList } from '../api/optionalModels';
+import { SearchProbe } from '../components/SearchProbe';
 import { BrowserFileCache } from '../components/BrowserFileCache';
 import { notify } from '../components/Notifications';
 import {
@@ -9,7 +11,7 @@ import {
 } from '../components/SettingsDirectory';
 import { BookScriptSetting } from '../reader/BookScriptSetting';
 import { ScanImportPanel } from '../components/ScanImportPanel';
-import { ToolDefaults } from '../components/ToolPermissions';
+import { ThoughtDefaults, ToolDefaults } from '../components/ToolPermissions';
 import { CompanionCatalog } from '../components/CompanionCatalog';
 import { ChatSessionSettings } from '../components/ChatSessionList';
 import { ChatDisplaySettings } from '../components/ChatDisplay';
@@ -32,7 +34,6 @@ import { assistanceOptions } from '../components/TurnAssistance';
 import {
   ModelRoutes,
   dependentUses,
-  modelList,
   remainingModels,
   type Routes,
   type Efforts,
@@ -114,7 +115,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
   const [routes, setRoutes] = useState<Routes>({});
   const [efforts, setEfforts] = useState<Efforts>({});
   const [optional, setOptional] = useState<OptionalModels>({});
-  const [activeProviderId, setActiveProviderId] = useState('');
   const translation = useSharedPreferences('translation');
   const [requirements, setRequirements] = useState<string>();
   const [translateDraft, setTranslateDraft] = useState<TranslateServiceConfig | null>(null);
@@ -179,7 +179,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
           models: p.models?.filter((m) => m !== p.model),
         })),
       );
-      setActiveProviderId(data.ai.activeProviderId);
       setRpm(data.ai.rpm ?? 0);
       setRoutes({});
       setEfforts({});
@@ -268,8 +267,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     disabled: saveServicesMut.isPending || !basis,
   });
 
-  const [testing, setTesting] = useState(false);
-  const currentProvider = providers.find((p) => p.id === activeProviderId);
+  const [testing, setTesting] = useState<string>();
   const probe = (p?: AiProviderConfig, model = p?.model.trim()) => {
     if (testing || cannotSave || !p || !model || basis?.revision === undefined) return;
     return testDraft(
@@ -286,22 +284,22 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
       !window.confirm(
         [
           '发送一条测试消息，可能产生费用。本次不会保存草稿或修改默认模型。',
-          p.name + ' · ' + draft.model + ' · ' + draft.modelProtocol,
+          p.name + ' · ' + modelLabel(p, draft.model) + ' · ' + draft.modelProtocol,
           draft.baseUrl,
           draft.key ? '使用本次填写的密钥。' : '使用当前云库中与目标一致的配置。',
         ].join('\n'),
       )
     )
       return;
-    setTesting(true);
+    setTesting(p.id);
     setServiceNotice(null);
     try {
       const res = await api.testAiProvider(p.id, basis?.revision, draft);
-      setServiceNotice(`AI 连通测试成功：${res.model}（${res.latencyMs} ms）· ${res.preview}`);
+      setServiceNotice(`AI 连通测试成功：${modelLabel(p, res.model)}（${res.latencyMs} ms）· ${res.preview}`);
     } catch (e) {
       setServiceNotice('AI 连通测试失败：' + (e instanceof ApiError ? e.message : '请检查网络或配置。'));
     } finally {
-      setTesting(false);
+      setTesting(undefined);
     }
   };
 
@@ -346,7 +344,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
     const memory = memorySettings();
     const uses = dependentUses(
       id,
-      activeProviderId,
+      basis?.ai.activeProviderId ?? '',
       { ...basis?.ai.routes, ...routes },
       {
         智能追问: assistanceOptions().followUp,
@@ -374,7 +372,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         apiKey: '',
       },
     ]);
-    if (!activeProviderId) setActiveProviderId(id);
   };
 
   const otherAiDraft = aiEditor && aiEditor !== item && editingAi;
@@ -807,6 +804,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {item === 'enter' && <MessageInputSetting />}
             {item === 'models' && <ScenePermissions />}
             {item === 'display' && <ChatDisplaySettings />}
+            {item === 'thought' && <ThoughtDefaults />}
             {(item === 'skills' || item === 'tools') && (
               <section className="anx-panel p-4">
                 <ToolDefaults skills={item === 'skills'} />
@@ -872,17 +870,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   </button>
                   <button
                     type="button"
-                    hidden={item !== 'providers'}
-                    data-testid="settings-test-ai-btn"
-                    disabled={!probe(currentProvider)}
-                    onClick={() => void testProvider(currentProvider)}
-                    className="rounded-full border px-3 py-1 text-[12.5px]"
-                    style={{ borderColor: 'var(--anx-outline-variant)' }}
-                  >
-                    {testing ? '测试中…' : '测试连通性'}
-                  </button>
-                  <button
-                    type="button"
                     data-testid="settings-save-ai-btn"
                     disabled={
                       locked ||
@@ -905,7 +892,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       )) return;
                       saveServicesMut.mutate({
                         ai: {
-                          activeProviderId,
                           rpm,
                           providers: providers.map((p) => ({
                             ...p,
@@ -936,7 +922,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 <p hidden={item !== 'providers'} className="text-sm">
                   {providers.length
                     ? '可直接测试草稿，或展开「按模型调整协议与上下文」逐个测试。更改地址或协议后请重新填写密钥。测试不会保存设置。'
-                    : '添加服务后即可按场景指定模型。'}
+                    : '首家供应商的首个模型会预填到基础场景。保存后可在「按场景指定模型」分别修改。'}
                 </p>
                 {item === 'rpm' && (
                   <label className="flex flex-wrap gap-2 items-center text-sm">
@@ -957,7 +943,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 )}
                 {item === 'providers' &&
                   providers.map((prov, idx) => {
-                    const isActive = prov.id === activeProviderId;
                     const impact = providerImpact(prov.id);
                     const patchProv = (patch: Partial<AiProviderConfig>) => {
                       mark('ai');
@@ -969,20 +954,11 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                         className="space-y-2.5 rounded-2xl border p-3.5 text-[13px]"
                         style={{
                           backgroundColor: 'var(--anx-surface)',
-                          borderColor: isActive ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
+                          borderColor: 'var(--anx-outline-variant)',
                         }}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label className="flex items-center gap-2 font-medium">
-                            <input
-                              type="radio"
-                              aria-label="设为默认供应商"
-                              name="activeAiProvider"
-                              checked={isActive}
-                              disabled={prov.enabled === false}
-                              onChange={() => setActiveProviderId(prov.id)}
-                              className="accent-[var(--anx-primary)]"
-                            />
                             <input
                               aria-label="供应商名称"
                               value={prov.name}
@@ -995,6 +971,16 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                             />
                           </label>
                           <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="settings-test-ai-btn"
+                              disabled={!probe(prov)}
+                              onClick={() => void testProvider(prov)}
+                              className="rounded-full border px-3 py-1 text-[12.5px]"
+                              style={{ borderColor: 'var(--anx-outline-variant)' }}
+                            >
+                              {testing === prov.id ? '测试中…' : '测试连通性'}
+                            </button>
                             {prov.hasApiKey && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
                                 <KeyRound size={11} />
@@ -1012,7 +998,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                                   )
                                     return;
                                   mark('ai');
-                                  if (isActive) setActiveProviderId('');
                                   setProviders((prev) => prev.filter((_, i) => i !== idx));
                                   // Drop unpublished selections only. Keep the saved
                                   // dependencies as unavailable until the user resets them.
@@ -1031,6 +1016,18 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           </div>
                         </div>
 
+                        <label className="flex flex-wrap items-center gap-2">
+                          模型显示前缀
+                          <input
+                            className="rounded-lg border px-2 py-1"
+                            maxLength={128}
+                            aria-label="模型显示前缀"
+                            placeholder="留空显示原名"
+                            value={prov.prefix ?? ''}
+                            onChange={(e) => patchProv({ prefix: e.target.value })}
+                          />
+                          <span className="break-all text-xs">预览 · {modelLabel(prov, prov.model)}</span>
+                        </label>
                         {prov.enabled === false && impact && (
                           <p role="status" className="text-sm" style={{ color: 'var(--anx-primary)' }}>
                             {impact}
@@ -1078,17 +1075,20 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                               onChange={(e) => patchProv({ contextLimit: Number(e.target.value) })}
                             />
                           </label>
-                          <input
-                            aria-label="默认模型"
-                            value={prov.model}
-                            onChange={(e) => patchProv({ model: e.target.value })}
-                            placeholder="模型名（如 gpt-4o-mini）"
-                            className="h-9 rounded-xl border px-2.5 outline-none"
-                            style={{
-                              backgroundColor: 'var(--anx-surface-container)',
-                              borderColor: 'var(--anx-outline-variant)',
-                            }}
-                          />
+                          <label className="grid gap-1 break-all">
+                            首个模型 ID
+                            <input
+                              aria-label="首个模型 ID"
+                              value={prov.model}
+                              onChange={(e) => patchProv({ model: e.target.value })}
+                              placeholder="模型名（如 gpt-4o-mini）"
+                              className="h-9 rounded-xl border px-2.5 outline-none"
+                              style={{
+                                backgroundColor: 'var(--anx-surface-container)',
+                                borderColor: 'var(--anx-outline-variant)',
+                              }}
+                            />
+                          </label>
                         </div>
 
                         <label className="block">
@@ -1182,7 +1182,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
               {basis && (item === 'models' || task) && (
                 <ModelRoutes
                   providers={providers}
-                  active={activeProviderId}
+                  active={basis.ai.activeProviderId ?? ''}
                   initial={basis.ai}
                   onlyTask={task}
                   routes={routes}
@@ -1246,7 +1246,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                     label="全文"
                     value={translateDraft}
                     change={setTranslateDraft}
-                    model={servicesQuery.data?.ai.scenes?.translate?.model}
+                    model={configuredLabel(servicesQuery.data?.ai, servicesQuery.data?.ai.scenes?.translate)}
                   />
                   <label className="block border-t border-[var(--anx-outline-variant)] pt-3 text-sm">
                     <input
@@ -1274,7 +1274,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       label="选文"
                       value={selectionDraft}
                       change={setSelectionDraft}
-                      model={servicesQuery.data?.ai.scenes?.translate?.model}
+                      model={configuredLabel(servicesQuery.data?.ai, servicesQuery.data?.ai.scenes?.translate)}
                     />
                   ) : (
                     basis?.selectionTranslate && <p className="text-sm">保存后将清除单独的选文服务和密钥。</p>
@@ -1350,7 +1350,11 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                 aria-label="搜索密钥"
                 type="password"
                 autoComplete="new-password"
-                placeholder={basis?.search?.hasApiKey ? '已保存，留空保留' : '可选密钥'}
+                placeholder={
+                  basis?.search?.hasApiKey && basis.search.baseUrl === searchDraft.baseUrl.trim()
+                    ? '已保存，留空保留'
+                    : '可选密钥'
+                }
                 value={searchDraft.apiKey}
                 onChange={(e) =>
                   setSearchDraft({ ...searchDraft, apiKey: e.target.value, clearApiKey: false })
@@ -1368,6 +1372,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                   清除已保存的搜索密钥
                 </label>
               )}
+              <SearchProbe draft={searchDraft} revision={basis?.revision} disabled={locked || cannotSave} />
             </fieldset>
             {basis && (
               <>

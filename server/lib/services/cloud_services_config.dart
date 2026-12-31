@@ -351,6 +351,8 @@ class CloudServicesConfigStore {
       // slots are present but disabled. Only then redact the secret.
       m['available'] = _available(m);
       m['endpointTag'] = endpointTag(m);
+      final history = ai['legacyEndpoints']?[m['id']];
+      if (history is Map) m['legacyEndpoints'] = history;
       final key = (m.remove('apiKey') ?? '').toString();
       m['apiKeys'] = [
         for (final slot in (m['apiKeys'] as List? ?? const []))
@@ -508,8 +510,15 @@ class CloudServicesConfigStore {
               (output is! int || output < 1 || output > 2500000)) {
             throw const FormatException('Invalid output limit');
           }
+          final prefix = pMap['prefix'] ?? prev?['prefix'] ?? '';
+          if (prefix is! String ||
+              prefix.length > 128 ||
+              RegExp(r'[\x00-\x1f\x7f]').hasMatch(prefix)) {
+            throw const FormatException('Invalid model prefix');
+          }
           nextProviders.add({
             'id': id,
+            if (prefix.trim().isNotEmpty) 'prefix': prefix.trim(),
             'name': (pMap['name'] ?? id).toString().trim(),
             'enabled': (pMap['enabled'] ?? prev?['enabled']) != false,
             'protocol': protocol,
@@ -559,6 +568,31 @@ class CloudServicesConfigStore {
           levels is! Map ||
           [...routes.keys, ...levels.keys].any((k) => !scenes.contains(k))) {
         throw const FormatException('Unknown scene');
+      }
+      // The Web editor no longer selects one provider for every task.
+      // Freeze inherited routes before a gateway's primary model is edited
+      // or deleted. Existing explicit routes (including broken ones) win.
+      if (inAi['providers'] is List && !inAi.containsKey('activeProviderId')) {
+        final initial = exProvidersById.isEmpty && activeId.isEmpty
+            ? nextProviders.firstOrNull
+            : exProvidersById[activeId];
+        final inherited = nextProviders.where((p) => p['id'] == activeId).firstOrNull;
+        if (initial != null &&
+            (initial['model'] ?? '').toString().isNotEmpty &&
+            initial['model'] != inherited?['model']) {
+          for (final scene in scenes) {
+            if (routes.containsKey(scene)) continue;
+            try {
+              if (_choice(scene, strict: true) != null) continue;
+            } on FormatException {
+              continue; // Only an explicit user choice resolves a conflict.
+            }
+            changes['aiRoute_$scene'] = jsonEncode({
+              'providerId': initial['id'],
+              'model': initial['model'],
+            });
+          }
+        }
       }
       for (final item in routes.entries) {
         final value = item.value;
@@ -647,11 +681,32 @@ class CloudServicesConfigStore {
         return result;
       }
 
+      // Pre-snapshot conversations may have only a provider/model pair.
+      // Remember the first known destination before it moves or disappears.
+      // Older clients cannot overwrite these server-owned endpoint tags.
+      final history = Map<String, dynamic>.from(exAi['legacyEndpoints'] ?? {});
+      for (final entry in exProvidersById.entries) {
+        final previous = entry.value;
+        final next = nextProviders.where((p) => p['id'] == entry.key).firstOrNull;
+        final beforeTag = endpointTag(previous);
+        final nextTag = next == null ? null : endpointTag(next);
+        final remaining = _modelList(next?['models'] ?? [], next?['model']).toSet();
+        for (final model in _modelList(previous['models'] ?? [], previous['model'])) {
+          final protocol = forModel(previous, model)['protocol'];
+          if (next != null &&
+              remaining.contains(model) &&
+              beforeTag == nextTag &&
+              protocol == forModel(next, model)['protocol']) continue;
+          final tags = history[entry.key] ??= <String, dynamic>{};
+          tags[model] ??= '$beforeTag:$protocol';
+        }
+      }
       final optional = choices('optionalModels');
       final defaults = choices('taskDefaults');
       merged['ai'] = {
         'rpm': rpm,
         'activeProviderId': activeId,
+        if (history.isNotEmpty) 'legacyEndpoints': history,
         if (optional.isNotEmpty) 'optionalModels': optional,
         if (defaults.isNotEmpty) 'taskDefaults': defaults,
         'providers': nextProviders,

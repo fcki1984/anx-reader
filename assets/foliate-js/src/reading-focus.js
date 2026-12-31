@@ -19,7 +19,7 @@ foliate-paginator, #anx-parallel, #anx-thoughts { opacity:0!important; pointer-e
   touch-action:pan-y; display:flex; flex-direction:column; padding:0 clamp(16px,6vw,68px);
 }
 #anx-reading-focus p {
-  margin:auto; padding:1em 0; width:100%; max-width:32em; flex:none;
+  margin:auto; padding:1em 0; width:fit-content; max-width:32em; flex:none;
   white-space:pre-line; overflow-wrap:anywhere; user-select:text; -webkit-user-select:text;
 }
 #anx-reading-focus nav {

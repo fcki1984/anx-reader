@@ -64,6 +64,7 @@ try {
     bookKey: id[0],
     revision: 1,
     title: '会话' + id,
+    serviceId: 'local', model: 'picture',
     messages: [
       { role: 'user', id: 'u', content: '问题' + id },
       { role: 'assistant', id: 'a', content: '回答' + id },
@@ -117,6 +118,7 @@ try {
           },
         },
       });
+    if (path === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
     if (path === '/api/ai/sessions')
       return route.fulfill({
         json: {
@@ -135,6 +137,13 @@ try {
         original.revision++;
         return route.fulfill({ json: { ok: true, session: original, seq: original.revision } });
       }
+      throw Error('A question must be submitted with its task');
+    }
+    if (path === '/api/ai/chat/stream') {
+      const { sessionWrite: payload, ...task } = req.postDataJSON();
+      const id = task.sessionId;
+      assert.match(task.submissionId, /^[0-9a-f]{32}$/);
+      assert(payload && payload.messages.at(-1).role === 'user');
       sent.push({ id, payload });
       if (reject)
         return route.fulfill({ status: 409, json: { error: 'conversation_changed', message: '会话已变化' } });
@@ -152,13 +161,12 @@ try {
       const index = sessions.findIndex((s) => s.id === id);
       if (index < 0) sessions.push(saved);
       else sessions[index] = saved;
-      return route.fulfill({ json: { ok: true, session: saved, seq: saved.revision } });
-    }
-    if (path === '/api/ai/chat/stream') {
-      streams.push(req.postDataJSON());
+      const started = { requestId: 'r' + revision, submissionId: task.submissionId, revision, session: saved };
+      if (process.env.CHECK_CONVERSATION) return route.fulfill({ json: started });
+      streams.push(task);
       return route.fulfill({
         contentType: 'text/event-stream',
-        body: 'event: done\ndata: {"text":"完成","citations":[]}\n\n',
+        body: 'event: started\ndata: ' + JSON.stringify(started) + '\n\nevent: done\ndata: {"text":"完成","citations":[]}\n\n',
       });
     }
     if (path.endsWith('.epub')) return route.fulfill({ contentType: 'application/epub+zip', body: epub });
@@ -257,7 +265,11 @@ try {
       });
   };
   page = await context.newPage();
-  if (process.env.CHECK_CHAT_UI) {
+  if (process.env.CHECK_BACKGROUND) {
+    const { checkBackgroundReply } = await import('./cloud_browser_background_reply.mjs');
+    await checkBackgroundReply({ page, url, sessions, notifySession });
+    assert.deepEqual(errors, []);
+  } else if (process.env.CHECK_CHAT_UI) {
     const { checkChatUi } = await import('./cloud_browser_chat_ui.mjs');
     await checkChatUi({ page, sessions, button, snap, url, blank, expectText, touch: !!process.env.CHECK_CHAT_TOUCH });
     assert.deepEqual(errors, []);
@@ -564,13 +576,13 @@ try {
   await expectText(inside(), '另一个话题');
   await picker.selectOption('a1');
   await expectText(inside(), '甲页正在写');
-  const ack = page.waitForResponse((response) => response.url().endsWith('/api/ai/sessions/a2'));
+  const ack = page.waitForResponse((response) => response.url().endsWith('/api/ai/chat/stream'));
   release();
   await ack;
   await page.getByText('回答a1', { exact: true }).waitFor();
   await expectText(inside(), '甲页正在写');
   assert.equal(await picker.inputValue(), 'a1');
-  assert.equal(streams.length, 1);
+  assert.equal(streams.length, 2);
   assert.equal(sent[2].id, 'a2');
   await picker.selectOption('a2');
   await expectText(inside(), '');
@@ -595,7 +607,7 @@ try {
   await page.getByText(/当前模型无法处理图片/).waitFor();
   await picture.waitFor();
   assert.equal(sent.length, 3);
-  assert.equal(streams.length, 1);
+  assert.equal(streams.length, 2);
   await snap('unsupported');
   await model.selectOption('["local","picture"]');
   release = undefined;
@@ -611,12 +623,12 @@ try {
   release();
   await picture.waitFor({ state: 'detached' });
   await send.waitFor();
-  assert.equal(streams.length, 2);
+  assert.equal(streams.length, 3);
   assert.equal(streams.at(-1).model, 'picture');
-  // The HTTP client transmits just the new question. The service loads its
-  // parent chain from exactly the revision accepted by the preceding PUT.
+  // The session write contains the single upload. The model task carries
+  // only the new question and the expected revision of its parent chain.
   assert.equal(streams.at(-1).sessionId, 'a2');
-  assert.equal(streams.at(-1).revision, idle.revision + 1);
+  assert.equal(streams.at(-1).revision, idle.revision);
   assert.deepEqual(streams.at(-1).messages, [{ role: 'user', content: '已附图片' }]);
   console.log('PASS in-book sync waits with selection, image and text, follows idle updates with the current revision, transcript and tip');
   assert.equal(streams.at(-1).sendImage, true);
@@ -630,7 +642,7 @@ try {
   });
   assert.equal(await reopened.getByAltText('待发送的图片').count(), 0);
   if (process.env.EVIDENCE) await reopened.screenshot({ path: join(process.env.EVIDENCE, 'chat-history-image.png') });
-  assert.equal(streams.length, 2);
+  assert.equal(streams.length, 3);
   await flush(reopened);
   await reopened.context().close();
   await notifyState(page);
@@ -655,7 +667,7 @@ try {
   assert.equal(await inside().inputValue(), '');
   await flush();
   assert.equal(await page.evaluate(async () => (await import('/src/api/sessionChoice.ts')).aiTabChoice().id), 'a2');
-  assert.equal(streams.length, 2);
+  assert.equal(streams.length, 3);
   assert.deepEqual(errors, []);
   console.log('PASS a deletion receipt from another tab clears only the deleted conversation');
   await page.setViewportSize({ width: 320, height: 390 });
@@ -672,7 +684,7 @@ try {
   await page.keyboard.press('Escape');
   await manager.waitFor({ state: 'detached' });
   await inside().waitFor();
-  assert.equal(streams.length, 2);
+  assert.equal(streams.length, 3);
   assert.deepEqual(errors, []);
   console.log('PASS 320x390 book history and nested title editor close one level per Escape');
 
@@ -688,7 +700,7 @@ try {
   await expectText(input(), '断线前的文字');
   assert.equal(await picture.count(), 0);
   await page.getByAltText('对话附图').waitFor();
-  assert.equal(streams.length, 2);
+  assert.equal(streams.length, 3);
   assert.equal(sent.length, 4);
   assert.deepEqual(errors, []);
   console.log('PASS reconnect reads confirmed text and chat history without replaying or reattaching a pending picture');

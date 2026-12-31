@@ -9,9 +9,20 @@ export type Resend = {
   source: AiChatMessage;
   content: string;
   retryMessageId?: string;
+  retryReadOnlyOf?: string;
   image: boolean;
   onSaved?: () => void;
 };
+
+export function confirmRetry(question: AiChatMessage, tools?: boolean) {
+  const image = question.images?.length === 1;
+  // Older transcripts mark a short selection only on the saved answer.
+  // Unanswered questions still retain the quoted passage in their body.
+  const quoted = question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
+  if (!image && !quoted && !tools) return true;
+  return confirm('将按当前模型和工具权限重新请求。' + (image ? '本次会再次发送原图。' : '') +
+    (quoted ? '请核对问题中的原选文。' : '') + '继续吗？');
+}
 
 export function TurnActions({
   message,
@@ -72,14 +83,15 @@ export function TurnActions({
           type="button"
           className="flex min-h-8 items-center gap-1 opacity-80"
           disabled={disabled}
-          onClick={() =>
+          onClick={() => {
+            if (!confirmRetry(question, !!message.toolSteps?.length)) return;
             void submit({
               source: question,
               content: question.content,
               retryMessageId: message.id,
               image: picture,
-            })
-          }
+            });
+          }}
           title={canEdit ? '重试本条消息' : '保留原回答，再生成一份'}
         >
           <RefreshCw size={14} />

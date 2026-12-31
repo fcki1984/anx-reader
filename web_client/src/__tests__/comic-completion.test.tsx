@@ -32,7 +32,14 @@ afterEach(() => {
 async function reader(page: number, total = 5, unread = false, previous?: Partial<CloudBook>) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class {
-    observe() {}
+    constructor(private callback: () => void) {}
+    observe(element: HTMLElement) {
+      Object.defineProperties(element, {
+        clientWidth: { configurable: true, value: 300 },
+        clientHeight: { configurable: true, value: 600 },
+      });
+      this.callback();
+    }
     disconnect() {}
   });
   const save = vi.spyOn(api, 'updateProgress').mockResolvedValue(undefined);
@@ -411,5 +418,79 @@ it('reopening a remote strip bookmark in paged mode does not erase its offset or
     await act(async () => { window.dispatchEvent(new Event('anx:inspect-progress')); });
     expect(save).not.toHaveBeenCalled();
     expect(host.textContent).toContain('4 / 4 · 90%');
+  } finally { await close(); }
+});
+
+it.each(['ltr', 'rtl'])('rotates the selected physical side, keeps edition scope and pauses timed turns (%s)', async (mode) => {
+  defaults = { comicDefaultLayout: 'pair', comicDefaultMode: mode, comicAutoFlipSeconds: 5 };
+  vi.useFakeTimers();
+  const first = await reader(2, 7);
+  const { host, image, load } = first;
+  const click = (name: string) => act(async () => {
+    const button = [...host.querySelectorAll('button')].find((b) => b.title === name || b.textContent === name);
+    expect(button?.disabled, name).toBe(false);
+    button!.click();
+  });
+  const key = libraryStorageKey('comic-display.comic.edition');
+  try {
+    await load(image(2));
+    await load(image(3, true));
+    await load(image(3));
+    await click('开始自动翻页');
+    await click('旋转漫画');
+    await click((mode === 'rtl' ? '左页' : '右页') + ' · 第 3 页');
+    await click('顺时针旋转 90°');
+    expect(JSON.parse(cloudState.getItem(key)!)).toEqual({ rotation: { all: 0, pages: { '3': 1 } } });
+    expect(image(2)).toBeNull();
+    expect(image(3).style.transform).toContain('90deg');
+    await act(async () => { vi.advanceTimersByTime(10000); });
+    expect(image(3)).toBeTruthy();
+    await click('恢复原图方向');
+    expect(image(3).style.transform).toBe('');
+    expect(image(2)).toBeTruthy();
+    await load(image(2));
+    await click('顺时针旋转 90°');
+    vi.stubGlobal('confirm', vi.fn(() => false));
+    await click('应用到全书（90°）');
+    expect(JSON.parse(cloudState.getItem(key)!).rotation.all).toBe(0);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    await click('应用到全书（90°）');
+    await click('恢复原图方向');
+    expect(JSON.parse(cloudState.getItem(key)!).rotation).toEqual({ all: 1, pages: { '3': 0 } });
+    await click('关闭');
+    await act(async () => { vi.advanceTimersByTime(4999); });
+    expect(image(3)).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(image(4)).toBeTruthy();
+  } finally { await first.close(); }
+  for (const [other, rotated] of [[{}, true], [{ bookKey: 'other' }, false], [{ fileSha256: 'new' }, false]] as const) {
+    const view = await reader(2, 7, false, other);
+    try {
+      await view.load(view.image(2));
+      expect(view.image(2).style.transform.includes('90deg')).toBe(rotated);
+    } finally { await view.close(); }
+  }
+});
+
+it('applies rotated asymmetric margins to each new edge and retains the original scan', async () => {
+  const { rotateScan } = await import('../reader/comicImage');
+  const raw = { width: 120, height: 240, left: 3, right: 4, top: 5, bottom: 6 };
+  expect(rotateScan(raw, 1)).toEqual({ width: 240, height: 120, left: 6, right: 5, top: 3, bottom: 4 });
+  expect(rotateScan(raw, 3)).toEqual({ width: 240, height: 120, left: 5, right: 6, top: 4, bottom: 3 });
+  expect(rotateScan(raw, 4)).toEqual(raw);
+});
+
+it('changes a strip tile height without changing the anchored original page', async () => {
+  defaults = { comicDefaultMode: 'strip' };
+  const { host, load, image, close } = await reader(3, 5);
+  try {
+    const tile = host.querySelector<HTMLElement>('[data-comic-page="3"]')!;
+    await load(image(3));
+    expect(tile.style.height).toBe('400px');
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="旋转漫画"]')!.click());
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === '顺时针旋转 90°')!.click());
+    expect(tile.style.height).toBe('225px');
+    expect(tile.querySelector('img')?.style.transform).toContain('90deg');
+    expect(host.querySelector<HTMLInputElement>('[aria-label="漫画页码进度条"]')?.value).toBe('3');
   } finally { await close(); }
 });

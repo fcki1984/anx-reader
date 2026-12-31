@@ -32,7 +32,7 @@ export function ShelfCover({
       loading="lazy"
       onError={() => setFailed(url)}
       className={
-        display.useOriginalCoverRatio ? 'h-full w-full object-contain' : 'h-full w-full object-cover'
+        display.useOriginalCoverRatio !== false ? 'h-full w-full object-contain' : 'h-full w-full object-cover'
       }
     />
   ) : (
@@ -52,7 +52,7 @@ export function ShelfCover({
         </span>
       )}
       {!small && <BookOpen size={18} />}
-      {display.showAuthorOnDefaultCover !== false && book.author && (
+      {display.showAuthorOnDefaultCover !== false && book.author?.trim() && (
         <span className="line-clamp-1 max-w-full text-[10px] opacity-80">{book.author}</span>
       )}
     </span>
@@ -90,6 +90,7 @@ interface BookCardProps {
   display?: Display;
   book: CloudBook;
   list?: boolean;
+  tags?: string[];
   onOpen: (book: CloudBook) => void;
   onShowDetail: (book: CloudBook) => void;
   onDelete?: (book: CloudBook) => void;
@@ -102,6 +103,7 @@ export function BookCard({
   book,
   display,
   list,
+  tags = [],
   selected,
   onOpen,
   onShowDetail,
@@ -110,6 +112,8 @@ export function BookCard({
   onRestore,
 }: BookCardProps) {
   const pct = shelfPercent(book);
+  const shown = tags.slice(0, list ? 2 : 1);
+  const description = list || display?.webShelfGridDescription === true ? book.description?.trim() : '';
   const manual = selected != null;
   const open = () => {
     if (!book.isDeleted || manual) onOpen(book);
@@ -136,22 +140,34 @@ export function BookCard({
         className={'relative aspect-[5/7] shrink-0 overflow-hidden ' + (list ? 'w-16 rounded-lg' : 'w-full')}
       >
         <ShelfCover book={book} small={list} display={display} />
-        <span className="absolute top-2 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] uppercase text-white">
-          {book.format}
-        </span>
         {manual && (
           <span className="absolute top-2 right-2 rounded-full bg-[var(--anx-surface)] px-2 text-lg">
             {selected ? '✓' : '○'}
           </span>
         )}
-        <span className="absolute inset-x-0 bottom-0 h-1 bg-black/15">
-          <span className="block h-full bg-[var(--anx-primary)]" style={{ width: pct + '%' }} />
-        </span>
       </button>
       <div className={'flex min-w-0 flex-1 flex-col justify-between ' + (list ? '' : 'px-2 pt-2')}>
-        <button disabled={book.isDeleted && !manual} onClick={open} className="text-left">
+        <button disabled={book.isDeleted && !manual} onClick={open} className="min-w-0 text-left">
           <span className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{book.title}</span>
-          {book.author && <span className="line-clamp-1 text-xs opacity-70">{book.author}</span>}
+          {book.author?.trim() && <span className="line-clamp-1 text-xs opacity-70">{book.author}</span>}
+          {(book.rating > 0 || shown.length > 0) && (
+            <span className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+              {book.rating > 0 && (
+                <span aria-label={`个人评分 ${book.rating} 星`} className="whitespace-nowrap font-medium text-[var(--anx-primary)]">
+                  ★ {book.rating}
+                </span>
+              )}
+              {shown.length > 0 && (
+                <span className="flex min-w-0 max-w-full items-center gap-1" title={tags.join('、')}>
+                  {shown.map((tag, i) => (
+                    <span key={i} className="min-w-0 max-w-[10em] truncate rounded-md bg-[var(--anx-primary-container)] px-1.5 py-0.5 text-[var(--anx-on-primary-container)]">{tag}</span>
+                  ))}
+                  {tags.length > shown.length && <span className="shrink-0 opacity-75">+{tags.length - shown.length}</span>}
+                </span>
+              )}
+            </span>
+          )}
+          {description && <span className="mt-1 line-clamp-2 text-xs leading-5 opacity-80 [overflow-wrap:anywhere]">{description}</span>}
         </button>
         {path && (
           <span className="truncate text-xs opacity-70" title={path}>
@@ -164,8 +180,12 @@ export function BookCard({
         {!book.hasFile && (
           <span className="mt-1 text-xs font-semibold text-[var(--anx-primary)]">缺原件</span>
         )}
-        <div className="flex min-h-11 flex-wrap items-center justify-between gap-1">
+        <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--anx-outline-variant)]">
+          <div className="h-full bg-[var(--anx-primary)]" style={{ width: pct + '%' }} />
+        </div>
+        <div className={'flex min-h-11 items-center justify-between gap-1 ' + (book.isDeleted ? 'flex-wrap' : '')}>
           <span className="min-w-0 text-xs opacity-75 [overflow-wrap:anywhere]">
+            <span className="text-[10px] uppercase">{book.format}</span>{' '}
             {book.isDeleted
               ? '剩余 ' + book.daysLeft + ' 天'
               : (list ? pageLabel(book) : '') +
@@ -197,8 +217,8 @@ export function BookCard({
               ) : (
                 <button
                   onClick={() => onShowDetail(book)}
-                  aria-label={book.title + '的更多操作'}
-                  title="更多操作"
+                  aria-label={book.title + '的详情'}
+                  title="书籍详情"
                   className="p-2.5"
                 >
                   <MoreHorizontal size={18} />

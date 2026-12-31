@@ -77,7 +77,7 @@ try {
   await button('新增供应商').click();
   await field('供应商名称').fill('云库 · 试读');
   await field('模型接口地址').fill('http://' + host + ':' + gateway + '/v1');
-  await field('默认模型').fill('reader');
+  await field('首个模型 ID').fill('reader');
   await page.getByLabel(/其他模型（每行一个）/).fill([...models, 'recognize'].join('\n'));
   await page.getByText('按模型调整协议与上下文', { exact: true }).click();
   for (const model of models) await field(model + ' 的协议').selectOption('responses');
@@ -88,7 +88,7 @@ try {
   await field('对话推理强度').selectOption('medium');
   const tasks = ['书内搜索', '联网搜索', '智能追问', '自动记忆', '会话压缩'];
   const modelField = (i) => field(tasks[i] + (i < 2 ? '执行方式' : '默认模型'));
-  const modelLabel = (i) => (i < 2 ? '指定子代理 · ' : '') + models[i];
+  const modelLabel = (i) => models[i];
   const efforts = ['low', 'medium', 'high', 'medium', 'low'];
   for (const [i, task] of tasks.entries()) {
     if (i < 2) assert.equal(await modelField(i).locator('option:checked').innerText(), '主模型直接查');
@@ -97,8 +97,8 @@ try {
   }
   await save();
   await ai('providers');
-  await field('默认模型').waitFor();
-  assert.equal(await field('默认模型').inputValue(), 'reader');
+  await field('首个模型 ID').waitFor();
+  assert.equal(await field('首个模型 ID').inputValue(), 'reader');
   assert.equal(await field('模型密钥').inputValue(), '');
   await ai('models');
   for (const [i, task] of tasks.entries()) {

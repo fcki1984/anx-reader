@@ -96,15 +96,15 @@ export async function checkScenePermissions({
     const input = page.getByTestId('ai-chat-input');
     const send = page.getByTestId('ai-chat-send-btn');
     const picker = page.getByTestId('chat-model-select');
-    await input.fill('本轮应仅保存提问');
+    await input.fill('本轮应保留草稿');
     assert(await send.isDisabled());
     assert(await picker.isDisabled());
     await control('对话').check();
     await wait(() => send.isEnabled());
     await picker.selectOption(JSON.stringify(['test', 'alternate']));
     let revoked = false;
-    await page.route('**/api/ai/sessions/*', async (route) => {
-      if (route.request().method() === 'PUT' && !revoked) {
+    await page.route('**/api/services/config', async (route) => {
+      if (route.request().method() === 'GET' && !revoked) {
         await control('对话').uncheck();
         await wait(() => page.evaluate(async () => !(await import('/src/api/scenePermissions.ts')).sceneEnabled('chat')));
         revoked = true;
@@ -112,20 +112,15 @@ export async function checkScenePermissions({
       await route.continue();
     });
     await send.click();
-    await wait(async () => revoked && (await picker.isDisabled()) && !(await input.inputValue()));
-    await wait(
-      async () => (await read('ai/sessions')).sessions[0]?.messages[0]?.content === '本轮应仅保存提问',
-    );
+    await wait(async () => revoked && (await picker.isDisabled()) && await send.isVisible());
+    assert.equal(await input.inputValue(), '本轮应保留草稿');
+    assert(!(await read('ai/sessions')).sessions.some(s => s.messages.some(m => m.content === '本轮应保留草稿')));
     const details = button('标题与标签');
     const menu = page.locator('summary[aria-label="会话菜单"]');
-    await menu.click();
-    await details.waitFor();
-    await menu.click();
-    await send.waitFor();
     assert.equal(calls.length, 0);
     assert(!writes.includes('/api/ai/chat/stream'));
     console.log(
-      'PASS another tab revokes chat during save, manual override cannot send, saved question retained',
+      'PASS another tab revokes chat during preflight, manual override cannot send, draft retained',
     );
     await control('对话').check();
     await wait(() => picker.isEnabled());

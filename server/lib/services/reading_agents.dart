@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:anx_sync_core/reading_search.dart';
 import 'model_transport.dart';
+import 'ai_failure.dart';
 
 typedef AdjacentReadingSource = Future<Json?> Function(
     Json source, int direction);
@@ -80,6 +81,7 @@ class ReadingAgents {
     for (var i = 0; i < 3; i++) {
       ensure();
       if (term.isEmpty || term.length > 120 || terms.containsKey(term)) {
+        if (i > 0) throw AiFailure('agent_format');
         throw const FormatException('Invalid query');
       }
       final hits = await lookup(term);
@@ -154,7 +156,7 @@ class ReadingAgents {
       }
       return const [];
     }
-    throw const FormatException('Search limit reached');
+    throw AiFailure('agent_format');
   }
 
   void _remember(String scope, String query, List<String> successfulTerms,
@@ -191,8 +193,8 @@ class ReadingAgents {
   static ({String? query, List<int> ids, int? adjacentSource, int? direction})
       _parseDecision(String raw, int count,
           {required int previousCount, required bool adjacentAllowed}) {
-    if (raw.length <= 1024) {
-      try {
+    try {
+      if (raw.length <= 1024) {
         final decision = jsonDecode(raw);
         if (decision is Map &&
             decision.length == 1 &&
@@ -215,17 +217,17 @@ class ReadingAgents {
             direction: direction == 'previous' ? -1 : 1
           );
         }
-      } on FormatException {
-        rethrow;
       }
+      final choice = readSearchDecision(raw, count);
+      return (
+        query: choice.query,
+        ids: choice.ids,
+        adjacentSource: null,
+        direction: null
+      );
+    } on FormatException {
+      throw AiFailure('agent_format');
     }
-    final choice = readSearchDecision(raw, count);
-    return (
-      query: choice.query,
-      ids: choice.ids,
-      adjacentSource: null,
-      direction: null
-    );
   }
 
   static const instruction =

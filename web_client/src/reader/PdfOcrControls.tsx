@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useNativeHost } from '../nativeHost';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
@@ -79,7 +79,7 @@ function ReaderSettingsLink({ to, label }: { to: string; label: string }) {
 
 function OcrSettingsLink({ rapid = false }: { rapid?: boolean }) {
   const to = '/settings?section=ocr' + (rapid ? '#rapidocr' : '');
-  const label = rapid ? '安装或检查 RapidOCR' : '文字识别设置';
+  const label = '去配置';
   return useNativeHost() ? (
     <ReaderSettingsLink to={to} label={label} />
   ) : (
@@ -120,7 +120,14 @@ export function PdfOcrControls({
   const [range, setRange] = useState(String(page));
   const [area, setArea] = useState<PdfRegionAnchor>();
   const [opened, setOpened] = useState(false);
-  const { progress, pending } = batch;
+  const { progress, pending, checkEngines } = batch;
+  // A separate settings window can be used side by side without changing
+  // document visibility. Share any refetch already started on tab return.
+  useEffect(() => {
+    const refresh = () => { void checkEngines({ cancelRefetch: false }); };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [checkEngines]);
   const pages =
     mode === 'page'
       ? [page]
@@ -149,27 +156,23 @@ export function PdfOcrControls({
 
   return (
     <section className="min-w-0 space-y-3" aria-label="识别范围和方式">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <OcrSettingsLink />
-        <button
-          type="button"
-          className="min-h-10 underline"
-          disabled={busy || !!progress || batch.checking}
-          onClick={() => void batch.refresh()}
-        >
-          {batch.checking ? '正在检查…' : '刷新服务'}
-        </button>
-      </div>
-      {batch.unavailable && <p role="alert">无法读取部分识别服务，请检查设置或刷新服务。</p>}
-      {!aiEnabled && <p role="status">{sceneOff('ocr')}</p>}
-      {!batch.checking && unavailable && selected === 'rapid' && (
+      {batch.checking ? (
+        <p role="status">正在检查识别服务…</p>
+      ) : batch.serviceError ? (
+        <p role="alert">
+          {batch.serviceError}{' '}
+          <button type="button" className="min-h-10 underline" disabled={busy || !!progress}
+            onClick={() => void checkEngines()}>
+            重试
+          </button>
+        </p>
+      ) : unavailable && (aiEnabled || selected !== 'vision') && (
         <p role="status">
-          RapidOCR 尚未就绪。已有识别结果和校正仍可查看。 <OcrSettingsLink rapid />
+          {selected === 'rapid' ? 'RapidOCR 尚未就绪。' : '原识别方式暂不可用。'}
+          已有识别结果和校正仍可查看。 <OcrSettingsLink rapid={selected === 'rapid'} />
         </p>
       )}
-      {!batch.checking && unavailable && selected !== 'rapid' && (aiEnabled || selected !== 'vision') && (
-        <p role="alert">原识别方式暂不可用，请在文字识别设置中检查模型和服务。</p>
-      )}
+      {!aiEnabled && <p role="status">{sceneOff('ocr')}</p>}
 
       <label className="block text-sm">
         识别服务
@@ -348,6 +351,15 @@ export function PdfOcrControls({
         </div>
       )}
       <p className="text-xs opacity-75">清除只移除机器结果。校正、草稿和批注都会保留。</p>
+      {batch.readError && (
+        <p role="alert">
+          {batch.readError}{' '}
+          <button type="button" className="min-h-10 underline" disabled={busy || !!progress || batch.checking}
+            onClick={() => void batch.refresh()}>
+            重试读取
+          </button>
+        </p>
+      )}
       {batch.status && <p role="status">{batch.status}</p>}
     </section>
   );

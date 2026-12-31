@@ -336,6 +336,7 @@ export async function checkConversation({
     window.fetch = async (resource, options) => {
       const path = new URL(resource instanceof Request ? resource.url : resource, location.href).pathname;
       if (path === '/api/ai/chat/stream') {
+        const started = await (await fetch(resource, options)).json();
         const body = new ReadableStream({
           start(controller) {
             window.emit = (name, data) =>
@@ -343,7 +344,7 @@ export async function checkConversation({
                 new TextEncoder().encode('event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'),
               );
             window.finish = () => controller.close();
-            window.emit('started', { requestId: 'synthetic' });
+            window.emit('started', { ...started, requestId: 'synthetic' });
             window.emit('delta', { text: '模拟回答' });
           },
         });
@@ -360,7 +361,7 @@ export async function checkConversation({
   const send = button('发送');
   const sendBox = await send.boundingBox();
   const writing = page.waitForRequest(
-    (req) => req.method() === 'PUT' && req.url().endsWith('/api/ai/sessions/a2'),
+    (req) => req.method() === 'POST' && req.url().endsWith('/api/ai/chat/stream') && req.postDataJSON().sessionId === 'a2',
   );
   await send.click();
   await writing;

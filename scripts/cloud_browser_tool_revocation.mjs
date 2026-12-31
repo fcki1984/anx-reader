@@ -40,22 +40,22 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
       finish = resolve;
     });
     const intercept = async (route) => {
-      if (route.request().method() === 'PUT') {
+      if (route.request().method() === 'GET') {
         entered();
         await hold;
       }
       await route.continue();
     };
-    const path = '**/api/ai/sessions/' + encodeURIComponent(bound.id);
+    const path = '**/api/services/config';
     await page.route(path, intercept);
-    const question = '保存过程中撤回联网许可';
+    const question = '核对模型时撤回联网许可';
     try {
       await ai.fill(question);
       await page.getByTestId('ai-chat-send-btn').click();
       await Promise.race([
         saving,
         page.waitForTimeout(10000).then(() => {
-          throw Error('missing saved turn');
+          throw Error('missing preflight');
         }),
       ]);
       await peer.getByLabel('联网搜索默认权限').selectOption('off');
@@ -66,7 +66,8 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     await page.getByText(/权限已变化，本次未请求模型/).waitFor();
     await page.unroute(path, intercept);
     const saved = (await read('ai/sessions')).sessions.find((s) => s.id === bound.id);
-    assert.equal(saved.messages.at(-1).content, question);
+    assert.notEqual(saved.messages.at(-1).content, question);
+    assert.equal(await ai.inputValue(), question);
     assert.equal(sent.length, 0);
     assert.equal(calls.length, count);
     await page.getByText(/权限已变化，本次未请求模型/).scrollIntoViewIfNeeded();
@@ -84,7 +85,7 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     assert.equal(sent[0].webAgent, undefined);
     assert.equal(sent[0].useSkills, true);
     console.log(
-      'PASS saved question survives peer denial during PUT, no model request or fallback, later send excludes web',
+      'PASS draft survives peer denial during preflight, no model request or fallback, later send excludes web',
     );
     await menu.click();
     await web.check();

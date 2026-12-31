@@ -1,3 +1,4 @@
+import { firstAlert, openTurn, turnLabel, useAiTurns } from '../api/aiTurns';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Copy, Download, Pin, Search } from 'lucide-react';
@@ -135,6 +136,7 @@ export function ChatSessionList({
   onUpdated?: (before: AiSession, revision: number, saved?: AiSession) => void;
 }) {
   const client = useQueryClient();
+  const { turns } = useAiTurns();
   const [library] = useState(() => libraryStorageKey('chat-maintenance'));
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [searchText, setSearchText] = useState('');
@@ -293,6 +295,7 @@ export function ChatSessionList({
           </div>
         ) : (
           filteredSessions.map((s) => {
+            const turn = firstAlert(turns.filter(t => t.sessionId === s.id));
             const active = s.id === activeSessionId;
             const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
             const title = s.customTitle || s.title || '新对话';
@@ -322,6 +325,11 @@ export function ChatSessionList({
                     {s.pinned && <Pin size={11} className="mr-1 inline" />}
                     {title}
                   </button>
+                  {turn && <button type="button" className="ml-auto shrink-0 text-xs text-[var(--anx-primary)]"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openTurn(turn);
+                    }}>{turnLabel(turn)}</button>}
                   <button
                     type="button"
                     className="min-h-8 shrink-0 rounded px-2 text-xs underline"

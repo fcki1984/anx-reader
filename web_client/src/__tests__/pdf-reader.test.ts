@@ -159,10 +159,10 @@ it('reports a failed recognition read without silently using the superseded nati
 import { pdfStep, pdfShortcutBlocked, pdfArrowPosition } from '../reader/pdfPageTap';
 
 it('uses independent margins outside clipped pages, never the gutter or paper', () => {
-  expect(pdfArrowPosition(1440, 360, 1080)).toEqual({ left: 328, right: 328 });
-  expect(pdfArrowPosition(1440, 110, 1354)).toEqual({ left: 78, right: 54 });
-  expect(pdfArrowPosition(440, 48, 393)).toEqual({ left: 24, right: 23.5 });
-  expect(pdfArrowPosition(320, 16, 304)).toEqual({ left: 8, right: 8 });
+  expect(pdfArrowPosition(1440, 360, 1080)).toEqual({ left: 360, right: 360 });
+  expect(pdfArrowPosition(1440, 110, 1354)).toEqual({ left: 110, right: 86 });
+  expect(pdfArrowPosition(440, 48, 393)).toEqual({ left: 48, right: 47 });
+  expect(pdfArrowPosition(320, 16, 304)).toEqual({ left: 16, right: 16 });
   expect(pdfArrowPosition(320, -200, 604)).toEqual({ left: 0, right: 0 });
 });
 

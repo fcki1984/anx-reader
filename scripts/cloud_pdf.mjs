@@ -306,10 +306,16 @@ try {
   await select.waitFor();
   assert.equal(await select.inputValue(), 'rapid');
   const settings = async () => {
-    const [tab] = await Promise.all([
-      page.waitForEvent('popup'),
-      page.getByRole('link', { name: '文字识别设置', exact: true }).click(),
-    ]);
+    const configure = page.getByRole('link', { name: '去配置', exact: true });
+    let tab;
+    if (process.env.ANX_TEST_RAPIDOCR) {
+      await page.getByLabel('识别服务', { exact: true }).locator('option', { hasText: /RapidOCR · 云库/ }).waitFor({ state: 'attached' });
+      assert.equal(await configure.count(), 0);
+      tab = await page.context().newPage();
+      await tab.goto(new URL('/settings?section=ocr', page.url()).href);
+    } else {
+      [tab] = await Promise.all([page.waitForEvent('popup'), configure.click()]);
+    }
     await tab.getByLabel('RapidOCR 识别线程').waitFor();
     return tab;
   };
@@ -341,14 +347,20 @@ try {
   await page.waitForFunction(() => document.querySelector('[aria-label="PDF 本页文字"]')?.value.includes('READ'));
   console.log('PASS new cloud OCR, correct engine, confirmation before any external request');
   await button('关闭 PDF 面板').click();
-  await page.locator('[aria-label^="识别行 · READ"]').first().click();
+  const recognized = page.locator('[aria-label^="识别行 · READ"]').first();
+  await recognized.click();
+  assert.equal(await title('写想法').count(), 0);
+  const line = await recognized.boundingBox();
+  await page.mouse.move(line.x + line.width / 2, line.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(line.x + line.width / 2, line.y + line.height * .8, { steps: 10 });
+  await page.mouse.up();
   await title('写想法').waitFor();
   assert.equal(await title('从选中处朗读').count(), 0);
   await snap('ocr-actions');
   const endHandle = page.getByLabel('调整识别选区终点');
   const handle = await endHandle.boundingBox();
   assert(handle);
-  const line = await page.locator('[aria-label^="识别行 · READ"]').first().boundingBox();
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
   await page.mouse.move(line.x + line.width / 2, line.y + line.height * 0.22, { steps: 10 });

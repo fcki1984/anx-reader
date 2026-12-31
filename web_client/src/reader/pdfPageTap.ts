@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { isPageWheel, pageStrip, pageWheel } from './pageGestures';
+import { isPageWheel, pageWheel } from './pageGestures';
 
 // Measure each side independently. Use the clipped slots, not the original
 // canvas, and never put a click target over the browser's scrollbar.
-export function pdfArrowPosition(width: number, left: number, right: number, em = 16) {
-  return { left: pageStrip(left, em), right: pageStrip(width - right, em) };
+export function pdfArrowPosition(width: number, left: number, right: number) {
+  return { left: Math.max(0, left), right: Math.max(0, width - right) };
 }
 
 export function usePdfArrows(viewport: RefObject<HTMLElement | null>, pages: number[], enabled: boolean) {
@@ -19,8 +19,7 @@ export function usePdfArrows(viewport: RefObject<HTMLElement | null>, pages: num
       const bounds = slots.map((slot) => slot.getBoundingClientRect());
       const next = pdfArrowPosition(el.clientWidth,
         Math.min(...bounds.map((rect) => rect.left)) - start,
-        Math.max(...bounds.map((rect) => rect.right)) - start,
-        parseFloat(getComputedStyle(el).fontSize) || 16);
+        Math.max(...bounds.map((rect) => rect.right)) - start);
       const scrollbar = el.offsetWidth - el.clientWidth;
       setPosition(old => old.left === next.left && old.right === next.right && old.scrollbar === scrollbar
         ? old : { ...next, scrollbar });
@@ -39,7 +38,7 @@ export function usePdfArrows(viewport: RefObject<HTMLElement | null>, pages: num
 }
 
 export function usePdfWheel(
-  viewport: RefObject<HTMLElement | null>, enabled: boolean, step: (delta: number) => void,
+  viewport: RefObject<HTMLElement | null>, enabled: boolean, spread: boolean, step: (delta: number) => void,
 ) {
   const move = useRef(step);
   move.current = step;
@@ -52,20 +51,23 @@ export function usePdfWheel(
           !e.target.closest('[data-pdf-viewport],.reader-page-arrow') ||
           e.target.closest('input,textarea,select,dialog,[data-pdf-selection],[data-reader-toolbar]') ||
           document.querySelector('dialog[open]') || window.getSelection()?.isCollapsed === false) return;
-      // A gesture begun on a tall page must not skip it when the last
-      // few pixels of its momentum reach the edge.
-      const scrolling = e.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 1;
-      const delta = wheel(e, performance.now(), scrolling);
-      if (scrolling && el.contains(e.target)) return;
+      // Never change a spread or overflow page on a wheel notch, even
+      // after pausing at its edge. Let the browser pan the paper normally.
+      if (spread || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+        if (!el.contains(e.target)) {
+          // The margin buttons sit beside the scroller in the DOM.
+          e.preventDefault();
+          el.scrollTop += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1);
+        }
+        return;
+      }
       e.preventDefault();
-      if (scrolling) {
-        // The margin buttons sit beside the scroller in the DOM.
-        el.scrollTop += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1);
-      } else if (delta) move.current(delta);
+      const delta = wheel(e);
+      if (delta) move.current(delta);
     };
     pane.addEventListener('wheel', onWheel, { passive: false });
     return () => pane.removeEventListener('wheel', onWheel);
-  }, [viewport, enabled]);
+  }, [viewport, enabled, spread]);
 }
 
 export function pdfStep(current: number, total: number, delta: number, spread: boolean, separateCover: boolean) {

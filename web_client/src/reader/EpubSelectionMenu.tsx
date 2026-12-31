@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { ReadingDataItem } from '../api/types';
 import type { DisplayRule } from './replaceNodes';
-import type { FoliateBridge, SelectionPayload } from './foliateBridge';
+import type { FoliateBridge, SelectionBounds, SelectionPayload } from './foliateBridge';
 import { SelectionSearch } from './SelectionSearch';
 import { SelectionResult } from './SelectionResult';
 import { useAutomaticSelection } from './useAutomaticSelection';
@@ -48,6 +48,21 @@ interface Props {
   share: Action;
   stage: Action;
 }
+
+// Foliate reports coordinates relative to the frame, which fills just
+// this pane. Keep a long result scrollable on the roomier side of the range.
+export function selectionPosition({ top = 0.5, bottom = 0.5, left = 0, right = 1 }: SelectionBounds) {
+  const below = 1 - bottom >= top;
+  const offset = Math.min(72, Math.max(2, (below ? bottom : 1 - top) * 100 + 2));
+  return {
+    left: `clamp(min(50%, 16.5rem), ${(left + right) * 50}%, max(50%, 100% - 16.5rem))`,
+    [below ? 'top' : 'bottom']: offset + '%',
+    maxHeight: 98 - offset + '%',
+  };
+}
+
+export const selectionPanel =
+  'anx-panel @container absolute z-30 w-[96%] max-w-lg -translate-x-1/2 overflow-auto overscroll-contain text-[var(--anx-on-surface)] shadow-xl';
 
 export function EpubSelectionMenu({
   original,
@@ -144,26 +159,9 @@ export function EpubSelectionMenu({
       role="group"
       aria-label={reference ? '参考选文操作' : '选文操作'}
       {...auto.events}
-      className={
-        'anx-panel @container overflow-auto overscroll-contain text-[var(--anx-on-surface)] ' +
-        (reference ? 'shrink-0' : 'absolute left-1/2 z-30 w-[96%] max-w-lg -translate-x-1/2 shadow-xl')
-      }
-      style={
-        reference
-          ? undefined
-          : (value.bottom ?? 0.6) < 0.48
-            ? {
-                top: Math.max(1, (value.bottom ?? 0.3) * 100 + 2) + '%',
-                maxHeight: Math.min(94, 96 - value.bottom * 100) + '%',
-              }
-            : { bottom: Math.min(51, Math.max(1, 102 - (value.top ?? 0.99) * 100)) + '%', maxHeight: '47%' }
-      }
+      className={selectionPanel}
+      style={selectionPosition(value)}
     >
-      {reference && !inline && (
-        <blockquote className="mx-3 max-h-[20dvh] overflow-auto py-2 text-sm leading-relaxed [overflow-wrap:anywhere]">
-          {value.text}
-        </blockquote>
-      )}
       <fieldset disabled={busy} className="min-w-0">
         <div className={row + compact}>
           {item(Copy, '复制', copy)}

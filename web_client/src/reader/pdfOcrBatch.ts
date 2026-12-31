@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ReadingPausedContext } from './useReadingClock';
 import { ApiError } from '../api/client';
 import { cloudAvailable } from '../api/cloudConnection';
 import type { CloudBook } from '../api/types';
@@ -95,11 +96,14 @@ export function useOcrBatch(
   const index = useMemo(() => new Map(snapshot?.pages.map((item) => [item.page, item])), [snapshot?.pages]);
   const [progress, setProgress] = useState('');
   const [status, setStatus] = useState('');
+  const [readError, setReadError] = useState('');
   const [retryRead, setRetryRead] = useState(0);
   const [selected, setName] = useState<string>();
   const preferred = useDefaultEngine();
   const name = selected ?? preferred;
-  const { engines, providers } = useOcrEngines(shown);
+  // Re-enable the engines query when returning from in-reader settings.
+  const configuring = useContext(ReadingPausedContext);
+  const { engines, providers } = useOcrEngines(shown && !configuring);
   // Only keep nearby rendered pages in memory. An invalidation replaces the
   // manifest, so old text cannot survive a clear or an edition change.
   const [loaded, setLoaded] = useState<Record<number, { revision: string; data: OcrPage }>>({});
@@ -161,6 +165,7 @@ export function useOcrBatch(
   );
   useEffect(() => {
     let live = true;
+    setReadError('');
     setLoaded((previous) => {
       const entries = Object.entries(previous);
       const keep = entries.filter(([p, item]) => rendered.has(+p) && index.get(+p)?.revision === item.revision);
@@ -174,7 +179,7 @@ export function useOcrBatch(
           if (live) setLoaded((prev) => ({ ...prev, [page]: { revision: item.revision, data } }));
         })
         .catch(() => {
-          if (live && page === current) setStatus('未能读取本页识别结果，请重新连接云库后刷新。');
+          if (live && page === current) setReadError('未能读取本页识别结果，请检查云库连接。');
         });
     }
     return () => {
@@ -369,6 +374,7 @@ export function useOcrBatch(
     pending,
     progress,
     status,
+    readError,
     engines,
     name,
     setName,
@@ -376,7 +382,10 @@ export function useOcrBatch(
     protectedPages: snapshot?.protectedPages ?? [],
     confirmedPages: snapshot?.confirmedPages ?? [],
     checking: providers.isFetching,
-    unavailable: providers.isError || !!providers.data?.locked,
+    serviceError: providers.isError
+      ? '无法读取识别服务，请检查云库连接。'
+      : providers.data?.locked ? '云库无法解锁外部识别服务的凭据。' : '',
+    checkEngines: providers.refetch,
     refresh: async () => {
       const id = active.current;
       await providers.refetch();
@@ -388,7 +397,7 @@ export function useOcrBatch(
           setRetryRead((n) => n + 1);
         }
       } catch {
-        if (id === active.current) setStatus('无法读取云端识别记录。');
+        if (id === active.current) setReadError('无法读取云端识别记录。');
       }
     },
     run: (pages: number[], batch = pages.length > 1) =>

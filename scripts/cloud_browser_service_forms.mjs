@@ -35,7 +35,7 @@ export async function checkServiceForms({page, tab, button, read, api, headers, 
   await button('新增供应商').click();
   await name.fill('临时服务');
   await label('模型接口地址').fill('http://127.0.0.1:32107/v1');
-  await label('默认模型').fill('main');
+  await label('首个模型 ID').fill('main');
   await page.getByLabel(/其他模型（每行一个）/).fill('quick\nvision');
   await page.getByText('按模型调整协议与上下文',{exact:true}).click();
   await label('quick 的协议').selectOption('responses');
@@ -132,10 +132,21 @@ export async function checkServiceForms({page, tab, button, read, api, headers, 
   await page.reload();
   await changeAiItem(button('按场景指定模型'));
   await wait(async()=> (await label('翻译模型').inputValue())==='-1');
-  await label('翻译模型').selectOption('');
-  view=await submit(save);
-  assert.equal(view.ai.routes.translate,undefined);
-  console.log('PASS disabled or deleted providers fail closed, changed URL drops keys, explicit route reset persists');
+  assert.equal(await label('翻译模型').locator('option[value=""]').count(), 0);
+  await changeAiItem(providers);
+  await button('新增供应商').click();
+  await name.fill('替换服务');
+  await label('模型接口地址').fill('http://127.0.0.1:32108/v1');
+  await label('首个模型 ID').fill('quick');
+  await label('模型显示前缀').fill('task');
+  view = await submit(save);
+  assert.equal(view.ai.scenes.translate, null);
+  await changeAiItem(button('按场景指定模型'));
+  await label('翻译模型').selectOption({ label: 'task-quick' });
+  view = await submit(save);
+  assert.deepEqual(view.ai.routes.translate, { id: view.ai.providers[0].id, model: 'quick' });
+  assert.equal(view.ai.scenes.chat, null);
+  console.log('PASS disabled or deleted providers fail closed, aliases never redirect, explicit replacement uses the raw model');
   const miner = async () => {
     await button('文字识别（OCR）').click();
     await button('配置并测试 MinerU').click();

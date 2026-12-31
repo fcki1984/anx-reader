@@ -110,6 +110,33 @@ void main() {
     }, limit: 4096, settings: CompactPlan({'recent': 1}, automatic: true));
     expect(result['throughId'], 'a0');
   });
+  test('memory budget is replaced on revision and does not enter the summary', () async {
+    final session = <String, dynamic>{
+      'messages': [
+        ...turns.take(3),
+        {
+          ...turns[3],
+          'usage': {
+            'firstInputTokens': 3900,
+            'memoryInputTokens': 3700,
+            'cacheReadTokens': 3700,
+          }
+        }
+      ]
+    };
+    var calls = 0;
+    Future<Map> compact(int tokens) => compactBranch(session, 3, (batch) async {
+      calls++;
+      expect(batch, contains('archive0'));
+      expect(batch, isNot(contains('memoryInputTokens')));
+      return 'new recap';
+    }, limit: 4096, memoryTokens: tokens,
+        settings: CompactPlan({'recent': 1}, automatic: true));
+    expect((await compact(0))['skipped'], true);
+    expect((await compact(3700))['throughId'], 'a0');
+    expect(calls, 1);
+  });
+
   test(
       'one multi-request turn uses a single request sample, not cumulative cost',
       () async {

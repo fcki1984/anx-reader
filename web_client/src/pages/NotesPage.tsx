@@ -92,12 +92,21 @@ export function NotesPage() {
   const desc = newest || values.notesViewSortDirection !== 'asc';
   const save = (patch: Record<string, unknown>) =>
     void prefs.save(patch).catch(() => notify('未能保存笔记偏好，请检查连接。'));
-  const notesQuery = useQuery({ queryKey: ['notes', 'all'], queryFn: () => api.listAllNotes({}) });
+  const notesQuery = useQuery({ queryKey: ['notes', 'all'], queryFn: () => api.listAllNotes({}), refetchOnMount: params.has('thought') ? 'always' : true });
   const booksQuery = useQuery({ queryKey: ['books', 'lookup'], queryFn: () => api.listBooks({}) });
   const tagsQuery = useQuery({ queryKey: ['tags'], queryFn: () => api.listTags() });
   const notes = usePendingThoughts(notesQuery.data?.notes ?? empty);
   const books = useMemo(() => new Map(booksQuery.data?.books.map((b) => [b.bookKey, b])), [booksQuery.data]);
   const openNote = (note: CloudNote): OpenNote => ({ ...note, edition: books.get(note.bookKey) });
+  const followed = useRef('');
+  const focusThought = params.get('thought');
+  useEffect(() => {
+    if (!focusThought || followed.current === key || !notesQuery.isSuccess || notesQuery.isFetching || !booksQuery.data) return;
+    const floor = notes.find(n => n.bookKey === params.get('book') && n.thoughtId === focusThought && !n.isDeleted);
+    if (!floor) return;
+    followed.current = key;
+    setThread(openNote(floor));
+  }, [key, focusThought, notes, notesQuery.isSuccess, notesQuery.isFetching, booksQuery.data]);
   const [source, setSource] = useState<{ book: CloudBook; passage: NoteReference }>();
   const sourceBack = useRef<() => void>(null);
   const closeLayer = useReaderBack(
@@ -782,6 +791,7 @@ export function NotesPage() {
           <div className="anx-panel h-[90dvh] w-[min(96vw,38rem)] overflow-hidden">
             <ThoughtThreadPanel
               bookKey={thread.bookKey}
+              focusThought={focusThought ?? undefined}
               version={draftVersion(thread.edition)}
               fileSha256={thread.edition?.fileSha256 || undefined}
               anchorCfi={thread.cfi}

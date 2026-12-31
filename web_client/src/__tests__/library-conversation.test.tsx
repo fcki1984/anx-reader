@@ -1,3 +1,4 @@
+import { mockChatSubmission } from './mockChatSubmission';
 import { resetCloudState } from '../api/cloudState';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -65,7 +66,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session: first });
-  const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
+  const stream = mockChatSubmission();
   const target = document.createElement('div');
   const root = createRoot(target);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -101,7 +102,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
     expect(save.mock.calls[0][0]).toBe('saved');
     expect(save.mock.calls[0][1].revision).toBe(42);
     const turn = stream.mock.calls[0][0];
-    expect(turn.revision).toBe(43);
+    expect(turn.revision).toBe(42);
     expect(turn.persistMessages).toHaveLength(3);
     expect(turn.messages.map((m) => m.content)).toEqual([
       '上文摘要\nThey went up the hill.\n\n当前问题\nThen?',
@@ -203,7 +204,7 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session: first });
-  const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
+  const stream = mockChatSubmission();
   const target = document.createElement('div');
   const root = createRoot(target);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

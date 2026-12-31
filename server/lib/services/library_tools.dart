@@ -24,6 +24,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
     String? currentCfi,
     int? utcOffsetMinutes,
     bool listOnly = false,
+    Set<String>? inventory,
     void Function()? check}) {
   if (grants.isEmpty) return;
   final intent = readerToolIntent(readerQuery);
@@ -200,6 +201,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
       };
     });
   }
+  inventory?.addAll(available.keys);
   if (listOnly) {
     tools.addAll(available);
     return;
@@ -294,9 +296,12 @@ ReaderTool _readTool(
               _ => false,
             })) throw const FormatException('Invalid tool arguments or scope');
       }
-      final result = await perform(args);
-      check?.call();
-      return result;
+      try {
+        return await perform(args);
+      } finally {
+        // An edition change takes precedence over a recoverable read error.
+        check?.call();
+      }
     }, maxUses: uses);
 
 Json _pageOf(List<Json> rows, Json args, String name) {

@@ -14,47 +14,48 @@ function usableProvider(provider: AiProviderConfig) {
   }
 }
 
-// A provider is useful only when the same model name is available from
-// more than one place. Equal display names still need a distinct identifier.
-export function describeModels(providers: AiProviderConfig[]) {
-  const names = new Map<string, Set<string>>();
-  const ids = new Map<string, Set<string>>();
-  for (const p of providers) {
-    for (const model of [p.model, ...(p.models ?? [])]) {
-      if (!model?.trim()) continue;
-      if (!names.has(model)) names.set(model, new Set());
-      names.get(model)!.add(p.id);
-      const key = JSON.stringify([p.name, model]);
-      if (!ids.has(key)) ids.set(key, new Set());
-      ids.get(key)!.add(p.id);
-    }
-  }
-  return (provider: AiProviderConfig, model: string) => {
-    if ((names.get(model)?.size ?? 0) <= 1) return model;
-    const duplicate = (ids.get(JSON.stringify([provider.name, model]))?.size ?? 0) > 1;
-    return (
-      (duplicate ? provider.name + ' (' + provider.id + ')' : provider.name || provider.id) + ' · ' + model
-    );
-  };
+export function modelLabel(provider: AiProviderConfig, model: string) {
+  const prefix = provider.prefix?.trim();
+  return prefix ? prefix + '-' + model : model;
 }
 
+export function configuredLabel(
+  ai?: CloudServicesConfig['ai'],
+  choice?: { id: string; model: string } | null,
+) {
+  const provider = ai?.providers.find((p) => p.id === choice?.id);
+  if (!choice || !provider || !usableProvider(provider) || !modelList(provider).includes(choice.model))
+    return;
+  return modelLabel(provider, choice.model);
+}
+
+export function modelList(p: AiProviderConfig) {
+  return [...new Set([p.model, ...(p.models ?? [])].map((m) => m?.trim()).filter(Boolean))];
+}
+
+// Group headings disambiguate equal names. The prefix is presentation only,
+// never part of a route, request, model capability check or cache key.
 export function modelTargets(providers: AiProviderConfig[]) {
   const available = providers.filter(usableProvider);
-  const describe = describeModels(available);
-  return available.flatMap((p) =>
-    [...new Set([p.model, ...(p.models ?? [])])]
-      .filter((model) => model?.trim())
-      .map((model) => {
-        const protocol = p.modelProtocols?.[model] ?? p.protocol;
-        return {
-          label: describe(p, model),
-          id: JSON.stringify([p.id, model]),
-          target: JSON.stringify([p.baseUrl, protocol]),
-          route: JSON.stringify([p.id, model, p.baseUrl, protocol]),
-          limit: p.modelContextLimits?.[model] ?? p.contextLimit ?? 256000,
-        };
-      }),
-  );
+  return available.flatMap((p) => {
+    const name = p.name || p.id;
+    const duplicate = available.some((other) => other.id !== p.id && (other.name || other.id) === name);
+    const group = duplicate ? name + ' (' + p.id + ')' : name;
+    return modelList(p).map((model) => {
+      const protocol = p.modelProtocols?.[model] ?? p.protocol;
+      return {
+        label: modelLabel(p, model),
+        group,
+        providerId: p.id,
+        model,
+        id: JSON.stringify([p.id, model]),
+        target: JSON.stringify([p.baseUrl, protocol]),
+        route: JSON.stringify([p.id, model, p.baseUrl, protocol]),
+        endpoint: p.endpointTag && p.endpointTag + ':' + protocol,
+        limit: p.modelContextLimits?.[model] ?? p.contextLimit ?? 256000,
+      };
+    });
+  });
 }
 
 // Keep in step with anx_sync_core/model_generation.dart. Model-specific

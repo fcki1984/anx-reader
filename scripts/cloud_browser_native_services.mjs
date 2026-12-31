@@ -419,7 +419,7 @@ try {
   await button(phone, '新增供应商').click();
   await field(phone, '供应商名称').fill('合成云服务');
   await field(phone, '模型接口地址').fill(upstream + '/v1');
-  await field(phone, '默认模型').fill('reader');
+  await field(phone, '首个模型 ID').fill('reader');
   await phone.getByLabel(/其他模型（每行一个）/).fill('translate-fixture\nvision-fixture');
   await field(phone, '模型密钥').fill(keys.ai);
   await save(phone);

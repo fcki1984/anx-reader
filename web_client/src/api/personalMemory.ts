@@ -13,7 +13,7 @@ export type LocalMemory = {
   automatic?: boolean;
   originals?: { id: string; data: MemoryData; local: LocalMemory; revision?: string }[];
 };
-export const memoryDefaults = { enabled: false, route: '', rules: '', effort: 'auto' };
+export const memoryDefaults = { enabled: false, attachAll: false, route: '', rules: '', effort: 'auto' };
 export const memoryEvent = 'anx:personal-memory';
 export const settingsKey = () => libraryStorageKey('auto-memory-v1');
 
@@ -194,7 +194,22 @@ export function recordLastUse(
 export function memorySettings() {
   return { ...memoryDefaults, ...stored(settingsKey(), memoryDefaults) };
 }
-export function saveMemorySettings(values: typeof memoryDefaults) {
+export function memoryEnabled(override?: string) {
+  const local = memorySettings();
+  return override === 'all' || (override !== 'off' && local.enabled === true && local.attachAll === true);
+}
+
+export function previewMemories(sessionId: string, tip?: number, retryMessageId?: string) {
+  const params = new URLSearchParams();
+  if (sessionId) params.set('sessionId', sessionId);
+  if (sessionId && retryMessageId) params.set('retryMessageId', retryMessageId);
+  else if (sessionId && tip !== undefined) params.set('tip', String(tip));
+  return requestJson<{ items: { id: string; text: string }[] }>(
+    '/api/ai/memory/preview' + (params.size ? '?' + params : ''),
+  );
+}
+
+export function saveMemorySettings(values: Omit<typeof memoryDefaults, 'attachAll'> & { attachAll?: boolean }) {
   write(settingsKey(), values);
 }
 
@@ -206,6 +221,9 @@ export function stopPendingMemory() {
 // Never serialize the inventory, source metadata, or saved originals.
 export function memoryRequest(override?: string, overrideEffort?: string, defaultRoute?: string | null) {
   const local = memorySettings();
+  // Full attachment is independent of the extraction model. A chat's
+  // explicit opt-in uses the extraction route configured in settings.
+  if (override === 'all') override = defaultRoute !== undefined || !local.route ? 'default' : local.route;
   const follow =
     override === 'default' ||
     (!override && local.enabled === true && (defaultRoute !== undefined || local.route === 'default'));

@@ -363,10 +363,14 @@ try {
     const cardCount = () => a.run(`document.querySelectorAll('article[data-book]').length`);
     const removeBook = async (accept) => {
       await waitFor(async () => await cardCount() === 2);
-      await a.run(`document.querySelector('article [aria-label$="的更多操作"]').click()`);
+      await a.run(`document.querySelector('article [aria-label$="的详情"]').click()`);
       await a.button('移至回收站', 'dialog[open]');
       await waitFor(() => a.run(`document.querySelector('dialog[open]')?.innerText.includes('30 天')`));
-      await a.button(accept ? '确认移至回收站 1 本' : '取消', 'dialog[open]');
+      await a.button(accept ? '确认移至回收站 1 本' : '取消', 'dialog[open] dialog[open]');
+      if (!accept) {
+        await waitFor(() => a.run(`document.querySelectorAll('dialog[open]').length === 1`));
+        await a.run(`document.querySelector('dialog[open] [aria-label="关闭"]').click()`);
+      }
       await waitFor(() => a.run(`!document.querySelector('dialog[open]')`));
     };
     await removeBook(false);

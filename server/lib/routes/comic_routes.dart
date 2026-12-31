@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -6,6 +7,9 @@ import 'package:shelf_router/shelf_router.dart';
 import '../db/cloud_database.dart';
 import '../storage/blob_store.dart';
 import '../storage/comic_archive.dart';
+import '../services/cloud_services_config.dart';
+import '../storage/comic_crop.dart';
+import '../storage/pdf_ocr_engines.dart';
 import 'api_helpers.dart';
 
 /// Per-page streaming endpoints for CBZ comics so browsers render comics
@@ -15,8 +19,10 @@ class ComicRoutes {
     required this.db,
     required this.blobStore,
     required this.comics,
+    required this.configStore,
   });
 
+  final CloudServicesConfigStore configStore;
   final CloudDatabase db;
   final BlobStore blobStore;
   final ComicArchiveService comics;
@@ -26,7 +32,105 @@ class ComicRoutes {
     r.get('/api/comics/<bookKey>/manifest', _manifest);
     r.get('/api/comics/<bookKey>/page/<index>', _page);
     r.add('HEAD', '/api/comics/<bookKey>/page/<index>', _page);
+    r.get('/api/comics/translation', _translationModel);
+    r.post('/api/comics/<bookKey>/translate/<index>', _translate);
     return r;
+  }
+
+  // Only an explicit request for one versioned page can call a provider.
+  // Never attach book metadata, chat history or the rest of the archive.
+  Response? _translationPermission() {
+    if (db.db
+        .select("SELECT 1 FROM web_state WHERE state_key IN "
+            "('ai-scene-off-v1.ocr', 'ai-scene-off-v1.translate')")
+        .isNotEmpty) {
+      return jsonError(403, 'scene_disabled', '漫画翻译需要同时开启 AI 文字识别与 AI 翻译。');
+    }
+    return null;
+  }
+
+  Response _translationModel(Request request) {
+    final denied = _translationPermission();
+    if (denied != null) return denied;
+    final engine = PdfOcrEngine.read(configStore, 'vision');
+    return engine == null
+        ? jsonError(400, 'no_vision', '请在 AI 设置中为「AI 文字识别与校对」配置支持图片的模型。')
+        : jsonOk(engine.description);
+  }
+
+  Future<Response> _translate(
+      Request req, String rawBookKey, String index) async {
+    final key = decodePathParam(rawBookKey);
+    final number = int.tryParse(index);
+    final denied = _translationPermission();
+    if (denied != null) return denied;
+    Response invalid() => jsonError(400, 'invalid_crop', '请重新选择漫画页或框选范围。');
+    Response stale() => jsonError(409, 'comic_changed', '漫画已更换，请重新打开。');
+    Response changed() => jsonError(409, 'changed_service', '识别模型已更换，请重新确认。');
+    late Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req, maxBytes: 4096);
+    } on FormatException {
+      return invalid();
+    }
+    final sha = body['sha'], turns = body['turns'], language = body['target'];
+    final box = body['box'], size = body['size'];
+    if (body['confirm'] != true ||
+        number == null ||
+        number < 0 ||
+        turns is! int ||
+        turns < 0 ||
+        turns > 3 ||
+        language is! String ||
+        !RegExp(r'^[a-z]{2,3}(-[A-Za-z]{2,4})?$').hasMatch(language) ||
+        box is! List ||
+        box.length != 4 ||
+        !box.every((v) => v is int) ||
+        size is! List ||
+        size.length != 2 ||
+        !size.every((v) => v is int)) {
+      return invalid();
+    }
+    bool matches() {
+      final current = db.getBook(key);
+      return current != null &&
+          !current.record.isDeleted &&
+          current.format == 'cbz' &&
+          current.fileSha256 == sha;
+    }
+
+    if (sha is! String || !matches()) return stale();
+    final engine = PdfOcrEngine.read(configStore, 'vision');
+    if (engine == null || body['scope'] != engine.scope) return changed();
+    final blob = db.getBlobBySha256(sha);
+    if (blob == null) return stale();
+    final Uint8List crop;
+    try {
+      final page = await comics.readPage(
+        filePath: blobStore.absolutePath(blob['rel_path'] as String),
+        cacheKey: sha,
+        index: number,
+        variant: 'display',
+      );
+      crop =
+          await comicCrop(page.bytes, turns, size.cast<int>(), box.cast<int>());
+    } catch (_) {
+      return invalid();
+    }
+    final blocked = _translationPermission();
+    if (blocked != null) return blocked;
+    if (!matches()) return stale();
+    final confirmed = PdfOcrEngine.read(configStore, 'vision');
+    if (confirmed == null || confirmed.scope != engine.scope) return changed();
+    try {
+      final bubbles = await confirmed.translateComic(crop, language);
+      if (!matches()) return stale();
+      return jsonOk({'bubbles': bubbles});
+    } on FormatException {
+      return jsonError(502, 'invalid_translation', '模型未返回可用的气泡译文，可缩小框选范围后重试。');
+    } on Exception {
+      return jsonError(502, 'translation_failed', '漫画翻译未完成，请核对模型是否支持图片及服务配置。');
+    }
   }
 
   Response _manifest(Request req, String rawBookKey) {

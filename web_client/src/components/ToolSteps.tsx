@@ -33,8 +33,10 @@ function unavailable(s: ToolReceipt) {
 
 function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.status === 'failed') return '失败';
+  if (s.status === 'skipped') return '未执行';
   if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
-  if (s.requiresConfirmation) return '已生成提议';
+  if (s.requiresConfirmation) return '等待确认';
+  if (s.name === 'discover_tools') return s.added?.length ? '找到授权' : '未找到新授权';
   if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
   return (
     unavailable(s) ??
@@ -49,7 +51,7 @@ function progress(steps: ToolReceipt[]) {
     return toolName(last.name) + ' · ' + resultStatus(last);
   }
   const failures = steps.filter((s) => s.status === 'failed').length;
-  const skipped = steps.filter((s) => unavailable(s)).length;
+  const skipped = steps.filter((s) => s.status === 'skipped' || unavailable(s)).length;
   const empty = steps.filter((s) => !unavailable(s) && searchKinds.has(s.name) && s.returned === 0).length;
   const limited = steps.some((s) => s.indexStatus === 'limited');
   const unfinished = steps.some((s) => s.status === 'pending' || s.status === 'unknown');
@@ -70,7 +72,7 @@ function progress(steps: ToolReceipt[]) {
   return [
     '工具过程 · ' + count + ' 步',
     !!failures && failures + ' 次失败',
-    !!skipped && skipped + ' 次未检索',
+    !!skipped && skipped + ' 次未执行',
     unfinished && '有操作未确认完成',
   ]
     .filter(Boolean)
@@ -106,6 +108,11 @@ function PendingCall({ step, previous }: { step: ToolReceipt; previous?: ToolRec
 }
 
 function toolSummary(s: ToolReceipt) {
+  if (s.status === 'failed' || s.status === 'skipped') {
+    const source = s.code?.startsWith('search_') ? '搜索服务' :
+      s.code?.startsWith('agent_') || s.executor === 'agent' ? '检索子代理' : '';
+    return [source, s.message, s.code].filter(Boolean).join(' · ');
+  }
   if (s.status !== 'success') return '';
   const total = s.total ?? s.totalEntries;
   const shortened = s.skippedOrShortened ?? s.shortened;

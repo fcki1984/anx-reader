@@ -120,12 +120,13 @@ export function useTurnAssistance() {
     if (!response || sessionId !== response.sessionId || last?.id !== response.messageId) return null;
     const { suggestions, unavailable } = response.result;
     return (
-      <div className="my-2 flex flex-wrap gap-2 text-sm" aria-label="本轮追问">
+      <div className="my-2 grid justify-items-start gap-1" aria-label="本轮追问"
+        style={{ fontSize: 'max(13px, calc(var(--anx-chat-size-px, 16px) * 0.85))' }}>
         {suggestions?.map((q) => (
           <button
             type="button"
             key={q}
-            className="max-w-full break-words rounded-2xl border px-3 py-2 text-left"
+            className="min-w-0 max-w-full rounded-xl border px-3 py-2 text-left [overflow-wrap:anywhere]"
             style={{ borderColor: 'var(--anx-outline-variant)', color: 'var(--anx-primary)' }}
             onClick={() => append(q)}
           >

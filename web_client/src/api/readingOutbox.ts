@@ -29,7 +29,7 @@ type Position = Pick<ProgressReceipt, 'lastReadPosition' | 'readingPercentage' |
 // Older servers and progress-only events may omit the digest.
 const otherEdition = (a: unknown, b: unknown) => !!a && !!b && a !== b;
 
-function operationId() {
+export function operationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(
     '',
   );

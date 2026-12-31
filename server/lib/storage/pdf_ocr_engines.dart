@@ -192,6 +192,38 @@ class PdfOcrEngine {
     return result;
   }
 
+  Future<List<Map<String, dynamic>>> translateComic(
+      Uint8List png, String language) async {
+    final answer = await _vision(
+        png,
+        'Translate comic speech bubbles and captions to $language in reading order. '
+        'Return only a JSON array, one object per bubble with "text" (translation), '
+        '"source" (original text), and "box" [left,top,right,bottom] in integer '
+        'coordinates from 0 to 1000 relative to this image, origin top left. '
+        'Use null for uncertain boxes and [] if there is no text.');
+    final items = jsonDecode(answer
+        .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
+        .replaceFirst(RegExp(r'\s*```$'), ''));
+    if (items is! List || items.length > 200) throw const FormatException();
+    return items.map((item) {
+      if (item is! Map) throw const FormatException();
+      final text = item['text'], source = item['source'];
+      if (text is! String || text.trim().isEmpty || text.length > 4096) {
+        throw const FormatException();
+      }
+      final bubble = <String, dynamic>{
+        'text': text.trim(),
+        if (source is String && source.length <= 4096) 'source': source.trim(),
+      };
+      // The numbered transcript is usable even with uncertain model positions.
+      if (item['box'] case [num l, num t, num r, num b]
+          when l >= 0 && t >= 0 && r <= 1000 && b <= 1000 && l < r && t < b) {
+        bubble['box'] = [l / 1000, t / 1000, r / 1000, b / 1000];
+      }
+      return bubble;
+    }).toList();
+  }
+
   Future<String> _vision(Uint8List png, String prompt) async {
     final client = http.Client();
     final answer = StringBuffer();

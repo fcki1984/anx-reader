@@ -178,6 +178,7 @@ export function useSyncEvents(opts: {
               'notes',
               'statistics',
               'aiSessions',
+              'aiTurns',
               'groups',
               'tags',
               'pdf-corrections',
@@ -221,6 +222,13 @@ export function useSyncEvents(opts: {
       }
     };
 
+    const onTurns = (event: Event) => {
+      if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
+      void queryClient.invalidateQueries({ queryKey: ['aiTurns'] });
+      if ((event as MessageEvent).data !== 'read')
+        void queryClient.invalidateQueries({ queryKey: ['aiSessions'] });
+    };
+    es.addEventListener('ai-turns', onTurns);
     es.addEventListener('web-state', onState);
     es.addEventListener('ready', onReady);
     es.addEventListener('sync', onSync as EventListener);
@@ -228,6 +236,7 @@ export function useSyncEvents(opts: {
 
     return () => {
       window.clearTimeout(importTimer);
+      es.removeEventListener('ai-turns', onTurns);
       es.removeEventListener('web-state', onState);
       es.removeEventListener('ready', onReady);
       es.removeEventListener('sync', onSync as EventListener);

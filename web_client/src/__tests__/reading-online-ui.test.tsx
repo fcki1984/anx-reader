@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, outbox } from '../api/client';
-import { endCloudVisit, resumeCloud } from '../api/cloudConnection';
-import { resetCloudState } from '../api/cloudState';
+import { useAiTurns } from '../api/aiTurns';
+import { cloudAvailable, endCloudVisit, resumeCloud } from '../api/cloudConnection';
+import { bindCloudState, resetCloudState } from '../api/cloudState';
 import type { CloudBook, CloudNote } from '../api/types';
 import { ImportNotes } from '../components/NoteActions';
 import { ReadingSyncStatus } from '../components/ReadingSyncStatus';
@@ -30,6 +31,7 @@ const mark = {
   updateTimeIso: '2026-01-01',
   color: 'FF9900',
 } as CloudNote;
+const floorUrl = '/api/ai/turns?' + new URLSearchParams({ bookKey: mark.bookKey, cfi: mark.cfi });
 const rootPost = {
   ...mark,
   isThought: true,
@@ -117,8 +119,8 @@ it('uses the dedicated mark route and patches both views only with the preserved
     ['notes', 'all'],
   ];
   for (const key of names) qc.setQueryData(key, { notes: records, latestSeq: 5 });
-  const send = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json({
+  const send = vi.fn(async (url: string, _init: RequestInit) =>
+    Response.json(url === floorUrl ? { turns: [] } : {
       ok: true,
       noteKey: mark.noteKey,
       seq: 7,
@@ -139,9 +141,11 @@ it('uses the dedicated mark route and patches both views only with the preserved
 it('cancels a pending branch removal on disconnect without a local write, HTTP DELETE or fake success', async () => {
   vi.useFakeTimers();
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const send = vi.fn(async () => Response.json({}));
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ turns: [] }));
   vi.stubGlobal('fetch', send);
   await mount([rootPost, reply]);
+  expect(send).toHaveBeenCalledExactlyOnceWith(floorUrl, expect.objectContaining({ method: 'GET' }));
+  send.mockClear();
   const remove = el.querySelector<HTMLButtonElement>('[data-thread-note="original"] button[title="删除"]')!;
   await act(async () => remove.click());
   expect(confirm.mock.calls[0][0]).toContain('1 条回复');
@@ -160,20 +164,35 @@ it('cancels a pending branch removal on disconnect without a local write, HTTP D
   expect(localStorage.length).toBe(0);
 });
 
-it.each(['confirmed', 'lost', 'new-visit'] as const)(
-  'invites AI once after the exact floor has been acknowledged, %s',
+it.each(['confirmed', 'lost', 'missing', 'offline', 'new-visit'] as const)(
+  'submits the exact thought and AI task once and consumes the draft only on confirmation, %s',
   async (outcome) => {
+    const identity = { deviceId: 'web', libraryId: 'notes-ui', generation: '1' };
+    bindCloudState(identity);
     let release!: () => void;
-    const gate = new Promise<void>((done) => {
-      release = done;
-    });
-    const ai = vi.spyOn(api, 'streamAiChat').mockResolvedValue();
-    const send = vi.fn(async (_url: string, init: RequestInit) => {
-      if (init.method === 'GET') return Response.json({});
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let receipt: { submissionId: string; requestId: string; thoughtNote: CloudNote };
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'GET') {
+        if (url === floorUrl || url === '/api/ai/turns') return Response.json({ turns: [] });
+        if (url === '/api/ai/turns?submissionId=' + receipt.submissionId) {
+          const turn = { ...receipt, status: 'running', canStop: true, seq: 1, updatedAtMs: 1, unread: false,
+            bookKey: 'book', thoughtId: receipt.thoughtNote.thoughtId, cfi: mark.cfi };
+          return Response.json({ turns: outcome === 'missing' ? [] : [turn] });
+        }
+      }
+      if (url !== '/api/ai/chat/stream' || init.method !== 'POST') throw Error('Unexpected request ' + url);
+      const body = JSON.parse(String(init.body));
+      receipt = {
+        requestId: 'server-task', submissionId: body.submissionId,
+        thoughtNote: { ...rootPost, thoughtId: body.thoughtWrite.clientThoughtId, readerNote: body.thoughtWrite.readerNote },
+      };
       await gate;
-      if (outcome === 'lost') throw TypeError('lost');
-      const sent = JSON.parse(String(init.body));
-      return Response.json({ ...rootPost, thoughtId: sent.clientThoughtId, readerNote: sent.readerNote });
+      if (outcome === 'offline') throw TypeError('connection lost');
+      // The stream can end before the browser receives its first packet.
+      if (outcome === 'lost' || outcome === 'missing') return new Response('');
+      return new Response('event: started\ndata: ' + JSON.stringify(receipt) +
+        '\n\nevent: stopped\ndata: {"text":"","interruption":"stopped"}\n\n');
     });
     vi.stubGlobal('fetch', send);
     await mount([]);
@@ -186,34 +205,59 @@ it.each(['confirmed', 'lost', 'new-visit'] as const)(
       for (let i = 0; i < 2; i++)
         field.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    const writes = () => send.mock.calls.filter(([, init]) => init.method === 'POST');
+    const writes = () => send.mock.calls.filter(([, init]) => init.method !== 'GET');
     expect(writes()).toHaveLength(1);
-    expect(JSON.parse(String(writes()[0][1].body)).fileSha256).toBe(edition);
+    const [url, init] = writes()[0];
+    expect([url, init.method]).toEqual(['/api/ai/chat/stream', 'POST']);
+    expect(new Headers(init.headers).has('X-Anx-Operation')).toBe(false);
+    const body = JSON.parse(String(init.body));
+    const id = expect.stringMatching(/^[a-f0-9]{32}$/);
+    expect(body).toMatchObject({
+      submissionId: id, bookKey: 'book', fileSha256: edition, scope: 'thought',
+      thought: { operationId: id, cfi: mark.cfi },
+      thoughtWrite: {
+        clientThoughtId: id, fileSha256: edition, cfi: mark.cfi, type: 'thought',
+        content: mark.content, chapter: mark.chapter, readerNote: '@AI 请讨论',
+      },
+      messages: [{ role: 'user', content: '@AI 请讨论' }],
+    });
+    const probes = () => send.mock.calls.filter(([path]) => path.includes('submissionId='));
+    expect(probes()).toEqual([]);
     expect(field.value).toBe('@AI 请讨论');
-    expect(ai).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('正在发送');
     await act(async () => {
       if (outcome === 'new-visit') endCloudVisit();
       release();
       await gate;
     });
-    if (outcome === 'confirmed') {
-      expect(ai).toHaveBeenCalledTimes(1);
-      expect(ai.mock.calls[0][0].fileSha256).toBe(edition);
-      expect(ai.mock.calls[0][0].thought).toEqual({
-        operationId: new Headers(writes()[0][1].headers).get('X-Anx-Operation'),
-        cfi: mark.cfi,
-      });
+    if (outcome === 'confirmed' || outcome === 'lost') {
       expect(field.value).toBe('');
     } else {
-      expect(ai).not.toHaveBeenCalled();
+      expect(field.value).toBe('@AI 请讨论');
       expect(el.textContent).not.toContain('已记录想法');
+      expect(el.textContent).not.toContain('想法已保存');
     }
-    await act(async () => {
+    if (outcome === 'missing') expect(el.textContent).toContain('暂未确认发送结果');
+    if (outcome === 'offline') {
+      expect(cloudAvailable()).toBe(false);
+      expect(probes()).toEqual([]);
+      // The connection guard remounts the global monitor only after the
+      // original library and device have been verified again.
       resumeCloud();
-      window.dispatchEvent(new Event('online'));
-    });
+      bindCloudState(identity);
+      function Monitor() { useAiTurns(); return null; }
+      await act(async () => root.render(<QueryClientProvider client={qc}><Monitor /></QueryClientProvider>));
+      await act(async () => { await vi.waitFor(() => expect(probes()).toHaveLength(1)); });
+    }
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    if (outcome === 'lost' || outcome === 'missing' || outcome === 'offline') {
+      expect(probes()).toEqual([[
+        '/api/ai/turns?submissionId=' + body.submissionId, expect.objectContaining({ method: 'GET' }),
+      ]]);
+    } else expect(probes()).toEqual([]);
     expect(writes()).toHaveLength(1);
     expect(outbox.pending()).toEqual([]);
+    expect(localStorage.length).toBe(0);
   },
 );
 

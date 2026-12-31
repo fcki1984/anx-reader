@@ -1,3 +1,4 @@
+import { mockChatSubmission } from './mockChatSubmission';
 import { resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -87,7 +88,7 @@ async function view() {
     rows = rows.map((s) => (s.id === id ? session : s));
     return { ok: true, seq: session.revision, session };
   });
-  const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
+  const stream = mockChatSubmission();
   const target = document.createElement('main');
   document.body.append(target);
   const root = createRoot(target);

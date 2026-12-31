@@ -32,7 +32,7 @@ const [model] = memoryModels([
     apiKey: 'never-put-me-in-storage',
   },
 ]);
-const enabled = { enabled: true, route: model.route, rules: 'candidate only', effort: 'low' };
+const enabled = { enabled: true, attachAll: false, route: model.route, rules: 'candidate only', effort: 'low' };
 const turn = { sessionId: 's', revision: 1, messages: [{ role: 'user', content: 'I prefer examples.' }] };
 function mockStream() {
   const bodies: Record<string, unknown>[] = [];
@@ -62,18 +62,16 @@ it('defaults off, binds to the chosen endpoint and respects an explicit opt-out'
   cloudState.setItem(settingsKey(), 'corrupt');
   expect(memoryRequest().memoryAgent).toBeUndefined();
 });
-it('never sends the archive or local sources, skips ineligible turns, and blocks paused selections at send time', async () => {
+it('sends only an opt-in flag and never the archive or local sources, skipping extraction for ineligible turns', async () => {
   const bodies = mockStream();
   saveMemorySettings(enabled);
   saveLocalMemory('1', { source: 'private origin' });
   saveLocalMemory('2', { paused: true, source: 'private inactive' });
-  const memory = { id: '1', text: 'only this' };
-  await api.streamAiChat({ ...turn, memory }, {});
-  expect(lastUsed('s')).toEqual(['1']);
-  expect(bodies[0].memory).toEqual(memory);
-  await expect(
-    api.streamAiChat({ ...turn, memory, additionalMemories: [{ id: '2', text: 'secret' }] }, {}),
-  ).rejects.toThrow('暂停');
+  await api.streamAiChat({ ...turn, memoryEnabled: true, selectedText: 'excerpt' }, {});
+  expect(lastUsed('s')).toEqual([]);
+  expect(bodies[0].memoryEnabled).toBe(true);
+  expect(bodies[0]).not.toHaveProperty('memory');
+  expect(bodies[0]).not.toHaveProperty('additionalMemories');
   for (const options of [
     { selectedText: 'quote' },
     { sendImage: true },

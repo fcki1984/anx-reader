@@ -7,6 +7,7 @@ import { cloudState, resetCloudState } from '../api/cloudState';
 import { ReadingTools } from '../components/ReadingTools';
 import {
   ToolDefaults,
+  ThoughtTools,
   lookupTools,
   otherTools,
   proposalTools,
@@ -44,9 +45,8 @@ function Chat({ format, location, thought }: { format?: string; location?: boole
   state = useToolPermissions(thought ? '' : 'sample', { book: !!format, format, location, thought });
   return (
     <QueryClientProvider client={client}>
-      <ReadingTools
+      {thought ? <ThoughtTools permissions={state} disabled={false} /> : <ReadingTools
         permissions={state}
-        conversation={!thought}
         hasBook={!!format}
         bookKey={format ? 'book' : undefined}
         format={format}
@@ -54,7 +54,7 @@ function Chat({ format, location, thought }: { format?: string; location?: boole
         options={state.options}
         change={state.change}
         disabled={false}
-      />
+      />}
     </QueryClientProvider>
   );
 }
@@ -214,7 +214,7 @@ it('uses one grant per kind for all books and includes discussions without extra
   act(() => root.render(<Chat key="thought" format="epub" thought />));
   expect(input('写笔记')).toBeNull();
   expect(labeled('本对话使用工具与技能')).toBeUndefined();
-  expect(labeled('允许按需调用阅读技能')).toBeTruthy();
+  expect(labeled('阅读技能')).toBeTruthy();
   expect(labeled('书内搜索')).toBeTruthy();
   expect(labeled('搜索笔记')).toBeTruthy();
 });

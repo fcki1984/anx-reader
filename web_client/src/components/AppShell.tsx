@@ -1,3 +1,5 @@
+import { firstAlert, turnLink, useAiTurns } from '../api/aiTurns';
+import { ReplyBadge } from './BackgroundReply';
 import { useNativeHost, leaveNativeHost, nativeManagement } from '../nativeHost';
 import { useMedia } from '../theme/useMedia';
 import { ReadingAlert } from './ReadingSyncStatus';
@@ -30,6 +32,8 @@ export function AppShell() {
     return () => window.removeEventListener('resize', resize);
   }, [pathname, search, prefs.autoHideBottomBar]);
 
+  const { turns } = useAiTurns();
+  const next = firstAlert(turns);
   const items = [
     { to: '/', label: '书架', icon: BookOpen },
     ...(prefs.showStatisticsTab ? [{ to: '/statistics', label: '统计', icon: BarChart3 }] : []),
@@ -77,9 +81,10 @@ export function AppShell() {
                 <span className="anx-nav-icon"><ArrowLeft size={22} /></span>
                 返回书架
               </button>
-            ) : <NavLink to={to} end className="anx-nav-item">
-              <span className="anx-nav-icon">
+            ) : <NavLink to={to === '/ai' && next ? turnLink(next) : to} end className="anx-nav-item">
+              <span className="anx-nav-icon relative">
                 <Icon size={22} />
+                {to === '/ai' && <ReplyBadge turn={next} />}
               </span>
               {label}
             </NavLink>}

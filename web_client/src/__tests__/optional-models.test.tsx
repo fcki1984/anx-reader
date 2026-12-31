@@ -116,16 +116,19 @@ it('matches both model and provider, excludes invalid routes, and never derives 
   }
 });
 
-it('uses provider names only for ambiguous aliases and distinguishes unavailable and disabled defaults', () => {
+it('uses provider groups for ambiguous aliases and distinguishes unavailable and disabled defaults', () => {
   const alternate = { ...agent, id: 'alternate', models: ['chat'] };
   const labels = modelTargets([agent, alternate]).map((option) => option.label);
-  expect(labels).toEqual(['可选服务 (aux) · chat', 'analysis', '可选服务 (alternate) · chat']);
+  expect(labels).toEqual(['chat', 'analysis', 'chat']);
+  expect(modelTargets([agent, alternate]).map((option) => option.group)).toEqual([
+    '可选服务 (aux)', '可选服务 (aux)', '可选服务 (alternate)',
+  ]);
   const describe = (taskDefaults: OptionalModels) =>
     defaultLabel({ ...config, ai: { ...config.ai, taskDefaults } }, 'bookAgent');
   expect(describe({})).toBe('未配置');
   expect(describe({ bookAgent: null })).toBe('已停用');
   expect(describe({ bookAgent: { ...route, id: 'retired' } })).toBe('模型不可用');
-  expect(describe({ bookAgent: route })).toBe('可选服务 · analysis');
+  expect(describe({ bookAgent: route })).toBe('analysis');
 });
 
 it('uses the same permissions and execution for each selected edition, without sending labels', () => {
@@ -228,17 +231,17 @@ it('uses the single shared default only for separately authorized tasks and foll
     const follow = select('智能追问建议');
     expect(follow.value).toBe('');
     expect(select('压缩模型').value).toBe('default');
-    expect(host.textContent).toContain('记忆模型 · 跟随默认 · 可选服务 · analysis');
-    expect(label('开启自动记忆').querySelector('input')!.checked).toBe(false);
+    expect(host.textContent).toContain('记忆模型 · 跟随默认 · analysis');
+    expect(label('开启记忆').querySelector('input')!.checked).toBe(false);
     expect(label('自动压缩长对话').querySelector('input')!.checked).toBe(false);
     await finish();
     expect(writes).toEqual([]);
     expect(memoryRequest(undefined, undefined, full).memoryAgent).toBeUndefined();
     await choose(follow, '单独生成 · 跟随默认');
-    await act(async () => label('开启自动记忆').querySelector('input')!.click());
-    await save('保存自动记忆设置');
+    await act(async () => label('开启记忆').querySelector('input')!.click());
+    await save('保存记忆设置');
     await save('保存压缩设置');
-    expect(memorySettings()).toMatchObject({ route: 'default', enabled: true });
+    expect(memorySettings()).toMatchObject({ route: 'default', enabled: true, attachAll: true });
     expect(compressionOptions()).toMatchObject({ route: 'default', enabled: false });
     expect(memoryRequest(undefined, undefined, full)).toMatchObject({
       memoryAgent: pair,
@@ -264,7 +267,7 @@ it('uses the single shared default only for separately authorized tasks and foll
       ...config.ai,
       taskDefaults: { followUp: changed, memory: changed, compression: changed },
     });
-    expect(host.textContent).toContain('记忆模型 · 跟随默认 · 同名模型 · analysis');
+    expect(host.textContent).toContain('记忆模型 · 跟随默认 · analysis');
     expect(follow.value).toBe('default');
     await finish();
     expect(writes.at(-1)?.data).toMatchObject({
@@ -380,7 +383,8 @@ it('all five saved routes share the same model editor and stop explicitly on rem
       const select = field(search ? '执行方式' : '默认模型');
       expect(select.selectedOptions[0].textContent).toBe(search ? '主模型直接查' : '未配置');
       await choose(select, 'analysis');
-      if (search) expect(select.selectedOptions[0].textContent).toContain('指定子代理');
+      expect(select.selectedOptions[0].textContent).toBe('analysis');
+      expect(select.selectedOptions[0].closest('optgroup')?.label).toBe(agent.name);
       await choose(field('推理强度'), '高');
     }
     expect(Object.values(values)).toHaveLength(5);
@@ -400,5 +404,42 @@ it('all five saved routes share the same model editor and stop explicitly on rem
     expect(values.webAgent?.model).toBe('analysis');
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it('groups identical names in all ten scenes while storing only the original pair', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.body.appendChild(document.createElement('main'));
+  const root = createRoot(host);
+  const onRoutes = vi.fn(), onOptional = vi.fn();
+  const render = (prefix: string) => act(() => root.render(
+    <ModelRoutes providers={[config.ai.providers[0], { ...agent, prefix }]}
+      active="other" initial={config.ai} routes={{ chat: route }} efforts={{}}
+      onRoutes={onRoutes} onEfforts={vi.fn()} optional={{ memory: route }} onOptional={onOptional} />
+  ));
+  try {
+    render('');
+    const selectors = [...host.querySelectorAll<HTMLSelectElement>('select:has(optgroup)')];
+    expect(selectors).toHaveLength(10);
+    for (const select of selectors) {
+      expect([...select.querySelectorAll('optgroup')].map((o) => o.label)).toEqual(['同名模型', '可选服务']);
+      expect([...select.options].filter((o) => o.textContent === 'analysis')).toHaveLength(2);
+      expect(select.textContent).not.toContain('跟随默认');
+    }
+    const chat = host.querySelector<HTMLSelectElement>('[aria-label="新会话默认模型"]')!;
+    const memory = host.querySelector<HTMLSelectElement>('[aria-label="自动记忆默认模型"]')!;
+    for (const select of [chat, memory]) {
+      expect(select.parentElement!.querySelector('[data-resolved-choice]')?.textContent).toBe('analysis');
+    }
+    render('task');
+    for (const select of [chat, memory]) {
+      expect(select.parentElement!.querySelector('[data-resolved-choice]')?.textContent).toBe('task-analysis');
+      await choose(select, 'task-chat');
+    }
+    expect(onRoutes).toHaveBeenCalledWith({ chat: { id: 'aux', model: 'chat' } });
+    expect(onOptional).toHaveBeenCalledWith({ memory: { id: 'aux', model: 'chat' } });
+    expect(modelTargets([{ ...agent, prefix: 'task' }])[1].route).toBe(full);
+  } finally {
+    act(() => root.unmount());
   }
 });

@@ -1,3 +1,6 @@
+import { running, sendTurn, useAiTurns, useMarkRead } from '../api/aiTurns';
+import { TurnStatus } from '../components/BackgroundReply';
+import type { AiTurn } from '../api/types';
 import { focusReply, ReplyTarget } from './ReplyTarget';
 import { MarkSwatches } from './MarkSwatches';
 import { isIndependentNote } from './locators';
@@ -8,13 +11,13 @@ import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { threadRows } from '../api/threads';
 import { api, ApiError, outbox, libraryStorageKey } from '../api/client';
 import { conversationTools } from '../api/conversationTools';
-import { notifyNoteReceipt } from '../api/readingOutbox';
+import { notifyNoteReceipt, operationId as newId } from '../api/readingOutbox';
 import { ToolSteps } from '../components/ToolSteps';
 import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import { sceneEnabled, sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReadingTools } from '../components/ReadingTools';
-import { useToolPermissions } from '../components/ToolPermissions';
+import { MemoryPreview } from '../components/MemoryPreview';
+import { ThoughtTools, useToolPermissions } from '../components/ToolPermissions';
 import { useAnnotationDraft } from './AnnotationDrafts';
 import { useTextDraft } from '../api/useReadingDraft';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -29,6 +32,7 @@ interface LiveReply {
   stopping?: boolean;
   unconfirmed?: boolean;
   saved?: CloudNote;
+  previous?: Set<string>;
 }
 
 export const invitesAi = (text: string) => /(^|\s)@ai(?![a-z0-9_.-])/i.test(text);
@@ -38,6 +42,7 @@ interface ThoughtThreadPanelProps {
   version: string;
   fileSha256?: string;
   initialReplyTo?: string;
+  focusThought?: string;
   anchorCfi: string;
   anchorQuote: string;
   chapterTitle: string;
@@ -60,6 +65,7 @@ export function ThoughtThreadPanel({
   version,
   fileSha256,
   initialReplyTo,
+  focusThought,
   anchorCfi,
   anchorQuote: quote,
   chapterTitle: chapter,
@@ -97,9 +103,18 @@ export function ThoughtThreadPanel({
   const queryClient = useQueryClient();
   const permissions = useToolPermissions('', { book: true, thought: true });
   const { options, setOptions } = permissions;
+  // A local adjustment belongs to just this invitation, including its floor.
+  const inviting = invitesAi(draft);
+  useLayoutEffect(() => {
+    setOptions({});
+  }, [bookKey, version, anchorCfi, replyTo, inviting]);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<LiveReply>();
+  const detached = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => detached.current?.abort(), []);
+  const { turns } = useAiTurns({ bookKey, cfi: anchorCfi });
+  const [stopping, setStopping] = useState(new Set<string>());
   const [failedSteps, setFailedSteps] = useState<ToolReceipt[]>();
   const threadNotes = useMemo(() => {
     return notes
@@ -112,7 +127,10 @@ export function ThoughtThreadPanel({
   const currentParent = parent && threadNotes.some(
     (n) => n.noteKey === parent.noteKey && n.serverSeq === parent.serverSeq && !n.pendingId,
   );
-  const hasReply = parent?.thoughtId && threadNotes.some((n) => n.isAiThought && n.replyTo === parent.thoughtId);
+  const hasReply = parent?.thoughtId && threadNotes.some((n) =>
+    n.isAiThought && n.replyTo === parent.thoughtId && (stream?.saved
+      ? n.noteKey === stream.saved.noteKey
+      : !stream?.previous?.has(n.noteKey)));
   // Query notifications can land on either side of the final SSE packet.
   // Bridge that gap using the confirmed answer, with the same disclosure key.
   useLayoutEffect(() => {
@@ -121,25 +139,47 @@ export function ThoughtThreadPanel({
       setStream(undefined);
     }
   }, [busy, stream, hasReply, currentParent]);
-  const rows = useMemo(() => {
-    if (!currentParent || !parent?.thoughtId || hasReply) return threadRows(threadNotes);
-    const pendingId = 'stream:' + parent.noteKey;
-    const answer = stream?.saved ?? {
-      ...parent,
-      noteKey: pendingId,
-      pendingId,
-      thoughtId: null,
-      replyTo: parent.thoughtId,
-      isAiThought: true,
-      referenceJson: null,
-      readerNote: '',
-    };
-    return threadRows([...threadNotes, answer]);
-  }, [threadNotes, parent, currentParent, hasReply, stream?.saved]);
+  // Each question owns its own task, even when two devices are writing
+  // replies at the same passage. Keep the local SSE preview until a snapshot
+  // has taken over, without hiding any previously saved sibling replies.
+  const { rows, previews } = useMemo(() => {
+    const previews = new Map<string, LiveReply>();
+    for (const turn of turns) {
+      if (!running(turn) || !turn.thoughtId) continue;
+      const note = threadNotes.find(n => n.thoughtId === turn.thoughtId && !n.pendingId && !n.isAiThought);
+      if (!note || (note.noteKey === parent?.noteKey && !stream?.unconfirmed)) continue;
+      previews.set('stream:' + note.noteKey, {
+        parent: note, text: turn.text ?? '', steps: turn.toolSteps,
+        requestId: turn.canStop ? turn.requestId : undefined, stopping: stopping.has(turn.requestId),
+      });
+    }
+    const notes = [...threadNotes];
+    if (stream && parent?.thoughtId && currentParent && !hasReply) {
+      const key = 'stream:' + parent.noteKey;
+      if (stream.saved) notes.push(stream.saved);
+      else if (!previews.has(key)) previews.set(key, stream);
+    }
+    for (const [pendingId, preview] of previews) {
+      notes.push({
+        ...preview.parent, noteKey: pendingId, pendingId, thoughtId: null,
+        replyTo: preview.parent.thoughtId, isAiThought: true, referenceJson: null, readerNote: '',
+      });
+    }
+    return { rows: threadRows(notes), previews };
+  }, [threadNotes, parent, currentParent, hasReply, stream, turns, stopping]);
   const replyKeys = new Set<string>();
   const replyTarget = rows.find(({ note }) => note.thoughtId && note.thoughtId === replyTo);
   const list = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
+  useMarkRead(turns, t => rows.some(r => r.note.thoughtId === t.thoughtId && (!r.child || !collapsed.has(r.rootKey))));
+  const focused = useRef('');
+  useLayoutEffect(() => {
+    if (!focusThought || !list.current || focused.current === focusThought) return;
+    const match = rows.find(r => r.note.thoughtId === focusThought);
+    if (!match) return;
+    focused.current = focusThought;
+    focusReply(list.current, match.note.noteKey);
+  }, [focusThought, rows]);
   const trigger = useRef<{ button: HTMLButtonElement; top: number }>(null);
   const inline = useSceneEnabled('inline');
   const reveal = useRef<string>(null);
@@ -166,7 +206,8 @@ export function ThoughtThreadPanel({
   const revealed = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = list.current;
-    const live = el?.querySelector('[data-live-reply]');
+    const live = el && [...el.querySelectorAll<HTMLElement>('[data-live-reply]')].find(row =>
+      row.dataset.threadNote === 'stream:' + parent?.noteKey);
     if (!el || !live || !parent || revealed.current === parent.noteKey) return;
     revealed.current = parent.noteKey;
     const box = el.getBoundingClientRect();
@@ -176,6 +217,7 @@ export function ThoughtThreadPanel({
   }, [rows, parent]);
 
   async function stopReply(id: string) {
+    setStopping(ids => new Set(ids).add(id));
     setStream((s) => s?.requestId === id ? { ...s, stopping: true } : s);
     try {
       // Keep reading until the server confirms the exact saved partial reply.
@@ -183,16 +225,20 @@ export function ThoughtThreadPanel({
     } catch (error) {
       if (error instanceof ApiError && error.code === 'reply_finished') return;
       setStream((s) => s?.requestId === id ? { ...s, stopping: false } : s);
-      if (activeRequest.current === id) setStatus('未能确认停止，请检查连接后重试。');
+      setStopping(ids => { const next = new Set(ids); next.delete(id); return next; });
+      if (activeRequest.current === id || turns.some(t => t.requestId === id)) setStatus('未能确认停止，请检查连接后重试。');
     }
   }
 
   const activeRequest = useRef('');
   const submitting = useRef(false);
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = draft;
+  const submit = async (retry?: { turn: AiTurn; note: CloudNote; readOnly: boolean }) => {
+    const text = retry ? retry.note.readerNote ?? '' : draft;
     if (!text.trim() || busy || submitting.current) return;
+    if (retry && turns.some(t => running(t) && t.thoughtId === retry.note.thoughtId)) return;
+    if (retry && !confirm('将按当前权限重新请求 AI 阅读此处的选文和讨论。继续吗？')) return;
+    const panel = new AbortController();
+    detached.current = panel;
     submitting.current = true;
     setBusy(true);
     setFailedSteps(undefined);
@@ -213,37 +259,29 @@ export function ThoughtThreadPanel({
     let latestSteps: ToolReceipt[] | undefined;
     let outcome = '想法已保存。暂未收到回复，可再次 @AI。';
     try {
-      const operationId = await outbox.saveWithId(
-        {
-          kind: 'notes',
-          key: bookKey,
-          body: {
-            fileSha256,
-            type: 'thought',
-            color: '66CCFF',
-            cfi: anchorCfi,
-            content: anchorQuote,
-            chapter: chapterTitle,
-            readerNote: text,
-            referenceJson: fields.referenceJson,
-            replyTo: replyTo || undefined,
-          },
-        },
-        (note) => { confirmed = note; },
-      );
-      if (!current()) return;
-      posted = true;
-      clearSubmitted();
-      if (replyTarget && collapsed.has(replyTarget.rootKey)) toggleFloor(replyTarget.rootKey);
-      setReplyTo('');
-      // Only this submission may invite AI, after its exact floor was acknowledged.
-      if (!invitesAi(text)) return;
-      setOptions((prev) => ({ ...prev, memory: undefined, additionalMemories: undefined }));
-      if (!invited || !sceneEnabled('inline')) {
-        setStatus('已记录想法。' + sceneOff('inline'));
+      const body = {
+        fileSha256, type: 'thought', color: '66CCFF', cfi: anchorCfi, content: anchorQuote,
+        chapter: chapterTitle, readerNote: text, referenceJson: fields.referenceJson,
+        replyTo: replyTo || undefined,
+      };
+      const savedQuestion = () => {
+        posted = true;
+        if (retry) return;
+        clearSubmitted();
+        if (replyTarget && collapsed.has(replyTarget.rootKey)) toggleFloor(replyTarget.rootKey);
+        setReplyTo('');
+      };
+      if (!invited) {
+        if (retry) return setStatus(sceneOff('inline'));
+        await outbox.saveWithId({ kind: 'notes', key: bookKey, body });
+        if (!current()) return;
+        savedQuestion();
+        if (invitesAi(text)) setStatus('已记录想法。' + sceneOff('inline'));
         return;
       }
-      refresh();
+      setStatus('正在发送…');
+      const operationId = retry?.turn.operationId ?? newId();
+      const thoughtWrite = retry ? undefined : { ...body, clientThoughtId: newId() };
       const config = options.searchBook
         ? await queryClient.fetchQuery({
             queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig(),
@@ -252,9 +290,11 @@ export function ThoughtThreadPanel({
       if (!current()) return;
       const tools = conversationTools(options, config, { bookKey, scope: 'thought' });
       if (typeof tools === 'string') throw Error(tools);
-      if (confirmed) setStream({ parent: confirmed, text: '' });
-      await api.streamAiChat(
+      const recovered = await sendTurn(queryClient, panel.signal,
         {
+          submissionId: newId(),
+          thoughtWrite,
+          retryReadOnlyOf: retry?.readOnly ? retry.turn.submissionId : undefined,
           bookKey,
           scope: 'thought',
           thought: { operationId, cfi: anchorCfi },
@@ -264,6 +304,17 @@ export function ThoughtThreadPanel({
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
         },
         {
+          onAccepted: ({ thoughtNote }) => {
+            if (!current()) return;
+            confirmed = thoughtNote ?? retry?.note;
+            savedQuestion();
+            setOptions({});
+            setStatus('');
+            if (confirmed) setStream({
+              parent: confirmed, text: '', previous: new Set(threadNotes.map(n => n.noteKey)),
+            });
+            refresh();
+          },
           onStarted: (requestId) => {
             if (!current()) return;
             activeRequest.current = requestId;
@@ -310,13 +361,14 @@ export function ThoughtThreadPanel({
         },
       );
       if (!current()) return;
-      setStatus(outcome);
+      if (recovered) finished = true;
+      setStatus(recovered ? '' : outcome);
     } catch (e) {
       if (!current()) return;
       setStatus(
         posted
           ? '已记录想法。' + (e instanceof Error ? e.message : '请检查模型配置。')
-          : '未能保存，文字留在输入框。',
+          : e instanceof Error ? e.message + (retry ? '' : ' 文字留在输入框。') : '未能保存，文字留在输入框。',
       );
     } finally {
       activeRequest.current = '';
@@ -428,9 +480,12 @@ export function ThoughtThreadPanel({
         ) : (
           rows.map(({ note, child, floor, number, target, rootKey, replyCount }) => {
             if (child && collapsed.has(rootKey)) return null;
+            const attempts = note.thoughtId && !note.isAiThought
+              ? turns.filter(t => t.thoughtId === note.thoughtId).sort((a, b) => b.updatedAtMs - a.updatedAtMs) : [];
+            const turn = attempts.find(running) ?? attempts[0];
             const reference = parseReference(note.referenceJson);
             const isEditing = editing?.noteKey === note.noteKey;
-            const preview = stream && note.pendingId === 'stream:' + stream.parent.noteKey ? stream : undefined;
+            const preview = previews.get(note.noteKey);
             // Keep disclosure state through the transition from preview to
             // cloud row. Imported discussions may have several AI siblings.
             const slot = note.isAiThought && note.replyTo && !replyKeys.has(note.replyTo) ? note.replyTo : '';
@@ -477,6 +532,9 @@ export function ThoughtThreadPanel({
                   )}
                 </div>
 
+                {note.isAiThought && note.memoryCount !== undefined && (
+                  <small>已附带 {note.memoryCount} 条记忆</small>
+                )}
                 {note.isAiThought && (
                   <ToolSteps steps={preview ? preview.steps : note.toolSteps} live={!!preview && !preview.unconfirmed} />
                 )}
@@ -559,6 +617,18 @@ export function ThoughtThreadPanel({
                   </small>
                 )}
 
+                {preview && preview !== stream && preview.requestId && (
+                  <button type="button" className="min-h-8 text-xs text-[var(--anx-primary)]"
+                    disabled={preview.stopping} onClick={() => void stopReply(preview.requestId!)}>
+                    {preview.stopping ? '正在停止…' : '停止生成'}
+                  </button>
+                )}
+                {!isEditing && turn && <TurnStatus turn={turn}
+                  hasFullReply={threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId && !n.interruption)}
+                  showSteps={!running(turn) && (!turn.messageId || !threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId))}
+                  retry={inline && !busy && !running(turn) && turn.operationId && !note.pendingId && !note.hasConflict &&
+                    (turn.status !== 'done' || turn.canRetryReadOnly)
+                      ? (readOnly) => void submit({ turn, note, readOnly }) : undefined} />}
                 {!isEditing && reference && <ThoughtReference passage={reference} onOpen={onOpenReference} />}
 
                 <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-[var(--anx-primary)]">
@@ -638,7 +708,7 @@ export function ThoughtThreadPanel({
 
       {/* Composer pinned at bottom */}
       <form
-        onSubmit={handleSubmit}
+        onSubmit={(event) => { event.preventDefault(); void submit(); }}
         className="anx-thought-form max-h-[55dvh] shrink-0 overflow-auto border-t p-3"
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
@@ -695,11 +765,11 @@ export function ThoughtThreadPanel({
             </button>
           )}
           {!inline && <small>{sceneOff('inline')} 仍可保存想法。</small>}
-          {inline && invitesAi(draft) && (
+          {inline && inviting && (
             <div className="mb-2">
               <small>发送后，AI 会看到选文和此处各楼的想法。</small>
-              <ReadingTools permissions={permissions} bookKey={bookKey} options={options}
-                change={permissions.change} hasBook disabled={busy} />
+              <ThoughtTools permissions={permissions} disabled={busy} />
+              {options.memoryEnabled && <div className="text-xs"><MemoryPreview /></div>}
             </div>
           )}
           {replyTo && (

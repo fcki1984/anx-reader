@@ -2,9 +2,10 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../api/client';
+import { api, libraryStorageKey } from '../api/client';
+import { memoryDefaults, saveMemorySettings } from '../api/personalMemory';
 import { endCloudVisit, resumeCloud } from '../api/cloudConnection';
-import { resetCloudState } from '../api/cloudState';
+import { cloudState, resetCloudState } from '../api/cloudState';
 import type { CloudNote, ToolReceipt } from '../api/types';
 import { ReadingSyncStatus } from '../components/ReadingSyncStatus';
 import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
@@ -114,12 +115,20 @@ beforeEach(async () => {
     vi.fn(async (url: string, init: RequestInit) => {
       if (url === '/api/auth/me')
         return Response.json({ deviceId: 'web', libraryId: 'stream-ui', generation: '1' });
+      if (url === '/api/ai/memory/preview') return Response.json({ items: [{ id: '1', text: '仅在预览可见' }] });
       if (url === '/api/services/config') return Response.json({ ai: { providers: [] } });
+      if (url.startsWith('/api/ai/turns')) return Response.json({ turns: [] });
       if (url === '/api/books/book/notes') {
         if (init.method === 'GET')
           return Response.json({ notes: records, latestSeq: Math.max(...records.map((n) => n.serverSeq)) });
+        throw Error('A separate thought write is not atomic');
+      }
+      if (url === '/api/ai/chat/stream') {
+        const payload = JSON.parse(String(init.body));
+        sent.push(payload);
+        const body = payload.thoughtWrite;
+        if (body) {
         writes++;
-        const body = JSON.parse(String(init.body));
         const note = {
           ...rootPost,
           serverSeq: 2,
@@ -130,10 +139,7 @@ beforeEach(async () => {
           updateTimeIso: '2026-01-02',
         };
         records = [...records, note];
-        return Response.json(note);
-      }
-      if (url === '/api/ai/chat/stream') {
-        sent.push(JSON.parse(String(init.body)));
+        }
         return new Response(
           new ReadableStream({
             start(c) {
@@ -188,7 +194,7 @@ async function submit(tools = false) {
   });
   expect(sent[0]).not.toHaveProperty('discussionGrant');
   expect(sent[0]).not.toHaveProperty('replyGrant');
-  await act(async () => packet('started', { requestId: 'request-1' }));
+  await act(async () => packet('started', { requestId: 'request-1', submissionId: sent[0].submissionId, thoughtNote: records[1] }));
   expect(panel()?.textContent).toContain('1-2 · AI 伴读');
   expect(panel()?.querySelector('button[title="删除"]')).toBeNull();
 }
@@ -402,4 +408,174 @@ it('ignores a late SSE result after changing cloud visit, including note-cache r
   } finally {
     window.removeEventListener('anx:note-receipt', confirm);
   }
+});
+
+it('restores a running floor on reopen, then shows the saved error and retries the same floor', async () => {
+  await submit(true);
+  const post = records[1];
+  const operationId = (sent[0].thought as { operationId: string }).operationId;
+  const turn = {
+    submissionId: String(sent[0].submissionId), operationId, requestId: 'request-1',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: true, status: 'running' as const,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, text: '另一设备已接收', toolSteps: steps,
+  };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await mount('re-open');
+  expect(stops).toEqual([]);
+  expect(panel()?.textContent).toContain('另一设备已接收');
+  expect(details()?.textContent).toContain('已查正文和笔记');
+  expect(sent).toHaveLength(1);
+  lookup.mockResolvedValue({ turns: [{ ...turn, text: '', status: 'failed', canStop: false,
+    error: { code: 'agent_401', stage: 'agent', message: '请检查凭据。' }, canRetryReadOnly: true }] });
+  await act(async () => {
+    packet('error', { message: '请检查凭据。' });
+    controller.close();
+    await qc.invalidateQueries({ queryKey: ['aiTurns'] });
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  const row = el.querySelector('[data-thread-note="mine"]')!;
+  expect(row.textContent).toContain('检索子代理 · 请检查凭据。');
+  expect(row.textContent).toContain('重查失败项');
+  expect(panel()).toBeNull();
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await act(async () => button('重查失败项')!.click());
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toMatchObject({ retryReadOnlyOf: turn.submissionId, thought: { operationId } });
+  expect(sent[1].submissionId).not.toBe(turn.submissionId);
+  expect(sent[1].thoughtWrite).toBeUndefined();
+  expect(writes).toBe(1);
+  await act(async () => {
+    packet('started', { requestId: 'request-2', submissionId: sent[1].submissionId, thoughtNote: post });
+    packet('stopped', { text: '', interruption: 'stopped' });
+    controller.close();
+  });
+});
+
+it('loads a new question from a sibling tab before its first reply is saved', async () => {
+  const post = { ...rootPost, serverSeq: 2, noteKey: 'sibling', thoughtId: 'other', readerNote: '@AI 另一楼' };
+  const turn = {
+    submissionId: 'first', requestId: 'first-request', seq: 2, updatedAtMs: 1,
+    unread: false, canStop: true, status: 'running' as const,
+    bookKey: 'book', thoughtId: post.thoughtId, cfi: post.cfi, text: '另一标签收到的进度',
+  };
+  records = [...records, post];
+  vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  // Only the ai-turns event reaches the same device. There is no note
+  // sync event and no remount to force the parent question to load.
+  await act(async () => {
+    await qc.invalidateQueries({ queryKey: ['aiTurns'] });
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  expect(el.querySelector('[data-thread-note="sibling"]')?.textContent).toContain('@AI 另一楼');
+  expect(panel()?.textContent).toContain(turn.text);
+  expect(sent).toHaveLength(0);
+});
+
+it('restores two running questions at one passage and stops only the selected floor', async () => {
+  records.push({ ...rootPost, serverSeq: 2, noteKey: 'second', thoughtId: 'other', readerNote: '@AI 另一楼' });
+  const first = {
+    submissionId: 'first', requestId: 'first-request', seq: 2, updatedAtMs: 1,
+    unread: false, canStop: true, status: 'running' as const,
+    bookKey: 'book', thoughtId: rootPost.thoughtId!, cfi: rootPost.cfi, text: '第一处进度',
+  };
+  const second = { ...first, thoughtId: 'other', text: '另一处进度', submissionId: 'next', requestId: 'other-request' };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [first, second] });
+  await mount('both');
+  expect(el.querySelectorAll('[data-live-reply]')).toHaveLength(2);
+  const target = el.querySelector('[data-thread-note="stream:second"]')!;
+  expect(target.textContent).toContain('另一处进度');
+  await act(async () => target.querySelector<HTMLButtonElement>('button')!.click());
+  expect(stops).toEqual(['other-request']);
+  lookup.mockResolvedValue({ turns: [first, { ...second, status: 'interrupted', canStop: false }] });
+  await mount('restart');
+  expect(el.querySelectorAll('[data-live-reply]')).toHaveLength(1);
+  expect(panel()?.textContent).toContain('第一处进度');
+  expect(el.querySelector('[data-thread-note="second"]')?.textContent).toContain('中断前的部分回复');
+  expect(el.textContent?.match(/另一处进度/g)).toHaveLength(1);
+  expect(sent).toHaveLength(0);
+});
+
+it('keeps the interrupted floor visible while another reply to the same question streams', async () => {
+  await submit();
+  const post = records[1];
+  const operationId = (sent[0].thought as { operationId: string }).operationId;
+  await complete(save('上次中断的内容', 'interrupted'));
+  const turn = {
+    submissionId: String(sent[0].submissionId), operationId, requestId: 'request-1',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: 'interrupted' as const,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, messageId: 'ai-id',
+  };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await mount('retry');
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await act(async () => button('重新回答')!.click());
+  expect(sent[1]).toMatchObject({ thought: { operationId } });
+  expect(sent[1].thoughtWrite).toBeUndefined();
+  expect(sent[1].submissionId).not.toBe(turn.submissionId);
+  await act(async () => {
+    packet('started', { requestId: 'request-2', submissionId: sent[1].submissionId, thoughtNote: post });
+    packet('delta', { text: '第二条回复' });
+  });
+  expect(panel()?.textContent).toContain('第二条回复');
+  expect(el.textContent?.match(/上次中断的内容/g)).toHaveLength(1);
+  const answer = Object.assign(save('第二条回复'), {
+    noteKey: 'new', serverSeq: 4, thoughtId: 'new-id', updateTimeIso: '2026-01-04',
+  });
+  lookup.mockResolvedValue({ turns: [turn, { ...turn, requestId: 'request-2',
+    messageId: 'new-id', updatedAtMs: 2, status: 'done', canRetryReadOnly: true,
+    submissionId: String(sent[1].submissionId) }] });
+  await complete(answer);
+  await mount('finished');
+  expect(button('重新回答')).toBeUndefined();
+  expect(button('重查失败项')).toBeDefined();
+  expect(el.textContent?.match(/上次中断的内容/g)).toHaveLength(1);
+  expect(el.textContent?.match(/第二条回复/g)).toHaveLength(1);
+  expect(writes).toBe(1);
+});
+
+it('applies the cloud favorites only to invitations and records the attached count without sending memory text', async () => {
+  const key = libraryStorageKey('tool-defaults-v1');
+  act(() => {
+    cloudState.setItem(key, JSON.stringify({
+      thought_search_book: true, thought_search_notes: true, thought_load_reading_skill: true,
+    }));
+    saveMemorySettings({ ...memoryDefaults, enabled: true, attachAll: true });
+  });
+  await mount('favorites');
+  expect(el.querySelector('[aria-label="本次调整"]')).toBeNull();
+  const input = el.querySelector<HTMLTextAreaElement>('[data-testid=thought-input]')!;
+  async function type(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  await type('普通想法');
+  expect(sent).toHaveLength(0);
+  expect(el.querySelector('[aria-label="本次调整"]')).toBeNull();
+  await type('@AI 首次邀请');
+  await refresh();
+  const check = () => el.querySelector<HTMLInputElement>('[aria-label="搜索笔记"]')!;
+  expect(check().checked).toBe(true);
+  await act(async () => check().click());
+  expect(check().checked).toBe(false);
+  await type('取消邀请');
+  expect(el.querySelector('[aria-label="本次调整"]')).toBeNull();
+  await type('@AI 再次邀请');
+  expect(check().checked).toBe(true);
+  await act(async () => check().click());
+  await act(async () => { input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(sent[0]).toMatchObject({ searchBook: true, searchNotes: false, useSkills: true, memoryEnabled: true });
+  expect(JSON.stringify(sent)).not.toContain('仅在预览可见');
+  expect(sent[0]).not.toHaveProperty('memoryAgent');
+  expect(JSON.parse(cloudState.getItem(key)!).thought_search_notes).toBe(true);
+  await act(async () => packet('started', {
+    requestId: 'request-1', submissionId: sent[0].submissionId, thoughtNote: records[1],
+  }));
+  const answer = save('模拟回答');
+  Object.assign(answer, { memoryCount: 1 });
+  await complete(answer);
+  await mount('reopen');
+  expect(el.textContent).toContain('已附带 1 条记忆');
 });

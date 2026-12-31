@@ -1,6 +1,6 @@
 import { ChapterList } from './ChapterList';
 import { ReadingRulesPanel } from './ReadingRulesPanel';
-import { EpubSelectionMenu } from './EpubSelectionMenu';
+import { EpubSelectionMenu, selectionPanel, selectionPosition } from './EpubSelectionMenu';
 import { useThoughtActions } from './useThoughtActions';
 import { ThoughtThreadPanel } from './ThoughtThreadPanel';
 import { draftVersion } from './AnnotationDrafts';
@@ -32,6 +32,7 @@ import {
   FoliateBridge,
   type SearchResultPayload,
   type SelectionPayload,
+  type SelectionBounds,
   type TocItem,
 } from './foliateBridge';
 import { buildReaderFrameUrl, toFoliateStylePayload, type ReaderStyleConfig } from './readerStyle';
@@ -131,6 +132,7 @@ type ReferenceProps = {
   onChange: () => void;
   onBack: () => void;
   backRef: Ref<() => void>;
+  activeSelection?: RefObject<(() => void) | null>;
   onClose: () => void;
   onContinue: (current: CloudBook, cfi: string) => void;
 };
@@ -177,6 +179,7 @@ function ReferenceReader({
   onChange,
   onBack,
   backRef,
+  activeSelection,
   onClose,
   onContinue,
 }: ReferenceProps & {
@@ -204,6 +207,8 @@ function ReferenceReader({
   const [share, setShare] = useState<string>();
   const [replacement, setReplacement] = useState<string>();
   const [selectedId, setSelectedId] = useState<string>();
+  const [markPosition, setMarkPosition] = useState<SelectionBounds>();
+  const selectionBack = useRef<() => boolean>(null);
   const marks = useReadingMarks();
   const [staged, setStaged] = useState(false);
   const [verified, setVerified] = useState(!passage);
@@ -224,10 +229,13 @@ function ReferenceReader({
     bridge, swap: cfg.swapPageTurnArea, reference: true,
     locked: !!(!ready || dialog || selected || selection || thought || share || replacement),
     blocked: !ready || !!inert || footnote,
+    activeSelection,
     dismissSelection: selection || selected ? closeMark : undefined,
   });
   useImperativeHandle(backRef, () => () => {
-    if (footnote) {
+    if (selection || selected) {
+      if (!selectionBack.current?.()) closeMark();
+    } else if (footnote) {
       setFootnote(false);
       void bridge.current?.call('closeFootNote');
     } else if (nav.word) nav.clearWord();
@@ -317,16 +325,18 @@ function ReferenceReader({
       onRenderAnnotations: () => {
         void reader.renderAnnotations(toFoliateAnnotations(notesRef.current)).catch(() => {});
       },
-      onAnnotationClick: (ann) => {
+      onAnnotationClick: (ann, pos) => {
         const note = notesRef.current.find(
           (n) =>
             !n.isDeleted &&
             (ann.id ? n.noteKey === ann.id : n.cfi === (ann.value || ann.cfi) && (ann.value || n.isThought)),
         );
         if (!note) return;
+        setMarkPosition(pos);
         setSelectedId(note.noteKey);
         setSelection(undefined);
       },
+      onSelectionCleared: () => setSelection(undefined),
       onSelectionEnd: (sel) => {
         if (!sel.text?.trim()) return;
         setSelectedId(undefined);
@@ -457,7 +467,7 @@ function ReferenceReader({
           title={'参考 · ' + book.title}
           className="h-full w-full border-0"
         />
-        {ready && !footnote && (
+        {ready && !footnote && !selection && !selected && (
           <EpubEdge pointerRef={nav.pointer} />
         )}
         {ready && <ReadingInfoBars info={cfg.readingInfo} location={location} title={book.title} />}
@@ -498,49 +508,46 @@ function ReferenceReader({
         </button>
       )}
       {selection && (
-        <ReferenceDialog title="参考选文" onClose={closeMark}>
-          <div className="overflow-auto">
-            <EpubSelectionMenu
-              key={JSON.stringify([selection.cfi, selection.text, selection.footnote])}
-              reference
-              original={selection}
-              bookKey={book.bookKey}
-              bridge={bridge.current}
-              rules={rules}
-              labels={prefs.showActionLabels}
-              marks={marks}
-              close={closeMark}
-              mark={async ({ cfi, text }, color, automatic) => {
-                if (automatic && !bookNotes.isSuccess) throw Error('尚未核对已有笔记');
-                if (automatic && notes.some((n) => !n.isDeleted && n.cfi === cfi)) return;
-                await api.createNote(book.bookKey, {
-                  fileSha256,
-                  type: marks.markType, cfi, content: text, chapter: location?.chapterTitle ?? '', color,
-                }, notes);
-                marks.rememberColor(color);
-                if (!automatic) closeMark();
-                void client.invalidateQueries({ queryKey: ['bookNotes', book.bookKey] });
-              }}
-              replace={!verified ? undefined : ({ text }) => {
-                setReplacement(text);
-                closeMark();
-              }}
-              share={({ text }) => {
-                setShare(text);
-                closeMark();
-              }}
-              thought={(value) => {
-                setThought(value);
-                closeMark();
-              }}
-              stage={({ cfi, text }) => {
-                stagePassage(notePassage(book, { cfi, content: text, chapter: location?.chapterTitle ?? '' }));
-                closeMark();
-                setStaged(true);
-              }}
-            />
-          </div>
-        </ReferenceDialog>
+        <EpubSelectionMenu
+          key={JSON.stringify([selection.cfi, selection.text, selection.footnote])}
+          reference
+          backRef={selectionBack}
+          original={selection}
+          bookKey={book.bookKey}
+          bridge={bridge.current}
+          rules={rules}
+          labels={prefs.showActionLabels}
+          marks={marks}
+          close={closeMark}
+          mark={async ({ cfi, text }, color, automatic) => {
+            if (automatic && !bookNotes.isSuccess) throw Error('尚未核对已有笔记');
+            if (automatic && notes.some((n) => !n.isDeleted && n.cfi === cfi)) return;
+            await api.createNote(book.bookKey, {
+              fileSha256,
+              type: marks.markType, cfi, content: text, chapter: location?.chapterTitle ?? '', color,
+            }, notes);
+            marks.rememberColor(color);
+            if (!automatic) closeMark();
+            void client.invalidateQueries({ queryKey: ['bookNotes', book.bookKey] });
+          }}
+          replace={!verified ? undefined : ({ text }) => {
+            setReplacement(text);
+            closeMark();
+          }}
+          share={({ text }) => {
+            setShare(text);
+            closeMark();
+          }}
+          thought={(value) => {
+            setThought(value);
+            closeMark();
+          }}
+          stage={({ cfi, text }) => {
+            stagePassage(notePassage(book, { cfi, content: text, chapter: location?.chapterTitle ?? '' }));
+            closeMark();
+            setStaged(true);
+          }}
+        />
       )}
       {replacement && (
         <ReferenceDialog title="参考书替换规则" onClose={() => setReplacement(undefined)}>
@@ -586,7 +593,11 @@ function ReferenceReader({
         </ReferenceDialog>
       )}
       {selected && (
-        <ReferenceDialog title="参考选文" onClose={closeMark}>
+        <div role="group" aria-label="参考选文" className={selectionPanel + ' p-3 text-sm'}
+          style={markPosition ? selectionPosition(markPosition) : { left: '50%', bottom: '2%', maxHeight: '46%' }}>
+          <button type="button" className="float-right p-2" aria-label="关闭参考选文" onClick={closeMark}>
+            <X size={18} />
+          </button>
           <blockquote className="max-h-[28dvh] overflow-auto py-2">{selected.content}</blockquote>
           {selected?.isThought &&
             notes
@@ -628,7 +639,7 @@ function ReferenceReader({
               </button>
             )}
           </div>
-        </ReferenceDialog>
+        </div>
       )}
       {dialog === 'toc' && (
         <ReferenceDialog title="参考目录" guardReaderTouch onClose={() => setDialog(undefined)}>

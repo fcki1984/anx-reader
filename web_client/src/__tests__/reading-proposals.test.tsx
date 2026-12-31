@@ -108,6 +108,22 @@ it('never shows success for a stale response or retries automatically', async ()
   expect(target.querySelector('[role=alert]')?.textContent).toContain('刷新');
   expect(target.textContent).not.toContain('已应用');
 });
+it('explains a cloud revocation and still allows cancellation without granting the tool', async () => {
+  const reason = '工具授权已变化，本次没有应用提议。请核对权限后重新提出修改。';
+  const send = vi.spyOn(api, 'markProposal')
+    .mockRejectedValueOnce(new ApiError(409, 'proposal_permission_changed', reason))
+    .mockResolvedValueOnce({ ok: true });
+  await render(props);
+  await act(async () => button('确认应用').click());
+  expect(target.querySelector('[role=alert]')?.textContent).toBe(reason);
+  expect(target.textContent).not.toContain('已应用');
+  await render({ ...props, grants: [] });
+  expect(button('确认应用').disabled).toBe(true);
+  await act(async () => button('取消提议').click());
+  expect(send).toHaveBeenLastCalledWith('session', 'p123', 'cancelled', undefined, 'a', 10);
+  expect(target.textContent).toContain('已取消');
+});
+
 it('keeps proposals pending while another device is generating an answer', async () => {
   const reason = '相关会话正在生成回复，请等回复结束后刷新再试。';
   const send = vi.spyOn(api, 'markProposal')

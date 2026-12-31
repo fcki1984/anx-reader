@@ -133,7 +133,7 @@ try {
       value,
     );
   };
-  const entry = page.getByRole('button', { name: '本轮用过 1 条个人记忆', exact: true });
+  const entry = page.getByText('已附带 3 条记忆', { exact: true });
   const snap = async (label) => {
     if (process.env.EVIDENCE)
       await page.screenshot({ path: path.join(process.env.EVIDENCE, label + '.png') });
@@ -148,35 +148,38 @@ try {
     await role.selectOption(custom);
     assert.equal((await sessions()).length, index);
     assert.equal(await entry.count(), 0);
-    await page.getByLabel('本轮附带一条记忆').selectOption({ label: 'selected-' + kind });
     await parameters.click();
+    const memory = page.getByRole('checkbox', { name: '记忆', exact: true });
+    assert.equal(await memory.isChecked(), false);
+    await memory.check();
+    await page.getByText('本轮将附带全部 3 条记忆').click();
+    const ordered = page.getByLabel('本轮记忆发送顺序');
+    assert.deepEqual(await ordered.locator('li').allTextContents(), [
+      'selected-global', 'selected-book', 'unrelated-memory',
+    ]);
+    await page.getByRole('link', { name: '管理记忆' }).waitFor();
+    await snap('memory-' + kind);
+    await page.getByText('本轮将附带全部 3 条记忆').click();
     await input.fill('Question ' + kind);
     await send.click();
     await entry.waitFor();
     const session = (await sessions()).find((s) => (book ? s.bookKey === key : !s.bookKey));
     assert.equal(session.roleId, custom);
     assert.equal(session.messages.length, 2);
-    await entry.click();
-    const dialog = page.getByRole('dialog', { name: '本轮用过的个人记忆' });
-    await dialog.getByText('selected-' + kind, { exact: true }).waitFor();
-    assert.equal(await dialog.locator('article').count(), 1);
-    assert(!(await dialog.innerText()).includes('unrelated-memory'));
-    assert.equal(await dialog.getByText('新增记忆').count(), 0);
-    await dialog.getByRole('button', { name: '暂停', exact: true }).click();
-    await dialog.getByRole('button', { name: '启用', exact: true }).waitFor();
-    await snap('memory-' + kind);
-    await dialog.getByRole('button', { name: '关闭本轮用过的个人记忆' }).click();
+    assert.equal(session.messages.at(-1).memoryCount, 3);
+    assert(!JSON.stringify(session.messages).includes('unrelated-memory'));
     await input.fill('unsubmitted-draft');
     await saveRole(session.id, 'scholar');
     assert.equal(await input.inputValue(), 'unsubmitted-draft');
     await page.reload();
     await entry.waitFor();
+    assert.equal(await memory.isChecked(), true);
     assert.equal(await role.inputValue(), 'scholar');
     assert.equal(await input.inputValue(), 'unsubmitted-draft');
     console.log(
       'PASS',
       kind,
-      'no placeholder, actual streamed answer, scoped memory management, immediate role save and draft after reload',
+      'no placeholder, actual streamed answer, ordered full memory preview and count, immediate role save and draft after reload',
     );
     await saveRole(session.id, custom);
     await page.evaluate(async (id) => {

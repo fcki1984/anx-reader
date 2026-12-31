@@ -49,6 +49,7 @@ export async function checkModelHistory({
   const label = (p) => model(p).evaluate((element) => element.parentElement.querySelector('[data-resolved-choice]').textContent);
   const choose = (value) => model(page).selectOption(value);
   const selected = JSON.stringify(['alternate', 'picked']);
+  const dialog = JSON.stringify([old.id, 'dialog']);
   const globalInput = page.getByTestId('ai-chat-input');
   const send = async (inside, text, expected) => {
     const input = page.getByTestId(inside ? 'inbook-ai-input' : 'ai-chat-input');
@@ -70,7 +71,9 @@ export async function checkModelHistory({
     return turn;
   };
   await page.goto(chat);
-  await wait(async () => (await globalInput.isEnabled()) && (await label(page)).includes('dialog'));
+  await wait(async () => (await globalInput.isEnabled()) && (await model(page).isEnabled()));
+  const initialValue = await model(page).inputValue();
+  assert([dialog, 'unavailable'].includes(initialValue));
   await choose(selected);
   assert.equal(await label(page), 'picked');
   await snap('model-selected');
@@ -124,7 +127,10 @@ export async function checkModelHistory({
   assert.equal(await model(page).inputValue(), selected);
   const other = (await read('ai/sessions')).sessions.find((s) => s.id !== id && s.bookKey === epubKey);
   await picker.selectOption(other.id);
-  assert.equal(await model(page).inputValue(), '');
+  if (!other.model && !other.serviceId && (await model(page).inputValue()) === 'unavailable') {
+    await choose(dialog);
+  }
+  assert.equal(await model(page).inputValue(), dialog);
   assert((await label(page)).includes('dialog'));
   await picker.selectOption(id);
   assert.equal(await model(page).inputValue(), selected);
@@ -152,23 +158,29 @@ export async function checkModelHistory({
   await configure('dialog', false);
   await page.goto(chat);
   await wait(async () => (await label(page)).includes('请重新选择对话模型'));
-  await globalInput.fill('换回跟随场景');
+  await globalInput.fill('手动选回对话模型');
   assert(await page.getByTestId('ai-chat-send-btn').isDisabled());
   assert.equal(await model(page).inputValue(), 'unavailable');
   assert.equal(hits.length, prior + 2);
   await snap('model-unavailable');
-  await choose('');
-  assert.equal(await globalInput.inputValue(), '换回跟随场景');
-  const follow = await send(false, '换回跟随场景', 'dialog');
-  assert.equal(follow.providerId, undefined);
-  assert.equal(follow.model, undefined);
-  assert.equal((await stored()).modelSelection, 'scene');
+  await choose(dialog);
+  assert.equal(await globalInput.inputValue(), '手动选回对话模型');
+  const follow = await send(false, '手动选回对话模型', 'dialog');
+  assert.equal(follow.providerId, old.id);
+  assert.equal(follow.model, 'dialog');
+  assert.equal((await stored()).modelSelection, 'explicit');
   await configure('scene-next', false);
   await page.reload();
-  await wait(async () => (await label(page)).includes('scene-next'));
-  assert.equal(await model(page).inputValue(), '');
+  await wait(async () => (await label(page)) === 'dialog');
+  assert.equal(await model(page).inputValue(), dialog);
+  const create = page.getByTestId('ai-new-session-btn');
+  if (!(await create.isVisible())) {
+    await page.getByRole('button', { name: '会话列表', exact: true }).click();
+  }
+  await create.click();
+  await wait(async () => (await label(page)) === 'scene-next');
   assert.equal(hits.length, prior + 3);
   console.log(
-    'PASS retired route blocks send and keeps the text, explicit follow selection tracks a later scene change',
+    'PASS retired route blocks send and keeps the text, only the new conversation takes a later scene change',
   );
 }

@@ -278,6 +278,41 @@ final List<String> cloudSchemaStatements = [
   )
   ''',
   'CREATE INDEX IF NOT EXISTS idx_ai_sessions_seq ON ai_sessions(server_seq)',
+  // Web reply lifecycle, independent of chat history and sync. No prompts,
+  // credentials, raw tool arguments or model reasoning belong here.
+  '''
+  CREATE TABLE IF NOT EXISTS ai_turns (
+    submission_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    session_id TEXT,
+    question_id TEXT,
+    note_key TEXT,
+    book_key TEXT,
+    cfi TEXT,
+    thought_id TEXT,
+    operation_id TEXT,
+    status TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL,
+    retry_sealed TEXT,
+    snapshot TEXT NOT NULL DEFAULT '{}'
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_ai_turns_session ON ai_turns(session_id)',
+  'CREATE INDEX IF NOT EXISTS idx_ai_turns_note ON ai_turns(note_key)',
+  'CREATE INDEX IF NOT EXISTS idx_ai_turns_thread ON ai_turns(book_key,cfi) WHERE note_key IS NOT NULL',
+  "CREATE INDEX IF NOT EXISTS idx_ai_turns_recent ON ai_turns(updated_at_ms) WHERE unread=1 OR status='running'",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_turns_active_session ON ai_turns(session_id) WHERE status='running'",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_turns_active_note ON ai_turns(note_key) WHERE status='running'",
+  '''
+  CREATE TABLE IF NOT EXISTS web_sent_drafts (
+    state_key TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    digest TEXT NOT NULL
+  )
+  ''',
   '''
   CREATE TABLE IF NOT EXISTS web_state (
     state_key   TEXT PRIMARY KEY,

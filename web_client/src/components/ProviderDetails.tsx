@@ -1,4 +1,4 @@
-import { modelList } from './ModelRoutes';
+import { modelLabel, modelList } from '../api/optionalModels';
 import type { AiProviderConfig, AiTestDraft, ServiceKeySlot } from '../api/types';
 
 // Submit one model and one enabled credential. The server independently checks
@@ -98,7 +98,7 @@ export function ProviderDetails({
             className="mt-3 grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_8rem]"
           >
             <div className="flex flex-wrap items-center justify-between gap-1">
-              <span className="break-all">{model}</span>
+              <span className="break-all">{modelLabel(p, model)}</span>
               {onTest && (
                 <button
                   type="button"

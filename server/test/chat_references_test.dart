@@ -103,6 +103,10 @@ void main() {
         expect('下一段'.allMatches(body), hasLength(1));
         expect('私人笔记'.allMatches(body), hasLength(1));
         expect(body, contains('picture-123'));
+        expect('第一组记忆'.allMatches(body), hasLength(1));
+        expect('第二组记忆'.allMatches(body), hasLength(1));
+        expect(body.indexOf('第一组记忆'), lessThan(body.indexOf('第二组记忆')));
+        expect(body.indexOf('第二组记忆'), lessThan(body.indexOf('继续')));
         expect(body, contains('继续'));
         expect(body, isNot(contains('旧问题')));
         return http.Response(
@@ -155,6 +159,7 @@ void main() {
           messages: original,
           images: [(mime: 'image/png', data: 'picture-123')],
           pinnedReferences: {block: -1, second: 0},
+          memoryReferences: {0: '第一组记忆', 2: '第二组记忆'},
           stream: false,
           onDelta: (_) {});
       expect(sent, 1);

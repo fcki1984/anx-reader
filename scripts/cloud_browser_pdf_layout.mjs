@@ -62,6 +62,9 @@ try {
   const prefs = {};
   const bookmarks = [];
   let notesUnavailable = false;
+  let corrected = false;
+  let service = 'missing';
+  const ocrWrites = [];
   let seq = 0;
   await page.route('**/*', (route) => {
     const req = route.request(),
@@ -80,6 +83,7 @@ try {
       });
     if (p === '/api/auth/me')
       return route.fulfill({ json: { deviceId: 'mock', libraryId: 'temp', generation: 'first' } });
+    if (p === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
     if (p === '/api/web/state') return state(route);
     if (p === '/api/books/pdf/preferences') {
       if (req.method() === 'PATCH') Object.assign(prefs, req.postDataJSON().patch);
@@ -99,7 +103,16 @@ try {
       return route.fulfill({ json: { ok: true, noteKey: 'mark', seq: ++seq } });
     }
     if (p === '/api/books/pdf') return route.fulfill({ json: book });
-    if (p === '/api/pdf/pdf/corrections') return route.fulfill({ json: { id: 'pdf', items: [] } });
+    if (p === '/api/pdf/engines') return route.fulfill({
+      json: { locked: service === 'locked', engines: service === 'ready'
+        ? [{ name: 'rapid', label: 'RapidOCR', scope: 'test' }] : [] },
+    });
+    if (p === '/api/pdf/pdf/corrections') return route.fulfill({ json: {
+      id: 'pdf', items: corrected ? [{ id: 'pdf/1', revision: '1', data: {
+        lines: [{ text: 'abcdefg', box: [.1, .2, .5, .25] }],
+      } }] : [],
+    } });
+    if (p.startsWith('/api/pdf/') && req.method() !== 'GET') ocrWrites.push(p);
     if (p.endsWith('/progress')) return route.fulfill({ json: { ...book, ...req.postDataJSON() } });
     return route.fulfill({
       json: {
@@ -215,7 +228,7 @@ try {
     const last = await page.locator('[data-pdf-slot]').last().boundingBox();
     const edge = view.x + await frame.evaluate(el => el.clientWidth);
     const space = edge - last.x - last.width;
-    assert(Math.abs(arrow.width - space / 2) <= 1, 'narrow margin leaves half the gutter for text');
+    assert(Math.abs(arrow.width - space) <= 1, 'the entire outside margin is clickable');
     const scrolled = await frame.evaluate(el => el.scrollTop);
     if (scrolled) {
       await page.mouse.move(edge - 2, view.height * .55);
@@ -223,9 +236,18 @@ try {
       await page.waitForFunction(top => document.querySelector('[data-pdf-viewport]').scrollTop > top, scrolled);
       assert.equal(await go.inputValue(), '1', 'a wheel over the margin still scrolls tall pages');
     }
-    await page.mouse.click(edge - space * .75, view.height * .6);
-    assert.equal(await go.inputValue(), '1', 'inner half does not turn');
-    await page.touchscreen.tap(edge - 2, view.height * .32);
+    if (scrolled || next === 3) {
+      await frame.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 60; });
+      await page.mouse.move(last.x + last.width / 2, view.height * .6);
+      for (const wait of [80, 200, 80]) {
+        await page.mouse.wheel(0, 100);
+        await delay(wait);
+        assert.equal(await go.inputValue(), '1', 'a wheel must not leave the bottom of the current group');
+      }
+    }
+    await page.mouse.click(edge - space - 3, view.height * .6);
+    assert.equal(await go.inputValue(), '1', 'paper does not turn');
+    await page.touchscreen.tap(edge - space * .75, view.height * .32);
     await pageNumber(next);
     await leftArrow.tap();
     await pageNumber(1);
@@ -344,7 +366,27 @@ try {
   const line = page.locator('[data-pdf-offset]').filter({ hasText: 'first needle near top' });
   await line.waitFor();
   await delay(100);
+  await line.hover();
+  assert.equal(await line.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+  await line.click();
+  assert.equal(await title('写想法').count(), 0);
+  await line.dblclick();
+  assert.equal(await title('写想法').count(), 0);
+  await page.evaluate(() => getSelection().removeAllRanges());
   const textBox = await line.boundingBox();
+  if (engine === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: textBox.x + textBox.width / 2, y: textBox.y + textBox.height / 2 }],
+    });
+    await delay(600);
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await session.detach();
+    await title('写想法').waitFor();
+    assert((await page.evaluate(() => getSelection().toString())).trim());
+    await page.keyboard.press('Escape');
+    await title('写想法').waitFor({ state: 'hidden' });
+  }
   await page.mouse.move(textBox.x + 1, textBox.y + textBox.height / 2);
   await page.mouse.down();
   await page.mouse.move(textBox.x + textBox.width - 1, textBox.y + textBox.height / 2, { steps: 10 });
@@ -355,6 +397,7 @@ try {
   await snap('selection');
   await title('更多').click();
   await title('暂存为出处').click();
+  await pinPdfToolbar(page);
   const staged = page.getByText(/已暂存选文/);
   await staged.waitFor();
   await ensureHit(staged);
@@ -408,10 +451,9 @@ try {
   const arrow = await rightArrow.boundingBox();
   const paper = await page.locator('[data-pdf-slot="1"]').boundingBox();
   assert(arrow.x >= paper.x + paper.width);
-  const em = await frame.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
-  assert(Math.abs(arrow.x - (paper.x + paper.width) - em * 2) < 1);
-  await page.mouse.click(paper.x + paper.width + em, arrow.height * .5);
-  assert.equal(await go.inputValue(), '1', 'two-character buffer should not turn');
+  assert(Math.abs(arrow.x - (paper.x + paper.width)) < 1);
+  await page.mouse.click(paper.x + paper.width - 3, arrow.height * .5);
+  assert.equal(await go.inputValue(), '1', 'paper should not turn');
   for (const fraction of [.35, .7]) {
     const y = arrow.height * fraction;
     await page.mouse.move(arrow.x + 8, y);
@@ -442,7 +484,7 @@ try {
   console.log('PASS PDF fit-page wheel moves one page');
   await pinPdfToolbar(page);
   await snap('fit-page-arrows');
-  console.log('PASS full-height page strips, text buffer and bookmark add/remove');
+  console.log('PASS full-height page strips, protected paper and bookmark add/remove');
 
   // Paint synthetic scan pixels into this test canvas. Sampling a compositor
   // screenshot checks the actual filter, while getImageData verifies that the
@@ -513,6 +555,10 @@ try {
   await layout.click();
   await pageNumber(2);
   await stationary('spread');
+  await page.mouse.move(350, 370);
+  await page.mouse.wheel(0, 100);
+  await delay(200);
+  assert.equal(await go.inputValue(), '1', 'wheel does not turn even a fully visible spread');
   await rightArrow.tap();
   await pageNumber(3);
   await pageNumber(4);
@@ -555,6 +601,76 @@ try {
   assert(await header.isVisible());
   assert.equal(bookmarks.length, 0);
   console.log('PASS failed bookmark lookup, retry, dialog keyboard isolation and Escape');
+  corrected = true;
+  await page.reload();
+  await pageNumber(1);
+  const ocr = page.getByLabel('识别行 · abcdefg');
+  await ocr.scrollIntoViewIfNeeded();
+  await ocr.hover();
+  assert.deepEqual(await ocr.evaluate((el) => {
+    const css = getComputedStyle(el);
+    return [css.backgroundColor, css.touchAction];
+  }), ['rgba(0, 0, 0, 0)', 'auto']);
+  await ocr.click();
+  await ocr.tap();
+  assert.equal(await title('写想法').count(), 0);
+  const rect = await ocr.boundingBox();
+  const y = rect.y + rect.height / 2;
+  await page.mouse.move(rect.x + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width * .4, y, { steps: 10 });
+  await page.mouse.up();
+  await title('写想法').waitFor();
+  await ensureHit(title('写想法'));
+  const handles = page.getByLabel('调整识别选区终点');
+  const end = await handles.boundingBox();
+  assert(Math.abs(end.x + end.width / 2 - rect.x - rect.width * 3 / 7) < 1);
+  await snap('ocr-drag');
+  await page.keyboard.press('Escape');
+  await handles.waitFor({ state: 'hidden' });
+  if (engine === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, dy = 0) => session.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x: rect.x + rect.width / 2, y: y + dy }],
+    });
+    await touch('touchStart');
+    await delay(540);
+    await touch('touchEnd');
+    await handles.waitFor();
+    await title('写想法').waitFor();
+    const handle = await handles.boundingBox();
+    assert(Math.abs(handle.x + handle.width / 2 - rect.x - rect.width * 4 / 7) < 1);
+    await page.keyboard.press('Escape');
+    await handles.waitFor({ state: 'hidden' });
+    const before = await frame.evaluate(el => el.scrollTop);
+    await touch('touchStart');
+    for (const dy of [-8, -24, -45, -72]) await touch('touchMove', dy);
+    await touch('touchEnd');
+    await session.detach();
+    await delay(600);
+    assert(await frame.evaluate(el => el.scrollTop) > before);
+    assert.equal(await handles.count(), 0);
+    assert.equal(await title('写想法').count(), 0);
+  }
+  console.log('PASS OCR hover, click, tap and exact drag' + (engine === 'chromium' ? ', long press and touch scroll' : ''));
+  await pdfTool(page, '识别与校正');
+  const setup = page.getByRole('link', { name: '去配置' });
+  await setup.waitFor();
+  assert.match(await setup.getAttribute('href'), /section=ocr#rapidocr/);
+  const settings = page.getByRole('region', { name: '识别范围和方式' });
+  await settings.getByLabel('识别范围', { exact: true }).selectOption('range');
+  await settings.getByLabel('指定页码').fill('1,3');
+  service = 'locked';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await settings.getByText(/无法解锁外部识别服务/).waitFor();
+  service = 'ready';
+  await settings.getByRole('button', { name: '重试', exact: true }).click();
+  await setup.waitFor({ state: 'hidden' });
+  await settings.getByRole('button', { name: '重试', exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await settings.getByLabel('指定页码').inputValue(), '1,3');
+  assert.equal(await settings.getByText(/刷新服务|文字识别设置/).count(), 0);
+  assert.deepEqual(ocrWrites, []);
+  console.log('PASS OCR configuration, foreground refresh, server lock, retry, retained range, no jobs started');
   assert.deepEqual(errors, []);
 } catch (error) {
   if (page && evidence) await page.screenshot({ path: resolve(evidence, 'failed.png') });

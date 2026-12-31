@@ -48,7 +48,9 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     await button('新增供应商').click();
     await label('供应商名称').fill('模拟服务');
     await label('模型接口地址').fill(baseUrl);
-    await label('默认模型').fill('reader');
+    await label('首个模型 ID').fill('reader');
+    await label('模型显示前缀').fill('task');
+    assert.equal(await label('设为默认供应商').count(), 0);
     const temperature = label('温度');
     const output = label('输出上限（tokens）');
     const save = page.getByTestId('settings-save-ai-btn');
@@ -79,7 +81,7 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
       return d.accept();
     });
     await test.click();
-    await page.getByText(/AI 连通测试成功：quick/).waitFor();
+    await page.getByText(/AI 连通测试成功：task-quick/).waitFor();
     assert(consent.includes('quick') && consent.includes(baseUrl) && !consent.includes(key));
     assert(
       !(await page
@@ -92,14 +94,14 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     assert.equal(calls[0].body.model, 'quick');
     assert.equal(calls[0].body.max_output_tokens, 24);
     assert(calls[0].expectedKey);
-    assert.equal(await label('默认模型').inputValue(), 'reader');
+    assert.equal(await label('首个模型 ID').inputValue(), 'reader');
     assert.equal((await config()).revision, before.revision);
     assert.equal((await config()).ai.providers.length, 0);
     await test.scrollIntoViewIfNeeded();
     await snap('draft-model-test');
     page.once('dialog', (d) => d.accept());
     await main.click();
-    await page.getByText(/AI 连通测试成功：reader/).waitFor();
+    await page.getByText(/AI 连通测试成功：task-reader/).waitFor();
     assert.equal(calls.length, 2);
     assert.equal(calls[1].route, '/v1/chat/completions');
     assert.equal(calls[1].body.model, 'reader');
@@ -113,6 +115,7 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     assert(!JSON.stringify(await config()).includes(key));
     assert.equal((await config()).ai.providers[0].maxTokens, 1456);
     assert.equal((await config()).ai.providers[0].temperature, 0.7);
+    assert.equal((await config()).ai.providers[0].prefix, 'task');
     assert(await test.isEnabled());
     await label('quick 的协议').selectOption('gemini');
     assert(await test.isDisabled());
@@ -154,6 +157,8 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     await button('下一步呢？').waitFor();
     assert.equal(calls.length, 3);
     assert.equal(calls[2].body.max_tokens, 1456);
+    assert.equal(calls[2].body.model, 'reader');
+    assert.equal(await page.getByTestId('chat-model-select').locator('option:checked').innerText(), 'task-reader');
     assert.equal(calls[2].body.temperature, 0.7);
     console.log('PASS invalid settings block save, probes retain 24 tokens, saved temperature and output reach chat after reload');
     assert(JSON.stringify(calls[2].body).includes('<followups>'));

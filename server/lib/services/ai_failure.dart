@@ -1,0 +1,80 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:http/http.dart' as http;
+
+/// Only codes from this catalogue can cross the service boundary. In
+/// particular, never persist or forward an upstream error body or URL.
+class AiFailure extends FormatException {
+  AiFailure(this.code, {bool unverified = false})
+      : super((unverified ? '本次没查到可核实的最新消息。' : '') +
+            (description(code) ?? '工具执行失败，请稍后重试。'));
+  final String code;
+
+  static const _services = {
+    'model': '主模型',
+    'agent': '检索子代理',
+    'search': '搜索服务',
+  };
+  static const _reasons = {
+    '401': '未接受凭据，请核对密钥。',
+    '403': '拒绝访问，请核对凭据或权限。',
+    '429': '暂时限流，请稍后再试。',
+    '5xx': '暂时不可用，请稍后重试。',
+    'timeout': '响应超时，请稍后重试。',
+    'network': '连接失败，请检查网络和接口地址。',
+    'format': '返回的数据无法读取，请检查接口格式。',
+    'empty': '未返回回复正文，请重试。',
+    'http': '请求未被接受，请检查接口地址和配置。',
+  };
+  static const _tools = {
+    'tool_untested': '已获授权，本次未调用，尚未验证。',
+    'tool_confirmation': '修改操作需要单独提出并确认，自检时不执行。',
+    'tool_external': '自检时不调用其他服务，尚未验证。',
+    'tool_budget': '剩余调用次数不足，本批均未执行。',
+    'tool_id': '工具调用编号缺失或重复，本批均未执行。',
+    'tool_scope': '请求的对象超出本轮授权范围，本批均未执行。',
+    'tool_denied': '请求的工具未授权、未加载或已达到使用次数，本批均未执行。',
+    'tool_arguments': '工具调用格式有误，本批均未执行。',
+    'tool_dependency': '所需的前置查询没有成功，已跳过此操作。',
+    'tool_calculator': '无法计算，请检查算式、除数和数值范围。',
+    'tool_input': '工具参数或数据范围无效，请核对后重试。',
+    'tool_failed': '工具执行失败，请稍后重试。',
+    'search_query': '搜索词过长或可能含私人信息，未发送查询。',
+  };
+
+  static String? description(Object? code) {
+    if (code is! String) return null;
+    if (_tools.containsKey(code)) return _tools[code];
+    final parts = code.split('_');
+    if (parts.length != 2) return null;
+    final service = _services[parts.first], reason = _reasons[parts.last];
+    return service == null || reason == null ? null : '$service$reason';
+  }
+
+  factory AiFailure.httpStatus(String service, int status) {
+    final category = switch (status) {
+      401 || 403 || 429 => '$status',
+      408 || 504 => 'timeout',
+      >= 500 && < 600 => '5xx',
+      _ => 'http',
+    };
+    return AiFailure('${service}_$category');
+  }
+
+  factory AiFailure.upstream(String service, Object error) {
+    if (error is AiFailure) {
+      if (service == 'agent' && error.code.startsWith('model_')) {
+        return AiFailure(error.code.replaceFirst('model_', 'agent_'));
+      }
+      return error;
+    }
+    final category = switch (error) {
+      TimeoutException() => 'timeout',
+      IOException() || http.ClientException() => 'network',
+      _ => 'format',
+    };
+    return AiFailure('${service}_$category');
+  }
+
+  Map<String, String> get details => {'code': code, 'message': message};
+}

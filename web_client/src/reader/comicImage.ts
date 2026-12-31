@@ -47,3 +47,28 @@ export function comicMargins(rgba: Uint8ClampedArray, width: number, height: num
   if ([left, right, top, bottom].includes(-1)) return null;
   return { width, height, left, right, top, bottom };
 }
+
+// Page numbers always refer to the original scan, even in split mode.
+export type ComicRotation = { all: number; pages: Record<number, number> };
+
+export function pageTurns(rotation: ComicRotation | undefined, page: number) {
+  const turns = rotation?.pages?.[page] ?? rotation?.all;
+  return turns === 1 || turns === 2 || turns === 3 ? turns : 0;
+}
+
+export function rotateScan(info: Scan, turns: number): Scan {
+  for (let i = 0; i < turns; ++i) {
+    info = {
+      width: info.height, height: info.width,
+      top: info.left, right: info.top, bottom: info.right, left: info.bottom,
+    };
+  }
+  return info;
+}
+
+// Anchor the rotated image at its new top left. The parent clips the margins
+// and, for a spread, the other half of the *rotated* image.
+export function scanTransform(turns: number) {
+  return [undefined, 'rotate(90deg) translateY(-100%)', 'rotate(180deg) translate(-100%, -100%)',
+    'rotate(270deg) translateX(-100%)'][turns];
+}

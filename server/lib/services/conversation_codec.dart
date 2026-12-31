@@ -179,15 +179,19 @@ abstract final class ConversationCodec {
     }
     for (var i = messages.length - 1; i >= 0; --i) {
       final message = messages[i];
-      if (message['type'] != 'ai' ||
-          (message['toolCalls'] as List?)?.isNotEmpty == true &&
-              publicText(message) == '') {
-        continue;
-      }
       final meta = i < extra.length ? extra[i] : null;
       final route = meta is Map ? meta['_route'] : null;
+      // The server can accept a question before an answer exists. A private
+      // receipt on that question supersedes the last successful answer.
+      final question = message['type'] == 'human' && route is Map;
+      if (!question &&
+          (message['type'] != 'ai' ||
+              (message['toolCalls'] as List?)?.isNotEmpty == true &&
+                  publicText(message) == '')) {
+        continue;
+      }
       final choice = route is Map
-          ? {...route, 'model': meta['model']}
+          ? {...route, 'model': question ? route['model'] : meta['model']}
           : data['modelChoice'];
       if (choice is! Map || choice['id'] != id || choice['model'] != model) {
         return null;
@@ -365,6 +369,7 @@ abstract final class ConversationCodec {
       {int? tip,
       bool compressed = true,
       bool includeCurrentImage = false,
+      Map<String, int>? questionPositions,
       ChatPins? pins}) {
     final all = branch(session, tip: tip);
     final summary = session['contextSummary'];
@@ -394,6 +399,9 @@ abstract final class ConversationCodec {
       if (text.trim().isEmpty) continue;
       if (result.isEmpty && boundary >= 0)
         text = '上文摘要\n${summary['text']}\n\n当前问题\n$text';
+      if (m['role'] == 'user' && m['id'] is String) {
+        questionPositions?[m['id']] = result.length;
+      }
       result.add({'role': m['role'], 'content': text});
     }
     return result;
@@ -617,6 +625,7 @@ abstract final class ConversationCodec {
         'attachmentHashes',
         'evidence',
         'usage',
+        '_memoryAnchors',
         'sentAt',
         'completed',
         'interruption',
@@ -644,6 +653,7 @@ abstract final class ConversationCodec {
                   'interruption',
                   'visualization',
                   'quotedSelection',
+                  'memoryCount',
                   '_route'
                 ])
                   if (m[key] != null) key: m[key],
@@ -879,20 +889,23 @@ abstract final class ConversationCodec {
         }
         continue;
       }
-      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection', '_route']) {
+      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection', 'memoryCount', '_route']) {
         if (oldMeta[i][key] != null) meta[i][key] = oldMeta[i][key];
       }
     }
-    if (combined.length > before.length &&
-        combined.last['role'] == 'assistant') {
-      // Supplied by the authenticated stream only. A title/role edit or a
-      // browser PUT may echo public fields but cannot assign the destination.
-      if (next['_modelSelection'] != null) {
-        meta.last['_route'] = {
-          'id': next['_service'],
-          'mode': next['_modelSelection'],
-          if (next['_modelEndpoint'] != null) 'endpoint': next['_modelEndpoint'],
-        };
+    // Supplied by the authenticated stream only. A title/role edit or a
+    // browser PUT may echo public fields but cannot assign the destination.
+    if (added && next['_modelSelection'] != null) {
+      meta.last['_route'] = {
+        'id': next['_service'],
+        'mode': next['_modelSelection'],
+        if (combined.last['role'] == 'user') 'model': next['_model'],
+        if (next['_modelEndpoint'] != null) 'endpoint': next['_modelEndpoint'],
+      };
+    }
+    if (added && combined.last['role'] == 'assistant') {
+      if (next['_memoryCount'] is int) {
+        meta.last['memoryCount'] = next['_memoryCount'];
       }
       if (next['_quotedSelection'] == true) {
         meta.last['quotedSelection'] = true;
@@ -919,7 +932,8 @@ abstract final class ConversationCodec {
         if (entry.key != 'interruption' &&
             !(entry.key == 'modelChoice' &&
                 added &&
-                combined.last['role'] == 'assistant'))
+                (combined.last['role'] == 'assistant' ||
+                    next['_modelSelection'] != null)))
           entry.key: entry.value,
       ...normalized,
       // Session metadata updates must not turn a hand-written title into
@@ -1173,6 +1187,7 @@ abstract final class ConversationCodec {
         ? old['modelChoice']
         : _modelChoice(Document.of(incoming)..remove('_webMeta'));
     return {
+      if (old['_memoryAnchors'] is Map) '_memoryAnchors': old['_memoryAnchors'],
       if (old['scope'] != null) 'scope': old['scope'],
       if (incoming['roleId'] is String)
         'roleId': incoming['roleId']
@@ -1188,6 +1203,7 @@ abstract final class ConversationCodec {
           'scope',
           'roleId',
           '_webMeta',
+          '_memoryAnchors',
           'contextSummary',
           'skillId',
           'modelChoice'

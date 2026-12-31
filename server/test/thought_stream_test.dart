@@ -209,6 +209,292 @@ void main() {
       sha = app.db.getBook(book)!.fileSha256!;
     });
 
+    const firstPost = '12345678901234567890123456789012';
+    const floorId = 'c0ffee77123456789012345678901234';
+    _Map atomicThought([String id = firstPost]) => {
+          'submissionId': id,
+          'thoughtWrite': {
+            'type': 'thought',
+            'fileSha256': sha,
+            'cfi': 'anchor',
+            'content': '楼内书摘',
+            'readerNote': question,
+            'clientThoughtId': floorId,
+          }
+        };
+    Future<List> receipts() async => (await json('GET',
+            'ai/turns?bookKey=${Uri.encodeQueryComponent(book)}&cfi=anchor'))[
+        'turns'];
+
+    test(
+        'a rejected @AI reservation leaves neither a phantom floor nor a receipt',
+        () async {
+      final write = atomicThought();
+      write['thoughtWrite']['readerNote'] = '另一个问题';
+      await json('POST', 'ai/chat/stream',
+          body: {...prompt(), ...write}, status: 409);
+      expect((await json('GET', path))['notes'], isEmpty);
+      expect(await receipts(), isEmpty);
+      expect(
+          app.db.db.select(
+              'SELECT * FROM web_note_receipts WHERE operation_id=?', [op]),
+          isEmpty);
+      expect(calls, isEmpty);
+    });
+
+    test(
+        'a durable @AI attempt survives failure and retries the same floor once',
+        () async {
+      respond = (res, i) {
+        if (i == 1) {
+          res.statusCode = 503;
+          res.write('private-upstream-body');
+        } else {
+          res.write(_text('恢复成功') + _end);
+        }
+      };
+      final first = await begin(extra: atomicThought());
+      await first.finish();
+      expect(
+          first.packets('started').single['thoughtNote']['thoughtId'], floorId);
+      expect(first.packets('error').single['code'], 'model_5xx');
+      final failed = (await receipts()).single;
+      expect(failed['status'], 'failed');
+      expect(failed['operationId'], op);
+      expect(failed['thoughtId'], floorId);
+      expect(jsonEncode(failed), isNot(contains('private-upstream-body')));
+      final duplicate = await begin(extra: atomicThought());
+      await duplicate.finish();
+      expect(duplicate.packets('started').single['requestId'],
+          failed['requestId']);
+      expect(calls, hasLength(1));
+      final retry =
+          await begin(extra: {'submissionId': 'another-thought-attempt'});
+      await retry.finish();
+      expect((await receipts()).first['status'], 'done');
+      expect((await answers()).single['replyTo'], floorId);
+      expect((await json('GET', path))['notes'], hasLength(2));
+      await json('POST', 'ai/chat/stream',
+          body: {...prompt(), 'submissionId': 'no-duplicate-answer'},
+          status: 409);
+      expect(calls, hasLength(2));
+    });
+
+    test(
+        'a stopped @AI reply retains visible text and the next reply preserves that floor',
+        () async {
+      final original = await begin(extra: atomicThought());
+      expect(await original.first.future.timeout(const Duration(seconds: 3)),
+          '可见部分');
+      final running = (await receipts()).single;
+      expect(running['text'], '可见部分');
+      expect(running['canStop'], true);
+      expect(jsonEncode(running), isNot(contains('未公开')));
+      await json('POST', 'ai/chat/stream',
+          body: {...prompt(), 'submissionId': 'no-simultaneous-answer'},
+          status: 409);
+      await json('POST', 'ai/chat/stop',
+          body: {'requestId': running['requestId']});
+      await original.finish();
+      release.complete();
+      expect((await receipts()).single['status'], 'stopped');
+      expect((await answers()).single['interruption'], 'stopped');
+      respond = (res, i) => res.write(_text('完整回答') + _end);
+      final again =
+          await begin(extra: {'submissionId': 'thought-again-attempt'});
+      await again.finish();
+      final replies = await answers();
+      expect(replies, hasLength(2));
+      expect(replies.map((n) => n['readerNote']),
+          unorderedEquals(['可见部分', '完整回答']));
+      expect(replies.every((n) => n['replyTo'] == floorId), true);
+      expect((await receipts()).first['status'], 'done');
+      expect(calls, hasLength(2));
+    });
+
+    test('invalid input does not offer a futile replay', () async {
+      respond = (res, i) {
+        if (i == 1) return res.write(_search(i, {'kind': 'invalid'}));
+        res.write(_text('检查参数') + _end);
+      };
+      final first = await begin(tools: true, extra: atomicThought());
+      await first.finish();
+      final receipt = (await receipts()).single;
+      expect(receipt['status'], 'done');
+      expect(receipt['canRetryReadOnly'], false);
+      expect(receipt['toolSteps'].single['code'], 'tool_input');
+      await json('POST', 'ai/chat/stream', status: 409, body: {
+        ...prompt(tools: true),
+        'submissionId': 'no-malformed-retries',
+        'retryReadOnlyOf': firstPost,
+      });
+      expect(calls, hasLength(2));
+    });
+
+    test(
+        'read-only @AI retry reruns the original worker query, keeps both answers and disables proposals',
+        () async {
+      const agent = '["worker","lookup"]';
+      final endpoint = 'http://127.0.0.1:${upstream.port}/v1';
+      await json('PUT', 'services/config', body: {
+        'ai': {
+          'activeProviderId': 'local',
+          'taskDefaults': {
+            'bookAgent': {'id': 'worker', 'model': 'lookup'}
+          },
+          'providers': [
+            for (final id in ['local', 'worker'])
+              {
+                'id': id,
+                'name': id,
+                'protocol': 'openai',
+                'baseUrl': endpoint,
+                'model': id == 'local' ? 'synthetic' : 'lookup'
+              }
+          ]
+        }
+      });
+      await app.fts.reindexLibrary();
+      final prefs = {
+        'searchBook': true,
+        'bookDefault': true,
+        'bookAgent': agent,
+        'bookTarget': jsonEncode([endpoint, 'openai']),
+      };
+      respond = (res, i) {
+        if (i == 1)
+          return res.write(_search(i, {'query': '水面'}, tool: 'search_book'));
+        if (i == 2) {
+          res.statusCode = 503;
+          return res.write('internal detail');
+        }
+        if (i == 4) return res.write(_text('{"select":[1]}') + _end);
+        res.write(_text('第 $i 次') + _end);
+      };
+      final first =
+          await begin(tools: true, extra: {...prefs, ...atomicThought()});
+      await first.finish();
+      final receipt = (await receipts()).single;
+      expect(receipt['status'], 'done', reason: first.events.toString());
+      expect(receipt['canRetryReadOnly'], true, reason: receipt.toString());
+      expect(receipt['toolSteps'].single['name'], 'search_book');
+      expect(receipt['toolSteps'].single['code'], 'agent_5xx');
+      final again = await begin(tools: true, extra: {
+        ...prefs,
+        'submissionId': 'requery-only-the-failed-book',
+        'retryReadOnlyOf': firstPost,
+        'useSkills': true,
+      });
+      await again.finish();
+      expect(again.packets('done'), hasLength(1),
+          reason: again.events.toString());
+      expect(calls.map((m) => m['model']),
+          ['synthetic', 'lookup', 'synthetic', 'lookup', 'synthetic']);
+      expect(jsonEncode(calls[3]['messages']), contains('水面'));
+      expect(calls.last['tools'], isNull);
+      expect((await receipts()).first['canRetryReadOnly'], false);
+      expect(await answers(), hasLength(2));
+    });
+
+    test(
+        'changing an @AI question drops its stale receipt and cannot insert an old answer',
+        () async {
+      final original = await begin(extra: atomicThought());
+      await original.first.future.timeout(const Duration(seconds: 3));
+      final parent = original.packets('started').single['thoughtNote'];
+      await json('PUT', 'notes/${Uri.encodeComponent(parent['noteKey'])}',
+          extra: {'x-anx-base-seq': '${parent['serverSeq']}'},
+          body: {'readerNote': '已改', 'branch': {}});
+      release.complete();
+      await original.finish();
+      expect(original.packets('error').single['message'], contains('想法已变动'));
+      expect(await receipts(), isEmpty);
+      expect(await answers(), isEmpty);
+    });
+
+    Future<void> enableMemory() async {
+      await json('POST', 'reading-data/memories/change', body: {
+        'writes': [
+          {
+            'id': '2',
+            'data': {'text': 'thought-memory', 'tags': []}
+          }
+        ]
+      });
+      final session = await app.auth
+          .createWebSession(deviceName: 'browser', userAgent: 'test');
+      headers = {
+        for (final key in ['content-type', 'x-anx-library', 'x-anx-generation'])
+          key: headers[key]!,
+        'cookie': app.auth
+            .buildSetCookieHeader(session.sessionToken, isHttps: false)
+            .split(';')
+            .first,
+        'x-anx-device': session.deviceId,
+        'x-anx-client': 'web',
+      };
+      await json('PATCH', 'web/state', body: {
+        'updates': [
+          {
+            'key': 'auto-memory-v1',
+            'value': '{"enabled":true,"attachAll":true}',
+            'previous': null
+          }
+        ]
+      });
+    }
+
+    test(
+        'thought memory follows global opt-in and persists only count on reply',
+        () async {
+      await enableMemory();
+      await post();
+      respond = (res, i) => res.write(_text('答复') + _end);
+      final stream = await begin(extra: {'memoryEnabled': true});
+      await stream.finish();
+      expect(calls, hasLength(1));
+      final input = calls.single['messages'] as List;
+      expect(input.first['role'], 'system');
+      expect(input.first['content'], isNot(contains('thought-memory')));
+      expect(input[1]['role'], 'user');
+      expect(input[1]['content'], contains('thought-memory'));
+      expect(input.last['content'], contains(question));
+      expect(calls.single.containsKey('tools'), false);
+      final answer = (await answers()).single;
+      expect(stream.packets('done').single['thoughtReply'], answer);
+      expect(answer['memoryCount'], 1);
+      expect(jsonEncode(answer), isNot(contains('thought-memory')));
+      expect(app.db.getNote(answer['noteKey'])!.record.toJson(),
+          isNot(contains('memoryCount')));
+    });
+
+    test('revocation between model calls prevents resending private material',
+        () async {
+      await enableMemory();
+      await post();
+      respond = (res, i) async {
+        if (i == 1) {
+          await json('PATCH', 'web/state', body: {
+            'updates': [
+              {
+                'key': 'personal-memory-v1.2',
+                'value': '{"paused":true}',
+                'previous': null
+              }
+            ]
+          });
+          res.write(_search(i, {'query': '旁注'}));
+        } else {
+          res.write(_text('should not run') + _end);
+        }
+      };
+      final stream = await begin(tools: true, extra: {'memoryEnabled': true});
+      await stream.finish();
+      expect(calls, hasLength(1));
+      expect(stream.packets('error').single['message'], contains('记忆'));
+      expect(await answers(), isEmpty);
+    });
+
     for (final tools in [false, true]) {
       test(
           'delta precedes last upstream packet, no actual tool use, enabled=$tools',
@@ -363,8 +649,10 @@ void main() {
       respond = (res, i) {
         if (i == 1) {
           res.write(_search(i, {'query': '水面'}, tool: 'search_book'));
-        } else {
+        } else if (i == 2) {
           res.write(_search(i, {'kind': 'invalid'}));
+        } else {
+          res.write(_text('书内索引和笔记查询均未提供可用证据。') + _end);
         }
       };
       final stream = await begin(tools: true, extra: {'searchBook': true});
@@ -372,9 +660,12 @@ void main() {
       final steps = stream.packets('toolSteps').last['steps'];
       expect(steps.first['indexStatus'], 'missing');
       expect(steps.last['status'], 'failed');
-      expect(stream.packets('error').single['message'], contains('工具调用失败'));
-      expect(stream.packets('delta'), isEmpty);
-      expect(await answers(), isEmpty);
+      expect(steps.last['code'], 'tool_input');
+      expect(calls, hasLength(3));
+      expect(calls.last['messages'].last['content'], contains('tool_input'));
+      expect(stream.packets('error'), isEmpty);
+      expect(stream.packets('delta').single['text'], contains('未提供可用证据'));
+      expect((await answers()).single['readerNote'], contains('未提供可用证据'));
     });
 
     test(
@@ -442,6 +733,7 @@ void main() {
     test(
         'thought uses the selected default book agent once and keeps details independent of its text',
         () async {
+      await enableMemory();
       const agent = '["worker","lookup"]';
       final endpoint = 'http://127.0.0.1:${upstream.port}/v1';
       await json('PUT', 'services/config', body: {
@@ -475,6 +767,7 @@ void main() {
         'searchBook': true,
         'bookDefault': true,
         'bookAgent': agent,
+        'memoryEnabled': true,
         'bookTarget': jsonEncode([endpoint, 'openai']),
       });
       await run.finish();
@@ -482,6 +775,10 @@ void main() {
           reason: run.events.toString());
       expect(jsonEncode(calls[1]), contains('水面'));
       expect(jsonEncode(calls[1]), isNot(contains('楼内书摘')));
+      expect(jsonEncode(calls[1]), isNot(contains('thought-memory')));
+      for (final main in [calls.first, calls.last]) {
+        expect('thought-memory'.allMatches(jsonEncode(main)), hasLength(1));
+      }
       final answer = (await answers()).single;
       expect(answer['readerNote'], '结合这一处正文');
       expect(answer['toolSteps'].single['details'].single['excerpt'],

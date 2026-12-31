@@ -66,7 +66,7 @@ it('runs a specified range with the batch flag and shows protected pages', async
   const run = vi.fn(async () => undefined);
   const batch = {
     name: 'rapid', engines: [{ name: 'rapid', label: 'RapidOCR', scope: 'local' }],
-    checking: false, unavailable: false, progress: '', pending: undefined,
+    checking: false, serviceError: '', progress: '', pending: undefined,
     protectedPages: [3, 5], status: '', run, setName: vi.fn(), stop: vi.fn(),
     resume: vi.fn(), discard: vi.fn(), refresh: vi.fn(), clear: vi.fn(),
   } as unknown as OcrBatch;
@@ -85,7 +85,7 @@ it('does not resume a legacy region job and still keeps the temporary picker ava
   const discard = vi.fn();
   const batch = {
     name: 'rapid', engines: [{ name: 'rapid', label: 'RapidOCR', scope: 'local' }],
-    checking: false, unavailable: false, progress: '',
+    checking: false, serviceError: '', progress: '',
     pending: { engine: 'rapid', pages: [4], total: 1, area, failed: false },
     protectedPages: [], status: '', run: vi.fn(), setName: vi.fn(), stop: vi.fn(),
     resume, discard, refresh: vi.fn(), clear: vi.fn(),

@@ -107,7 +107,6 @@ export function BookshelfPage() {
     view: ShelfView;
     manual: boolean;
   }>();
-  const [menu, setMenu] = useState<CloudBook>();
   const [manageTags, setManageTags] = useState(false);
   const [detail, setDetail] = useState<CloudBook | null>(null),
     [editor, setEditor] = useState<Taxon | null>(null);
@@ -137,6 +136,7 @@ export function BookshelfPage() {
   const savePrefs = (patch: Record<string, unknown>) =>
     void prefs.save(patch).catch(() => notify('未能保存书架偏好，请检查连接。'));
   const allTags = tagsQuery.data?.tags ?? [];
+  const tagNames = new Map(allTags.map((tag) => [tag.tagKey, tag.name.trim()]));
   const books = booksQuery.data?.books ?? empty;
   const sorted = useMemo(() => orderedBooks(books.filter((b) => inShelf(b, format)), sort, asc),
     [books, format, sort, asc]);
@@ -157,7 +157,7 @@ export function BookshelfPage() {
   );
   const chosen = tags.filter((k) => k === 'none' || allTags.some((t) => t.tagKey === k));
   const filtered = !!(status || chosen.length || query.trim());
-  const live = new Set(allTags.map((t) => t.tagKey));
+  const live = new Set(tagNames.keys());
   const members = useMemo(() => {
     const byFolder = new Map<string, CloudBook[]>();
     for (const book of sorted) {
@@ -881,7 +881,8 @@ export function BookshelfPage() {
                     : undefined
                 }
                 onOpen={open}
-                onShowDetail={setMenu}
+                tags={b.tagKeys?.flatMap((key) => tagNames.get(key) || [])}
+                onShowDetail={setDetail}
                 onDelete={(b) => setTrashAction({ books: [b], action: 'expire' })}
                 onRestore={(b) => setTrashAction({ books: [b], action: 'restore' })}
               />
@@ -927,30 +928,6 @@ export function BookshelfPage() {
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-black/40">
           <div className="anx-panel max-w-full p-6 [overflow-wrap:anywhere]">松开导入到{drag}</div>
         </div>
-      )}
-      {menu && (
-        <ShelfDialog title={menu.title} close={() => setMenu(undefined)}>
-          <div className="flex flex-wrap gap-2">
-            <button
-              className={pill}
-              onClick={() => {
-                setDetail(menu);
-                setMenu(undefined);
-              }}
-            >
-              书籍详情
-            </button>
-            <button
-              className={pill}
-              onClick={() => {
-                setTrashAction({ books: [menu], action: 'trash' });
-                setMenu(undefined);
-              }}
-            >
-              移至回收站
-            </button>
-          </div>
-        </ShelfDialog>
       )}
       {manageTags && (
         <ShelfDialog title="管理标签" close={() => setManageTags(false)}>

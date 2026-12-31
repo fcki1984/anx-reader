@@ -1,3 +1,4 @@
+import { ModelOptions } from './ModelOptions';
 import { ResolvedSelect } from './ResolvedSelect';
 import { RefreshCw } from 'lucide-react';
 import type { ChatModel } from '../api/chatModel';
@@ -30,18 +31,11 @@ export function ChatModelPicker({
         onChange={(event) => model.choose(event.target.value)}
       >
         {model.issue && (
-          <option value="unavailable" disabled>
+          <option value="unavailable" disabled hidden>
             {model.issue}
           </option>
         )}
-        <option value="" disabled={!model.scene}>
-          {model.scene ? '跟随默认' : '跟随默认（未配置）'}
-        </option>
-        {model.choices.map((choice) => (
-          <option key={choice.id} value={choice.id}>
-            {choice.label}
-          </option>
-        ))}
+        <ModelOptions choices={model.choices} />
       </ResolvedSelect>
       {model.canRetry && (
         <button type="button" className="shrink-0 p-1" aria-label="重新读取模型" onClick={model.retry}>

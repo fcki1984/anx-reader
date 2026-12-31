@@ -28,7 +28,8 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
   const title = services.data?.ai.scenes?.title;
   const pair = title ? JSON.stringify([title.id, title.model]) : '';
   const targets = optionalChoices(services.data, 'followUp');
-  const titleTarget = targets.find((t) => t.id === pair)?.target ?? '';
+  const titleModel = targets.find((t) => t.id === pair);
+  const titleTarget = titleModel?.target ?? '';
   const titleEnabled = !!titleTarget && extras.title === pair && extras.titleTarget === titleTarget;
   const titleAllowed = useSceneEnabled('title');
   const selected =
@@ -156,7 +157,7 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
                       })
                     }
                   />
-                  首次回复后生成标题和标签 · {title?.model ?? '请先配置会话标题模型'}
+                  首次回复后生成标题和标签 · {titleModel?.label ?? '请先配置会话标题模型'}
                 </label>
                 {!titleAllowed && <p role="status">{sceneOff('title')}</p>}
                 {titleAllowed && !!extras.title && !titleEnabled && (

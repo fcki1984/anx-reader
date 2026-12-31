@@ -8,10 +8,19 @@ import { cloudAvailable, connectionEpoch } from './cloudConnection';
 const acknowledged = 'anx:chat-draft-consumed';
 const rejected = 'anx:chat-draft-rejected';
 const discarded = 'anx:chat-draft-deleted';
+const sending = new Map<string, { epoch: number }>();
 
 // Both chat entry points address the same cloud draft.
+function draftName(session: string, book: string, kind = 'ai') {
+  return 'draft.' + JSON.stringify([kind, session, session ? '' : book]);
+}
+
 function chatKey(session: string, book: string, kind = 'ai') {
-  return libraryStorageKey('draft.' + JSON.stringify([kind, session, session ? '' : book]));
+  return libraryStorageKey(draftName(session, book, kind));
+}
+
+export function hasNewChatDraft(book: string) {
+  return copies(chatKey('', book)).length > 0;
 }
 
 function read(key: string) {
@@ -63,7 +72,7 @@ export function useChatDraft(session: string, book: string) {
     const suffix = cloudState.getItem(choice);
     const key = suffix && keys.includes(base + suffix) ? base + suffix : (keys[0] ?? base);
     const text = chatPartSlots(base).get(key) ?? read(key);
-    return { key, keys, text, edited: false, revision: 0, stale: false };
+    return { key, keys, text, edited: false, revision: 0, stale: false, followUpFrom: '' };
   }, [base, epoch, available]);
   const slot = editor.key;
   const draft = editor.text;
@@ -135,10 +144,24 @@ export function useChatDraft(session: string, book: string) {
   function clearChoice(key: string) {
     if (key !== base && cloudState.getItem(choice) === key.slice(base.length)) cloudState.removeItem(choice);
   }
+  // A later keystroke can reach the cloud before the question POST.
+  // Reserve its original copy through preflight and acceptance, even if
+  // this tab closes the panel and opens the same draft elsewhere.
+  function beginSubmission() {
+    if (!draft || !active()) return;
+    const token = { epoch };
+    sending.set(slot, token);
+    return () => {
+      if (sending.get(slot) === token) sending.delete(slot);
+    };
+  }
   function setDraft(text: string) {
     if (!active()) return;
     const conflict = read(editor.key) !== editor.text;
-    if (conflict) fork();
+    if (sending.get(editor.key)?.epoch === epoch) {
+      editor.followUpFrom = editor.key;
+      fork();
+    } else if (conflict) fork();
     editor.text = text;
     editor.edited = true;
     editor.stale = false;
@@ -148,21 +171,34 @@ export function useChatDraft(session: string, book: string) {
     if (conflict || !text || !editor.keys.includes(editor.key)) refresh();
     else render();
   }
-  function clearSubmitted(id: string, continuing = true) {
+  // Use the unmodified text of this exact copy. The question can also
+  // contain quotations or references that never belonged to its draft.
+  const submittedDraft = draft
+    ? { key: draftName(session, book) + slot.slice(base.length), previous: draft }
+    : undefined;
+  function clearSubmitted(id: string, continuing = true, draftConsumed = false) {
     if (!active()) return;
-    // During the first write the reader may already be typing a follow-up.
-    // Move only this editor's new text, only after the new thread exists.
+    const followUp = editor.followUpFrom === slot;
+    if (read(slot) === draft && (editor.revision === revision || followUp)) {
+      if (draftConsumed) cloudState.acceptRemoval(slot, draft);
+      else write(slot, '');
+      clearChoice(slot);
+      window.dispatchEvent(new CustomEvent(acknowledged, { detail: slot }));
+    }
+    // Move only this editor's follow-up after the new thread exists.
     if (editor.revision !== revision) {
-      if (continuing && !session && slot === editor.key && editor.edited && editor.text) {
+      if (continuing && !session && (slot === editor.key || followUp) && editor.edited && editor.text) {
         const target = chatKey(id, '');
         if (!read(target) && read(editor.key) === editor.text) {
           write(target, editor.text);
           write(editor.key, '');
         }
       }
+      refresh();
       return;
     }
-    if (read(editor.key) === draft) {
+    // A concurrent edit can have moved the submitted attachment to a fork.
+    if (editor.key !== slot && read(editor.key) === draft) {
       write(editor.key, '');
       clearChoice(editor.key);
       window.dispatchEvent(new CustomEvent(acknowledged, { detail: editor.key }));
@@ -188,6 +224,7 @@ export function useChatDraft(session: string, book: string) {
     if (key !== base && read(key)) cloudState.setItem(choice, key.slice(base.length));
     else if (cloudState.getItem(choice) !== null) cloudState.removeItem(choice);
     editor.key = key;
+    editor.followUpFrom = '';
     editor.text = chatPartSlots(base).get(key) ?? read(key);
     editor.edited = editor.stale = false;
     editor.revision++;
@@ -238,5 +275,5 @@ export function useChatDraft(session: string, book: string) {
       </div>
     );
   }
-  return { draft, setDraft, clearSubmitted, restoreRejected, alternatives, stale: editor.stale, slot };
+  return { draft, setDraft, submittedDraft, beginSubmission, clearSubmitted, restoreRejected, alternatives, stale: editor.stale, slot };
 }

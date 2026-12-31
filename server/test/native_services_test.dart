@@ -341,8 +341,21 @@ void main() {
     requestedSkill = 'terms';
     final outside = await send('out-of-scope', 'inspection');
     expect(outside.body, contains('event: error'));
-    expect(outside.body, contains('"status":"failed"'));
+    expect(outside.body, contains('"status":"skipped"'));
+    expect(outside.body, contains('"code":"tool_scope"'));
+    expect(outside.body, isNot(contains('event: done')));
+    expect(outside.body, isNot(contains('event: delta')));
     expect(calls, hasLength(1));
+    expect(calls.single.body['tools'].single['function']['parameters']
+        ['properties']['skill']['enum'], ['inspection']);
+    expect(jsonEncode(calls.single.body),
+        isNot(contains(ReadingSkill.terms.procedure)));
+    expect(outside.body, isNot(contains(ReadingSkill.terms.procedure)));
+    final sessions = jsonDecode((await http.get(base.resolve('/api/ai/sessions'),
+            headers: headers)).body)['sessions'] as List;
+    final retained = sessions.singleWhere((item) => item['id'] == 'out-of-scope');
+    expect(retained['messages'].length, 1);
+    expect(jsonEncode(retained), isNot(contains(ReadingSkill.terms.procedure)));
   });
 
   test(

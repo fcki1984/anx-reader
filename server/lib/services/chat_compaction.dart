@@ -109,6 +109,7 @@ Future<Document> compactBranch(
     {CompactPlan? settings,
     int limit = 256000,
     int pending = 0,
+    int memoryTokens = 0,
     int outputReserve = 0}) async {
   final plan = settings ?? CompactPlan({});
   final messages = ConversationCodec.branch(session, tip: tip);
@@ -169,12 +170,17 @@ Future<Document> compactBranch(
     final transientTurn = transientReported is int && transientReported >= 0
         ? transientReported
         : _citationTokens(last, messages);
-    final transient = _currentImageReserve(messages) + transientTurn;
+    // The prior sample can include a different memory inventory. Replace
+    // its contribution with the current estimate, even on a cache hit.
+    final previousMemory =
+        usage is Map ? usage['memoryInputTokens'] : null;
+    final transient = _currentImageReserve(messages) + transientTurn +
+        (previousMemory is int && previousMemory > 0 ? previousMemory : 0);
     reusableOverhead = (firstInput - promptText - transient).clamp(0, 1 << 30);
   }
   // The latest response is part of the stored transcript above. Reserve only
   // the next response's configured output capacity, once, outside that text.
-  final measured = textWindow + reusableOverhead + outputReserve;
+  final measured = textWindow + reusableOverhead + memoryTokens + outputReserve;
   if (plan.automatic && measured * 100 < limit * plan.trigger)
     return {'skipped': true};
   final groups = <List<Document>>[];

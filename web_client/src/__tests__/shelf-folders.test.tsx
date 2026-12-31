@@ -278,3 +278,25 @@ it('continues a shelf filter into explicit library searches and restores it afte
   await press(window, 'k', { ctrlKey: true });
   expect(modal().querySelector('input')?.value).toBe('');
 });
+
+it.each(['epub', 'cbz'])('opens %s details directly and keeps cancellation and batch selection separate', async format => {
+  const item = { ...book('海边来信', root, format), author: '', rating: 4.5, description: '两行简介' };
+  const { host, click } = await render(<BookshelfPage />, [item], []);
+  if (format === 'cbz') await click('漫画');
+  const card = host.querySelector('article[data-book]')!;
+  expect(card.textContent).toContain('★ 4.5');
+  expect(card.textContent).not.toContain('两行简介');
+  expect(card.textContent).not.toContain('移至回收站');
+  await act(async () => card.querySelector<HTMLButtonElement>('[title="书籍详情"]')!.click());
+  const detail = host.querySelector('dialog[aria-label="书籍详情"]')!;
+  expect(detail.querySelector('footer:last-of-type')?.textContent).toContain('移至回收站');
+  await click('移至回收站');
+  expect(detail.querySelector('dialog li')?.textContent).toContain('海边来信');
+  await click('取消');
+  expect(detail.querySelector('dialog')).toBeNull();
+  await act(async () => detail.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click());
+  await click('书架管理');
+  await click('批量整理');
+  expect(card.querySelector('[title="书籍详情"]')).toBeNull();
+  expect(host.textContent).toContain('移至回收站');
+});

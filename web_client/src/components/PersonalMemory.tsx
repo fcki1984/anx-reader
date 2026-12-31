@@ -58,14 +58,13 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
   const models = optionalChoices(services.data, 'memory');
   const shared = hasTaskDefault(services.data, 'memory') || values.route === 'default' || !values.route;
   const current = shared ? taskDefault(services.data, 'memory') : models.find((m) => m.route === values.route);
-  const valid = !!current;
   const report = memoryReport();
   return (
     <section className="anx-panel p-4">
       <details open={expanded || undefined}>
-        <summary className="cursor-pointer font-semibold">自动记忆 · 当前云库</summary>
+        <summary className="cursor-pointer font-semibold">记忆 · 当前云库</summary>
         <p className="mt-2 text-sm">
-          额外请求所选模型，可能产生费用。只提交本次发言的候选原句和筛选规则。最多保存三条原句到当前云库。附图、附带选文或已有记忆时跳过。不会自动把记忆加入其他对话。
+          开启后，书内外对话和想法与批注 @AI 每轮都会向所选对话供应商发送本云库全部生效的个人记忆，包括与问题无关的条目。记忆占用上下文。单独设置过开关的会话沿用自己的选择。关闭后保留已有记忆。
         </p>
         <form
           className="mt-3 grid gap-3 text-sm"
@@ -82,12 +81,13 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
             }
             try {
               await stopPendingMemory();
-              show('已保存自动记忆设置');
+              show('已保存记忆设置');
             } catch {
               show('设置已保存，但未能确认旧的提取是否已停止。请检查最近的记忆。');
             }
           }}
         >
+          <p>配置提取模型后，对话还会额外请求该模型，可能产生费用。只提交本次发言的候选原句和筛选规则，最多保存三条。附图、附带选文或重试时跳过。@AI 仅附带，不提取。</p>
           <p>记忆模型 · {shared ? '跟随默认' : '原有选择'} · {current?.label ?? '未配置或不可用'}
           </p>
           <label>
@@ -115,17 +115,23 @@ export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {
             >
               恢复默认规则
             </button>
+            {values.enabled && !values.attachAll && (
+              <p>旧版只自动保存，尚未授权发送已有记忆。
+                <button type="button" className="underline" onClick={() => set({ ...values, enabled: false })}>
+                  停止旧版自动保存
+                </button>
+              </p>
+            )}
             <label>
               <input
                 type="checkbox"
-                checked={values.enabled}
-                disabled={!valid && !values.enabled}
-                onChange={(e) => set({ ...values, enabled: e.target.checked })}
+                checked={values.enabled && values.attachAll}
+                onChange={(e) => set({ ...values, enabled: e.target.checked, attachAll: e.target.checked })}
               />{' '}
-              开启自动记忆
+              开启记忆
             </label>
-            <button type="submit" className={button} disabled={values.enabled && !valid}>
-              保存自动记忆设置
+            <button type="submit" className={button}>
+              保存记忆设置
             </button>
           </div>
           {status && <span role="status">{status}</span>}
@@ -168,10 +174,10 @@ export function UsedMemories({
         className="my-1 min-h-9 rounded-xl border px-3 text-xs"
         onClick={() => setOpen(key)}
       >
-        本轮用过 {ids.length} 条个人记忆
+        本轮已附带 {ids.length} 条个人记忆
       </button>
       {open === key && (
-        <ReferenceDialog title="本轮用过的个人记忆" guardReaderTouch={book} onClose={() => setOpen('')}>
+        <ReferenceDialog title="本轮已附带的个人记忆" guardReaderTouch={book} onClose={() => setOpen('')}>
           <div className="min-h-0 overflow-y-auto overscroll-contain px-1 py-2">
             <PersonalMemory
               key={key}
@@ -316,8 +322,8 @@ export function PersonalMemory({
     <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
       <p>
         {focused
-          ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问仍需手动选择。'
-          : '正文、标签、来源、暂停状态和合并前的原文保存在当前云库。只有在对话中明确选择，才会把该记忆交给模型。'}
+          ? '这里显示本轮选用的记忆在当前云库中的最新内容。修改不会改变已发出的内容，下次发问以记忆开关为准。'
+          : '正文、标签、来源、暂停状态和合并前的原文保存在当前云库。开启记忆时，每轮对话都会附带全部生效的记忆。暂停和冲突中的记忆不发送。'}
       </p>
       {!focused &&
         !busy &&
@@ -385,7 +391,7 @@ export function PersonalMemory({
                 select([]);
               }}
             />{' '}
-            仅看本对话最近一轮用过的记忆
+            仅看本对话最近一轮附带的记忆
           </label>
         )}
         {['全部', '已启用', '已暂停'].map((label, i) => {
@@ -511,7 +517,7 @@ export function PersonalMemory({
       {query.isPending && <p role="status">正在读取记忆…</p>}
       {query.isSuccess && !list.length && (
         <p>
-          {focused && !term && filter === 'all' ? '本轮使用的记忆已删除或暂时不可用。' : '没有匹配的记忆'}
+          {focused && !term && filter === 'all' ? '本轮附带的记忆已删除或暂时不可用。' : '没有匹配的记忆'}
         </p>
       )}
       {list.map((m) => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, libraryUrl, requestJson } from '../api/client';
 import { shelfImports } from '../api/shelfImports';
@@ -267,16 +267,6 @@ export function BookDetail({
                 }}
               />
             </label>
-            {!book.isDeleted && (
-              <button
-                className={pill}
-                onClick={() => {
-                  if (leave()) setDeleting(true);
-                }}
-              >
-                移至回收站
-              </button>
-            )}
             {readable(book) && (
               <button
                 className="mt-1 min-h-9 w-full text-xs text-[var(--anx-primary)]"
@@ -418,7 +408,7 @@ export function BookDetail({
           </div>
         )}
         {error && <p ref={errorMessage} role="alert">{error}</p>}
-        <footer className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {book.hasFile && (
             <a
               href={original}
@@ -470,6 +460,19 @@ export function BookDetail({
               另存新版
             </button>
           )}
+        </div>
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--anx-outline-variant)] pt-3">
+          {!book.isDeleted && (
+            <button
+              className="mr-auto inline-flex min-h-10 items-center gap-1 text-[var(--anx-error)]"
+              onClick={() => {
+                if (leave()) setDeleting(true);
+              }}
+            >
+              <Trash2 size={16} />
+              移至回收站
+            </button>
+          )}
           {readable(book) && (
             <button
               className={pill}
@@ -481,7 +484,7 @@ export function BookDetail({
             </button>
           )}
           <button
-            className={primary + ' ml-auto'}
+            className={primary}
             disabled={!title.trim() || !dirty}
             onClick={() =>
               void run(

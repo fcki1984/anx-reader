@@ -157,7 +157,10 @@ it('saves draft grants with the first question and restores them only for that s
     act(() => root.render(<Reader id="" />));
     act(() => state.change({ ...state.options, useSkills: true, grants: ['calculator'] }));
     const first = state.options;
+    const initial = state.initialSettings;
     act(() => {
+      expect(state.remember('created')).toBe(true);
+      expect(cloudState.getItem(conversation('created'))).toBe(initial);
       expect(state.remember('created')).toBe(true);
     });
     expect(first.verifyTools?.('created')).toBe(true);
@@ -275,10 +278,8 @@ it.each([
     const wait = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const post = vi.spyOn(outbox, 'saveWithId').mockImplementation(async () => {
-      await wait;
-      return 'thought-1';
-    });
+    const post = vi.spyOn(outbox, 'saveWithId');
+    vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [] });
     const chapter = vi.fn(async () => {
       await wait;
       return 'Synthetic chapter';
@@ -333,10 +334,11 @@ it.each([
         .querySelector('input')!;
       await act(async () => toggle.click());
       expect(toggle.checked).toBe(true);
+      const flush = vi.spyOn(cloudState, 'flush').mockImplementation(async () => { await wait; });
       await act(async () => {
         input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
-      expect(thought ? post : chapter).toHaveBeenCalledOnce();
+      expect(thought ? flush : chapter).toHaveBeenCalledOnce();
       // Cloud state can change before delivery of the UI event.
       if (permission === 'tools') cloudState.setItem(defaults(), '{"search_notes":false}');
       else cloudState.setItem(libraryStorageKey('ai-scene-off-v1.' + permission), '1');
@@ -346,12 +348,9 @@ it.each([
       });
       expect(target.textContent).toContain(permission === 'tools' ? '权限已变化，本次未请求模型' : '当前云库已关闭');
       expect(calls).toEqual([]);
-      if (thought) expect(post.mock.calls[0][0].body?.readerNote).toBe(text);
-      else if (permission === 'chat') {
-        expect(save).not.toHaveBeenCalled();
-        expect(input.value).toBe(text);
-      }
-      else expect(save.mock.calls[0][1].messages?.at(-1)?.content).toBe(text);
+      expect(post).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(input.value).toBe(text);
     } finally {
       release();
       await act(async () => root.unmount());

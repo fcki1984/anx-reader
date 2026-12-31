@@ -104,6 +104,7 @@ try {
         path = url.pathname;
       if (url.origin !== origin) return route.abort();
       if (!path.startsWith('/api/')) return route.continue();
+      if (path === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
       if (path === '/api/web/state') return mockState(route);
       if (path.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
       if (path.endsWith('.epub')) {
@@ -256,6 +257,7 @@ try {
       await ready(1);
     };
     const chapter = async () => {
+      await revealReaderToolbar(page, 1);
       await click('参考目录');
       await page.getByRole('dialog').getByText('Second').click();
       await page.waitForFunction(() =>
@@ -386,7 +388,26 @@ try {
       await choose(false);
       assert(await visible(1, at), 'reopens reference at last turn');
       const refBefore = await cfi(1);
-      const newMain = await turn(0);
+      await page.locator('iframe').nth(1).evaluate((frame) => {
+        const win = frame.contentWindow;
+        const { range } = win.reader.view.lastLocation;
+        const doc = range.startContainer.ownerDocument;
+        const selected = range.cloneRange();
+        selected.setEnd(selected.startContainer, selected.startOffset + 4);
+        doc.getSelection().removeAllRanges();
+        doc.getSelection().addRange(selected);
+        doc.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true }));
+      });
+      const refMenu = page.getByRole('group', { name: '参考选文操作', exact: true });
+      await refMenu.waitFor();
+      const primary = await page.locator('iframe').first().boundingBox();
+      await page.mouse.move(primary.x + primary.width / 2, primary.y + primary.height / 2);
+      await page.mouse.wheel(0, 100);
+      await page.waitForFunction(before => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi !== before, original);
+      const newMain = await cfi(0);
+      assert(await refMenu.isVisible(), 'scrolling the main book leaves the reference selectable');
+      await page.keyboard.press('Escape');
+      await refMenu.waitFor({ state: 'hidden' });
       await delay(1750);
       assert.equal(books[0].lastReadPosition, newMain);
       assert.equal(await cfi(1), refBefore);
@@ -524,7 +545,32 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
     );
   };
   await choose(false);
+  const referenceMenu = page.getByRole('group', { name: '参考选文操作', exact: true });
+  const primaryMenu = page.getByRole('group', { name: '选文操作', exact: true });
+  const panes = page.locator('iframe');
+  const locations = () => panes.evaluateAll((nodes) => nodes.map((frame) => frame.contentWindow.reader.view.lastLocation.cfi));
+  const initial = await locations();
+  for (const i of [1, 0]) {
+    await select(1);
+    await referenceMenu.waitFor();
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    const menu = await referenceMenu.boundingBox();
+    const ref = await panes.nth(1).boundingBox();
+    assert(menu.x >= ref.x && menu.x + menu.width <= ref.x + ref.width);
+    assert(menu.y >= ref.y && menu.y + menu.height <= ref.y + ref.height);
+    const frame = await panes.nth(i).boundingBox();
+    await page.mouse.click(frame.x + frame.width - 3, frame.y + frame.height / 2);
+    await referenceMenu.waitFor({ state: 'hidden' });
+    await delay(350);
+    assert.deepEqual(await locations(), initial, 'the first margin click only dismisses the selection');
+  }
+  await select(1);
+  await referenceMenu.waitFor();
+  await shot('reference-selection');
   await select(0);
+  await primaryMenu.waitFor();
+  assert.equal(await referenceMenu.count(), 0);
+  console.log('PASS non-modal selection, both margins and switching panes');
   await button('更多').click();
   await button('标记样式').click();
   await click('高亮 · 晴空蓝');

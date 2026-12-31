@@ -76,6 +76,27 @@ class AnxCloudApp {
   late final IndexSchedule indexSchedule;
   late final CloudServicesConfigStore servicesConfig;
 
+  AiAndServicesRoutes? _aiRoutes;
+
+  AiAndServicesRoutes _startChatService() {
+    // A CLI command opening the same database must not interrupt live chats.
+    // Only the server process recovers work abandoned by its predecessor.
+    db.db.execute(r'''
+      UPDATE ai_turns SET status='interrupted', unread=1, seq=seq+1,
+        updated_at_ms=?, snapshot=json_set(snapshot, '$.error', json_object(
+          'stage','server','code','server_interrupted','traceId',request_id,
+          'message','服务已重启，回答中断。已保留进度，未自动重发。'))
+      WHERE status='running'
+    ''', [DateTime.now().millisecondsSinceEpoch]);
+    return AiAndServicesRoutes(
+      auth: auth,
+      db: db,
+      eventBus: eventBus,
+      fts: fts,
+      configStore: servicesConfig,
+    );
+  }
+
   Handler buildHandler() {
     final authRoutes =
         AuthRoutes(auth: auth, db: db, trustedProxy: trustedProxy);
@@ -87,6 +108,7 @@ class AnxCloudApp {
       comics: comics,
     );
     final comicRoutes = ComicRoutes(
+      configStore: servicesConfig,
       db: db,
       blobStore: blobStore,
       comics: comics,
@@ -94,13 +116,7 @@ class AnxCloudApp {
     final notesRoutes = NotesRoutes(db: db, eventBus: eventBus);
     final taxonomyRoutes = TaxonomyRoutes(db: db, eventBus: eventBus);
     final searchRoutes = SearchRoutes(fts: fts, schedule: indexSchedule);
-    final aiRoutes = AiAndServicesRoutes(
-      auth: auth,
-      db: db,
-      eventBus: eventBus,
-      fts: fts,
-      configStore: servicesConfig,
-    );
+    final aiRoutes = _aiRoutes ??= _startChatService();
     final syncRoutes = SyncRoutes(
       db: db,
       isReplying: aiRoutes.isReplying,
@@ -346,6 +362,7 @@ class AnxCloudApp {
 
   Future<void> close() async {
     indexSchedule.stop();
+    await _aiRoutes?.close();
     await _uploads?.close();
     await _pdf.close();
     await _editions.close();

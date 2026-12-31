@@ -13,10 +13,12 @@ class SearchPermissions {
     required bool books,
     required bool notes,
     required this.webEndpoint,
+    Iterable<String> additionalTools = const [],
   }) : _ids = [
           if (books) 'search_book',
           if (notes) 'search_notes',
           if (webEndpoint != null) 'search_web',
+          ...additionalTools,
         ];
 
   final CloudDatabase db;
@@ -35,6 +37,30 @@ class SearchPermissions {
     final data = jsonDecode(rows.single['state_value'] as String);
     if (data is! Map) throw const FormatException();
     return data;
+  }
+
+  // A proposal can outlive the stream or the browser that requested it.
+  // Compare only its own grant and the two master switches in the same
+  // transaction as the write. A revoke/re-enable cycle changes the stamp.
+  String? proposalGrant(String id) {
+    final defaults = _read('tool-defaults-v1');
+    final local = _read('chat-tools-v1.$session');
+    final values = <Object?>[];
+    for (final config in [defaults, local]) {
+      if (config['allOff'] == true ||
+          config[id] == false ||
+          config['allOff'] is! bool? ||
+          config[id] is! bool?) return null;
+      final changes = config['changes'];
+      if (changes != null && changes is! Map) return null;
+      for (final key in ['allOff', id]) {
+        if (changes?[key] is! String?) return null;
+        values.add([config[key], changes?[key]]);
+      }
+    }
+    // A native client may use a per-request grant without Web settings.
+    if (webVisit && defaults[id] != true && local[id] != true) return null;
+    return jsonEncode(values);
   }
 
   bool current() {
@@ -58,10 +84,12 @@ class SearchPermissions {
         // A thought grants permission for this invocation only. Older
         // conversations saved a pinned URL without a separate toggle.
         if (webVisit &&
+            const {'search_web', 'search_book', 'search_notes'}.contains(id) &&
             session != null &&
             local[id] != true &&
             defaults[id] != true &&
             !(id == 'search_web' &&
+                webEndpoint != null &&
                 endpoint == webEndpoint &&
                 webEndpoint!.isNotEmpty)) return false;
       }

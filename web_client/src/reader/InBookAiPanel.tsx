@@ -1,3 +1,6 @@
+import { sendTurn, turnAnswerId, turnFocusId } from '../api/aiTurns';
+import { operationId } from '../api/readingOutbox';
+import { useChatTurns } from '../components/BackgroundReply';
 import { usedEdition } from '../api/personalMemory';
 import { notify } from '../components/Notifications';
 import { ChatMore } from '../components/ChatMenu';
@@ -39,13 +42,14 @@ import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftPart
 import { confirmPdfOriginal } from '../api/pdfOriginal';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookmarkPlus, PanelLeft, Sparkles, X } from 'lucide-react';
+import { BookmarkPlus, MessagesSquare, Sparkles, X } from 'lucide-react';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { rememberChat, resumeChat } from '../api/sessionChoice';
 import { modelContext } from '../api/context';
-import type { AiChatMessage, AiCitation, AiSession } from '../api/types';
+import type { AiChatMessage, AiCitation, AiSession, AiTurn } from '../api/types';
 
 interface InBookAiPanelProps {
+  focusTurn?: AiTurn;
   capturePage?: import('./pageCapture').CapturePage;
   format?: string;
   bookKey: string;
@@ -72,6 +76,7 @@ export function InBookAiPanel(props: InBookAiPanelProps) {
 }
 
 function BookConversation({
+  focusTurn,
   capturePage,
   format,
   bookKey,
@@ -133,9 +138,15 @@ function BookConversation({
   };
   const switchChat = (session?: AiSession) => {
     if (sessionId) clearTemporary();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
+    setStreamText('');
+    setStreamCitations([]);
+    setRequestId('');
     assistance.reset();
     setOptions({});
-    chatModel.reset();
+    if (!session && ready) chatModel.startNew(bookKey);
     revision.current = session?.revision ?? 0;
     listed.current = !!session;
     setReview(false);
@@ -196,9 +207,9 @@ function BookConversation({
   async function stopReply() {
     const active = abortRef.current;
     try {
-      await api.stopReply(requestId);
+      await api.stopReply(streaming ? requestId : background.live!.requestId);
     } catch {
-      if (active && active === abortRef.current) setErrorMsg('未能确认停止，请检查连接和会话记录。');
+      if (active === abortRef.current) setErrorMsg('未能确认停止，请检查连接和会话记录。');
     }
   }
   const display = useChatDisplay();
@@ -234,11 +245,17 @@ function BookConversation({
       role: 'assistant',
       toolSteps: streamSteps,
       citations: streamCitations,
-      content: streamText || (streamSteps?.length ? '' : '正在生成回复…'),
+      content: streamText || (streamSteps?.length ? '' : requestId ? '正在生成回复…' : '正在发送…'),
     },
     refresh,
   );
-  const displayedMessages = view.rows;
+  const followed = useRef<AiTurn | undefined>(undefined);
+  const targetId = focusTurn && (turnAnswerId(focusTurn) || focusTurn.questionId);
+  const onTarget = !focusTurn || followed.current === focusTurn ||
+    (sessionId === focusTurn.sessionId && path.some(m => m.id === targetId));
+  const background = useChatTurns(current, path, streaming, !managing && onTarget,
+    history.isFetchedAfterMount && history.isSuccess && !history.isFetching && !view.waiting);
+  const displayedMessages = background.recovered ?? view.rows;
   // A finished stream keeps its temporary row while the saved transcript is read.
   const scroll = useChatScroll(
     current?.id ?? '',
@@ -249,7 +266,7 @@ function BookConversation({
   const refs = useChatReferences(sessionId, bookKey, displayedMessages, parts, tip, reset);
   const imageScope = JSON.stringify([refs.scope, fileSha256]);
   const attachment = useChatImage(imageScope, parts);
-  const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null));
+  const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null), ready ? bookKey : null);
   const scope = chatModel.scope || current?.scope || defaultScope;
   const range = { bookKey, scope };
   const scopeIssue = !['current_chapter', 'whole_book', 'notes'].includes(scope);
@@ -257,9 +274,10 @@ function BookConversation({
   const branches = useChatBranches(
     current,
     tip,
-    streaming || view.waiting || compressing || role.pending || !ready,
+    streaming || !!background.live || view.waiting || compressing || role.pending || !ready,
     (saved, index) => {
       clearTemporary();
+      setErrorMsg(null);
       reply.clear();
       assistance.reset();
       setCurrent(saved);
@@ -273,12 +291,39 @@ function BookConversation({
     switchChat,
     setErrorMsg,
   );
-  const turnBusy = streaming || view.waiting || branches.saving;
+  useEffect(() => {
+    if (!focusTurn?.sessionId || !history.isSuccess || history.isFetching || followed.current === focusTurn) return;
+    const target = history.data.sessions.find(s => s.id === focusTurn.sessionId);
+    if (!target) {
+      followed.current = focusTurn;
+      setErrorMsg('未找到本书中的对应会话，请到 AI 对话核对。');
+      return;
+    }
+    if (sessionId !== target.id) {
+      switchChat(target);
+      setManaging(false);
+      return;
+    }
+    const source = turnFocusId(focusTurn);
+    const branch = turnAnswerId(focusTurn) || source;
+    if (branch && !path.some(m => m.id === branch)) {
+      const leaf = target.leaves?.find(i => visibleMessages(target.messages, i).some(m => m.id === branch));
+      if (leaf !== undefined && leaf !== tip) {
+        setErrorMsg(null);
+        setTip(leaf);
+        return;
+      }
+    }
+    followed.current = focusTurn;
+    setManaging(false);
+    if (source) scroll.jump(source);
+  }, [focusTurn, sessionId, history.data, history.isFetching, displayedMessages, path, tip]);
+  const turnBusy = streaming || !!background.live || view.waiting || branches.saving;
   React.useLayoutEffect(() => {
     if (!history.data || history.isFetching || history.isError || streaming || compressing || role.pending)
       return;
     if (!sessionId) {
-      switchChat(resumeChat(bookKey, history.data.sessions));
+      switchChat(history.data.sessions.find(s => s.id === focusTurn?.sessionId) ?? resumeChat(bookKey, history.data.sessions));
       return;
     }
     // Never use another tab's most recent chat for a refresh or a conflict.
@@ -310,8 +355,14 @@ function BookConversation({
       current?.activeTip !== latest.activeTip && messages.length === latest.messages.length
         ? 'branch'
         : conversationChange(messages, latest.messages);
+    const previousPath = visibleMessages(messages, tip);
+    const nextPath = visibleMessages(latest.messages, latest.activeTip);
+    const completed = current?.replying && !latest.replying && previousPath.at(-1)?.role === 'user' &&
+      nextPath.at(-1)?.role === 'assistant' && nextPath.length === previousPath.length + 1 &&
+      previousPath.every((m, i) => m.id === nextPath[i]?.id);
+    if (completed) setTip(latest.activeTip);
     if (
-      change !== 'metadata' &&
+      !completed && change !== 'metadata' &&
       (change === 'branch' ||
         tip !== undefined ||
         draft ||
@@ -405,6 +456,7 @@ function BookConversation({
     const baseRevision = revision.current;
     assistance.reset();
     setRequestId('');
+    const releaseDraft = resend ? undefined : composer.beginSubmission();
     if (!resend) attachment.sending(sessionId, userMsg.id);
     const requested = promptPath(path, userMsg, resend);
     reply.start(sessionId, requested, messages);
@@ -440,67 +492,39 @@ function BookConversation({
       setErrorMsg(restored ? message + ' 已保留输入和附图，请核对模型是否支持图片。' : message);
     }
     try {
-      if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
+      if (library !== libraryStorageKey('chat') || !parts.current()) return;
       if (!(await role.verify()) || !(await chatModel.verify())) return;
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
       tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
       if (typeof tools === 'string') {
-        setErrorMsg(tools);
+        if (!ac.signal.aborted) setErrorMsg(tools);
         return;
       }
       const checkpoint = resend ? undefined : preparedSummary(current, tip);
-      if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
-      const turn =
-        retry && current?.revision
-          ? { seq: current.revision, session: current }
-          : await api.upsertAiSession(sessionId, {
-              ...current,
-              ...(checkpoint ? { contextSummary: checkpoint } : {}),
-              messages: nextMessages,
-              ...(resend ? { editMessageId: resend.source.id } : {}),
-              continueFrom: tip ?? messages.length - 1,
-              revision: baseRevision,
-              roleId,
-              scope,
-              bookKey,
-              title: current?.title ?? `《${bookTitle}》· ${text.slice(0, 20)}`,
-            });
-      if (!resend && parts.current()) {
-        committed = true;
-        refs.committed(sessionId);
-        parts.consumed();
-        clearSubmitted(sessionId, !ac.signal.aborted);
-      }
-      resend?.onSaved?.();
-      if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
-      reply.update({ revision: turn.seq });
-      setCurrent(turn.session);
-      rememberChat(bookKey, sessionId);
-      revision.current = turn.seq;
-      if (checkpoint) {
-        consumePreparedSummary(sessionId, baseRevision);
-        setNotice('已使用此分支的后台摘要，历史原文已保留。');
-      }
-      setOptions((prev) => ({
-        ...prev,
-        otherBooks: undefined,
-        memory: undefined,
-        additionalMemories: undefined,
-      }));
-      if (!retry) {
-        setTip(undefined);
-        setMessages(
-          turn.session?.messages?.length === nextMessages.length ? turn.session.messages : nextMessages,
-        );
-      }
-      if (!baseRevision) chatModel.remember(sessionId);
-      if (!baseRevision && !permissions.remember(sessionId))
-        throw new Error('问题已保存，会话工具权限已变化，请核对后继续。');
-      await api.streamAiChat(
+      if (library !== libraryStorageKey('chat') || !parts.current()) return;
+      const sessionWrite = retry ? undefined : {
+        ...current,
+        id: sessionId,
+        ...(checkpoint ? { contextSummary: checkpoint } : {}),
+        messages: nextMessages,
+        ...(resend ? { editMessageId: resend.source.id } : {}),
+        continueFrom: tip ?? messages.length - 1,
+        revision: baseRevision,
+        roleId,
+        scope,
+        bookKey,
+        title: current?.title ?? `《${bookTitle}》· ${text.slice(0, 20)}`,
+      };
+      await sendTurn(queryClient, ac.signal,
         {
+          submissionId: operationId(),
+          sessionWrite,
+          submittedDraft: resend ? undefined : composer.submittedDraft,
+          initialTools: !baseRevision ? permissions.initialSettings : undefined,
+          retryReadOnlyOf: resend?.retryReadOnlyOf,
           sessionId,
-          revision: turn.seq,
+          revision: baseRevision,
           sessionTitle: `《${bookTitle}》· ${text.slice(0, 20)}`,
           bookKey,
           scope,
@@ -511,7 +535,7 @@ function BookConversation({
           roleId,
           ...tools,
           ...chatModel.request,
-          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
+          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(baseRevision ? id : undefined),
           ...assistance.startTurn(),
           currentCfi,
           fileSha256,
@@ -526,7 +550,42 @@ function BookConversation({
             : nextMessages.map(({ id, role, content }) => ({ id, role, content })),
         },
         {
+          onAccepted: (turn) => {
+            releaseDraft?.();
+            if (!resend && parts.current()) {
+              committed = true;
+              refs.committed(sessionId);
+              parts.consumed();
+              clearSubmitted(sessionId, !ac.signal.aborted, turn.draftConsumed);
+            }
+            resend?.onSaved?.();
+            if (!baseRevision) {
+              chatModel.remember(sessionId);
+              if (!permissions.remember(sessionId) && !ac.signal.aborted)
+                setErrorMsg('会话工具权限已变化，请核对后继续。');
+            }
+            if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
+            reply.update({ revision: turn.revision });
+            if (turn.session) setCurrent(turn.session);
+            rememberChat(bookKey, sessionId);
+            revision.current = turn.revision ?? baseRevision;
+            if (checkpoint) {
+              consumePreparedSummary(sessionId, baseRevision);
+              setNotice('已使用此分支的后台摘要，历史原文已保留。');
+            }
+            setOptions((prev) => ({
+              ...prev,
+              otherBooks: undefined,
+            }));
+            if (!retry) {
+              setTip(undefined);
+              setMessages(
+                turn.session?.messages?.length === nextMessages.length ? turn.session.messages : nextMessages,
+              );
+            }
+          },
           onMemory: (added) => {
+            if (ac.signal.aborted) return;
             setNotice((s) =>
               [s, added == null ? '自动记忆未完成，回答已保存。' : '已保存 ' + added + ' 条个人记忆。']
                 .filter(Boolean)
@@ -535,7 +594,7 @@ function BookConversation({
             void queryClient.invalidateQueries({ queryKey: ['readingData', 'memories'] });
           },
           onTrim: (removed) =>
-            setNotice('本次超出上下文上限，略去较早的 ' + removed + ' 条消息，历史原文已保留。'),
+            !ac.signal.aborted && setNotice('本次超出上下文上限，略去较早的 ' + removed + ' 条消息，历史原文已保留。'),
           onStarted: (id) => {
             if (!ac.signal.aborted) setRequestId(id);
           },
@@ -543,9 +602,10 @@ function BookConversation({
             if (!ac.signal.aborted && library === libraryStorageKey('chat')) setStreamSteps(steps);
           },
           onCitations: (cits) => {
-            setStreamCitations(cits);
+            if (!ac.signal.aborted) setStreamCitations(cits);
           },
           onDelta: (chunk) => {
+            if (ac.signal.aborted) return;
             finalAssistantText += chunk;
             setStreamText((prev) => prev + chunk);
           },
@@ -571,7 +631,6 @@ function BookConversation({
           },
           onError: failed,
         },
-        ac.signal,
       );
 
       if (finalAssistantText && finalId) {
@@ -584,6 +643,7 @@ function BookConversation({
         }
       }
     } catch (err) {
+      if (ac.signal.aborted) return;
       if (
         err instanceof ApiError &&
         [
@@ -607,6 +667,7 @@ function BookConversation({
         failed(String((err as Error).message || err));
       }
     } finally {
+      releaseDraft?.();
       if (abortRef.current !== ac || ac.signal.aborted) return;
       reply.update({ partial: finalAssistantText });
       void reply
@@ -621,7 +682,7 @@ function BookConversation({
           ) {
             revision.current = latest.revision ?? revision.current;
             setCurrent(latest);
-            setTip(latest.activeTip);
+            if (!retry || finalId) setTip(latest.activeTip);
             setMessages(latest.messages);
           }
           return latest;
@@ -708,11 +769,11 @@ function BookConversation({
           type="button"
           aria-label="管理本书会话"
           title="会话列表"
-          className="grid size-9 place-items-center"
-          disabled={!ready || streaming || branches.saving || compressing || role.pending}
+          className="anx-session-list"
+          disabled={!ready || branches.saving || compressing || role.pending}
           onClick={() => setManaging(true)}
         >
-          <PanelLeft size={17} />
+          <MessagesSquare size={17} aria-hidden="true" />会话列表
         </button>
         <div className="anx-book-chat-choice">
           {!ready && history.isError ? (
@@ -725,7 +786,7 @@ function BookConversation({
                 aria-label="本书对话"
                 className="min-w-0 flex-1 appearance-none rounded-lg px-2 py-2 text-center text-sm font-semibold"
                 style={{ background: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
-                disabled={!ready || streaming || branches.saving || compressing || role.pending}
+                disabled={!ready || branches.saving || compressing || role.pending}
                 value={current?.id ?? ''}
                 onChange={(e) => switchChat(history.data?.sessions.find((s) => s.id === e.target.value))}
               >
@@ -830,7 +891,7 @@ function BookConversation({
           {displayedMessages.map((m, index) => (
             <ChatBubble
               key={JSON.stringify([sessionId, view.rowKey(m.id)])}
-              generating={streaming}
+              generating={streaming || !!background.live}
               book
               message={m}
               imagePreview={attachment.preview(sessionId, m.id)}
@@ -841,13 +902,15 @@ function BookConversation({
                   : (text) => setDraft([draft, text].filter(Boolean).join('\n'))
               }
               versions={branches.picker(m)}
+              memorySession={options.memoryEnabled ? sessionId : undefined}
               retryable={view.retry === m.id}
               extra={
                 m.id !== 'streaming' && (
                   <>
-                    {ready && !streaming && m === lastAnswer && (
+                    {ready && !streaming && m.memoryCount === undefined && m === lastAnswer && (
                       <UsedMemories sessionId={sessionId} messageId={m.id} book />
                     )}
+                    {background.status(m, handleSend, !ready || review || turnBusy || compressing || role.blocked || !!chatModel.issue || scopeIssue)}
                     <TurnResults
                       session={current}
                       message={m}
@@ -926,7 +989,7 @@ function BookConversation({
       </div>
 
       {composer.alternatives(!ready || streaming, clearTemporary)}
-      {view.status}
+      {!background.live && !background.unanswered && view.status}
       {scopeIssue && (
         <p role="alert" className="px-3 py-1 text-sm">
           {scope === 'library' ? '「全库检索」' : scope === 'general' ? '「自由对话」' : '原检索范围'}
@@ -975,6 +1038,8 @@ function BookConversation({
         }}
         sessionId={sessionId}
         permissions={permissions}
+        tip={tip}
+        revision={current?.revision}
         quote={quote}
         removeQuote={() => parts.update({ quote: undefined })}
         refs={refs}
@@ -989,9 +1054,9 @@ function BookConversation({
         imageBusy={turnBusy || compressing}
         bookTitle={bookTitle}
         association={<small>关联书籍 · 《{bookTitle}》</small>}
-        streaming={streaming}
+        streaming={streaming || !!background.liveHere}
         send={() => void handleSend()}
-        stop={requestId ? stopReply : undefined}
+        stop={(streaming ? requestId : background.liveHere && background.live?.canStop) ? stopReply : undefined}
         disabled={
           turnBusy ||
           review ||
@@ -1053,7 +1118,6 @@ function BookConversation({
           bookKey={bookKey}
           format={format}
           hasLocation={!!currentCfi}
-          conversation
           options={options}
           change={(next) => {
             if (next.webSearch !== options.webSearch || next.searchBook !== options.searchBook)

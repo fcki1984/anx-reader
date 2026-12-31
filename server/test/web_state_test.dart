@@ -75,6 +75,7 @@ void main() {
     expect(await send(), {'entries': {}, 'revision': 0, 'full': true});
     final firstReceipt = await save([
       edit(draft, '未发送'),
+      edit('chat-draft-model-v1."book"', '{"pinned":true}'),
       edit('ai-scene-off-v1.inline', '1'),
       edit('speech.volume', '0.3'),
       edit('epub-outline:["book","edition"]', '{"rows":[]}'),

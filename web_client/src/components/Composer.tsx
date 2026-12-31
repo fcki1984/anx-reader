@@ -5,7 +5,7 @@ import { ChatImage, AttachedImage } from './ChatImage';
 import { ChatReferences } from './ChatReferences';
 import { ChatAdd } from './ChatMenu';
 import { MessageInput } from './MessageInput';
-import { SuggestedMemory } from './SuggestedMemory';
+import { ChatMemory } from './MemoryPreview';
 import type { useToolPermissions } from './ToolPermissions';
 import './composer.css';
 
@@ -17,6 +17,8 @@ interface ComposerProps {
   stop?: () => Promise<void>;
   send: () => void;
   sessionId: string;
+  tip?: number;
+  revision?: number;
   permissions: ReturnType<typeof useToolPermissions>;
   quote?: string;
   removeQuote: () => void;
@@ -43,6 +45,8 @@ export function Composer({
   stop,
   send,
   sessionId,
+  tip,
+  revision,
   permissions,
   quote,
   removeQuote,
@@ -68,11 +72,11 @@ export function Composer({
   return (
     <div className="anx-composer">
       <div className="anx-composer-memory">
-        <SuggestedMemory
-          text={input.value}
-          options={permissions.options}
-          change={permissions.setOptions}
-          sessionId={sessionId}
+        <ChatMemory
+          sessionId={revision ? sessionId : ''}
+          tip={tip}
+          revision={revision}
+          permissions={permissions}
           disabled={referencesDisabled}
         />
       </div>
@@ -96,9 +100,10 @@ export function Composer({
               </div>
             ) : (
               <>
-                {bookTitle && (searching || selected.length > 0) && (
-                  <span className="max-w-40 shrink-0 truncate" title={bookTitle}>
-                    本书 · 《{bookTitle}》
+                {bookTitle && (
+                  <span className="anx-composer-book" title={bookTitle}>
+                    <BookOpen size={15} className="shrink-0" aria-hidden="true" />
+                    <strong className="truncate">本书《{bookTitle}》</strong>
                   </span>
                 )}
                 {selected.map((item) => (

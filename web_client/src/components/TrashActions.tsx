@@ -71,7 +71,7 @@ export function TrashActions({
           <li key={book.bookKey} className="py-1 [overflow-wrap:anywhere]">
             {book.title}{' '}
             <small className="opacity-70">
-              {book.author} · {book.format.toUpperCase()}
+              {book.author?.trim() && book.author + ' · '}{book.format.toUpperCase()}
             </small>
           </li>
         ))}

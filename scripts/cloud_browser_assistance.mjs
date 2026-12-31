@@ -175,7 +175,17 @@ try {
     return next;
   };
 
-  if (process.env.CHECK_SCENE_PERMISSIONS) {
+  if (process.env.CHECK_SEARCH_RETRY) {
+    const { checkSearchRetry } = await import('./cloud_browser_search_retry.mjs');
+    await checkSearchRetry({ page, read, api, headers, wait, snap, url });
+    assert.deepEqual(errors, []);
+    console.log('PASS no page errors, unexpected AI errors or external traffic');
+  } else if (process.env.CHECK_BACKGROUND_HUB) {
+    const { checkThoughtHub } = await import('./cloud_browser_background_reply.mjs');
+    await checkThoughtHub({ page, read, api, headers, address, wait, snap, url, freshReader });
+    assert.deepEqual(errors, []);
+    console.log('PASS no page errors, unexpected AI errors or external traffic');
+  } else if (process.env.CHECK_SCENE_PERMISSIONS) {
     const {checkScenePermissions} = await import('./cloud_browser_scene_permissions.mjs');
     await checkScenePermissions({page, tab, button, read, api, headers, wait, snap, width, url, freshReader});
     assert.deepEqual(errors, []);

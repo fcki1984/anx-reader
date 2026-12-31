@@ -1,3 +1,4 @@
+import { mockChatSubmission } from './mockChatSubmission';
 import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -30,6 +31,8 @@ const config = {
 } as CloudServicesConfig;
 const saved: AiSession = {
   id: 'previous',
+  serviceId: 'main',
+  model: 'chat',
   bookKey: 'book',
   title: '旧对话',
   updatedAtMs: 1,
@@ -81,7 +84,7 @@ async function chat(where: 'library' | 'reader', services = config, original = s
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(services);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 13, session: original });
-  const stream = vi.spyOn(api, 'streamAiChat').mockResolvedValue(undefined);
+  const stream = mockChatSubmission();
   const target = document.createElement('main');
   document.body.append(target);
   const root = createRoot(target);
@@ -190,7 +193,7 @@ for (const where of ['reader', 'library'] as const) {
       const request = view.stream.mock.calls[0][0];
       expect(request).toMatchObject({
         sessionId: 'previous',
-        revision: 13,
+        revision: 12,
         searchBook: true,
         searchNotes: false,
         webSearch: config.search!.baseUrl,
@@ -470,7 +473,7 @@ const defaults: CloudServicesConfig = {
 
 function controls(target: HTMLElement) {
   return {
-    memory: () => target.querySelector<HTMLSelectElement>('select[aria-label="自动记忆"]')!,
+    memory: () => target.querySelector<HTMLInputElement>('input[aria-label="记忆"]')!,
     allowBook: () => target.querySelector<HTMLInputElement>('input[aria-label="书内搜索"]')!,
     allowNotes: () => target.querySelector<HTMLInputElement>('input[aria-label="搜索笔记"]')!,
   };
@@ -528,7 +531,7 @@ for (const where of ['reader', 'library'] as const) {
       await act(async () => ui.allowBook().click());
       await selectBook(view.target, '渡口');
       await view.toggle();
-      await pick(ui.memory(), '本对话开启 · 跟随默认');
+      await act(async () => ui.memory().click());
       await act(async () => {
         if (where === 'library')
           view.target.querySelector<HTMLButtonElement>('[data-testid="ai-new-session-btn"]')!.click();
@@ -539,7 +542,7 @@ for (const where of ['reader', 'library'] as const) {
         }
       });
       expect(ui.allowBook().checked).toBe(false);
-      expect(ui.memory().value).toBe('');
+      expect(ui.memory().checked).toBe(false);
       expect(view.target.querySelector('.anx-composer-references')!.textContent).not.toContain('渡口');
       expect(view.target.querySelector<HTMLInputElement>('.anx-web-picker input')!.checked).toBe(false);
       expect(view.stream).not.toHaveBeenCalled();
@@ -553,7 +556,7 @@ for (const where of ['reader', 'library'] as const) {
     const ui = controls(view.target);
     try {
       await act(async () => ui.allowBook().click());
-      await pick(ui.memory(), '本对话开启 · 跟随默认');
+      await act(async () => ui.memory().click());
       await view.toggle();
       await view.submit();
       expect(view.stream).toHaveBeenCalledTimes(1);
@@ -564,7 +567,8 @@ for (const where of ['reader', 'library'] as const) {
         webAgent: '["child","review"]',
         webTarget: '["https://agent.invalid","responses"]',
         webSearch: defaults.search!.baseUrl,
-        memoryAgent: 'default',
+        memoryAgent: 'all',
+        memoryEnabled: true,
         memoryDefaultRoute: '["child","review","https://agent.invalid","responses"]',
         webDefault: true,
         bookDefault: true,

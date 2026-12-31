@@ -1,7 +1,10 @@
+import { sendTurn } from '../api/aiTurns';
+import { operationId } from '../api/readingOutbox';
+import { useChatTurns } from '../components/BackgroundReply';
 import { ChatMore } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
-import { PanelLeft } from 'lucide-react';
+import { MessagesSquare } from 'lucide-react';
 import { ChatModelPicker } from '../components/ChatModelPicker';
 import { useChatModel } from '../api/chatModel';
 import { ChatFontButtons, useChatDisplay } from '../components/ChatDisplay';
@@ -110,9 +113,9 @@ function Conversation() {
   async function stopReply() {
     const active = abortRef.current;
     try {
-      await api.stopReply(requestId);
+      await api.stopReply(streaming ? requestId : background.live!.requestId);
     } catch {
-      if (active && active === abortRef.current) setErrorMsg('未能确认停止，请检查连接和会话记录。');
+      if (active === abortRef.current) setErrorMsg('未能确认停止，请检查连接和会话记录。');
     }
   }
   const display = useChatDisplay();
@@ -134,6 +137,7 @@ function Conversation() {
   const sessionsQuery = useQuery({
     queryKey: ['aiSessions'],
     queryFn: () => api.listAiSessions({ archived: true }),
+    refetchOnMount: 'always',
     refetchInterval: (query) =>
       query.state.data?.sessions.some((s) => s.id === activeSessionId && s.replying) ? 2500 : false,
   });
@@ -156,7 +160,7 @@ function Conversation() {
     [sessions, activeSessionId],
   );
 
-  const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null));
+  const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null), activeSessionId ? null : selectedBookKey);
   const scope = chatModel.scope || activeSession?.scope || defaultScope;
   const scopeIssue = !SCOPE_OPTIONS.some((o) => o.id === scope);
   const range = { bookKey: selectedBookKey, scope };
@@ -233,16 +237,16 @@ function Conversation() {
       setChosen({ sessionId: before.id, tip, revision });
   });
   const roleId = role.id;
-  useEffect(() => {
-    setChosen(undefined);
-    setNotice('');
-  }, [activeSessionId]);
   React.useLayoutEffect(() => {
     if (lastSessionId.current === activeSessionId) return;
+    setChosen(undefined);
     lastSessionId.current = activeSessionId;
     const continuing = openingTurn.current === activeSessionId;
     openingTurn.current = null;
+    // The first stream can finish before its session URL commits. Keep
+    // that turn's notices when adopting its ID, clear them on a real switch.
     if (continuing) return;
+    setNotice('');
     reply.clear();
     setCompressing(false);
     setPreview(undefined);
@@ -255,7 +259,6 @@ function Conversation() {
     setStreamSteps(undefined);
     setErrorMsg(null);
     setOptions({});
-    chatModel.reset();
     role.reset();
   }, [activeSessionId]);
 
@@ -295,9 +298,10 @@ function Conversation() {
     reply.clear();
     setShowSessions(false);
     setOptions({});
-    chatModel.reset();
+    chatModel.startNew(selectedBookKey);
     role.reset();
     abortRef.current?.abort();
+    abortRef.current = null;
     setStreaming(false);
     setStreamText('');
     setStreamCitations([]);
@@ -317,6 +321,7 @@ function Conversation() {
     setRestoring(false);
     setOptions({});
     abortRef.current?.abort();
+    abortRef.current = null;
     setStreaming(false);
     setStreamText('');
     setStreamCitations([]);
@@ -339,12 +344,17 @@ function Conversation() {
       role: 'assistant',
       toolSteps: streamSteps,
       citations: streamCitations,
-      content: streamText || (streamSteps?.length ? '' : '正在生成回复…'),
+      content: streamText || (streamSteps?.length ? '' : requestId ? '正在生成回复…' : '正在发送…'),
       model: chatModel.model,
     },
     () => refresh(activeSessionId),
   );
-  const displayedMessages = view.rows;
+  const sourceId = searchParams.get('message');
+  const sourceBranch = searchParams.get('answer') || sourceId;
+  const onTarget = !sourceBranch || path.some(m => m.id === sourceBranch);
+  const background = useChatTurns(activeSession, path, streaming, !showSessions && onTarget,
+    sessionsQuery.isFetchedAfterMount && sessionsQuery.isSuccess && !sessionsQuery.isFetching && !view.waiting);
+  const displayedMessages = background.recovered ?? view.rows;
   // A finished stream keeps its temporary row while the saved transcript is read.
   const scroll = useChatScroll(
     activeSession?.id ?? '',
@@ -353,7 +363,8 @@ function Conversation() {
   );
   // A memory links to one question. Inspect a historical branch locally
   // without publishing a branch switch or replacing the reader's active tip.
-  const sourceId = searchParams.get('message');
+  // Several regenerated answers may share a question. Select its exact
+  // branch first so a different visible answer cannot be marked read.
   const handled = useRef<URLSearchParams | undefined>(undefined);
   useEffect(() => {
     if (
@@ -365,14 +376,16 @@ function Conversation() {
       handled.current === searchParams
     )
       return;
-    if (!displayedMessages.some((row) => row.id === sourceId)) {
+    setShowSessions(false);
+    if (!path.some((row) => row.id === sourceBranch)) {
       const leaf = activeSession.leaves
         ?.slice()
         .reverse()
-        .find((index) => visibleMessages(activeSession.messages, index).some((row) => row.id === sourceId));
+        .find((index) => visibleMessages(activeSession.messages, index).some((row) => row.id === sourceBranch));
       if (leaf !== undefined && leaf !== tip) {
+        setErrorMsg(null);
         setChosen({ sessionId: activeSession.id, tip: leaf, revision: activeSession.revision });
-        setNotice('正在查看记忆来源所在的历史分支。');
+        setNotice('正在查看对应消息所在的历史分支。');
         return;
       }
       setNotice('此会话中找不到原消息。');
@@ -382,9 +395,12 @@ function Conversation() {
     handled.current = searchParams;
     const next = new URLSearchParams(searchParams);
     next.delete('message');
+    next.delete('answer');
     setSearchParams(next, { replace: true });
   }, [
     sourceId,
+    sourceBranch,
+    path,
     activeSession,
     unavailable,
     sessionsQuery.isFetching,
@@ -398,11 +414,12 @@ function Conversation() {
   const branches = useChatBranches(
     activeSession,
     tip,
-    streaming || view.waiting || compressing || role.pending || upsertSessionMut.isPending,
+    streaming || !!background.live || view.waiting || compressing || role.pending || upsertSessionMut.isPending,
     (saved, index) => {
       setChosen({ sessionId: saved.id, tip: index, revision: saved.revision });
       reply.clear();
       resetPending();
+      setErrorMsg(null);
       assistance.reset();
       setOptions({});
       setNotice('');
@@ -410,7 +427,7 @@ function Conversation() {
     selectSession,
     setErrorMsg,
   );
-  const turnBusy = streaming || view.waiting || branches.saving;
+  const turnBusy = streaming || !!background.live || view.waiting || branches.saving;
   const lastAnswer = displayedMessages.filter((m) => m.role === 'assistant').at(-1);
   const parts = useChatParts(
     composer.slot,
@@ -530,6 +547,7 @@ function Conversation() {
 
     assistance.reset();
     setRequestId('');
+    const releaseDraft = resend ? undefined : composer.beginSubmission();
     if (!resend) attachment.sending(sid, userMsg.id);
     const requested = promptPath(path, userMsg, resend);
     reply.start(sid, requested, priorMessages);
@@ -556,63 +574,30 @@ function Conversation() {
       // follows again before saving this question, retaining explicit pins.
       tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
       if (typeof tools === 'string') {
-        setErrorMsg(tools);
+        if (!ac.signal.aborted) setErrorMsg(tools);
         return;
       }
       const checkpoint = resend ? undefined : preparedSummary(activeSession, tip);
-      if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
-      const turn =
-        retry && activeSession?.revision
-          ? { seq: activeSession.revision }
-          : await upsertSessionMut.mutateAsync({
-              id: sid,
-              data: {
-                ...(activeSession ?? {}),
-                id: sid,
-                title: sessionTitle,
-                bookKey: selectedBookKey || null,
-                scope,
-                roleId,
-                ...(checkpoint ? { contextSummary: checkpoint } : {}),
-                messages: nextMessages,
-                ...(resend ? { editMessageId: resend.source.id } : {}),
-                continueFrom: tip ?? (activeSession?.messages ?? []).length - 1,
-              },
-            });
-      if (!resend && parts.current()) {
-        committed = true;
-        refs.committed(sid);
-        parts.consumed();
-        clearSubmitted(sid, !ac.signal.aborted);
-      }
-      resend?.onSaved?.();
-      if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
-      reply.update({ revision: turn.seq });
-      ownTurn.current = { session: sid, question: retry ? resend?.source.id : userMsg.id };
-      if (!retry) setChosen(undefined);
-      if (checkpoint) {
-        consumePreparedSummary(sid, activeSession?.revision);
-        setNotice('已使用此分支的后台摘要，历史原文已保留。');
-      }
-      setOptions((prev) => ({
-        ...prev,
-        otherBooks: undefined,
-        memory: undefined,
-        additionalMemories: undefined,
-      }));
-      rememberAiTab(sid, selectedBookKey);
-      rememberChat(selectedBookKey, sid);
-      if (activeSessionId !== sid) {
-        chatModel.remember(sid);
-        openingTurn.current = sid;
-        setSearchParams({ session: sid });
-        if (!permissions.remember(sid)) throw new Error('问题已保存，会话工具权限已变化，请核对后继续。');
-      }
-
-      setStreamText('');
-      setStreamCitations([]);
-      await api.streamAiChat(
+      if (library !== libraryStorageKey('chat') || !parts.current()) return;
+      const sessionWrite = retry ? undefined : {
+        ...(activeSession ?? {}),
+        id: sid,
+        title: sessionTitle,
+        bookKey: selectedBookKey || null,
+        scope,
+        roleId,
+        ...(checkpoint ? { contextSummary: checkpoint } : {}),
+        messages: nextMessages,
+        ...(resend ? { editMessageId: resend.source.id } : {}),
+        continueFrom: tip ?? (activeSession?.messages ?? []).length - 1,
+      };
+      await sendTurn(queryClient, ac.signal,
         {
+          submissionId: operationId(),
+          sessionWrite,
+          submittedDraft: resend ? undefined : composer.submittedDraft,
+          initialTools: !activeSession?.revision ? permissions.initialSettings : undefined,
+          retryReadOnlyOf: resend?.retryReadOnlyOf,
           sessionId: sid,
           sessionTitle,
           bookKey: selectedBookKey || undefined,
@@ -620,11 +605,11 @@ function Conversation() {
           roleId,
           ...tools,
           ...chatModel.request,
-          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(id),
+          verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(activeSession?.revision ? id : undefined),
           ...assistance.startTurn(),
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
           fileSha256: bookMap.get(selectedBookKey)?.fileSha256,
-          revision: turn.seq,
+          revision: activeSession?.revision,
           messages: modelContext(requested, checkpoint ?? activeSession?.contextSummary),
           selectedText: resend ? undefined : quote?.text,
           selectedCfi: resend ? undefined : quote?.cfi,
@@ -637,6 +622,39 @@ function Conversation() {
             : nextMessages.map(({ id, role, content }) => ({ id, role, content })),
         },
         {
+          onAccepted: (turn) => {
+            releaseDraft?.();
+            if (!resend && parts.current()) {
+              committed = true;
+              refs.committed(sid);
+              parts.consumed();
+              clearSubmitted(sid, !ac.signal.aborted, turn.draftConsumed);
+            }
+            resend?.onSaved?.();
+            if (!activeSession?.revision) {
+              chatModel.remember(sid);
+              if (!permissions.remember(sid) && !ac.signal.aborted)
+                setErrorMsg('会话工具权限已变化，请核对后继续。');
+            }
+            if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
+            reply.update({ revision: turn.revision });
+            ownTurn.current = { session: sid, question: retry ? resend?.source.id : userMsg.id };
+            if (!retry) setChosen(undefined);
+            if (checkpoint) {
+              consumePreparedSummary(sid, activeSession?.revision);
+              setNotice('已使用此分支的后台摘要，历史原文已保留。');
+            }
+            setOptions((prev) => ({
+              ...prev,
+              otherBooks: undefined,
+            }));
+            rememberAiTab(sid, selectedBookKey);
+            rememberChat(selectedBookKey, sid);
+            if (activeSessionId !== sid) {
+              openingTurn.current = sid;
+              setSearchParams({ session: sid });
+            }
+          },
           onMemory: (added) => {
             if (ac.signal.aborted) return;
             setNotice((s) =>
@@ -674,7 +692,6 @@ function Conversation() {
             }
           },
         },
-        ac.signal,
       );
     } catch (err) {
       if ((err as Error).name !== 'AbortError' && !ac.signal.aborted) {
@@ -695,6 +712,7 @@ function Conversation() {
         failed(String((err as Error).message || err));
       }
     } finally {
+      releaseDraft?.();
       if (abortRef.current !== ac) {
         attachment.settled(userMsg.id);
         return;
@@ -793,7 +811,7 @@ function Conversation() {
             type="button"
             aria-label="会话列表"
             title="会话列表"
-            className="grid size-9 place-items-center rounded-lg"
+            className="anx-session-list"
             onClick={() => {
               const list = sidebar.current;
               if (list?.offsetWidth) {
@@ -805,7 +823,7 @@ function Conversation() {
               }
             }}
           >
-            <PanelLeft size={18} />
+            <MessagesSquare size={18} aria-hidden="true" />会话列表
           </button>
           <strong
             title={activeSession?.customTitle || activeSession?.title || '新对话'}
@@ -922,7 +940,7 @@ function Conversation() {
                   m.id === 'streaming' ? (
                     <ChatBubble
                       key={JSON.stringify([activeSessionId, m.id])}
-                      generating={streaming}
+                      generating={streaming || !!background.live}
                       message={m}
                       onJumpCitation={setPreview}
                     />
@@ -932,6 +950,7 @@ function Conversation() {
                       message={m}
                       imagePreview={attachment.preview(activeSessionId, m.id)}
                       versions={branches.picker(m)}
+                      memorySession={options.memoryEnabled ? activeSessionId : undefined}
                       retryable={view.retry === m.id}
                       actions={
                         <>
@@ -969,9 +988,10 @@ function Conversation() {
                       }
                       extra={
                         <>
-                          {!streaming && !unavailable && m === lastAnswer && (
+                          {!streaming && !unavailable && m.memoryCount === undefined && m === lastAnswer && (
                             <UsedMemories sessionId={activeSessionId} messageId={m.id} />
                           )}
+                          {background.status(m, handleSend, unavailable || staleBranch || turnBusy || compressing || role.blocked || !!chatModel.issue || scopeIssue)}
                           <TurnResults
                             session={activeSession}
                             message={m}
@@ -1008,7 +1028,7 @@ function Conversation() {
 
         <div className="anx-composer-dock">
           {composer.alternatives(streaming, resetPending)}
-          {view.status}
+          {!background.live && !background.unanswered && view.status}
           {scopeIssue && (
             <p role="alert" className="px-3 py-1 text-sm">
               {scope === 'current_chapter' ? '「本章」需要书内的阅读位置。' : '此处无法使用原检索范围。'}
@@ -1054,6 +1074,8 @@ function Conversation() {
             }}
             sessionId={activeSessionId}
             permissions={permissions}
+            tip={tip}
+            revision={activeSession?.revision}
             quote={quote?.text}
             removeQuote={() => parts.update({ quote: undefined })}
             refs={refs}
@@ -1086,7 +1108,6 @@ function Conversation() {
                       rememberAiTab('', nextKey);
                       setSelectedBookKey(nextKey);
                       setOptions({});
-                      chatModel.reset();
                       if (nextKey && scope === 'general') setScope('whole_book');
                       if (!nextKey && (scope === 'whole_book' || scope === 'notes')) {
                         setScope('general');
@@ -1109,9 +1130,9 @@ function Conversation() {
                 {activeSessionId && <small>如需换书，请新开对话。</small>}
               </>
             }
-            streaming={streaming}
+            streaming={streaming || !!background.liveHere}
             send={() => void handleSend()}
-            stop={requestId ? stopReply : undefined}
+            stop={(streaming ? requestId : background.liveHere && background.live?.canStop) ? stopReply : undefined}
             disabled={
               turnBusy ||
               role.blocked ||
@@ -1168,7 +1189,6 @@ function Conversation() {
               permissions={permissions}
               bookKey={selectedBookKey}
               library={scope === 'library'}
-              conversation
               options={options}
               change={(next) => {
                 if (next.webSearch !== options.webSearch || next.searchBook !== options.searchBook)

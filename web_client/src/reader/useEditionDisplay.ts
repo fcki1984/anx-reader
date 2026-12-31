@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useReducer } from 'react';
+import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from '../api/client';
 import { cloudState } from '../api/cloudState';
 import { onReaderStateChange } from './readerState';
 import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import type { CloudBook } from '../api/types';
+import type { ComicRotation } from './comicImage';
 
-type Display = { fit?: string; zoom?: number; light?: boolean };
+type Display = { fit?: string; zoom?: number; light?: boolean; rotation?: ComicRotation };
 
 // Only the fields absent from native book preferences live here. An edition
 // change must never revive the previous original's fit, zoom or background.
@@ -18,17 +19,18 @@ export function useEditionDisplay(kind: 'comic' | 'pdf', book: CloudBook) {
   useEffect(() => onReaderStateChange((keys) => {
     if (keys.includes(key)) redraw();
   }), [key]);
-  const read = useCallback((): Display => {
-    const raw = key && cloudState.getItem(key);
+  const read = useCallback((raw: string | null): Display => {
     if (!raw) return {};
     try {
       const value = JSON.parse(raw);
       if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-      const { fit, zoom, light } = value;
+      const { fit, zoom, light, rotation } = value;
       return kind === 'comic'
         ? {
             ...(['contain', 'width', 'height'].includes(fit) && { fit }),
             ...(typeof light === 'boolean' && { light }),
+            ...(rotation && [0, 1, 2, 3].includes(rotation.all) &&
+              rotation.pages && typeof rotation.pages === 'object' && !Array.isArray(rotation.pages) && { rotation }),
           }
         : {
             ...(['fit-width', 'fit-page', 'manual'].includes(fit) && { fit }),
@@ -37,12 +39,17 @@ export function useEditionDisplay(kind: 'comic' | 'pdf', book: CloudBook) {
     } catch {
       return {};
     }
-  }, [key, kind]);
+  }, [kind]);
+  const raw = key && cloudState.getItem(key);
+  const display = useMemo(() => read(raw), [read, raw]);
   const save = useCallback((patch: Display | null) => {
     if (!key || !cloudAvailable() || epoch !== connectionEpoch()) return;
-    if (patch) cloudState.setItem(key, JSON.stringify({ ...read(), ...patch }));
+    const current = read(cloudState.getItem(key));
+    // Resetting reading preferences must not discard individual page repairs.
+    if (patch) cloudState.setItem(key, JSON.stringify({ ...current, ...patch }));
+    else if (current.rotation) cloudState.setItem(key, JSON.stringify({ rotation: current.rotation }));
     else cloudState.removeItem(key);
     redraw();
   }, [key, read, epoch]);
-  return [read(), save] as const;
+  return [display, save] as const;
 }

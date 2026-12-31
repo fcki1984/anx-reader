@@ -1,15 +1,17 @@
 import { forgetChatParts } from './chatDraftParts';
 import { enabledSkills } from './skillSelection';
 import { requireScene, stopOnSceneDisabled } from './scenePermissions';
-import { localMemory, memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
+import { memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
 import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
 import { branchOf } from './threads';
-import { readingOutbox } from './readingOutbox';
+import { readingOutbox, readingTab } from './readingOutbox';
 import { readingState } from './readingState';
 import { cloudAvailable, connectionEpoch, reportConnectionLoss, visitSignal } from './cloudConnection';
 import { cloudState, isCloudBound } from './cloudState';
 import type {
   AiCitation,
+  AiAccepted,
+  AiTurn,
   AiTestDraft,
   ToolReceipt,
   AiSession,
@@ -761,6 +763,12 @@ export const api = {
     });
   },
 
+  listAiTurns: (filter?: Record<string, string>) =>
+    requestJson<{ turns: AiTurn[] }>('/api/ai/turns' + (filter ? '?' + new URLSearchParams(filter) : '')),
+  readAiTurn: (submissionId: string, seq: number) =>
+    requestJson<{ ok: boolean }>('/api/ai/turns/read', {
+      method: 'POST', body: JSON.stringify({ submissionId, seq }),
+    }),
   stopReply: (requestId: string) =>
     requestJson<{ ok: boolean }>('/api/ai/chat/stop', {
       method: 'POST',
@@ -768,6 +776,12 @@ export const api = {
     }),
   streamAiChat: async (
     payload: {
+      submissionId?: string;
+      sessionWrite?: Partial<AiSession>;
+      submittedDraft?: { key: string; previous: string };
+      initialTools?: string;
+      thoughtWrite?: Record<string, unknown>;
+      retryReadOnlyOf?: string;
       verifyTools?: (sessionId?: string) => boolean;
       sessionId?: string;
       sessionTitle?: string;
@@ -793,7 +807,7 @@ export const api = {
       webAgent?: string;
       webTarget?: string;
       grants?: string[];
-      additionalMemories?: { id: string; text: string }[];
+      memoryEnabled?: boolean;
       utcOffsetMinutes?: number;
       currentCfi?: string;
       fileSha256?: string | null;
@@ -803,7 +817,6 @@ export const api = {
       webTrail?: string;
       memoryAgent?: string;
       memoryEffort?: string;
-      memory?: { id: string; text: string };
       revision?: number;
       chatTarget?: string;
       providerId?: string;
@@ -820,10 +833,13 @@ export const api = {
       onTrim?: (removed: number) => void;
       onToolSteps?: (steps: ToolReceipt[]) => void;
       onStarted?: (requestId: string) => void;
+      onDispatch?: () => void;
+      onAccepted?: (receipt: AiAccepted) => void;
       onCitations?: (citations: AiCitation[]) => void;
       onDelta?: (chunk: string) => void;
       onDone?: (data: {
         thoughtReply?: CloudNote;
+        memoryCount?: number;
         revision?: number;
         messageId?: string;
         suggestions?: string[];
@@ -843,16 +859,13 @@ export const api = {
     await cloudState.flush();
     if (signal?.aborted || !currentVisit()) throw new DOMException('已取消', 'AbortError');
     requireScene(scene);
-    const compression = payload.sessionId && payload.revision && !payload.thought
+    const compression = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought
       ? compressionTurn(payload.sessionId, {providerId:payload.providerId, model:payload.model, followDefault: payload.compressionDefault},
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
       : undefined;
-    const attached = payload.memory ? [payload.memory, ...(payload.additionalMemories ?? [])] : [];
-    if (attached.some(m => localMemory(m.id).paused))
-      throw new Error('所选记忆已暂停，请重新选择。');
     const { memoryAgent, memoryEffort, memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
-    const capture = payload.sessionId && payload.revision && !payload.thought &&
-      !payload.sendImage && !payload.pdfImagePage && !payload.memory && !payload.retryMessageId && !payload.selectedText
+    const capture = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought &&
+      !payload.sendImage && !payload.pdfImagePage && !payload.retryMessageId && !payload.selectedText
       ? memoryRequest(memoryAgent, memoryEffort, memoryDefaultRoute) : {};
     const customSkills = payload.useSkills ? Object.fromEntries(
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
@@ -863,6 +876,7 @@ export const api = {
       payload.searchNotes || payload.webSearch || payload.otherBooks?.length;
     if ((toolsRequested || verifyTools) && !verifyTools?.(payload.sessionId))
       throw new Error('对话设置或工具权限已变化，本次未请求模型。请核对后重新发送。');
+    handlers.onDispatch?.();
     const res = await libraryFetch('/api/ai/chat/stream', {
       method: 'POST',
       credentials: 'include',
@@ -870,11 +884,12 @@ export const api = {
         'Content-Type': 'application/json',
         'X-Anx-Client': 'web',
         ...libraryHeaders(),
+        'X-Anx-Tab': readingTab,
       },
       // The service reconstructs committed history from the exact revision.
       // Avoid uploading a whole transcript and a second copy of this image.
       body: JSON.stringify(
-        payload.revision
+        payload.revision || payload.sessionWrite
           ? { ...request, ...capture, recall:compression?.recall, customSkills, persistMessages: undefined, messages: payload.messages.slice(-1) }
           : { ...request, customSkills },
       ),
@@ -890,7 +905,9 @@ export const api = {
       } catch {
         // ignore
       }
-      handlers.onError?.(message);
+      // A proxy can lose the response after acceptance. The caller checks
+      // the original submission ID before reporting an ambiguous failure.
+      if (!payload.submissionId || res.status < 500) handlers.onError?.(message);
       throw new ApiError(res.status, code, message);
     }
     const reader = res.body?.getReader();
@@ -930,6 +947,7 @@ export const api = {
                 });
               });
               void reader.closed.then(remove, remove);
+              handlers.onAccepted?.(parsed as unknown as AiAccepted);
               handlers.onStarted?.(id);
             } else if (currentEvent === 'memory') {
               if (currentVisit() && payload.sessionId) reportMemory(payload.sessionId, parsed);
@@ -945,10 +963,11 @@ export const api = {
             } else if (currentEvent === 'done' || currentEvent === 'stopped') {
               if (currentEvent === 'done' && !signal?.aborted && currentVisit()) compression?.done(parsed);
               if (!signal?.aborted && !payload.thought && currentVisit() && payload.sessionId)
-                recordLastUse(payload.sessionId, attached.map(m => m.id),
+                recordLastUse(payload.sessionId, [],
                   typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
                   typeof parsed.revision === 'number' ? parsed.revision : undefined, payload);
               handlers.onDone?.({
+                memoryCount: typeof parsed.memoryCount === 'number' ? parsed.memoryCount : undefined,
                 ...(payload.thought && parsed.thoughtReply && typeof parsed.thoughtReply === 'object'
                   ? { thoughtReply: parsed.thoughtReply as CloudNote }
                   : {}),

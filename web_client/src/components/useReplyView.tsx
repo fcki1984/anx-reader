@@ -19,6 +19,7 @@ type Pending = {
   previous?: Set<string>;
   revision?: number;
   final?: {
+    memoryCount?: number;
     messageId?: string;
     text: string;
     revision?: number;
@@ -133,6 +134,7 @@ export function useReplyView() {
       content: final?.text || pending?.partial || (final?.interruption ? '' : stream.content),
       citations: final?.citations?.length ? final.citations : stream.citations,
       model: final?.model ?? stream.model,
+      memoryCount: final?.memoryCount ?? stream.memoryCount,
       interruption: final?.interruption,
     };
     const last = path.at(-1);

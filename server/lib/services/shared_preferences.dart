@@ -52,6 +52,7 @@ class SharedPreferences {
     },
     'shelf': {
       'webShelfHome',
+      'webShelfGridDescription',
       'bookCoverWidth',
       'bottomNavigatorShowStatistics',
       'bottomNavigatorShowAI',

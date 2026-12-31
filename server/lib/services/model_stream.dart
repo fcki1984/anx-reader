@@ -2,13 +2,28 @@ part of 'model_transport.dart';
 
 const _incomplete = FormatException('Incomplete model reply');
 
+void _checkContextLimit(Object? value) {
+  if (value is! Map) return;
+  final response = value['response'];
+  final error = value['error'] ??
+      (response is Map ? response['error'] : null) ??
+      (value['type'] == 'error' ? value : null);
+  if (error is Map && error['code'] == 'context_length_exceeded') {
+    throw const ModelInputTooLarge();
+  }
+}
+
 /// An error can be sent in a successful HTTP response, including after a
 /// syntactically complete function call. Never dispatch that call.
 void _checkModelReply(Json obj) {
+  _checkContextLimit(obj);
   final response = obj['response'];
   final delta = obj['delta'];
   final reason =
       obj['stop_reason'] ?? (delta is Map ? delta['stop_reason'] : null);
+  if (reason == 'model_context_window_exceeded') {
+    throw const ModelInputTooLarge();
+  }
   final finish = (obj['choices'] as List?)?.firstOrNull?['finish_reason'];
   final gemini = (obj['candidates'] as List?)?.firstOrNull?['finishReason'];
   if (obj['error'] != null ||
@@ -24,7 +39,7 @@ void _checkModelReply(Json obj) {
               obj['type'] == 'response.completed' &&
                   response['status'] != null &&
                   response['status'] != 'completed') ||
-      const ['max_tokens', 'model_context_window_exceeded'].contains(reason) ||
+      reason == 'max_tokens' ||
       const ['length', 'content_filter'].contains(finish) ||
       gemini != null && gemini != 'STOP') {
     throw _incomplete;

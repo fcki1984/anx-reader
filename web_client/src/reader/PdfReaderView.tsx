@@ -1,3 +1,5 @@
+import { openTurn } from '../api/aiTurns';
+import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
 import { useThoughtActions } from './useThoughtActions';
@@ -33,7 +35,7 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { glyphs, PdfOcrSelection } from './PdfOcrSelection';
 import { PdfTtsControl } from './PdfTtsControl';
 import { PdfRegionThumbnail } from './PdfRegionThumbnail';
-import { endpoint, pdfText, locateQuote, rotateBox, type PdfSpeechRange } from './pdfText';
+import { endpoint, selectPdfWord, pdfText, locateQuote, rotateBox, type PdfSpeechRange } from './pdfText';
 import { PdfOcr, usePdfCorrections, type OcrPage } from './PdfOcr';
 import { scanPdf, emptySearch, pdfMatches, pdfPageLayers, readPdfPage, wholeOcr } from './pdfSearch';
 import { formatPages, useOcrBatch } from './pdfOcrBatch';
@@ -582,6 +584,7 @@ export function PdfPageCanvas({
   }, [pageText, pageNumber, pageTextNotes, highlightedCfi, searchHighlightQuery, speech, preview, focusedMatch, layers, pendingOcr, nativeSelection, rotation]);
 
   const selectionStart = useRef<number | undefined>(undefined);
+  const touchStart = useRef<React.Touch | undefined>(undefined);
   const beginSelection = (event: React.MouseEvent | React.TouchEvent) => {
     const textLayer = textLayerRef.current;
     selectionStart.current = nativeSelection && event.isTrusted && textLayer?.contains(event.target as Node) &&
@@ -689,11 +692,31 @@ export function PdfPageCanvas({
         ref={wrapperRef}
         data-pdf-page={pageNumber}
         onMouseDown={beginSelection}
-        onMouseUp={(e) => handleMouseUp(e.isTrusted && e.button === 0 ? selectionStart.current : undefined)}
-        onTouchStart={beginSelection}
+        onMouseUp={(e) => {
+          // Do not reopen an existing range on a context click, or turn a
+          // browser word/paragraph selection into an automatic action.
+          if (e.button === 0 && e.detail < 2) handleMouseUp(e.isTrusted ? selectionStart.current : undefined);
+        }}
+        onTouchStart={(e) => {
+          beginSelection(e);
+          touchStart.current = e.touches[0];
+        }}
+        onTouchMove={(e) => {
+          const start = touchStart.current;
+          const point = e.touches[0];
+          if (start && (e.touches.length !== 1 ||
+              Math.hypot(start.clientX - point.clientX, start.clientY - point.clientY) > 8))
+            touchStart.current = undefined;
+        }}
         onTouchCancel={() => { selectionStart.current = undefined; }}
         onTouchEnd={(e) => {
           const gesture = e.isTrusted && !e.touches.length ? selectionStart.current : undefined;
+          if (gesture === undefined) return;
+          const start = touchStart.current;
+          if (start && e.timeStamp - gesture >= 450) {
+            if (e.cancelable) e.preventDefault();
+            selectPdfWord(e.target, start.clientX, start.clientY);
+          }
           window.setTimeout(() => {
             if (gesture === selectionStart.current) handleMouseUp(gesture);
           }, 120);
@@ -1661,7 +1684,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     },
     ocr: panelTool('ocr'),
     display: panelTool('display'),
-    ai: panelTool('ai'),
+    ai: () => replyAlert && sidePanel !== 'ai' ? openTurn(replyAlert) : panelTool('ai')(),
     toc: panelTool('toc'),
     thumbs: panelTool('thumbs'),
     search: panelTool('search'),
@@ -1669,7 +1692,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   };
   const alert = useReadingAlert();
   const plan = pdfToolbarPlan(viewportSize.width, !!(back.length || forward.length), !!alert.problem);
-  const toolbar = { plan, actions: tools, prefs, region: regionMode, speech: showTts, panel: sidePanel };
+  const { alert: replyAlert, focus: replyFocus } = useReaderTurns(bookKey, sidePanel, notes,
+    () => { setAiQuote(null); setSidePanel('ai'); },
+    note => {
+      setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
+      setSidePanel('thought');
+    });
+  const toolbar = { plan, replyAlert, actions: tools, prefs, region: regionMode, speech: showTts, panel: sidePanel };
   const bookMenu = useReaderBookMenu(
     numPages ? { ...book, lastReadPosition: encodePdfPageCfi(currentPage), readingPercentage: currentPage / numPages } : book,
     allowCopy && pdfDoc && outline
@@ -1731,7 +1760,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     if (textSelection || window.getSelection()?.isCollapsed === false) return closeSelection();
     if (!bookMenu.dismiss && !alert.open && !document.querySelector('dialog[open]')) stepPage(delta);
   };
-  usePdfWheel(viewportRef, showArrows && !textSelection && !bookMenu.dismiss && !alert.open && !external && !shareQuote, stepPage);
+  usePdfWheel(viewportRef, showArrows && !textSelection && !bookMenu.dismiss && !alert.open && !external && !shareQuote, spread, stepPage);
   const pageWidthForLayout =
     prefs.layout === 'double' && visiblePages.length > 1
       ? Math.floor((viewportSize.width - 48) / 2) + 32
@@ -2125,6 +2154,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
           >
             {sidePanel === 'ai' ? (
               <InBookAiPanel
+                focusTurn={replyFocus}
                 capturePage={allowCopy && pdfDoc
                   ? (signal) => capturePdfPage(pdfDoc, currentPage, prefs.rotation, signal)
                   : undefined}
@@ -2164,6 +2194,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                 version={draftVersion(book)}
                 fileSha256={fileSha256}
                 initialReplyTo={thoughtAnchor.replyTo}
+                focusThought={replyFocus?.thoughtId}
                 anchorCfi={thoughtAnchor.cfi}
                 anchorQuote={thoughtAnchor.quote}
                 chapterTitle={thoughtAnchor.chapter}

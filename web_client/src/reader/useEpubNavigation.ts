@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { type FoliateBridge, type EpubPointer } from './foliateBridge';
 import { useReaderChrome } from './readerChrome';
 import { pageWheel, pageStrip, type PageWheel } from './pageGestures';
@@ -37,6 +37,7 @@ export function useEpubNavigation(options: {
   reference?: boolean;
   dismiss?: () => void;
   dismissSelection?: () => void;
+  activeSelection?: RefObject<(() => void) | null>;
 }) {
   const { bridge, swap, locked, reference } = options;
   const chrome = useReaderChrome({ blocked: locked, label: reference ? '参考' : '' });
@@ -47,6 +48,19 @@ export function useEpubNavigation(options: {
   const [word, setWord] = useState(false);
   const ui = useRef({ ...options, chrome, rtl, word });
   ui.current = { ...options, chrome, rtl, word };
+  // Share only the dismissal callback. Each pane keeps its own text,
+  // annotation destination, history and wheel navigation.
+  const { activeSelection, dismissSelection } = options;
+  const hasSelection = !!dismissSelection;
+  useLayoutEffect(() => {
+    if (!activeSelection || !hasSelection) return;
+    activeSelection.current?.();
+    const dismiss = () => ui.current.dismissSelection?.();
+    activeSelection.current = dismiss;
+    return () => {
+      if (activeSelection.current === dismiss) activeSelection.current = null;
+    };
+  }, [activeSelection, hasSelection]);
   const clearWord = useCallback(() => {
     setWord(false);
     void bridge.current?.clearSelection().catch(() => {});
@@ -90,6 +104,7 @@ export function useEpubNavigation(options: {
     if (current.blocked || document.querySelector('dialog[open]')) return;
     if (current.word) return clearWord();
     if (current.dismissSelection) return current.dismissSelection();
+    if (current.activeSelection?.current) return current.activeSelection.current();
     if (current.dismiss) return current.dismiss();
     const edge = position && epubEdge(position);
     if (edge) turn((edge.side === 'left') !== current.rtl ? 'prev' : 'next');

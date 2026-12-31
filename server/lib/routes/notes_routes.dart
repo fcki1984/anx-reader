@@ -74,7 +74,8 @@ class NotesRoutes {
   // The mutation and its receipt must survive a lost HTTP response together.
   // Never retain an extra copy of a reader's text in the receipt.
   Future<(int?, CloudNoteRow)> _write(Request req, Map<String, dynamic> body,
-      String noteKey, (int?, CloudNoteRow) Function(CloudNoteRow?) apply) {
+      String noteKey, (int?, CloudNoteRow) Function(CloudNoteRow?) apply,
+      {void Function(CloudNoteRow)? onSavedInTxn}) {
     final id = req.headers['x-anx-operation'];
     final hash = sha256
         .convert(utf8.encode(jsonEncode(
@@ -111,6 +112,7 @@ class NotesRoutes {
         db.db.execute(
             'INSERT INTO web_note_receipts VALUES(?,?,?)', [id, hash, noteKey]);
       }
+      onSavedInTxn?.call(result.$2);
       return result;
     });
   }
@@ -125,17 +127,35 @@ class NotesRoutes {
     return jsonOk(saved.toApiJson(), status: seq == null ? 200 : 201);
   }
 
+  Future<CloudNoteRow> saveAiQuestion(Request req, String bookKey,
+      Map<String,dynamic> body, String operation, void Function(CloudNoteRow) onSavedInTxn) async {
+    if (body['type'] != 'thought' || body['isAi'] == true || body['noteKey'] != null ||
+        body['clientThoughtId'] is! String ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(body['clientThoughtId'])) {
+      throw const NoteWriteConflict();
+    }
+    final (seq, saved) = await _insert(
+        req.change(headers: {'x-anx-operation':operation}), bookKey, body,
+        onSavedInTxn:onSavedInTxn);
+    if (seq == null) throw const NoteWriteConflict();
+    return saved;
+  }
+
   Future<CloudNoteRow> saveAiAnswer(
       Request req, CloudNoteRow parent, String text,
       {String? fileSha256,
       required List<Map<String, dynamic>> steps,
       required bool Function() authorized,
+      void Function(CloudNoteRow)? onSavedInTxn,
+      Set<String> previousReplies = const {},
+      int? memoryCount,
       String? interruption}) async {
     final note = parent.record;
     final receipts = messageToolReceipts(const {'type': 'ai'}, steps,
         allowLegacy: false);
     final details = {
       if (receipts.isNotEmpty) 'toolSteps': receipts,
+      if (memoryCount != null) 'memoryCount': memoryCount,
       if (interruption != null) 'interruption': interruption,
     };
     final (_, saved) = await _insert(
@@ -153,6 +173,8 @@ class NotesRoutes {
           'color': note.color,
         },
         expectedParent: parent,
+        onSavedInTxn:onSavedInTxn,
+        previousReplies: previousReplies,
         authorized: authorized,
         aiReply: details.isEmpty ? null : details);
     return saved;
@@ -161,6 +183,8 @@ class NotesRoutes {
   Future<(int?, CloudNoteRow)> _insert(
       Request req, String bookKey, Map<String, dynamic> body,
       {CloudNoteRow? expectedParent,
+      Set<String> previousReplies = const {},
+      void Function(CloudNoteRow)? onSavedInTxn,
       bool Function()? authorized,
       Map<String, dynamic>? aiReply}) async {
     final principal = requirePrincipal(req);
@@ -218,7 +242,8 @@ class NotesRoutes {
                     db.listNotes(bookKey: bookKey).any((n) =>
                         n.record.cfi == cfi &&
                         n.record.replyTo == replyTo &&
-                        n.record.isAiThought)))) {
+                        n.record.isAiThought &&
+                        !previousReplies.contains(n.record.noteKey))))) {
           throw const NoteWriteConflict();
         }
       }
@@ -276,7 +301,7 @@ class NotesRoutes {
         aiReply: aiReply,
       );
       return (newSeq, db.getNote(noteKey)!);
-    });
+    }, onSavedInTxn:onSavedInTxn);
 
     if (seq == null) return (null, saved);
     eventBus.publish(

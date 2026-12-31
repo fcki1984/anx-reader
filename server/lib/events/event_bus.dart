@@ -90,6 +90,16 @@ class CloudEventBus {
     }
   }
 
+  // Status changes such as retrying, failing or marking a reply as read
+  // have no chat revision of their own. Notify sibling tabs without
+  // advancing the sync cursor or sending titles, questions or locators.
+  void publishTurns({bool readOnly=false}) {
+    final payload = readOnly ? 'read' : 'changed';
+    for (final client in _clients.keys.toList()) {
+      if (!client.isClosed) client.add('event: ai-turns\ndata: $payload\n\n');
+    }
+  }
+
   void publish(CloudSyncEvent event) {
     if (_clients.isEmpty) return;
     final frame = event.toSseFrame();

@@ -1,3 +1,6 @@
+import { ReplyBadge } from '../components/BackgroundReply';
+import { openTurn } from '../api/aiTurns';
+import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
 import { useBookExercises } from '../reader/BookScriptSetting';
@@ -344,6 +347,7 @@ function EpubReaderView({
   const ttsBack = useRef<() => void>(null);
   const narrating = useRef(false);
   const referenceBack = useRef<() => void>(null);
+  const activeSelection = useRef<(() => void) | null>(null);
   const [footnote, setFootnote] = useState(false);
   const notesQuery = useQuery({
     queryKey: ['bookNotes', bookKey],
@@ -417,6 +421,7 @@ function EpubReaderView({
     swap: styleCfg.swapPageTurnArea,
     locked: !!(!pageReady || showTranslateMenu || bookMenu.dismiss || requestedPanel !== 'none' || choosingReference || showGlossary),
     blocked: !pageReady || blocked.current || footnote,
+    activeSelection,
     dismissSelection: selection ? closeSelection : undefined,
     dismiss: showTranslateMenu ? () => setShowTranslateMenu(false) : undefined,
   });
@@ -874,6 +879,12 @@ function EpubReaderView({
     exit.leave();
   };
   const traverse = (direction: 'back' | 'forward') => void bridgeRef.current?.call(direction);
+  const { alert: replyAlert, focus: replyFocus } = useReaderTurns(bookKey, sidePanel, notes,
+    () => { setAiQuote(null); setSidePanel('ai'); },
+    note => {
+      setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
+      setSidePanel('thought');
+    });
   const compare = () => setChoosingReference(true);
   const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
   const tools = {
@@ -888,6 +899,7 @@ function EpubReaderView({
     },
     search: () => togglePanel('search'),
     ai: () => {
+      if (replyAlert && sidePanel !== 'ai') return openTurn(replyAlert);
       setAiQuote(null);
       togglePanel('ai');
     },
@@ -1124,7 +1136,7 @@ function EpubReaderView({
                   type="button"
                   data-testid="epub-ai-btn"
                   onClick={tools.ai}
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                  className="relative flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
                   style={{
                     color: sidePanel === 'ai' ? 'var(--anx-primary)' : undefined,
                     backgroundColor: sidePanel === 'ai' ? 'var(--anx-primary-container)' : undefined,
@@ -1132,6 +1144,7 @@ function EpubReaderView({
                   title="书内 AI 对话"
                 >
                   <Sparkles size={19} />
+                  <ReplyBadge turn={replyAlert} />
                 </button>
                 <button
                   type="button"
@@ -1348,6 +1361,7 @@ function EpubReaderView({
           cfg={readerStyleCfg}
           fontUrl={fontUrl}
           backRef={referenceBack}
+          activeSelection={activeSelection}
           onActivity={recordActivity}
           onBack={closeLayer}
           onChange={() => setChoosingReference(true)}
@@ -1391,6 +1405,7 @@ function EpubReaderView({
               version={draftVersion(book)}
               fileSha256={fileSha256}
               initialReplyTo={thoughtAnchor.replyTo}
+              focusThought={replyFocus?.thoughtId}
               anchorCfi={thoughtAnchor.cfi}
               anchorQuote={thoughtAnchor.quote}
               chapterTitle={thoughtAnchor.chapter}
@@ -1589,6 +1604,7 @@ function EpubReaderView({
 
           {sidePanel === 'ai' && book && (
             <InBookAiPanel
+              focusTurn={replyFocus}
               capturePage={() => captureReadingPage(iframeRef.current)}
               format={book.format}
               fileSha256={book.fileSha256}

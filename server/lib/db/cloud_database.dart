@@ -84,6 +84,7 @@ class CloudNoteRow {
           const {'type': 'ai'}, data['toolSteps'], allowLegacy: false);
       return {
         if (steps.isNotEmpty) 'toolSteps': steps,
+        if (data['memoryCount'] is int) 'memoryCount': data['memoryCount'],
         if (const {'stopped', 'interrupted'}.contains(data['interruption']))
           'interruption': data['interruption'],
       };
@@ -348,6 +349,8 @@ class CloudDatabase {
   int get webRevision => int.tryParse(getMeta('web_revision')) ?? 0;
 
   void forgetWebSessionInTxn(String sessionId) {
+    db.execute('DELETE FROM ai_turns WHERE session_id=?', [sessionId]);
+    db.execute('DELETE FROM web_sent_drafts WHERE session_id=?', [sessionId]);
     db.execute('DELETE FROM web_state WHERE session_id=?', [sessionId]);
     if (db.updatedRows == 0) return;
     final next = webRevision + 1;
@@ -967,6 +970,11 @@ class CloudDatabase {
       },
     );
 
+    if (finalRec.isDeleted ||
+        existingRows.isNotEmpty &&
+            finalRec.readerNoteHlc.encode() != existingRows.first['reader_note_hlc']) {
+      db.execute('DELETE FROM ai_turns WHERE note_key=?', [finalRec.noteKey]);
+    }
     final versionsJson = finalRec.versions == null
         ? null
         : jsonEncode(finalRec.versions!.toJson(includeSources: false));
@@ -2084,7 +2092,7 @@ class CloudDatabase {
         final data = ConversationCodec.forClient(original);
         conversations.add({
           for (final e in data.entries)
-            if (!{'contextSummary', '_webMeta', 'skillId', 'scope'}
+            if (!{'contextSummary', '_webMeta', '_memoryAnchors', 'skillId', 'scope'}
                 .contains(e.key))
               e.key: e.value
         });
@@ -2150,7 +2158,7 @@ class CloudDatabase {
     final keepIds = <String>{};
     for (final raw in conversations) {
       if (raw is! Map) continue;
-      var map = Document.from(raw);
+      var map = Document.from(raw)..remove('_memoryAnchors');
       final id = map['id']?.toString() ?? '';
       if (id.isEmpty || tombstones.containsKey(id)) continue;
       if (map['updatedAt'] is! int || map['messages'] is! List)

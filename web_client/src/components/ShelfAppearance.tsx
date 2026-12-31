@@ -74,7 +74,8 @@ export function ShelfAppearance() {
             ['bookshelfListView', '列表书架', false],
             ['showBookTitleOnDefaultCover', '默认封面显示书名', true],
             ['showAuthorOnDefaultCover', '默认封面显示作者', true],
-            ['useOriginalCoverRatio', '完整显示封面原图', false],
+            ['useOriginalCoverRatio', '完整显示封面原图', true],
+            ['webShelfGridDescription', '网格显示两行简介', false],
           ] as const
         ).map(([field, label, initial]) => (
           <label key={field} className="flex min-h-10 items-center gap-2">

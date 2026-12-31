@@ -139,7 +139,7 @@ function ProposalReview({
       receipt = items && items.length > 1 ? mergeReceipt(items, {
         source:'会话合并', session:sessionId, paused:items.some(i=>localMemory(i.id).paused),
       }) : undefined;
-      if (receipt) {
+      if (next === 'applied') {
         await cloudState.flush();
         if (scope !== settingsKey()) return;
       }
@@ -176,7 +176,7 @@ function ProposalReview({
       if (receipt) rejectedMerge(receipt, err);
       setError(
         err instanceof Error && err.message.includes('撤回记录') ? err.message :
-        err instanceof ApiError && err.code === 'proposal_busy' ? err.message :
+        err instanceof ApiError && ['proposal_busy', 'proposal_permission_changed'].includes(err.code) ? err.message :
         err instanceof ApiError && err.status === 409
           ? '提议或原内容已变化，请刷新后核对。'
           : '未能确认结果，请刷新后核对。',

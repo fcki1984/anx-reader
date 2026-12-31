@@ -19,7 +19,7 @@
 
 .anx-book-chat-heading {
   --control: 44px;
-  grid-template-columns: var(--control) minmax(0, 1fr) repeat(5, var(--control));
+  grid-template-columns: auto minmax(0, 1fr) repeat(5, var(--control));
   padding: 2px 6px;
 }
 [data-reader-overlay='sheet'] .anx-book-chat-heading[data-reader-grip] {
@@ -137,5 +137,17 @@
   .anx-book-chat-choice > .anx-turn-nav > summary {
     min-height: 24px;
     padding-inline: 1px;
+  }
+}
+
+/* Keep the book's session picker usable alongside all five actions. */
+@container (width < 365px) {
+  .anx-book-chat-heading {
+    grid-template-columns: minmax(0, 1fr) repeat(5, var(--control));
+  }
+  .anx-book-chat-choice {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-direction: row;
   }
 }

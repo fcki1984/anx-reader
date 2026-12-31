@@ -544,6 +544,121 @@ it('does not queue text while unavailable or accept acknowledgements from a prev
   }
 });
 
+it('keeps the original question intact if later typing reaches the cloud before acceptance', async () => {
+  const app = mount();
+  try {
+    await app.render('', 'book');
+    await act(async () => app.draft.setDraft('原问题'));
+    const sent = app.draft;
+    const release = sent.beginSubmission();
+    await act(async () => app.draft.setDraft('正在准备下一条'));
+    expect(app.draft.slot).not.toBe(sent.slot);
+    expect(cloudState.getItem(sent.slot)).toBe('原问题');
+    expect(cloudState.getItem(app.draft.slot)).toBe('正在准备下一条');
+    release?.();
+    await act(async () => sent.clearSubmitted('accepted', true, true));
+    expect(cloudState.getItem(sent.slot)).toBeNull();
+    await app.render('accepted', 'book');
+    expect(app.draft.draft).toBe('正在准备下一条');
+    await app.render('', 'book');
+    expect(app.draft.draft).toBe('');
+  } finally {
+    await app.stop();
+  }
+});
+
+it('applies atomic draft receipts only to their own copy and never issues a second cloud deletion', async () => {
+  const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : identity)));
+  await api.me();
+  const key = 'draft.["ai","thread",""]';
+  const suffix = ':5-6-7-8';
+  const save = vi.fn(async (updates: import('../api/cloudState').StateEdit[]) =>
+    Object.fromEntries(updates.map(({ key, value }) => [key, value])));
+  bindCloudState(identity, { [key]: '主稿', [key + suffix]: '  副稿\n第二行  ' }, save);
+  const app = mount();
+  try {
+    await app.render('thread');
+    await act(async () => app.el.querySelector('button')!.click());
+    expect(app.draft.submittedDraft).toEqual({ key: key + suffix, previous: '  副稿\n第二行  ' });
+    const oldRead = snapshotReceiver();
+    await act(async () => app.draft.clearSubmitted('thread', true, true));
+    await cloudState.flush();
+    expect(oldRead({ [key + suffix]: '旧副本' })).toBe(false);
+    expect(app.draft.draft).toBe('');
+    expect(cloudState.getItem(libraryStorageKey(key) + suffix)).toBeNull();
+    expect(cloudState.getItem(libraryStorageKey(key))).toBe('主稿');
+    expect(save.mock.calls.flatMap(([updates]) => updates).some((edit) => edit.key === key + suffix)).toBe(false);
+    await app.render('other');
+    await app.render('thread');
+    const before = app.draft;
+    await act(async () => app.draft.setDraft('后来输入'));
+    await act(async () => before.clearSubmitted('thread', true, true));
+    expect(app.draft.draft).toBe('后来输入');
+    expect(cloudState.getItem(app.draft.slot)).toBe('后来输入');
+  } finally {
+    await app.stop();
+    resetCloudState();
+    await api.logout();
+  }
+});
+
+it('reloads the server-consumed first draft after losing the acceptance response, without replay or stale deletion', async () => {
+  const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
+  const key = 'draft.["ai","","book"]';
+  const server: Record<string, string> = {};
+  const requests: Record<string, unknown>[] = [];
+  const save = vi.fn(async (updates: import('../api/cloudState').StateEdit[]) => {
+    for (const edit of updates) {
+      if (edit.value !== null) server[edit.key] = edit.value;
+      else delete server[edit.key];
+    }
+    return Object.fromEntries(updates.map(({ key, value }) => [key, value]));
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/me') return Response.json(identity);
+    if (url === '/api/auth/logout') return Response.json({ ok: true });
+    expect(url).toBe('/api/ai/chat/stream');
+    expect(new Headers(init?.headers).get('X-Anx-Tab')).toMatch(/^[a-f0-9]{32}$/);
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    expect(body.submittedDraft).toEqual({ key, previous: '  原稿\n下一行  ' });
+    expect(server[key]).toBe(body.submittedDraft.previous);
+    delete server[key];
+    throw new TypeError('connection lost before first event');
+  }));
+  await api.me();
+  bindCloudState(identity, server, save);
+  const app = mount();
+  try {
+    await app.render('', 'book');
+    await act(async () => app.draft.setDraft('  原稿\n下一行  '));
+    const sent = app.draft;
+    const messages = [{ role: 'user' as const, id: 'm', content: '「选文」\n原稿\n下一行' }];
+    await expect(api.streamAiChat({
+      sessionId: 'first', sessionWrite: { id: 'first', messages }, submissionId: 'first-submission',
+      submittedDraft: sent.submittedDraft, messages,
+    }, {})).rejects.toThrow('connection lost');
+    expect(cloudAvailable()).toBe(false);
+    resetCloudState();
+    resumeCloud();
+    bindCloudState(identity, server, save);
+    await app.render('', 'book');
+    expect(app.draft.draft).toBe('');
+    await act(async () => app.draft.setDraft('别的浏览器接着写'));
+    await act(async () => sent.clearSubmitted('first', true, true));
+    await cloudState.flush();
+    expect(server[key]).toBe('别的浏览器接着写');
+    expect(requests).toHaveLength(1);
+    expect(save.mock.calls.flatMap(([updates]) => updates).some((edit) => edit.value === null)).toBe(false);
+  } finally {
+    await app.stop();
+    resetCloudState();
+    resumeCloud();
+    await api.logout();
+  }
+});
+
 it('restores a deliberately selected text copy across editor lifetimes and clears that choice after sending', async () => {
   const app = mount();
   const key = libraryStorageKey('draft.' + JSON.stringify(['ai', 'many', '']));

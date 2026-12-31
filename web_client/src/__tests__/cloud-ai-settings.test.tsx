@@ -44,7 +44,7 @@ import { enableSkill, enabledSkills, previousDraft, savePrevious } from '../api/
 import type { AiScene, AiSession, CloudServicesConfig } from '../api/types';
 import { useChatDisplay } from '../components/ChatDisplay';
 import { MessageInputSetting } from '../components/MessageInput';
-import { ToolDefaults, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
+import { ThoughtDefaults, ThoughtTools, ToolDefaults, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
 import { assistanceOptions } from '../components/TurnAssistance';
 import { useAiSettings } from '../components/useAiSettings';
 import { useChatScroll } from '../components/useChatScroll';
@@ -283,13 +283,12 @@ it('restores per-session model and permissions, sending one-off material exactly
       skillIds: ['wanted'],
       memoryAgent: 'off',
       webTrail: 'one-search',
-      memory: { id: '7', text: 'attached once' },
       otherBooks: [{ bookKey: book.bookKey, fileSha256: book.fileSha256, title: '另选书' }],
     });
   });
   await send();
   expect(requests[0]).toMatchObject({
-    memory: { id: '7', text: 'attached once' },
+    memoryEnabled: false,
     otherBooks: [book],
   });
   await open('B');
@@ -297,7 +296,7 @@ it('restores per-session model and permissions, sending one-off material exactly
   expect(model.scope).toBe('notes');
   expect(await model.verify()).toBe(true);
   expect(permissions.options.memoryAgent).toBe('off');
-  expect(lastUsed('s', 'answer-1')).toEqual(['7']);
+  expect(lastUsed('s', 'answer-1')).toEqual([]);
   expect(usedEdition('s', 'answer-1', 'extra')).toBe(book.fileSha256);
   expect(JSON.stringify(cloud)).not.toMatch(/attached once|one-search|never-copy-me|original answer/);
   await send();
@@ -324,7 +323,7 @@ it('restores per-session model and permissions, sending one-off material exactly
   expect(requests[1].webTrail).toMatch(/^[a-f0-9]{32}$/);
   expect(requests[1].webTrail).not.toBe(requests[0].webTrail);
   expect(lastUsed('s', 'answer-2')).toEqual([]);
-  expect(lastUsed('s', 'answer-1')).toEqual(['7']);
+  expect(lastUsed('s', 'answer-1')).toEqual([]);
   await cloudState.flush();
   act(() => {
     expect(snapshotReceiver()({ 'tool-defaults-v1': '{"calculator":false,"search_web":false}' })).toBe(true);
@@ -334,7 +333,8 @@ it('restores per-session model and permissions, sending one-off material exactly
   act(() => root.render(<Chat active={{ ...session, id: 'elsewhere' }} />));
   expect(permissions.options.grants).toEqual([]);
   expect(permissions.options.useSkills).toBe(false);
-  expect(model.value).toBe('');
+  expect(model.value).toBe('unavailable');
+  expect(model.issue).toContain('无法确认原供应商和模型');
   expect(model.scope).toBeUndefined();
   act(() =>
     root.render(
@@ -362,7 +362,7 @@ it('restores per-session model and permissions, sending one-off material exactly
       />,
     ),
   );
-  expect(model.value).toBe('');
+  expect(model.value).toBe('["site","second"]');
   expect(model.scope).toBeUndefined();
   saveLocalMemory('7');
   expect(lastUsed('s', 'answer-1')).toEqual([]);
@@ -420,7 +420,7 @@ it('merges edits to different fields and restores title, suggestions, extraction
   await vi.waitFor(() => expect(preparedSummary(active)).toBeDefined());
   await open('B');
   expect(assistanceOptions()).toMatchObject({ ...title, followUp: 'inline' });
-  expect(memorySettings()).toEqual(extraction);
+  expect(memorySettings()).toEqual({ attachAll: false, ...extraction });
   expect(compressionOptions()).toEqual(policy);
   expect(compressionPaused('other')).toBe(true);
   expect(compressionPaused('s')).toBe(false);
@@ -466,16 +466,6 @@ it('keeps merge recovery, skill revisions, memory usage and explicit session cho
   expect(memoryReport()).toMatchObject({ calls: 1, inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 });
   expect(pendingMerges()).toEqual([{ key: merge.key, originals: merge.receipt.originals }]);
   expect(Object.keys(cloud).filter((key) => key.startsWith('pending-personal-merge.'))).toHaveLength(1);
-  await expect(
-    api.streamAiChat(
-      {
-        sessionId: 's',
-        messages: [{ role: 'user', content: 'question' }],
-        memory: { id: '1', text: 'paused' },
-      },
-      {},
-    ),
-  ).rejects.toThrow('暂停');
   expect(requests).toHaveLength(0);
   finishMerge('combined', merge, { '1': 'next1', '2': 'next2' });
   rememberChat('book', '');
@@ -704,4 +694,160 @@ it('preserves old cloud values but takes search execution only from the cloud ta
   act(() => permissions.web.reset());
   expect(permissions.options.webSearch).toBeUndefined();
   expect(permissions.options).toMatchObject({ searchBook: true, searchNotes: true });
+});
+
+it('restores @AI favorites across browsers, clears one-turn adjustments and honors revocations', async () => {
+  let permissions!: ToolPermissions;
+  function Thought() {
+    permissions = useToolPermissions('', { thought: true, book: true });
+    return <ThoughtTools permissions={permissions} disabled={false} />;
+  }
+  act(() => root.render(<ThoughtDefaults />));
+  const fields = host.querySelectorAll('input');
+  expect(fields).toHaveLength(3);
+  act(() => fields[0].click());
+  act(() => fields[2].click());
+  saveMemorySettings({ enabled: true, attachAll: true, rules: '', route: 'default', effort: 'auto' });
+  await open('B');
+  act(() => root.render(<Thought />));
+  expect(permissions.options).toMatchObject({
+    searchBook: true, searchNotes: false, useSkills: true, grants: [], memoryEnabled: true,
+  });
+  const click = (name: string) => act(() => host.querySelector<HTMLInputElement>('[aria-label="' + name + '"]')!.click());
+  click('搜索笔记');
+  click('书内搜索');
+  expect(permissions.options).toMatchObject({ searchBook: false, searchNotes: true, useSkills: true });
+  const tools = conversationTools(permissions.options, config, { bookKey: 'book', scope: 'thought' });
+  if (typeof tools === 'string') throw Error(tools);
+  await api.streamAiChat({ ...tools, messages: [], thought: { operationId: 'id', cfi: 'anchor' } }, {});
+  expect(requests[0]).toMatchObject({ searchBook: false, searchNotes: true, memoryEnabled: true });
+  expect(requests[0]).not.toHaveProperty('memoryAgent');
+  act(() => permissions.setOptions({}));
+  expect(permissions.options).toMatchObject({ searchBook: true, searchNotes: false, useSkills: true });
+  const prior = permissions.options;
+  act(() => {
+    const saved = JSON.parse(cloud['tool-defaults-v1']);
+    expect(snapshotReceiver()({ 'tool-defaults-v1': JSON.stringify({ ...saved, search_book: false }) })).toBe(true);
+  });
+  expect(prior.verifyTools?.()).toBe(false);
+  expect(permissions.options.searchBook).toBe(false);
+  expect(host.querySelector<HTMLInputElement>('[aria-label="书内搜索"]')!.disabled).toBe(true);
+  expect(JSON.stringify(localStorage)).not.toContain('thought_');
+});
+
+it('pins drafts, explicit choices and unanswered turns to the same target across clean logins', async () => {
+  let model!: ReturnType<typeof useChatModel>;
+  function Panel({ active, defaultId, prefix, disabled, address, book = '' }: {
+    active?: AiSession;
+    defaultId: string;
+    prefix?: string;
+    disabled?: boolean;
+    address?: string;
+    book?: string;
+  }) {
+    const providers = [
+      { ...config.ai.providers[0], id: 'a', name: '甲', endpointTag: 'first' },
+      { ...config.ai.providers[0], id: 'b', name: '乙', prefix, endpointTag: address ? 'changed' : 'second', enabled: !disabled, baseUrl: address ?? 'https://b.invalid' },
+    ];
+    const data = { ...config, ai: { ...config.ai, providers, scenes: { chat: { id: defaultId, model: 'main' } } } };
+    model = useChatModel(
+      active,
+      { data, refetch: async () => ({ data, isSuccess: true }) } as UseQueryResult<CloudServicesConfig>,
+      () => {},
+      book,
+    );
+    return null;
+  }
+  const first = { ...session, id: 'first', serviceId: 'a', model: 'main', modelSelection: 'scene' as const };
+  const failed = { ...session, id: 'second', messages: session.messages.slice(0, 1) };
+  const a = '["a","main"]', b = '["b","main"]';
+  act(() => root.render(<Panel defaultId="a" />));
+  expect(model.value).toBe(a);
+  act(() => root.render(<Panel defaultId="b" />));
+  expect(model.value).toBe(a);
+  act(() => model.remember('first'));
+  act(() => root.render(<Panel active={first} defaultId="b" />));
+  expect(model.value).toBe(a);
+  act(() => model.startNew(''));
+  act(() => root.render(<Panel defaultId="b" />));
+  expect(model.value).toBe(b);
+  act(() => model.choose(a));
+  await open('B');
+  act(() => root.render(<Panel defaultId="b" />));
+  expect(model.value).toBe(a);
+  act(() => root.render(<Panel defaultId="b" book="other" />));
+  expect(model.value).toBe(b);
+  act(() => root.render(<Panel defaultId="b" />));
+  act(() => model.choose(b));
+  const pendingRequest = model.request;
+  act(() => model.remember('second'));
+  act(() => root.render(<Panel active={first} defaultId="b" />));
+  expect(model.value).toBe(a);
+  act(() => model.choose(b));
+  await open('C');
+  for (const active of [first, failed]) {
+    act(() => root.render(<Panel active={active} defaultId="a" prefix="task" />));
+    expect(model.label).toBe('task-main');
+    expect(model.request).toEqual(pendingRequest);
+    expect(model.request).toEqual({ providerId: 'b', model: 'main', chatTarget: '["b","main","https://b.invalid","openai"]' });
+    expect(await model.verify()).toBe(true);
+    act(() => root.render(<Panel active={active} defaultId="a" disabled />));
+    expect(model.issue).toContain('供应商已停用');
+    expect(await model.verify()).toBe(false);
+    act(() => root.render(<Panel active={active} defaultId="a" address="https://redirect.invalid" />));
+    expect(model.issue).toContain('地址或协议已变化');
+    expect(await model.verify()).toBe(false);
+  }
+  act(() => root.render(<Panel defaultId="a" />));
+  expect(model.value).toBe(a);
+  // A deliberately new, empty chat takes the latest default even if
+  // this tab previously opened an empty composer for the same book.
+  act(() => root.render(<Panel active={first} defaultId="b" />));
+  act(() => model.startNew(''));
+  act(() => root.render(<Panel defaultId="b" />));
+  expect(model.value).toBe(b);
+  expect(JSON.stringify(cloud)).not.toMatch(/never-copy-me|task-main|original answer|https:/);
+  expect(requests).toEqual([]);
+});
+
+it('upgrades a matching 2.1.8 pending choice before considering the last actual model', async () => {
+  const prior = { ...session, serviceId: 'site', model: 'main', modelSelection: 'scene' as const };
+  const after = JSON.stringify(['a', 'site', 'main', 'scene', null]);
+  const legacy = { after, model: { id: '["site","second"]', route: '["site","second","https://test.invalid","openai"]' } };
+  cloudState.setItem(libraryStorageKey('chat-choice-v1.s'), JSON.stringify(legacy));
+  let model!: ReturnType<typeof useChatModel>;
+  function Panel({ active }: { active: AiSession }) {
+    model = useChatModel(active, { data: config } as UseQueryResult<CloudServicesConfig>, () => {});
+    return null;
+  }
+  act(() => root.render(<Panel active={prior} />));
+  expect(model.request.model).toBe('second');
+  await open('B');
+  act(() => root.render(<Panel active={{ ...prior, messages: [...prior.messages, { id: 'later', role: 'assistant', content: 'next' }] }} />));
+  expect(model.request.model).toBe('second');
+  act(() => root.render(<Panel active={{ ...prior, id: 'elsewhere' }} />));
+  expect(model.request.model).toBe('main');
+});
+
+it('requires a one-time choice for unknown history with multiple options and freezes a unique target', async () => {
+  let model!: ReturnType<typeof useChatModel>;
+  function Panel({ unique, id }: { unique?: boolean; id: string }) {
+    const data = unique ? {
+      ...config, ai: { ...config.ai, providers: [{ ...config.ai.providers[0], models: [] }] },
+    } : config;
+    model = useChatModel({ ...session, id }, { data } as UseQueryResult<CloudServicesConfig>, () => {});
+    return null;
+  }
+  act(() => root.render(<Panel id="ambiguous" />));
+  expect(model.issue).toContain('无法确认原供应商和模型');
+  expect(model.request.chatTarget).toBeUndefined();
+  act(() => model.choose('["site","agent"]'));
+  expect(model.request.model).toBe('agent');
+  act(() => root.render(<Panel id="only" unique />));
+  expect(model.request.model).toBe('main');
+  await open('B');
+  act(() => root.render(<Panel id="only" />));
+  expect(model.request.model).toBe('main');
+  act(() => root.render(<Panel id="ambiguous" />));
+  expect(model.request.model).toBe('agent');
 });

@@ -42,6 +42,7 @@ export interface ConflictHead {
 }
 
 export interface CloudNote {
+  memoryCount?: number;
   /** Server-only display details of this AI reply. Excluded from note exports. */
   toolSteps?: ToolReceipt[];
   interruption?: 'stopped' | 'interrupted';
@@ -318,7 +319,9 @@ export interface ServiceKeySlot {
 }
 
 export interface AiProviderConfig {
+  prefix?: string;
   readonly endpointTag?: string;
+  readonly legacyEndpoints?: Record<string, string>;
   enabled?: boolean;
   available?: boolean;
   primaryEnabled?: boolean;
@@ -391,7 +394,8 @@ export interface CloudServicesConfig {
   search?: { baseUrl: string; hasApiKey?: boolean; apiKey?: string; clearApiKey?: boolean };
   semanticModel?: string;
   ai: {
-    activeProviderId: string;
+    /** Only older configurations use a single default provider. */
+    activeProviderId?: string;
     rpm?: number;
     scenes?: SceneRoutes;
     routes?: SceneRoutes;
@@ -436,7 +440,9 @@ export interface ToolReceipt {
   skill?: string;
   skillName?: string;
   added?: string[];
-  status: 'pending' | 'success' | 'failed' | 'unknown';
+  status: 'pending' | 'success' | 'failed' | 'skipped' | 'unknown';
+  code?: string;
+  message?: string;
   expression?: string;
   result?: number;
   returned?: number;
@@ -464,6 +470,7 @@ export interface RequestUsage {
 }
 
 export interface AiChatMessage {
+  memoryCount?: number;
   toolSteps?: ToolReceipt[];
   quotedSelection?: boolean;
   /** Write-only. Discard once the server returns immutable attachment references. */
@@ -532,4 +539,40 @@ export interface ReadingDataItem<T = Record<string, unknown>> {
   data: T;
   hasConflict?: boolean;
   conflictVersions?: Array<{ stamp: string; data: T | null }>;
+}
+
+export interface AiTurn {
+  draftConsumed?: boolean;
+  session?: AiSession;
+  thoughtNote?: CloudNote;
+  submissionId: string;
+  requestId: string;
+  status: 'running' | 'done' | 'stopped' | 'failed' | 'interrupted';
+  seq: number;
+  updatedAtMs: number;
+  unread: boolean;
+  canStop: boolean;
+  canRetryReadOnly?: boolean;
+  sessionId?: string;
+  bookKey?: string;
+  questionId?: string;
+  messageId?: string;
+  retryMessageId?: string;
+  thoughtId?: string;
+  operationId?: string;
+  cfi?: string;
+  revision?: number;
+  text?: string;
+  toolSteps?: ToolReceipt[];
+  citations?: AiCitation[];
+  error?: { stage: string; code: string; traceId?: string; message: string };
+}
+
+export interface AiAccepted {
+  draftConsumed?: boolean;
+  requestId: string;
+  submissionId: string;
+  revision?: number;
+  session?: AiSession;
+  thoughtNote?: CloudNote;
 }

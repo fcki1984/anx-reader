@@ -148,14 +148,14 @@ it('separates first-round cache reuse from later calls and missing provider metr
     '0 tokens（0.0%）',
     '95 tokens（95.0%）',
     '第 3 次请求',
-    '缓存命中 未返回',
+    '缓存命中 未提供',
     '未命中 100 tokens',
     '未命中 5 tokens',
     '主模型本轮共 3 次请求',
     '书内检索子代理 · reader',
     '未命中 510 tokens',
     '联网搜索子代理 · review',
-    '输入 未返回 · 输出 未返回',
+    '输入 未提供 · 输出 未提供',
   ])
     expect(summary).toContain(label);
   expect(summary).not.toContain('65.0%');
@@ -186,5 +186,6 @@ it('weights cache reuse by input tokens across just the main requests of this tu
       />,
     );
   expect(bubble(1)).toContain('主模型本轮共 1 次请求');
+  expect(bubble(1)).toContain('缓存命中 0 tokens（0.0%）');
   expect(bubble(2)).toContain('本轮缓存命中 120 tokens（60.0%） · 未命中 80 tokens');
 });

@@ -151,6 +151,8 @@ void main() {
       expect((await current())['webShelfHome'], home);
     }
     await patch('shelf', {'webShelfHome': 'notes'}, status: 400);
+    await patch('shelf', {'webShelfGridDescription': true});
+    await patch('shelf', {'webShelfGridDescription': 'true'}, status: 400);
     await put('group_shelf', {
       'version': 1,
       'entries': {
@@ -158,7 +160,7 @@ void main() {
             const HlcTimestamp(wallTimeMs: 111, counter: 1, nodeId: 'native'), 'true').toJson(),
       }
     });
-    expect(await current(), {'webShelfHome': 'comic', 'bookshelfListView': true});
+    expect(await current(), {'webShelfHome': 'comic', 'webShelfGridDescription': true, 'bookshelfListView': true});
   });
 
   test('review a safe preference, reject a stale choice and a forged value',

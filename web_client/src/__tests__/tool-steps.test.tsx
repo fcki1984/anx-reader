@@ -232,7 +232,7 @@ it('permits only safe web links and renders a text excerpt without interpreting 
 it('keeps proposals read-only and omits the disclosure on other roles', () => {
   const proposal: ToolReceipt = { name: 'create_book_note', status: 'success', requiresConfirmation: true };
   act(() => root.render(<ToolSteps steps={[proposal]} />));
-  expect(summary()).toBe('写笔记 · 已生成提议');
+  expect(summary()).toBe('写笔记 · 等待确认');
   expect(container.textContent).toContain('待确认提议');
   expect(container.querySelector('button, form')).toBeNull();
   act(() =>
@@ -292,4 +292,17 @@ it('marks a stopped stream before history returns and never treats the placehold
   await act(async () => reply.check(async () => saved));
   expect(container.querySelector('[data-chat-row="streaming"]')).toBeNull();
   expect(container.querySelectorAll('details')).toHaveLength(1);
+});
+
+it('separates authorization, failed calls, skipped work and zero results', () => {
+  act(() => root.render(<ToolSteps steps={[
+    { name: 'discover_tools', status: 'success', added: ['calculator'] },
+    { name: 'search_web', status: 'failed', code: 'search_429', message: '服务暂时限流，请稍后再试。' },
+    { name: 'search_book', status: 'failed', code: 'agent_401', message: '请检查凭据。' },
+    { name: 'calculator', status: 'skipped', code: 'tool_budget', message: '已达调用上限。' },
+    { name: 'search_notes', status: 'success', returned: 0 },
+  ]} />));
+  expect(summary()).toBe('工具过程 · 5 步 · 2 次失败 · 1 次未执行');
+  for (const text of ['找到授权', '搜索服务 · 服务暂时限流', '检索子代理 · 请检查凭据', '未执行', '未找到结果'])
+    expect(details()?.textContent).toContain(text);
 });

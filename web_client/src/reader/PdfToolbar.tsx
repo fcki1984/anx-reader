@@ -1,3 +1,5 @@
+import { ReplyBadge } from '../components/BackgroundReply';
+import type { AiTurn } from '../api/types';
 import { ArrowLeft, AudioLines, BookOpen, Columns2, Grid, Highlighter, List, RotateCw, Scan,
   ScanText, Search, Settings2, Sparkles, Square, SunMoon, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -31,6 +33,7 @@ export function pdfToolbarPlan(width: number, history: boolean, warning: boolean
 }
 
 type ToolProps = {
+  replyAlert?: AiTurn;
   actions: Record<Id, () => void>;
   prefs: {
     fit: string; zoom: number; layout: string; tone: string;
@@ -40,7 +43,7 @@ type ToolProps = {
   speech: boolean;
 };
 
-function Tool({ id, actions, prefs, panel, region, speech, labels, close }: ToolProps & {
+function Tool({ id, replyAlert, actions, prefs, panel, region, speech, labels, close }: ToolProps & {
   id: Id; labels?: boolean; close?: () => void;
 }) {
   const layout = prefs.layout === 'double' ? '双页' : prefs.layout === 'scroll' ? '滚动' : '单页';
@@ -68,11 +71,12 @@ function Tool({ id, actions, prefs, panel, region, speech, labels, close }: Tool
   const label = id === 'filter' ? '背景 · ' + tone : id === 'layout' ? '页面布局 · ' + layout :
     id === 'fit' ? '切换适宽/适页 · ' + fit : caption || title;
   return (
-    <button type="button" title={title} aria-label={label} data-pdf-tool={id} data-caption={labels && caption && Icon ? true : undefined}
+    <button type="button" className="relative" title={title} aria-label={label} data-pdf-tool={id} data-caption={labels && caption && Icon ? true : undefined}
       data-testid={id === 'region' ? 'pdf-region-mode-btn' : undefined}
       aria-expanded={expanded} aria-pressed={pressed}
       onClick={() => { close?.(); actions[id](); }}>
       {Icon && (labels || close || !caption || id === 'region') && <Icon size={18} />}
+      {id === 'ai' && <ReplyBadge turn={replyAlert} />}
       {close ? label : (labels || id !== 'region') && caption}
     </button>
   );

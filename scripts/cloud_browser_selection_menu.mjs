@@ -218,7 +218,7 @@ export async function checkSelection({ page, ready, choose, click, shot, notes, 
   await click('写想法');
   await page.locator('form textarea').fill('参考书独立想法');
   await button('发送想法').click();
-  await page.getByText('参考书独立想法').waitFor();
+  await page.locator('[data-thread-note]').getByText('参考书独立想法').waitFor();
   assert(
     notes.some((n) => n.bookKey === 'other' && n.content === 'Wave' && n.readerNote === '参考书独立想法'),
   );

@@ -1,4 +1,5 @@
 import { sessionsRemoved } from '../api/sessionChoice';
+import { memoryEnabled, memoryEvent, settingsKey } from '../api/personalMemory';
 import { cloudState } from '../api/cloudState';
 import { useMemo, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from 'react';
 import { libraryStorageKey } from '../api/client';
@@ -148,7 +149,13 @@ export function ToolGroups({
   );
 }
 
-const toolIds = [...catalog.map(([id]) => id), 'allOff'];
+const thoughtTools = [
+  ['search_book', '书内搜索', 'searchBook'],
+  ['search_notes', '搜索笔记', 'searchNotes'],
+  ['load_reading_skill', '阅读技能', 'useSkills'],
+] as const;
+const thoughtKey = (id: string) => 'thought_' + id;
+const toolIds = [...catalog.map(([id]) => id), 'allOff', ...thoughtTools.map(([id]) => thoughtKey(id))];
 const trackedChoices = [...toolIds, 'auto_memory'];
 const special = ['load_reading_skill', 'search_book', 'search_notes', 'search_web'];
 const defaultsKey = () => libraryStorageKey('tool-defaults-v1');
@@ -157,10 +164,12 @@ const changed = 'anx:tools-changed';
 function subscribe(notify: () => void) {
   window.addEventListener('anx:cloud-state', notify);
   window.addEventListener(changed, notify);
+  window.addEventListener(memoryEvent, notify);
   window.addEventListener(sessionsRemoved, notify);
   return () => {
     window.removeEventListener('anx:cloud-state', notify);
     window.removeEventListener(changed, notify);
+    window.removeEventListener(memoryEvent, notify);
     window.removeEventListener(sessionsRemoved, notify);
   };
 }
@@ -254,6 +263,64 @@ function persist(key: string, value: Choices, settings: Selection = {}) {
   window.dispatchEvent(new Event(changed));
   return next;
 }
+export function ThoughtDefaults() {
+  const key = defaultsKey();
+  const raw = useSyncExternalStore(subscribe, () => snapshot(key));
+  const defaults = parse(raw);
+  const [problem, setProblem] = useState('');
+  return (
+    <section className="anx-panel space-y-3 p-4 text-sm">
+      <h3 className="font-semibold">想法与批注 @AI · 当前云库</h3>
+      <p>仅在邀请 AI 时启用。书内搜索和搜索笔记只查本书，结果会发给对话模型。本次调整不改常用设置。</p>
+      {thoughtTools.map(([id, label]) => {
+        const blocked = defaults.allOff || defaults[id] === false;
+        return (
+          <label key={id} className="flex min-h-9 items-center gap-2">
+            <input
+              type="checkbox"
+              checked={!blocked && !!defaults[thoughtKey(id)]}
+              disabled={blocked}
+              onChange={(e) => {
+                try {
+                  if (snapshot(key) !== raw) throw Error();
+                  persist(key, { ...defaults, [thoughtKey(id)]: e.target.checked });
+                  setProblem('');
+                } catch {
+                  setProblem('未保存，请重新连接云库后核对。');
+                }
+              }}
+            />
+            {label}{blocked && '（云库已禁用）'}
+          </label>
+        );
+      })}
+      <p>云库禁用的权限在这里也不可用。记忆沿用记忆库中的开关。</p>
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+export function ThoughtTools({ permissions, disabled }: { permissions: ToolPermissions; disabled: boolean }) {
+  const { options, blocked, change } = permissions;
+  return (
+    <fieldset disabled={disabled} className="flex flex-wrap items-center gap-x-3 text-xs" aria-label="本次调整">
+      <span>仅本次</span>
+      {thoughtTools.map(([id, label, name]) => (
+        <label key={id} className="flex min-h-8 items-center gap-1">
+          <input
+            type="checkbox"
+            aria-label={label}
+            checked={!!options[name]}
+            disabled={blocked(id)}
+            onChange={(e) => change({ ...options, [name]: e.target.checked })}
+          />
+          {label}{blocked(id) && '（已禁用）'}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
   const key = defaultsKey();
   const source = useSyncExternalStore(subscribe, () => snapshot(key));
@@ -296,7 +363,7 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
     <div className="space-y-3 text-sm">
       <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前云库</h3>
       <p>「默认开启」适用于跟随设置的对话。「禁用」会阻止所有对话使用该项，保留各对话原来的选择。</p>
-      <p>工具查询结果会发给对话模型。附带个人记忆需另行选择。</p>
+      <p>工具查询结果会发给对话模型。记忆由独立开关控制。</p>
       {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请刷新云库后核对。</p>}
       {skills ? field(byId.get('load_reading_skill')!) : <ToolGroups render={field} />}
       {!skills && (
@@ -313,11 +380,9 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
                   (blocked.length ? '\n解除禁用后可能重新开启的项目\n' + blocked.join('、') : ''),
               )
             )
-              save(
-                defaults.load_reading_skill === undefined
-                  ? {}
-                  : { load_reading_skill: defaults.load_reading_skill },
-              );
+              save(Object.fromEntries(Object.entries(defaults).filter(
+                ([id]) => id === 'load_reading_skill' || id.startsWith('thought_'),
+              )));
           }}
         >
           重置工具权限
@@ -363,13 +428,6 @@ function changedTools(before: Source, after: Source) {
   return (id: string) => all || revoked.has(id);
 }
 
-function restrict(options: TurnOptions, revoked: (id: string) => boolean): TurnOptions {
-  return {
-    ...options,
-    ...(revoked('personal_memory') && { additionalMemories: undefined }),
-  };
-}
-
 // Draft choices are bound only after the server creates the first question.
 // A thought has no conversation ID and never inherits a chat's permissions.
 export function useToolPermissions(session: string, context: Context) {
@@ -381,6 +439,7 @@ export function useToolPermissions(session: string, context: Context) {
   const key = chatKey(session);
   const shared = useSyncExternalStore(subscribe, () => snapshot(defaultsKey()));
   const defaults = parse(shared);
+  const memorySource = useSyncExternalStore(subscribe, () => snapshot(settingsKey()));
   const saved = useSyncExternalStore(subscribe, () => (session ? snapshot(key) : '{}'));
   const source = { key, defaults: shared, saved };
   const [seen, setSeen] = useState(source);
@@ -396,10 +455,10 @@ export function useToolPermissions(session: string, context: Context) {
     ([id, , scope]) =>
       !blocked(id) &&
       !missingContext(scope, context) &&
-      (!context.thought || ['search_book', 'search_notes', 'load_reading_skill'].includes(id)),
+      (!context.thought || thoughtTools.some(([tool]) => id === tool)),
   );
   const resolve = (choices: Choices) =>
-    available.filter(([id]) => !choices.allOff && (choices[id] ?? (!context.thought && defaults[id])));
+    available.filter(([id]) => !choices.allOff && (choices[id] ?? defaults[context.thought ? thoughtKey(id) : id]));
   const ids = resolve(overrides).map(([id]) => id);
   const bookEnabled = ids.includes('search_book');
   const webEnabled = ids.includes('search_web');
@@ -409,9 +468,8 @@ export function useToolPermissions(session: string, context: Context) {
     // Saving a new question and moving to its URL may render separately.
     // Only that exact, newly saved session inherits this window's choices.
     const previous = handoff?.key === key ? handoff : seen;
-    const revoked = changedTools(previous, source);
     setSeen(source);
-    const remaining = previous.key === key ? restrict(transient, revoked) : {};
+    const remaining = previous.key === key ? { ...transient } : {};
     if (!canChooseBooks) delete remaining.otherBooks;
     setTransient(remaining);
     if (seen.key !== key) {
@@ -441,7 +499,7 @@ export function useToolPermissions(session: string, context: Context) {
     webSearch: webEnabled ? (settings.webSearch ?? context.webUrl ?? '') : undefined,
     webTrail: webEnabled ? webTrail : undefined,
     bookTrail: bookEnabled ? bookTrail : undefined,
-    ...(ids.includes('personal_memory') ? {} : { additionalMemories: undefined }),
+    memoryEnabled: memoryEnabled(settings.memoryAgent),
     verifyTools: (id) => {
       if (chatKey(id ?? '') !== destination.key) return false;
       const revoked = changedTools(destination, {
@@ -449,21 +507,33 @@ export function useToolPermissions(session: string, context: Context) {
         defaults: snapshot(defaultsKey()),
         saved: id ? snapshot(destination.key) : '{}',
       });
-      return !ids.some(revoked) && !revoked('auto_memory');
+      return !ids.some((tool) => revoked(tool) || (context.thought && revoked(thoughtKey(tool)))) &&
+        !revoked('auto_memory') && memorySource === snapshot(settingsKey());
     },
   };
+  const initial = !session && !context.thought ? JSON.stringify({ ...overrides, ...settings }) : '{}';
+  const initialSettings = initial === '{}' ? undefined : initial;
   const remember = (id: string, value = overrides, selected = settings) => {
     try {
       if (chatKey(session) !== key || snapshot(defaultsKey()) !== shared) throw Error();
       if (!id) setDraft({ choices: value, settings: selected });
       else {
         const target = chatKey(id);
-        if (snapshot(target) !== (id === session ? saved : '{}')) throw Error();
-        const next = { ...source, key: target, saved: persist(target, value, selected) };
+        const current = snapshot(target);
         if (!session) {
-          destination = next;
-          setHandoff(next);
-        } else setSeen(next);
+          // The server accepted these exact choices with the first question.
+          // A concurrent refresh may already have populated the cloud view.
+          if (current !== '{}' && current !== initial) throw Error();
+          if (current !== initial) {
+            cloudState.setItem(target, initial);
+            window.dispatchEvent(new Event(changed));
+          }
+          destination = { ...source, key: target, saved: initial };
+          setHandoff(destination);
+        } else {
+          if (id !== session || current !== saved) throw Error();
+          setSeen({ ...source, saved: persist(target, value, selected) });
+        }
       }
       setError('');
       return true;
@@ -482,8 +552,6 @@ export function useToolPermissions(session: string, context: Context) {
       modified = true;
     }
     const turn = {
-      memory: next.memory,
-      additionalMemories: next.additionalMemories,
       otherBooks: next.searchBook || next.searchNotes ? next.otherBooks : undefined,
     };
     for (const id of selections) {
@@ -513,7 +581,7 @@ export function useToolPermissions(session: string, context: Context) {
             if (e.target.checked) delete next.allOff;
             else next.allOff = true;
             if (remember(session, next)) {
-              setTransient((prev) => ({ memory: prev.memory }));
+              setTransient({});
             }
           }}
         />
@@ -536,7 +604,7 @@ export function useToolPermissions(session: string, context: Context) {
             ) {
               const { memoryAgent, memoryEffort } = settings;
               if (remember(session, {}, { memoryAgent, memoryEffort }))
-                setTransient((prev) => ({ memory: prev.memory }));
+                setTransient({});
             }
           }}
         >
@@ -555,7 +623,7 @@ export function useToolPermissions(session: string, context: Context) {
       remember(session, choices, remaining);
     },
   };
-  return { options, setOptions, change, remember, controls, allOff, blocked, web };
+  return { options, setOptions, change, remember, initialSettings, controls, allOff, blocked, web };
 }
 
 export type ToolPermissions = ReturnType<typeof useToolPermissions>;

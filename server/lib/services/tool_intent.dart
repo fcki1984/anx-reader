@@ -64,6 +64,21 @@ final _taskRequest = RegExp(
   caseSensitive: false,
 );
 
+final _toolCheck = RegExp(
+  r'(?:[测測][试試]|自[检檢]|[检檢][测測]).{0,26}(?:所有|全部|每[个個]|各[个個]|全[部套]).{0,12}工具|'
+  r'(?:所有|全部|每[个個]|各[个個])[^。！？]{0,20}工具.{0,12}(?:[测測][试試]|自[检檢]|[检檢][测測])|'
+  r'\b(?:test|check|verify)\b.{0,24}\b(?:all|every)\b.{0,20}\btools?\b',
+  caseSensitive: false,
+);
+
+bool checksAllTools(String intent) {
+  final request = _toolCheck.firstMatch(intent);
+  if (request == null) return false;
+  final prefix =
+      intent.substring(0, request.start).split(RegExp(r'[。！？,，]')).last;
+  return !_negative.hasMatch(prefix.toLowerCase());
+}
+
 bool statusOnly(String intent) =>
     _toolQuestion.hasMatch(intent) && !_taskRequest.hasMatch(intent);
 

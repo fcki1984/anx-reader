@@ -41,6 +41,8 @@ Json _changes(Json fields, {bool shelf = false}) => _object({
       'changes'
     ]);
 
+bool isProposalTool(String name) => _specs.containsKey(name);
+
 final _specs = <String, (String, Json)>{
   'bookshelf_organize': (
     'Move a book by exact bookKey to a folder on its shelf (create if missing), or ungroup. Never combine books and comics in a new folder. Folder names must be unique across both shelves. Library chat also supports rename (name, newName) or deleteEmpty. In a library chat use atomic=true for one coherent plan. Renames run first, then moves using final names, then deletion of folders emptied by the moves. Each book once. Omit atomic for separate confirmations.',

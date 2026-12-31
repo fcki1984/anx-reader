@@ -19,6 +19,9 @@ void main() {
   late Map<String, String> browser, peer;
   late String endpoint;
   late List<_Map> web, main;
+  late List<String?> searchCredentials;
+  late int webStatus, agentStatus;
+  late bool noResults;
   late List<(_Map, String)> changes;
   late List<(String, _Map)> script;
   late FutureOr<void> Function() beforeTool;
@@ -152,29 +155,43 @@ void main() {
     endpoint = 'http://127.0.0.1:${mock.port}/search';
     main = [];
     web = [];
+    searchCredentials = [];
+    webStatus = agentStatus = 200;
+    noResults = false;
     script = [];
     changes = [];
     beforeTool = () {};
     mock.listen((req) async {
       final result = req.response;
       final decoded = jsonDecode(await utf8.decoder.bind(req).join()) as _Map;
-      if (req.uri.path == '/search') {
+      if (req.uri.path.startsWith('/search')) {
         web.add(decoded);
+        searchCredentials.add(req.headers.value('authorization'));
         result.headers.contentType = ContentType.json;
-        result.write(jsonEncode({
-          'results': [
-            {
-              'url': 'https://example.org/source',
-              'title': '检索结果',
-              'content': '合成公开片段'
-            }
-          ]
-        }));
+        result.statusCode = webStatus;
+        result.write(jsonEncode(webStatus != 200
+            ? {'error': 'PRIVATE'}
+            : {
+                'results': [
+                  if (!noResults)
+                    {
+                      'url': 'https://example.org/source',
+                      'title': '检索结果',
+                      'content': '合成公开片段'
+                    }
+                ]
+              }));
       } else {
         main.add(decoded);
         result.headers.contentType =
             ContentType('text', 'event-stream', charset: 'utf-8');
         final _Map delta;
+        if (decoded['model'] == 'worker') {
+          result.statusCode = agentStatus;
+          result.write('PRIVATE');
+          await result.close();
+          return;
+        }
         if (script.isNotEmpty) {
           final (tool, args) = script.removeAt(0);
           await beforeTool();
@@ -219,6 +236,366 @@ void main() {
       },
       'search': {'baseUrl': endpoint, 'apiKey': 'local-fixture-private'}
     });
+  });
+  test(
+      'latest news failure is recoverable, sanitized and retries only the failed read',
+      () async {
+    const sid = 'latest-synthetic';
+    const old = 'first-network-search';
+    final msg = {
+      'role': 'user',
+      'id': 'q-news',
+      'content': '请联网查询渡口的最新消息，也可以用计算器和时间。'
+    };
+    final request = <String, dynamic>{
+      'sessionId': sid,
+      'scope': 'general',
+      'messages': [msg],
+      'webSearch': endpoint,
+      'grants': ['calculator', 'current_time', 'bookshelf_organize'],
+    };
+    webStatus = 429;
+    script.add(('search_web', {'query': '渡口'}));
+    final answer = await send({
+      ...request,
+      'submissionId': old,
+      'sessionWrite': {
+        'id': sid,
+        'messages': [msg]
+      },
+      'initialTools': jsonEncode({'search_web': true, 'webSearch': endpoint}),
+    });
+    expect(answer, contains('search_429'), reason: answer);
+    expect(answer, contains('没查到可核实'));
+    expect(answer, isNot(contains('PRIVATE')));
+    expect(main, hasLength(1));
+    expect(web, hasLength(1));
+    final first =
+        jsonDecode(await call('GET', 'ai/turns?submissionId=$old', {}))['turns']
+            .single;
+    expect(first['error']['stage'], 'search');
+    expect(first['error']['traceId'], first['requestId']);
+    expect(first['canRetryReadOnly'], true);
+    expect(first['session']['model'], 'main');
+    expect(first['session']['serviceId'], 'main');
+    expect(first['session']['modelSelection'], 'explicit');
+    expect(first['session']['messages'], hasLength(1));
+    expect(jsonEncode(first),
+        isNot(matches(RegExp('PRIVATE|local-fixture-private|/search'))));
+    final retry = {
+      ...request,
+      'revision': first['revision'],
+      'retryMessageId': 'q-news',
+      'retryReadOnlyOf': old,
+      'submissionId': 'repeat-the-failed-search'
+    };
+    await send({...retry, 'retryReadOnlyOf': 'unverified-previous-reference'},
+        status: 409);
+    expect(main, hasLength(1));
+    final privateRow = app.db.db.select(
+        'SELECT retry_sealed, snapshot FROM ai_turns WHERE submission_id=?',
+        [old]).single;
+    expect(privateRow['retry_sealed'], isNotNull);
+    expect(privateRow.values.join(), isNot(contains('渡口')));
+    expect(jsonEncode(first), isNot(contains('retry_sealed')));
+    final forbidden = await send({
+      ...retry,
+      'submissionId': 'revoked-read-only-query',
+      'webSearch': null,
+      'grants': ['bookshelf_organize'],
+    });
+    expect(forbidden, contains('tool_access_changed'), reason: forbidden);
+    expect(web, hasLength(1));
+    expect(main, hasLength(1));
+    // The failed query is run by the server, no model call to invent new args.
+    webStatus = 200;
+    final result = await send(retry);
+    expect(result, contains('event: done'), reason: result);
+    expect(main, hasLength(2));
+    expect(web, hasLength(2));
+    expect(web.last, web.first);
+    expect(main.last['tools'], isNull);
+    expect(jsonEncode(main.last), contains('合成公开片段'));
+    final current = jsonDecode(await call('GET',
+            'ai/turns?submissionId=repeat-the-failed-search', {}))['turns']
+        .single;
+    expect(current['status'], 'done');
+    expect(current['session']['messages'], hasLength(2));
+    expect(current['session']['messages'].last['content'], '合成回答');
+    expect(current['canRetryReadOnly'], false);
+    expect(jsonEncode(main.last), isNot(contains('search_429')));
+  });
+
+  test(
+      'accepted draft and receipt commit once, concurrent next edits survive, hints contain no content',
+      () async {
+    const key = 'draft.["ai","",""]', draft = '已经发出的原草稿';
+    const id = 'accepted-first-draft', sid = 'first-draft';
+    final frames = <String>[];
+    final events = app.eventBus
+        .subscribe(currentSeq: 0, ignoreDevice: browser['x-anx-device'])
+        .map(utf8.decode)
+        .listen(frames.add);
+    addTearDown(events.cancel);
+    Future<void> patch(String? previous, String? next,
+        {int status = 200}) async {
+      await call(
+          'PATCH',
+          'web/state',
+          {
+            'updates': [
+              {'key': key, 'previous': previous, 'value': next},
+            ]
+          },
+          status: status);
+    }
+
+    Future<String?> current() async =>
+        jsonDecode(await call('GET', 'web/state', {}))['entries'][key];
+    await patch(null, draft);
+    const msg = {'role': 'user', 'id': 'q-draft', 'content': draft};
+    _Map submit(String submission, String session) => {
+          'submissionId': submission,
+          'sessionId': session,
+          'scope': 'general',
+          'messages': [msg],
+          'submittedDraft': {'key': key, 'previous': draft},
+          'sessionWrite': {
+            'id': session,
+            'messages': [msg]
+          },
+        };
+    await send({
+      ...submit(id, sid),
+      'sessionWrite': {'id': sid, 'messages': []}
+    }, status: 409);
+    expect(await current(), draft);
+    final answer = await send(submit(id, sid));
+    expect(answer, contains('event: done'), reason: answer);
+    expect(answer, contains('"draftConsumed":true'));
+    expect(await current(), null);
+    await send(submit('another-same-draft', 'other-chat'), status: 409);
+    expect(main, hasLength(1));
+    final turn =
+        jsonDecode(await call('GET', 'ai/turns?submissionId=$id', {}))['turns']
+            .single;
+    expect(turn['draftConsumed'], true);
+    await call(
+        'POST', 'ai/turns/read', {'submissionId': id, 'seq': turn['seq']});
+    await patch('wrong draft', 'stale', status: 409);
+    await patch(draft, '下一条');
+    expect(await current(), '下一条');
+    expect(await send(submit(id, sid)), contains('"draftConsumed":true'));
+    expect(main, hasLength(1));
+    expect(await current(), '下一条');
+    await patch('下一条', null);
+    await patch(draft, '过时的下一条', status: 409);
+    expect(await current(), null);
+    final hints = frames.where((m) => m.contains('event: ai-turns')).toList();
+    expect(hints, [
+      for (final hint in ['changed', 'changed', 'read'])
+        'event: ai-turns\ndata: $hint\n\n'
+    ]);
+  });
+
+  test('atomic initial settings roll back with a rejected question', () async {
+    final initial = app.db.webRevision;
+    const id = 'failed-save-first-try';
+    await send({
+      'submissionId': id,
+      'sessionId': 'atomic',
+      'initialTools': '{"search_notes":true}',
+      'sessionWrite': {
+        'id': 'atomic',
+        'messages': [
+          {'role': 'assistant', 'id': 'forged', 'content': 'fake'}
+        ]
+      },
+      'messages': [
+        {'role': 'user', 'content': 'fake'}
+      ]
+    }, status: 409);
+    expect(app.db.webRevision, initial);
+    expect(jsonDecode(await call('GET', 'web/state', {}))['entries'],
+        isNot(contains('chat-tools-v1.atomic')));
+    expect(
+        jsonDecode(await call('GET', 'ai/turns?submissionId=$id', {}))['turns'],
+        isEmpty);
+    expect(main, isEmpty);
+  });
+
+  test(
+      'search probe pins the revision, fixed query, destination and key, never saves a draft',
+      () async {
+    final config = jsonDecode(await call('GET', 'services/config', {}));
+    final draft = {'baseUrl': endpoint, 'apiKey': '', 'clearApiKey': false};
+    final body = {'revision': config['revision'], 'draft': draft};
+    await call('POST', 'services/test-search', {...body, 'revision': -1},
+        status: 409);
+    await call(
+        'POST', 'services/test-search', {...body, 'query': 'private question'},
+        status: 400);
+    expect(web, isEmpty);
+    final hit = jsonDecode(await call('POST', 'services/test-search', body));
+    expect(hit, {'ok': true, 'credentialSent': true, 'returned': 1});
+    noResults = true;
+    final empty = jsonDecode(await call('POST', 'services/test-search', {
+      ...body,
+      'draft': {...draft, 'baseUrl': '$endpoint/new'}
+    }));
+    expect(empty, {'ok': true, 'credentialSent': false, 'returned': 0});
+    await call('POST', 'services/test-search', {
+      ...body,
+      'draft': {...draft, 'clearApiKey': true}
+    });
+    webStatus = 429;
+    final failure = await call(
+        'POST',
+        'services/test-search',
+        {
+          ...body,
+          'draft': {...draft, 'apiKey': 'trial-only'}
+        },
+        status: 502);
+    expect(failure, contains('search_429'));
+    expect(failure,
+        isNot(matches(RegExp('PRIVATE|trial-only|local-fixture-private'))));
+    expect(searchCredentials,
+        ['Bearer local-fixture-private', null, null, 'Bearer trial-only']);
+    expect(web, everyElement({'query': 'EPUB', 'max_results': 1}));
+    expect(main, isEmpty);
+    expect(jsonDecode(await call('GET', 'services/config', {})), config);
+  });
+
+  test(
+      'a delegated malformed result and HTTP error are attributed to the agent only',
+      () async {
+    final url = endpoint.replaceFirst('/search', '/v1');
+    await call('PUT', 'services/config', {
+      'ai': {
+        'activeProviderId': 'main',
+        'providers': [
+          {
+            'id': 'main',
+            'name': '测试',
+            'protocol': 'openai',
+            'baseUrl': url,
+            'model': 'main',
+            'models': ['worker']
+          }
+        ],
+        'taskDefaults': {
+          'webAgent': {'id': 'main', 'model': 'worker'}
+        }
+      }
+    });
+    await choice({'search_web': true});
+    for (final (status, code) in [(401, 'agent_401'), (200, 'agent_format')]) {
+      agentStatus = status;
+      script.add(('search_web', {'query': '渡口'}));
+      final answer = await send({
+        ...await question('agent-$status'),
+        'webSearch': endpoint,
+        'webAgent': jsonEncode(['main', 'worker']),
+        'webTarget': jsonEncode([url, 'openai']),
+        'webDefault': true,
+      });
+      expect(answer, contains('event: done'), reason: answer);
+      expect(answer, contains(code));
+      expect(answer, isNot(contains('PRIVATE')));
+      expect(jsonEncode(main.last), contains(code));
+      expect(jsonEncode(main.last), isNot(contains('PRIVATE')));
+    }
+    expect(web, hasLength(2));
+    expect(main.map((m) => m['model']),
+        ['main', 'worker', 'main', 'main', 'worker', 'main']);
+  });
+
+  test(
+      'search failure and zero hits stay distinct in the answer and saved receipts',
+      () async {
+    await choice({'search_web': true});
+    for (final status in [200, 429]) {
+      noResults = true;
+      webStatus = status;
+      script.add(('search_web', {'query': '渡口'}));
+      final answer =
+          await send({...await question('web-$status'), 'webSearch': endpoint});
+      expect(answer, contains('event: done'), reason: answer);
+      final saved = jsonDecode(await call('GET', 'ai/sessions', {}))['sessions']
+          .singleWhere((s) => s['id'] == 'web-$status');
+      final step = saved['messages'].last['toolSteps'].single;
+      expect(step['status'], status == 200 ? 'success' : 'failed');
+      if (status == 200) {
+        expect(step['returned'], 0);
+        expect(jsonEncode(main.last), contains('没有找到结果'));
+      } else {
+        expect(step['code'], 'search_429');
+        expect(jsonEncode(main.last), contains('search_429'));
+      }
+      expect(jsonEncode(saved),
+          isNot(matches(RegExp('PRIVATE|local-fixture-private'))));
+    }
+  });
+
+  test(
+      'self-check distinguishes discovery, execution, untested grants and blocked actions',
+      () async {
+    final grants = [
+      'current_time',
+      'calculator',
+      'bookshelf_lookup',
+      'search_chat_metadata',
+      'create_book_note'
+    ];
+    await choice({'search_web': true, for (final id in grants) id: true});
+    for (final (id, text) in [
+      ('check-a', '你对你能访问的所有工具进行测试，并反馈结果给我。'),
+      ('check-b', '测试你能访问的所有工具，并给出你的反馈。'),
+    ]) {
+      main.clear();
+      script.add(('discover_tools', {'query': '书架、当前时间和计算'}));
+      script.add(('calculator', {'expression': '6*7'}));
+      final answer = await send({
+        ...await question(id, text: text),
+        'grants': grants,
+        'webSearch': endpoint
+      });
+      expect(answer, contains('event: done'), reason: answer);
+      expect(answer, contains('tool_confirmation'));
+      expect(answer, contains('tool_untested'));
+      expect(answer, contains('tool_external'));
+      expect(answer, contains('"result":42'));
+      expect((main.first['tools'] as List).map((t) => t['function']['name']),
+          ['discover_tools', 'search_chat_metadata']);
+      expect(jsonEncode(main[1]['tools']), contains('calculator'));
+      expect(jsonEncode(main[1]['tools']),
+          isNot(matches(RegExp('search_web|create_book_note'))));
+    }
+    expect(web, isEmpty);
+    await send({
+      ...await question('access', text: '你有哪些工具？'),
+      'grants': grants,
+      'webSearch': endpoint
+    });
+    expect(main.last['tools'], isNull);
+    expect(jsonEncode(main.last['messages']), contains('not tested results'));
+  });
+
+  test('revocation of a non-search grant wins while awaiting the model',
+      () async {
+    await choice({'calculator': true});
+    script.add(('calculator', {'expression': '6*7'}));
+    beforeTool = () async {
+      await choice({'calculator': false});
+    };
+    final answer = await send({
+      ...await question('calc-off', text: '请计算 6*7'),
+      'grants': ['calculator']
+    });
+    expect(answer, contains('event: error'));
+    expect(answer, isNot(contains('"result":42')));
+    expect(main, hasLength(1));
   });
   test(
       'web default, override, old endpoint and hard block all precede dispatch',
@@ -271,6 +648,69 @@ void main() {
     expect(answer, contains('搜索权限已变化'), reason: answer);
     expect(main, hasLength(1));
     expect(web, isEmpty);
+  });
+  test(
+      'an unselected book cannot be queried through either authorized search tool',
+      () async {
+    await edition('A', '只允许这一册');
+    await edition('B', '禁止读取的渡口段落');
+    await discussion('B');
+    await app.fts.reindexLibrary();
+    await choice({'search_book': true, 'search_notes': true});
+    for (final (name, grant) in [
+      ('search_book', 'searchBook'),
+      ('search_notes', 'searchNotes')
+    ]) {
+      main.clear();
+      script.add((name, {'bookKey': 'B', 'query': '渡口'}));
+      final result = await send(
+          {...await question('scope-$grant', book: 'A'), grant: true});
+      expect(result, contains('event: error'));
+      expect(result, contains('"code":"tool_scope"'));
+      expect(result, contains('"status":"skipped"'));
+      expect(main, hasLength(1));
+      expect(jsonEncode([main, result]),
+          isNot(matches(RegExp('禁止读取的渡口段落|reader-B|assistant-B'))));
+    }
+  });
+  test(
+      'tag dictionary and per-book assignments may not be substituted in either direction',
+      () async {
+    for (final grant in ['tags_list', 'books_tags_list']) {
+      main.clear();
+      await choice({grant: true});
+      script.add((
+        'query_tags',
+        {
+          if (grant == 'tags_list') 'bookKeys': ['A']
+        }
+      ));
+      final result = await send({
+        ...await question('scope-$grant', text: '查询标签'),
+        'grants': [grant]
+      });
+      expect(result, contains('event: error'));
+      expect(result, contains('"code":"tool_scope"'));
+      expect(result, contains('"status":"skipped"'));
+      expect(main, hasLength(1));
+    }
+  });
+  test('a current-position grant never permits a model-supplied chapter',
+      () async {
+    await edition('A', '受限的正文样本');
+    await choice({'current_chapter_content': true});
+    script.add(('read_chapter', {'href': 'epubcfi(/6/2[part]!)'}));
+    final result = await send({
+      ...await question('scope-chapter', text: '读取当前章节', book: 'A'),
+      'currentCfi': 'epubcfi(/6/2[part]!/4/2/4/1:1)',
+      'fileSha256': app.db.getBook('A')!.fileSha256,
+      'grants': ['current_chapter_content']
+    });
+    expect(result, contains('event: error'));
+    expect(result, contains('"code":"tool_scope"'));
+    expect(result, contains('"status":"skipped"'));
+    expect(main, hasLength(1));
+    expect(jsonEncode([main, result]), isNot(contains('受限的正文样本')));
   });
   test(
       'scope does not grant data and stale book or note permissions cannot be reused',

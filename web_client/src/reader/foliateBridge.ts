@@ -43,6 +43,8 @@ export interface SelectionPayload {
   contextText?: string;
 }
 
+export type SelectionBounds = Pick<SelectionPayload, 'left' | 'right' | 'top' | 'bottom'>;
+
 export interface SearchResultPayload {
   process?: number;
   label?: string;
@@ -80,7 +82,7 @@ export interface FoliateEventHandlers {
   onReadingPosition?: (loc: RelocatedPayload) => void;
   onRelocated?: (loc: RelocatedPayload) => void;
   onRenderAnnotations?: () => void;
-  onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }) => void;
+  onAnnotationClick?: (data: { id?: string; value?: string; cfi?: string; type?: string }, pos?: SelectionBounds) => void;
   onSelectionEnd?: (sel: SelectionPayload) => void;
   onSelectionCleared?: () => void;
   onClick?: (position?: EpubPointer) => void;
@@ -220,6 +222,7 @@ export class FoliateBridge {
             cfi?: string;
             type?: string;
           },
+          (data as { pos?: SelectionBounds })?.pos,
         );
         break;
       case 'onSelectionEnd': {

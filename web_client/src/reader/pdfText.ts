@@ -18,6 +18,31 @@ export function pdfText(content: PdfTextContent, spans?: HTMLElement[]) {
   return full;
 }
 
+// Some touch-enabled desktop browsers dispatch only a click after a
+// stationary long press. Fill in the native range only on a real glyph.
+export function selectPdfWord(target: EventTarget, x: number, y: number) {
+  const selection = window.getSelection();
+  if (!selection?.isCollapsed || !(target instanceof Element) || !Intl.Segmenter) return;
+  const span = target.closest('[data-pdf-offset]');
+  const caret = document.caretPositionFromPoint?.(x, y);
+  const fallback = !caret && document.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? (fallback && fallback.startContainer);
+  if (!(node instanceof Text) || !span?.contains(node)) return;
+  const offset = caret?.offset ?? (fallback ? fallback.startOffset : 0);
+  const words = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(node.data);
+  for (const i of [offset, offset - 1]) {
+    const word = words.containing(i);
+    if (!word?.segment.trim()) continue;
+    const range = new Range();
+    range.setStart(node, word.index);
+    range.setEnd(node, word.index + word.segment.length);
+    if (![...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) continue;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return;
+  }
+}
+
 export function endpoint(node: Node, offset: number) {
   const parent = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
   const span = parent?.closest<HTMLElement>('[data-pdf-offset]');

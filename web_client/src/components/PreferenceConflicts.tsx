@@ -22,7 +22,7 @@ const labels: Record<string, string> = {
   bottomNavigatorShowNote: '显示笔记', autoHideBottomBar: '自动隐藏底栏',
   bookshelfFolderStyle: '分组样式', useOriginalCoverRatio: '原封面比例',
   showBookTitleOnDefaultCover: '默认封面显示书名', showAuthorOnDefaultCover: '默认封面显示作者',
-  openBookAnimation: '开书动效', statisticsDashboardTiles: '统计卡片', webShelfHome: '默认书架',
+  openBookAnimation: '开书动效', statisticsDashboardTiles: '统计卡片', webShelfHome: '默认书架', webShelfGridDescription: '网格显示两行简介',
   readStyle: '正文样式', readTheme: '阅读主题', font: '字体', bgimg: '背景图',
   bgimgFit: '背景适配', pageTurnStyle: '翻页动效', pageTurnMode: '翻页方式',
   pageTurningType: '翻页方向', swapPageTurnArea: '交换翻页区域',

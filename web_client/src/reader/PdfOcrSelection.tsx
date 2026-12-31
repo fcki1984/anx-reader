@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { encodePdfRegionAnchor, type PdfRegionAnchor } from './locators';
 import { rotateBox } from './pdfText';
 import type { OcrPage } from './PdfOcr';
@@ -70,8 +70,14 @@ export function PdfOcrSelection({
     x: number;
     y: number;
     moving: boolean;
+    pointer: number;
+    hold?: number;
   } | null>(null);
-  const ignoreClick = useRef(false);
+  function cancel() {
+    window.clearTimeout(drag.current?.hold);
+    drag.current = null;
+  }
+  useEffect(() => cancel, []);
   const root = useRef<HTMLDivElement>(null);
   function range(start: number, end: number) {
     const boxes = new Map<number, PdfRegionAnchor>();
@@ -87,7 +93,7 @@ export function PdfOcrSelection({
   }
   function select(start: number, end: number, final: boolean) {
     const { text, anchor } = range(start, end);
-    if (!anchor || !root.current) return;
+    if (!anchor || !text.trim() || !root.current) return;
     const cfi = encodePdfRegionAnchor(anchor);
     setPicked({ start, end, cfi });
     if (!final) return;
@@ -128,8 +134,9 @@ export function PdfOcrSelection({
     return idx;
   }
   const begin = (e: PointerEvent, leading?: boolean) => {
-    ignoreClick.current = false;
-    e.stopPropagation();
+    cancel();
+    if (!e.isPrimary || e.button !== 0) return;
+    if (leading !== undefined) e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const i = closest(e);
     drag.current = {
@@ -139,7 +146,18 @@ export function PdfOcrSelection({
       x: e.clientX,
       y: e.clientY,
       moving: leading !== undefined,
+      pointer: e.pointerId,
     };
+    if (e.pointerType === 'touch' && leading === undefined) {
+      // Keep native scrolling and pinch zoom enabled on the whole page.
+      // Only the two explicit selection handles take over touch dragging.
+      const current = drag.current;
+      current.hold = window.setTimeout(() => {
+        current.hold = undefined;
+        current.moving = true;
+        select(i, i, false);
+      }, 450);
+    }
   };
   const enabled = picked && (drag.current?.moving || picked.cfi === selection);
   const marks = enabled ? range(picked.start, picked.end).marks : [];
@@ -149,8 +167,13 @@ export function PdfOcrSelection({
       className="absolute inset-0 pointer-events-none z-[3]"
       onPointerMove={(e) => {
         const d = drag.current;
-        if (!d) return;
-        if (!d.moving && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 3) return;
+        if (!d || d.pointer !== e.pointerId) return;
+        const distance = Math.hypot(e.clientX - d.x, e.clientY - d.y);
+        if (d.hold !== undefined) {
+          if (distance > 8) cancel();
+          return;
+        }
+        if (!d.moving && distance < 3) return;
         d.moving = true;
         const i = closest(e);
         if (d.leading === true) d.start = Math.min(i, d.end);
@@ -158,15 +181,14 @@ export function PdfOcrSelection({
         select(Math.min(d.start, d.end), Math.max(d.start, d.end), false);
       }}
       onPointerCancel={() => {
-        drag.current = null;
+        cancel();
         setPicked(undefined);
       }}
       onPointerUp={(e) => {
         const d = drag.current;
-        if (!d) return;
-        drag.current = null;
+        if (!d || d.pointer !== e.pointerId) return;
+        cancel();
         if (d.moving) {
-          ignoreClick.current = true;
           e.stopPropagation();
           select(Math.min(d.start, d.end), Math.max(d.start, d.end), true);
         }
@@ -177,20 +199,13 @@ export function PdfOcrSelection({
         const rect = rotateBox({ pageNumber, left, top, right, bottom }, rotation);
         const match = !pdfMatches(text, query.trim()).next().done;
         return (
-          <button
+          <span
             key={line}
+            role="img"
             aria-label={'识别行 · ' + text}
-            className="absolute pointer-events-auto cursor-text touch-none hover:bg-sky-300/30"
+            className="absolute pointer-events-auto cursor-text select-none"
             style={{ ...style(rect), backgroundColor: match ? '#facc1570' : undefined }}
             onPointerDown={(e) => begin(e)}
-            onClick={(e) => {
-              if (e.detail > 0 && ignoreClick.current) {
-                ignoreClick.current = false;
-                return;
-              }
-              const start = letters.findIndex((g) => g.line === line);
-              select(start, start + Array.from(text).length - 1, true);
-            }}
           />
         );
       })}

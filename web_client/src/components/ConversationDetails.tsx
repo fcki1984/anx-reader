@@ -1,3 +1,4 @@
+import { configuredLabel } from '../api/optionalModels';
 import { useState } from 'react';
 import { useNativeHost } from '../nativeHost';
 import { ReadingProposals } from './ReadingProposals';
@@ -219,6 +220,7 @@ export function SessionDetails({
   const dirty = titleChanged || tagsChanged;
   const route = config?.ai.scenes?.title;
   const provider = config?.ai.providers.find(p => p.id === route?.id);
+  const titleModel = configuredLabel(config?.ai, route);
   const destination = route && provider?.baseUrl && config?.revision != null ? {
     ...route, baseUrl: provider.baseUrl,
     protocol: provider.modelProtocols?.[route.model] ?? provider.protocol, revision: config.revision,
@@ -228,7 +230,7 @@ export function SessionDetails({
     if (editing.readOnly || session.readOnly || busy || disabled || stale || library !== libraryStorageKey('chat-maintenance')) return;
     if (action === 'generate') {
       if (!destination || !window.confirm(
-        `请确认生成${fields}\n${provider?.name} · ${destination.model}\n${destination.baseUrl}\n\n将发送当前分支的首轮问题和回答摘录（最多 200 和 240 字），可能产生费用。手动填写的内容会保留。`,
+        `请确认生成${fields}\n${provider?.name} · ${titleModel ?? destination.model}\n${destination.baseUrl}\n\n将发送当前分支的首轮问题和回答摘录（最多 200 和 240 字），可能产生费用。手动填写的内容会保留。`,
       )) return;
     }
     setBusy(true);
@@ -297,7 +299,7 @@ export function SessionDetails({
         ) : !titleEnabled ? <small>{sceneOff('title')}</small> : destination ? (
           <button type="button" className="justify-self-start rounded-xl border px-3 py-2 disabled:opacity-50"
             disabled={disabled || stale || busy || dirty} onClick={() => void save('generate')}>
-            重新生成{fields} · {destination.model}
+            重新生成{fields} · {titleModel ?? destination.model}
           </button>
         ) : <small>如需生成标题或标签，请先在设置中配置标题模型。</small>}
         </fieldset>

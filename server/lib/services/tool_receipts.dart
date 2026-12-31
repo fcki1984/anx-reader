@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'ai_failure.dart';
 
 import 'package:anx_sync_core/chat_transcript.dart';
 
@@ -157,10 +158,16 @@ _Map _receipt(String name, String status, Map? result,
     {bool saved = false, bool native = false}) {
   final step = <String, dynamic>{
     'name': _known.contains(name) ? name : 'other',
-    'status': const {'success', 'pending', 'failed'}.contains(status)
+    'status': const {'success', 'pending', 'failed', 'skipped'}.contains(status)
         ? status
         : 'unknown',
   };
+  if (!native && (status == 'failed' || status == 'skipped')) {
+    final code = result?['code'];
+    if (AiFailure.description(code) case final message?) {
+      step.addAll({'code': code, 'message': message});
+    }
+  }
   if (status != 'success' || result == null || !_known.contains(name))
     return step;
   if (!native) _details(step, name, result, saved: saved);

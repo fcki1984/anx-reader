@@ -161,15 +161,14 @@ it('leaves the old revision intact after a conflicting save and never uses an un
   expect(picker().value).toBe('scholar');
   expect(host.querySelector('[role=alert]')).toBeNull();
 });
-it('binds a streamed selection to the exact answer, ignores stale updates and drops the shortcut on a memory-free turn', async () => {
+it('keeps legacy receipts tied to an exact answer and drops the shortcut on a new turn', async () => {
   const turn = { sessionId: 'one', revision: 10, messages: [{ role: 'user', content: 'fixture' }] };
   vi.stubGlobal(
     'fetch',
     vi.fn()
-      .mockResolvedValueOnce(new Response('event: done\ndata: {"text":"saved","messageId":"a","revision":11}\n\n'))
       .mockResolvedValueOnce(new Response('event: done\ndata: {"text":"second","messageId":"b","revision":13}\n\n')),
   );
-  await api.streamAiChat({ ...turn, memory: { id: '1', text: 'selected-one' } }, {});
+  recordLastUse('one', ['1'], 'a', 11);
   expect(lastUsed('one', 'a')).toEqual(['1']);
   expect(lastUsed('two', 'a')).toEqual([]);
   expect(lastUsed('one', 'other')).toEqual([]);
@@ -191,7 +190,7 @@ it('a direct memory view starts filtered, never shows pending unrelated merges, 
   recordLastUse('one', ['1', '2'], 'a', 11);
   recordLastUse('two', ['3'], 'a', 11);
   await show(<UsedMemories sessionId="one" messageId="a" />);
-  expect(host.textContent).toContain('本轮用过 2 条个人记忆');
+  expect(host.textContent).toContain('本轮已附带 2 条个人记忆');
   await act(async () => host.querySelector('button')!.click());
   const dialog = host.querySelector('dialog')!;
   expect(dialog.querySelectorAll('article')).toHaveLength(2);
@@ -200,7 +199,7 @@ it('a direct memory view starts filtered, never shows pending unrelated merges, 
   expect(dialog.textContent).toContain('暂停');
   await show(<UsedMemories sessionId="two" messageId="a" />);
   expect(host.querySelector('dialog')).toBeNull();
-  expect(host.textContent).toContain('本轮用过 1 条个人记忆');
+  expect(host.textContent).toContain('本轮已附带 1 条个人记忆');
   await show(<UsedMemories sessionId="one" messageId="b" />);
   expect(host.textContent).toBe('');
   vi.stubGlobal(

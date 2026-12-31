@@ -440,10 +440,12 @@ it('allows retrying a failed cloud read without submitting another recognition',
   records.set(edition(), { revision: 'unchanged', pages: [{ page: 1, revision: 'existing' }] });
   texts.set('existing', machine);
   vi.mocked(readCache).mockRejectedValueOnce(new Error('read interrupted'));
-  await render();
+  await render('first', undefined, true);
   expect(batch.machine).toEqual({});
-  expect(batch.status).toContain('未能读取');
-  await act(async () => batch.refresh());
+  expect(batch.readError).toContain('未能读取');
+  expect(button('重试读取')).toBeDefined();
+  await act(async () => button('重试读取')!.click());
+  expect(button('重试读取')).toBeUndefined();
   expect(readCache).toHaveBeenCalledTimes(2);
   expect(batch.machine[1]).toEqual(machine);
   expect(batch.status).toBe('');

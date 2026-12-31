@@ -71,16 +71,25 @@ function Destination() {
   </button>;
 }
 
-const batch = { name: 'rapid', checking: false, engines: [], progress: '' } as Partial<OcrBatch>;
-const ocr = <PdfOcrControls
-  batch={batch as OcrBatch} page={2} total={12} bookKey="synthetic" allowCopy
-  machine={false} saved={false} busy={false} setBusy={vi.fn()} jump={vi.fn()}
-/>;
+const missingEngines = [
+  { name: 'mineru', path: '/settings?section=ocr' },
+  { name: 'rapid', path: '/settings?section=ocr#rapidocr' },
+];
+function ocr(name: string, ready = false) {
+  const batch: Partial<OcrBatch> = {
+    name, checking: false, progress: '', checkEngines: vi.fn(),
+    engines: ready ? [{ name, label: name, scope: 'test' }] : [],
+  };
+  return <PdfOcrControls
+    batch={batch as OcrBatch} page={2} total={12} bookKey="synthetic" allowCopy
+    machine={false} saved={false} busy={false} setBusy={vi.fn()} jump={vi.fn()}
+  />;
+}
 
-it.each(['', '#rapidocr'])('opens OCR settings%s above the same PDF and returns to the selected range', async hash => {
+it.each(missingEngines)('opens missing $name settings above the same PDF and returns to the selected range', async ({ name, path }) => {
   await render(
     <ReaderRoutes chatSettings={<Destination />}>
-      <Route path="/read/:key" element={ocr} />
+      <Route path="/read/:key" element={ocr(name)} />
     </ReaderRoutes>,
     '/read/test?anxClient=1',
   );
@@ -96,19 +105,28 @@ it.each(['', '#rapidocr'])('opens OCR settings%s above the same PDF and returns 
     setter.call(input, '3-7');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  const path = '/settings?section=ocr' + hash;
+  expect(target.querySelectorAll('a')).toHaveLength(1);
   const link = find('a[href="' + path + '"]');
+  expect(link.textContent).toBe('去配置');
   expect(link.hasAttribute('target')).toBe(false);
   await click(link);
   const back = find('dialog[open] [data-location]');
   expect(back.textContent).toBe(path);
   expect(back.getAttribute('aria-label')).toBe('返回阅读');
   expect(find('input[placeholder]')).toBe(input);
-  if (hash) await dismiss();
+  if (name === 'rapid') await dismiss();
   else await click(back);
   expect(find('dialog')).toBeNull();
   expect(find('input[placeholder]')).toBe(input);
   expect(input.value).toBe('3-7');
+});
+
+it.each([true, false])('hides OCR setup and refresh when the engine is ready (native %s)', async native => {
+  host.active = native;
+  await render(ocr('rapid', true));
+  expect(find('select[aria-label="识别服务"]')).toBeTruthy();
+  expect(find('a')).toBeNull();
+  expect(target.textContent).not.toMatch(/去配置|文字识别设置|刷新服务/);
 });
 
 const message: AiChatMessage = {
@@ -203,21 +221,23 @@ it('returns from a source session to the same memory settings route inside the a
   expect(find('[data-location]').textContent).toBe(from);
 });
 
-it('keeps browser OCR tabs, authenticated image link, inline draft and source URL', async () => {
+it.each(missingEngines)('keeps the $name browser tab, authenticated image link, inline draft and source URL', async ({ name, path }) => {
   host.active = false;
   memories();
   await render(
     <>
-      {ocr}
+      {ocr(name)}
       <MessageExtras message={message} />
       <MessageExtras message={message} imagePreview="data:image/png;base64,AA==" />
       <PersonalMemory />
     </>,
   );
   const tabs = Array.from(target.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]'));
-  expect(tabs).toHaveLength(3);
+  expect(target.querySelectorAll('section[aria-label="识别范围和方式"] a')).toHaveLength(1);
+  expect(tabs).toHaveLength(2);
+  expect(tabs[0].textContent).toBe('去配置');
   expect(tabs.map(a => a.getAttribute('href'))).toEqual([
-    '/settings?section=ocr', '/settings?section=ocr#rapidocr', expect.stringContaining('/api/ai/attachment?'),
+    path, expect.stringContaining('/api/ai/attachment?'),
   ]);
   expect(tabs.every(a => a.rel.includes('noopener') && a.rel.includes('noreferrer'))).toBe(true);
   expect(target.querySelector('img[alt="第 2 页框选原图"]')).toBeNull();

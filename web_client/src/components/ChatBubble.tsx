@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { MemoryPreview } from './MemoryPreview';
 import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
 import type { AiChatMessage, AiCitation, RequestUsage } from '../api/types';
 import { ChatMenu } from './ChatMenu';
@@ -6,7 +8,7 @@ import { InteractiveReply } from './InteractiveReply';
 import { ReadingMarkdown } from './ReadingMarkdown';
 
 function cacheLabel({ inputTokens: input, cacheReadTokens: cached }: RequestUsage) {
-  if (cached == null) return '缓存命中 未返回';
+  if (cached == null) return '缓存命中 未提供';
   const ratio = input && input >= cached ? '（' + ((100 * cached) / input).toFixed(1) + '%）' : '';
   const missing = input != null && input >= cached ? ' · 未命中 ' + (input - cached) + ' tokens' : '';
   return '缓存命中 ' + cached + ' tokens' + ratio + missing;
@@ -14,10 +16,11 @@ function cacheLabel({ inputTokens: input, cacheReadTokens: cached }: RequestUsag
 
 function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
   if (!model && !usage) return null;
-  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached } = usage ?? {};
   const requests = Array.isArray(usage?.requests) ? usage.requests.filter(Boolean) : [];
   const searchRequests = Array.isArray(usage?.searchRequests) ? usage.searchRequests.filter(Boolean) : [];
   const count = usage?.requestCount ?? requests.length;
+  const single = count === 1 && requests.length === 1 ? { ...usage, ...requests[0] } : usage;
+  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached } = single ?? {};
   const complete =
     count > 1 &&
     requests.length === count &&
@@ -41,6 +44,7 @@ function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
           <>
             <span>主模型本轮共 {count} 次请求</span>
             {input != null && <span>输入合计 {input} tokens</span>}
+            {!complete && <span>本轮缓存命中 未提供完整计数</span>}
             {complete && (
               <span>
                 本轮
@@ -55,21 +59,21 @@ function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
               <div key={call.request} className="border-t border-[var(--anx-outline-variant)] py-1">
                 <strong>{call.request === 1 ? '首次请求' : '第 ' + call.request + ' 次请求'}</strong>
                 <div>
-                  输入 {call.inputTokens ?? '未返回'} · 输出 {call.outputTokens ?? '未返回'}
+                  输入 {call.inputTokens ?? '未提供'} · 输出 {call.outputTokens ?? '未提供'}
                 </div>
                 <div>{cacheLabel(call)}</div>
               </div>
             ))}
-            {!requests.length && <span>分次用量未返回</span>}
+            {!requests.length && <span>分次用量未提供</span>}
           </>
         ) : input == null && output == null && cached == null ? (
-          <span>服务未返回用量</span>
+          <span>服务未提供用量</span>
         ) : (
           <>
             {count === 1 && <span>主模型本轮共 1 次请求</span>}
-            {input != null && <span>输入 {input} tokens</span>}
+            <span>输入 {input == null ? '未提供' : input + ' tokens'}</span>
             {output != null && <span>输出 {output} tokens</span>}
-            <span>{cacheLabel(usage ?? {})}</span>
+            <span>{cacheLabel(single ?? {})}</span>
           </>
         )}
         {searchRequests.map((call) => (
@@ -79,7 +83,7 @@ function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
               子代理 · {call.model}
             </strong>
             <div>
-              输入 {call.inputTokens ?? '未返回'} · 输出 {call.outputTokens ?? '未返回'}
+              输入 {call.inputTokens ?? '未提供'} · 输出 {call.outputTokens ?? '未提供'}
             </div>
             <div>{cacheLabel(call)}</div>
           </div>
@@ -102,6 +106,7 @@ export function ChatBubble({
   onPick,
   book = false,
   retryable = false,
+  memorySession,
 }: {
   message: AiChatMessage;
   imagePreview?: string;
@@ -113,7 +118,9 @@ export function ChatBubble({
   onPick?: (text: string) => void;
   book?: boolean;
   retryable?: boolean;
+  memorySession?: string;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const isUser = message.role === 'user';
   const streaming = message.id === 'streaming';
   return (
@@ -145,6 +152,7 @@ export function ChatBubble({
           )}
         </div>
         <MessageExtras message={message} imagePreview={imagePreview} />
+        {message.memoryCount !== undefined && <small className="block">已附带 {message.memoryCount} 条记忆</small>}
         {extra}
         {message.interruption && (
           <small className="block">
@@ -190,10 +198,14 @@ export function ChatBubble({
         <div className="flex w-9 shrink-0 items-end">
           <ChatMenu
             className={'anx-message-actions' + (message.interruption || retryable ? ' anx-retry' : '')}
+            onOpen={setMenuOpen}
             label={isUser ? '问题操作' : '回答操作'}
             icon={<MoreHorizontal size={19} />}
           >
             {actions}
+            {menuOpen && memorySession && (!isUser || retryable) && (
+              <MemoryPreview sessionId={memorySession} retryMessageId={message.id} />
+            )}
             <Usage message={message} />
           </ChatMenu>
         </div>

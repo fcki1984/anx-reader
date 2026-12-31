@@ -4,7 +4,7 @@ import { applyThemeTokensToDom, READER_PALETTES, resolveThemeTokens } from '../t
 import { exactDuration } from '../components/ReadingTimeEditor';
 import { nearCompletion } from '../components/StatisticsDashboard';
 import type { CloudBook } from '../api/types';
-import { modelList } from '../components/ModelRoutes';
+import { modelList } from '../api/optionalModels';
 
 describe('native display settings', () => {
   it('distinguishes connection errors across light, dark and monochrome themes', () => {

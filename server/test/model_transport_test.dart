@@ -213,32 +213,36 @@ void main() {
       client.close();
     }
   });
-  test('failed invocation shows the attempted tool without its private error',
-      () async {
-    final client = MockClient((request) async => http.Response(
-        '{"choices":[{"message":{"tool_calls":[{"function":{"name":"calculator","arguments":"{}"}}]}}]}',
-        200));
+  test('failed invocation returns a safe error and can finish', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      if (++calls == 1) {
+        return http.Response(
+            '{"choices":[{"message":{"tool_calls":[{"id":"calc","function":{"name":"calculator","arguments":"{}"}}]}}]}',
+            200);
+      }
+      expect(request.body, isNot(contains('PRIVATE')));
+      expect(request.body, contains('tool_calculator'));
+      return http.Response('{"choices":[{"message":{"content":"done"}}]}', 200);
+    });
     final receipts = <List<Json>>[];
-    await expectLater(
-        streamModel(client,
-            provider: {'model': 'test', 'baseUrl': 'http://localhost'},
-            systemPrompt: '',
-            messages: messages,
-            onDelta: (_) {},
-            onToolSteps: receipts.add,
-            tools: {
-              'calculator': ReaderTool.structured('calculate', {},
-                  (_) async => throw const FormatException('PRIVATE'))
-            }),
-        throwsFormatException);
-    expect(receipts, [
-      [
-        {'name': 'calculator', 'status': 'pending'}
-      ],
-      [
-        {'name': 'calculator', 'status': 'failed'}
-      ],
-    ]);
+    final answer = StringBuffer();
+    await streamModel(client,
+        provider: {'model': 'test', 'baseUrl': 'http://localhost'},
+        systemPrompt: '',
+        messages: messages,
+        onDelta: answer.write,
+        onToolSteps: receipts.add,
+        tools: {
+          'calculator': ReaderTool.structured('calculate', {},
+              (_) async => throw const FormatException('PRIVATE'))
+        });
+    expect(receipts.first.single['status'], 'pending');
+    expect(receipts.last.single['status'], 'failed');
+    expect(receipts.last.single['code'], 'tool_calculator');
+    expect(jsonEncode(receipts), isNot(contains('PRIVATE')));
+    expect(answer.toString(), 'done');
+    expect(calls, 2);
   });
   test('rejected view is a failed receipt but can finish in plain text',
       () async {
@@ -304,7 +308,7 @@ void main() {
       await expectLater(tool.invoke(args), throwsFormatException);
     }
     final client = MockClient((request) async => http.Response(
-        '{"choices":[{"message":{"tool_calls":[{"function":{"name":"other","arguments":"{}"}}]}}]}',
+        '{"choices":[{"message":{"tool_calls":[{"id":"denied","function":{"name":"other","arguments":"{}"}}]}}]}',
         200));
     await expectLater(
         streamModel(client,

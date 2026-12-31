@@ -102,7 +102,7 @@
     width: 36px;
   }
   .anx-conversation-heading .anx-chat-title {
-    max-width: calc(100% - 240px);
+    max-width: calc(100% - 320px);
     font-size: 14px;
   }
   .anx-conversation-heading > .anx-turn-nav {
@@ -110,9 +110,25 @@
   }
   .anx-conversation-heading > .anx-turn-nav > summary {
     padding-inline: 3px;
+    max-width: 68px;
+    overflow: hidden;
   }
   .anx-conversation-heading > button:nth-of-type(2) {
     margin-inline-start: auto;
+  }
+}
+
+@container (width < 380px) {
+  .anx-conversation-heading {
+    flex-wrap: wrap;
+  }
+  .anx-conversation-heading .anx-chat-title {
+    position: static;
+    transform: none;
+    max-width: none;
+    width: 100%;
+    order: 1;
+    padding-inline: 5px;
   }
 }
 
@@ -332,4 +348,27 @@
     gap: 1px;
     font-size: 12px;
   }
+}
+
+.anx-composer-book {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: min(80%, 24rem);
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-conversation-heading > button.anx-session-list,
+.anx-book-chat-heading > button.anx-session-list {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  padding-inline: 5px;
+  white-space: nowrap;
+  font-size: 13px;
 }

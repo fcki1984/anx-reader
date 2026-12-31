@@ -300,6 +300,7 @@ void main() {
           final n = ++requests;
           expect(n, lessThanOrEqualTo(rounds + 1));
           expect(body['tools'], isNotEmpty);
+          expect('memory-reference'.allMatches(jsonEncode(body)), hasLength(1));
           if (protocol == 'gemini') {
             expect(request.url.path, endsWith(':streamGenerateContent'));
             expect(request.url.queryParameters['alt'], 'sse');
@@ -346,6 +347,7 @@ void main() {
             provider: _provider(protocol),
             systemPrompt: '',
             messages: _messages,
+            memoryReferences: const {0: 'memory-reference'},
             promptCacheKey: 'fixture-routing-key',
             usage: usage,
             tools: {
@@ -368,6 +370,10 @@ void main() {
         expect(usage.totals['cacheReadTokens'], requests * 20);
         expect(usage.totals['outputTokens'], requests * 8);
         expect(usage.totals['requestCount'], requests);
+        for (final call in usage.totals['requests']) {
+          expect(call['inputTokens'], 100);
+          expect(call['cacheReadTokens'], 20);
+        }
       });
     }
 
@@ -579,6 +585,36 @@ void main() {
           messages: _messages,
           onDelta: output.add);
       expect(output, prefix == '甲' ? ['甲', '乙'] : ['甲乙']);
+    }
+  });
+
+  test('provider context rejection never leaks, trims or retries the active memories', () async {
+    for (final status in [200, 400, 422]) {
+      var calls = 0;
+      final client = MockClient((req) async {
+        calls++;
+        expect(req.body, contains('active-memory'));
+        const error = {
+          'code': 'context_length_exceeded',
+          'message': 'private detail, invalid prompt_cache_key'
+        };
+        return status == 200
+            ? http.Response(_data({
+                'type': 'response.failed',
+                'response': {'error': error}
+              }), 200, headers: _headers)
+            : http.Response(jsonEncode({'error': error}), status);
+      });
+      addTearDown(client.close);
+      await expectLater(streamModel(client,
+        provider: _provider('responses'),
+        systemPrompt: '',
+        messages: _messages,
+        promptCacheKey: 'fixture',
+        memoryReferences: const {0: 'active-memory'},
+        onDelta: (_) => fail('unexpected public text'),
+      ), throwsA(isA<ModelInputTooLarge>()));
+      expect(calls, 1);
     }
   });
 
