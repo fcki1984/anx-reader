@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { AiCitation } from '../api/types';
 import { createPortal } from 'react-dom';
 import { ChartNoAxesCombined, X } from 'lucide-react';
 import { authChangeKey, libraryChangeEvent, requestJson } from '../api/client';
@@ -8,6 +9,7 @@ interface Props {
   revision: number;
   position: number;
   view: unknown;
+  citations?: AiCitation[];
   onDraft: (text: string) => void;
 }
 
@@ -17,10 +19,29 @@ type Preview = { document: string; channel: string };
 export function ReadingVisualization(props: Props) {
   const view = props.view as Record<string, unknown> | null;
   if (!view || typeof view.title !== 'string' || typeof view.text !== 'string') return null;
-  const { sessionId, revision, position } = props;
+  const { sessionId, revision, position, citations } = props;
+  const ids = Array.isArray(view.sources)
+    ? [...new Set(view.sources.slice(0, 64).filter((n) => Number.isSafeInteger(n) && n > 0))]
+    : [];
+  // A model can name evidence numbers, never supply their targets or excerpts.
+  const sources = ids.length ? (
+    <ul className="space-y-2 py-1 text-sm">
+      {ids.map((id) => {
+        const source = citations?.find((c) => c.index === id);
+        return (
+          <li key={id}>
+            [{id}]{' '}
+            {source ? [source.bookTitle, source.chapter].filter(Boolean).join(' · ') || '原文' : '出处不可用'}
+            {source?.excerpt && <p className="whitespace-pre-wrap opacity-80">{source.excerpt}</p>}
+          </li>
+        );
+      })}
+    </ul>
+  ) : null;
   return (
     <Card
-      key={JSON.stringify([sessionId, revision, position])}
+      key={JSON.stringify([sessionId, revision, position, view.available === true])}
+      sources={sources}
       {...props}
       title={view.title.slice(0, 160)}
       text={view.text.slice(0, 4096)}
@@ -35,23 +56,36 @@ function Card({
   position,
   title,
   text,
+  sources,
   available,
   onDraft,
 }: Props & {
   title: string;
   text: string;
+  sources: ReactNode;
   available: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="my-2 rounded-xl border border-[var(--anx-outline-variant)] p-3 text-sm">
+    <div className="my-2 min-w-0 rounded-xl border border-[var(--anx-outline-variant)] p-3 text-sm [overflow-wrap:anywhere]">
       <div className="flex items-center gap-2 font-semibold">
-        <ChartNoAxesCombined size={17} />
-        {title}
+        <ChartNoAxesCombined className="shrink-0" size={17} />
+        <span>{title}</span>
       </div>
       {text && <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>}
+      {sources && (
+        <details>
+          <summary className="cursor-pointer py-2">查看视图出处</summary>
+          {sources}
+        </details>
+      )}
       {available && (
-        <button type="button" className="mt-2 text-[var(--anx-primary)]" onClick={() => setOpen(true)}>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          className="min-h-11 cursor-pointer text-[var(--anx-primary)]"
+          onClick={() => setOpen(true)}
+        >
           打开交互视图
         </button>
       )}
@@ -64,6 +98,7 @@ function Card({
             position={position}
             title={title}
             text={text}
+            sources={sources}
             close={() => setOpen(false)}
             onDraft={onDraft}
           />,
@@ -79,11 +114,13 @@ function Viewer({
   position,
   title,
   text,
+  sources,
   close,
   onDraft,
 }: Omit<Props, 'view'> & {
   title: string;
   text: string;
+  sources: ReactNode;
   close: () => void;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
@@ -100,9 +137,10 @@ function Viewer({
     const ac = new AbortController();
     const stop = () => closeRef.current();
     const changed = (e: StorageEvent) => {
-      if (e.key === authChangeKey) stop();
+      if (!e.key || e.key === authChangeKey) stop();
     };
     window.addEventListener(libraryChangeEvent, stop);
+    window.addEventListener('anx:cloud-paused', stop);
     window.addEventListener('storage', changed);
     const params = new URLSearchParams({
       sessionId,
@@ -154,7 +192,13 @@ function Viewer({
       })
         .then((p) => {
           if (ac.signal.aborted) return;
-          if (!p.channel || typeof p.document !== 'string' || p.document.length > 1024 * 1024) return fail();
+          if (
+            typeof p.channel !== 'string' ||
+            !p.channel ||
+            typeof p.document !== 'string' ||
+            p.document.length > 1024 * 1024
+          )
+            return fail();
           channel = p.channel;
           setPreview(p);
         })
@@ -167,6 +211,7 @@ function Viewer({
       window.clearTimeout(timer);
       window.removeEventListener('message', receive);
       window.removeEventListener(libraryChangeEvent, stop);
+      window.removeEventListener('anx:cloud-paused', stop);
       window.removeEventListener('storage', changed);
       dialog.close();
     };
@@ -177,12 +222,17 @@ function Viewer({
       ref={modal}
       aria-label={title}
       onCancel={close}
-      className="anx-panel m-auto h-[88dvh] w-[96vw] max-w-3xl overflow-hidden rounded-2xl p-0 text-[var(--anx-on-surface)] shadow-xl backdrop:bg-black/40"
+      className="anx-panel m-auto h-[96dvh] max-h-[96dvh] w-[98vw] max-w-3xl overflow-hidden sm:h-[88dvh] rounded-2xl p-0 text-[var(--anx-on-surface)] shadow-xl backdrop:bg-black/40"
     >
-      <div className="flex h-full flex-col gap-2 p-3 text-sm">
-        <div className="flex items-center justify-between gap-2">
+      <div className="flex h-full flex-col gap-1 overflow-y-auto p-2 text-sm [overflow-wrap:anywhere] sm:gap-2 sm:p-3">
+        <div className="flex shrink-0 items-center justify-between gap-2">
           <h2 className="truncate font-semibold">{title}</h2>
-          <button type="button" title="关闭交互视图" onClick={close} className="p-2">
+          <button
+            type="button"
+            title="关闭交互视图"
+            onClick={close}
+            className="grid size-11 shrink-0 place-items-center"
+          >
             <X size={18} />
           </button>
         </div>
@@ -195,23 +245,30 @@ function Viewer({
             referrerPolicy="no-referrer"
             allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; payment 'none'; fullscreen 'none'"
             srcDoc={preview.document}
-            className="min-h-0 w-full flex-1 border-0"
+            className="min-h-24 w-full flex-1 border-0"
           />
         )}
-        {text &&
-          (error ? (
-            <p className="overflow-auto whitespace-pre-wrap break-words">{text}</p>
-          ) : (
-            <details className="max-h-[30%] overflow-auto">
-              <summary className="cursor-pointer">查看文字回复</summary>
-              <p className="whitespace-pre-wrap break-words">{text}</p>
+        {error ? (
+          <div className="overflow-auto">
+            <p className="whitespace-pre-wrap">{text}</p>
+            {sources}
+          </div>
+        ) : (
+          (text || sources) && (
+            <details className="max-h-[35%] shrink-0 overflow-auto">
+              <summary className="cursor-pointer py-2">
+                {sources ? '查看文字回复与出处' : '查看文字回复'}
+              </summary>
+              <p className="whitespace-pre-wrap">{text}</p>
+              {sources}
             </details>
-          ))}
+          )
+        )}
         {!!draft && (
-          <section className="rounded-xl bg-[var(--anx-surface)] p-2" aria-label="建议草稿">
-            <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{draft}</p>
-            <div className="mt-2 flex justify-end gap-3">
-              <button type="button" onClick={() => setDraft('')}>
+          <section className="shrink-0 rounded-xl bg-[var(--anx-surface)] p-2" aria-label="建议草稿">
+            <p className="max-h-[min(7rem,18dvh)] overflow-auto whitespace-pre-wrap break-words">{draft}</p>
+            <div className="mt-2 flex flex-wrap justify-end gap-3">
+              <button type="button" className="min-h-11 px-2" onClick={() => setDraft('')}>
                 取消
               </button>
               <button

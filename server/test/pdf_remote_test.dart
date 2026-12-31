@@ -179,6 +179,68 @@ void main() {
     final crop = await recognize([0, 0, 1, .28]);
     expect(jsonDecode(crop.body)['lines'].single['text'], contains('READ'));
     expect(crop.body, isNot(contains('LOCAL')));
+    // A three-page job with a new correction arriving between requests.
+    // The skipped page must neither reach the model nor break the sequence.
+    await app.servicesConfig.updateConfig(incoming: {
+      'rapidOcr': {'threads': 2}
+    }, sourceDevice: 'settings');
+    final sha = sha256.convert(pdfFixture()).toString();
+    final planned = await http.put(url('pdf/$key/recognition?sha=$sha'),
+        headers: headers,
+        body: jsonEncode({
+          'revision': '',
+          'job': {
+            'engine': 'rapid',
+            'scope': engine['scope'],
+            'total': 3,
+            'pages': [1, 2, 3],
+            'batch': true,
+          },
+        }));
+    expect(planned.statusCode, 200, reason: planned.body);
+    var work = jsonDecode(planned.body) as Map;
+    Future<Map> step(int page) async {
+      final result = await http.post(url('pdf/$key/ocr/$page'),
+          headers: headers,
+          body: jsonEncode({
+            'engine': 'rapid',
+            'scope': engine['scope'],
+            'sha': sha,
+            'revision': work['revision'],
+          }));
+      expect(result.statusCode, 200, reason: result.body);
+      final receipt = jsonDecode(result.body) as Map;
+      work = receipt['work'];
+      return receipt;
+    }
+
+    expect((await step(1))['lines'], isEmpty);
+    await app.db.writeTxn(() {
+      final version = ThoughtVersions.initial(
+          app.db.nextServerHlc(nodeId: 'editor'),
+          jsonEncode({
+            'lines': [
+              {
+                'text': '校正',
+                'box': [0.0, 0.0, 1.0, 1.0]
+              }
+            ]
+          }));
+      app.db.putReadingDataRecordsInTxn(
+          kind: 'corrections',
+          incomingRecords: {'$id/2': version.toJson()},
+          sourceDevice: 'editor');
+    });
+    expect((await step(2))['skipped'], isTrue);
+    expect((await step(3))['lines'], lines);
+    expect(work['job'], isNull);
+    final manifest = jsonDecode(
+        (await http.get(url('pdf/$key/corrections?sha=$sha'), headers: headers))
+            .body);
+    expect((manifest['recognition']['pages'] as List).map((p) => p['page']),
+        [1, 3]);
+    expect(manifest['recognition']['protectedPages'], [2]);
+
     final file =
         Directory('${dir.path}/models').listSync().whereType<File>().single;
     await file.writeAsBytes([1, 2, 3]);

@@ -260,7 +260,7 @@ try {
   await button('问 AI').click();
   const input = page.getByTestId('inbook-ai-input');
   await page.locator('summary[aria-label^="工具"]').first().click();
-  await page.getByText('允许读取', { exact: true }).click();
+  await page.getByText('时间与计算器', { exact: true }).click();
   await page.getByLabel('计算器').check();
   await page.getByLabel('当前时间').check();
   await page.locator('summary').filter({ hasText: '工具 · 2' }).click();

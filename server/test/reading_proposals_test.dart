@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/reading_proposals.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:test/test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'fixtures/shelf_fixture.dart';
 
@@ -263,6 +267,554 @@ void main() {
     expect((session['fieldUpdates'] as Map).keys,
         containsAll(['customTags', 'archived', 'customTitle']));
   });
+
+  test(
+      'saving a reply advances the active branch without invalidating its own chat draft',
+      () async {
+    const question = {
+      'type': 'human',
+      'content': {'type': 'text', 'content': 'question'}
+    };
+    session.addAll({
+      'messages': [
+        question,
+        {'type': 'ai', 'content': 'first'},
+        {'type': 'ai', 'content': 'retry'},
+        question
+      ],
+      'messageParents': {'2': 0},
+      'activeTip': 3,
+      'fieldUpdates': {'activeTip': 123000, 'pinned': 100},
+    });
+    app.db.db.execute(
+        'UPDATE ai_sessions SET payload_json=? WHERE session_id=?',
+        [jsonEncode(session), id]);
+    final card = (await draft('manage_chats', {
+      'changes': [
+        {'title': '分支提议'}
+      ]
+    }))
+        .single;
+    final web = ConversationCodec.web(session, 1);
+    session = ConversationCodec.append(
+        session,
+        {
+          ...web,
+          'updatedAtMs': 456,
+          'continueFrom': 3,
+          'messages': [
+            ...web['messages'],
+            {'id': 'answer', 'role': 'assistant', 'content': 'drafted'}
+          ],
+          '_proposals': [card],
+        },
+        1);
+    expect(session['fieldUpdates']['activeTip'], 456000);
+    session['fieldUpdates']['pinned'] = 200;
+    await expectLater(apply(card), throwsFormatException);
+    session['fieldUpdates']['pinned'] = 100;
+    await apply(card);
+    expect(session['customTitle'], '分支提议');
+    expect(session['fieldUpdates']['activeTip'], 456000);
+  });
+
+  void insertChat(String target,
+      {String? book,
+      List? tags,
+      bool archived = false,
+      Json extra = const {}}) {
+    final data = {
+      'id': target,
+      'bookKey': book,
+      'generatedTitle': '同名',
+      'archived': archived,
+      'updatedAt': 123,
+      if (tags != null) 'customTags': tags,
+      'messages': [
+        {
+          'type': 'ai',
+          'content': 'private reply',
+          'reasoningContent': 'private reasoning'
+        }
+      ],
+      ...extra
+    };
+    app.db.db.execute(
+        'INSERT INTO ai_sessions (session_id,book_key,title,archived,payload_json,hlc,is_deleted,server_seq) VALUES(?,?,?,?,?,?,0,1)',
+        [
+          target,
+          book,
+          data['generatedTitle'],
+          archived ? 1 : 0,
+          jsonEncode(data),
+          HlcTimestamp.zero.encode()
+        ]);
+  }
+
+  Json storedChat(String target) => jsonDecode(app.db.db.select(
+      'SELECT payload_json FROM ai_sessions WHERE session_id=?',
+      [target]).single['payload_json'] as String);
+
+  for (final busy in ['target', id]) {
+    for (final action in ['applied', 'cancelled']) {
+      test('proposal $action while $busy is replying preserves the answer',
+          () async {
+        final started = Completer<void>(), release = Completer<void>();
+        final handler = http.runWithClient(
+            app.buildHandler,
+            () => MockClient((req) async {
+                  started.complete();
+                  await release.future;
+                  return http.Response(
+                      'data: {"choices":[{"delta":{"content":"saved answer"}}]}\n\n'
+                      'data: [DONE]\n\n',
+                      200,
+                      headers: {'content-type': 'text/event-stream'});
+                }));
+        final device = await app.auth
+            .issueDeviceToken(deviceName: 'proposals', platform: 'web');
+        Future<shelf.Response> send(String path, Json body) async => handler(
+            shelf.Request('POST', Uri.parse('http://localhost/api/ai/$path'),
+                headers: {
+                  'authorization': 'Bearer ${device.token}',
+                  'x-anx-library': app.db.libraryId,
+                  'x-anx-generation': app.db.generation,
+                },
+                body: jsonEncode(body)));
+        await app.servicesConfig
+            .updateConfig(sourceDevice: device.deviceId, incoming: {
+          'ai': {
+            'activeProviderId': 'test',
+            'providers': [
+              {
+                'id': 'test',
+                'name': 'Mock',
+                'protocol': 'openai',
+                'baseUrl': 'http://localhost/v1',
+                'model': 'synthetic'
+              }
+            ]
+          }
+        });
+        const question = {
+          'type': 'human',
+          'content': {'type': 'text', 'content': 'question'}
+        };
+        insertChat('target', extra: {
+          'messages': [question]
+        });
+        final cards = await draft('manage_chats', {
+          'changes': [
+            {'id': ' target ', 'title': 'new title'}
+          ]
+        });
+        session['messages'] = [
+          {'type': 'ai', 'content': 'draft'},
+          if (busy == id) question
+        ];
+        session['_webMeta'] = [
+          {'id': 'draft', 'proposals': cards},
+          if (busy == id) {'id': 'question'}
+        ];
+        app.db.db.execute(
+            'UPDATE ai_sessions SET payload_json=? WHERE session_id=?',
+            [jsonEncode(session), id]);
+        Future<shelf.Response> mark(int revision) => send('proposals', {
+              'sessionId': id,
+              'revision': revision,
+              'proposalId': cards.single['id'],
+              'state': action,
+              if (action == 'applied') 'grant': 'manage_chats',
+            });
+        String state() =>
+            storedChat(id)['_webMeta'].first['proposals'].single['state'];
+
+        final stream = await send('chat/stream', {
+          'sessionId': busy,
+          'revision': 1,
+          'messages': [
+            {'role': 'user', 'content': 'question'}
+          ],
+        });
+        expect(stream.statusCode, 200);
+        final events = stream.readAsString();
+        await started.future.timeout(const Duration(seconds: 3));
+        final before = app.db.latestSeq;
+        final result = await mark(1);
+        final during = app.db.latestSeq;
+        release.complete();
+        final output = await events;
+        expect(output, contains('event: done'),
+            reason: 'proposal HTTP ${result.statusCode}\n$output');
+        expect(storedChat(busy)['messages'].last['content'], 'saved answer');
+        expect(storedChat('target')['customTitle'], isNull);
+        if (busy != id && action == 'cancelled') {
+          expect(result.statusCode, 200);
+          expect(state(), 'cancelled');
+          return;
+        }
+        expect(result.statusCode, 409);
+        final error = jsonDecode(await result.readAsString());
+        expect(error['error'], 'proposal_busy');
+        expect(error['message'], contains('回复结束后'));
+        expect(during, before);
+        expect(state(), 'pending');
+        if (busy == id) {
+          expect((await mark(1)).statusCode, 409);
+          final reply = jsonDecode(output.split('event: done\ndata: ').last);
+          expect((await mark(reply['revision'])).statusCode, 200);
+          expect(state(), action);
+          expect(storedChat('target')['customTitle'],
+              action == 'applied' ? 'new title' : null);
+        } else {
+          final stale = await mark(1);
+          expect(stale.statusCode, 409);
+          expect(jsonDecode(await stale.readAsString())['error'],
+              'proposal_changed');
+          expect(state(), 'pending');
+        }
+        expect(storedChat(busy)['messages'].last['content'], 'saved answer');
+      });
+    }
+  }
+
+  test(
+      'chat metadata filters exact tags, untagged and book without reading messages',
+      () async {
+    insertChat('a', book: key, extra: {
+      'generatedTags': ['Study Group']
+    });
+    insertChat('b', book: key, tags: ['Study Group 2']);
+    insertChat('c', book: key, tags: [], extra: {
+      'generatedTags': ['Study Group']
+    });
+    insertChat('d', book: key, archived: true);
+    insertChat('e', book: other, tags: ['Study Group']);
+    insertChat('f', book: key, tags: [
+      {'content': 'private metadata'}
+    ]);
+    insertChat('g', book: key, tags: ['Study Group']);
+    insertChat('h', book: key, tags: ['  '], extra: {'generatedTitle': ''});
+    insertChat('i', book: key, extra: {'bookKey': other});
+    app.db.db
+        .execute("UPDATE ai_sessions SET is_deleted=1 WHERE session_id='g'");
+    final grants = {'search_chat_metadata'};
+    final tools = <String, ReaderTool>{};
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: 'a',
+        bookKey: key,
+        grants: grants,
+        proposals: []);
+    final lookup = tools.values.single;
+    Future<List<String>> ids(Json args) async {
+      final result = await lookup.invoke(args);
+      expect(jsonEncode(result), isNot(contains('private')));
+      return [for (final row in result['items']) row['id']];
+    }
+
+    expect(await ids({'query': 'study'}), ['a', 'b']);
+    expect(await ids({'query': 'private'}), isEmpty);
+    expect(await ids({'tag': '#study group'}), ['a']);
+    expect(await ids({'untagged': true}), ['c', 'd', 'h']);
+    expect(await ids({'untagged': true, 'archived': false}), ['c', 'h']);
+    expect(await ids({'untagged': false}), ['a', 'b']);
+    expect(await ids({'offset': 99}), isEmpty);
+    expect(await ids({'currentOnly': true}), ['a']);
+    for (final args in [
+      {'bookKey': other},
+      {'tag': 'x', 'untagged': true},
+      {'tag': ''},
+      {'tag': 'a,b'},
+      {'limit': 0},
+      {'limit': 51},
+      {'offset': -1},
+      {'offset': 0.5},
+      {'offset': '0'},
+      {'messages': true},
+    ]) {
+      await expectLater(lookup.invoke(args), throwsFormatException);
+    }
+    grants.clear();
+    await expectLater(lookup.invoke({}), throwsFormatException);
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        grants: {'search_chat_metadata'},
+        proposals: []);
+    final all = tools.values.single;
+    expect(
+        (await all.invoke({'bookKey': other, 'query': '第 2 卷'}))['items']
+            .single['id'],
+        'e');
+  });
+
+  test(
+      'model pages through matching metadata then drafts separate chat changes and preserves transcripts',
+      () async {
+    for (var i = 0; i < 22; i++) {
+      insertChat('target-${i.toString().padLeft(2, '0')}',
+          book: key, tags: ['待办'], archived: i == 21);
+    }
+    insertChat('target-20a', book: other, tags: ['待办']);
+    final tools = <String, ReaderTool>{}, drafts = <Json>[];
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        grants: {'search_chat_metadata', 'manage_chats'},
+        proposals: drafts);
+    var calls = 0;
+    List<Json> receipts = [];
+    final client = MockClient((request) async {
+      final data = jsonDecode(utf8.decode(request.bodyBytes));
+      expect(jsonEncode(data), isNot(contains('private')));
+      final last = data['messages'].last;
+      final previous = calls == 0 ? null : jsonDecode(last['content']);
+      final args = {'tag': '待办', 'bookKey': key};
+      String tool = 'search_chat_metadata';
+      Json input = args;
+      switch (++calls) {
+        case 2:
+          expect(previous['items'], hasLength(20));
+          expect(previous['items'].first['id'], 'target-00');
+          expect(previous['totalEntries'], 22);
+          expect(previous['hasMore'], isTrue);
+          expect(previous['nextOffset'], 20);
+          input = {...args, 'offset': previous['nextOffset']};
+        case 3:
+          expect(previous['hasMore'], isFalse);
+          expect(previous.containsKey('nextOffset'), isFalse);
+          final matches = previous['items'];
+          expect(matches.map((e) => e['id']), ['target-20', 'target-21']);
+          expect(matches.first['bookKey'], key);
+          expect(matches.first['updatedAtMs'], 123);
+          expect(matches.first['bookTitle'], '山居手记 · 第 1 卷');
+          tool = 'manage_chats';
+          input = {
+            'changes': [
+              {
+                'id': matches.first['id'],
+                'title': '复习',
+                'addTags': ['整理'],
+                'removeTags': ['待办'],
+                'archived': true
+              },
+              {'id': matches.last['id'], 'archived': false},
+            ]
+          };
+        case 4:
+          expect(previous, {'requiresConfirmation': true, 'count': 2});
+          return http.Response(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'role': 'assistant', 'content': 'drafted'}
+                  }
+                ]
+              }),
+              200);
+      }
+      expect(data['tools'].map((t) => t['function']['name']), contains(tool));
+      return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'role': 'assistant',
+                  'tool_calls': [
+                    {
+                      'type': 'function',
+                      'id': 'call-$calls',
+                      'function': {'name': tool, 'arguments': jsonEncode(input)}
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    await streamModel(client,
+        provider: {
+          'model': 'test',
+          'apiKey': 'fixture',
+          'baseUrl': 'http://localhost/v1'
+        },
+        systemPrompt: '',
+        messages: const [
+          {'role': 'user', 'content': '整理对话'}
+        ],
+        onDelta: (_) {},
+        onToolSteps: (steps) => receipts = steps,
+        tools: tools,
+        stream: false);
+    expect(calls, 4);
+    expect(receipts[1]['offset'], 20);
+    expect(receipts[1]['returned'], 2);
+    expect(jsonEncode(receipts), isNot(contains('待办')));
+    expect(jsonEncode(drafts), isNot(contains('private')));
+    expect(drafts.first['title'], contains('山居手记'));
+    expect(drafts.first['title'], contains('target-20'));
+    final old = storedChat('target-20');
+    expect(old['archived'], false);
+    expect(storedChat('target-21')['archived'], true);
+    await apply(drafts.first);
+    final edited = storedChat('target-20');
+    expect(edited['archived'], true);
+    expect(edited['customTitle'], '复习');
+    expect(edited['customTags'], ['整理']);
+    expect(edited['messages'], old['messages']);
+    expect(storedChat('target-21')['archived'], true);
+    await apply(drafts.last);
+    expect(storedChat('target-21')['archived'], false);
+    await expectLater(apply(drafts.first), throwsFormatException);
+  });
+
+  test(
+      'chat drafts reject duplicate, stale and cross-book targets and accept pending old cards',
+      () async {
+    insertChat('a', book: key);
+    insertChat('b', book: other);
+    Json rename(String target) => {'id': target, 'title': '新标题'};
+    await expectLater(
+        draft(
+            'manage_chats',
+            {
+              'changes': [rename('a'), rename('b')]
+            },
+            scope: key),
+        throwsFormatException);
+    await expectLater(
+        draft('manage_chats', {
+          'changes': [rename('a'), rename('a')]
+        }),
+        throwsFormatException);
+    final cards = await draft('manage_chats', {
+      'changes': [rename('a'), rename('b')]
+    });
+    app.db.db.execute(
+        "UPDATE ai_sessions SET server_seq=server_seq+1 WHERE session_id='a'");
+    await expectLater(apply(cards.first), throwsFormatException);
+    final legacy = {...cards.last, 'title': '整理会话'}..remove('chatVersion');
+    await apply(legacy);
+    expect(storedChat('b')['customTitle'], '新标题');
+  });
+
+  test(
+      'editing another legacy chat leaves messages, attachments and unrelated metadata untouched',
+      () async {
+    insertChat('legacy', tags: [
+      '#旧标签',
+      '  保留  '
+    ], extra: {
+      'updatedAt': null,
+      'updatedAtMs': 100,
+      'fieldUpdates': {'pinned': 321},
+      'messages': [
+        {
+          'role': 'user',
+          'content': 'private legacy',
+          'upload': 'private attachment'
+        }
+      ],
+      '_webMeta': [
+        {
+          'id': 'msg',
+          'citations': ['private citation']
+        }
+      ],
+    });
+    final old = storedChat('legacy');
+    final card = (await draft('manage_chats', {
+      'changes': [
+        {'id': 'legacy', 'archived': true}
+      ]
+    }))
+        .single;
+    expect(jsonEncode(card), isNot(contains('private')));
+    await apply(card);
+    final edited = storedChat('legacy');
+    expect(edited['updatedAtMs'], greaterThan(100));
+    expect(edited['customTags'], old['customTags']);
+    expect(edited['fieldUpdates']['pinned'], 321);
+    expect(edited['fieldUpdates']['archived'], isPositive);
+    expect(edited['messages'], old['messages']);
+    expect(edited['_webMeta'], old['_webMeta']);
+    final tools = <String, ReaderTool>{};
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        grants: {'search_chat_metadata'},
+        proposals: []);
+    for (final tag in ['旧标签', '#旧标签', '＃旧标签']) {
+      final result = await tools['search_chat_metadata']!.invoke({'tag': tag});
+      expect(result['items'].single['id'], 'legacy');
+    }
+    await apply((await draft('manage_chats', {
+      'changes': [
+        {
+          'id': 'legacy',
+          'removeTags': ['旧标签']
+        }
+      ]
+    }))
+        .single);
+    expect(storedChat('legacy')['customTags'], ['保留']);
+    expect(storedChat('legacy')['messages'], old['messages']);
+  });
+
+  test(
+      'rule pages keep chapter patterns private and restrict replacements to the active book',
+      () async {
+    app.db.db.execute("UPDATE books SET format='epub'");
+    final tools = <String, ReaderTool>{};
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        bookKey: key,
+        grants: {'list_chapter_rules', 'list_cleanup_rules'},
+        proposals: []);
+    final keyword = '字' * 180;
+    for (final k in [key, other]) {
+      await apply(
+          (await draft('cleanup_rule',
+                  {'action': 'create', 'find': keyword, 'replacement': k},
+                  scope: k))
+              .single,
+          scope: k);
+    }
+    final replacements =
+        await tools['list_cleanup_rules']!.invoke({'query': keyword});
+    expect(replacements['totalEntries'], 1);
+    expect(replacements['items'].single['replacement'], key);
+    for (var i = 0; i < 21; i++) {
+      await apply(
+          (await draft(
+                  'chapter_rule',
+                  {
+                    'action': 'create',
+                    'name': '分章 $i',
+                    'pattern': '^private pattern $i'
+                  },
+                  scope: key))
+              .single,
+          scope: key);
+    }
+    final chapters = tools['list_chapter_rules']!;
+    final first = await chapters.invoke({'query': '分章'});
+    final second =
+        await chapters.invoke({'query': '分章', 'offset': first['nextOffset']});
+    expect(first['totalEntries'], 21);
+    expect(second['hasMore'], false);
+    final all = [...first['items'], ...second['items']];
+    expect(all.map((e) => e['id']).toSet(), hasLength(21));
+    expect(all.every((e) => e.length == 2 && e['name'] != null), isTrue);
+    expect(jsonEncode(all), isNot(contains('private')));
+    await expectLater(
+        chapters.invoke({'bookKey': other}), throwsFormatException);
+  });
+
   test(
       'EPUB rules validate expressions and cannot edit a replacement on a different book',
       () async {

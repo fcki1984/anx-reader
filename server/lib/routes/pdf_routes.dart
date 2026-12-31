@@ -28,6 +28,8 @@ class PdfRoutes {
   bool _updatingModel = false;
   Future<Map<String, dynamic>>? _checking;
 
+  Future<void> close() => _rapid.close();
+
   Router get router => Router()
     ..get('/api/pdf/engines', _engines)
     ..get('/api/pdf/rapid', _modelStatus)
@@ -83,6 +85,7 @@ class PdfRoutes {
     }
     _updatingModel = true;
     try {
+      await _rapid.release();
       if (request.method == 'DELETE') {
         await _rapid.remove();
       } else {
@@ -316,6 +319,7 @@ class PdfRoutes {
         }
         return store.plan(revision, job as Map<String, dynamic>?);
       });
+      await _rapid.release(revision: revision);
       _emitRecognition(req, store.key);
       return jsonOk(result);
     } on OcrChanged {
@@ -513,11 +517,14 @@ class PdfRoutes {
       return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
     _recognizing = true;
     _activeOcrBook = store.key;
+    String? batchRevision, nextRevision;
     Future<Response> finish(List<Map<String, dynamic>> lines) async {
       try {
         final result =
             await db.writeTxn(() => store.finish(revision!, page, lines, area));
         _emitRecognition(request, store.key);
+        final work = result['work'] as Map;
+        if (work['job'] != null) nextRevision = work['revision'] as String;
         return jsonOk(result);
       } on OcrChanged {
         rethrow;
@@ -531,12 +538,16 @@ class PdfRoutes {
       if (revision != null) {
         final job = store.checkPage(
             revision, page, requestedEngine, requestedScope, area);
+        if (rapid && (job['total'] > 1 || job['batch'] == true)) {
+          batchRevision = revision;
+        }
         if (store.skipPage(page, job)) return await finish([]);
       }
       final rapidThreads = rapid ? configStore.rapidOcrThreads : 1;
       final lines = await PdfTools.recognize(path, page, area,
           localPpm: rapid
-              ? (ppm) => _rapid.recognize(ppm, threads: rapidThreads)
+              ? (ppm) => _rapid.recognize(ppm,
+                  threads: rapidThreads, batchRevision: batchRevision)
               : null,
           external: engine == null
               ? null
@@ -583,6 +594,7 @@ class PdfRoutes {
         return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
       return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
     } finally {
+      if (rapid) await _rapid.pageDone(batchRevision, nextRevision);
       _recognizing = false;
       _activeOcrBook = null;
     }

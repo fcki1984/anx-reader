@@ -141,6 +141,7 @@ export function TurnResults({
           sessionId={session.id}
           revision={session.revision}
           position={position}
+          citations={message.citations}
           view={grants.includes('render_visualization') && !disabled ? view : { ...view, available: false }}
           onDraft={onDraft}
         />
@@ -175,6 +176,7 @@ function toolSummary(s: ToolReceipt) {
     !!shortened && '省略或截短 ' + shortened + ' 条',
     (s.complete === false || s.hasMore) && '仅部分结果',
     s.thoughtsDenied && '未获准读取想法',
+    s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页' + (s.originalPage ? ' · 本轮已附原图' : ''),
     s.characters != null && '读取 ' + s.characters + ' 字',
     s.truncated && '已截短',
     s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',

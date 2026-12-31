@@ -68,6 +68,7 @@ class AnxCloudApp {
   final BlobStore blobStore;
   final ComicArchiveService comics;
   final CloudEventBus eventBus;
+  late final _pdf = PdfRoutes(db, blobStore, servicesConfig, eventBus);
   late final _editions = EditionRoutes(db, blobStore, eventBus);
   UploadRoutes? _uploads;
   late final AuthService auth;
@@ -124,7 +125,7 @@ class AnxCloudApp {
         .add(libraryRoutes.router.call)
         .add(_editions.router.call)
         .add(comicRoutes.router.call)
-        .add(PdfRoutes(db, blobStore, servicesConfig, eventBus).router.call)
+        .add(_pdf.router.call)
         .add(notesRoutes.router.call)
         .add(WebStateRoutes(db, eventBus).router.call)
         .add(taxonomyRoutes.router.call)
@@ -346,6 +347,7 @@ class AnxCloudApp {
   Future<void> close() async {
     indexSchedule.stop();
     await _uploads?.close();
+    await _pdf.close();
     await _editions.close();
     await fts.close();
     await indexSchedule.idle;

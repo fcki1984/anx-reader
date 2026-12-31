@@ -294,6 +294,44 @@ void main() {
         throwsA(isA<ConversationConflict>()));
   });
 
+  test('direct intent and existing discovery agree on the granted read tools',
+      () async {
+    final scopes = {
+      'bookshelf_lookup',
+      'current_reading_metadata',
+      'current_book_toc',
+      'reading_history',
+      'calculator',
+      'current_time',
+      'tags_list',
+      'books_tags_list',
+      'current_chapter_content',
+      'chapter_content_by_href'
+    };
+    for (final (task, name) in [
+      ('按作者查书架', 'bookshelf_lookup'),
+      ('这本书的进度', 'current_reading_metadata'),
+      ('查看目录', 'current_book_toc'),
+      ('阅读历史', 'reading_history'),
+      ('计算 3*5', 'calculator'),
+      ('现在几点', 'current_time'),
+      ('这本书的标签', 'query_tags'),
+      ('本章原文', 'read_chapter')
+    ]) {
+      final direct = grant(scopes, task);
+      final discovered = grant(scopes, '继续');
+      expect(direct.containsKey(name), isTrue, reason: task);
+      expect(discovered.keys, ['discover_tools']);
+      final result =
+          await discovered['discover_tools']!.invoke({'query': task});
+      expect(result['added'], contains(name));
+      expect(discovered[name]!.schema, equals(direct[name]!.schema));
+      expect(discovered.keys, unorderedEquals(direct.keys));
+    }
+    final denied = grant({'calculator'}, '继续');
+    expect(await denied['discover_tools']!.invoke({'query': '我想修改替换规则，查书架'}),
+        {'added': <String>[]});
+  });
   test('discovery and combined chapter grants cannot survive revocation',
       () async {
     final scopes = {
@@ -491,6 +529,27 @@ void main() {
     expect(list['currentLocation'],
         {'href': 'epubcfi(/6/4)', 'title': 'Chinese', 'percentage': 1.0});
     final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
+    final selected = await chapter.invoke({'page': 2});
+    expect(selected['title'], '第 2 页');
+    expect(selected['content'], contains('中文检索第三节'));
+    expect(selected['locator'], 'epubcfi(/6/4)');
+    expect(selected.containsKey('image'), isFalse);
+    for (final args in [
+      {},
+      {'page': 0},
+      {'page': 4},
+      {'page': '2'},
+      {'page': 2.2},
+      {'page': 2, 'href': 'epubcfi(/6/4)'},
+      {'page': 2, 'originalPage': true},
+      {'href': 'epubcfi(/6/3)'},
+    ]) {
+      await expectLater(chapter.invoke(args), throwsFormatException,
+          reason: '$args');
+    }
+    final hereOnly = grant({'current_chapter_content'}, '当前页',
+        cfi: 'epubcfi(/6/4)')['read_chapter']!;
+    await expectLater(hereOnly.invoke({'page': 3}), throwsFormatException);
     expect(
         (await chapter.invoke({'href': list['toc'].single['href']}))['content'],
         contains('中文检索第三节'));
@@ -503,6 +562,91 @@ void main() {
     await expectLater(current(1), throwsFormatException);
     expect(app.fts.getStatus()['indexedBooks'], 0);
   }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
+  test('page arguments and original images cannot read any EPUB chapter',
+      () async {
+    final reader = grant({'chapter_content_by_href'}, '第一章原文')['read_chapter']!;
+    await expectLater(reader.invoke({'page': 1}), throwsFormatException);
+    await expectLater(
+        confirmedPdfPage(
+            fts: app.fts,
+            bookKey: 'one',
+            fileSha256: sha,
+            grants: {'chapter_content_by_href'},
+            page: 1),
+        throwsFormatException);
+  });
+  test('continued edits require a distinct reader request on the same topic',
+      () {
+    const plan = '那就按照第二种方式修改吧。';
+    const first = '帮我检查一下这本书的替换规则。';
+    const mixed = '请列出分章规则与本书替换规则。这个替换规则如何修改？请给两种方案。';
+    expect(continuedEditor(plan, [first]), 'cleanup_rule');
+    expect(continuedEditor(plan, [mixed]), 'cleanup_rule');
+    expect(continuedEditor('那就按第二种方案修改吧', [mixed]), 'cleanup_rule');
+    expect(
+        continuedEditor('就按第二种方案修改', ['第二种方案会误伤正文吗？', first]), 'cleanup_rule');
+    expect(continuedEditor('第二种方案会误伤正文吗？', [first]), isNull);
+    expect(continuedEditor('按第二种方案会改掉标签吗？', [first]), isNull);
+    expect(requestsTool('apply_book_tags', '请给这次会话加标签'), isFalse);
+    expect(requestsTool('manage_chats', '请给这次会话加标签'), isTrue);
+    expect(requestsTool('apply_book_tags', '给这本书加标签'), isTrue);
+    expect(continuedEditor(plan, ['第二种方案会误伤正文吗？', '我们换个话题', first]), isNull);
+    expect(continuedEditor('再改成黑白', [plan, first]), 'cleanup_rule');
+    expect(continuedEditor(plan, ['这本书怎么分章？']), 'chapter_rule');
+    expect(continuedEditor('请重新命名', ['帮我整理会话']), 'manage_chats');
+    expect(continuedEditor('就用前者', ['帮我新建一个角色']), 'companion_catalog');
+    expect(continuedEditor('Use the second option', ['edit a chapter rule']),
+        'chapter_rule');
+    for (final current in [
+      '不要按第二种方式修改',
+      '只看看就好',
+      '先不改',
+      '有哪些工具？',
+      '请修改分章规则',
+      '把这个章节讲给我听',
+      '“改成大写”',
+      '介绍下第二种方案'
+    ]) {
+      expect(continuedEditor(readerToolIntent(current), [first]), isNull,
+          reason: current);
+    }
+    for (final earlier in [
+      '你能看到哪些替换规则工具？',
+      '分章规则和替换规则',
+      '请帮我写篇笔记',
+      '继续讨论原著人物',
+      '记住我爱短句',
+      '「帮我改替换规则」',
+      '> 请修改分章规则'
+    ]) {
+      expect(continuedEditor(plan, [readerToolIntent(earlier), first]), isNull,
+          reason: earlier);
+    }
+  });
+  test('only an explicit single-page image request can send the confirmed page',
+      () {
+    bool ask(String input) =>
+        requestsPdfOriginal(readerToolIntent(input), 35, 'epubcfi(/6/70)');
+    expect(ask('你刚才引用的第 35 页内容是不是识别错了？帮我看看原图。'), isTrue);
+    expect(ask('请核对本页原图'), isTrue);
+    expect(ask('Please check the original image on page 35.'), isTrue);
+    for (final invalid in [
+      '请解释原图和 OCR 文字有什么区别',
+      '帮我讲讲原图的概念',
+      '> 核对第35页原图',
+      '“核对第35页原图”',
+      '不要发第35页原图',
+      '直接看原文第35页',
+      '请帮我核对第1页原图',
+      '核对第34到35页原图',
+      '核对第1页与第35页原图',
+      '核对下一页原图',
+      '核对第十页原图',
+      '第35页原图'
+    ]) {
+      expect(ask(invalid), isFalse, reason: invalid);
+    }
+  });
   Future<void> replaceCurrent(Uint8List data, String format) async {
     final blob = await app.blobStore
         .putBytes(data, kind: 'book', originalFileName: 'a.$format');

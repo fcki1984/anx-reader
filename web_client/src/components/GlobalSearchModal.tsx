@@ -196,6 +196,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
         const body = hit.preview?.replace(/\s+/g, ' ').trim();
         return !body || !direct.some((exact) =>
           hit.bookKey === exact.bookKey && hit.fileSha256 === exact.fileSha256 &&
+          (hit.format?.toLowerCase() !== 'pdf' || hit.locator === exact.locator) &&
           exact.preview?.replace(/\s+/g, ' ').includes(body));
       })
     : [];
@@ -544,8 +545,8 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                   <h3 className="font-semibold">PDF 中可能漏搜的页面</h3>
                   <p className="my-2 text-xs leading-relaxed">
                     每页可提取的字母、汉字和数字不足 10
-                    个，可能是扫描页，也可能是空白页或扉页。局部校正只覆盖选区。
-                    点页码预览不会改变进度。需要补充文字时，请在书内使用「识别与校正」，保存校正并同步后即可检索。
+                    个，可能是扫描页，也可能是空白页或扉页。点页码预览不会改变进度。局部校正不会单独进入正文索引。
+                    请在书内使用「识别与校正」补充整页文字。完成识别或保存校正后，手动更新索引，或等待已设置的定时任务。
                   </p>
                   {!gaps.data.books.length && <p>目前没有需要核对的页面。</p>}
                   {gaps.data.books.map((book) => (

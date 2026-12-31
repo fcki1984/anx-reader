@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'package:anx_cloud_server/services/cloud_services_config.dart'
+    show ServicesChanged;
 import 'package:anx_cloud_server/services/model_transport.dart';
+import 'package:anx_cloud_server/services/reading_visualization.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
@@ -232,6 +235,54 @@ void main() {
       ],
     ]);
   });
+  test('rejected view is a failed receipt but can finish in plain text',
+      () async {
+    final receipts = <List<Json>>[];
+    final response = StringBuffer();
+    Json? view;
+    var requests = 0;
+    final client = MockClient((req) async {
+      if (++requests == 1) {
+        return http.Response(
+            jsonEncode({
+              'output': [
+                {
+                  'type': 'function_call',
+                  'call_id': '1',
+                  'name': 'render_visualization',
+                  'arguments': jsonEncode(
+                      {'title': 'chart', 'text': 'Total 12', 'html': ''})
+                }
+              ]
+            }),
+            200);
+      }
+      final output = jsonDecode(jsonDecode(req.body)['input'].last['output']);
+      expect(output['accepted'], isFalse);
+      expect(output['fallback'], contains('plain text'));
+      return http.Response(
+          '{"output":[{"type":"message","content":[{"type":"output_text","text":"Total 12"}]}]}',
+          200);
+    });
+    addTearDown(client.close);
+    await streamModel(client,
+        provider: {
+          'model': 'test',
+          'baseUrl': 'http://localhost',
+          'protocol': 'responses'
+        },
+        systemPrompt: '',
+        messages: messages,
+        stream: false,
+        onDelta: response.write,
+        onToolSteps: receipts.add,
+        tools: {'render_visualization': visualizationTool((v) => view = v)});
+    expect(response.toString(), 'Total 12');
+    expect(requests, 2);
+    expect(view, {'title': 'chart', 'text': 'Total 12'});
+    expect(receipts.last.single,
+        {'name': 'render_visualization', 'status': 'failed'});
+  });
   test('unrecognized calls and malformed arguments are never dispatched',
       () async {
     var called = false;
@@ -392,6 +443,32 @@ void main() {
     );
     expect(text.toString(), 'ok');
     expect(requests, 2);
+  });
+
+  test('rechecks image access before retrying without a cache key', () async {
+    var allowed = true, requests = 0;
+    final client = MockClient((req) async {
+      requests++;
+      allowed = false;
+      return http.Response(
+          '{"error":{"message":"Unknown parameter: prompt_cache_key"}}', 422);
+    });
+    await expectLater(
+        streamModel(client,
+            provider: {
+              'model': 'test',
+              'baseUrl': 'http://localhost/v1',
+              'protocol': 'responses'
+            },
+            promptCacheKey: 'anx-fixture',
+            systemPrompt: '',
+            messages: messages,
+            images: [(mime: 'image/jpeg', data: '/9j/2Q==')],
+            allowed: () => allowed,
+            stream: false,
+            onDelta: (_) {}),
+        throwsA(isA<ServicesChanged>()));
+    expect(requests, 1);
   });
 
   test('does not retry ordinary provider failures', () async {

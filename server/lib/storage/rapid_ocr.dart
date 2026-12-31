@@ -11,9 +11,12 @@ import 'package:path/path.dart' as p;
 /// Optional, server-local RapidOCR. Installing the Apache-2.0 models is an
 /// explicit operation. No book, raster, credential or local path goes to PyPI.
 class RapidOcr {
-  RapidOcr(String dataDir)
+  RapidOcr(String dataDir,
+      {this.script, this.pageTimeout = const Duration(seconds: 90)})
       : _package = File(p.join(dataDir, 'models', 'rapidocr-1.4.4.whl'));
   final File _package;
+  final String? script;
+  final Duration pageTimeout;
   static const _url = 'https://files.pythonhosted.org/packages/ba/12/'
       '1e5497183bdbe782dbb91bad1d0d2297dba4d2831b2652657f7517bfc6df/'
       'rapidocr_onnxruntime-1.4.4-py3-none-any.whl';
@@ -42,7 +45,9 @@ class RapidOcr {
     final valid = installed && await verified();
     var available = false;
     try {
-      await _worker(model: valid ? _package : null);
+      if (!valid || _batch?.ready != true) {
+        await _worker(model: valid ? _package : null);
+      }
       available = true;
     } on Object {/* No runtime or unsupported graph. */}
     return {
@@ -96,13 +101,82 @@ class RapidOcr {
     if (await _package.exists()) await _package.delete();
   }
 
-  Future<List<OcrLine>> recognize(Uint8List ppm, {int threads = 1}) async {
+  // PdfRoutes serializes OCR requests. A revision identifies exactly one
+  // committed step in a server-owned job, including its book and edition.
+  _Batch? _batch;
+  String? _revision;
+  Timer? _idle;
+  Future<void>? _closing;
+  bool _closed = false;
+
+  Future<void> close() {
+    _closed = true;
+    return release();
+  }
+
+  Future<void> release({String? revision}) async {
+    if (revision != null && revision != _revision) return;
+    _idle?.cancel();
+    _revision = null;
+    final worker = _batch;
+    _batch = null;
+    if (worker != null) _closing = worker.close();
+    await _closing;
+  }
+
+  Future<void> pageDone(String? revision, String? next) async {
+    if (_batch == null) return;
+    if (revision != _revision || next == null) return release();
+    _revision = next;
+    // The browser pauses by not requesting another page. After a slow
+    // connection, resume from the saved job with a fresh process.
+    _idle?.cancel();
+    _idle = Timer(const Duration(seconds: 3), release);
+  }
+
+  Future<List<OcrLine>> recognize(Uint8List ppm,
+      {int threads = 1, String? batchRevision}) async {
     if (!const {1, 2, 4}.contains(threads)) {
       throw ArgumentError.value(threads, 'threads', 'Use 1, 2 or 4.');
     }
-    final output = await _worker(model: _package, ppm: ppm, threads: threads);
-    Rect bounds(List box) => Rect.fromLTRB(box[0], box[1], box[2], box[3]);
-    return (jsonDecode(output) as List)
+    _idle?.cancel();
+    if (batchRevision == null ||
+        _revision != batchRevision ||
+        _batch?.threads != threads ||
+        _batch?.exited == true) {
+      await release();
+    }
+    if (batchRevision == null) {
+      return _lines(jsonDecode(
+          await _worker(model: _package, ppm: ppm, threads: threads)));
+    }
+    if (_closed) throw StateError('RapidOCR closed');
+    _revision = batchRevision;
+    final batch = _batch ??= _Batch(
+        await _start(model: _package, threads: threads, mode: 'batch'),
+        threads);
+    try {
+      if (_closed) throw StateError('RapidOCR closed');
+      return await batch.read(ppm).timeout(pageTimeout);
+    } catch (_) {
+      await release();
+      rethrow;
+    }
+  }
+
+  static List<OcrLine> _lines(dynamic lines) {
+    Rect bounds(List box) {
+      if (box.length != 4 ||
+          box.any((v) => v is! num || !v.isFinite || v < 0 || v > 1) ||
+          box[0] > box[2] ||
+          box[1] > box[3]) {
+        throw const FormatException();
+      }
+      return Rect.fromLTRB(box[0], box[1], box[2], box[3]);
+    }
+
+    if (lines is! List || lines.length > 1000) throw const FormatException();
+    return lines
         .map((line) => OcrLine(
               text: line['text'],
               box: bounds(line['box']),
@@ -112,19 +186,19 @@ class RapidOcr {
         .toList();
   }
 
-  Future<String> _worker({File? model, Uint8List? ppm, int threads = 1}) async {
+  Future<Process> _start({File? model, int threads = 1, String? mode}) {
     final env = Platform.environment;
-    final path = p.join(
-        p.dirname(env['ANX_LOCAL_WORKER'] ?? 'tool/semantic_search.py'),
-        'rapid_ocr.py');
-    final process = await Process.start(
+    final path = script ??
+        p.join(p.dirname(env['ANX_LOCAL_WORKER'] ?? 'tool/semantic_search.py'),
+            'rapid_ocr.py');
+    return Process.start(
         env['ANX_LOCAL_PYTHON'] ?? 'python3',
         [
           '-B',
           path,
           if (model != null) model.path,
-          if (ppm != null) '$threads',
-          if (ppm != null) 'read',
+          if (mode != null) '$threads',
+          if (mode != null) mode,
         ],
         includeParentEnvironment: false,
         environment: {
@@ -142,8 +216,13 @@ class RapidOcr {
           'OPENBLAS_NUM_THREADS': '1',
           'OMP_NUM_THREADS': '1',
         });
-    final timeout = Timer(
-        const Duration(seconds: 90), () => process.kill(ProcessSignal.sigkill));
+  }
+
+  Future<String> _worker({File? model, Uint8List? ppm, int threads = 1}) async {
+    final process = await _start(
+        model: model, threads: threads, mode: ppm == null ? null : 'read');
+    final timeout =
+        Timer(pageTimeout, () => process.kill(ProcessSignal.sigkill));
     try {
       final result = BytesBuilder(copy: false);
       final read = process.stdout.forEach((chunk) {
@@ -166,5 +245,63 @@ class RapidOcr {
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;
     }
+  }
+}
+
+/// Only one page may be in flight. Never let a late or duplicate response
+/// become another page's text, or buffer an unbounded line while awaiting LF.
+class _Batch {
+  _Batch(this.process, this.threads)
+      : _output = StreamIterator(process.stdout) {
+    process.exitCode.then((_) => exited = true);
+    process.stderr.drain<void>().ignore();
+    // A worker exiting while idle can close its pipe before the next flush.
+    process.stdin.done.ignore();
+  }
+
+  final Process process;
+  final int threads;
+  final StreamIterator<List<int>> _output;
+  Future<void>? _flushing;
+  bool exited = false;
+  int _sequence = 0;
+  bool get ready => !exited && _sequence > 0;
+
+  Future<List<OcrLine>> read(Uint8List ppm) async {
+    process.stdin.add(ppm);
+    await (_flushing = process.stdin.flush());
+    final bytes = BytesBuilder(copy: false);
+    while (await _output.moveNext()) {
+      final chunk = _output.current;
+      if (bytes.length + chunk.length > 4 << 20) throw const FormatException();
+      bytes.add(chunk);
+      final newline = chunk.indexOf(10);
+      if (newline < 0) continue;
+      if (newline != chunk.length - 1) throw const FormatException();
+      final reply = jsonDecode(utf8.decode(bytes.takeBytes()));
+      _sequence++;
+      if (reply is! List ||
+          reply.length != 2 ||
+          reply.first is! int ||
+          reply.first != _sequence) {
+        throw const FormatException();
+      }
+      return RapidOcr._lines(reply.last);
+    }
+    throw const FormatException();
+  }
+
+  Future<void> close() async {
+    process.kill(ProcessSignal.sigkill);
+    await _output.cancel();
+    await process.exitCode;
+    // Timeout may have interrupted a full pipe. Closing an IOSink before
+    // flush completes throws and would mask the error on subsequent pages.
+    try {
+      await _flushing;
+    } on IOException {
+      // The killed reader closed the pipe.
+    }
+    process.stdin.close().ignore();
   }
 }

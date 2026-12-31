@@ -817,6 +817,7 @@ export const api = {
       messages: Array<{ role: string; content: string }>;
       pinnedReferences?: string[];
       sendImage?: boolean;
+      pdfImagePage?: number;
       retryMessageId?: string;
       persistMessages?: unknown[];
     },
@@ -856,7 +857,7 @@ export const api = {
       throw new Error('所选记忆已暂停，请重新选择。');
     const { memoryAgent, memoryEffort, memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
     const capture = payload.sessionId && payload.revision && !payload.thought &&
-      !payload.sendImage && !payload.memory && !payload.retryMessageId && !payload.selectedText
+      !payload.sendImage && !payload.pdfImagePage && !payload.memory && !payload.retryMessageId && !payload.selectedText
       ? memoryRequest(memoryAgent, memoryEffort, memoryDefaultRoute) : {};
     const customSkills = payload.useSkills ? Object.fromEntries(
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),

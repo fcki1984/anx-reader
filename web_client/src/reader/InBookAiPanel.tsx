@@ -36,6 +36,7 @@ import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
+import { confirmPdfOriginal } from '../api/pdfOriginal';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookmarkPlus, PanelLeft, Sparkles, X } from 'lucide-react';
@@ -374,6 +375,13 @@ function BookConversation({
     setErrorMsg(null);
     if (typeof tools === 'string') return;
 
+    const pdf = resend || attachment.image ? {} : confirmPdfOriginal({
+      draft, book: { title: bookTitle, format, fileSha256 },
+      currentCfi, allowCopy: !!capturePage, grants: tools.grants,
+      model: chatModel, config: queryClient.getQueryData(['servicesConfig']),
+    });
+    if (pdf.issue) return setErrorMsg(pdf.issue);
+    if (pdf.stop) return;
     const nowMs = Date.now();
     if (attachment.reading) return;
     const userMsg: AiChatMessage = {
@@ -406,7 +414,7 @@ function BookConversation({
     const ac = new AbortController();
     abortRef.current = ac;
     let chapterText = '';
-    if (scope === 'current_chapter') {
+    if (scope === 'current_chapter' && !pdf.page) {
       try {
         // Also bound PDF and fallback extractors before building the HTTP request.
         const limit = 6000;
@@ -518,6 +526,7 @@ function BookConversation({
           messages: modelContext(requested, checkpoint ?? current?.contextSummary),
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
+          pdfImagePage: pdf.page,
           retryMessageId: retry,
           persistMessages: retry
             ? undefined

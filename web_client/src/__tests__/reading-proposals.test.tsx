@@ -108,6 +108,19 @@ it('never shows success for a stale response or retries automatically', async ()
   expect(target.querySelector('[role=alert]')?.textContent).toContain('刷新');
   expect(target.textContent).not.toContain('已应用');
 });
+it('keeps proposals pending while another device is generating an answer', async () => {
+  const reason = '相关会话正在生成回复，请等回复结束后刷新再试。';
+  const send = vi.spyOn(api, 'markProposal')
+    .mockRejectedValueOnce(new ApiError(409, 'proposal_busy', reason))
+    .mockResolvedValueOnce({ ok: true });
+  await render(props);
+  await act(async () => button('确认应用').click());
+  expect(send).toHaveBeenCalledOnce();
+  expect(target.querySelector('[role=alert]')?.textContent).toBe(reason);
+  expect(button('确认应用').disabled).toBe(false);
+  await act(async () => button('确认应用').click());
+  expect(target.textContent).toContain('已应用');
+});
 it('requires review of exact private versions, fetching originals only on request', async () => {
   const load = vi.spyOn(api, 'listReadingData').mockResolvedValue({
     kind: 'memories',

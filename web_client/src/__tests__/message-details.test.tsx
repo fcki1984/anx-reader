@@ -111,6 +111,7 @@ it('keeps usage and actions outside the bubble, versions visible, and the stream
   const details = menu.querySelector<HTMLDetailsElement>('[aria-label="模型用量"]')!;
   expect(details.open).toBe(false);
   expect(details.textContent).toContain('缓存命中 10 tokens（25.0%）');
+  expect(details.textContent).toContain('未命中 30 tokens');
   expect(details.textContent).toContain('模型 · Astra');
   view.innerHTML = render('streaming');
   expect(view.textContent).toBe('正文');
@@ -122,6 +123,10 @@ it('separates first-round cache reuse from later calls and missing provider metr
     requestCount: 3,
     inputTokens: 300,
     cacheReadTokens: 195,
+    searchRequests: [
+      { task: 'book' as const, model: 'reader', request: 1, inputTokens: 600, cacheReadTokens: 90 },
+      { task: 'web' as const, model: 'review', request: 2 },
+    ],
     requests: [
       { request: 1, inputTokens: 100, cacheReadTokens: 0 },
       { request: 2, inputTokens: 100, cacheReadTokens: 95 },
@@ -130,7 +135,11 @@ it('separates first-round cache reuse from later calls and missing provider metr
   };
   const container = document.createElement('div');
   container.innerHTML = renderToStaticMarkup(
-    <ChatBubble message={{ id: 'a', role: 'assistant', content: '回答', usage }} actions={<button>操作</button>} onJumpCitation={() => {}} />,
+    <ChatBubble
+      message={{ id: 'a', role: 'assistant', content: '回答', usage }}
+      actions={<button>操作</button>}
+      onJumpCitation={() => {}}
+    />,
   );
   const summary = container.querySelector('[aria-label="模型用量"]')!.textContent!;
   for (const label of [
@@ -140,7 +149,42 @@ it('separates first-round cache reuse from later calls and missing provider metr
     '95 tokens（95.0%）',
     '第 3 次请求',
     '缓存命中 未返回',
+    '未命中 100 tokens',
+    '未命中 5 tokens',
+    '主模型本轮共 3 次请求',
+    '书内检索子代理 · reader',
+    '未命中 510 tokens',
+    '联网搜索子代理 · review',
+    '输入 未返回 · 输出 未返回',
   ])
     expect(summary).toContain(label);
   expect(summary).not.toContain('65.0%');
+  expect(summary).not.toContain('未命中 105 tokens');
+  expect(summary).not.toContain('输入合计 900');
+});
+
+it('weights cache reuse by input tokens across just the main requests of this turn', () => {
+  const bubble = (count: number) =>
+    renderToStaticMarkup(
+      <ChatBubble
+        message={{
+          id: 'm',
+          role: 'assistant',
+          content: '回答',
+          usage: {
+            requestCount: count,
+            inputTokens: count === 1 ? 50 : 200,
+            requests: [
+              { request: 1, inputTokens: 50, cacheReadTokens: 0 },
+              { request: 2, inputTokens: 150, cacheReadTokens: 120 },
+            ].slice(0, count),
+            searchRequests: [{ task: 'book', model: 'reader', request: 1, inputTokens: 120 }],
+          },
+        }}
+        actions={<button>操作</button>}
+        onJumpCitation={() => {}}
+      />,
+    );
+  expect(bubble(1)).toContain('主模型本轮共 1 次请求');
+  expect(bubble(2)).toContain('本轮缓存命中 120 tokens（60.0%） · 未命中 80 tokens');
 });

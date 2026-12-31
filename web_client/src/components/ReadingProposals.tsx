@@ -176,6 +176,7 @@ function ProposalReview({
       if (receipt) rejectedMerge(receipt, err);
       setError(
         err instanceof Error && err.message.includes('撤回记录') ? err.message :
+        err instanceof ApiError && err.code === 'proposal_busy' ? err.message :
         err instanceof ApiError && err.status === 409
           ? '提议或原内容已变化，请刷新后核对。'
           : '未能确认结果，请刷新后核对。',

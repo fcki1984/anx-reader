@@ -915,7 +915,13 @@ void main() {
       };
     }
 
-    String sse(String s) => 'data: ${jsonEncode({
+    String sse(String s, {bool measured = false}) => 'data: ${jsonEncode({
+              if (measured)
+                'usage': {
+                  'prompt_tokens': 456,
+                  'completion_tokens': 12,
+                  'prompt_tokens_details': {'cached_tokens': 32},
+                },
               'choices': [
                 {
                   'delta': {'content': s}
@@ -962,7 +968,7 @@ void main() {
           }
         ]
       },
-      sse('{"select":[1]}'),
+      sse('{"select":[1]}', measured: true),
       sse('Answer [1]'),
       sse('{"selected":[0]}')
     ]);
@@ -1004,9 +1010,23 @@ void main() {
     expect(jsonEncode(upstreamCalls[3]), isNot(contains('quay')));
     expect(jsonEncode(app.db.getReadingDataRecords('memories')),
         contains('I prefer concise explanations.'));
-    final stored = jsonDecode((await http.get(
-            Uri.parse('$baseUrl/api/ai/sessions'), headers: headers)).body)
-        ['sessions'].singleWhere((s) => s['id'] == 'book-worker');
+    final stored = jsonDecode((await http
+                .get(Uri.parse('$baseUrl/api/ai/sessions'), headers: headers))
+            .body)['sessions']
+        .singleWhere((s) => s['id'] == 'book-worker');
+    final mainUsage = stored['messages'].last['usage'] as Map;
+    expect(mainUsage['requestCount'], 2);
+    expect(mainUsage.containsKey('inputTokens'), isFalse);
+    expect(mainUsage['searchRequests'], [
+      {
+        'request': 1,
+        'task': 'book',
+        'model': 'worker',
+        'inputTokens': 456,
+        'outputTokens': 12,
+        'cacheReadTokens': 32
+      }
+    ]);
     final follow = {
       'sessionId': stored['id'],
       'messageId': stored['messages'].last['id'],
@@ -1265,6 +1285,9 @@ void main() {
         .singleWhere((s) => s['id'] == 'internet');
     expect(savedWeb.containsKey('webSearch'), isFalse);
     expect(savedWeb.containsKey('webAgent'), isFalse);
+    expect(savedWeb['messages'].last['usage']['searchRequests'], [
+      {'request': 1, 'task': 'web', 'model': 'review'}
+    ]);
     expect(savedWeb.containsKey('webTarget'), isFalse);
     final switchedHeaders = {
       ...headers,

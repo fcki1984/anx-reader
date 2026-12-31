@@ -33,6 +33,7 @@ import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
+import { confirmPdfOriginal } from '../api/pdfOriginal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -496,6 +497,12 @@ function Conversation() {
     setErrorMsg(null);
     if (typeof tools === 'string') return;
 
+    const pdf = resend || attachment.image ? {} : confirmPdfOriginal({
+      draft, book: bookMap.get(selectedBookKey), grants: tools.grants,
+      model: chatModel, config: queryClient.getQueryData(['servicesConfig']),
+    });
+    if (pdf.issue) return setErrorMsg(pdf.issue);
+    if (pdf.stop) return;
     const sid = activeSession?.id || `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nowMs = Date.now();
     if (attachment.reading) return;
@@ -637,6 +644,7 @@ function Conversation() {
           selectedCfi: resend ? undefined : quote?.cfi,
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
+          pdfImagePage: pdf.page,
           retryMessageId: retry,
           persistMessages: retry
             ? undefined

@@ -75,10 +75,105 @@ bool requestsTool(String id, String intent) {
   final expression = _explicit[id];
   if (expression == null) return true;
   final text = intent.toLowerCase();
+  // Conversation tags and book tags have different targets. Asking about
+  // a proposed option also does not by itself request a change to the shelf.
+  if (id == 'apply_book_tags' &&
+      (_isOptionQuestion(text) ||
+          (_explicit['manage_chats']!.hasMatch(text) &&
+              !RegExp(r'[书書]籍|本[书書]|这本|[书書]架|\bbooks?\b').hasMatch(text)))) {
+    return false;
+  }
   final match = expression.firstMatch(text);
   if (text == id) return true;
   if (match == null) return false;
   final prefix =
       text.substring(0, match.start).split(RegExp(r'[，。！？,;；!\n]')).last;
   return !_negative.hasMatch(prefix + match.group(0)!);
+}
+
+// Keep only the subject of an explicit edit follow-up. Never treat a quote,
+// the model's answer, a tool call, or a previous grant as fresh permission.
+final _continueEdit = RegExp(
+  r'(?:按|用|选|採用|采纳|采用|照|改用|换成|先试).{0,6}(?:第?[一二三四五六七八九十\d]+[种條条个项套步版点]|方案|前者|后者|原来|刚才|上面|这个|那个)|'
+  r'(?:就|再|请|帮我|继续|这样|那么|那就|还是|直接).{0,6}(?:修改|调整|保存|改成|改为|重新?命名|归档|合并|新增|删除|移除)|'
+  r'^(?:改成|改为|改一下|替换为|加上|换成|归档|取消归档|移除|删掉|重命名)|'
+  r'\b(?:use|go with|apply|choose|try) (?:the )?(?:first|second|third|option|latter|former|that|this)|'
+  r'\b(?:edit|change|update|archive|rename|remove|delete|move|save) (?:them|it|those|these|that|this)\b',
+  caseSensitive: false,
+);
+final _noEdit = RegExp(
+    r'不改|先不|别改|别用|别动|不[做动要]|不[是能]改|只(?:想|是)?(?:解释|讨论|分析|看看|问|列出)|勿|取消操作');
+// A question about one of the proposed options can bridge edit turns.
+// It never authorizes an edit on the question itself.
+final _aboutOption = RegExp(
+  r'(?:第[一二三四五六七八九十\d]+[种條条个项套版点]|这[个种套]|两个|哪[个种项]|上面[的这]|你[提给][的出]).{0,6}(?:方案|做法|方式|建议|写法)|'
+  r'^(?:那|如果)?(?:前者|后者|方案[一二三四五六七八九十\d]+)(?:呢|会|有|的|能|怎么|是否)|'
+  r'\b(?:first|second|third|either|that|this) (?:option|approach|solution)\b',
+  caseSensitive: false,
+);
+bool _isOptionQuestion(String text) =>
+    _aboutOption.hasMatch(text) &&
+    RegExp(r'会不会|是否|会.{0,15}吗|[？?]$').hasMatch(text);
+bool _isEditFollowup(String text) =>
+    !_negative.hasMatch(text.toLowerCase()) &&
+    !_noEdit.hasMatch(text) &&
+    !_isOptionQuestion(text) &&
+    !statusOnly(text) &&
+    _continueEdit.hasMatch(text);
+
+/// The caller supplies committed, unquoted user instructions on the active
+/// branch, most recent first. Stay on a single edit topic. A topic switch or
+/// an ambiguous request breaks the chain. Do not recover per-turn material.
+String? continuedEditor(String intent, Iterable<String> previous) {
+  if (!_isEditFollowup(intent) ||
+      _explicit.keys.any((id) => requestsTool(id, intent))) return null;
+  const editors = {
+    'cleanup_rule',
+    'chapter_rule',
+    'manage_chats',
+    'companion_catalog',
+    'bookshelf_organize',
+    'apply_book_tags'
+  };
+  for (final instruction in previous) {
+    if (statusOnly(instruction)) return null;
+    for (final part in instruction.split(RegExp(r'[。！？!?\n]')).reversed) {
+      if (part.trim().isEmpty) continue;
+      final matches =
+          _explicit.keys.where((id) => requestsTool(id, part)).toList();
+      if (matches.isNotEmpty) {
+        return matches.length == 1 && editors.contains(matches.single)
+            ? matches.single
+            : null;
+      }
+    }
+    if (!_isEditFollowup(instruction) && !_aboutOption.hasMatch(instruction))
+      break;
+  }
+  return null;
+}
+
+// Match the typed question, never a tool argument or a previous turn. The
+// client also needs explicit confirmation of the model, book and physical page.
+bool requestsPdfOriginal(String intent, int page, String? cfi) {
+  final text = intent.toLowerCase();
+  if (!RegExp(
+          r'核对|核实|对照|对比|看看|看[一下原图这本第]|查看|检查|识别|校对|辨认|分析|读取|读一|确认|附上|发送|发给|\b(?:see|look|check|verify|compare|inspect|read|attach|use|review|send)\b')
+      .hasMatch(text)) return false;
+  if (!RegExp(r'原[图圖页頁]|[页頁]面?[截图圖]{1,2}|扫描[图件]|(?:original|page) (?:page |scan )?(?:image|scan)|page screenshot')
+          .hasMatch(text) ||
+      _negative.hasMatch(text) ||
+      RegExp(r'别看|别发|不发|不看|不传|不要|勿|仅文字|只看文字|无需|無需|\d\s*[-–—~～到至、与和,，]\s*(?:第\s*)?\d|多[页頁]|全[书書]|\b(?:all pages|pages|no image)\b')
+          .hasMatch(text)) {
+    return false;
+  }
+  final numbers = RegExp(r'(\d+)\s*[页頁]|\bpage\s*#?\s*(\d+)\b')
+      .allMatches(text)
+      .map((m) => int.tryParse(m[1] ?? m[2]!))
+      .toSet();
+  if (numbers.isNotEmpty) return numbers.length == 1 && numbers.single == page;
+  return !RegExp(
+              r'第\s*[^，。！？\n]{1,10}[页頁]|上[一页]|下[一页]|[前后]一?[页頁]|上一[页頁]|下一[页頁]|\b(previous|next)\b')
+          .hasMatch(text) &&
+      cfi == 'epubcfi(/6/${page * 2})';
 }

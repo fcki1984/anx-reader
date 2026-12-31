@@ -171,6 +171,15 @@ it('connects to the pinned model source only after a separate confirmation', asy
   const none = status(0);
   none.selected = 'off';
   Object.assign(none.models[0], { source: 'missing', available: false, done: 0, total: 0, stored: 0 });
+  none.models.push({
+    ...none.models[0],
+    key: 'multilingual-e5-small-761b726d',
+    id: 'e5',
+    title: 'E5',
+    dimensions: 384,
+    modelBytes: 118308185,
+    tokenizerBytes: 17082730,
+  });
   vi.spyOn(api, 'semanticStatus').mockResolvedValue(none);
   const actOnModel = vi.spyOn(api, 'changeSemantic').mockResolvedValue(none);
   const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -185,6 +194,15 @@ it('connects to the pinned model source only after a separate confirmation', asy
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15);
     });
+    expect(el.textContent).toContain('中文提问，查找中文书中的相关段落');
+    expect(el.textContent).toContain('多语言和跨语言检索');
+    expect(el.textContent).toContain('用中文查英文原著');
+    expect(el.textContent).toContain('模型和分词器 23.32 MiB');
+    expect(el.textContent).toContain('每万段向量约 19.53 MiB');
+    expect(el.textContent).toContain('模型和分词器 129.12 MiB');
+    expect(el.textContent).toContain('每万段向量约 14.65 MiB');
+    expect(el.textContent).toContain('不含正文、位置和数据库开销');
+    expect(actOnModel).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
     const download = Array.from(el.querySelectorAll('button')).find(
       (b) => b.textContent === '从 Hugging Face 下载',

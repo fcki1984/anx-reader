@@ -444,6 +444,7 @@ try {
   await autoTitle(phone).check();
   await flush(phone);
   await ai(phone, 'tools');
+  await phone.getByText('时间与计算器', { exact: true }).click();
   for (const [name, value] of [
     ['计算器', 'on'],
     ['当前时间', 'off'],
@@ -518,7 +519,8 @@ try {
   const toolMenu = (p) => p.locator('summary[aria-label^="工具"]').first();
   const openGrants = async (p) => {
     await toolMenu(p).click();
-    if (!(await field(p, '计算器').isVisible())) await p.getByText('允许读取', { exact: true }).click();
+    if (!(await field(p, '计算器').isVisible())) await p.getByText('时间与计算器', { exact: true }).click();
+    if (!(await field(p, '查看书架').isVisible())) await p.getByText('书架与阅读历史', { exact: true }).click();
     await field(p, '计算器').waitFor();
     assert(await field(p, '当前时间').isDisabled());
   };

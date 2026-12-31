@@ -7,7 +7,7 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
     await peer.goto(page.url());
     await peer.getByTestId('ai-chat-input').waitFor();
     await peer.locator('summary[aria-label^="工具"]').first().click();
-    for (const window of [page, peer]) await window.getByText('允许读取', { exact: true }).click();
+    for (const window of [page, peer]) await window.getByText('书架与阅读历史', { exact: true }).click();
     const shelf = (window) => window.getByLabel('查看书架', { exact: true });
     for (let i = 0; i < 2; i++) {
       await shelf(page).check();

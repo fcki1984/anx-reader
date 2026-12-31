@@ -17,6 +17,8 @@ import {
   lookupTools,
   proposalTools,
   missingContext,
+  ToolGroups,
+  ToolLabel,
   type Grant,
   type ToolPermissions,
 } from './ToolPermissions';
@@ -162,35 +164,35 @@ export function ReadingTools({
       : null;
   const webIssue = typeof prepared === 'string' ? prepared : null;
   const grants = options.grants ?? [];
-  const controls = (tools: Grant[]) =>
-    tools.map(([id, label, scope, hint]) => {
-      const reason = permissions.blocked(id)
-        ? '已在云库设置中禁用'
-        : missingContext(scope, { book: hasBook, location: hasLocation, format });
-      return (
-        <label key={id} className="flex items-start gap-2 py-1">
-          <input
-            className="mt-1"
-            type="checkbox"
-            aria-label={label}
-            disabled={!!reason || permissions.allOff}
-            checked={grants.includes(id)}
-            onChange={(e) => {
-              const next = e.target.checked ? [...grants, id] : grants.filter((g) => g !== id);
-              change({
-                ...options,
-                grants: next,
-                additionalMemories: next.includes('personal_memory') ? options.additionalMemories : undefined,
-              });
-            }}
-          />
-          <span>
-            {label}
-            {(reason || hint) && <small className="block opacity-75">{reason || hint}</small>}
-          </span>
-        </label>
-      );
-    });
+  const field = (tool: Grant) => {
+    const [id, label, scope, hint] = tool;
+    const reason = permissions.blocked(id)
+      ? '已在云库设置中禁用'
+      : missingContext(scope, { book: hasBook, location: hasLocation, format });
+    return (
+      <label key={id} className="flex min-h-9 items-start gap-2 py-1.5">
+        <input
+          className="mt-1"
+          type="checkbox"
+          aria-label={label}
+          disabled={!!reason || permissions.allOff}
+          checked={grants.includes(id)}
+          onChange={(e) => {
+            const next = e.target.checked ? [...grants, id] : grants.filter((g) => g !== id);
+            change({
+              ...options,
+              grants: next,
+              additionalMemories: next.includes('personal_memory') ? options.additionalMemories : undefined,
+            });
+          }}
+        />
+        <span>
+          <ToolLabel tool={tool} />
+          {(reason || hint) && <small className="block opacity-75">{reason || hint}</small>}
+        </span>
+      </label>
+    );
+  };
   const count =
     grants.filter((id) => id !== 'personal_memory').length +
     Number(!!(options.searchBook || options.otherBooks?.some((b) => b.passages))) +
@@ -315,6 +317,127 @@ export function ReadingTools({
       <small>选中的记忆随本次请求发送给模型。技能不会额外授予读取、写入或联网权限。</small>
     </fieldset>
   );
+  const search = (
+    <>
+      {conversation && !hasBook && (
+        <small>
+          书内搜索和搜索笔记需先关联书籍。
+          <button type="button" className="underline" onClick={associate}>
+            {newForBook ? '新开对话并关联书籍' : '关联书籍'}
+          </button>
+        </small>
+      )}
+      {hasBook && (
+        <label>
+          <input
+            type="checkbox"
+            disabled={permissions.allOff || permissions.blocked('search_book')}
+            checked={!!options.searchBook}
+            onChange={(e) =>
+              change({
+                ...options,
+                searchBook: e.target.checked,
+                bookTrail: e.target.checked ? freshTrail() : undefined,
+                semanticModel: e.target.checked ? options.semanticModel : undefined,
+                bookAgent: e.target.checked ? options.bookAgent : undefined,
+              })
+            }
+          />{' '}
+          书内搜索 · 允许模型自行在这本书里查原文
+          {permissions.blocked('search_book') && '（云库已禁用）'}
+        </label>
+      )}
+      {conversation && hasBook && bookKey && options.searchBook && (
+        <SemanticTool
+          bookKey={bookKey}
+          value={options.semanticModel}
+          change={(semanticModel) => change({ ...options, semanticModel })}
+        />
+      )}
+      {conversation && hasBook && options.searchBook && (
+        <AgentModelSelect
+          task="bookAgent"
+          config={providers.data}
+          value={options.bookAgent}
+          change={(bookAgent) => change({ ...options, bookAgent, bookTrail: freshTrail() })}
+        />
+      )}
+      {open && conversation && !permissions.allOff && (
+        <OtherBookTools
+          current={bookKey}
+          selected={options.otherBooks ?? []}
+          blocked={permissions.blocked}
+          config={providers.data}
+          agent={options.otherBookAgent}
+          changeAgent={(otherBookAgent) => change({ ...options, otherBookAgent })}
+          change={(otherBooks) => {
+            const originals = otherBooks.filter((b) => b.passages);
+            // Never extend a previous agent grant to a newly added edition.
+            const keep =
+              originals.length > 0 &&
+              originals.every((b) =>
+                options.otherBooks?.some(
+                  (prev) => prev.passages && prev.bookKey === b.bookKey && prev.fileSha256 === b.fileSha256,
+                ),
+              );
+            change({ ...options, otherBooks, otherBookAgent: keep ? options.otherBookAgent : undefined });
+          }}
+        />
+      )}
+    </>
+  );
+  const notes = (
+    <>
+      {hasBook && (
+        <label>
+          <input
+            type="checkbox"
+            disabled={permissions.allOff || permissions.blocked('search_notes')}
+            checked={!!options.searchNotes}
+            onChange={(e) =>
+              change({
+                ...options,
+                searchNotes: e.target.checked,
+                discussionGrant: undefined,
+                replyGrant: undefined,
+              })
+            }
+          />{' '}
+          搜索笔记 · 允许模型自行查本书标注和书签
+          {permissions.blocked('search_notes') && '（云库已禁用）'}
+        </label>
+      )}
+      {hasBook && bookKey && (notesScope || options.searchNotes) && (
+        <fieldset className="space-y-2 pl-4">
+          <label className="block">
+            <input
+              type="checkbox"
+              checked={options.discussionGrant === bookKey}
+              onChange={(e) =>
+                change({
+                  ...options,
+                  discussionGrant: e.target.checked ? bookKey : undefined,
+                  replyGrant: undefined,
+                })
+              }
+            />{' '}
+            本轮也允许查本书想法
+          </label>
+          {options.discussionGrant === bookKey && (
+            <label className="block">
+              <input
+                type="checkbox"
+                checked={options.replyGrant === bookKey}
+                onChange={(e) => change({ ...options, replyGrant: e.target.checked ? bookKey : undefined })}
+              />{' '}
+              本轮同时允许查 AI 回复
+            </label>
+          )}
+          <small className="block">检索到的内容会发送给本轮模型，下一轮自动关闭。</small>
+        </fieldset>
+      )}
+    </>
+  );
   return (
     <>
       <ChatMenu
@@ -332,136 +455,17 @@ export function ReadingTools({
         onOpen={setOpen}
       >
         <fieldset className="grid gap-2" disabled={disabled}>
-          {conversation && !hasBook && (
-            <small>
-              书内搜索和搜索笔记需先关联书籍。
-              <button type="button" className="underline" onClick={associate}>
-                {newForBook ? '新开对话并关联书籍' : '关联书籍'}
-              </button>
-            </small>
-          )}
-          {conversation && (
+          {conversation ? (
             <>
               {permissions.controls}
-              <details>
-                <summary className="cursor-pointer">允许读取</summary>
-                {controls(lookupTools)}
-              </details>
-              <details>
-                <summary className="cursor-pointer">允许提出修改</summary>
-                <small>逐条预览后确认。整理书架可整批确认或取消。读取书架和标签须另行允许。</small>
-                {controls(proposalTools)}
-              </details>
-              {controls([['render_visualization', '交互展示']])}
+              <small>工具数按已授权项计算，同类搜索跨书只算一次。不含联网、调用技能和个人记忆。</small>
+              <ToolGroups render={field} conversation={{ search, notes, grants }} />
             </>
-          )}
-          {hasBook && (
-            <label>
-              <input
-                type="checkbox"
-                disabled={permissions.allOff || permissions.blocked('search_book')}
-                checked={!!options.searchBook}
-                onChange={(e) =>
-                  change({
-                    ...options,
-                    searchBook: e.target.checked,
-                    bookTrail: e.target.checked ? freshTrail() : undefined,
-                    semanticModel: e.target.checked ? options.semanticModel : undefined,
-                    bookAgent: e.target.checked ? options.bookAgent : undefined,
-                  })
-                }
-              />{' '}
-              书内搜索 · 允许模型自行在这本书里查原文
-              {permissions.blocked('search_book') && '（云库已禁用）'}
-            </label>
-          )}
-          {hasBook && (
-            <label>
-              <input
-                type="checkbox"
-                disabled={permissions.allOff || permissions.blocked('search_notes')}
-                checked={!!options.searchNotes}
-                onChange={(e) =>
-                  change({
-                    ...options,
-                    searchNotes: e.target.checked,
-                    discussionGrant: undefined,
-                    replyGrant: undefined,
-                  })
-                }
-              />{' '}
-              搜索笔记 · 允许模型自行查本书标注和书签
-              {permissions.blocked('search_notes') && '（云库已禁用）'}
-            </label>
-          )}
-          {open && conversation && !permissions.allOff && (
-            <OtherBookTools
-              current={bookKey}
-              selected={options.otherBooks ?? []}
-              blocked={permissions.blocked}
-              config={providers.data}
-              agent={options.otherBookAgent}
-              changeAgent={(otherBookAgent) => change({ ...options, otherBookAgent })}
-              change={(otherBooks) => {
-                const originals = otherBooks.filter((b) => b.passages);
-                // Never extend a previous agent grant to a newly added edition.
-                const keep =
-                  originals.length > 0 &&
-                  originals.every((b) =>
-                    options.otherBooks?.some(
-                      (prev) =>
-                        prev.passages && prev.bookKey === b.bookKey && prev.fileSha256 === b.fileSha256,
-                    ),
-                  );
-                change({ ...options, otherBooks, otherBookAgent: keep ? options.otherBookAgent : undefined });
-              }}
-            />
-          )}
-          {hasBook && bookKey && (notesScope || options.searchNotes) && (
-            <fieldset className="space-y-2 pl-4">
-              <label className="block">
-                <input
-                  type="checkbox"
-                  checked={options.discussionGrant === bookKey}
-                  onChange={(e) =>
-                    change({
-                      ...options,
-                      discussionGrant: e.target.checked ? bookKey : undefined,
-                      replyGrant: undefined,
-                    })
-                  }
-                />{' '}
-                本轮也允许查本书想法
-              </label>
-              {options.discussionGrant === bookKey && (
-                <label className="block">
-                  <input
-                    type="checkbox"
-                    checked={options.replyGrant === bookKey}
-                    onChange={(e) =>
-                      change({ ...options, replyGrant: e.target.checked ? bookKey : undefined })
-                    }
-                  />{' '}
-                  本轮同时允许查 AI 回复
-                </label>
-              )}
-              <small className="block">检索到的内容会发送给本轮模型，下一轮自动关闭。</small>
-            </fieldset>
-          )}
-          {conversation && hasBook && bookKey && options.searchBook && (
-            <SemanticTool
-              bookKey={bookKey}
-              value={options.semanticModel}
-              change={(semanticModel) => change({ ...options, semanticModel })}
-            />
-          )}
-          {conversation && hasBook && options.searchBook && (
-            <AgentModelSelect
-              task="bookAgent"
-              config={providers.data}
-              value={options.bookAgent}
-              change={(bookAgent) => change({ ...options, bookAgent, bookTrail: freshTrail() })}
-            />
+          ) : (
+            <>
+              {search}
+              {notes}
+            </>
           )}
         </fieldset>
         {!conversation && settings}

@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, libraryStorageKey } from '../api/client';
+import { confirmPdfOriginal } from '../api/pdfOriginal';
 import { forgetChatParts } from '../api/chatDraftParts';
 import { cloudState, resetCloudState } from '../api/cloudState';
 import { rememberChat } from '../api/sessionChoice';
@@ -46,12 +47,12 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
 
-async function chat(session: AiSession = saved, services = config('vision')) {
+async function chat(session: AiSession = saved, services = config('vision'), source = book) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
   rememberChat(book.bookKey, saved.id);
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [session] });
-  vi.spyOn(api, 'listBooks').mockResolvedValue({ latestSeq: 1, books: [book] });
+  vi.spyOn(api, 'listBooks').mockResolvedValue({ latestSeq: 1, books: [source] });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(services);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
   const save = vi.spyOn(api, 'upsertAiSession').mockImplementation(async (_id, data) => {
@@ -88,7 +89,9 @@ async function chat(session: AiSession = saved, services = config('vision')) {
                 bookTitle={book.title}
                 fileSha256={book.fileSha256}
                 chapterTitle="第一章"
-                currentCfi="cfi"
+                format={source.format}
+                capturePage={source.format === 'pdf' ? vi.fn() : undefined}
+                currentCfi={source.format === 'pdf' ? 'epubcfi(/6/4)' : 'cfi'}
                 initialQuote={quote}
                 initialQuoteCfi="quote-cfi"
                 getChapterText={async () => ''}
@@ -161,6 +164,59 @@ async function chat(session: AiSession = saved, services = config('vision')) {
       client.clear();
     },
   };
+}
+
+it('does not request PDF pixels for other materials, quotes, refusals or ambiguous requests', () => {
+  const prompt = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const base = {
+    model: { label: 'vision', request: { chatTarget: 'route' } },
+    config: config('vision'), book: { ...book, format: 'pdf' },
+    currentCfi: 'epubcfi(/6/4)', grants: ['current_chapter_content'],
+    draft: '帮我核对第 2 页原图',
+  };
+  for (const draft of ['请解释原图和 OCR 文字有什么区别', '帮我讲讲原图的概念', '核对原文第2页', '「查看第2页原图」', '“核对第 2 页原图”', '> 核对原图',
+      '不要看原图', '第2页原图', '请解释「核对第2页原图」']) {
+    expect(confirmPdfOriginal({ ...base, draft })).toEqual({});
+  }
+  for (const draft of ['核对第3页原图', '帮我看第1页和第2页原图', '核对第1到2页原图',
+      '核对下一页原图', '帮我看第十页原图', '帮我看第 0 页原图']) {
+    expect(confirmPdfOriginal({ ...base, draft }).issue).toBeTruthy();
+  }
+  expect(confirmPdfOriginal({ ...base, book })).toEqual({});
+  expect(confirmPdfOriginal({ ...base, grants: [] }).issue).toContain('读取章节或页');
+  expect(confirmPdfOriginal({ ...base, config: config('o3-mini') }).issue).toContain('无法处理图片');
+  expect(confirmPdfOriginal({ ...base, allowCopy: false }).issue).toContain('不允许复制');
+  expect(prompt).not.toHaveBeenCalled();
+  expect(confirmPdfOriginal(base)).toEqual({ page: 2 });
+  expect(confirmPdfOriginal({ ...base, grants: ['chapter_content_by_href'],
+    draft: '你刚才引用的第 35 页内容是不是识别错了？帮我看看原图。' })).toEqual({ page: 35 });
+  expect(prompt).toHaveBeenCalledTimes(2);
+});
+
+for (const where of ['reader', 'library'] as const) {
+  it(where + ' confirms one original page before committing and keeps a cancelled draft', async () => {
+    const view = await chat(saved, config('vision'), { ...book, format: 'pdf' });
+    const grant = where === 'reader' ? 'current_chapter_content' : 'chapter_content_by_href';
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ [grant]: true }));
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      await view.open(where);
+      const question = where === 'reader' ? '帮我看看本页原图' : '核对第2页原图';
+      await view.type(question);
+      await view.submit();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toMatch(/合成书.*第 2 页.*vision/);
+      expect(view.input().value).toBe(question);
+      expect(view.stream).not.toHaveBeenCalled();
+      expect(view.save).not.toHaveBeenCalled();
+      await view.submit();
+      await view.until(() => !!view.stream.mock.calls.length);
+      expect(view.stream.mock.calls[0][0]).toMatchObject({
+        pdfImagePage: 2, sendImage: false, bookKey: 'book', fileSha256: 'current',
+      });
+      expect(view.save.mock.calls[0][1].messages?.at(-1)?.upload).toBeUndefined();
+    } finally { await view.close(); }
+  });
 }
 
 it('keeps unsent image, selection and text when moving between the open book and the AI page', async () => {

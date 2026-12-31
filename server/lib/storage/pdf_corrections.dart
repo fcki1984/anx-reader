@@ -20,19 +20,23 @@ class PdfCorrections {
       sha256.convert(utf8.encode(md5)).toString();
   static String version(ThoughtVersions versions) =>
       sha256.convert(utf8.encode(jsonEncode(versions.toJson()))).toString();
-  static PdfCorrections read(CloudDatabase db, String? fileMd5) {
+  static PdfCorrections read(CloudDatabase db, String? fileMd5,
+      {int? onlyPage}) {
     final id = bookId(fileMd5 ?? '');
     final result = PdfCorrections._(id);
     if (fileMd5 == null || fileMd5.isEmpty) return result;
     final rows = db.db.select('''
-      SELECT item_key, payload_json, server_seq FROM reading_data_items
+      SELECT item_key,
+        ${onlyPage == null ? 'payload_json' : 'CASE WHEN item_key=? THEN payload_json END AS payload_json'},
+        server_seq FROM reading_data_items
       WHERE kind='corrections' AND item_key >= ? AND item_key < ?
       ORDER BY item_key
-    ''', ['$id/', '${id}0']);
+    ''', [if (onlyPage != null) '$id/$onlyPage', '$id/', '${id}0']);
     var seq = 0;
     for (final row in rows) {
       final current = row['server_seq'] as int;
       if (current > seq) seq = current; // includes deletions
+      if (row['payload_json'] == null) continue;
       final key = row['item_key'] as String;
       final page = int.tryParse(key.substring(id.length + 1));
       if (page == null || page < 1) continue;
@@ -106,8 +110,9 @@ class PdfReadingText {
       revision;
 
   static PdfReadingText read(
-      CloudDatabase db, String key, String sha, String? md5) {
-    final edits = PdfCorrections.read(db, md5);
+      CloudDatabase db, String key, String sha, String? md5,
+      {int? onlyPage}) {
+    final edits = PdfCorrections.read(db, md5, onlyPage: onlyPage);
     final state = db.db.select(_state, [edits.id, key, sha, md5]).single;
     final machine = <int, String>{};
     if (state['work'] != null) {
@@ -116,9 +121,11 @@ class PdfReadingText {
       final stmt = db.db.prepare('''
         SELECT page,data_json FROM pdf_ocr_pages
         WHERE book_key=? AND file_sha256=? AND partial=0
+        ${onlyPage == null ? '' : 'AND page=?'}
       ''');
       try {
-        final rows = stmt.selectCursor([key, sha]);
+        final rows =
+            stmt.selectCursor([key, sha, if (onlyPage != null) onlyPage]);
         while (rows.moveNext()) {
           final row = rows.current;
           final page = row['page'] as int;

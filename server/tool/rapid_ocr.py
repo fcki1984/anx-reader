@@ -1,4 +1,4 @@
-"""One cropped P6 raster in, JSON lines out. No filesystem output or network.
+"""Cropped P6 rasters in, JSON lines out. No filesystem output or network.
 
 Matches lib/service/pdf_ocr/rapid_inference.dart (PP-OCRv4, BGR, DB and CTC).
 The wheel is only a pinned ZIP container for the two ONNX graphs. Never import
@@ -136,6 +136,32 @@ def read_page(detector, recognizer, image):
                'charBoxes': [[edges[i], t, edges[i + 1], b] for i in range(start, len(text.rstrip()))]}
 
 
+def recognize(stream, det, rec, batch=False):
+    # The server submits one complete P6 raster and waits for its reply
+    # before sending another. Read exactly its pixels, never the next header.
+    sequence = 0
+    while True:
+        magic = stream.readline(4)
+        if batch and not magic:
+            return
+        if magic != b'P6\n':
+            raise ValueError('Expected P6 raster')
+        width, height = map(int, stream.readline(32).split())
+        if not (1 < width <= 1920 and 1 < height <= 1920 and stream.readline(5) == b'255\n'):
+            raise ValueError('Invalid raster')
+        data = stream.read(width * height * 3)
+        if not batch and stream.read(1):
+            raise ValueError('Trailing raster data')
+        rgb = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
+        lines = list(read_page(det, rec, rgb))
+        del rgb, data
+        if not batch:
+            print(json.dumps(lines, ensure_ascii=False))
+            return
+        sequence += 1
+        print(json.dumps([sequence, lines], ensure_ascii=False), flush=True)
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 1:  # Runtime probe. No model download.
         sys.exit(0)
@@ -145,11 +171,4 @@ if __name__ == '__main__':
     det, rec = models(sys.argv[1], threads)
     if len(sys.argv) == 2:  # Verify both graphs before activating an installation.
         sys.exit(0)
-    stream = sys.stdin.buffer
-    if stream.readline() != b'P6\n':
-        raise ValueError('Expected P6 raster')
-    width, height = map(int, stream.readline().split())
-    if not (1 < width <= 1920 and 1 < height <= 1920 and stream.readline() == b'255\n'):
-        raise ValueError('Invalid raster')
-    rgb = np.frombuffer(stream.read(width * height * 3 + 1), dtype=np.uint8).reshape(height, width, 3)
-    print(json.dumps(list(read_page(det, rec, rgb)), ensure_ascii=False))
+    recognize(sys.stdin.buffer, det, rec, batch=sys.argv[-1] == 'batch')

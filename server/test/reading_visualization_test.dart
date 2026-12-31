@@ -45,7 +45,7 @@ Map<String, dynamic> session() => {
       'updatedAt': 123,
       'createdAt': 120,
       'completed': true,
-      'messages': [
+      'messages': <Map<String, dynamic>>[
         {
           'type': 'human',
           'content': {'type': 'text', 'content': '问题'}
@@ -67,7 +67,7 @@ Map<String, dynamic> session() => {
         {'type': 'ai', 'content': '界面故障'},
         {'type': 'ai', 'content': '<think>${receipt()}</think>历史答案'},
       ],
-      '_webMeta': [
+      '_webMeta': <Map<String, dynamic>>[
         {'visualization': view},
         {'visualization': view},
         {},
@@ -86,6 +86,14 @@ Map<String, dynamic> session() => {
       ]
     };
 
+Future<Map<String, dynamic>> study() async => {
+      'title': '抄书与借阅',
+      'text': '三天累计抄写 4、9、12 页。小舟把书借给阿青，阿青转交小夏。',
+      'html': await File('../test/fixtures/visualization_study.html')
+          .readAsString(),
+      'sources': [1, 2],
+    };
+
 void main() {
   test(
       'visual tool accepts only bounded offline input and returns a small receipt',
@@ -94,9 +102,13 @@ void main() {
     final tool = visualizationTool(accepted.add);
     expect(await tool.invoke(jsonEncode(view)), {'accepted': true});
     for (final item in [
-      {...view, 'html': '图' * 90000},
-      {...view, 'html': '<script src="https://example.invalid/code"></script>'},
-      {...view, 'html': '<button onclick="bad()">a</button>'},
+      {...view, 'html': '', 'action': 'send'},
+      {
+        ...view,
+        'html': '',
+        'sources': [0]
+      },
+      {...view, 'title': ''},
       {...view, 'text': ''},
       {
         ...view,
@@ -107,6 +119,59 @@ void main() {
       await expectLater(tool.invoke(item), throwsFormatException);
     }
     expect(accepted, [view]);
+  });
+
+  test('bad HTML keeps only the verified plain alternative and source numbers',
+      () async {
+    final record = session();
+    final tool = visualizationTool(
+        (input) => record['_webMeta'][1]['visualization'] = input);
+    for (final html in [
+      '图' * 90000,
+      '<script src="https://example.invalid/code"></script>',
+      '<button onclick="bad()">a</button>',
+      '<script type="module">import bad</script>',
+      '',
+    ]) {
+      final result = await tool.invoke({
+        ...view,
+        'html': html,
+        'sources': [2, 1]
+      });
+      expect(result['accepted'], isFalse);
+      expect(result.keys, unorderedEquals(['accepted', 'fallback']));
+      expect(result['fallback'], contains('plain text'));
+      final plain = {
+        'title': view['title'],
+        'text': view['text'],
+        'sources': [2, 1]
+      };
+      expect(record['_webMeta'][1]['visualization'], plain);
+      expect(visualizationSummary(record, 1), {...plain, 'available': false});
+    }
+  });
+
+  test('one offline tool can combine a chart, relationship map and flashcards',
+      () async {
+    final accepted = <Map>[];
+    final tool = visualizationTool(accepted.add);
+    final input = await study();
+    expect(await tool.invoke(jsonEncode(input)), {'accepted': true});
+    expect(accepted, [input]);
+    expect(tool.maxUses, 1);
+    expect(tool.schema['required'], ['title', 'text', 'html']);
+    final guide = tool.schema['properties']['html']['description'];
+    expect(guide, contains('256 KiB'));
+    expect(guide, contains('addEventListener'));
+    for (final word in [
+      'charts',
+      'relationship maps',
+      'flashcards',
+      'sources',
+      'draft'
+    ]) {
+      expect(tool.description, contains(word));
+    }
   });
 
   test(
@@ -150,13 +215,18 @@ void main() {
     if (Platform.environment.containsKey('ANX_VISUALIZATION_CHECK')) {
       final bond =
           await File('../test/fixtures/visualization_bond.html').readAsString();
+      data['_webMeta'].add(<String, dynamic>{});
       final tool = visualizationTool((v) {
-        data['messages'].add({'type': 'ai', 'content': '利率与债券价格'});
-        data['_webMeta'].add({});
+        data['messages'].add({'type': 'ai', 'content': v['text']});
         data['_webMeta'].add({'visualization': v});
       });
       await tool
           .invoke({'title': '调整市场利率', 'text': '年利率提高时，债券现价下降。', 'html': bond});
+      await tool.invoke(await study());
+      final rejected = await tool
+          .invoke({...view, 'html': '<button onclick="bad()">a</button>'});
+      expect(rejected['accepted'], isFalse);
+      expect(visualizationSummary(data, 11), containsPair('available', false));
     }
     app.db.db.execute(
         'INSERT INTO ai_sessions(session_id,payload_json,hlc,server_seq) VALUES(?,?,?,?)',
@@ -180,7 +250,7 @@ void main() {
       expect((await get(h: {...headers, field: 'other'})).statusCode, 409);
     }
     expect((await get(rev: 41)).statusCode, 409);
-    for (final pos in [0, 3, 4, 5, 6, 10]) {
+    for (final pos in [0, 3, 4, 5, 6, 11, 12]) {
       expect((await get(pos: pos)).statusCode, 422);
     }
     final first = await get();
@@ -199,8 +269,11 @@ void main() {
       ], environment: {
         'VIZ_URL': base,
         'VIZ_TOKEN': id.token,
+        'VIZ_LIBRARY': app.db.libraryId,
+        'VIZ_GENERATION': app.db.generation,
         'VIZ_SUMMARIES': jsonEncode({
-          for (final i in [1, 2, 6, 7, 9]) '$i': visualizationSummary(data, i)
+          for (final i in [1, 2, 6, 7, 9, 10])
+            '$i': visualizationSummary(data, i)
         }),
       });
       final stdout = proc.stdout.transform(utf8.decoder).forEach(print);

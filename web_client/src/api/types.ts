@@ -434,6 +434,8 @@ export interface ToolReceipt {
   truncated?: boolean;
   hasMore?: boolean;
   characters?: number;
+  page?: number;
+  originalPage?: boolean;
 }
 
 export interface RequestUsage {
@@ -461,6 +463,11 @@ export interface AiChatMessage {
     lastInputTokens?: number;
     lastOutputTokens?: number;
     requests?: (RequestUsage & { request: number })[];
+    searchRequests?: (RequestUsage & {
+      request: number;
+      task: 'book' | 'additional' | 'web';
+      model: string;
+    })[];
   };
   interruption?: 'stopped' | 'interrupted';
   id: string;

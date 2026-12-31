@@ -541,8 +541,6 @@ Future<void> streamModel(
         ? await access.acquire(provider,
             affinity: affinity, abort: abort, allowed: allowed)
         : provider['apiKey']?.toString().trim() ?? '';
-    if (allowed != null && !allowed()) throw const ServicesChanged();
-    access?.checkProvider(provider);
     // Future.timeout alone only stops the caller waiting. Abort the socket
     // too, without closing the shared client used by other conversations.
     final expired = Completer<void>();
@@ -550,6 +548,10 @@ Future<void> streamModel(
         ? expired.future
         : Future.any<void>([abort, expired.future]);
     Future<http.StreamedResponse> send() async {
+      // The edition or destination can change while the provider rejects
+      // a cache key. Recheck even for the one compatibility retry.
+      if (allowed != null && !allowed()) throw const ServicesChanged();
+      access?.checkProvider(provider);
       final req = modelRequest(provider, key!, live, abort: cancel)
         ..body = jsonEncode(envelope());
       return client.send(req).timeout(timeout, onTimeout: () {
@@ -662,7 +664,12 @@ Future<void> streamModel(
         onToolSteps?.call(List.unmodifiable(receipts));
         rethrow;
       }
-      receipts.last = toolReceipt(name, 'success', result);
+      // Rejected markup still yields a useful text answer. Do not mark the
+      // view as created or expose the rejected document in the receipt.
+      final rejected =
+          name == 'render_visualization' && result['accepted'] == false;
+      receipts.last =
+          toolReceipt(name, rejected ? 'failed' : 'success', result);
       onToolSteps?.call(List.unmodifiable(receipts));
       final output = jsonEncode(result);
       if (claude) {

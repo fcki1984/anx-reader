@@ -108,9 +108,8 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
       await confirm.waitFor();
     };
     await tools.click();
-    await page.getByText('允许读取', { exact: true }).click();
+    await page.getByText('书架与阅读历史', { exact: true }).click();
     await page.getByLabel('查看书架', { exact: true }).check();
-    await page.getByText('允许提出修改', { exact: true }).click();
     const organize = page.getByLabel('整理书架', { exact: true });
     await organize.check();
     await tools.click();
@@ -158,6 +157,7 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
     await tools.click();
     await page.getByLabel('查看书架', { exact: true }).uncheck();
     await organize.uncheck();
+    await page.getByText('查询与调整标签', { exact: true }).click();
     await page.getByLabel('调整标签', { exact: true }).check();
     await tools.click();
     scenario = 'tags';

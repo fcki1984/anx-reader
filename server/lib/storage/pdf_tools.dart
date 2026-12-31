@@ -80,10 +80,19 @@ abstract final class PdfTools {
     return (pages, output.substring(start, end + '</outline>'.length));
   }
 
-  static Future<List<String>> text(String path) async {
+  static Future<List<String>> text(String path, {int? onlyPage}) async {
+    if (onlyPage != null && onlyPage < 1)
+      throw const FormatException('Invalid PDF page');
     // Poppler emits an FF for every physical page, including empty scans.
-    final bytes = await _run('pdftotext',
-        ['-enc', 'UTF-8', '-eol', 'unix', File(path).absolute.path, '-']);
+    final bytes = await _run('pdftotext', [
+      '-enc',
+      'UTF-8',
+      '-eol',
+      'unix',
+      if (onlyPage != null) ...['-f', '$onlyPage', '-l', '$onlyPage'],
+      File(path).absolute.path,
+      '-'
+    ]);
     final pages = utf8.decode(bytes, allowMalformed: true).split('\f');
     if (pages.isNotEmpty && pages.last.isEmpty) pages.removeLast();
     return pages;
@@ -107,6 +116,39 @@ abstract final class PdfTools {
 
   static Future<Uint8List> thumbnail(String path, int page) =>
       _render(path, page, 768, jpeg: true);
+
+  /// Stored OCR or corrected text alone is not proof of a physical page.
+  static Future<void> checkPage(String path, int page,
+      {bool forImage = false}) async {
+    final info = utf8.decode(
+        await _run('pdfinfo', [File(path).absolute.path], limit: 256 << 10),
+        allowMalformed: true);
+    final counts = RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true)
+        .allMatches(info)
+        .toList();
+    final restrictions = RegExp(r'^Encrypted:[ \t]+(.+)$', multiLine: true)
+        .allMatches(info)
+        .toList();
+    if (page < 1 ||
+        counts.length != 1 ||
+        page > (int.tryParse(counts.single[1]!) ?? 0)) {
+      throw const FormatException('Invalid PDF page or metadata');
+    }
+    if (!forImage) return;
+    if (restrictions.length != 1)
+      throw const FormatException('Unknown PDF permissions');
+    final rights = restrictions.single[1]!.trim();
+    if (rights != 'no' &&
+        !RegExp(r'^yes\s+\(.*\bcopy:yes\b').hasMatch(rights)) {
+      throw const FormatException('Cannot copy this PDF');
+    }
+  }
+
+  /// Render the physical page only if Poppler established copy permission.
+  static Future<Uint8List> originalForChat(String path, int page) async {
+    await checkPage(path, page, forImage: true);
+    return _render(path, page, 1600, jpeg: true);
+  }
 
   static Future<List<Map<String, dynamic>>> recognize(
       String path, int page, List<double>? area,

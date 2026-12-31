@@ -1,0 +1,51 @@
+<style>
+h3,p{margin:0 0 .4rem}section{border-bottom:1px solid var(--owui-border);padding:.6rem 0}
+button{min-height:44px;margin:2px 0}output{display:block;color:var(--owui-accent)}
+#bar{height:10px;border-radius:5px;background:var(--owui-accent)}
+svg{display:block;width:100%;max-width:360px;fill:currentColor}line{stroke:currentColor}
+</style>
+<section>
+<h3>抄书进度 [1]</h3>
+<label for="day">按天查看</label>
+<input id="day" type="range" min="1" max="3" value="1">
+<output id="pages"></output><div id="bar"></div>
+</section>
+<section>
+<h3>谁把书交给了谁？[2]</h3>
+<svg viewBox="0 0 252 36" aria-label="小舟把书借给阿青，阿青再转交小夏">
+<text x="0" y="30">小舟</text><line x1="36" y1="25" x2="105" y2="25"/>
+<text x="54" y="17">借给</text><text x="99" y="30">→</text>
+<text x="116" y="30">阿青</text><line x1="150" y1="25" x2="208" y2="25"/>
+<text x="164" y="17">转交</text><text x="204" y="30">→</text><text x="220" y="30">小夏</text>
+</svg>
+<button id="first">小舟</button> <button id="last">小夏</button>
+<output id="link">点选人物核对关系。</output>
+</section>
+<section>
+<h3 id="question"></h3>
+<p id="answer" hidden></p>
+<button id="flip">翻面</button> <button id="next">下一张</button> <button id="ask">追问</button>
+</section>
+<script>
+const get=id=>document.getElementById(id);
+const days=[4,9,12];
+function update(){
+ const day=get('day').value, pages=days[day-1];
+ get('pages').textContent='第'+day+'天，累计'+pages+'页';
+ get('bar').style.width=pages/12*100+'%';
+}
+get('day').addEventListener('input',update);update();
+get('first').addEventListener('click',()=>get('link').textContent='小舟把书借给了阿青。[2]');
+get('last').addEventListener('click',()=>get('link').textContent='小夏从阿青手中接过书。[2]');
+const cards=[['到第二天已抄了几页？','累计九页。[1]'],['谁最后拿到了书？','小夏。[2]']];
+let n=0;
+function show(){
+ get('question').textContent=(n+1)+' / 2 · '+cards[n][0];
+ get('answer').hidden=true;
+ get('answer').textContent=cards[n][1];
+}
+show();
+get('flip').addEventListener('click',()=>{get('answer').hidden=!get('answer').hidden});
+get('next').addEventListener('click',()=>{n=(n+1)%cards.length;show()});
+get('ask').addEventListener('click',()=>openwebui.sendMessage('请结合原文解释：'+cards[n][0]));
+</script>

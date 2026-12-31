@@ -698,6 +698,90 @@ void main() {
       await dir.delete(recursive: true);
     });
     test(
+        'discussion of the same option allows only the granted editor on the active branch',
+        () async {
+      final path = [
+        {'role': 'user', 'id': 'a1', 'content': '请帮我整理会话，给两个方案。'},
+        {'role': 'assistant', 'id': 'a2', 'content': '请先创建一个角色，可选两种方案。'},
+        {'role': 'user', 'id': 'a3', 'content': '第二种方案会改掉标签吗？'},
+        {'role': 'assistant', 'id': 'a4', 'content': '请修改角色。'},
+      ];
+      for (final (label, grants, discussion, expected) in [
+        (
+          'granted',
+          ['manage_chats', 'companion_catalog'],
+          path,
+          ['manage_chats']
+        ),
+        ('revoked', ['companion_catalog'], path, <String>[]),
+        (
+          'new-topic',
+          ['manage_chats', 'companion_catalog'],
+          [
+            path.first,
+            path[1],
+            {...path[2], 'content': '如何阅读一本小说？'},
+            path.last
+          ],
+          <String>[]
+        ),
+        (
+          'quote',
+          ['manage_chats', 'companion_catalog'],
+          [
+            {...path.first, 'content': '解释「请整理会话」是什么意思'},
+            ...path.skip(1)
+          ],
+          <String>[]
+        ),
+      ]) {
+        final q = {'id': 'a5', 'role': 'user', 'content': '就按第二种方案修改'};
+        final saved = await getJson('PUT', 'ai/sessions/$label', {
+          'messages': [...discussion, q]
+        });
+        final reply = await call('POST', 'ai/chat/stream', {
+          'sessionId': label,
+          'revision': saved['seq'],
+          'messages': [q],
+          'grants': grants
+        });
+        expect(reply.body, contains('event: done'), reason: label);
+        final tools = requests.last['tools'] as List? ?? const [];
+        expect(tools.map((m) => m['function']['name']), expected,
+            reason: label);
+      }
+    });
+
+    test(
+        'a pending rename takes priority over an automatic title but allows suggestions',
+        () async {
+      final saved = await putChat();
+      final payload = jsonDecode(app.db.db.select(
+          'SELECT payload_json FROM ai_sessions WHERE session_id=?',
+          [sid]).single['payload_json']);
+      final answer =
+          (payload['_webMeta'] as List).singleWhere((m) => m['id'] == 'a');
+      answer['proposals'] = [
+        {
+          'sessionId': sid,
+          'tool': 'manage_chats',
+          'state': 'pending',
+          'args': {'title': '我想用的名字'}
+        }
+      ];
+      app.db.db.execute(
+          'UPDATE ai_sessions SET payload_json=? WHERE session_id=?',
+          [jsonEncode(payload), sid]);
+      final result =
+          await getJson('POST', 'ai/turn-assistance', aux(saved['seq']));
+      expect(result['revision'], saved['seq']);
+      expect(result['unavailable'], isEmpty);
+      expect(result['suggestions'], isNotEmpty);
+      expect(requests.map((r) => r['model']), ['suggest']);
+      expect((await getJson('GET', 'ai/sessions'))['sessions'].single['title'],
+          'Before');
+    });
+    test(
         'opt-in uses only the chosen models, tags persist, suggestions are transient and edits survive',
         () async {
       await getJson('PATCH', 'preferences/ai', {

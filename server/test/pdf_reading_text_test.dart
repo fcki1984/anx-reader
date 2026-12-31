@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:anx_cloud_server/db/schema.dart' show ftsCurrentView;
 import 'package:anx_cloud_server/search/fts_service.dart';
+import 'package:anx_cloud_server/search/semantic_index.dart';
 import 'package:anx_cloud_server/services/other_book_tools.dart';
 import 'package:anx_cloud_server/storage/pdf_recognition.dart';
 import 'package:anx_cloud_server/search/semantic_model.dart';
@@ -18,6 +19,31 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import 'pdf_fixture.dart';
+
+// Fix only the semantic ranking. The PDF, FTS rows, page locators, current
+// edition checks, and combined ranking still use their production paths.
+class _RankedPdf extends SemanticIndex {
+  _RankedPdf(AnxCloudApp app, this.hits)
+      : super(app.db, app.blobStore, app.fts.indexBookIfNeeded, () => false);
+  final List<SemanticHit> hits;
+
+  @override
+  SemanticModel get selected => SemanticModel.bge;
+
+  @override
+  Future<List<SemanticHit>> search(String query, String key,
+          {String? book, int limit = 20, Future<void>? abort}) async =>
+      hits.take(limit).toList();
+}
+
+class _HybridSearch extends FtsSearchService {
+  _HybridSearch(AnxCloudApp app, List<SemanticHit> hits)
+      : semantics = _RankedPdf(app, hits),
+        super(db: app.db, blobStore: app.blobStore);
+
+  @override
+  final SemanticIndex semantics;
+}
 
 void main() {
   late Directory dir;
@@ -91,6 +117,26 @@ void main() {
         );
       });
 
+  _HybridSearch hybrid(List<(int, String)> ranked) {
+    final service = _HybridSearch(app, [
+      for (final (n, (page, text)) in ranked.indexed)
+        (
+          id: 'ranked',
+          n: n,
+          book: key,
+          sha: pdf.sha256,
+          title: 'fixture',
+          format: 'pdf',
+          chapter: '第 $page 页',
+          locator: 'epubcfi(/6/${page * 2})',
+          text: text,
+          score: 1.0 / (n + 1),
+        ),
+    ]);
+    addTearDown(service.close);
+    return service;
+  }
+
   Future<String> read(int page) async {
     final tools = <String, ReaderTool>{};
     addLibraryTools(tools,
@@ -132,6 +178,32 @@ void main() {
     tearDown(() async {
       await app.close();
       await dir.delete(recursive: true);
+    });
+
+    test(
+        'a confirmed page uses the current edition and rejects stale OCR and grants',
+        () async {
+      work();
+      machine(2, '机器整页');
+      machine(4, '超出原页');
+      await correct(2, '校正后整页');
+      Future<PdfPageRead> page(int n, {String? sha}) async => confirmedPdfPage(
+          fts: app.fts,
+          bookKey: key,
+          fileSha256: sha ?? pdf.sha256,
+          grants: {'current_chapter_content'},
+          page: n,
+          currentCfi: 'epubcfi(/6/4)');
+      final result = await page(2);
+      expect(result.image!.take(2), [0xff, 0xd8]);
+      expect(result.data['content'], '校正后整页');
+      expect(result.data['locator'], 'epubcfi(/6/4)');
+      expect(result.current(), isTrue);
+      await expectLater(page(1), throwsFormatException);
+      await expectLater(page(2, sha: 'other-edition'), throwsFormatException);
+      await expectLater(read(4), throwsFormatException);
+      await correct(2, '另一处变更');
+      expect(result.current(), isFalse);
     });
 
     test(
@@ -383,6 +455,104 @@ void main() {
       await app.fts.indexBookIfNeeded(key);
       expect(app.fts.adjacentPassage(key, 'epubcfi(/6/6)', -1)!.preview,
           await read(2));
+    });
+
+    test('PDF semantic hits use physical pages including an empty cover',
+        () async {
+      await app.fts.indexBookIfNeeded(key);
+      final service = hybrid([(3, await read(3))]);
+      final hit =
+          (await service.searchSemantic('读者', SemanticModel.bge.key, book: key))
+              .single;
+      expect(hit.sectionIndex, 2);
+      expect(hit.sectionTotal, 3);
+      expect(hit.locator, 'epubcfi(/6/6)');
+      expect(hit.chapter, '第 3 页');
+      expect(hit.pdfRevision, revision());
+      machine(3, '重识别之后的页面正文');
+      work(revision: 'new');
+      expect(service.pdfHitsCurrent([hit]), isFalse);
+      expect(await service.searchBook(key, '读者', model: SemanticModel.bge.key),
+          isEmpty);
+      expect(service.building, false);
+    });
+
+    test('a PDF word on another page cannot take a semantic hit or its score',
+        () async {
+      work(revision: 'ports');
+      machine(1, 'harbor harbor harbor');
+      machine(2, 'dock along the eastern river');
+      machine(3, 'ships undocked yesterday');
+      await app.fts.indexBookIfNeeded(key);
+      final service = hybrid([(3, await read(3))]);
+      const query = 'harbor dock';
+      final words = await service.searchBook(key, query);
+      expect(words.map((h) => h.sectionIndex), [0, 1]);
+      final hits =
+          await service.searchBook(key, query, model: SemanticModel.bge.key);
+      expect(hits.map((h) => h.sectionIndex), [0, 2, 1]);
+      expect(hits[1].preview, 'ships undocked yesterday');
+      expect(hits[1].locator, 'epubcfi(/6/6)');
+      final citations = <Map<String, dynamic>>[];
+      final tool = passageTool(
+          fts: service,
+          key: key,
+          model: SemanticModel.bge.key,
+          citations: citations,
+          verify: () {},
+          abort: Future.value());
+      await tool.invoke({'query': query});
+      expect(citations.map((c) => c['locator']), hits.map((h) => h.locator));
+      expect(citations[1]['excerpt'], 'ships undocked yesterday');
+      expect(citations[1]['chapter'], '第 3 页');
+    });
+
+    test('merge only the overlapping PDF ranges when a phrase repeats',
+        () async {
+      work(revision: 'pages');
+      machine(1, '清晨渡口的白帆');
+      machine(2, '识别后待校正的渡口');
+      await correct(2, '清晨渡口的白帆');
+      machine(3, '黄昏渡口的晚霞');
+      await app.fts.indexBookIfNeeded(key);
+      final service = hybrid([(2, await read(2)), (1, await read(1))]);
+      final hits =
+          await service.searchBook(key, '渡口', model: SemanticModel.bge.key);
+      expect(hits.map((h) => h.sectionIndex), [0, 1, 2]);
+      expect(hits.map((h) => h.snippetMatch), everyElement('渡口'));
+      expect(hits[1].preview, '清晨渡口的白帆');
+      expect(hits[1].locator, 'epubcfi(/6/4)');
+      expect(hits[2].preview, '黄昏渡口的晚霞');
+    });
+
+    test('PDF segments keep separate evidence outside the keyword excerpt',
+        () async {
+      work(revision: 'ranges');
+      final first = '清晨渡口的白帆${'甲' * 593}';
+      const second = '黄昏渡口的晚霞';
+      machine(2, '$first$second');
+      await app.fts.indexBookIfNeeded(key);
+      final service = hybrid([(2, first), (2, second)]);
+      final hits =
+          await service.searchBook(key, '渡口', model: SemanticModel.bge.key);
+      expect(hits, hasLength(2));
+      expect(hits.first.snippetMatch, '渡口');
+      expect(hits.last.preview, second);
+      expect(hits.map((h) => h.sectionIndex), everyElement(1));
+    });
+
+    test('PDF matching handles collapsed spaces and relaxed CJK queries',
+        () async {
+      work(revision: 'words');
+      machine(2, '渡口边的旧码头\nsmall     boat');
+      await app.fts.indexBookIfNeeded(key);
+      final service = hybrid([(2, await read(2))]);
+      for (final query in ['small boat', '渡口在哪里']) {
+        final hits =
+            await service.searchBook(key, query, model: SemanticModel.bge.key);
+        expect(hits.single.locator, 'epubcfi(/6/4)');
+        expect(hits.single.entityKey, startsWith('$key#'));
+      }
     });
 
     test('changing OCR retires previous vectors without requesting a model',

@@ -6,6 +6,11 @@ import type { SemanticAction, SemanticModelStatus, SearchHit } from '../api/type
 const button =
   'rounded-full border px-3 py-2 text-xs disabled:opacity-45 aria-pressed:bg-[var(--anx-primary-container)]';
 
+const modelMiB = (model: SemanticModelStatus) =>
+  ((model.modelBytes + model.tokenizerBytes) / 1048576).toFixed(2);
+const vectorMiB = (model: SemanticModelStatus, count: number) =>
+  ((count * model.dimensions * Float32Array.BYTES_PER_ELEMENT) / 1048576).toFixed(2);
+
 export function useSemanticIndex(bookKey?: string) {
   const query = useQuery({
     queryKey: ['searchStatus', 'semanticIndex', bookKey ?? ''],
@@ -62,7 +67,7 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
       action === 'download' &&
       model &&
       !window.confirm(
-        `由云库服务器从 huggingface.co 的 Xenova 仓库下载 ${target}（版本 ${model.key.split('-').at(-1)}，合计 ${((model.modelBytes + model.tokenizerBytes) / 1048576).toFixed(1)} MiB）？下载不会发送书籍和阅读记录，校验完成后需自行选用。`,
+        `由云库服务器从 huggingface.co 的 Xenova 仓库下载 ${target}（版本 ${model.key.split('-').at(-1)}，合计 ${modelMiB(model)} MiB）？下载不会发送书籍和阅读记录，校验完成后需自行选用。`,
       )
     )
       return;
@@ -111,7 +116,7 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
               {m.title}
             </button>
             <span className="text-xs">
-              {m.id === 'bge' ? '中文' : '多语种'} · {m.dimensions} 维 ·{' '}
+              {m.dimensions} 维 ·{' '}
               {m.source === 'mounted'
                 ? '服务器已安装'
                 : m.source === 'imported'
@@ -119,6 +124,13 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
                   : '未安装或校验失败'}
             </span>
           </div>
+          <p className="text-xs">
+            {m.id === 'bge' && '适合用中文提问，查找中文书中的相关段落。'}
+            {m.id === 'e5' && '适合多语言和跨语言检索，例如用中文查英文原著。'}
+          </p>
+          <p className="text-xs">
+            模型和分词器 {modelMiB(m)} MiB · 每万段向量约 {vectorMiB(m, 10000)} MiB
+          </p>
           <p className="text-xs">
             {m.key === status.selected ? '已选 · ' : ''}版本 {m.key.split('-').at(-1)} · {m.readyBooks}/
             {status.books} 本就绪
@@ -139,8 +151,8 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
               </button>
               {(m.downloading || !!m.downloaded) && (
                 <span className="ml-1 text-xs">
-                  {((m.downloaded ?? 0) / 1048576).toFixed(1)} /{' '}
-                  {((m.modelBytes + m.tokenizerBytes) / 1048576).toFixed(1)} MiB
+                  {((m.downloaded ?? 0) / 1048576).toFixed(2)} /{' '}
+                  {modelMiB(m)} MiB
                 </span>
               )}
               {!m.downloading && !!m.downloaded && (
@@ -174,12 +186,13 @@ export function SemanticIndex({ bookKey }: { bookKey?: string }) {
               disabled={busy}
               onClick={() => act('clear', m.key)}
             >
-              清除{bookKey ? '本书' : '本库'}索引（{((m.stored * m.dimensions * 4) / 1048576).toFixed(2)} MiB
+              清除{bookKey ? '本书' : '本库'}索引（{vectorMiB(m, m.stored)} MiB
               向量）
             </button>
           )}
         </div>
       ))}
+      <p className="text-xs opacity-80">向量大小不含正文、位置和数据库开销。</p>
       {status.models.some((m) => !m.available) && (
         <details className="text-xs">
           <summary className="cursor-pointer">如何安装模型</summary>
@@ -462,7 +475,7 @@ function ImportModel({ model, disabled }: { model: SemanticModelStatus; disabled
       <summary className="cursor-pointer py-2 underline">导入本地模型文件</summary>
       <p>
         同时选择已下载的 ONNX 和 tokenizer.json 文件（共{' '}
-        {((model.modelBytes + model.tokenizerBytes) / 1048576).toFixed(1)}{' '}
+        {modelMiB(model)}{' '}
         MiB）。上传至当前云库后先校验版本，导入不会自动选用。
       </p>
       <input

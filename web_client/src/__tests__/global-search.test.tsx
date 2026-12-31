@@ -170,6 +170,8 @@ it('opens physical PDF gap pages in a read-only preview and invalidates a replac
     expect(el.textContent).toContain('翻过山丘');
     expect(el.textContent).toContain('第 1–75 页 · 文字较少');
     expect(el.textContent).toContain('保存校正');
+    expect(el.textContent).toContain('手动更新索引');
+    expect(el.textContent).toContain('已设置的定时任务');
     await click('第 76–291 页');
     expect(el.querySelector('img')?.src).toContain('/api/pdf/book%3A1/thumbnail/76?sha=edition');
     await click('下一页');
@@ -209,6 +211,10 @@ it('keeps exact sources and related passages distinct, including when the model 
   const preview = vi.spyOn(api, 'previewSearchEpub').mockResolvedValue({
     cfi, before: '', after: '', hasEarlier: false, hasLater: false,
   });
+  const pdfPage = {
+    ...hit, format: 'pdf', bookKey: 'pdf', entityKey: 'pdf#0', chapter: '第 1 页', locator: 'epubcfi(/6/2)',
+    preview: '渡口边的旧码头', snippet: { pre: '', match: '渡口', post: '边的旧码头' },
+  };
   let fail = false, failLiteral = false;
   const search = vi.spyOn(api, 'searchLibrary').mockImplementation(async (params) => {
     if (params.semanticModel && fail) throw Error('encoder unavailable');
@@ -217,7 +223,9 @@ it('keeps exact sources and related passages distinct, including when the model 
       { ...hit, entityKey: 'semantic:repeat', locator: cfi },
       { ...hit, entityKey: 'semantic:another', locator: cfi, preview: '水边有一艘小船',
         snippet: { pre: '', match: '', post: '水边有一艘小船' } },
-    ] : [hit, { ...hit, entityKey: 'old#1', preview: '渡船抵达港口' }];
+      { ...pdfPage, entityKey: 'semantic:page1' },
+      { ...pdfPage, entityKey: 'semantic:page2', chapter: '第 2 页', locator: 'epubcfi(/6/4)', sectionIndex: 1 },
+    ] : [hit, { ...hit, entityKey: 'old#1', preview: '渡船抵达港口' }, pdfPage];
     return { hits, query: params.q, scope: 'passages', count: hits.length, status };
   });
   const client = new QueryClient();
@@ -251,7 +259,10 @@ it('keeps exact sources and related passages distinct, including when the model 
     );
     expect(el.textContent).toContain('精确匹配');
     expect(el.textContent).toContain('相关段落');
-    expect(el.querySelectorAll('[data-testid^="global-search-hit-"]')).toHaveLength(2);
+    const rows = [...el.querySelectorAll('[data-testid^="global-search-hit-"]')];
+    expect(rows.filter((r) => r.textContent?.includes('第 1 页'))).toHaveLength(1);
+    expect(rows.filter((r) => r.textContent?.includes('第 2 页'))).toHaveLength(1);
+    expect(rows).toHaveLength(4);
     await click('渡口明月');
     expect(preview).toHaveBeenCalledTimes(1);
     expect(el.querySelector('[data-testid="global-search-continue"]')).toBeTruthy();

@@ -1,6 +1,6 @@
 import { sessionsRemoved } from '../api/sessionChoice';
 import { cloudState } from '../api/cloudState';
-import { useMemo, useState, useSyncExternalStore, type SetStateAction } from 'react';
+import { useMemo, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from 'react';
 import { libraryStorageKey } from '../api/client';
 import type { TurnOptions } from './ReadingTools';
 
@@ -23,8 +23,18 @@ export const lookupTools: Grant[] = [
   ['search_chat_metadata', '对话标题和标签', undefined, '只查会话信息，不读取消息正文。'],
   ['current_reading_metadata', '本书信息和进度', 'book'],
   ['current_book_toc', '本书可读章节', 'book', '提供目录，不包含正文。'],
-  ['current_chapter_content', '当前位置的章节或页', 'location'],
-  ['chapter_content_by_href', '按目录读取指定章节', 'book'],
+  [
+    'current_chapter_content',
+    '当前位置的章节或页',
+    'location',
+    '在 PDF 里说「核对本页原图」，发送前会请你确认。',
+  ],
+  [
+    'chapter_content_by_href',
+    '读取指定章节或页',
+    'book',
+    '按目录读取章节，PDF 可直接指定页码。例「帮我核对第 35 页原图」，确认后仅附给本轮。',
+  ],
   ['list_chapter_rules', '分章规则名称', 'epub'],
   ['list_cleanup_rules', '本书替换规则', 'epub'],
 ];
@@ -46,6 +56,92 @@ export const otherTools: Grant[] = [
   ['search_web', '联网搜索', undefined, '需要可用的联网搜索子代理，并在相应对话授权。'],
 ];
 const catalog = [...lookupTools, ...proposalTools, ...otherTools];
+
+const byId = new Map(catalog.map((tool) => [tool[0], tool]));
+const groups: [title: string, ids: string[], foldDefaults?: boolean][] = [
+  ['本书信息与目录', ['current_reading_metadata', 'current_book_toc']],
+  ['读取章节或页', ['current_chapter_content', 'chapter_content_by_href']],
+  ['书架与阅读历史', ['bookshelf_lookup', 'bookshelf_organize', 'reading_history']],
+  ['查询与调整标签', ['tags_list', 'books_tags_list', 'apply_book_tags']],
+  ['分章规则', ['list_chapter_rules', 'chapter_rule']],
+  ['替换规则', ['list_cleanup_rules', 'cleanup_rule']],
+  ['对话管理', ['search_chat_metadata', 'manage_chats']],
+  ['角色、技能与记忆', ['companion_catalog', 'personal_memory']],
+  ['时间与计算器', ['current_time', 'calculator'], true],
+];
+
+export function ToolLabel({ tool }: { tool: Grant }) {
+  return (
+    <span>
+      {tool[1]}
+      {proposalTools.includes(tool) && (
+        <small className="ml-1 inline-block rounded bg-[var(--anx-primary-container)] px-1 text-[var(--anx-on-primary-container)]">
+          提议修改
+        </small>
+      )}
+    </span>
+  );
+}
+
+// Search controls carry extra per-turn choices in a conversation. Skills and
+// web access keep their own menus. Group headings never grant permissions.
+export function ToolGroups({
+  render,
+  conversation,
+}: {
+  render: (tool: Grant) => ReactNode;
+  conversation?: { search: ReactNode; notes: ReactNode; grants: string[] };
+}) {
+  const field = (id: string) => render(byId.get(id)!);
+  const section = 'min-w-0 border-t border-[var(--anx-outline-variant)] pt-1';
+  return (
+    <>
+      <small className="block">读取与修改分开授权。提议修改需预览后确认，整理书架可整批确认或取消。</small>
+      <section className={section}>
+        <h4 className="py-1 font-semibold">搜索</h4>
+        <div className="grid min-w-0 gap-2">
+          {conversation ? (
+            conversation.search
+          ) : (
+            <>
+              {field('search_book')}
+              {field('search_web')}
+            </>
+          )}
+        </div>
+      </section>
+      <section className={section}>
+        <h4 className="py-1 font-semibold">笔记</h4>
+        {conversation ? conversation.notes : field('search_notes')}
+        {field('create_book_note')}
+      </section>
+      <div className={section}>{field('render_visualization')}</div>
+      {groups.map(([title, ids, foldDefaults]) => {
+        if (!conversation && !foldDefaults) {
+          return (
+            <section key={title} className={section}>
+              <h4 className="py-1 font-semibold">{title}</h4>
+              {ids.map(field)}
+            </section>
+          );
+        }
+        const selected = ids.filter((id) => conversation?.grants.includes(id)).length;
+        return (
+          <details key={title} className={section}>
+            <summary className="min-h-9 cursor-pointer py-2 font-semibold">
+              <span>{title}</span>
+              {selected > 0 && (
+                <small className="ml-2 font-normal text-[var(--anx-primary)]">已选 {selected} 项</small>
+              )}
+            </summary>
+            {ids.map(field)}
+          </details>
+        );
+      })}
+    </>
+  );
+}
+
 const toolIds = [...catalog.map(([id]) => id), 'allOff'];
 const trackedChoices = [...toolIds, 'auto_memory'];
 const special = ['load_reading_skill', 'search_book', 'search_notes', 'search_web'];
@@ -159,6 +255,30 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
       setProblem('未保存，请重新连接云库后核对。');
     }
   };
+  const field = (tool: Grant) => {
+    const [id, name, , hint] = tool;
+    return (
+      <label key={id} className="my-2 flex flex-wrap items-center justify-between gap-1">
+        <ToolLabel tool={tool} />
+        <select
+          aria-label={name + '默认权限'}
+          className="min-h-9 max-w-full rounded border p-1"
+          value={defaults[id] === undefined ? 'ask' : defaults[id] ? 'on' : 'off'}
+          onChange={(e) => {
+            const next = { ...defaults };
+            if (e.target.value === 'ask') delete next[id];
+            else next[id] = e.target.value === 'on';
+            save(next);
+          }}
+        >
+          <option value="ask">按对话选择</option>
+          {id !== 'search_web' && <option value="on">默认开启</option>}
+          <option value="off">禁用</option>
+        </select>
+        {hint && <small className="w-full opacity-75">{hint}</small>}
+      </label>
+    );
+  };
   return (
     <div className="space-y-3 text-sm">
       <h3 className="font-semibold">{skills ? '按需调用技能' : '工具默认权限'} · 当前云库</h3>
@@ -167,39 +287,7 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
       </p>
       <p>工具查询结果会发给对话模型。修改需再次确认，联网、附带记忆和讨论内容另行授权。</p>
       {defaults.allOff && <p role="alert">无法读取工具权限，已停用。请刷新云库后核对。</p>}
-      {(skills
-        ? ([['技能', otherTools.filter(([id]) => id === 'load_reading_skill')]] as const)
-        : ([
-            ['读取', lookupTools],
-            ['提议修改', proposalTools],
-            ['检索与视图', otherTools.filter(([id]) => id !== 'load_reading_skill')],
-          ] as const)
-      ).map(([title, tools]) => (
-        <div key={title} className="border-t border-[var(--anx-outline-variant)] pt-3">
-          {!skills && <h4 className="font-semibold">{title}</h4>}
-          {tools.map(([id, name, , hint]) => (
-            <label key={id} className="my-2 flex flex-wrap items-center justify-between gap-1">
-              <span>{name}</span>
-              <select
-                aria-label={name + '默认权限'}
-                className="rounded border p-1"
-                value={defaults[id] === undefined ? 'ask' : defaults[id] ? 'on' : 'off'}
-                onChange={(e) => {
-                  const next = { ...defaults };
-                  if (e.target.value === 'ask') delete next[id];
-                  else next[id] = e.target.value === 'on';
-                  save(next);
-                }}
-              >
-                <option value="ask">按对话选择</option>
-                {id !== 'search_web' && <option value="on">默认开启</option>}
-                <option value="off">禁用</option>
-              </select>
-              {hint && <small className="w-full opacity-75">{hint}</small>}
-            </label>
-          ))}
-        </div>
-      ))}
+      {skills ? field(byId.get('load_reading_skill')!) : <ToolGroups render={field} />}
       {!skills && (
         <button
           type="button"

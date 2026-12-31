@@ -101,6 +101,13 @@ _Map toolReceipt(String name, String status, [Map? result]) {
   if (name == 'read_chapter' && result['content'] is String) {
     step['characters'] = (result['content'] as String).length;
   }
+  if (name == 'read_chapter' && result['page'] is int) {
+    final page = result['page'] as int;
+    if (page > 0 && page <= 999999) {
+      step['page'] = page;
+      if (result['originalPage'] == true) step['originalPage'] = true;
+    }
+  }
   return step;
 }
 

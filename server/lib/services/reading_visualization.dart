@@ -12,15 +12,54 @@ import 'model_transport.dart';
 
 const _name = 'render_visualization';
 
+// Keep the declaration concise. Put rendering tips beside the HTML argument.
+const _webGuide = '${VisualizationInput.description} '
+    'Combine charts, relationship maps, flashcards or other activities freely '
+    'in ONE view. Use only evidence numbers provided this turn in sources.';
+const _htmlGuide =
+    'Use a fluid single column, wrapping labels and touch buttons. '
+    'For charts, label CSS bars or SVG with viewBox, show values and units, '
+    'and update a visible result on input. In maps, label links and let node '
+    'buttons reveal connections and evidence. For flashcards, show one question, '
+    'reveal its answer on demand, then advance and hide the next answer. '
+    'Bind each control directly, e.g. '
+    'document.getElementById("flip").addEventListener("click",()=>{'
+    'const a=document.getElementById("answer");a.hidden=!a.hidden}); '
+    'Do not rely on page access, storage or saving progress.';
+final _fields = VisualizationInput.schema['properties'] as Json;
+final _webSchema = {
+  ...VisualizationInput.schema,
+  'properties': {
+    ..._fields,
+    'html': {
+      ..._fields['html'],
+      'description': "${_fields['html']['description']}. $_htmlGuide",
+    },
+  },
+};
+
+// Recheck every non-HTML field before keeping a text-only alternative.
+Json _textOnly(Json input) {
+  VisualizationInput.validate({...input, 'html': '<p></p>'});
+  return {...input}..remove('html');
+}
+
 /// The model sees only the receipt. The accepted source belongs to this turn.
 ReaderTool visualizationTool(void Function(Json) accept) =>
-    ReaderTool.structured(
-        VisualizationInput.description, VisualizationInput.schema,
-        (input) async {
+    ReaderTool.structured(_webGuide, _webSchema, (input) async {
       if (VisualizationInput.textFromInput(input) == null) {
         throw const FormatException('Provide a standalone text answer.');
       }
-      VisualizationInput.validateMarkup(input);
+      try {
+        VisualizationInput.validateMarkup(input);
+      } on FormatException {
+        accept(_textOnly(input));
+        return const {
+          'accepted': false,
+          'fallback':
+              'No view was created. Answer in plain text with the main result and evidence.'
+        };
+      }
       accept(input);
       return const {'accepted': true};
     });
@@ -84,9 +123,12 @@ Json? visualizationSummary(Json data, int position) {
       if (input['sources'] != null) 'sources': input['sources'],
     };
   } on FormatException {
-    return text == null
-        ? null
-        : {'title': '交互视图', 'text': text, 'available': false};
+    if (text == null) return null;
+    try {
+      return {..._textOnly(input), 'text': text, 'available': false};
+    } on FormatException {
+      return {'title': '交互视图', 'text': text, 'available': false};
+    }
   }
 }
 

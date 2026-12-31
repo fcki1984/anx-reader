@@ -99,6 +99,7 @@ export async function checkReadingTools({
     await button('返回AI 设置').click();
     await button('工具默认权限').click();
     console.log('PASS AI settings opens the skills editor and restores its menu without calling a model');
+    await page.getByText('时间与计算器', { exact: true }).click();
     await page.getByLabel('计算器默认权限').selectOption('on');
     await page.getByLabel('当前时间默认权限').selectOption('off');
     await snap('tool-settings');
@@ -167,7 +168,7 @@ export async function checkReadingTools({
     };
     const names = (request) => (request.tools ?? []).map((t) => t.function.name);
     await tools.click();
-    await page.getByText('允许读取', { exact: true }).click();
+    await page.getByText('时间与计算器', { exact: true }).click();
     assert(await page.getByLabel('当前时间', { exact: true }).isDisabled());
     const calculator = page.getByLabel('计算器', { exact: true });
     assert(await calculator.isChecked());
@@ -210,7 +211,7 @@ export async function checkReadingTools({
     await page.reload();
     await ai.waitFor();
     await tools.click();
-    await page.getByText('允许读取', { exact: true }).click();
+    await page.getByText('时间与计算器', { exact: true }).click();
     assert(!(await calculator.isChecked()));
     assert(await page.getByLabel('允许按需调用阅读技能').isChecked());
     page.once('dialog', (d) => d.accept());
@@ -248,7 +249,7 @@ export async function checkReadingTools({
       'PASS stop all, explicit additional book passage only, exact text returned, grant gone on next send',
     );
     await tools.click();
-    await page.getByText('允许提出修改', { exact: true }).click();
+    await page.getByText('角色、技能与记忆', { exact: true }).click();
     await page.getByLabel('编辑自定义角色或技能', { exact: true }).check();
     await tools.click();
     const change = await send('proposal', '请编辑技能核对原文。');

@@ -113,25 +113,53 @@ class FtsSearchService {
       {String? book, int limit = 20, Future<void>? abort}) async {
     final results = await semantics.search(query, model,
         book: book, limit: limit, abort: abort);
-    return results.map(_semanticHit).toList();
+    final hits = <SearchHit>[];
+    final pdfBooks = <String, Row>{};
+    for (final h in results) {
+      if (h.format != 'pdf') {
+        hits.add(_semanticHit(h));
+        continue;
+      }
+      // A vector's ordinal counts chunks, not pages. Blank pages and pages
+      // split into several chunks retain their original physical numbering.
+      final source = pdfBooks[h.book] ?? db.db.select('''
+        SELECT p.section_total,s.revision FROM fts_current s
+        JOIN fts_passages p ON p.rowid=s.first_row
+        WHERE s.book_key=? AND s.file_sha256=? AND p.book_key=s.book_key
+      ''', [h.book, h.sha]).firstOrNull;
+      if (source == null) continue;
+      pdfBooks[h.book] = source;
+      final total = source['section_total'] as int;
+      final match = RegExp(r'^epubcfi\(/6/(\d+)\)$').firstMatch(h.locator);
+      final step = int.tryParse(match?[1] ?? '');
+      if (step == null || step.isOdd || step < 2 || step ~/ 2 > total) continue;
+      hits.add(_semanticHit(h,
+          sectionIndex: step ~/ 2 - 1,
+          sectionTotal: total,
+          pdfRevision: source['revision']));
+    }
+    return hits;
   }
 
-  static SearchHit _semanticHit(SemanticHit h) => SearchHit(
-      entityType: 'passage',
-      entityKey: 'semantic:${h.id}:${h.n}',
-      bookKey: h.book,
-      fileSha256: h.sha,
-      format: h.format,
-      title: h.title,
-      chapter: h.chapter,
-      locator: h.locator,
-      snippetPre: '',
-      snippetMatch: '',
-      snippetPost: h.text,
-      preview: h.text,
-      sectionIndex: 0,
-      sectionTotal: 1,
-      rank: h.score);
+  static SearchHit _semanticHit(SemanticHit h,
+          {int sectionIndex = 0, int sectionTotal = 1, String? pdfRevision}) =>
+      SearchHit(
+          entityType: 'passage',
+          entityKey: 'semantic:${h.id}:${h.n}',
+          bookKey: h.book,
+          fileSha256: h.sha,
+          format: h.format,
+          title: h.title,
+          chapter: h.chapter,
+          locator: h.locator,
+          snippetPre: '',
+          snippetMatch: '',
+          snippetPost: h.text,
+          preview: h.text,
+          sectionIndex: sectionIndex,
+          sectionTotal: sectionTotal,
+          pdfRevision: pdfRevision,
+          rank: h.score);
 
   /// Snapshot the original and the indexed reading layer. EPUB vectors are
   /// built from the original EPUB and do not require a separate keyword index.
@@ -246,10 +274,8 @@ class FtsSearchService {
       // An FTS paragraph and a native-sized range have different boundaries.
       // Merge only if the excerpt identifies a single matching range.
       final same = words.where((w) =>
-          w.snippetMatch.isNotEmpty &&
-          hit.snippetPost.contains(w.snippetMatch) &&
-          ranked.where((h) => h.snippetPost.contains(w.snippetMatch)).length ==
-              1);
+          _overlaps(w, hit) &&
+          ranked.where((h) => _overlaps(w, h)).length == 1);
       add(same.length == 1 ? same.single : hit, i);
     }
     final ids = hits.keys.toList();
@@ -259,6 +285,24 @@ class FtsSearchService {
       return c == 0 ? order[a]!.compareTo(order[b]!) : c;
     });
     return [for (final key in ids.take(5)) hits[key]!];
+  }
+
+  static bool _overlaps(SearchHit word, SearchHit hit) {
+    if (hit.format != 'pdf') {
+      return word.snippetMatch.isNotEmpty &&
+          hit.snippetPost.contains(word.snippetMatch);
+    }
+    // PDF semantic segments are slices of one FTS row. On a long page the
+    // same word can occur in a later, unrelated segment of that row.
+    if (word.locator != hit.locator || word.preview == null) return false;
+    // extractSnippet collapses spaces and uses the first match, falling back
+    // to the start of the row for a relaxed query without a literal match.
+    final spaces = RegExp(r'\s+');
+    final body = word.preview!.replaceAll(spaces, ' ').trim();
+    final segment = hit.snippetPost.replaceAll(spaces, ' ').trim();
+    final start = body.indexOf(segment);
+    final at = body.indexOf(word.snippetMatch);
+    return start >= 0 && at >= start && at < start + segment.length;
   }
 
   final CloudDatabase db;

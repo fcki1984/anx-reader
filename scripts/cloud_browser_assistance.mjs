@@ -473,7 +473,7 @@ try {
   await width(1180);
   await page.getByTestId('ai-new-session-btn').click();
   await page.locator('summary[aria-label^="工具"]').first().click();
-  await page.getByText('允许提出修改', { exact: true }).click();
+  await page.getByText('角色、技能与记忆', { exact: true }).click();
   await page.getByLabel('编辑自定义角色或技能').check();
   await page.getByLabel('交互展示').check();
   await page.locator('summary').filter({ hasText: '工具 · 2' }).click();
