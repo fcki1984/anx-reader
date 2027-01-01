@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bindCloudState, resetCloudState } from '../api/cloudState';
 import { api } from '../api/client';
 import { resumeCloud, cloudAvailable } from '../api/cloudConnection';
-import { firstAlert, sendTurn, turnLink, useAiTurns } from '../api/aiTurns';
+import { firstAlert, savedProgress, sendTurn, turnLink, useAiTurns } from '../api/aiTurns';
 import type { AiTurn } from '../api/types';
 
 const live: AiTurn = {
@@ -25,6 +25,16 @@ afterEach(() => {
   resumeCloud();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it('does not replace a provisional answer with an earlier repeated announcement', () => {
+  const phase = { name: 'assistant_progress', status: 'success' as const, text: '公开说明' };
+  const seen = [phase, { name: 'calculator', status: 'success' as const }];
+  expect(savedProgress('公开', seen, seen)).toBe(false);
+  expect(savedProgress('公开', seen, [...seen, { ...phase, name: 'calculator' }])).toBe(false);
+  expect(savedProgress('公开', seen, [...seen, { ...phase, status: 'failed' }])).toBe(false);
+  expect(savedProgress('私下内容', seen, [...seen, phase])).toBe(false);
+  expect(savedProgress('公开', seen, [...seen, phase])).toBe(true);
 });
 
 it('looks up the exact submission after an empty SSE response, without another generation or stop', async () => {

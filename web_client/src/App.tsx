@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { useNativeCloudHost } from './nativeHost';
 import { Notifications } from './components/Notifications';
+import { CloudSaveWarning } from './components/CloudSaveWarning';
+import { hasPendingSaves } from './api/cloudState';
 import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -109,6 +111,7 @@ function AuthenticatedApp() {
           <CloudOff aria-hidden className="mb-4" size={28} color="var(--anx-primary)" />
           <h1 className="text-xl font-semibold">{paused}</h1>
           <p className="mt-2 mb-6 leading-relaxed">操作已暂停。重新连接后将读取云端保存的内容。</p>
+          {hasPendingSaves() && <p className="mb-4">有修改尚未确认，请先保留此页面。重连后会核对云端版本。</p>}
           <button type="button" className="anx-save w-full" onClick={reconnect}>重新连接</button>
         </section>
       </main>
@@ -141,6 +144,7 @@ function AuthenticatedApp() {
     <ThemeProvider key={me.deviceId}>
       <div className="flex h-dvh flex-col overflow-hidden">
         <Notifications key={reader ? 'reading' : 'home'} />
+        <CloudSaveWarning />
         <ReadingSyncStatus connected={sseConnected} reading={!!reader}>
           <ReaderRoutes chatSettings={settings}>
             <Route element={<AppShell />}>

@@ -6,6 +6,8 @@ import { modelContext } from '../api/context';
 import { useReplyView } from '../components/useReplyView';
 import { ChatBubble } from '../components/ChatBubble';
 import { ToolSteps } from '../components/ConversationDetails';
+import { confirmRetry } from '../components/TurnActions';
+import { TurnStatus } from '../components/BackgroundReply';
 
 const book: ToolReceipt = {
   name: 'search_book',
@@ -244,6 +246,19 @@ it('permits only safe web links and renders a text excerpt without interpreting 
   expect(container.querySelector('img, iframe, script')).toBeNull();
 });
 
+it('preserves long public links and checks the entire URL before displaying them', () => {
+  const url = 'https://news.example/read?sections=' + 'part-23,'.repeat(1050) + '#last';
+  const step: ToolReceipt = { name: 'search_web', status: 'success', details: [
+    { kind: 'web', url, title: '长链接' },
+    { kind: 'web', url: url + '&access%5ftoken=private', title: '隐藏凭据' },
+    { kind: 'web', url: url + '%GG', title: '无效编码' },
+    { kind: 'web', url: 'file://' + url, title: '本地文件' },
+  ] };
+  act(() => root.render(<ToolSteps steps={[step]} />));
+  expect([...container.querySelectorAll('a')].map(link => link.href)).toEqual([url]);
+  expect(container.textContent).not.toMatch(/隐藏凭据|无效编码|本地文件/);
+});
+
 it('keeps proposals read-only and omits the disclosure on other roles', () => {
   const proposal: ToolReceipt = { name: 'create_book_note', status: 'success', requiresConfirmation: true };
   act(() => root.render(<ToolSteps steps={[proposal]} />));
@@ -264,6 +279,18 @@ it('keeps proposals read-only and omits the disclosure on other roles', () => {
     ),
   );
   expect(details()).toBeNull();
+});
+
+it('distinguishes unchanged entries from proposals still requiring confirmation', () => {
+  const tool: ToolReceipt = { name: 'apply_book_tags', status: 'success', unchangedCount: 3 };
+  act(() => root.render(<ToolSteps steps={[{ ...tool, unchanged: true, count: 0 }]} />));
+  expect(summary()).toBe('调整标签 · 无需修改');
+  expect(details()?.textContent).toContain('3 项已是目标状态');
+  expect(details()?.textContent).not.toContain('待确认');
+  act(() => root.render(<ToolSteps steps={[{ ...tool, requiresConfirmation: true, count: 2 }]} />));
+  expect(summary()).toBe('调整标签 · 等待确认');
+  expect(details()?.textContent).toContain('2 条待确认提议');
+  expect(details()?.textContent).toContain('3 项已是目标状态');
 });
 
 it('marks a stopped stream before history returns and never treats the placeholder as a partial answer', async () => {
@@ -318,6 +345,103 @@ it('separates authorization, failed calls, skipped work and zero results', () =>
     { name: 'search_notes', status: 'success', returned: 0 },
   ]} />));
   expect(summary()).toBe('工具过程 · 5 步 · 2 次失败 · 1 次未执行');
-  for (const text of ['找到授权', '搜索服务 · 服务暂时限流', '检索子代理 · 请检查凭据', '未执行', '未找到结果'])
+  for (const text of ['旧版工具查询 · 已完成', '计算器', '搜索服务 · 服务暂时限流', '检索子代理 · 请检查凭据', '未执行', '未找到结果'])
     expect(details()?.textContent).toContain(text);
+});
+
+const progress = (text: string): ToolReceipt => ({ name: 'assistant_progress', status: 'success', text });
+
+it('labels only unresolved failures for a targeted retry while retaining every attempt in order', () => {
+  const render = (retryToolNames?: string[]) => act(() => root.render(
+    <TurnStatus
+      turn={{
+        submissionId: 's', requestId: 'r', status: 'interrupted', seq: 9, updatedAtMs: 1,
+        unread: false, canStop: false, canRetryReadOnly: true, retryToolNames,
+        text: '部分正文', toolSteps: [
+          { name: 'search_web', status: 'failed' },
+          progress('改用其他查询。'),
+          { name: 'search_web', status: 'success', returned: 1 },
+          { name: 'search_book', status: 'failed' },
+        ],
+      }}
+      showSteps retry={() => {}}
+    />,
+  ));
+  render(['search_book']);
+  expect(container.querySelector('button')?.textContent).toBe('重查失败项');
+  const text = container.textContent!;
+  expect(text.indexOf('联网搜索 · 失败')).toBeLessThan(text.indexOf('改用其他查询。'));
+  expect(text.indexOf('改用其他查询。')).toBeLessThan(text.indexOf('联网搜索 · 已完成'));
+  expect(text.indexOf('书内搜索 · 失败')).toBeLessThan(text.indexOf('部分正文'));
+  expect(text.indexOf('部分正文')).toBeLessThan(text.indexOf('回答中断'));
+  render(['search_book', 'search_web']);
+  expect(container.querySelector('button')?.textContent).toBe('重查失败项');
+  render(['search_web']);
+  expect(container.querySelector('button')?.textContent).toBe('重新搜索');
+});
+
+it('keeps public updates between independently expandable groups, preserving repeats and final answer boundaries', () => {
+  const render = (steps: ToolReceipt[], content = '', saved = false) => act(() => root.render(
+    <ChatBubble
+      message={{ id: saved ? 'answer' : 'streaming', role: 'assistant', content, toolSteps: steps }}
+      onJumpCitation={() => {}}
+    />,
+  ));
+  const groups = () => [...container.querySelectorAll<HTMLDetailsElement>('details[aria-label="工具过程"]')];
+  const intro = progress('先对照两个版本。');
+  const update = progress('再查我的笔记。');
+  render([intro, book, book]);
+  const first = groups()[0];
+  expect(summary()).toBe('已查正文 · 2 次');
+  act(() => first.querySelector('summary')!.click());
+  render([intro, book, book, update, lookup]);
+  const second = groups()[1];
+  expect(second.querySelector('summary')!.textContent).toBe('正在查笔记…');
+  expect(groups()[0]).toBe(first);
+  expect(first.open).toBe(true);
+  expect(second.open).toBe(false);
+  act(() => second.querySelector('summary')!.click());
+  const steps = [intro, book, book, update, notes, update, progress('证据已齐。')];
+  render(steps, '回答正文。', true);
+  const bubble = container.querySelector('[data-chat-bubble]')!;
+  expect([...bubble.children].map(c => c.tagName)).toEqual(['P', 'DETAILS', 'P', 'DETAILS', 'P', 'P', 'DIV']);
+  expect(groups()).toEqual([first, second]);
+  expect([...bubble.querySelectorAll('[data-assistant-progress]')].map(e => e.textContent))
+    .toEqual([intro.text, update.text, update.text, '证据已齐。']);
+  expect([...bubble.querySelectorAll('summary')].map(e => e.textContent)).toEqual(['已查正文 · 2 次', '已查笔记 · 1 次']);
+  expect(second.open).toBe(true);
+  act(() => first.querySelector('summary')!.click());
+  expect(first.open).toBe(false);
+  expect(second.open).toBe(true);
+  expect(bubble.querySelector('[data-chat-answer]')?.textContent).toBe('回答正文。');
+  expect(modelContext([{ id: 'a', role: 'assistant', content: '回答正文。', toolSteps: steps }]))
+    .toEqual([{ role: 'assistant', content: '回答正文。' }]);
+});
+
+it('does not count public text as tool access, or display text attached to an unrelated or invalid receipt', () => {
+  const text = '<img src="https://unused.invalid">\n' + '很长'.repeat(3000);
+  const steps: ToolReceipt[] = [
+    progress(text),
+    progress('  '),
+    { ...progress('无效说明'), status: 'failed' },
+  ];
+  act(() => root.render(<ToolSteps steps={steps} />));
+  expect(container.textContent).toBe(text);
+  expect(container.querySelector('details, img, a, script')).toBeNull();
+  const question = { role: 'user' as const, id: 'q', content: '继续' };
+  const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    expect(confirmRetry(question, steps)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    expect(confirmRetry(question, [...steps, book])).toBe(false);
+    expect(ask).toHaveBeenCalledOnce();
+  } finally { ask.mockRestore(); }
+  const calls = Array.from({ length: 230 }, (_, i): ToolReceipt => ({
+    name: 'calculator', status: 'success', expression: String(i), result: i, text: '不显示的字段',
+  }));
+  act(() => root.render(<ToolSteps steps={[...steps, ...calls]} />));
+  expect(summary()).toBe('工具过程 · 230 步');
+  expect(details()?.querySelectorAll('li')).toHaveLength(230);
+  expect(details()?.textContent).toContain('229 = 229');
+  expect(details()?.textContent).not.toContain('不显示的字段');
 });

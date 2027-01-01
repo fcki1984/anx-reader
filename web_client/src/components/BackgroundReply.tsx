@@ -6,6 +6,7 @@ import { ToolSteps } from './ToolSteps';
 export type ReplyFailure = {
   submissionId: string;
   message: string;
+  stopped?: boolean;
   hint?: string;
   steps?: AiTurn['toolSteps'];
 };
@@ -20,11 +21,22 @@ export function replyFeedback(
 ) {
   if (!local || typeof local === 'string') return { error: local };
   const receipt = turns.find(t => t.submissionId === local.submissionId && !running(t) && shown(t));
-  const error = receipt?.error?.message === local.message ? null : local.message;
+  const error = receipt?.error?.message === local.message || (local.stopped && receipt?.status === 'stopped')
+    ? null : local.message;
   return {
     error: [error, local.hint].filter(Boolean).join(' ') || null,
     steps: receipt?.toolSteps?.length ? undefined : local.steps ?? steps,
   };
+}
+
+// Older servers marked some replies without an answer as done. Their saved
+// assistant row now carries the interruption, even on a different device.
+export function savedTurn(turn: AiTurn, reply?: Pick<AiChatMessage, 'interruption'>): AiTurn {
+  return turn.status === 'done' && reply?.interruption ? { ...turn, status: reply.interruption } : turn;
+}
+
+export function failedTools(turn: AiTurn) {
+  return turn.retryToolNames ?? turn.toolSteps?.filter(s => s.status === 'failed').map(s => s.name) ?? [];
 }
 
 export function ReplyBadge({ turn }: { turn?: AiTurn }) {
@@ -37,39 +49,54 @@ export function ReplyBadge({ turn }: { turn?: AiTurn }) {
   </span>;
 }
 
-export function TurnStatus({ turn, showSteps, retry, hasFullReply }: {
+export function TurnStatus({ turn, showSteps, retry, retryFailedOnly }: {
   turn: AiTurn;
   showSteps?: boolean;
-  hasFullReply?: boolean;
+  retryFailedOnly?: boolean;
   retry?: (readOnly: boolean) => void;
 }) {
   const err = turn.error;
+  const retryTools = turn.canRetryReadOnly ? failedTools(turn) : [];
+  const webOnly = retryTools.length > 0 && retryTools.every(name => name === 'search_web' || name === 'web_search');
   const stage = err && ({
     search: '搜索服务', agent: '检索子代理', model: '主模型', tool: '工具', settings: '设置', session: '会话', server: '云服务',
   } as Record<string, string>)[err.stage];
-  return <div className="mt-1 text-xs leading-relaxed text-[var(--anx-on-surface-variant)]">
-    {err ? <details>
-      <summary className="cursor-pointer">{[turnLabel(turn), stage, err.message].filter(Boolean).join(' · ')}</summary>
-      <span>{[err.code, err.traceId && '排查编号 ' + err.traceId].filter(Boolean).join(' · ')}</span>
-    </details> : <span>{turnLabel(turn)}</span>}
-    {turn.status === 'interrupted' && !turn.messageId && turn.text && (
+  return <div className="mt-1 min-w-0 text-xs leading-relaxed text-[var(--anx-on-surface-variant)] [overflow-wrap:anywhere]">
+    {showSteps && <ToolSteps steps={turn.toolSteps} live={running(turn)} />}
+    {showSteps && !running(turn) && turn.status !== 'done' && !turn.messageId && turn.text && (
       <div className="my-1 whitespace-pre-wrap break-words text-sm text-[var(--anx-on-surface)]">
         <small className="block">中断前的部分回复</small>{turn.text}
       </div>
     )}
-    {showSteps && <ToolSteps steps={turn.toolSteps} live={running(turn)} />}
-    {retry && <span className="inline-flex gap-3 pl-2 text-[var(--anx-primary)]">
-      {turn.canRetryReadOnly && <button type="button" className="min-h-8 underline" onClick={() => retry(true)}>
-        {turn.toolSteps?.some(s => s.status === 'failed' && ['search_web','web_search'].includes(s.name)) ? '重新搜索' : '重查失败项'}
+    {err ? <details>
+      <summary className="cursor-pointer">{[turnLabel(turn), stage, err.message].filter(Boolean).join(' · ')}</summary>
+      <span>{[err.code, err.traceId && '排查编号 ' + err.traceId].filter(Boolean).join(' · ')}</span>
+    </details> : <span>{turnLabel(turn)}</span>}
+    {turn.retryScopeIssue && <p>{turn.retryScopeIssue === 'unavailable'
+      ? '原查询中的书籍已删除、换版或缺少原件，无法按原范围重查。'
+      : '无法核对原查询的书籍范围，请重新选书提问。'}</p>}
+    {retry && <span className="inline-flex flex-wrap gap-x-3 pl-2 text-[var(--anx-primary)]">
+      {turn.canRetryReadOnly && !turn.retryScopeIssue && <button type="button" className="min-h-8 underline" onClick={() => retry(true)}>
+        {webOnly ? '重新搜索' : '重查失败项'}
       </button>}
-      {!hasFullReply && (turn.status !== 'done' || !turn.thoughtId) &&
+      {!retryFailedOnly && (turn.status !== 'done' || !turn.thoughtId) &&
         <button type="button" className="min-h-8 underline" onClick={() => retry(false)}>重新回答</button>}
     </span>}
   </div>;
 }
 
-export function useChatTurns(session: AiSession | null | undefined, path: AiChatMessage[], streaming: boolean, visible: boolean, fresh: boolean) {
-  const { turns, query } = useAiTurns({ sessionId: session?.id ?? '' }, !!session?.id);
+export function useSessionTurns(session?: AiSession | null) {
+  return { session, ...useAiTurns({ sessionId: session?.id ?? '' }, !!session?.id) };
+}
+
+export function useChatTurns(
+  { session, turns, query }: ReturnType<typeof useSessionTurns>,
+  path: AiChatMessage[],
+  streaming: boolean,
+  visible: boolean,
+  fresh: boolean,
+  pendingSubmission?: string,
+) {
   const live = turns.find(running);
   const byId = new Map(path.map(m => [m.id, m]));
   const onPath = (turn: AiTurn) => {
@@ -99,24 +126,39 @@ export function useChatTurns(session: AiSession | null | undefined, path: AiChat
       return !!row && turnFor(row) === turn;
     }, steps);
   }
-  function status(row: AiChatMessage, submit: (turn: Resend) => void, disabled: boolean) {
-    const turn = turnFor(row);
+  function status(row: AiChatMessage, submit: (turn: Resend) => void, {
+    disabled, bookTitle, scopeIssue,
+  }: { disabled: boolean; bookTitle?: string; scopeIssue: boolean }) {
+    const attempt = turnFor(row);
+    const turn = attempt && savedTurn(attempt, attempt.messageId ? byId.get(attempt.messageId) : undefined);
     const question = row.role === 'user' ? row : turn?.questionId && byId.get(turn.questionId);
     if (!question || question.role !== 'user') return null;
     const missing = (question.images?.length ?? 0) > 1 || question.missingImage;
     const retry = (readOnly: boolean) => {
       const image = question.images?.length === 1;
-      if (!confirmRetry(question, !!turn?.toolSteps?.length)) return;
+      const retryScope = readOnly ? turn?.retryScope : undefined;
+      const originalRange = retryScope && (retryScope.library ? '整个书库' : [
+        session?.bookKey && (bookTitle ? '《' + bookTitle + '》' : '本书'),
+        ...retryScope.otherBooks.map(book => '《' + book.title + '》'),
+      ].filter(Boolean).join('、'));
+      const steps = turn?.toolSteps?.length ? turn.toolSteps : turn?.messageId ? byId.get(turn.messageId)?.toolSteps : undefined;
+      if (!confirmRetry(question, steps, originalRange)) return;
       submit({ source: question, content: question.content, image,
         retryMessageId: turn?.messageId ?? turn?.retryMessageId ?? question.id,
+        retryScope,
+        retryToolNames: readOnly ? turn?.retryToolNames : undefined,
         retryReadOnlyOf: readOnly ? turn?.submissionId : undefined });
     };
-    const again = !disabled && !missing && ready && (!!turn && !!turnAnswerId(turn) || question.id === unanswered);
+    // A book panel may open a library chat, and the AI page may open a
+    // current-chapter chat. Only an exact saved retry can supply its own range.
+    const hasRange = !scopeIssue || (turn?.canRetryReadOnly && turn.retryScope && !turn.retryScopeIssue);
+    const again = hasRange && !disabled && !missing && ready && (!!turn && !!turnAnswerId(turn) || question.id === unanswered);
     if (!turn) return question.id === unanswered ? <div className="mt-1 text-xs">
       未找到已保存的回复
       {again && <button type="button" className="ml-2 min-h-8 underline" onClick={() => retry(false)}>重新回答</button>}
     </div> : null;
-    return <TurnStatus turn={turn} showSteps={!turn.messageId && !running(turn)}
+    return <TurnStatus turn={turn} retryFailedOnly={scopeIssue}
+      showSteps={!turn.messageId && !running(turn) && turn.submissionId !== pendingSubmission}
       retry={again && (turn.status !== 'done' || turn.canRetryReadOnly) ? retry : undefined} />;
   }
   return { live, liveHere, recovered, status, feedback, unanswered };

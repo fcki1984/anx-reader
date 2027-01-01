@@ -2,6 +2,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ReadingVisualization } from '../components/ReadingVisualization';
+import { TurnResults } from '../components/ConversationDetails';
+import type { AiChatMessage } from '../api/types';
 
 const view = {
   title: '借阅关系',
@@ -57,6 +59,51 @@ async function open(target: HTMLElement) {
   });
   return document.querySelector('dialog')!;
 }
+
+it('opens each saved view by its original position, including after a broken entry, and revokes them together', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const target = document.createElement('main');
+  document.body.append(target);
+  const root = createRoot(target);
+  Object.assign(HTMLDialogElement.prototype, { showModal: vi.fn(), close: vi.fn() });
+  const request = vi.fn(async (_url: string) => Response.json({ document: '<p>local</p>', channel: 'issued' }));
+  vi.stubGlobal('fetch', request);
+  const message: AiChatMessage = {
+    id: 'm', role: 'assistant', content: '正文', citations,
+    visualization: { ...view, additionalViews: [
+      { ...view, title: '第二张图' }, null, { ...view, title: '第四张图', sources: [9] },
+    ] },
+  };
+  const render = (enabled: boolean) => act(async () => root.render(
+    <TurnResults
+      session={{ id: 'm1', revision: 13, messages: [message] }}
+      message={message} grants={enabled ? ['render_visualization'] : []}
+      disabled={false} onApplied={() => {}} onDraft={() => {}}
+    />,
+  ));
+  try {
+    await render(true);
+    expect(target.querySelectorAll('button')).toHaveLength(3);
+    expect(target.textContent).toContain('视图 4 · 第四张图');
+    expect(target.querySelector('[aria-label="打开交互视图 2 · 第二张图"]')).not.toBeNull();
+    expect(request).not.toHaveBeenCalled();
+    for (const [i, index, title] of [[2, 3, '第四张图'], [0, 0, '借阅关系'], [1, 1, '第二张图']] as const) {
+      await act(async () => target.querySelectorAll('button')[i].click());
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+      expect(document.querySelector('dialog')?.getAttribute('aria-label')).toBe(title);
+      const params = new URL(request.mock.calls.at(-1)![0], 'https://unused.invalid/').searchParams;
+      expect(params.get('sessionId')).toBe('m1');
+      expect(params.get('position')).toBe('0');
+      expect(Number(params.get('viewIndex'))).toBe(index);
+      await render(false);
+      expect(document.querySelector('dialog')).toBeNull();
+      expect(target.querySelector('button')).toBeNull();
+      expect(target.textContent).toContain('第四张图');
+      await render(true);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally { await act(async () => root.unmount()); }
+});
 
 it('keeps bounded, deduplicated evidence and text without loading code until opened', async () => {
   const { target, render, request, unmount } = await renderView();

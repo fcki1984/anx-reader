@@ -148,6 +148,7 @@
   grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     'references references references references references references'
+    'original original original original original original'
     'input input input input input input'
     'add tools web model parameters send';
   align-items: center;

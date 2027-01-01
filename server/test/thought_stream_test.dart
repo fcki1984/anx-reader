@@ -209,6 +209,21 @@ void main() {
       sha = app.db.getBook(book)!.fileSha256!;
     });
 
+    Future<void> useBrowser() async {
+      final session = await app.auth
+          .createWebSession(deviceName: 'browser', userAgent: 'test');
+      headers = {
+        for (final key in ['content-type', 'x-anx-library', 'x-anx-generation'])
+          key: headers[key]!,
+        'cookie': app.auth
+            .buildSetCookieHeader(session.sessionToken, isHttps: false)
+            .split(';')
+            .first,
+        'x-anx-device': session.deviceId,
+        'x-anx-client': 'web',
+      };
+    }
+
     const firstPost = '12345678901234567890123456789012';
     const floorId = 'c0ffee77123456789012345678901234';
     _Map atomicThought([String id = firstPost]) => {
@@ -308,7 +323,147 @@ void main() {
       expect(replies.map((n) => n['readerNote']),
           unorderedEquals(['可见部分', '完整回答']));
       expect(replies.every((n) => n['replyTo'] == floorId), true);
+      expect(jsonEncode(calls.last), isNot(contains('可见部分')));
       expect((await receipts()).first['status'], 'done');
+      expect(calls, hasLength(2));
+    });
+
+    for (final ending in ['done', 'empty', 'error', 'stopped']) {
+      test('tool progress is distinct from the @AI answer through $ending',
+          () async {
+        const firstProgress = '我先看看旁注。';
+        const secondProgress = '我再核对一处。';
+        final waiting = Completer<void>();
+        respond = (res, i) async {
+          if (i == 1) {
+            res.write(_text('$firstProgress<think>第一步保密</think>') +
+                _search(i, {'query': '旁注'}));
+          } else if (i == 2) {
+            res.write(_text(secondProgress) +
+                _text('<think>第二步保密') +
+                _search(i, {'kind': 'invalid'}));
+          } else if (i == 3) {
+            switch (ending) {
+              case 'empty':
+                res.write(_text('<think>最后保密</think>') + _end);
+              case 'error':
+                res.statusCode = 503;
+                res.write('private-upstream-body');
+              case 'stopped':
+                waiting.complete();
+                await release.future;
+                res.write(_text('未送达') + _end);
+              case 'done':
+                res.write(_text('最终解读') + _end);
+            }
+          } else {
+            res.write(_text('重试成功') + _end);
+          }
+        };
+        final first = await begin(tools: true, extra: atomicThought());
+        if (ending == 'stopped') {
+          await waiting.future.timeout(const Duration(seconds: 5));
+          final live = (await receipts()).single;
+          expect(live['status'], 'running');
+          expect(live['text'] ?? '', isEmpty);
+          expect(live['toolSteps'], hasLength(4));
+          await json('POST', 'ai/chat/stop',
+              body: {'requestId': await first.started.future});
+        }
+        await first.finish();
+        if (!release.isCompleted) release.complete();
+        expect(calls, hasLength(3));
+        expect(
+            calls.map((m) => m['tools']), everyElement(calls.first['tools']));
+        final timeline = first.packets('toolSteps').last['steps'] as List;
+        expect(timeline.map((s) => s['name']), [
+          'assistant_progress',
+          'search_notes',
+          'assistant_progress',
+          'search_notes'
+        ]);
+        expect(timeline.first['text'], firstProgress);
+        expect(timeline[2]['text'], secondProgress);
+        expect(timeline.last['code'], 'tool_input');
+        expect(first.events.toString(), isNot(contains('保密')));
+        expect(
+            first.events.toString(), isNot(contains('private-upstream-body')));
+        final record = (await receipts()).single;
+        final status = switch (ending) {
+          'empty' || 'error' => 'failed',
+          _ => ending,
+        };
+        expect(record['status'], status, reason: first.events.toString());
+        if (ending == 'done') {
+          final reply = (await answers()).single;
+          expect(reply['readerNote'], '最终解读');
+          expect(reply['toolSteps'], timeline);
+          expect(first.packets('done').single['text'], '最终解读');
+          expect(app.db.listNotes(query: firstProgress), isEmpty);
+          return;
+        }
+        expect(first.packets('done'), isEmpty);
+        expect(record['toolSteps'], timeline);
+        expect(record['text'] ?? '', isEmpty);
+        expect(record['messageId'], isNull);
+        expect(await answers(), isEmpty);
+        if (ending == 'stopped') {
+          expect(first.packets('stopped').single['text'], '');
+        } else {
+          final code = ending == 'empty' ? 'model_empty' : 'model_5xx';
+          expect(record['error']['code'], code);
+          expect(first.packets('error').single['code'], code);
+        }
+        final retry = await begin(
+            tools: true,
+            extra: {'submissionId': 'retry-the-same-thought-$ending'});
+        await retry.finish();
+        expect(retry.packets('done'), hasLength(1));
+        expect(calls, hasLength(4));
+        expect((await answers()).single['readerNote'], '重试成功');
+        expect((await answers()).single['replyTo'], floorId);
+        expect((await json('GET', path))['notes'], hasLength(2));
+        expect(jsonEncode(calls.last), isNot(contains(firstProgress)));
+        expect((await receipts()).map((r) => r['status']), ['done', status]);
+      });
+    }
+
+    test(
+        'a legacy empty-answer receipt permits one new @AI answer on the same floor',
+        () async {
+      respond = (res, i) => res.write(_text(i == 1 ? '旧回复' : '新的回复') + _end);
+      final original = await begin(extra: atomicThought());
+      await original.finish();
+      final old = (await answers()).single;
+      const fallback = '模型没有返回回复正文。工具执行失败，请稍后重试。\n'
+          '已完成 0 项，失败 1 项，跳过 0 项。';
+      app.db.db.execute(
+          'UPDATE notes SET reader_note=?, ai_reply_json=? WHERE note_key=?', [
+        fallback,
+        jsonEncode({
+          'toolSteps': [
+            {'name': 'search_notes', 'status': 'failed', 'code': 'tool_failed'}
+          ]
+        }),
+        old['noteKey'],
+      ]);
+      final previous = (await answers()).single;
+      expect(previous['readerNote'], fallback);
+      expect(previous['interruption'], 'interrupted');
+      final retry =
+          await begin(extra: {'submissionId': 'retry-an-older-empty-reply'});
+      await retry.finish();
+      expect(retry.packets('done'), hasLength(1),
+          reason: retry.events.toString());
+      final updated = await answers();
+      expect(updated.map((n) => n['readerNote']),
+          unorderedEquals([fallback, '新的回复']));
+      expect(updated.every((n) => n['replyTo'] == floorId), isTrue);
+      expect(jsonEncode(calls.last), isNot(contains('模型没有返回回复正文')));
+      expect(calls, hasLength(2));
+      await json('POST', 'ai/chat/stream',
+          body: {...prompt(), 'submissionId': 'already-answered-again'},
+          status: 409);
       expect(calls, hasLength(2));
     });
 
@@ -355,6 +510,7 @@ void main() {
         }
       });
       await app.fts.reindexLibrary();
+      await useBrowser();
       final prefs = {
         'searchBook': true,
         'bookDefault': true,
@@ -379,7 +535,54 @@ void main() {
       expect(receipt['canRetryReadOnly'], true, reason: receipt.toString());
       expect(receipt['toolSteps'].single['name'], 'search_book');
       expect(receipt['toolSteps'].single['code'], 'agent_5xx');
-      final again = await begin(tools: true, extra: {
+      final draftKey = 'draft.${jsonEncode([
+            'annotation',
+            book,
+            sha,
+            'thought',
+            'anchor',
+            ''
+          ])}';
+      final draft = jsonEncode(
+          {'text': '@AI 下一条未发出的草稿', 'quote': '下一条未发出的原文', 'chapter': '下一章'});
+      const defaults = 'tool-defaults-v1';
+      const disabled = '{"thought_search_notes":true,"search_book":false}';
+      const enabled = '{"thought_search_notes":true}';
+      await json('PATCH', 'web/state', body: {
+        'updates': [
+          {'key': draftKey, 'previous': null, 'value': draft},
+          {'key': defaults, 'previous': null, 'value': disabled}
+        ]
+      });
+      // Replaying the original query must neither consume a new draft nor
+      // borrow its permission to search notes. A library ban still wins.
+      await json('POST', 'ai/chat/stream', status: 409, body: {
+        ...prompt(),
+        ...prefs,
+        'submissionId': 'must-not-consume-a-thought-draft',
+        'retryReadOnlyOf': firstPost,
+        'submittedDraft': {'key': draftKey, 'previous': draft}
+      });
+      final blocked = await begin(extra: {
+        ...prefs,
+        'submissionId': 'requery-ban-is-still-in-force',
+        'retryReadOnlyOf': firstPost
+      });
+      await blocked.finish();
+      expect(blocked.packets('error').single['code'], 'permission_changed');
+      await json('PATCH', 'web/state', body: {
+        'updates': [
+          {'key': defaults, 'previous': disabled, 'value': enabled},
+        ]
+      });
+      final ungranted = await begin(tools: true, extra: {
+        'submissionId': 'draft-grants-cannot-authorize-an-old-query',
+        'retryReadOnlyOf': firstPost,
+      });
+      await ungranted.finish();
+      expect(ungranted.packets('error').single['code'], 'tool_access_changed');
+      expect(calls, hasLength(3));
+      final again = await begin(extra: {
         ...prefs,
         'submissionId': 'requery-only-the-failed-book',
         'retryReadOnlyOf': firstPost,
@@ -392,6 +595,11 @@ void main() {
           ['synthetic', 'lookup', 'synthetic', 'lookup', 'synthetic']);
       expect(jsonEncode(calls[3]['messages']), contains('水面'));
       expect(calls.last['tools'], isNull);
+      expect(jsonEncode(calls.skip(3).toList()),
+          isNot(anyOf(contains('下一条未发出'), contains('第 3 次'))));
+      final cloud = (await json('GET', 'web/state'))['entries'];
+      expect(cloud[draftKey], draft);
+      expect(cloud[defaults], enabled);
       expect((await receipts()).first['canRetryReadOnly'], false);
       expect(await answers(), hasLength(2));
     });
@@ -421,18 +629,7 @@ void main() {
           }
         ]
       });
-      final session = await app.auth
-          .createWebSession(deviceName: 'browser', userAgent: 'test');
-      headers = {
-        for (final key in ['content-type', 'x-anx-library', 'x-anx-generation'])
-          key: headers[key]!,
-        'cookie': app.auth
-            .buildSetCookieHeader(session.sessionToken, isHttps: false)
-            .split(';')
-            .first,
-        'x-anx-device': session.deviceId,
-        'x-anx-client': 'web',
-      };
+      await useBrowser();
       await json('PATCH', 'web/state', body: {
         'updates': [
           {

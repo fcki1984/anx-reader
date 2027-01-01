@@ -3,7 +3,7 @@ import { Globe, SlidersHorizontal, Wrench } from 'lucide-react';
 import { ChatMenu } from './ChatMenu';
 import { conversationTools } from '../api/conversationTools';
 import { sameSearchTarget, searchEndpoint } from '../api/searchEndpoint';
-export { conversationTools } from '../api/conversationTools';
+export { conversationTools, turnSearch } from '../api/conversationTools';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
@@ -34,8 +34,8 @@ export function toolName(key: string) {
     toolNames.get(key) ??
     (
       {
-        discover_tools: '查找已授权工具',
-        tool_search: '查找已授权工具',
+        discover_tools: '旧版工具查询',
+        tool_search: '旧版工具查询',
         query_tags: '查询标签',
         read_chapter: '读取章节或页面',
         search_notes: '搜索笔记',

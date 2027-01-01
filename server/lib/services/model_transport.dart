@@ -5,12 +5,14 @@ import 'cloud_services_config.dart';
 import 'ai_failure.dart';
 import 'conversation_codec.dart' show ConversationConflict;
 import 'tool_receipts.dart';
+import 'public_chat_deltas.dart';
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:anx_sync_core/chat_transcript.dart';
 import 'package:anx_sync_core/model_generation.dart';
 import 'package:http/http.dart' as http;
-import 'package:collection/collection.dart';
 
 part 'model_stream.dart';
+part 'tool_dispatch.dart';
 part 'tool_handoff.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -18,50 +20,49 @@ typedef Json = Map<String, dynamic>;
 // Match the native chat runner. Utility calls keep their own time limits.
 const chatIdleTimeout = Duration(minutes: 3);
 
-const _toolLimit = 12;
+/// Same stop condition as Open WebUI CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS.
+/// Count model/tool round trips, never individual calls in a parallel batch.
+const maxToolIterations = 1024;
+
+/// A tool may return a public, actionable hint. Never forward a raw exception.
+class ToolInputError extends FormatException {
+  const ToolInputError(super.message);
+}
 
 /// A failed read can be repeated only within the original grant. In
-/// particular discovery, proposals and visualization are never replayed.
+/// particular proposals and visualization are never replayed.
 const readOnlyQueryTools = {
-  'calculator', 'current_time', 'query_tags', 'bookshelf_lookup',
-  'reading_history', 'current_reading_metadata', 'current_book_toc',
-  'read_chapter', 'list_chapter_rules', 'list_cleanup_rules',
-  'search_chat_metadata', 'search_book', 'search_notes', 'search_web',
+  'calculator',
+  'current_time',
+  'query_tags',
+  'bookshelf_lookup',
+  'reading_history',
+  'current_reading_metadata',
+  'current_book_toc',
+  'read_chapter',
+  'list_chapter_rules',
+  'list_cleanup_rules',
+  'search_chat_metadata',
+  'search_book',
+  'search_notes',
+  'search_web',
   'load_reading_skill',
 };
-
-// A proposed change must not guess identifiers after a failed lookup.
-// Parallel calls have no cross-provider dependency metadata.
-bool _missingInput(String name, Json args, Set<String> failed) => switch (name) {
-      'read_chapter' => args.containsKey('href') && failed.contains('current_book_toc'),
-      'apply_book_tags' => failed.contains('query_tags') || failed.contains('bookshelf_lookup'),
-      'bookshelf_organize' => failed.contains('bookshelf_lookup'),
-      'manage_chats' => failed.contains('search_chat_metadata'),
-      'chapter_rule' => failed.contains('list_chapter_rules'),
-      'cleanup_rule' => failed.contains('list_cleanup_rules'),
-      'create_book_note' => failed.contains('read_chapter') || failed.contains('search_book'),
-      _ => false,
-    };
 
 /// Tools exist only for this turn. Never accept executable tool definitions
 /// or a continuation URL from the browser or a model response.
 class ReaderTool {
-  const ReaderTool(this.description, this.field, this.run,
-      {this.allowed, this.maxUses = 1, this.maxLength = 512})
+  const ReaderTool(this.description, this.field, this.run, {this.allowed})
       : _schema = null,
         _structured = null;
   const ReaderTool.structured(
-      this.description, Json schema, Future<Json> Function(Json) handler,
-      {this.maxUses = 1})
+      this.description, Json schema, Future<Json> Function(Json) handler)
       : field = '',
         allowed = null,
-        maxLength = 0,
         run = null,
         _schema = schema,
         _structured = handler;
   final String description, field;
-  final int maxUses;
-  final int maxLength;
   final List<String>? allowed;
   final Json? _schema;
   final Future<Json> Function(Json)? _structured;
@@ -74,7 +75,6 @@ class ReaderTool {
           field: {
             'type': 'string',
             'minLength': 1,
-            'maxLength': maxLength,
             if (allowed != null) 'enum': allowed
           }
         },
@@ -83,7 +83,7 @@ class ReaderTool {
       };
 
   // Target identifiers are grants, unlike ordinary filters or numeric
-  // inputs. Reject a disallowed target before *any* sibling can run.
+  // inputs. Validate each target independently before invoking its handler.
   bool _outsideScope(String name, Json args) {
     final target = args[field];
     if (allowed != null && target is String && target.trim().isNotEmpty) {
@@ -112,8 +112,10 @@ class ReaderTool {
 
   bool _validField(Map args) {
     final value = args[field];
-    return args.length == 1 && value is String && value.trim().isNotEmpty &&
-        value.length <= maxLength && (allowed == null || allowed!.contains(value));
+    return args.length == 1 &&
+        value is String &&
+        value.trim().isNotEmpty &&
+        (allowed == null || allowed!.contains(value));
   }
 
   Future<Json> invoke(dynamic raw) async {
@@ -337,6 +339,7 @@ Future<void> streamModel(
   ModelUsage? usage,
   void Function(int)? onTrim,
   void Function(List<Json>)? onToolSteps,
+  void Function()? onProgressReset,
   void Function(String name, String? code, int durationMs)? onToolFinished,
   int? Function()? toolCompactionThreshold,
   void Function(int covered, int retained)? onToolCompaction,
@@ -348,14 +351,10 @@ Future<void> streamModel(
   Map<String, ReaderTool> tools = const {},
   List<({String name, Json args})> replayQueries = const [],
   void Function(String name, Json args, AiFailure failure)? onQueryFailure,
+  void Function(String name, Json args)? onQueryRecovered,
   // Only an interactive answer can present skipped calls to the reader.
   // A refused tool must not become a translation, a summary or an OCR result.
   bool chatTurn = false,
-  bool webEvidenceRequired = false,
-  // An explicit request for public facts needs a real source even when the
-  // model answers without calling a tool or sends text before its call.
-  bool publicSearch = false,
-  Map<String, String> inspectionSteps = const {},
 }) async {
   final protocol = provider['protocol'] ?? 'openai';
   final responses = protocol == 'responses',
@@ -373,8 +372,6 @@ Future<void> streamModel(
       protocol, model, provider['temperature'] ?? 0.8,
       reasoning: useEffort);
 
-  final visited = <String, int>{};
-  final callIds = <String>{};
   var cancelled = false;
   abort?.then((_) => cancelled = true, onError: (Object _) => cancelled = true);
   void checkAccess() {
@@ -382,126 +379,9 @@ Future<void> streamModel(
     access?.checkProvider(provider);
   }
 
-  final receipts = <Json>[];
-  final failed = <String>{};
-  final failedInputs = <String, List<Json>>{};
-  bool repeatedRead(String name, Json args) {
-    final prior = failedInputs[name];
-    return prior != null &&
-        (name == 'search_web' ||
-            prior.any((p) => const DeepCollectionEquality().equals(p, args)));
-  }
-
+  final dispatch = _ToolDispatch(Map.unmodifiable(tools), checkAccess,
+      onToolSteps, onToolFinished, onQueryFailure, onQueryRecovered);
   final replaying = replayQueries.isNotEmpty;
-  final recoverTools = chatTurn && !replaying;
-  AiFailure? missingWeb;
-  final sourceRequired = recoverTools && publicSearch;
-  var foundWeb = false;
-  var noWebHits = false;
-  var mixedWebFailure = false;
-  bool needsIndependentResult() =>
-      (missingWeb != null || noWebHits) && !mixedWebFailure;
-  bool hasIndependentResult() => receipts.any((step) =>
-      step['status'] == 'success' &&
-      step['retrieval'] != 'none' &&
-      step['returned'] != 0 &&
-      readOnlyQueryTools.contains(step['name']) &&
-      step['name'] != 'search_web' &&
-      step['name'] != 'load_reading_skill');
-
-  void checkWebEvidence({bool canContinue = false}) {
-    if (missingWeb == null && !noWebHits) {
-      mixedWebFailure = false;
-      return;
-    }
-    // A clock or calculation cannot verify the news. Preserve independent
-    // answers, with an explicit limitation even if the provider omits it.
-    mixedWebFailure = hasIndependentResult();
-    if (!recoverTools && missingWeb != null && !mixedWebFailure && !canContinue) {
-      throw missingWeb!;
-    }
-  }
-
-  ({Json result, bool error}) skip(
-      String name, String code, {String? instruction}) {
-    checkAccess();
-    final reason = AiFailure(code);
-    receipts.add(toolReceipt(name, 'skipped', reason.details));
-    onToolSteps?.call(List.unmodifiable(receipts));
-    return (error: true, result: <String, dynamic>{
-      'status': 'skipped',
-      ...reason.details,
-      if (instruction != null) 'instruction': instruction,
-    });
-  }
-
-  Future<({Json result, bool error})> execute(
-      String name, ReaderTool handler, Json args) async {
-    checkAccess();
-    Json result;
-    AiFailure? failure;
-    if (_missingInput(name, args, failed)) {
-      failed.add(name);
-      return skip(name, 'tool_dependency');
-    }
-    receipts.add(toolReceipt(name, 'pending'));
-    onToolSteps?.call(List.unmodifiable(receipts));
-    final elapsed = Stopwatch()..start();
-    try {
-      // Retain an immutable snapshot across an asynchronous handler,
-      // including any nested argument collections it may normalize.
-      final input = readOnlyQueryTools.contains(name)
-          ? jsonDecode(jsonEncode(args))
-          : args;
-      result = await handler.invoke(input);
-    } on ConversationConflict {
-      rethrow;
-    } on ServicesChanged {
-      rethrow;
-    } on http.RequestAbortedException {
-      rethrow;
-    } catch (error) {
-      checkAccess();
-      failure = error is AiFailure
-          ? error
-          : AiFailure(name == 'calculator'
-              ? 'tool_calculator'
-              : error is FormatException ? 'tool_input' : 'tool_failed');
-      if (readOnlyQueryTools.contains(name)) {
-        (failedInputs[name] ??= []).add(args);
-        onQueryFailure?.call(name, args, failure);
-      }
-      if (name == 'search_web' && webEvidenceRequired && !foundWeb) {
-        missingWeb = AiFailure(failure.code, unverified: true);
-      }
-      result = {
-        'status': 'failed',
-        ...failure.details,
-        'instruction': '仅依据成功结果作答，明确缺失的证据。不得扩大范围、猜测结果或声称已核实。'
-            '${name == 'search_web' ? '明确告知本次未能核实联网信息，禁止以已有知识冒充最新消息。' : ''}'
-      };
-    }
-    checkAccess();
-    if (webEvidenceRequired && name == 'search_web' && failure == null) {
-      if (result['results'] is List && result['results'].isNotEmpty) {
-        foundWeb = true;
-        missingWeb = null;
-      }
-      noWebHits = !foundWeb;
-    }
-    final rejected = name == 'render_visualization' && result['accepted'] == false;
-    receipts.last = toolReceipt(name,
-        rejected || failure != null ? 'failed' : 'success', result);
-    onToolFinished?.call(name, rejected ? 'tool_failed' : failure?.code,
-        elapsed.elapsedMilliseconds);
-    if (failure != null || result['retrieval'] == 'none') {
-      failed.add(name);
-    } else {
-      failed.remove(name);
-    }
-    onToolSteps?.call(List.unmodifiable(receipts));
-    return (result: result, error: failure != null);
-  }
 
   if (replaying) {
     // Preflight the complete ordered list before even the first lookup.
@@ -511,28 +391,39 @@ Future<void> streamModel(
     if (messages.isEmpty || messages.last['role'] != 'user') {
       throw AiFailure('tool_arguments');
     }
-    if (replayQueries.length > _toolLimit) throw AiFailure('tool_budget');
     final replay = <({String name, ReaderTool handler, Json args})>[];
     for (final (:name, :args) in replayQueries) {
       final handler = tools[name];
-      if (!readOnlyQueryTools.contains(name) || handler == null ||
-          (visited[name] ?? 0) >= handler.maxUses) {
+      if (!readOnlyQueryTools.contains(name) || handler == null) {
         throw AiFailure('tool_denied');
       }
       if (handler._outsideScope(name, args)) throw AiFailure('tool_scope');
-      visited[name] = (visited[name] ?? 0) + 1;
+      if (handler.run != null && !handler._validField(args)) {
+        throw AiFailure('tool_input');
+      }
       // A caller cannot change a later item's target while we await a
       // previous handler. Keep the arguments that passed preflight.
-      replay.add((name: name, handler: handler,
-          args: jsonDecode(jsonEncode(args)) as Json));
+      replay.add((
+        name: name,
+        handler: handler,
+        args: jsonDecode(jsonEncode(args)) as Json
+      ));
     }
     final evidence = <Json>[];
+    String? failure;
+    var anySuccess = false;
     for (final (:name, :handler, :args) in replay) {
-      final executed = await execute(name, handler, args);
+      final executed = await dispatch.run(
+          (name: name, id: null, tool: handler, args: args, refusal: null));
+      if (executed.error) {
+        failure ??= executed.result['code'] as String?;
+      } else {
+        anySuccess = true;
+      }
       evidence.add({'name': name, 'result': executed.result});
     }
     checkAccess();
-    checkWebEvidence();
+    if (!anySuccess) throw AiFailure(failure ?? 'tool_failed');
     // Build the transient question before constructing image parts and
     // restoring pins so context trimming cannot drop or duplicate evidence.
     messages = [
@@ -619,12 +510,15 @@ Future<void> streamModel(
     final result = <dynamic>[];
     var start = 0;
     for (final entry in memoryReferences.entries) {
-      final at = offset + (entry.key - removed).clamp(0, history.length - offset);
+      final at =
+          offset + (entry.key - removed).clamp(0, history.length - offset);
       result.addAll(history.getRange(start, at));
       result.add({
         'role': 'user',
         if (gemini)
-          'parts': [{'text': entry.value}]
+          'parts': [
+            {'text': entry.value}
+          ]
         else
           'content': entry.value,
       });
@@ -633,6 +527,7 @@ Future<void> streamModel(
     result.addAll(history.skip(start));
     return result;
   }
+
   var restored = 0;
   bool restorePins(int before) {
     if (pinnedReferences.isEmpty) return false;
@@ -652,98 +547,37 @@ Future<void> streamModel(
   }
 
   restorePins(0);
-  var wrote = false;
-  var withheld = false;
-  var warned = false;
-  void emit(dynamic value) {
-    if (cancelled) throw const ServicesChanged();
-    if (sourceRequired && !foundWeb) {
-      if (value is String && value.trim().isNotEmpty) withheld = true;
-      return;
-    }
-    if (needsIndependentResult()) return;
-    if (value is String && value.isNotEmpty) {
-      if (value.trim().isNotEmpty) {
-        if (mixedWebFailure && !warned) {
-          warned = true;
-          onDelta('本次没查到可核实的最新消息。以下仅供核对其他已完成的部分。\n\n');
-        }
-        wrote = true;
+  // Keep the advertised schema byte-stable throughout normal tool turns.
+  // Never infer grants, required tools or stopping conditions from prose.
+  final available = dispatch.tools.entries.toList()
+    ..sort((a, b) => a.key.compareTo(b.key));
+  final definitions = [
+    for (final t in available)
+      {
+        'name': t.key,
+        'description': t.value.description,
+        (claude ? 'input_schema' : 'parameters'): t.value.schema,
       }
-      onDelta(value);
-    }
-  }
-
-  void answer(Json obj) {
-    if (responses) {
-      _responseText(obj['output'] ?? []).forEach(emit);
-    } else if (gemini) {
-      final candidate = (obj['candidates'] as List?)?.firstOrNull;
-      for (final p in candidate?['content']?['parts'] ?? []) {
-        if (p['thought'] != true) emit(p['text']);
-      }
-    } else if (claude) {
-      for (final p in obj['content'] ?? []) {
-        if (p['type'] == 'text') emit(p['text']);
-      }
-    } else {
-      final choice = (obj['choices'] as List?)?.firstOrNull;
-      emit(choice?['message']?['content']);
-    }
-  }
-
-  // With tools enabled, parse the complete provider envelope before acting.
-  // Never run an unadvertised tool, including one discovered in the very
-  // same upstream response. Restrict retries to tools that allow pagination.
-  int steps = 0;
+  ];
+  var iterations = 0;
   var summarizing = replaying;
-  var correctingSearch = false;
   var promptCacheKeyRejected = false;
   final handoff = _ToolHandoff();
   void requestSummary(String instruction) {
     summarizing = true;
     history.add({
       'role': 'user',
-      if (gemini) 'parts': [{'text': instruction}] else 'content': instruction,
+      if (gemini)
+        'parts': [
+          {'text': instruction}
+        ]
+      else
+        'content': instruction,
     });
   }
 
-  bool finishAnswer() {
-    checkWebEvidence();
-    if (wrote || withheld || summarizing || steps == 0 || needsIndependentResult()) {
-      return true;
-    }
-    checkAccess();
-    // Some gateways end a successful tool continuation without answer
-    // text. Do not retry the tool frame. Ask once with no tools attached.
-    requestSummary('上一条响应没有回复正文。请仅根据已完成的工具结果给出文字答复，'
-        '列出未完成或未核实的部分，不得再次调用工具或声称提议已经生效。');
-    return false;
-  }
-
   while (true) {
-    final independentOnly = needsIndependentResult();
-    final available = tools.entries
-        .where((t) => !summarizing && steps < _toolLimit &&
-            (!correctingSearch || t.key == 'search_web') &&
-            (visited[t.key] ?? 0) < t.value.maxUses &&
-            !(t.key == 'search_web' && failedInputs.containsKey(t.key)) &&
-            (!independentOnly ||
-                readOnlyQueryTools.contains(t.key) && t.key != 'load_reading_skill'))
-        .toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    if (independentOnly && available.isEmpty && !summarizing) {
-      checkWebEvidence();
-      break;
-    }
-    final declarations = [
-      for (final t in available)
-        {
-          'name': t.key,
-          'description': t.value.description,
-          (claude ? 'input_schema' : 'parameters'): t.value.schema,
-        }
-    ];
+    final declarations = summarizing ? const <Json>[] : definitions;
     var sendPromptCacheKey = responses &&
         !promptCacheKeyRejected &&
         promptCacheKey?.isNotEmpty == true;
@@ -826,11 +660,14 @@ Future<void> streamModel(
         // An invalid optional policy grants no compaction. The hard limit
         // and the live access checks below still apply to this request.
       }
-      if (threshold != null && threshold > 0 &&
+      if (threshold != null &&
+          threshold > 0 &&
           estimated + (limit - budget) >= threshold &&
-          handoff.compact(history, currentTurn, gemini, estimate, budget, estimated)) {
+          handoff.compact(
+              history, currentTurn, gemini, estimate, budget, estimated)) {
         estimated = estimate();
-        onToolCompaction?.call(handoff.covered, handoff.steps.length - handoff.covered);
+        onToolCompaction?.call(
+            handoff.covered, handoff.steps.length - handoff.covered);
       }
     }
     var excess = estimated - budget;
@@ -914,20 +751,34 @@ Future<void> streamModel(
     final sse = (resp.headers['content-type'] ?? '')
         .toLowerCase()
         .contains('event-stream');
+    // A provider can stream unlabelled text before revealing tool calls.
+    // Forward it immediately and move that text to progress on a tool frame.
+    final sent = StringBuffer();
+    void emit(dynamic value) {
+      if (cancelled) throw const ServicesChanged();
+      if (value is! String || value.isEmpty) return;
+      sent.write(value);
+      onDelta(value);
+    }
+
+    final firstStep = dispatch.length;
     final Json obj;
     if (sse) {
       final Json? reply;
       try {
-        reply = await _readModelStream(chunks, protocol, usage, emit);
+        reply = await _readModelStream(
+            chunks,
+            protocol,
+            usage,
+            emit,
+            chatTurn
+                ? (messages) => dispatch.progress(firstStep, messages)
+                : null);
       } finally {
         // A dropped stream may still have reported billable tokens.
         usage?.finish();
       }
-      if (reply == null) {
-        if (finishAnswer()) break;
-        continue;
-      }
-      obj = reply;
+      obj = reply ?? const <String, dynamic>{};
     } else {
       // Some providers ignore stream=true and return the entire JSON result.
       // Consume it once, without resending the request or replaying a stream.
@@ -955,135 +806,76 @@ Future<void> streamModel(
                       if (p['type'] == 'tool_use') p
                   ]
                 : msg?['tool_calls'] ?? [];
-    if (calls.isEmpty) {
-      final recognized = switch (protocol) {
-        'responses' => obj['output'] is List,
-        'anthropic' => obj['content'] is List,
-        'gemini' => msg?['parts'] is List,
-        _ => msg is Map && msg.containsKey('content'),
-      };
+    final hasCalls = calls.isNotEmpty;
+    final public = _publicOutput(obj, protocol, hasCalls);
+    final alreadySent = sent.toString();
+    final hasProgress = public.progress.isNotEmpty;
+    // A provider can omit phase until output_item.done or response.completed.
+    // In that case the reader may already have seen commentary as answer
+    // deltas. Move it before showing the actual final answer.
+    final progress = chatTurn ? public.progress : <int, List<String>>{};
+    final reset = chatTurn &&
+        alreadySent.isNotEmpty &&
+        (hasCalls ||
+            progress.isNotEmpty && !public.answer.startsWith(alreadySent));
+    if (reset) {
+      onProgressReset?.call();
+      sent.clear();
+    }
+    if (chatTurn) {
+      if (hasCalls && progress.isEmpty && alreadySent.isNotEmpty) {
+        progress[0] = [alreadySent];
+      }
+      dispatch.progress(firstStep, progress.remove(0) ?? const [],
+          reset: reset);
+    }
+    if (!hasCalls) {
+      final recognized = sse ||
+          switch (protocol) {
+            'responses' => obj['output'] is List,
+            'anthropic' => obj['content'] is List,
+            'gemini' => msg?['parts'] is List,
+            _ => msg is Map && msg.containsKey('content'),
+          };
       if (!recognized) throw AiFailure('model_format');
-      answer(obj);
-      if (finishAnswer()) break;
-      continue;
-    }
-    if (calls.length > 120) throw AiFailure('tool_arguments');
-    final advertised = Map.fromEntries(available);
-    // Validate the frame before running anything. A rejected call can have
-    // a result only when its identity and the rest of the batch are intact.
-    // The advertised set stays frozen even if discovery would add a tool.
-    final batch = <({Json call, String name, ReaderTool? handler, Json args})>[];
-    final repeats = <Json>{};
-    final refused = <Json, String>{};
-    final reserved = Map.of(visited);
-    var outsideScope = false;
-    for (final call in calls) {
-      if (call is! Json) throw AiFailure('tool_arguments');
-      if (responses &&
-          call['status'] != null &&
-          call['status'] != 'completed') {
-        throw _incomplete;
+      final answer = public.answer;
+      if (answer.length > sent.length && answer.startsWith(sent.toString())) {
+        emit(answer.substring(sent.length));
       }
-      final id = call[responses ? 'call_id' : 'id'];
-      if ((id != null || !gemini) &&
-          (id is! String || id.trim().isEmpty || !callIds.add(id))) {
-        throw AiFailure('tool_id');
-      }
-      final fn = responses || gemini || claude ? call : call['function'];
-      if (fn is! Json) throw AiFailure('tool_arguments');
-      final name = fn['name'];
-      if (name is! String || name.trim().isEmpty) {
-        throw AiFailure('tool_arguments');
-      }
-      final raw = fn[gemini ? 'args' : claude ? 'input' : 'arguments'];
-      final dynamic args;
-      try {
-        args = raw is String ? jsonDecode(raw) : raw;
-      } on FormatException {
-        throw AiFailure('tool_arguments');
-      }
-      if (args is! Json) throw AiFailure('tool_arguments');
-      final handler = advertised[name];
-      final known = tools[name];
-      final used = reserved[name] ?? 0;
-      final exhausted = known != null && used >= known.maxUses;
-      // A stale request for a previously failed read is recoverable. An
-      // unknown tool, a missing grant, or any proposal is never revived.
-      final prior = !summarizing && steps < _toolLimit &&
-          failedInputs.containsKey(name);
-      if (prior && (repeatedRead(name, args) || exhausted)) {
-        repeats.add(call);
-      } else if (handler == null || exhausted) {
-        if (!recoverTools) throw AiFailure('tool_denied');
-        refused[call] = summarizing
-            ? 'tool_summary'
-            : exhausted ? 'tool_limit' : 'tool_denied';
-      } else if (recoverTools && name == 'search_web' &&
-          handler.run != null && !handler._validField(args)) {
-        // A malformed query was never sent. It cannot consume the one
-        // permitted lookup or be replayed as a failed external request.
-        refused[call] = 'tool_input';
-      } else {
-        reserved[name] = used + 1;
-      }
-      if (known != null && known._outsideScope(name, args)) outsideScope = true;
-      batch.add((call: call, name: name, handler: handler, args: args));
-    }
-    wrote = false;
-    withheld = false;
-    checkAccess();
-    // An unsolicited tool in a final, tool-free response is never executed
-    // or sent back for another round. Render the safe results we already have.
-    if (summarizing && recoverTools) {
-      for (final item in batch) {
-        receipts.add(toolReceipt(item.name, 'skipped', AiFailure('tool_summary').details));
-      }
-      onToolSteps?.call(List.unmodifiable(receipts));
-      break;
-    }
-    if (batch.length > _toolLimit - steps || outsideScope && !recoverTools) {
-      final reason = AiFailure(outsideScope ? 'tool_scope' : 'tool_budget');
-      for (final item in batch) {
-        receipts.add(toolReceipt(item.name, 'skipped', reason.details));
-      }
-      onToolSteps?.call(List.unmodifiable(receipts));
-      if (outsideScope && !recoverTools) throw reason;
-      if (recoverTools && webEvidenceRequired && !foundWeb && !noWebHits) {
-        missingWeb ??= AiFailure(reason.code, unverified: true);
-        checkWebEvidence();
-      }
-      // Do not echo untrusted names or arguments into a user instruction.
-      requestSummary('${reason.message}请停止调用工具，只依据已有结果总结，'
-          '列出未完成项，不得推测未执行的结果。');
-      continue;
-    }
-    if (outsideScope) {
-      for (final item in batch) {
-        refused[item.call] = 'tool_scope';
-      }
-    } else if (refused.isNotEmpty) {
-      // A proposal (even one listed first) cannot rely on a rejected lookup.
-      // Only independent, already-advertised reads may run in this batch.
-      final deniedNames = {
-        for (final item in batch)
-          if (refused.containsKey(item.call)) item.name
-      };
-      for (final item in batch) {
-        if (!readOnlyQueryTools.contains(item.name) ||
-            _missingInput(item.name, item.args, deniedNames)) {
-          refused[item.call] ??= 'tool_dependency';
+      if (sent.toString().trim().isNotEmpty) return;
+      if (chatTurn && responses && hasProgress && !summarizing) {
+        // Explicit commentary alone is an intermediate message, not a
+        // tool-free final answer. Preserve its phase and all opaque items.
+        final output = obj['output'] as List;
+        history.addAll(output);
+        if (toolCompactionThreshold != null) {
+          handoff.steps.add((entries: output.length, outcomes: []));
         }
+        if (++iterations >= maxToolIterations) {
+          requestSummary('请根据已有进度给出最终回答，并明确尚未完成的部分。');
+        }
+        continue;
+      }
+      if (summarizing || iterations == 0) {
+        throw AiFailure('model_empty');
+      }
+      // A completed but empty response after a tool is not an answer.
+      // No previous call is re-executed when requesting the missing text.
+      checkAccess();
+      requestSummary('上一条响应没有回复正文。根据已有结果给出最终答复，'
+          '说明未完成或未核实的部分，不得声称修改提议已生效。');
+      continue;
+    }
+    checkAccess();
+    if (summarizing) {
+      throw AiFailure(replaying ? 'tool_denied' : 'tool_summary');
+    }
+    final batch = [for (final call in calls) dispatch.parse(call, protocol)];
+    if (!chatTurn) {
+      for (final call in batch) {
+        if (call.refusal case final code?) throw AiFailure(code);
       }
     }
-    final correctSearch = recoverTools &&
-        !correctingSearch && !outsideScope && !summarizing &&
-        (refused.containsValue('tool_input') ||
-            sourceRequired && refused.containsValue('tool_denied')) &&
-        advertised.containsKey('search_web') &&
-        !batch.any((item) => item.name == 'search_web' && !refused.containsKey(item.call)) &&
-        steps + calls.length < _toolLimit;
-    visited.addAll(reserved);
-    steps += calls.length;
     final start = history.length;
     final outcomes = <({Json receipt, Json result})>[];
     if (responses) {
@@ -1094,38 +886,19 @@ Future<void> streamModel(
       history.add(msg);
     }
     final results = <Json>[];
-    for (final (:call, :name, :handler, :args) in batch) {
-      final ({Json result, bool error}) executed;
-      if (refused[call] case final code?) {
-        executed = skip(name, code,
-          instruction: correctSearch
-              ? '此项未执行。请调用一次 search_web，只传 query 一个参数，其值是 1 到 120 字的单个公开搜索词字符串。不要传列表、其他字段或私人材料。'
-              : '此项未执行。请依据已有结果回答可完成的部分，说明限制，不得猜测结果或声称修改已生效。');
-      } else if (repeats.contains(call) || repeatedRead(name, args)) {
-        // The failed read may have been in this same batch. No new lookup
-        // was made and the handler may no longer be advertised.
-        if (repeats.add(call)) visited[name] = visited[name]! - 1;
-        executed = skip(name, 'tool_repeated');
-      } else {
-        executed = await execute(name, handler!, args);
-      }
-      var result = executed.result;
+    final executedBatch = await dispatch.batch(batch, progress);
+    checkAccess();
+    for (final (index, executed) in executedBatch.indexed) {
+      final name = batch[index].name, id = batch[index].id;
+      final result = executed.result;
       if (toolCompactionThreshold != null) {
-        outcomes.add((receipt: receipts.last, result: result));
-      }
-      if (_toolLimit - steps <= 3) {
-        result = {
-          ...result,
-          'remainingToolCalls': _toolLimit - steps,
-          if (steps == _toolLimit)
-            'budgetNotice': '工具调用次数已用完，请根据已有结果总结并列出未完成项。',
-        };
+        outcomes.add((receipt: executed.receipt, result: result));
       }
       final output = jsonEncode(result);
       if (claude) {
         results.add({
           'type': 'tool_result',
-          'tool_use_id': call['id'],
+          'tool_use_id': id,
           if (executed.error) 'is_error': true,
           'content': output
         });
@@ -1134,18 +907,14 @@ Future<void> streamModel(
           'functionResponse': {
             'name': name,
             'response': result,
-            if (call['id'] != null) 'id': call['id']
+            if (id != null) 'id': id
           }
         });
       } else if (responses) {
-        history.add({
-          'type': 'function_call_output',
-          'call_id': call['call_id'],
-          'output': output
-        });
-      } else {
         history.add(
-            {'role': 'tool', 'tool_call_id': call['id'], 'content': output});
+            {'type': 'function_call_output', 'call_id': id, 'output': output});
+      } else {
+        history.add({'role': 'tool', 'tool_call_id': id, 'content': output});
       }
     }
     if (claude) history.add({'role': 'user', 'content': results});
@@ -1153,62 +922,8 @@ Future<void> streamModel(
     if (toolCompactionThreshold != null) {
       handoff.steps.add((entries: history.length - start, outcomes: outcomes));
     }
-    if (refused.isNotEmpty) {
-      if (webEvidenceRequired && !foundWeb && !noWebHits) {
-        missingWeb ??= refused.containsValue('tool_scope')
-            ? AiFailure('tool_scope', unverified: true)
-            : !tools.containsKey('search_web')
-                ? AiFailure('tool_denied', unverified: true)
-                : AiFailure('search_unverified');
-      }
+    if (++iterations >= maxToolIterations) {
+      requestSummary('工具连续执行已达到 $maxToolIterations 轮。请根据已完成的操作回答，明确尚未完成的部分。');
     }
-    // A wrong name is not consent to execute an alias. Let the model select
-    // the already granted web tool once, then require a tool-free answer.
-    summarizing = correctingSearch || independentOnly ||
-        repeats.length == calls.length ||
-        (refused.isNotEmpty && !correctSearch);
-    correctingSearch = correctSearch;
-    checkWebEvidence(canContinue: !summarizing);
-  }
-  if (!replaying && inspectionSteps.isNotEmpty) {
-    final called = receipts.map((step) => step['name']).toSet();
-    for (final entry in inspectionSteps.entries) {
-      if (!called.contains(entry.key)) {
-        receipts.add(toolReceipt(entry.key, 'skipped', {'code': entry.value}));
-      }
-    }
-    onToolSteps?.call(List.unmodifiable(receipts));
-  }
-  if (sourceRequired && !foundWeb &&
-      (withheld || missingWeb != null || noWebHits)) {
-    checkAccess();
-    // Only actual tool receipts can supply facts here. For example, a clock
-    // call for "today" must not license a prediction or a news report.
-    final reason = missingWeb?.message ?? (noWebHits
-        ? '本次联网搜索没有找到结果，未能核实最新消息。'
-        : AiFailure('search_unverified').message);
-    onDelta([reason, ...completedCalculations(receipts)].join('\n'));
-    return;
-  }
-  if (missingWeb != null && recoverTools && !mixedWebFailure && !noWebHits) {
-    checkAccess();
-    onDelta(missingWeb!.message);
-    return;
-  }
-  if (noWebHits && !mixedWebFailure) {
-    checkAccess();
-    onDelta('本次联网搜索没有找到结果，未能核实最新消息。');
-    return;
-  }
-  if (!wrote) {
-    if (steps > 0 ||
-        replaying ||
-        receipts.any((r) => r['code'] == 'tool_budget')) {
-      checkAccess();
-      onDelta(incompleteToolAnswer(receipts));
-      if (recoverTools && receipts.any((r) =>
-          r['status'] == 'skipped' && r['code'] != 'tool_untested')) return;
-    }
-    throw AiFailure('model_empty');
   }
 }

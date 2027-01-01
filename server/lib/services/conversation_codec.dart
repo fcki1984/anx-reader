@@ -9,82 +9,14 @@ import 'chat_references.dart';
 import 'reading_visualization.dart';
 import 'tool_receipts.dart';
 
+export 'public_chat_deltas.dart';
+
 /// The native transcript carries branch, attachment and tool metadata. Keep it
 /// as the durable format. Only the chosen path is sent to the model.
 typedef Document = Map<String, dynamic>;
 
 class ConversationConflict implements Exception {
   const ConversationConflict();
-}
-
-/// Strip private model envelopes while streaming. Keep only a potential tag
-/// prefix across chunks, never the contents of an unfinished reasoning block.
-class PublicChatDeltas {
-  static const _names = [
-    'think', 'think-block', 'tool-step', 'reply', 'followup', 'followups'
-  ];
-  static final _marker = RegExp(
-      '</?(${_names.join("|")})(?=[\\s/>])',
-      caseSensitive: false);
-  final _hidden = <String>[];
-  String _pending = '';
-  String? _tag;
-  int? _quote;
-  bool _slash = false;
-
-  String add(String chunk) {
-    final text = _pending + chunk;
-    _pending = '';
-    final out = StringBuffer();
-    var i = 0;
-    while (i < text.length) {
-      // Attributes may contain >, or even an apparent closing tag. Skip
-      // them through the matching quote, including across chunk boundaries.
-      if (_tag != null) {
-        final c = text.codeUnitAt(i++);
-        if (_quote != null) {
-          if (c == _quote) _quote = null;
-        } else if (c == 34 || c == 39) {
-          _quote = c;
-        } else if (c == 62) {
-          final tag = _tag!;
-          if (tag.startsWith('/')) {
-            if (_hidden.lastOrNull == tag.substring(1)) _hidden.removeLast();
-          } else if (!_slash) {
-            _hidden.add(tag);
-          }
-          _tag = null;
-          _slash = false;
-        } else {
-          _slash = c == 47;
-        }
-        continue;
-      }
-
-      final start = text.indexOf('<', i);
-      if (_hidden.isEmpty) {
-        out.write(text.substring(i, start < 0 ? text.length : start));
-      }
-      if (start < 0) break;
-      final match = _marker.matchAsPrefix(text, start);
-      if (match != null) {
-        _tag = match[0]!.substring(1).toLowerCase();
-        i = match.end;
-        continue;
-      }
-      if (text.length - start <= 13) {
-        final tail = text.substring(start).toLowerCase();
-        if (_names.any((name) =>
-            '<$name'.startsWith(tail) || '</$name'.startsWith(tail))) {
-          _pending = text.substring(start);
-          break;
-        }
-      }
-      if (_hidden.isEmpty) out.write('<');
-      i = start + 1;
-    }
-    return out.toString();
-  }
 }
 
 abstract final class ConversationCodec {
@@ -235,6 +167,8 @@ abstract final class ConversationCodec {
                   .every((c) => c is Map && c['snapshot'] is String))) continue;
       final citations = <Document>[];
       final used = <int>{};
+      // Only the native export is constrained by older clients' decoder.
+      // Keep every Web citation and its original number in _webMeta.
       var remaining = WebCitationLimits.totalExcerpt;
       for (final c in (meta['citations'] as List).whereType<Map>()) {
         final key = c['bookKey'];
@@ -469,6 +403,9 @@ abstract final class ConversationCodec {
       final steps = messageToolReceipts(m, savedSteps,
           allowLegacy: i >= extra.length || extra[i] == null);
       if (steps.isNotEmpty) meta['toolSteps'] = steps;
+      if (meta['interruption'] == null && isLegacyToolFailure(text, steps)) {
+        meta['interruption'] = 'interrupted';
+      }
       meta.remove('visualization');
       if (visualizationSummary(data, i) case final view?) {
         meta['visualization'] = view;
@@ -602,6 +539,7 @@ abstract final class ConversationCodec {
       Document source, int revision, String id, int tip, int now) {
     final data = native(source);
     final session = web(data, revision);
+    final publicMessages = _messages(session);
     if (session['readOnly'] == true) throw const ConversationConflict();
     _checkedTip(session, tip);
     final original =
@@ -642,7 +580,7 @@ abstract final class ConversationCodec {
         if (data[key] != null) key: data[key],
       if (extra.isNotEmpty)
         '_webMeta': [
-          for (final m in extra)
+          for (final (index, m) in extra.indexed)
             if (m is Map)
               {
                 for (final key in const [
@@ -657,10 +595,13 @@ abstract final class ConversationCodec {
                   '_route'
                 ])
                   if (m[key] != null) key: m[key],
-                if (m['toolSteps'] is List)
+                // A clone is a new write. Copy only the revalidated timeline,
+                // never private fields from an old or imported receipt.
+                if (m['toolSteps'] is List &&
+                    index < publicMessages.length &&
+                    publicMessages[index]['toolSteps'] is List)
                   'toolSteps': [
-                    for (final step
-                        in (m['toolSteps'] as List).whereType<Map>())
+                    for (final step in publicMessages[index]['toolSteps'])
                       if (step['status'] != 'pending' &&
                           step['requiresConfirmation'] != true)
                         step,
@@ -911,7 +852,9 @@ abstract final class ConversationCodec {
         meta.last['quotedSelection'] = true;
       }
       if (next['_toolSteps'] is List) {
-        meta.last['toolSteps'] = next['_toolSteps'];
+        final steps = messageToolReceipts(
+            const {'type': 'ai'}, next['_toolSteps'], allowLegacy: false);
+        if (steps.isNotEmpty) meta.last['toolSteps'] = steps;
       }
       if (next['_proposals'] is List)
         meta.last['proposals'] = next['_proposals'];

@@ -8,6 +8,7 @@ interface Props {
   sessionId: string;
   revision: number;
   position: number;
+  viewIndex?: number;
   view: unknown;
   citations?: AiCitation[];
   onDraft: (text: string) => void;
@@ -40,7 +41,7 @@ export function ReadingVisualization(props: Props) {
   ) : null;
   return (
     <Card
-      key={JSON.stringify([sessionId, revision, position, view.available === true])}
+      key={JSON.stringify([sessionId, revision, position, props.viewIndex, view.available === true])}
       sources={sources}
       {...props}
       title={view.title.slice(0, 160)}
@@ -54,6 +55,7 @@ function Card({
   sessionId,
   revision,
   position,
+  viewIndex,
   title,
   text,
   sources,
@@ -70,7 +72,7 @@ function Card({
     <div className="my-2 min-w-0 rounded-xl border border-[var(--anx-outline-variant)] p-3 text-sm [overflow-wrap:anywhere]">
       <div className="flex items-center gap-2 font-semibold">
         <ChartNoAxesCombined className="shrink-0" size={17} />
-        <span>{title}</span>
+        <span>{viewIndex != null && '视图 ' + (viewIndex + 1) + ' · '}{title}</span>
       </div>
       {text && <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>}
       {sources && (
@@ -82,6 +84,7 @@ function Card({
       {available && (
         <button
           type="button"
+          aria-label={viewIndex != null ? '打开交互视图 ' + (viewIndex + 1) + ' · ' + title : undefined}
           aria-haspopup="dialog"
           className="min-h-11 cursor-pointer text-[var(--anx-primary)]"
           onClick={() => setOpen(true)}
@@ -96,6 +99,7 @@ function Card({
             sessionId={sessionId}
             revision={revision}
             position={position}
+            viewIndex={viewIndex}
             title={title}
             text={text}
             sources={sources}
@@ -112,6 +116,7 @@ function Viewer({
   sessionId,
   revision,
   position,
+  viewIndex,
   title,
   text,
   sources,
@@ -146,6 +151,7 @@ function Viewer({
       sessionId,
       revision: String(revision),
       position: String(position),
+      ...(viewIndex ? { viewIndex: String(viewIndex) } : {}),
       theme: getComputedStyle(document.documentElement).colorScheme,
       language: document.documentElement.lang || 'zh-CN',
     });
@@ -215,7 +221,7 @@ function Viewer({
       window.removeEventListener('storage', changed);
       dialog.close();
     };
-  }, [sessionId, revision, position]);
+  }, [sessionId, revision, position, viewIndex]);
 
   return (
     <dialog

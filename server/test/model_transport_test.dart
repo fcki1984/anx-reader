@@ -97,7 +97,7 @@ void main() {
           return http.Response(jsonEncode(reply), 200,
               headers: {'content-type': 'application/json'});
         }
-        expect(data.containsKey('tools'), false);
+        expect(data.containsKey('tools'), true);
         expect(request.body, contains('PRIVATE METHOD'));
         final result =
             (data['input'] ?? data['contents'] ?? data['messages']).last;
@@ -290,7 +290,7 @@ void main() {
     expect(requests, 2);
     expect(view, {'title': 'chart', 'text': 'Total 12'});
     expect(receipts.last.single,
-        {'name': 'render_visualization', 'status': 'failed'});
+        {'name': 'render_visualization', 'status': 'failed', 'viewIndex': 0});
   });
   test('unrecognized calls and malformed arguments are never dispatched',
       () async {
@@ -418,6 +418,7 @@ void main() {
     }
     expect(requestNo, 24);
     expect(keys, everyElement('anx-stable-library-session-fixture'));
+    expect(toolNames, hasLength(24));
     expect(toolNames, everyElement(['lookup', 'z_tool']));
   });
 

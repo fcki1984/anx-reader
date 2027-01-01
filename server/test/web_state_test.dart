@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:anx_cloud_server/server.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -48,7 +50,8 @@ void main() {
         headers: headers ?? first,
         body: body == null ? null : jsonEncode(body)));
     final data = jsonDecode(await res.readAsString());
-    expect(res.statusCode, expected, reason: '$method $path $data');
+    expect(res.statusCode, expected,
+        reason: "$method $path ${data['error'] ?? ''}");
     expect(res.headers['cache-control'], contains('no-store'));
     return data;
   }
@@ -97,6 +100,79 @@ void main() {
     expect(removed['entries'], isNot(contains(draft)));
     expect((await send(path: 'web/state?since=999'))['full'], true);
     expect(app.db.latestSeq, seq);
+  });
+
+  test('HTTP Uint8List chunks can split a UTF-8 character in an edit',
+      () async {
+    final bytes = utf8.encode(jsonEncode({
+      'updates': [edit(draft, '跨块草稿🌱')]
+    }));
+    final chunks = Stream<Uint8List>.fromIterable([
+      for (final byte in bytes) Uint8List.fromList([byte])
+    ]);
+    final response = await handle(Request(
+        'PATCH', Uri.parse('http://127.0.0.1/api/web/state'),
+        headers: first, body: chunks));
+    expect(response.statusCode, 200);
+    expect(
+        jsonDecode(await response.readAsString())['entries'][draft], '跨块草稿🌱');
+    expect((await send(headers: second))['entries'][draft], '跨块草稿🌱');
+  });
+
+  test('large drafts, their previous text and large batches round trip intact',
+      () async {
+    final text = '合成草稿🌱\n' * 620000;
+    final longKey = 'draft.${jsonEncode(['annotation', '书' * 17000])}';
+    final many = [for (var i = 0; i < 80; i++) edit('bookChapter.$i', '$i')];
+    final firstReceipt =
+        await save([edit(draft, text), edit(longKey, '长键'), ...many]);
+    expect(firstReceipt['revision'], 1);
+    final entries = (await send(headers: second))['entries'] as Map;
+    expect(entries, hasLength(many.length + 2));
+    expect(entries[draft], text);
+    expect(entries[longKey], '长键');
+    await save([edit(draft, '${text}末字', text)], peer: true);
+    expect((await send())['entries'][draft], '${text}末字');
+    await save([edit(draft, null, '${text}末字')]);
+    expect((await send(headers: second))['entries'], isNot(contains(draft)));
+  });
+
+  test('recovery cannot recreate a new draft that was saved and then sent',
+      () async {
+    const sent = '已经发送';
+    app.db.db.execute(
+        'INSERT INTO web_sent_drafts(state_key,session_id,digest) VALUES(?,?,?)',
+        [draft, 's', sha256.convert(utf8.encode(sent)).toString()]);
+    await save([
+      {...edit(draft, sent), 'strict': true}
+    ], expected: 409);
+    expect((await send())['entries'], isEmpty);
+    await save([
+      {...edit(draft, '新追问'), 'strict': true}
+    ]);
+    expect((await send())['entries'][draft], '新追问');
+  });
+
+  test('a recovered edit cannot merge into a newer value or duplicate counters',
+      () async {
+    const key = 'personal-memory-report-v1';
+    const original = '{"calls":1,"inputTokens":12,"outputTokens":6}';
+    const incoming = '{"calls":2,"inputTokens":16,"outputTokens":9}';
+    const remote = '{"calls":3,"inputTokens":24,"outputTokens":16}';
+    await save([edit(key, original)]);
+    await save([edit(key, remote, original)], peer: true);
+    await save([
+      {...edit(key, incoming, original), 'strict': true}
+    ], expected: 409);
+    expect((await send())['entries'][key], remote);
+    final confirmed = await save([
+      {...edit(key, remote, original), 'strict': true}
+    ]);
+    expect(confirmed['revision'], 2);
+    await save([
+      {...edit(key, incoming, remote), 'strict': 'true'}
+    ], expected: 400);
+    expect(app.db.webRevision, 2);
   });
 
   test(

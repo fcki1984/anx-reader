@@ -389,30 +389,49 @@ void main() {
     expect(entries.first['message'], contains('限流'));
   });
 
-  test('empty answers retain a readable result and report an interrupted chat',
+  test('empty answers keep completed tools on the failed turn and allow retry',
       () async {
     script.add(('calculator', {'expression': '6*7'}));
     emptyAnswer = true;
     await call('DELETE', 'admin/logs', {'confirm': true});
     const id = 'no-text-after-tool-results';
     final response = await submit(id);
-    expect(response, contains('event: stopped'), reason: response);
-    expect(response, contains('模型没有返回回复正文'));
-    expect(response, contains('6*7 = 42'));
+    expect(response, contains('event: error'), reason: response);
+    expect(response, contains('model_empty'));
+    expect(response, isNot(contains('event: done')));
+    expect(response, isNot(contains('event: delta')));
     expect(modelRequests, hasLength(3));
+    expect(modelRequests[1]['tools'], modelRequests.first['tools']);
     expect(modelRequests.last['tools'], isNull);
+    expect(jsonEncode(modelRequests.last['messages']), contains('operation-1'));
     headers = await visit('second');
     final turn = (await get('ai/turns?submissionId=$id'))['turns'].single;
-    expect(turn['status'], 'interrupted');
+    expect(turn['status'], 'failed');
     expect(turn['error']['code'], 'model_empty');
-    final reply = turn['session']['messages'].last;
-    expect(reply['content'], contains('6*7 = 42'));
-    expect(reply['toolSteps'].single['result'], 42);
+    expect(turn['session']['messages'], hasLength(1));
+    expect(turn['toolSteps'].single['result'], 42);
+    expect(turn['messageId'], isNull);
     final entries = await logs();
     expect(entries.map((r) => (r['category'], r['status'])),
         [('tool', 'ok'), ('chat', 'error')]);
     expect(entries.last['code'], 'model_empty');
     expect(entries.last['message'], contains('未返回回复正文'));
+    emptyAnswer = false;
+    final retried = await call('POST', 'ai/chat/stream', {
+      'sessionId': sessionId,
+      'submissionId': 'retry-after-empty-result',
+      'revision': turn['revision'],
+      'retryMessageId': turn['questionId'],
+      'messages': [turn['session']['messages'].single],
+      'grants': ['calculator'],
+      'webSearch': searchUrl,
+    });
+    expect(retried, contains('event: done'), reason: retried);
+    expect(modelRequests, hasLength(4));
+    expect(modelRequests.last['tools'], modelRequests.first['tools']);
+    final recovered = (await get('ai/sessions'))['sessions'].single;
+    expect(recovered['messages'], hasLength(2));
+    expect(recovered['messages'].last['content'], answer);
   });
 
   test(

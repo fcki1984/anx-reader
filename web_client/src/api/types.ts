@@ -431,6 +431,9 @@ export type ToolSource =
     };
 
 export interface ToolReceipt {
+  /** Explicitly public assistant text between calls, never part of the final answer. */
+  text?: string;
+  viewIndex?: number;
   executor?: 'main' | 'agent';
   selectionIssue?: 'agent_format';
   retrieval?: 'keyword' | 'semantic' | 'hybrid' | 'none';
@@ -456,6 +459,8 @@ export interface ToolReceipt {
   complete?: boolean;
   thoughtsDenied?: boolean;
   requiresConfirmation?: boolean;
+  unchanged?: boolean;
+  unchangedCount?: number;
   count?: number;
   truncated?: boolean;
   hasMore?: boolean;
@@ -554,6 +559,12 @@ export interface AiTurn {
   unread: boolean;
   canStop: boolean;
   canRetryReadOnly?: boolean;
+  retryToolNames?: string[];
+  retryScope?: {
+    library: boolean;
+    otherBooks: { bookKey: string; fileSha256: string; title: string }[];
+  };
+  retryScopeIssue?: 'unavailable' | 'unknown';
   sessionId?: string;
   bookKey?: string;
   questionId?: string;

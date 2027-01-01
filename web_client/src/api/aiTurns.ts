@@ -34,6 +34,15 @@ export function running(turn: AiTurn) {
   return turn.status === 'running';
 }
 
+// The connection can drop after a delta but before resetText. Only a new
+// public entry in the same submission can take over the provisional text.
+export function savedProgress(text: string, seen: AiTurn['toolSteps'], saved: AiTurn['toolSteps']) {
+  const prefix = text.trim();
+  return !!prefix && !!saved?.some((step, index) => index >= (seen?.length ?? 0) &&
+    step.name === 'assistant_progress' && step.status === 'success' &&
+    typeof step.text === 'string' && step.text.trimStart().startsWith(prefix));
+}
+
 export function turnLabel(turn: AiTurn) {
   if (running(turn)) return '正在回答';
   if (turn.status === 'failed') return '回答失败';
@@ -56,6 +65,9 @@ export function useAiTurns(scope?: Scope, enabled = true) {
     queryFn: () => api.listAiTurns(scope),
     enabled,
     retry: false,
+    // Session retries require an authoritative read in this panel. The ID
+    // may arrive after mount while the other panel's cache is still fresh.
+    ...(scope && 'sessionId' in scope && { staleTime: 0 }),
     refetchOnMount: 'always',
     refetchInterval: q => q.state.data?.turns?.some(running) ? 1600 : scope ? false : 30000,
   });
@@ -186,7 +198,10 @@ export async function sendTurn(
     try {
       await api.streamAiChat(payload, {
         ...handlers,
-        onDispatch: () => unconfirmed.set(submissionId, { scope, epoch }),
+        onDispatch: () => {
+          unconfirmed.set(submissionId, { scope, epoch });
+          handlers.onDispatch?.();
+        },
         onAccepted: accept,
         onStarted: undefined,
         onDone: answer => {

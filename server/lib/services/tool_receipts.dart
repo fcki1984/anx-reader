@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'ai_failure.dart';
+import 'public_chat_deltas.dart';
 
 import 'package:anx_sync_core/chat_transcript.dart';
 
@@ -51,21 +52,33 @@ final _sensitive = RegExp(
 );
 
 /// Apply the same redaction to public receipts and transient tool summaries.
-String? safeToolText(Object? value, int limit) {
+String? safeToolText(Object? value, [int? limit]) {
   if (value is! String || value.isEmpty) return null;
   final text = value
       .replaceAll(RegExp(r'[\x00-\x1f\x7f\s\u202a-\u202e\u2066-\u2069]+'), ' ')
       .trim();
   if (text.isEmpty || _sensitive.hasMatch(text)) return null;
+  if (limit == null) return text;
   final chars = text.runes.take(limit + 1).toList();
   return chars.length <= limit
       ? text
       : '${String.fromCharCodes(chars.take(limit))}…';
 }
 
+/// A public assistant message between tool calls, never a tool result. Use
+/// the same allowlist when streaming, writing and reopening a conversation.
+/// Preserve line breaks and Markdown. Private envelopes may be unfinished.
+_Map? assistantProgress(Object? text) {
+  if (text is! String || text.isEmpty) return null;
+  final visible = PublicChatDeltas().add(text).replaceAll(
+      RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]'),
+      '');
+  if (visible.trim().isEmpty || _sensitive.hasMatch(visible)) return null;
+  return {'name': 'assistant_progress', 'status': 'success', 'text': visible};
+}
+
 Uri? _publicLink(Object? value) {
   if (value is! String ||
-      value.length > 2048 ||
       RegExp(r'[\x00-\x1f\x7f\s\\]').hasMatch(value)) return null;
   try {
     final link = Uri.tryParse(value);
@@ -93,7 +106,7 @@ _Map? _source(String name, Map row, {required bool saved}) {
     return {
       'kind': 'web',
       'url': link.toString(),
-      'title': safeToolText(row['title'], 120) ?? link.host,
+      'title': safeToolText(row['title']) ?? link.host,
     };
   }
   final chapter = name == 'read_chapter' && !saved;
@@ -107,16 +120,18 @@ _Map? _source(String name, Map row, {required bool saved}) {
   final index = row['index'];
   return {
     'kind': kind,
-    if (index is int && index > 0 && index <= 999999) 'index': index,
-    if (safeToolText(row['bookTitle'], 100) case final title?) 'bookTitle': title,
-    if (safeToolText(row[chapter ? 'title' : 'chapter'], 100) case final location?)
+    if (index is int && index > 0) 'index': index,
+    if (safeToolText(row['bookTitle'], 100) case final title?)
+      'bookTitle': title,
+    if (safeToolText(row[chapter ? 'title' : 'chapter'], 100)
+        case final location?)
       'chapter': location,
     'excerpt': excerpt,
   };
 }
 
-/// If a web selector returned an unusable decision, keep up to its usual
-/// three real hits. Interleave ranks so a revised search is represented.
+/// If a web selector returned an unusable decision, interleave all distinct
+/// public hits by rank so a revised search is represented.
 /// Only already received, public results are eligible. No agent output,
 /// earlier trail, book passage or raw search response is a candidate.
 List<_Map> rankedWebEvidence(List<List<_Map>> searches) {
@@ -126,14 +141,15 @@ List<_Map> rankedWebEvidence(List<List<_Map>> searches) {
       if (rank >= rows.length) continue;
       final row = rows[rank];
       final link = _publicLink(row['url']);
-      final snippet = safeToolText(row['snippet'], 600);
+      final snippet = safeToolText(row['snippet']);
       if (link == null || snippet == null) continue;
-      chosen.putIfAbsent(link.toString(), () => {
-        'url': link.toString(),
-        'title': safeToolText(row['title'], 180) ?? link.host,
-        'snippet': snippet,
-      });
-      if (chosen.length == 3) return chosen.values.toList();
+      chosen.putIfAbsent(
+          link.toString(),
+          () => {
+                'url': link.toString(),
+                'title': safeToolText(row['title']) ?? link.host,
+                'snippet': snippet,
+              });
     }
   }
   return chosen.values.toList();
@@ -145,7 +161,8 @@ void _details(_Map step, String name, Map result, {required bool saved}) {
       const {'main', 'agent'}.contains(result['executor'])) {
     step['executor'] = result['executor'];
   }
-  if (name == 'search_web' && step['executor'] == 'agent' &&
+  if (name == 'search_web' &&
+      step['executor'] == 'agent' &&
       result['selectionIssue'] == 'agent_format') {
     step['selectionIssue'] = 'agent_format';
   }
@@ -172,10 +189,9 @@ void _details(_Map step, String name, Map result, {required bool saved}) {
         };
   if (rows is! List) return;
   final details = <_Map>[];
-  for (final row in rows.take(50).whereType<Map>()) {
+  for (final row in rows.whereType<Map>()) {
     final source = _source(name, row, saved: saved);
     if (source != null) details.add(source);
-    if (details.length == 6) break;
   }
   if (details.isNotEmpty) step['details'] = details;
 }
@@ -197,6 +213,13 @@ _Map _receipt(String name, String status, Map? result,
       step.addAll({'code': code, 'message': message});
     }
   }
+  // A rejected visualization can still have a saved text-only alternative.
+  if (!native &&
+      name == 'render_visualization' &&
+      (status == 'success' || status == 'failed')) {
+    final index = result?['viewIndex'];
+    if (index is int && index >= 0) step['viewIndex'] = index;
+  }
   if (status != 'success' || result == null || !_known.contains(name))
     return step;
   if (!native) _details(step, name, result, saved: saved);
@@ -216,15 +239,13 @@ _Map _receipt(String name, String status, Map? result,
     step['added'] = (result['added'] as List)
         .whereType<String>()
         .where(_known.contains)
-        .take(3)
         .toList();
   }
   if (name == 'calculator') {
     final expression = result['expression'];
     final answer = num.tryParse(result['result'].toString());
     if (expression is String &&
-        expression.length <= 160 &&
-        RegExp(r'^[0-9+*/(). ^-]+$').hasMatch(expression) &&
+        RegExp(r'^[0-9+*/().\s^-]+$').hasMatch(expression) &&
         answer != null &&
         answer.isFinite) {
       step['expression'] = expression;
@@ -240,6 +261,7 @@ _Map _receipt(String name, String status, Map? result,
     'totalEntries',
     'offset',
     'count',
+    'unchangedCount',
     'characters'
   ]) {
     final n = result[field];
@@ -249,6 +271,7 @@ _Map _receipt(String name, String status, Map? result,
     'complete',
     'truncated',
     'requiresConfirmation',
+    'unchanged',
     'thoughtsDenied',
     'hasMore'
   ]) {
@@ -285,29 +308,89 @@ _Map _receipt(String name, String status, Map? result,
 
 Iterable<String> completedCalculations(Iterable<_Map> steps) sync* {
   for (final step in steps) {
-    if (step['status'] == 'success' && step['name'] == 'calculator' &&
-        step['expression'] != null && step['result'] != null) {
+    if (step['status'] == 'success' &&
+        step['name'] == 'calculator' &&
+        step['expression'] != null &&
+        step['result'] != null) {
       yield '${step['expression']} = ${step['result']}';
     }
   }
 }
 
-/// Use only the server's public receipts. Never display raw arguments or
-/// text from a private envelope, even if a model forgot its closing tag.
+// Preserve the two historical diagnostics whose wording changed when
+// validation moved from an entire batch to each individual invocation.
+String? _legacyReason(Object? code) => switch (code) {
+      'tool_scope' => '请求的对象超出本轮授权范围，本批均未执行。',
+      'search_query' => '搜索词过长或可能含私人信息，未发送查询。',
+      _ => AiFailure.description(code),
+    };
+
+/// Reconstruct the old server fallback solely to identify saved failures.
 String incompleteToolAnswer(List<_Map> steps) {
-  final completed = steps.where((r) => r['status'] == 'success').length;
+  final completed = steps
+      .where(
+          (r) => r['status'] == 'success' && r['name'] != 'assistant_progress')
+      .length;
   final failed = steps.where((r) => r['status'] == 'failed').length;
   final skipped = steps.where((r) => r['status'] == 'skipped').length;
-  final reason = steps.where((r) => r['status'] == 'failed' ||
-      r['status'] == 'skipped' && r['code'] != 'tool_untested').firstOrNull;
+  final reason = steps
+      .where((r) =>
+          r['status'] == 'failed' ||
+          r['status'] == 'skipped' && r['code'] != 'tool_untested')
+      .firstOrNull;
   return [
     if (reason != null) ...[
-      '模型没有返回回复正文。${reason['message'] ?? ''}',
+      '模型没有返回回复正文。${_legacyReason(reason['code']) ?? ''}',
       '已完成 $completed 项，失败 $failed 项，跳过 $skipped 项。'
     ] else
       '模型没有返回回复正文。工具执行成功 $completed 项，失败 $failed 项，跳过 $skipped 项。',
     ...completedCalculations(steps),
   ].join('\n');
+}
+
+/// Older servers occasionally wrote this exact locally generated failure as
+/// a finished answer. Keep it visible and allow a fresh attempt. Do not tag
+/// genuine answers merely because a tool failed or the text shares a prefix.
+bool isLegacyToolFailure(String? text, List<_Map> steps) {
+  if (text == null || steps.isEmpty) return false;
+  final empty = text.startsWith('模型没有返回回复正文。');
+  if (!empty && !text.startsWith('本次没查到可核实的最新消息。')) return false;
+  if (steps.any((s) => s['name'] == 'assistant_progress')) return false;
+  if (empty) return text == incompleteToolAnswer(steps);
+
+  // The old web-search fallback could also append the actual calculations.
+  // An empty but successful search or an explanation from the model is not
+  // enough to turn a completed response into an interrupted one.
+  final reasons = <String>{};
+  for (final step in steps) {
+    if (!const {'search_web', 'web_search'}.contains(step['name'])) continue;
+    final code = step['code'];
+    if (step['status'] == 'failed' &&
+        code is String &&
+        AiFailure.description(code) != null) {
+      reasons.add(code);
+    } else if (step['status'] == 'skipped') {
+      if (code == 'tool_denied' || code == 'tool_scope') reasons.add(code);
+      reasons.add('search_unverified');
+    }
+  }
+  for (final code in reasons) {
+    final message = '本次没查到可核实的最新消息。${_legacyReason(code)}';
+    if (text == message ||
+        text == [message, ...completedCalculations(steps)].join('\n'))
+      return true;
+  }
+  return false;
+}
+
+_Map? _savedReceipt(Map item) {
+  if (item case {'name': String name, 'status': String status}) {
+    if (name == 'assistant_progress') {
+      return status == 'success' ? assistantProgress(item['text']) : null;
+    }
+    return _receipt(name, status, item, saved: true);
+  }
+  return null;
 }
 
 /// The server records its own read-only summaries separately. Imported native
@@ -317,9 +400,8 @@ List<_Map> messageToolReceipts(Map message, Object? saved,
   if (message['type'] != 'ai') return const [];
   if (saved is List) {
     return [
-      for (final item in saved.whereType<Map>().take(120))
-        if (item case {'name': String name, 'status': String status})
-          _receipt(name, status, item, saved: true),
+      for (final item in saved.whereType<Map>())
+        if (_savedReceipt(item) case final step?) step,
     ];
   }
   final raw = message['reasoningContent'];
@@ -331,7 +413,7 @@ List<_Map> messageToolReceipts(Map message, Object? saved,
           : '';
   if (!source.contains('<tool-step ')) return const [];
   return [
-    for (final step in parseReasoningContent(source).toolSteps.take(120))
+    for (final step in parseReasoningContent(source).toolSteps)
       _receipt(step.name, step.status, _nativeResult(step), native: true),
   ];
 }

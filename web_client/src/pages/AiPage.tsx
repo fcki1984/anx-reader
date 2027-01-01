@@ -1,6 +1,6 @@
 import { sendTurn } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
-import { useChatTurns, type ReplyFailure } from '../components/BackgroundReply';
+import { useChatTurns, useSessionTurns, type ReplyFailure } from '../components/BackgroundReply';
 import { ChatMore } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
@@ -31,12 +31,13 @@ import {
 } from '../components/ConversationDetails';
 import { ChatFeedback } from '../components/ChatFeedback';
 import { ChatBubble } from '../components/ChatBubble';
-import { ReadingTools, conversationTools } from '../components/ReadingTools';
+import { ReadingTools, conversationTools, turnSearch } from '../components/ReadingTools';
 import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
-import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
-import { confirmPdfOriginal } from '../api/pdfOriginal';
+import { imageModelIssue, useConversationParts } from '../api/chatDraftParts';
+import { usePdfOriginal } from '../api/pdfOriginal';
+import { useChatRecovery } from '../api/useChatRecovery';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -348,6 +349,7 @@ function Conversation() {
     return result.isSuccess ? result.data.sessions.find((s) => s.id === id) : undefined;
   };
   const path = visibleMessages(activeSession?.messages ?? [], tip);
+  const sessionTurns = useSessionTurns(activeSession);
   const view = reply.render(
     activeSession,
     path,
@@ -361,12 +363,14 @@ function Conversation() {
       model: chatModel.model,
     },
     () => refresh(activeSessionId),
+    sessionTurns.turns,
   );
   const sourceId = searchParams.get('message');
   const sourceBranch = searchParams.get('answer') || sourceId;
   const onTarget = !sourceBranch || path.some(m => m.id === sourceBranch);
-  const background = useChatTurns(activeSession, path, streaming, !showSessions && onTarget,
-    sessionsQuery.isFetchedAfterMount && sessionsQuery.isSuccess && !sessionsQuery.isFetching && !view.waiting);
+  const background = useChatTurns(sessionTurns, path, streaming, !showSessions && onTarget,
+    sessionsQuery.isFetchedAfterMount && sessionsQuery.isSuccess && !sessionsQuery.isFetching && !view.waiting,
+    view.pendingSubmission);
   const displayedMessages = background.recovered ?? view.rows;
   // A finished stream keeps its temporary row while the saved transcript is read.
   const scroll = useChatScroll(
@@ -397,6 +401,8 @@ function Conversation() {
         .find((index) => visibleMessages(activeSession.messages, index).some((row) => row.id === sourceBranch));
       if (leaf !== undefined && leaf !== tip) {
         setErrorMsg(null);
+        resetPending();
+        setOptions({});
         setChosen({ sessionId: activeSession.id, tip: leaf, revision: activeSession.revision });
         setNotice('正在查看对应消息所在的历史分支。');
         return;
@@ -442,14 +448,19 @@ function Conversation() {
   );
   const turnBusy = streaming || !!background.live || view.waiting || branches.saving;
   const lastAnswer = displayedMessages.filter((m) => m.role === 'assistant').at(-1);
-  const parts = useChatParts(
-    composer.slot,
-    draftBranch(activeSession?.messages ?? [], tip),
-    bookMap.get(selectedBookKey)?.fileSha256,
+  const parts = useConversationParts(
+    composer.slot, selectedBookKey, edition, reset, activeSession?.messages ?? [], tip, sessionTurns.turns,
   );
   const quote = parts.value.quote;
   const refs = useChatReferences(activeSessionId, selectedBookKey, displayedMessages, parts, tip, reset);
   const attachment = useChatImage(refs.scope, parts);
+  const pdf = usePdfOriginal(parts.draftScope, {
+    book: associatedBook, grants: options.grants, model: chatModel, config: configQuery.data,
+  });
+  const { recordDispatch, recoveredAnswer } = useChatRecovery(
+    parts, draft, pdf, permissions, sessionTurns, chatModel.request.chatTarget,
+    !unavailable && !activeSession?.readOnly && booksQuery.isSuccess && configQuery.isSuccess,
+  );
   // Compare only settled turns. A refresh during our own PUT can contain
   // just the user message, or a concurrent reply that will make the PUT fail.
   const priorPath = useRef<AiSession | null>(null);
@@ -477,6 +488,8 @@ function Conversation() {
       return;
     }
     const sent = ownTurn.current;
+    if (recoveredAnswer && recoveredAnswer === activeSession.messages[activeSession.activeTip ?? activeSession.messages.length - 1]?.id)
+      return;
     const lastId = visibleMessages(activeSession.messages).at(-1)?.id;
     if (sent?.session === activeSession.id && lastId && (lastId === sent.question || lastId === sent.answer))
       return;
@@ -504,7 +517,7 @@ function Conversation() {
       turnBusy ||
       role.blocked ||
       !!chatModel.issue ||
-      scopeIssue ||
+      (scopeIssue && !resend?.retryScope) ||
       unavailable ||
       (!resend && composer.stale) ||
       !content.trim() ||
@@ -523,16 +536,16 @@ function Conversation() {
         return;
       }
     }
-    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+    const search = turnSearch(options, range, resend);
+    if (typeof search === 'string') return setErrorMsg(search);
+    let tools = conversationTools(search.options, queryClient.getQueryData(['servicesConfig']), search.range);
     setErrorMsg(null);
-    if (typeof tools === 'string') return;
+    if (typeof tools === 'string') {
+      if (resend) setErrorMsg(tools);
+      return;
+    }
 
-    const pdf = resend || attachment.image ? {} : confirmPdfOriginal({
-      draft, book: bookMap.get(selectedBookKey), grants: tools.grants,
-      model: chatModel, config: queryClient.getQueryData(['servicesConfig']),
-    });
-    if (pdf.issue) return setErrorMsg(pdf.issue);
-    if (pdf.stop) return;
+    if (!resend && pdf?.issue) return;
     const sid = activeSession?.id || `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nowMs = Date.now();
     if (attachment.reading) return;
@@ -575,6 +588,7 @@ function Conversation() {
     let committed = false;
     let reported = false;
     const submissionId = operationId();
+    let releaseDispatch: (() => void) | undefined;
     function failed(message: string) {
       if (reported || ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
       reported = true;
@@ -586,7 +600,7 @@ function Conversation() {
       if (!(await role.verify()) || !(await chatModel.verify())) return;
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
-      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+      tools = conversationTools(search.options, queryClient.getQueryData(['servicesConfig']), search.range);
       if (typeof tools === 'string') {
         if (!ac.signal.aborted) setErrorMsg(tools);
         return;
@@ -605,7 +619,7 @@ function Conversation() {
         ...(resend ? { editMessageId: resend.source.id } : {}),
         continueFrom: tip ?? (activeSession?.messages ?? []).length - 1,
       };
-      await sendTurn(queryClient, ac.signal,
+      const recovered = await sendTurn(queryClient, ac.signal,
         {
           submissionId,
           sessionWrite,
@@ -615,7 +629,7 @@ function Conversation() {
           sessionId: sid,
           sessionTitle,
           bookKey: selectedBookKey || undefined,
-          scope,
+          scope: search.range.scope,
           roleId,
           ...tools,
           ...chatModel.request,
@@ -629,17 +643,19 @@ function Conversation() {
           selectedCfi: resend ? undefined : quote?.cfi,
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
-          pdfImagePage: pdf.page,
+          pdfImagePage: resend || attachment.image ? undefined : pdf?.page,
           retryMessageId: retry,
           persistMessages: retry
             ? undefined
             : nextMessages.map(({ id, role, content }) => ({ id, role, content })),
         },
         {
+          onDispatch: () => { releaseDispatch = recordDispatch(submissionId, !!resend); },
           onAccepted: (turn) => {
             releaseDraft?.();
             if (!resend && parts.current()) {
               committed = true;
+              pdf?.remove();
               refs.committed(sid);
               parts.consumed();
               clearSubmitted(sid, !ac.signal.aborted, turn.draftConsumed);
@@ -651,17 +667,15 @@ function Conversation() {
                 setErrorMsg('会话工具权限已变化，请核对后继续。');
             }
             if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
-            reply.update({ revision: turn.revision });
+            reply.update({ revision: turn.revision, submissionId: turn.submissionId });
+            if (resend) parts.followResend(submissionId, retry ? undefined : userMsg.id);
             ownTurn.current = { session: sid, question: retry ? resend?.source.id : userMsg.id };
             if (!retry) setChosen(undefined);
             if (checkpoint) {
               consumePreparedSummary(sid, activeSession?.revision);
               setNotice('已使用此分支的后台摘要，历史原文已保留。');
             }
-            setOptions((prev) => ({
-              ...prev,
-              otherBooks: undefined,
-            }));
+            if (!resend) setOptions((prev) => ({ ...prev, otherBooks: undefined }));
             rememberAiTab(sid, selectedBookKey);
             rememberChat(selectedBookKey, sid);
             if (activeSessionId !== sid) {
@@ -684,8 +698,13 @@ function Conversation() {
           onStarted: (id) => {
             if (!ac.signal.aborted) setRequestId(id);
           },
-          onToolSteps: (steps) => {
-            if (!ac.signal.aborted && library === libraryStorageKey('chat')) setStreamSteps(steps);
+          onToolSteps: (steps, resetText) => {
+            if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
+            if (resetText) {
+              partial = '';
+              setStreamText('');
+            }
+            setStreamSteps(steps);
           },
           onCitations: (cits) => {
             if (!ac.signal.aborted) setStreamCitations(cits);
@@ -700,13 +719,22 @@ function Conversation() {
           onDone: (answer) => {
             if (!ac.signal.aborted) {
               reply.update({ final: answer, partial });
-              if (ownTurn.current?.session === sid) ownTurn.current.answer = answer.messageId;
-              setChosen(undefined);
+              if (!answer.text && answer.interruption === 'stopped') {
+                setErrorMsg({ submissionId, message: '已停止，尚未生成回复正文。', stopped: true });
+              }
+              followAnswer(answer.messageId);
               void assistance.run(sid, answer, priorMessages.length === 0);
             }
           },
         },
       );
+      if (recovered?.messageId && !ac.signal.aborted) followAnswer(recovered.messageId);
+
+      function followAnswer(messageId?: string) {
+        if (ownTurn.current?.session === sid) ownTurn.current.answer = messageId;
+        if (retry && messageId) parts.followResend(submissionId, messageId);
+        setChosen(undefined);
+      }
     } catch (err) {
       if ((err as Error).name !== 'AbortError' && !ac.signal.aborted) {
         if (err instanceof ApiError && err.code === 'role_changed') role.refresh();
@@ -727,6 +755,7 @@ function Conversation() {
       }
     } finally {
       releaseDraft?.();
+      if (!committed) releaseDispatch?.();
       if (abortRef.current !== ac) {
         attachment.settled(userMsg.id);
         return;
@@ -1004,7 +1033,10 @@ function Conversation() {
                           {!streaming && !unavailable && m.memoryCount === undefined && m === lastAnswer && (
                             <UsedMemories sessionId={activeSessionId} messageId={m.id} />
                           )}
-                          {background.status(m, handleSend, unavailable || staleBranch || turnBusy || compressing || role.blocked || !!chatModel.issue || scopeIssue)}
+                          {background.status(m, handleSend, {
+                            disabled: unavailable || staleBranch || turnBusy || compressing || role.blocked || !!chatModel.issue,
+                            bookTitle: associatedBook?.title, scopeIssue,
+                          })}
                           <TurnResults
                             session={activeSession}
                             message={m}
@@ -1100,6 +1132,7 @@ function Conversation() {
               disabled: unavailable || turnBusy || compressing || !!activeSession?.readOnly,
             }}
             imageScope={refs.scope}
+            pdf={pdf}
             imageBusy={turnBusy || compressing}
             associated={!!selectedBookKey}
             bookTitle={associatedBook?.title}

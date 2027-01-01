@@ -18,7 +18,7 @@ export const lookupTools: Grant[] = [
   ['calculator', '计算器', undefined, '计算四则运算、括号和乘方。'],
   ['current_time', '当前时间', undefined, '提供本机日期、时间和时区偏移。'],
   ['bookshelf_lookup', '查看书架', undefined, '按书名、作者或文件夹找书，列出空文件夹。'],
-  ['reading_history', '阅读历史', undefined, '按书和日期查询。全库统计需在问题里明确提出。'],
+  ['reading_history', '阅读历史', undefined, '按书和日期查询，也可统计全库阅读情况。'],
   ['tags_list', '标签列表', undefined, '列出标签字典。'],
   ['books_tags_list', '书籍的标签', undefined, '按书籍标识查询已分配的标签。'],
   ['search_chat_metadata', '对话标题和标签', undefined, '只查会话信息，不读取消息正文。'],
@@ -28,13 +28,13 @@ export const lookupTools: Grant[] = [
     'current_chapter_content',
     '当前位置的章节或页',
     'location',
-    '在 PDF 里说「核对本页原图」，发送前会请你确认。',
+    '读取当前位置的文字。需要核对 PDF 原图时，在「＋」中选择本页。只有这次提问会附上原图。',
   ],
   [
     'chapter_content_by_href',
     '读取指定章节或页',
     'book',
-    '按目录读取章节，PDF 可直接指定页码。例「帮我核对第 35 页原图」，确认后仅附给本轮。',
+    '按目录读取章节或按页码读取 PDF 文字。需要核对原图时，在「＋」中选择 PDF 页码。',
   ],
   ['list_chapter_rules', '分章规则名称', 'epub'],
   ['list_cleanup_rules', '本书替换规则', 'epub'],
@@ -487,6 +487,34 @@ export function useToolPermissions(session: string, context: Context) {
   // The very first global turn gets its session ID only after saving the
   // question. Only remember() below can bind this draft to that new ID.
   let destination = source;
+  const verify = (using: string[]) => (id?: string) => {
+    if (chatKey(id ?? '') !== destination.key) return false;
+    const revoked = changedTools(destination, {
+      key: destination.key,
+      defaults: snapshot(defaultsKey()),
+      saved: id ? snapshot(destination.key) : '{}',
+    });
+    return !using.some(tool => revoked(tool) || (context.thought && revoked(thoughtKey(tool)))) &&
+      memorySource === snapshot(settingsKey());
+  };
+  // Retrying a posted invitation must neither borrow nor consume another
+  // draft's checkboxes. A targeted retry asks again for just its failed tools.
+  const thoughtRetry = (failed?: string[]) => {
+    const requested = failed ? [...new Set(failed)] : resolve({}).map(([id]) => id);
+    if (!context.thought || (failed && !requested.length) ||
+      requested.some(id => !available.some(([tool]) => tool === id))) return;
+    const searchBook = requested.includes('search_book');
+    return {
+      labels: thoughtTools.filter(([id]) => requested.includes(id)).map(([, label]) => label),
+      options: {
+        searchBook,
+        searchNotes: requested.includes('search_notes'),
+        useSkills: requested.includes('load_reading_skill'),
+        bookTrail: searchBook ? freshTrail() : undefined,
+        verifyTools: verify(requested),
+      },
+    };
+  };
   const options: TurnOptions = {
     ...transient,
     ...settings,
@@ -499,16 +527,7 @@ export function useToolPermissions(session: string, context: Context) {
     webSearch: webEnabled ? (settings.webSearch ?? context.webUrl ?? '') : undefined,
     webTrail: webEnabled ? webTrail : undefined,
     bookTrail: bookEnabled ? bookTrail : undefined,
-    verifyTools: (id) => {
-      if (chatKey(id ?? '') !== destination.key) return false;
-      const revoked = changedTools(destination, {
-        key: destination.key,
-        defaults: snapshot(defaultsKey()),
-        saved: id ? snapshot(destination.key) : '{}',
-      });
-      return !ids.some((tool) => revoked(tool) || (context.thought && revoked(thoughtKey(tool)))) &&
-        memorySource === snapshot(settingsKey());
-    },
+    verifyTools: verify(ids),
   };
   const initial = !session && !context.thought ? JSON.stringify({ ...overrides, ...settings }) : '{}';
   const initialSettings = initial === '{}' ? undefined : initial;
@@ -620,7 +639,7 @@ export function useToolPermissions(session: string, context: Context) {
       remember(session, choices, remaining);
     },
   };
-  return { options, setOptions, change, remember, initialSettings, controls, allOff, blocked, web };
+  return { options, setOptions, change, remember, initialSettings, controls, allOff, blocked, web, thoughtRetry };
 }
 
 export type ToolPermissions = ReturnType<typeof useToolPermissions>;

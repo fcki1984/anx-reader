@@ -1,9 +1,39 @@
 import type { TurnOptions } from '../components/ReadingTools';
-import type { CloudServicesConfig } from './types';
+import type { AiTurn, CloudServicesConfig } from './types';
 import { hasTaskDefault, taskDefault } from './optionalModels';
 import { sameSearchTarget } from './searchEndpoint';
 
 export type SearchScope = { bookKey?: string; scope?: string };
+
+// The additional books in the composer belong to its next question. Only a
+// targeted retry can supply other books from an earlier, confirmed search.
+export function turnSearch(
+  options: TurnOptions,
+  range: SearchScope,
+  resend?: Pick<AiTurn, 'retryScope' | 'retryToolNames'> & { retryReadOnlyOf?: string },
+) {
+  if (!resend) return { options, range };
+  if (!resend.retryReadOnlyOf) return { options: { ...options, otherBooks: undefined }, range };
+  const { retryScope, retryToolNames: names } = resend;
+  const required = (name: string) => !names || names.includes(name);
+  if (names && (
+    (required('search_book') && !options.searchBook) ||
+    (required('search_notes') && !options.searchNotes) ||
+    (required('search_web') && options.webSearch === undefined) ||
+    (required('load_reading_skill') && !options.useSkills)
+  )) return '原查询所需的工具已关闭，请核对本对话和云库的工具权限。';
+  return {
+    range: { ...range, scope: retryScope?.library ? 'library' : range.bookKey ? 'whole_book' : 'general' },
+    options: {
+      ...options,
+      otherBooks: retryScope?.otherBooks,
+      searchBook: required('search_book') && options.searchBook,
+      searchNotes: required('search_notes') && options.searchNotes,
+      webSearch: required('search_web') ? options.webSearch : undefined,
+      useSkills: required('load_reading_skill') && options.useSkills,
+    },
+  };
+}
 
 // A scope identifies books, never grants access to them. Pin the destination
 // only after checking the effective permissions and the latest cloud config.

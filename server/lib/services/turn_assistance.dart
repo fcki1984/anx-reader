@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:anx_sync_core/chat_transcript.dart';
 
+import 'chat_references.dart';
 import 'conversation_codec.dart';
 
 /// The follow-up model sees only the visible pair that just finished.
@@ -27,8 +28,14 @@ class TurnAssistance {
         a['role'] != 'assistant' ||
         a['id'] != messageId ||
         a['interruption'] != null) return null;
-    final text =
-        (q['content'] as String).replaceFirst(RegExp(r'^「[\s\S]*?」\r?\n'), '');
+    // Web composers prepend reference blocks before the selected passage.
+    // A passage can itself contain a quoted line ending in a closing mark.
+    final instruction =
+        chatInstruction((q['content'] as String).replaceAll('\r\n', '\n'))
+            .trimLeft();
+    final close =
+        instruction.startsWith('「') ? instruction.lastIndexOf('」\n') : -1;
+    final text = close < 0 ? instruction : instruction.substring(close + 2);
     final question = _short(
         const LineSplitter()
             .convert(text)

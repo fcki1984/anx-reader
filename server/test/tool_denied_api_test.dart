@@ -21,7 +21,7 @@ void main() {
   const sid = 'responses-denied';
   const submission = 'responses-tool-denied-turn';
   const answer = 'SYNTHETIC_ANSWER_42';
-  const fabricated = 'FABRICATED_NEWS_MARKER';
+  const progress = '核对公开资料。';
   const private = 'PRIVATE_TOOL_ARGUMENT';
   late AnxCloudApp app;
   late HttpServer api, upstream;
@@ -120,7 +120,7 @@ void main() {
                 ...batch
               ];
         if (batch != null && requests.length == 1 && firstText) {
-          const content = fabricated;
+          const content = progress;
           final msg = <String, dynamic>{
             'id': 'msg_01',
             'type': 'message',
@@ -245,7 +245,7 @@ void main() {
   }
 
   void skipped(String id, String code) {
-    expect(requests.last['tools'], isNull);
+    expect(requests.last['tools'], requests.first['tools']);
     final item = output(id);
     expect(item['status'], 'skipped');
     expect(item['code'], code);
@@ -255,6 +255,7 @@ void main() {
   Future<String> submit(
       {bool network = false,
       bool skill = false,
+      List<String> skills = const ['inspection'],
       bool history = false,
       bool rename = false,
       String? question,
@@ -289,10 +290,7 @@ void main() {
         if (history) 'search_chat_metadata',
         if (rename) 'manage_chats'
       ],
-      if (skill) ...{
-        'useSkills': true,
-        'skillIds': ['inspection']
-      },
+      if (skill) ...{'useSkills': true, 'skillIds': skills},
       if (previous == null)
         'initialTools': jsonEncode({
           'calculator': true,
@@ -312,7 +310,7 @@ void main() {
     return jsonDecode(done.substring('data: '.length))['text'] as String;
   }
 
-  Future<_Json> reopen(String stream) async {
+  Future<_Json> reopen(String stream, {bool proposal = false}) async {
     expect(stream, contains('event: done'), reason: stream);
     expect(stream, isNot(contains('event: error')));
     expect(stream, isNot(contains(private)));
@@ -329,14 +327,12 @@ void main() {
     expect(reply['role'], 'assistant');
     final visible = reply['content'] as String;
     expect(visible.trim(), isNotEmpty);
-    // Compare the streamed answer to the reopened session without binding
-    // the fallback to localized warning text.
     expect(doneText(stream), visible);
     expect(reply['content'], turn['session']['messages'].last['content']);
     expect(reply['interruption'], isNull);
-    expect(reply['proposals'] ?? [], isEmpty);
+    if (!proposal) expect(reply['proposals'] ?? [], isEmpty);
     expect(jsonEncode([turn, session]), isNot(contains(private)));
-    expect(jsonEncode([turn, session]), isNot(contains(fabricated)));
+    expect(visible, isNot(contains(progress)));
     return reply;
   }
 
@@ -352,7 +348,10 @@ void main() {
     expect(answer.allMatches(reply['content'] as String), hasLength(1));
     expect(requests, hasLength(turns + 1));
     expect(script, isEmpty);
-    if (!latest) expect(offered(0), contains('calculator'));
+    expect(offered(0), contains('calculator'));
+    for (final request in requests.skip(1)) {
+      expect(request['tools'], requests.first['tools']);
+    }
     expect(offered(0).contains('search_web'), network);
     if (!network) expect(lookups, isEmpty);
     return (reply['toolSteps'] as List).cast<_Json>();
@@ -372,7 +371,7 @@ void main() {
   });
 
   test(
-      'an out-of-scope skill suppresses the entire batch but preserves a reply',
+      'an out-of-scope skill has no access to the method or effect on siblings',
       () async {
     script.add([
       _call('other', 'load_reading_skill', {'skill': 'terms'}),
@@ -385,30 +384,64 @@ void main() {
         ['inspection']);
     skipped('other', 'tool_scope');
     expect(output('other').containsKey('method'), isFalse);
-    skipped('calc', 'tool_scope');
-    expect(output('calc').containsKey('result'), isFalse);
-    expect(steps.map((s) => s['status']), ['skipped', 'skipped']);
-    expect(steps.map((s) => s['code']), everyElement('tool_scope'));
+    expect(steps.map((s) => s['status']), ['skipped', 'success']);
+    expect(steps.last['result'], 42);
   });
 
-  test(
-      'a mixed proposal is withheld even when it precedes the denied operation',
+  test('the model can combine multiple full methods from the selected catalog',
+      () async {
+    script.addAll([
+      [
+        _call('start', 'load_reading_skill', {'skill': 'inspection'})
+      ],
+      [
+        _call('compare', 'load_reading_skill', {'skill': 'terms'})
+      ],
+    ]);
+    final reply = await reopen(await submit(
+        question: '请结合检视阅读和术语辨析回答。',
+        skill: true,
+        skills: ['inspection', 'terms']));
+    final declaration = (requests.first['tools'] as List)
+        .singleWhere((t) => t['name'] == 'load_reading_skill');
+    expect(declaration['parameters']['properties']['skill']['enum'],
+        ['inspection', 'terms']);
+    expect(declaration['description'], contains('combine'));
+    expect(jsonEncode(requests.first), isNot(contains('Self-check:')));
+    expect(
+        requests.map((r) => r['tools']), everyElement(requests.first['tools']));
+    expect(output('start')['method'], contains('Self-check:'));
+    expect(output('compare')['method'], contains('Self-check:'));
+    expect(reply['toolSteps'].map((s) => s['skill']), ['inspection', 'terms']);
+    expect(jsonEncode(reply), isNot(contains('Self-check:')));
+  });
+
+  test('an independent edit remains a pending proposal after a denied lookup',
       () async {
     script.add([
       _call('draft', 'manage_chats', {
         'changes': [
-          {'title': private}
+          {'title': '渡口新标题'}
         ]
       }),
       _call('web', 'search_web', {'query': private}),
       _call('calc', 'calculator', {'expression': '6*7'})
     ]);
-    final steps = await ask(rename: true);
+    final reply = await reopen(await submit(rename: true), proposal: true);
     expect(offered(0), contains('manage_chats'));
-    expect(output('draft')['status'], 'skipped');
     skipped('web', 'tool_denied');
-    expect(steps.map((s) => s['status']), ['skipped', 'skipped', 'success']);
+    expect(lookups, isEmpty);
+    final steps = reply['toolSteps'] as List;
+    expect(steps.map((s) => s['status']), ['success', 'skipped', 'success']);
     expect(steps.last['result'], 42);
+    final proposal = reply['proposals'].single;
+    expect(proposal['tool'], 'manage_chats');
+    expect(proposal['state'], 'pending');
+    expect(proposal['after'], contains('渡口新标题'));
+    expect(proposal, isNot(contains('args')));
+    final saved = (await get('ai/sessions'))['sessions'].single;
+    expect(saved['customTitle'], isNot('渡口新标题'));
+    expect(saved['title'], isNot('渡口新标题'));
   });
 
   test(
@@ -436,27 +469,24 @@ void main() {
     expect(turn['canRetryReadOnly'], isFalse);
   });
 
-  test(
-      'a denied latest-news lookup replaces unsupported model claims with a visible answer',
+  test('a denied news lookup keeps the answer without inventing evidence',
       () async {
-    assistantText = fabricated;
+    assistantText = '不能核实最新消息，可以先说明背景。';
     script.add([
       _call('denied', 'search_web', {'query': private})
     ]);
-    final stream = await submit(latest: true);
-    final reply = await reopen(stream);
-    expect(stream, isNot(contains(fabricated)));
+    final reply = await reopen(await submit(latest: true));
+    expect(reply['content'], assistantText);
     expect(requests, hasLength(2));
     expect(offered(0), isNot(contains('search_web')));
     expect(lookups, isEmpty);
     skipped('denied', 'tool_denied');
-    expect(reply['toolSteps'].single['status'], 'skipped');
-    expect(reply['toolSteps'].single['code'], 'tool_denied');
+    expect(reply['toolSteps'].single['details'], isNull);
   });
 
   for (final mixed in [false, true]) {
     test(
-        'a fresh search can correct a tool name without executing the alias (mixed: $mixed)',
+        'a model may correct a name while keeping all other tools (mixed: $mixed)',
         () async {
       assistantText = '$answer https://example.org/article';
       script.addAll([
@@ -468,14 +498,14 @@ void main() {
           _call('right', 'search_web', {'query': 'public fixture'})
         ],
       ]);
-      final stream = await submit(
-          network: true, question: '这次搜索渡口消息${mixed ? "，顺便用计算器算 6*7" : ""}');
-      final reply = await reopen(stream);
+      final reply = await reopen(await submit(
+          network: true, question: '这次搜索渡口消息${mixed ? "，顺便用计算器算 6*7" : ""}'));
       expect(requests, hasLength(3));
-      expect(offered(0), contains('search_web'));
+      expect(offered(0),
+          containsAll(['search_web', 'current_time', 'calculator']));
       expect(offered(0), isNot(contains('web_search')));
-      expect(offered(1), ['search_web']);
-      expect(offered(2), isEmpty);
+      expect(offered(1), offered(0));
+      expect(offered(2), offered(0));
       skipped('wrong', 'tool_denied');
       expect(lookups, hasLength(1));
       expect(lookups.single['query'], 'public fixture');
@@ -489,66 +519,23 @@ void main() {
     });
   }
 
-  for (final repeat in [false, true]) {
-    test(
-        'a failed correction cannot emit unsupported news or loop (repeat: $repeat)',
-        () async {
-      assistantText = fabricated;
-      script.add([
-        _call('wrong', 'web_search', {'query': private})
-      ]);
-      if (repeat)
-        script.add([
-          _call('again', 'web_search', {'query': private})
-        ]);
-      final stream = await submit(network: true, question: '这次搜索渡口消息');
-      final reply = await reopen(stream);
-      expect(stream, isNot(contains(fabricated)));
-      expect(requests, hasLength(repeat ? 3 : 2));
-      expect(offered(1), ['search_web']);
-      if (repeat) expect(offered(2), isEmpty);
-      expect(lookups, isEmpty);
-      expect(reply['content'], contains('核实'));
-      expect(reply['toolSteps'], hasLength(repeat ? 2 : 1));
-    });
-  }
-
-  for (final mixed in [false, true]) {
-    test(
-        'a second request after denial ends with a saved fallback (mixed: $mixed)',
-        () async {
-      script.addAll([
-        [
-          _call('denied', 'search_web', {'query': private}),
-          if (mixed) _call('calc', 'calculator', {'expression': '6*7'}),
-        ],
-        [
-          _call('again', 'search_web', {'query': private}),
-          _call('late', 'calculator', {'expression': '7*7'}),
-        ],
-      ]);
-      final stream = await submit();
-      final reply = await reopen(stream);
-      expect(stream, isNot(contains(answer)));
-      expect(requests, hasLength(2));
-      expect(script, isEmpty);
-      expect(offered(0), contains('calculator'));
-      expect(offered(0), isNot(contains('search_web')));
-      expect(lookups, isEmpty);
-      skipped('denied', 'tool_denied');
-      final steps = (reply['toolSteps'] as List).cast<_Json>();
-      expect(steps.map((s) => s['status']),
-          ['skipped', if (mixed) 'success', 'skipped', 'skipped']);
-      expect(steps.first['code'], 'tool_denied');
-      expect(steps.skip(steps.length - 2).map((s) => s['code']),
-          everyElement('tool_summary'));
-      if (mixed) {
-        expect(num.parse(output('calc')['result'].toString()), 42);
-        expect(steps[1]['result'], 42);
-        expect(reply['content'], contains('42'));
-      }
-    });
-  }
+  test('repeated denial still allows an independent call in the next batch',
+      () async {
+    script.addAll([
+      [
+        _call('denied', 'search_web', {'query': private})
+      ],
+      [
+        _call('again', 'search_web', {'query': private}),
+        _call('late', 'calculator', {'expression': '7*7'}),
+      ],
+    ]);
+    final steps = await ask();
+    skipped('denied', 'tool_denied');
+    skipped('again', 'tool_denied');
+    expect(steps.map((s) => s['status']), ['skipped', 'skipped', 'success']);
+    expect(steps.last['result'], 49);
+  });
 
   test('denied web access is reported to Responses without an outbound lookup',
       () async {
@@ -591,28 +578,38 @@ void main() {
     expect(steps[1]['result'], 42);
   });
 
-  test(
-      'parallel news requests keep the first source, skip the excess call and never search private history',
+  test('parallel lookups each return real sources without hidden discovery',
       () async {
     script.add([
       _call('standard', 'search_web', {'query': 'public fixture'}),
-      _call('more', 'search_web', {'query': private}),
+      _call('more', 'search_web', {'query': 'another public fixture'}),
     ]);
-    assistantText = '已查到第一项 https://example.org/article ，第二项未核实。';
-    final stream = await submit(
-        network: true, history: true, question: '请分别搜索两项标准的最新消息，各给一条有链接的官方来源。');
-    final reply = await reopen(stream);
+    final reply = await reopen(await submit(
+        network: true,
+        history: true,
+        question: '请分别搜索两项标准的最新消息，各给一条有链接的官方来源。'));
     expect(requests, hasLength(2));
-    expect(offered(0), ['search_web']);
-    expect(lookups, hasLength(1));
-    expect(lookups.single['query'], 'public fixture');
-    expect(output('standard')['results'].single['snippet'], 'SOURCE_MARKER');
-    skipped('more', 'tool_limit');
+    expect(
+        offered(0),
+        unorderedEquals([
+          'calculator',
+          'current_time',
+          'search_chat_metadata',
+          'search_web'
+        ]));
+    expect(offered(1), offered(0));
+    expect(lookups.map((m) => m['query']),
+        ['public fixture', 'another public fixture']);
+    for (final id in ['standard', 'more']) {
+      expect(output(id)['results'].single['snippet'], 'SOURCE_MARKER');
+    }
     final steps = (reply['toolSteps'] as List).cast<_Json>();
-    expect(steps.map((s) => s['status']), ['success', 'skipped']);
-    expect(steps.first['details'].single['url'], 'https://example.org/article');
-    expect(steps.last['code'], 'tool_limit');
-    expect(reply['content'], assistantText);
+    expect(steps, hasLength(2));
+    for (final step in steps) {
+      expect(step['name'], 'search_web');
+      expect(step['status'], 'success');
+      expect(step['details'].single['url'], 'https://example.org/article');
+    }
   });
 
   for (final (label, bad) in <(String, _Json)>[
@@ -624,7 +621,7 @@ void main() {
       }
     ),
     ('empty', {'query': '    '}),
-    ('too long', {'query': 'q' * 121}),
+    ('non-string', {'query': 99}),
   ]) {
     test('a malformed search ($label) can be corrected before any dispatch',
         () async {
@@ -637,13 +634,14 @@ void main() {
       final reply = await reopen(await submit(
           network: true, history: true, question: '请分别联网搜索两项标准的最新消息。'));
       expect(requests, hasLength(3));
-      expect(offered(0), ['search_web']);
-      final schema = requests.first['tools'].single['parameters'];
+      expect(offered(0), containsAll(['search_web', 'search_chat_metadata']));
+      final schema = (requests.first['tools'] as List)
+          .singleWhere((t) => t['name'] == 'search_web')['parameters'];
       expect(schema['additionalProperties'], isFalse);
       expect(schema['required'], ['query']);
       expect(schema['properties']['query']['type'], 'string');
-      expect(schema['properties']['query']['maxLength'], 120);
-      expect(offered(1), ['search_web']);
+      expect(schema['properties']['query']['maxLength'], isNull);
+      expect(offered(1), offered(0));
       expect(lookups, hasLength(1));
       expect(lookups.single['query'], 'public fixture');
       skipped('malformed', 'tool_input');
@@ -652,7 +650,7 @@ void main() {
     });
   }
 
-  test('a second malformed search does not dispatch, loop, or invent an answer',
+  test('a model can correct repeated argument errors and then search',
       () async {
     script.addAll([
       [
@@ -663,131 +661,93 @@ void main() {
       [
         _call('bad-again', 'search_web', {'query': private, 'bogus': true})
       ],
+      [
+        _call('recovered', 'search_web', {'query': 'q' * 600})
+      ],
     ]);
-    assistantText = fabricated;
-    final stream = await submit(network: true, question: '搜索渡口消息');
-    final reply = await reopen(stream);
-    expect(stream, isNot(contains(fabricated)));
-    expect(lookups, isEmpty);
-    expect(requests, hasLength(3));
+    final reply = await reopen(await submit(network: true, question: '搜索渡口消息'));
+    expect(lookups.single['query'], 'q' * 600);
+    expect(requests, hasLength(4));
     skipped('bad', 'tool_input');
     skipped('bad-again', 'tool_input');
-    expect(reply['content'], contains('核实'));
+    expect(reply['toolSteps'].last['status'], 'success');
+    expect(reply['content'], answer);
   });
 
-  for (final (label, question) in [
-    ('prefix', '请搜索渡口的最新消息。'),
-    ('clock', '请搜索今天渡口的最新消息。'),
-    ('budget', '请搜索渡口的最新消息。'),
-    ('weather', '请上网查明天的天气预报。'),
-    ('no lookup', '请搜索渡口的最新消息。'),
+  for (final question in [
+    '请搜索渡口的最新消息。',
+    '请上网查明天的天气预报。',
+    '别联网，只看本地的最新消息。',
+    '搜索我的聊天记录中有关渡口的最新消息。',
+    '列出你现在能使用的所有工具，并测试全部工具。',
+    'Do you have access to tools?',
   ]) {
-    test('a public search without a source cannot claim verification ($label)',
+    test('the same grants stay available without forcing a lookup ($question)',
         () async {
-      firstText = label == 'prefix';
-      assistantText = fabricated;
-      if (label != 'no lookup') {
-        script.add([
-          for (var i = 0; i < (label == 'budget' ? 13 : 1); i++)
-            _call('web-$i', 'search_web', {'query': 'public fixture'}),
-          if (label == 'clock') _call('clock', 'current_time')
-        ]);
-      }
-      final stream = await submit(
-          question: question,
-          network: label == 'budget' || label == 'no lookup');
-      expect(stream, isNot(contains(fabricated)));
-      final reply = await reopen(stream);
+      final reply = await reopen(await submit(
+          network: true, history: true, rename: true, question: question));
+      expect(
+          offered(0),
+          unorderedEquals([
+            'calculator',
+            'current_time',
+            'search_chat_metadata',
+            'manage_chats',
+            'search_web'
+          ]));
+      expect(requests, hasLength(1));
       expect(lookups, isEmpty);
-      expect(reply['content'], contains('核实'));
-      if (label == 'budget') {
-        expect(reply['toolSteps'], hasLength(13));
-        expect(reply['toolSteps'].first['code'], 'tool_budget');
-      }
-      if (label == 'clock')
-        expect(reply['toolSteps'].last['status'], 'success');
+      expect(reply['content'], answer);
+      expect(reply['toolSteps'] ?? [], isEmpty);
+      final raw = jsonEncode(requests.single);
+      expect(raw, contains('只向联网服务发送必要的公开检索词'));
+      expect(raw, contains('遵守读者指定的资料范围和不联网要求'));
+      expect(raw, contains('只依据真实回执'));
+      expect(raw, isNot(contains('discover_tools')));
     });
   }
 
-  test(
-      'a short follow-up in the same conversation cannot reuse a denied web claim',
+  test('progress in a tool step stays separate from the final answer',
       () async {
-    assistantText = fabricated;
-    script.add([
-      _call('first', 'search_web', {'query': 'public fixture'})
-    ]);
-    await reopen(await submit(question: '请查渡口的最新消息。'));
+    firstText = true;
+    script.add([_call('clock', 'current_time')]);
+    final stream = await submit(question: '是什么时间？');
+    final reply = await reopen(stream);
+    expect(stream, contains('event: toolSteps'));
+    expect(reply['content'], answer);
+    final steps = reply['toolSteps'] as List;
+    expect(steps.first, {
+      'name': 'assistant_progress',
+      'status': 'success',
+      'text': progress,
+    });
+    expect(steps.last['name'], 'current_time');
+    expect(steps, hasLength(2));
+    expect(jsonEncode(reply), isNot(contains('opaque-')));
+    final old = (await get('ai/sessions'))['sessions'].single as _Json;
+    expect(doneText(await submit(question: '继续', previous: old)), answer);
+    expect(jsonEncode(requests.last), isNot(contains(progress)));
+  });
+
+  test(
+      'short follow-ups use current grants without inferring an earlier lookup',
+      () async {
+    await reopen(await submit(network: true, question: '请联网查渡口的最新消息。'));
+    for (final text in ['再试一次，查到没有？', '重试', '不用联网。']) {
+      final old = (await get('ai/sessions'))['sessions'].single as _Json;
+      final stream = await submit(network: true, question: text, previous: old);
+      expect(doneText(stream), answer);
+      expect(offered(requests.length - 1), offered(0));
+      expect(lookups, isEmpty);
+    }
     final old = (await get('ai/sessions'))['sessions'].single as _Json;
     script.add([
-      _call('again', 'search_web', {'query': 'public fixture'})
+      _call('ungranted', 'search_web', {'query': private})
     ]);
-    final stream = await submit(question: '再试一次，查到没有？', previous: old);
-    expect(stream, contains('event: done'));
-    expect(stream, isNot(contains(fabricated)));
-    await visit('third');
-    final messages =
-        (await get('ai/sessions'))['sessions'].single['messages'] as List;
-    expect(messages, hasLength(4));
-    expect(messages.last['content'], contains('核实'));
+    expect(doneText(await submit(question: '重试', previous: old)), answer);
+    expect(offered(requests.length - 1), isNot(contains('search_web')));
     expect(lookups, isEmpty);
-    final afterRetry = (await get('ai/sessions'))['sessions'].single as _Json;
-    final again = await submit(question: '重试', previous: afterRetry);
-    expect(again, contains('event: done'));
-    expect(again, isNot(contains(fabricated)));
-    expect(doneText(again), contains('核实'));
-    expect(lookups, isEmpty);
-    // An ordinary question ends the retry chain.
-    assistantText = answer;
-    final afterSecond = (await get('ai/sessions'))['sessions'].single as _Json;
-    final changed = await submit(question: '给我解释一下分数。', previous: afterSecond);
-    expect(doneText(changed), answer);
-  });
-
-  for (final instruction in [
-    '搜索我的聊天记录中有关渡口的最新消息。',
-    '别联网，只在本书中查渡口。',
-  ]) {
-    test('retries preserve private search boundaries ($instruction)', () async {
-      await reopen(await submit(network: true, question: instruction));
-      for (final again in ['再试一次', '重试']) {
-        final old = (await get('ai/sessions'))['sessions'].single as _Json;
-        final start = requests.length;
-        script.add([
-          _call('wrong-$start', 'search_web', {'query': 'public fixture'})
-        ]);
-        final stream =
-            await submit(network: true, question: again, previous: old);
-        expect(stream, contains('event: done'));
-        expect(offered(start), isNot(contains('search_web')));
-        expect(lookups, isEmpty);
-      }
-      final old = (await get('ai/sessions'))['sessions'].single as _Json;
-      final start = requests.length;
-      script.add([
-        _call('granted', 'search_web', {'query': 'public fixture'})
-      ]);
-      final changed =
-          await submit(network: true, question: '联网搜索新发布的公开标准。', previous: old);
-      expect(changed, contains('event: done'));
-      expect(offered(start), contains('search_web'));
-      expect(lookups, hasLength(1));
-    });
-  }
-
-  test(
-      'a refused local chat search cannot redirect the reader to public search',
-      () async {
-    assistantText = '无法查看当前聊天记录。';
-    script.add([
-      _call('denied', 'search_chat_metadata', {'currentOnly': true})
-    ]);
-    final reply = await reopen(
-        await submit(network: true, question: '搜索我的聊天记录中有关渡口的最新消息。'));
-    expect(offered(0), isNot(contains('search_web')));
-    expect(offered(1), isEmpty);
-    expect(lookups, isEmpty);
-    expect(reply['content'], assistantText);
-    expect(output('denied')['instruction'], isNot(contains('search_web')));
+    expect(output('ungranted')['code'], 'tool_denied');
   });
 
   for (final hidden in [
@@ -795,16 +755,27 @@ void main() {
     '<think>PRIVATE_TOOL_ARGUMENT'
   ]) {
     test(
-        'a hidden-only continuation keeps the public calculation (${hidden.length})',
+        'private-only text keeps receipts and never creates an answer (${hidden.length})',
         () async {
       assistantText = hidden;
       script.add([
         _call('wrong', 'unprovided_action'),
         _call('ok', 'calculator', {'expression': '6*7'})
       ]);
-      final reply = await reopen(await submit(question: '用计算器计算 6*7。'));
-      expect(reply['content'], contains('42'));
-      expect(reply['toolSteps'].last['result'], 42);
+      final stream = await submit(question: '用计算器计算 6*7。');
+      expect(stream, contains('event: error'));
+      expect(stream, isNot(contains('event: done')));
+      expect(stream, isNot(contains(private)));
+      expect(requests, hasLength(2));
+      await visit('reopened');
+      final turn =
+          (await get('ai/turns?submissionId=$submission'))['turns'].single;
+      expect(turn['status'], 'failed');
+      expect(turn['error']['code'], 'model_empty');
+      expect(turn['messageId'], isNull);
+      expect(turn['session']['messages'], hasLength(1));
+      expect(turn['toolSteps'].last['result'], 42);
+      expect(jsonEncode(turn), isNot(contains(private)));
     });
   }
 
@@ -856,43 +827,29 @@ void main() {
         ['success', 'success']);
   });
 
-  test('do not search overrides a separate request, including a model attempt',
-      () async {
-    script.add([
-      _call('denied', 'search_web', {'query': private})
-    ]);
-    final reply = await reopen(
-        await submit(network: true, question: '分别搜索这两项？别联网，只看本地的最新消息。'));
-    expect(offered(0), isNot(contains('search_web')));
-    expect(lookups, isEmpty);
-    expect(reply['content'], answer);
-    skipped('denied', 'tool_denied');
-  });
-
-  test(
-      'exhausted network grant preserves the first result and never repeats the search',
+  test('a model may repeat the same lookup across rounds and within a batch',
       () async {
     script.addAll([
       [
         _call('first', 'search_web', {'query': 'public fixture'})
       ],
       [
-        _call('extra', 'search_web', {'query': private})
+        for (var i = 0; i < 13; i++)
+          _call('repeat-$i', 'search_web', {'query': 'public fixture'})
       ]
     ]);
     final steps = await ask(network: true, latest: true);
-    expect(lookups, hasLength(1));
-    expect(lookups.single['query'], 'public fixture');
-    expect(offered(1), isNot(contains('search_web')));
+    expect(lookups, hasLength(14));
+    expect(steps, hasLength(14));
+    for (final step in steps) {
+      expect(step['status'], 'success');
+      expect(step['details'].single['url'], 'https://example.org/article');
+    }
     expect(output('first')['results'].single['snippet'], 'SOURCE_MARKER');
-    skipped('extra', 'tool_limit');
-    expect(steps.map((s) => s['status']), ['success', 'skipped']);
-    expect(steps.last['code'], 'tool_limit');
+    expect(output('repeat-12')['results'].single['snippet'], 'SOURCE_MARKER');
   });
 
-  test(
-      'a second clock call in the same response does not cancel authorized siblings',
-      () async {
+  test('repeated independent clock calls and arithmetic all execute', () async {
     script.add([
       _call('clock', 'current_time'),
       _call('extra', 'current_time'),
@@ -900,12 +857,8 @@ void main() {
     ]);
     final steps = await ask();
     expect(output('clock')['utcIso'], isNotEmpty);
-    skipped('extra', 'tool_limit');
+    expect(output('extra')['utcIso'], isNotEmpty);
     expect(num.parse(output('calc')['result'].toString()), 42);
-    expect(steps.map((s) => s['status']), ['success', 'skipped', 'success']);
-    expect(
-        steps.where((step) =>
-            step['name'] == 'current_time' && step['status'] == 'success'),
-        hasLength(1));
+    expect(steps.map((s) => s['status']), ['success', 'success', 'success']);
   });
 }

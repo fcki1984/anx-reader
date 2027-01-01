@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { libraryStorageKey } from '../api/client';
 import { cloudState, resetCloudState } from '../api/cloudState';
 import { ReadingTools } from '../components/ReadingTools';
+import { OtherBookTools } from '../components/OtherBookTools';
+import { conversationTools } from '../api/conversationTools';
+import type { CloudBook } from '../api/types';
 import {
   ToolDefaults,
   ThoughtTools,
@@ -119,6 +122,41 @@ it('groups every default exactly once, keeps web opt-in and stores paired choice
   expect(input('读取指定章节或页').disabled).toBe(true);
   expect(input('标签列表').disabled).toBe(true);
   expect(input('调整标签').checked).toBe(false);
+});
+
+it('allows more than eight additional books and still excludes the current, deleted and unavailable editions', () => {
+  const books = Array.from({ length: 15 }, (_, i) => ({
+    bookKey: String(i), fileSha256: 'edition-' + i, title: '书 ' + i,
+    isDeleted: i === 1, hasFile: i !== 2,
+  } as CloudBook));
+  client.setQueryData(['books', 'lookup'], { books });
+  const change = vi.fn();
+  Object.assign(HTMLDialogElement.prototype, { showModal: vi.fn(), close: vi.fn() });
+  try {
+    act(() => root.render(
+      <QueryClientProvider client={client}>
+        <OtherBookTools current="0" library={false} selected={[]} change={change} close={() => {}} />
+      </QueryClientProvider>
+    ));
+    const choices = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+    expect(choices).toHaveLength(13);
+    expect(choices[0].disabled).toBe(true);
+    for (const choice of choices.slice(1)) {
+      expect(choice.disabled).toBe(false);
+      act(() => choice.click());
+    }
+    expect(el.textContent).not.toContain('最多另选');
+    act(() => [...el.querySelectorAll('button')].find(b => b.textContent === '确认 · 12')!.click());
+    const result = conversationTools({ otherBooks: change.mock.calls[0][0], searchNotes: true }, undefined, { bookKey: '0' });
+    expect(result).toMatchObject({
+      searchNotes: true, searchBook: false,
+      otherBooks: books.slice(3).map(({ bookKey, fileSha256 }) => ({ bookKey, fileSha256 })),
+    });
+  } finally {
+    act(() => root.render(null));
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
 });
 
 it('preserves independent access to every read and proposal in the conversation menu', () => {

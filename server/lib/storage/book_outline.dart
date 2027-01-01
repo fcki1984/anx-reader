@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:xml/xml.dart';
 
 import 'pdf_tools.dart';
@@ -26,8 +24,6 @@ class BookOutline {
     final parents = <int, int>{};
     final nodes = <int, Map<String, dynamic>>{};
     final prefix = pages == null ? '' : 'pdf_toc_';
-    // Cap the serialized tree even when every title contains escaped text.
-    var remaining = 24000;
     for (var i = 0; i < entries.length && i < offset + limit; i++) {
       final item = entries[i];
       final parent = parents[item.level - 1];
@@ -38,13 +34,11 @@ class BookOutline {
         'id': '$prefix$i',
         if (parent != null) 'parentId': '$prefix$parent',
         'level': item.level,
-        'title': _title(item.title),
+        'title': item.title,
         'href': item.href,
         'formattedPercentage': '${(item.fraction * 100).toStringAsFixed(2)}%',
         'children': children,
       };
-      remaining -= utf8.encode(jsonEncode(node)).length + 1;
-      if (remaining < 0) break;
       nodes[i] = node;
       final ancestor = nodes[parent];
       if (ancestor == null) {
@@ -78,7 +72,7 @@ class BookOutline {
     final title = current?.title.trim() ?? '';
     return {
       'href': current?.href ?? cfi,
-      'title': title.isEmpty ? 'Page $page' : _title(title),
+      'title': title.isEmpty ? 'Page $page' : title,
       'percentage': page / pages!,
     };
   }
@@ -101,7 +95,7 @@ class BookOutline {
           // Preserve embedded separators where the title has visible text.
           final title = child.innerText;
           items.add(OutlineEntry(
-            title.replaceAll('\u200b', '').trim().isEmpty ? '' : _title(title),
+            title.replaceAll('\u200b', '').trim().isEmpty ? '' : title,
             page == null ? '' : 'epubcfi(/6/${page * 2})',
             depth,
             page == null ? 0 : (page - 1) / pages,
@@ -114,9 +108,4 @@ class BookOutline {
     if (xml != null) visit(XmlDocument.parse(xml).rootElement, 0);
     return BookOutline(items, pages: pages);
   }
-}
-
-String _title(String text) {
-  if (text.length <= 180) return text;
-  return text.substring(0, text.codeUnitAt(180) & 0xfc00 == 0xdc00 ? 179 : 180);
 }

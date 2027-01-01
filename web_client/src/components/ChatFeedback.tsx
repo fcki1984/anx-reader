@@ -51,9 +51,9 @@ export function ChatFeedback({
       role={loading ? 'status' : 'alert'}
       className="mx-auto mb-2 max-h-36 w-full max-w-3xl shrink-0 overflow-auto rounded-xl border border-[var(--anx-outline-variant)] px-3 py-1.5 text-sm [overflow-wrap:anywhere]"
     >
+      <ToolSteps steps={steps} />
       {issue && <p>{issue}</p>}
       {error && error !== issue && <p>{error}</p>}
-      <ToolSteps steps={steps} />
       {!loading && settings && (
         <div className="flex flex-wrap items-center gap-x-4 text-[var(--anx-primary)] [&>*]:inline-flex [&>*]:min-h-9 [&>*]:items-center">
           {web && (

@@ -16,16 +16,19 @@ import 'model_frames.dart';
 
 Future<String> _run(String protocol, Map<String, ReaderTool> tools,
     List<List<Json>> frames, List<Json> requests, List<List<Json>> receipts,
-    {bool latest = false,
+    {bool chatTurn = true,
     List<({String name, Json args})> replay = const [],
     void Function(String, Json, AiFailure)? onFailure,
+    void Function(String, Json)? onRecovered,
     bool Function()? allowed,
     Future<void>? abort}) async {
   final answer = StringBuffer();
   final client = MockClient((req) async {
     requests.add(jsonDecode(utf8.decode(req.bodyBytes)));
-    return http.Response(jsonEncode(modelFrame(protocol, frames.removeAt(0))), 200);
+    return http.Response(
+        jsonEncode(modelFrame(protocol, frames.removeAt(0))), 200);
   });
+  addTearDown(client.close);
   await streamModel(client,
       provider: {
         'protocol': protocol,
@@ -39,11 +42,12 @@ Future<String> _run(String protocol, Map<String, ReaderTool> tools,
       tools: tools,
       onDelta: answer.write,
       onToolSteps: receipts.add,
-      webEvidenceRequired: latest,
+      chatTurn: chatTurn,
       replayQueries: replay,
       allowed: allowed,
       abort: abort,
-      onQueryFailure: onFailure);
+      onQueryFailure: onFailure,
+      onQueryRecovered: onRecovered);
   return answer.toString();
 }
 
@@ -78,21 +82,22 @@ void main() {
         () async {
       final requests = <Json>[], receipts = <List<Json>>[];
       final failed = <({String name, Json args})>[];
+      final recovered = <({String name, Json args})>[];
       final invocations = <int>[];
       final tools = {
         'search_notes': ReaderTool.structured('search', {}, (args) async {
           final page = args['offset'] as int;
           invocations.add(page);
-          if (page == 5 && invocations.length == 2) {
+          if (page == 5) {
             (args['filters'] as List).clear();
-            throw AiFailure('agent_429');
+            if (invocations.length == 2) throw AiFailure('agent_429');
           }
           return {
             'notes': [
               {'excerpt': page == 5 ? 'fresh evidence' : 'old evidence'}
             ]
           };
-        }, maxUses: 2),
+        }),
         'create_book_note': ReaderTool.structured(
             'must never run', {}, (_) async => fail('write')),
       };
@@ -128,10 +133,15 @@ void main() {
       requests.clear();
       receipts.clear();
       final answer = await _run(protocol, tools, [[]], requests, receipts,
-          replay: failed, onFailure: record);
+          replay: failed,
+          onFailure: record,
+          onRecovered: (name, args) => recovered.add((name: name, args: args)));
       expect(answer, 'done');
       expect(invocations, [0, 5, 5]);
       expect(failed, hasLength(1));
+      expect(failed.single.args, arguments);
+      expect(recovered.single.name, 'search_notes');
+      expect(recovered.single.args, arguments);
       expect(receipts.first.single['status'], 'pending');
       expect(receipts.last.single['status'], 'success');
       final summary = requests.single;
@@ -150,7 +160,7 @@ void main() {
               matches(RegExp('old evidence|synthetic-term|create_book_note'))));
     });
     test(
-        '$protocol rejects out-of-scope skills before dispatch but recovers from malformed field values',
+        '$protocol distinguishes denied skill targets from malformed fields and runs the clock',
         () async {
       final requests = <Json>[], receipts = <List<Json>>[];
       var skills = 0, clocks = 0;
@@ -171,30 +181,29 @@ void main() {
               'arguments': jsonEncode({'skill': skill})
             },
           ];
-      await expectLater(
-          _run(protocol, tools, [frame('terms'), []], requests, receipts),
-          throwsA(
-              isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
-      expect(skills, 0);
-      expect(clocks, 0);
-      expect(requests, hasLength(1));
-      expect(receipts, hasLength(1));
-      expect(receipts.single.map((s) => s['status']), ['skipped', 'skipped']);
-      expect(receipts.single.map((s) => s['code']), everyElement('tool_scope'));
-      expect(jsonEncode([receipts, requests]),
-          isNot(matches(RegExp('PRIVATE|terms'))));
-      requests.clear();
-      receipts.clear();
-      final reply =
-          await _run(protocol, tools, [frame(42), []], requests, receipts);
-      expect(reply, 'done');
-      expect(skills, 0);
-      expect(clocks, 1);
-      expect(requests, hasLength(2));
-      expect(jsonEncode(requests.last), contains('tool_input'));
-      expect(jsonEncode(requests.last), contains('date-fixture'));
-      expect(jsonEncode([receipts, requests]), isNot(contains('PRIVATE')));
-      expect(receipts.last.map((s) => s['status']), ['success', 'failed']);
+      for (final (skill, code) in [
+        ('terms', 'tool_scope'),
+        (42, 'tool_input')
+      ]) {
+        requests.clear();
+        receipts.clear();
+        final before = clocks;
+        final reply = await _run(
+            protocol, tools, [frame(skill), []], requests, receipts,
+            onFailure: (_, __, ___) =>
+                fail('no refused skill may be replayed'));
+        expect(reply, 'done');
+        expect(skills, 0);
+        expect(clocks, before + 1);
+        expect(requests, hasLength(2));
+        expect(requests.last['tools'], requests.first['tools']);
+        expect(jsonEncode(requests.last), contains(code));
+        expect(jsonEncode(requests.last), contains('date-fixture'));
+        expect(jsonEncode([receipts, requests]), isNot(contains('PRIVATE')));
+        expect(jsonEncode(receipts), isNot(contains('terms')));
+        expect(receipts.last.map((s) => s['status']), ['success', 'skipped']);
+        expect(receipts.last.last['code'], code);
+      }
     });
     test(
         '$protocol preserves success, error and independent later result with paired IDs',
@@ -246,46 +255,130 @@ void main() {
       if (protocol == 'anthropic') expect(output[1]['is_error'], isTrue);
     });
     test(
-        '$protocol rejects a batch above the remaining budget then asks for a tool-free summary',
+        '$protocol parallel reads may finish in reverse while receipts stay in request order',
         () async {
       final requests = <Json>[], receipts = <List<Json>>[];
-      int actual = 0;
-      final text = await _run(
+      final finished = <String>[];
+      final second = Completer<void>();
+      final reply = await _run(
           protocol,
           {
-            'calculator': ReaderTool.structured(
-                'calc', {}, (_) async => {'result': ++actual},
-                maxUses: 14),
+            'current_time': ReaderTool.structured('clock', {}, (_) async {
+              await second.future.timeout(const Duration(seconds: 2));
+              finished.add('first');
+              return {'utcIso': 'first-time'};
+            }),
+            'search_web': ReaderTool.structured('web', {}, (_) async {
+              finished.add('second');
+              second.complete();
+              throw AiFailure('search_429');
+            }),
           },
           [
-            [for (var i = 0; i < 11; i++) toolCall('n$i', 'calculator')],
-            [toolCall('over1', 'calculator'), toolCall('over2', 'calculator')],
+            [
+              toolCall('first', 'current_time'),
+              toolCall('second', 'search_web')
+            ],
             []
           ],
           requests,
           receipts);
-      expect(text, 'done');
-      expect(actual, 11);
-      expect(requests, hasLength(3));
-      expect(jsonEncode(requests[1]), contains('remainingToolCalls'));
-      expect(requests.last.containsKey('tools'), false);
-      expect(jsonEncode(requests.last), isNot(contains('over1')));
-      expect(jsonEncode(requests.last), contains('n10'));
-      expect(jsonEncode(requests.last), contains('未完成项'));
-      expect(receipts.last.skip(11).map((s) => s['code']),
-          ['tool_budget', 'tool_budget']);
+      expect(reply, 'done');
+      expect(finished, ['second', 'first']);
+      expect(
+          receipts.last.map((r) => r['name']), ['current_time', 'search_web']);
+      expect(receipts.last.map((r) => r['status']), ['success', 'failed']);
+      expect(receipts.last.last['code'], 'search_429');
+      expect(receipts.first.first['status'], 'pending');
+      for (final snapshot in receipts) {
+        expect(snapshot.map((r) => r['name']),
+            ['current_time', 'search_web'].take(snapshot.length));
+      }
+      final data = jsonEncode(requests.last);
+      expect(data.indexOf('first-time'), greaterThanOrEqualTo(0));
+      expect(
+          data.indexOf('search_429'), greaterThan(data.indexOf('first-time')));
     });
   }
 
-  test('replay preflights every grant, object and limit before dispatch',
+  test(
+      'the 1024-round guard counts exchanges and allows exactly one tool-free finish',
       () async {
+    expect(maxToolIterations, 1024);
+    var requests = 0, executions = 0;
+    final client = MockClient((req) async {
+      final round = ++requests;
+      // Do not retain the growing 1,024-request history in the fixture.
+      if (round == 1 || round >= maxToolIterations) {
+        final body = jsonDecode(utf8.decode(req.bodyBytes));
+        if (round <= maxToolIterations) {
+          expect(body['tools'], isNotEmpty);
+        } else {
+          expect(round, maxToolIterations + 1);
+          expect(body['tools'], isNull);
+          final List history = body['input'];
+          final outputs =
+              history.where((item) => item['type'] == 'function_call_output');
+          expect(outputs.map((item) => item['call_id']), [
+            'extra',
+            for (var i = 1; i <= maxToolIterations; i++) 'round-$i'
+          ]);
+        }
+      }
+      return http.Response(
+          jsonEncode(modelFrame('responses', [
+            if (round == 1) toolCall('extra', 'calculator'),
+            toolCall('round-$round', 'calculator'),
+          ])),
+          200);
+    });
+    addTearDown(client.close);
+    await expectLater(
+      streamModel(
+        client,
+        provider: {
+          'protocol': 'responses',
+          'model': 'test',
+          'baseUrl': 'http://localhost',
+        },
+        systemPrompt: '',
+        messages: const [
+          {'role': 'user', 'content': 'question'}
+        ],
+        chatTurn: true,
+        tools: {
+          'calculator': ReaderTool.structured(
+              'calc', {}, (_) async => {'result': ++executions})
+        },
+        onDelta: (_) => fail('the provider never sent reply text'),
+      ),
+      throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_summary')),
+    );
+    expect(requests, maxToolIterations + 1);
+    expect(executions, maxToolIterations + 1);
+  });
+
+  test('single-field tools preserve long queries and reject empty inputs',
+      () async {
+    final values = <String>[];
+    final search = ReaderTool('search', 'query', (value) async {
+      values.add(value);
+      return {};
+    });
+    final longQuery = '长' * 4096;
+    expect(search.schema['properties']['query'], isNot(contains('maxLength')));
+    await search.invoke({'query': longQuery});
+    await expectLater(search.invoke({'query': '  '}), throwsFormatException);
+    expect(values, [longQuery]);
+  });
+
+  test('replay preflights every grant and object before dispatch', () async {
     final requests = <Json>[], receipts = <List<Json>>[];
     var called = 0;
     final tools = {
       for (final name in [
         'calculator',
         'search_book',
-        'discover_tools',
         'create_book_note',
         'render_visualization'
       ])
@@ -296,8 +389,6 @@ void main() {
     };
     final clock = (name: 'calculator', args: <String, dynamic>{});
     for (final (list, code) in [
-      ([clock, clock], 'tool_denied'),
-      (List.filled(13, clock), 'tool_budget'),
       (
         [
           clock,
@@ -307,7 +398,6 @@ void main() {
       ),
       for (final name in [
         'search_web',
-        'discover_tools',
         'create_book_note',
         'render_visualization'
       ])
@@ -323,6 +413,35 @@ void main() {
     expect(called, 0);
     expect(receipts, isEmpty);
     expect(requests, isEmpty);
+  });
+
+  test(
+      'manual replay preserves all authorized calls even above the former limit',
+      () async {
+    final requests = <Json>[], receipts = <List<Json>>[];
+    final invoked = <int>[];
+    final pages = [for (var i = 0; i < 13; i++) i, 0];
+    final answer = await _run(
+        'responses',
+        {
+          'search_notes': ReaderTool.structured('notes', {}, (args) async {
+            final page = args['offset'] as int;
+            invoked.add(page);
+            return {'offset': page, 'notes': []};
+          })
+        },
+        [[]],
+        requests,
+        receipts,
+        replay: [
+          for (final page in pages)
+            (name: 'search_notes', args: <String, dynamic>{'offset': page}),
+        ]);
+    expect(answer, 'done');
+    expect(invoked, pages);
+    expect(receipts.last.map((s) => s['offset']), pages);
+    expect(receipts.last.map((s) => s['status']), everyElement('success'));
+    expect(requests.single['tools'], isNull);
   });
 
   test(
@@ -367,7 +486,7 @@ void main() {
         count++;
         permitted = false;
         return {'result': 42, 'expression': '6*7'};
-      }, maxUses: 2)
+      })
     };
     final list =
         List.filled(2, (name: 'calculator', args: <String, dynamic>{}));
@@ -415,6 +534,7 @@ void main() {
           'maxTokens': 256
         },
         messages: original,
+        chatTurn: true,
         systemPrompt: '',
         onDelta: (_) {},
         tools: {
@@ -441,7 +561,7 @@ void main() {
   });
 
   test(
-      'an unsuccessful replay remains retryable and latest news is never synthesized',
+      'an unsuccessful replay remains retryable and reports its original service failure',
       () async {
     final requests = <Json>[], receipts = <List<Json>>[];
     final failures = <String>[];
@@ -451,21 +571,60 @@ void main() {
     };
     await expectLater(
         _run('responses', tools, [], requests, receipts,
-            latest: true,
             replay: [
               (name: 'search_web', args: <String, dynamic>{'query': 'original'})
             ],
             onFailure: (name, args, e) =>
                 failures.add('$name/${args["query"]}/${e.code}')),
-        throwsA(isA<AiFailure>()
-            .having((e) => e.message, 'message', contains('没查到可核实'))));
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'search_429')));
     expect(failures, ['search_web/original/search_429']);
     expect(requests, isEmpty);
     expect(receipts.last.single['status'], 'failed');
     expect(jsonEncode(receipts), isNot(contains('original')));
   });
 
-  test('a successful independent calculation never implies web evidence',
+  test(
+      'partial manual replay summarizes fresh evidence and retains only failed queries for retry',
+      () async {
+    final requests = <Json>[], receipts = <List<Json>>[];
+    final retry = <String>[];
+    final seen = <String>[];
+    final answer = await _run(
+        'responses',
+        {
+          'search_web': ReaderTool('web', 'query', (query) async {
+            seen.add(query);
+            if (query == 'failed') throw AiFailure('search_429');
+            return {
+              'results': [
+                {'title': 'fresh evidence'}
+              ]
+            };
+          }),
+          'calculator': ReaderTool.structured(
+              'not selected', {}, (_) async => fail('unrequested calculation')),
+        },
+        [[]],
+        requests,
+        receipts,
+        replay: [
+          for (final query in ['failed', 'ok'])
+            (name: 'search_web', args: <String, dynamic>{'query': query})
+        ],
+        onFailure: (name, args, e) =>
+            retry.add('$name/${args["query"]}/${e.code}'));
+    expect(answer, 'done');
+    expect(seen, ['failed', 'ok']);
+    expect(retry, ['search_web/failed/search_429']);
+    expect(receipts.last.map((r) => r['status']), ['failed', 'success']);
+    final summary = requests.single;
+    expect(summary['tools'], isNull);
+    expect(jsonEncode(summary['input']), contains('fresh evidence'));
+    expect(jsonEncode(summary['input']), contains('search_429'));
+  });
+
+  test(
+      'a failed search and successful calculation both reach the model without prefixed text',
       () async {
     final requests = <Json>[], receipts = <List<Json>>[];
     final text = await _run(
@@ -481,10 +640,9 @@ void main() {
           [],
         ],
         requests,
-        receipts,
-        latest: true);
-    expect(text, startsWith('本次没查到可核实的最新消息'));
-    expect(text, endsWith('done'));
+        receipts);
+    expect(text, 'done');
+    expect(jsonEncode(requests.last), contains('search_429'));
     expect(jsonEncode(requests.last), contains('42'));
     expect(receipts.last.map((r) => r['status']), ['failed', 'success']);
   });
@@ -499,8 +657,7 @@ void main() {
             'responses',
             {
               'calculator': ReaderTool.structured(
-                  'fixture', {}, (_) async => {'result': ++count},
-                  maxUses: 3),
+                  'fixture', {}, (_) async => {'result': ++count}),
             },
             [
               [toolCall('again', 'calculator')]
@@ -514,80 +671,183 @@ void main() {
     expect(requests.single['tools'], isNull);
   });
 
-  test('never dispatch malformed or replayed batches or unadvertised tools',
+  test(
+      'missing or duplicate identities reject a complete batch before dispatch',
       () async {
-    for (final (second, code) in [
-      (toolCall('one', 'calculator'), 'tool_id'),
-      (toolCall('two', 'unknown'), 'tool_denied'),
-      (
-        {...toolCall('two', 'calculator'), 'arguments': 'invalid PRIVATE'},
-        'tool_arguments'
-      ),
-      ({...toolCall('two', 'calculator')}..remove('call_id'), 'tool_id')
+    for (final second in [
+      toolCall('one', 'calculator'),
+      {...toolCall('two', 'calculator')}..remove('call_id')
     ]) {
       var invoked = false;
+      final requests = <Json>[], receipts = <List<Json>>[];
       await expectLater(
-          _run('responses', {
-            'calculator': ReaderTool.structured('calc', {}, (_) async {
-              invoked = true;
-              return {};
-            }, maxUses: 3)
-          }, [
-            [toolCall('one', 'calculator'), second]
-          ], [], []),
-          throwsA(isA<AiFailure>().having((e) => e.code, 'code', code)));
+          _run(
+              'responses',
+              {
+                'calculator': ReaderTool.structured('calc', {}, (_) async {
+                  invoked = true;
+                  return {};
+                })
+              },
+              [
+                [toolCall('one', 'calculator'), second]
+              ],
+              requests,
+              receipts),
+          throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_id')));
       expect(invoked, isFalse);
+      expect(requests, hasLength(1));
+      expect(receipts, isEmpty);
     }
   });
 
-  test('a skipped dependent read never becomes a failed replay item', () async {
+  test('a prior call ID cannot be replayed under a new batch or another name',
+      () async {
+    final requests = <Json>[], receipts = <List<Json>>[];
+    var called = 0;
+    await expectLater(
+        _run(
+            'responses',
+            {
+              'calculator': ReaderTool.structured('calc', {}, (_) async {
+                called++;
+                return {'result': 42};
+              })
+            },
+            [
+              [toolCall('seen', 'calculator')],
+              [toolCall('fresh', 'calculator'), toolCall('seen', 'unknown')],
+            ],
+            requests,
+            receipts),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_id')));
+    expect(called, 1);
+    expect(requests, hasLength(2));
+    expect(receipts.last.single['status'], 'success');
+  });
+
+  test('a utility request cannot use chat recovery for an unadvertised tool',
+      () async {
+    final requests = <Json>[], receipts = <List<Json>>[];
+    var invoked = false;
+    await expectLater(
+      _run(
+          'responses',
+          {
+            'calculator': ReaderTool.structured('calc', {}, (_) async {
+              invoked = true;
+              return {};
+            })
+          },
+          [
+            [toolCall('first', 'calculator'), toolCall('other', 'unknown')]
+          ],
+          requests,
+          receipts,
+          chatTurn: false),
+      throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_denied')),
+    );
+    expect(invoked, isFalse);
+    expect(requests, hasLength(1));
+    expect(receipts, isEmpty);
+  });
+
+  test('a failed table of contents does not preempt an authorized chapter read',
+      () async {
     final failed = <String>[];
     final receipts = <List<Json>>[];
+    final requests = <Json>[];
+    final reads = <String>[];
     final tools = {
       'current_book_toc': ReaderTool.structured(
           'toc', {}, (_) async => throw AiFailure('tool_failed')),
-      'read_chapter': ReaderTool.structured(
-          'read',
-          {
-            'properties': {
-              'href': {'type': 'string'}
-            }
-          },
-          (_) async => fail('dependent read must be skipped')),
+      'read_chapter': ReaderTool.structured('read', {
+        'properties': {
+          'href': {'type': 'string'}
+        }
+      }, (args) async {
+        reads.add(args['href']);
+        return {'content': 'known chapter'};
+      }),
     };
     final batch = [
       toolCall('one', 'current_book_toc'),
-      {...toolCall('two', 'read_chapter'), 'arguments': '{"href":"guess"}'}
+      {
+        ...toolCall('two', 'read_chapter'),
+        'arguments': '{"href":"known.xhtml"}'
+      }
     ];
-    await _run('responses', tools, [batch, []], [], receipts,
+    await _run('responses', tools, [batch, []], requests, receipts,
         onFailure: (name, args, error) => failed.add(name));
     expect(failed, ['current_book_toc']);
-    expect(receipts.last.last['status'], 'skipped');
-    expect(receipts.last.last['code'], 'tool_dependency');
+    expect(reads, ['known.xhtml']);
+    expect(receipts.last.map((s) => s['status']), ['failed', 'success']);
+    expect(jsonEncode(requests.last), contains('known chapter'));
   });
 
-  test('dependent proposal skipped, no re-execution after edition conflict',
+  test(
+      'an authorized proposal may follow a failed lookup, but an edition conflict stops it',
       () async {
-    var drafted = false;
+    var drafts = 0;
     final receipts = <List<Json>>[];
     final tools = {
       'query_tags': ReaderTool.structured(
           'tag', {}, (_) async => throw const FormatException('PRIVATE')),
       'apply_book_tags': ReaderTool.structured('proposal', {}, (_) async {
-        drafted = true;
-        return {};
+        drafts++;
+        return {'requiresConfirmation': true};
       }),
     };
-    final batch = [toolCall('a', 'query_tags'), toolCall('b', 'apply_book_tags')];
-    await _run('responses', tools, [batch, []], [], receipts);
-    expect(receipts.last.last['status'], 'skipped');
-    expect(receipts.last.last['code'], 'tool_dependency');
-    expect(drafted, isFalse);
+    final batch = [
+      toolCall('a', 'query_tags'),
+      toolCall('b', 'apply_book_tags')
+    ];
+    final requests = <Json>[];
+    await _run('responses', tools, [batch, []], requests, receipts);
+    expect(receipts.last.map((s) => s['status']), ['failed', 'success']);
+    expect(receipts.last.first['code'], 'tool_input');
+    expect(receipts.last.last['requiresConfirmation'], isTrue);
+    expect(jsonEncode([requests, receipts]), isNot(contains('PRIVATE')));
+    expect(drafts, 1);
     tools['query_tags'] = ReaderTool.structured(
         'tag', {}, (_) async => throw const ConversationConflict());
     await expectLater(_run('responses', tools, [batch], [], []),
         throwsA(isA<ConversationConflict>()));
-    expect(drafted, isFalse);
+    expect(drafts, 1);
+  });
+
+  test('drafts and visualizations still execute sequentially in model order',
+      () async {
+    final trace = <String>[];
+    final requests = <Json>[], receipts = <List<Json>>[];
+    ReaderTool action(String name) =>
+        ReaderTool.structured(name, {}, (_) async {
+          trace.add('$name-start');
+          await Future<void>.delayed(Duration.zero);
+          trace.add('$name-end');
+          return name == 'draft'
+              ? {'requiresConfirmation': true}
+              : {'accepted': true, 'viewIndex': 0};
+        });
+    final answer = await _run(
+        'responses',
+        {
+          'create_book_note': action('draft'),
+          'render_visualization': action('view')
+        },
+        [
+          [
+            toolCall('one', 'create_book_note'),
+            toolCall('two', 'render_visualization')
+          ],
+          []
+        ],
+        requests,
+        receipts);
+    expect(answer, 'done');
+    expect(trace, ['draft-start', 'draft-end', 'view-start', 'view-end']);
+    expect(receipts.last.first['requiresConfirmation'], isTrue);
+    expect(receipts.last.last['viewIndex'], 0);
   });
 
   test('main and delegated failures have distinct safe diagnostics', () async {
@@ -620,25 +880,30 @@ void main() {
     }
   });
 
-  test('latest news cannot be invented after its only search failed', () async {
-    final requests = <Json>[];
-    await expectLater(
-        _run(
-            'responses',
-            {
-              'search_web': ReaderTool.structured(
-                  'web', {}, (_) async => throw AiFailure('search_429'))
-            },
-            [
-              [toolCall('a', 'search_web')],
-              []
-            ],
-            requests,
-            [],
-            latest: true),
-        throwsA(isA<AiFailure>()
-            .having((e) => e.message, 'message', contains('没查到可核实'))));
-    expect(requests, hasLength(1));
+  test(
+      'a failed search alone returns a paired failure and preserves the model answer',
+      () async {
+    final requests = <Json>[], receipts = <List<Json>>[];
+    final answer = await _run(
+        'responses',
+        {
+          'search_web': ReaderTool.structured(
+              'web', {}, (_) async => throw AiFailure('search_429'))
+        },
+        [
+          [toolCall('a', 'search_web')],
+          []
+        ],
+        requests,
+        receipts);
+    expect(answer, 'done');
+    expect(requests, hasLength(2));
+    expect(receipts.last.single['status'], 'failed');
+    expect(receipts.last.single['code'], 'search_429');
+    expect(requests.last['tools'], requests.first['tools']);
+    final result = requests.last['input'].last;
+    expect(result['call_id'], 'a');
+    expect(jsonDecode(result['output']), containsPair('code', 'search_429'));
   });
 
   test('only whitelisted diagnostics survive reopening a stored failure', () {
@@ -662,7 +927,8 @@ void main() {
     expect(jsonEncode(steps), isNot(contains('PRIVATE')));
   });
 
-  test('Tavily resolves only bare origins and sends once, with no redirects', () async {
+  test('Tavily resolves only bare origins and sends once, with no redirects',
+      () async {
     for (final (base, path) in [
       ('https://gateway.invalid', '/search'),
       ('https://gateway.invalid/', '/search'),
@@ -681,7 +947,8 @@ void main() {
         return http.Response('{"results":[]}', 200);
       });
       await webLookup(client, {'baseUrl': base, 'apiKey': 'TEST'}, 'EPUB',
-          Completer<void>().future, count: 1);
+          Completer<void>().future,
+          count: 1);
       expect(requests, 1);
     }
     for (final suffix in ['?x=y', '#hash', '/bad path', r'\bad']) {

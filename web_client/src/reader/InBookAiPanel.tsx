@@ -1,6 +1,6 @@
 import { sendTurn, turnAnswerId, turnFocusId } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
-import { useChatTurns, type ReplyFailure } from '../components/BackgroundReply';
+import { useChatTurns, useSessionTurns, type ReplyFailure } from '../components/BackgroundReply';
 import { usedEdition } from '../api/personalMemory';
 import { notify } from '../components/Notifications';
 import { ChatMore } from '../components/ChatMenu';
@@ -32,14 +32,15 @@ import {
 } from '../components/ConversationDetails';
 import { ChatFeedback } from '../components/ChatFeedback';
 import { ChatBubble } from '../components/ChatBubble';
-import { ReadingTools, conversationTools } from '../components/ReadingTools';
+import { ReadingTools, conversationTools, turnSearch } from '../components/ReadingTools';
 import { UsedMemories } from '../components/PersonalMemory';
 import { useSessionRole } from '../components/SessionRole';
 import { useToolPermissions } from '../components/ToolPermissions';
 import { CitationPreview } from '../components/CitationPreview';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
-import { draftBranch, imageModelIssue, useChatParts } from '../api/chatDraftParts';
-import { confirmPdfOriginal } from '../api/pdfOriginal';
+import { imageModelIssue, useConversationParts } from '../api/chatDraftParts';
+import { usePdfOriginal } from '../api/pdfOriginal';
+import { useChatRecovery } from '../api/useChatRecovery';
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookmarkPlus, MessagesSquare, Sparkles, X } from 'lucide-react';
@@ -221,7 +222,8 @@ function BookConversation({
     if (openSession.current === before.id && revision.current === before.revision) setReady(false);
   });
   const roleId = role.id;
-  const parts = useChatParts(composer.slot, draftBranch(messages, tip), fileSha256);
+  const sessionTurns = useSessionTurns(current);
+  const parts = useConversationParts(composer.slot, bookKey, fileSha256, reset, messages, tip, sessionTurns.turns);
   const quote = parts.value.quote?.text;
   useEffect(() => {
     if (!ready) return;
@@ -250,13 +252,15 @@ function BookConversation({
       content: streamText || (streamSteps?.length ? '' : requestId ? '正在生成回复…' : '正在发送…'),
     },
     refresh,
+    sessionTurns.turns,
   );
   const followed = useRef<AiTurn | undefined>(undefined);
   const targetId = focusTurn && (turnAnswerId(focusTurn) || focusTurn.questionId);
   const onTarget = !focusTurn || followed.current === focusTurn ||
     (sessionId === focusTurn.sessionId && path.some(m => m.id === targetId));
-  const background = useChatTurns(current, path, streaming, !managing && onTarget,
-    history.isFetchedAfterMount && history.isSuccess && !history.isFetching && !view.waiting);
+  const background = useChatTurns(sessionTurns, path, streaming, !managing && onTarget,
+    history.isFetchedAfterMount && history.isSuccess && !history.isFetching && !view.waiting,
+    view.pendingSubmission);
   const displayedMessages = background.recovered ?? view.rows;
   // A finished stream keeps its temporary row while the saved transcript is read.
   const scroll = useChatScroll(
@@ -269,6 +273,14 @@ function BookConversation({
   const imageScope = JSON.stringify([refs.scope, fileSha256]);
   const attachment = useChatImage(imageScope, parts);
   const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null), ready ? bookKey : null);
+  const pdf = usePdfOriginal(parts.draftScope, {
+    book: { title: bookTitle, format, fileSha256 }, currentCfi, allowCopy: !!capturePage,
+    grants: options.grants, model: chatModel, config: modelConfig.data,
+  });
+  const { recordDispatch, recoveredAnswer } = useChatRecovery(
+    parts, draft, pdf, permissions, sessionTurns, chatModel.request.chatTarget,
+    ready && !current?.readOnly && modelConfig.isSuccess,
+  );
   const scope = chatModel.scope || current?.scope || defaultScope;
   const range = { bookKey, scope };
   const scopeIssue = !['current_chapter', 'whole_book', 'notes'].includes(scope);
@@ -312,6 +324,8 @@ function BookConversation({
       const leaf = target.leaves?.find(i => visibleMessages(target.messages, i).some(m => m.id === branch));
       if (leaf !== undefined && leaf !== tip) {
         setErrorMsg(null);
+        clearTemporary();
+        setOptions({});
         setTip(leaf);
         return;
       }
@@ -364,7 +378,8 @@ function BookConversation({
         : conversationChange(messages, latest.messages);
     const previousPath = visibleMessages(messages, tip);
     const nextPath = visibleMessages(latest.messages, latest.activeTip);
-    const completed = current?.replying && !latest.replying && previousPath.at(-1)?.role === 'user' &&
+    const completed = (!!recoveredAnswer && recoveredAnswer === nextPath.at(-1)?.id) ||
+      current?.replying && !latest.replying && previousPath.at(-1)?.role === 'user' &&
       nextPath.at(-1)?.role === 'assistant' && nextPath.length === previousPath.length + 1 &&
       previousPath.every((m, i) => m.id === nextPath[i]?.id);
     if (completed) setTip(latest.activeTip);
@@ -414,7 +429,7 @@ function BookConversation({
       review ||
       role.blocked ||
       !!chatModel.issue ||
-      scopeIssue ||
+      (scopeIssue && !resend?.retryScope) ||
       (!resend && composer.stale) ||
       !text.trim() ||
       compressing ||
@@ -432,17 +447,17 @@ function BookConversation({
         return;
       }
     }
-    let tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+    const search = turnSearch(options, range, resend);
+    if (typeof search === 'string') return setErrorMsg(search);
+    let tools = conversationTools(search.options, queryClient.getQueryData(['servicesConfig']), search.range);
     setErrorMsg(null);
-    if (typeof tools === 'string') return;
+    if (typeof tools === 'string') {
+      if (resend) setErrorMsg(tools);
+      return;
+    }
 
-    const pdf = resend || attachment.image ? {} : confirmPdfOriginal({
-      draft, book: { title: bookTitle, format, fileSha256 },
-      currentCfi, allowCopy: !!capturePage, grants: tools.grants,
-      model: chatModel, config: queryClient.getQueryData(['servicesConfig']),
-    });
-    if (pdf.issue) return setErrorMsg(pdf.issue);
-    if (pdf.stop) return;
+    if (!resend && pdf?.issue) return;
+    const pdfImagePage = resend || attachment.image ? undefined : pdf?.page;
     const nowMs = Date.now();
     if (attachment.reading) return;
     const userMsg: AiChatMessage = {
@@ -476,7 +491,7 @@ function BookConversation({
     const ac = new AbortController();
     abortRef.current = ac;
     let chapterText = '';
-    if (scope === 'current_chapter' && !pdf.page) {
+    if (search.range.scope === 'current_chapter' && !pdfImagePage) {
       try {
         // Also bound PDF and fallback extractors before building the HTTP request.
         const limit = 6000;
@@ -492,6 +507,7 @@ function BookConversation({
     let committed = false;
     let reported = false;
     const submissionId = operationId();
+    let releaseDispatch: (() => void) | undefined;
     function failed(message: string) {
       if (reported || ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
       reported = true;
@@ -504,7 +520,7 @@ function BookConversation({
       if (!(await role.verify()) || !(await chatModel.verify())) return;
       // The verification above refreshes the cloud model catalog. Resolve
       // follows again before saving this question, retaining explicit pins.
-      tools = conversationTools(options, queryClient.getQueryData(['servicesConfig']), range);
+      tools = conversationTools(search.options, queryClient.getQueryData(['servicesConfig']), search.range);
       if (typeof tools === 'string') {
         if (!ac.signal.aborted) setErrorMsg(tools);
         return;
@@ -524,7 +540,7 @@ function BookConversation({
         bookKey,
         title: current?.title ?? `《${bookTitle}》· ${text.slice(0, 20)}`,
       };
-      await sendTurn(queryClient, ac.signal,
+      const recovered = await sendTurn(queryClient, ac.signal,
         {
           submissionId,
           sessionWrite,
@@ -535,7 +551,7 @@ function BookConversation({
           revision: baseRevision,
           sessionTitle: `《${bookTitle}》· ${text.slice(0, 20)}`,
           bookKey,
-          scope,
+          scope: search.range.scope,
           chapterTitle,
           chapterText,
           selectedText: resend ? undefined : quote,
@@ -551,17 +567,19 @@ function BookConversation({
           messages: modelContext(requested, checkpoint ?? current?.contextSummary),
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
-          pdfImagePage: pdf.page,
+          pdfImagePage,
           retryMessageId: retry,
           persistMessages: retry
             ? undefined
             : nextMessages.map(({ id, role, content }) => ({ id, role, content })),
         },
         {
+          onDispatch: () => { releaseDispatch = recordDispatch(submissionId, !!resend); },
           onAccepted: (turn) => {
             releaseDraft?.();
             if (!resend && parts.current()) {
               committed = true;
+              pdf?.remove();
               refs.committed(sessionId);
               parts.consumed();
               clearSubmitted(sessionId, !ac.signal.aborted, turn.draftConsumed);
@@ -573,7 +591,8 @@ function BookConversation({
                 setErrorMsg('会话工具权限已变化，请核对后继续。');
             }
             if (ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
-            reply.update({ revision: turn.revision });
+            reply.update({ revision: turn.revision, submissionId: turn.submissionId });
+            if (resend) parts.followResend(submissionId, retry ? undefined : userMsg.id);
             if (turn.session) setCurrent(turn.session);
             rememberChat(bookKey, sessionId);
             revision.current = turn.revision ?? baseRevision;
@@ -581,10 +600,7 @@ function BookConversation({
               consumePreparedSummary(sessionId, baseRevision);
               setNotice('已使用此分支的后台摘要，历史原文已保留。');
             }
-            setOptions((prev) => ({
-              ...prev,
-              otherBooks: undefined,
-            }));
+            if (!resend) setOptions((prev) => ({ ...prev, otherBooks: undefined }));
             if (!retry) {
               setTip(undefined);
               setMessages(
@@ -606,8 +622,13 @@ function BookConversation({
           onStarted: (id) => {
             if (!ac.signal.aborted) setRequestId(id);
           },
-          onToolSteps: (steps) => {
-            if (!ac.signal.aborted && library === libraryStorageKey('chat')) setStreamSteps(steps);
+          onToolSteps: (steps, resetText) => {
+            if (ac.signal.aborted || library !== libraryStorageKey('chat')) return;
+            if (resetText) {
+              finalAssistantText = '';
+              setStreamText('');
+            }
+            setStreamSteps(steps);
           },
           onCitations: (cits) => {
             if (!ac.signal.aborted) setStreamCitations(cits);
@@ -620,9 +641,11 @@ function BookConversation({
           onDone: (d) => {
             if (ac.signal.aborted) return;
             reply.update({ final: d, partial: finalAssistantText });
+            if (!d.text && d.interruption === 'stopped') {
+              setErrorMsg({ submissionId, message: '已停止，尚未生成回复正文。', stopped: true });
+            }
             finalAssistantText = d.text || finalAssistantText;
-            finalId = d.messageId;
-            revision.current = d.revision ?? revision.current;
+            followAnswer(d);
             if (!ac.signal.aborted)
               void assistance.run(sessionId, d, messages.length === 0, async (before, after) => {
                 const latest = (await history.refetch()).data?.sessions.find((s) => s.id === sessionId);
@@ -640,6 +663,13 @@ function BookConversation({
           onError: failed,
         },
       );
+      if (recovered?.messageId && !ac.signal.aborted) followAnswer(recovered);
+
+      function followAnswer(answer: { messageId?: string; revision?: number }) {
+        finalId = answer.messageId;
+        if (retry && finalId) parts.followResend(submissionId, finalId);
+        revision.current = answer.revision ?? revision.current;
+      }
 
       if (finalAssistantText && finalId) {
         const id = finalId;
@@ -676,6 +706,7 @@ function BookConversation({
       }
     } finally {
       releaseDraft?.();
+      if (!committed) releaseDispatch?.();
       if (abortRef.current !== ac || ac.signal.aborted) return;
       reply.update({ partial: finalAssistantText });
       void reply
@@ -917,7 +948,10 @@ function BookConversation({
                     {ready && !streaming && m.memoryCount === undefined && m === lastAnswer && (
                       <UsedMemories sessionId={sessionId} messageId={m.id} book />
                     )}
-                    {background.status(m, handleSend, !ready || review || turnBusy || compressing || role.blocked || !!chatModel.issue || scopeIssue)}
+                    {background.status(m, handleSend, {
+                      disabled: !ready || review || turnBusy || compressing || role.blocked || !!chatModel.issue,
+                      bookTitle, scopeIssue,
+                    })}
                     <TurnResults
                       session={current}
                       message={m}
@@ -1054,6 +1088,7 @@ function BookConversation({
           disabled: !ready || turnBusy || compressing || !!current?.readOnly,
         }}
         imageScope={imageScope}
+        pdf={pdf}
         imageBusy={turnBusy || compressing}
         bookTitle={bookTitle}
         association={<small>关联书籍 · 《{bookTitle}》</small>}

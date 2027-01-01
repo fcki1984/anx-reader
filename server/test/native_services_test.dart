@@ -356,9 +356,11 @@ void main() {
     expect(outside.body, contains('event: done'));
     expect(outside.body, contains('event: delta'));
     expect(calls, hasLength(2));
-    expect(calls.first.body['tools'].single['function']['parameters']
-        ['properties']['skill']['enum'], ['inspection']);
-    expect(calls.last.body['tools'], isNull);
+    expect(
+        calls.first.body['tools'].single['function']['parameters']['properties']
+            ['skill']['enum'],
+        ['inspection']);
+    expect(calls.last.body['tools'], calls.first.body['tools']);
     final skip = jsonDecode(calls.last.body['messages'].last['content']);
     expect(skip['status'], 'skipped');
     expect(skip['code'], 'tool_scope');

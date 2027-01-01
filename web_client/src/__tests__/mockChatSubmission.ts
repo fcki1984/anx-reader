@@ -7,6 +7,7 @@ export function mockChatSubmission() {
   const generate = vi.fn<typeof api.streamAiChat>().mockResolvedValue(undefined);
   vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [] });
   vi.spyOn(api, 'streamAiChat').mockImplementation(async (payload, handlers) => {
+    handlers.onDispatch?.();
     const saved = payload.sessionWrite ? await api.upsertAiSession(payload.sessionId!, payload.sessionWrite) : undefined;
     handlers.onAccepted?.({
       requestId: 'generation', submissionId: payload.submissionId!,

@@ -1,7 +1,7 @@
 import { chatPartSlots, forgetChatParts, moveChatParts, updateChatPartText } from './chatDraftParts';
 import { useEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from './client';
-import { cloudState } from './cloudState';
+import { cloudState, discardDraft } from './cloudState';
 import { forgetSessionSettings } from './sessionChoice';
 import { cloudAvailable, connectionEpoch } from './cloudConnection';
 
@@ -9,6 +9,12 @@ const acknowledged = 'anx:chat-draft-consumed';
 const rejected = 'anx:chat-draft-rejected';
 const discarded = 'anx:chat-draft-deleted';
 const sending = new Map<string, { epoch: number }>();
+
+// The composer may be closed while its unsaved text is being discarded.
+// Its private attachment must not resurrect that text when reopened.
+if (typeof window !== 'undefined') window.addEventListener(discardDraft, (event) => {
+  updateChatPartText((event as CustomEvent<string>).detail, '');
+});
 
 // Both chat entry points address the same cloud draft.
 function draftName(session: string, book: string, kind = 'ai') {
@@ -122,6 +128,18 @@ export function useChatDraft(session: string, book: string) {
       editor.text = read(editor.key);
       refresh();
     }
+    function useSavedCopy(event: Event) {
+      if ((event as CustomEvent<string>).detail !== editor.key || !active()) return;
+      // Do not immediately fork and resave the text the reader discarded.
+      // Keep any pending image separate from another browser's text.
+      if (read(editor.key) && chatPartSlots(base).has(editor.key)) {
+        fork();
+      }
+      editor.text = read(editor.key);
+      editor.revision++;
+      editor.edited = editor.stale = false;
+      refresh();
+    }
     function deleted(event: Event) {
       if ((event as CustomEvent<string>).detail !== base) return;
       editor.text = '';
@@ -130,11 +148,13 @@ export function useChatDraft(session: string, book: string) {
       editor.edited = editor.stale = false;
       refresh();
     }
+    window.addEventListener(discardDraft, useSavedCopy);
     window.addEventListener(discarded, deleted);
     window.addEventListener(rejected, restore);
     window.addEventListener(acknowledged, consumed);
     window.addEventListener('anx:cloud-state', changed);
     return () => {
+      window.removeEventListener(discardDraft, useSavedCopy);
       window.removeEventListener(discarded, deleted);
       window.removeEventListener(rejected, restore);
       window.removeEventListener(acknowledged, consumed);

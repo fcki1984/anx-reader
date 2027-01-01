@@ -14,6 +14,8 @@ class SearchPermissions {
     required bool books,
     required bool notes,
     required this.webEndpoint,
+    this.skillIds,
+    this.customSkills,
     Iterable<String> additionalTools = const [],
   }) : _ids = [
           if (books) 'search_book',
@@ -26,6 +28,8 @@ class SearchPermissions {
   final String? session;
   final bool webVisit;
   final String? webEndpoint;
+  final Set<String>? skillIds;
+  final Map? customSkills;
   final List<String> _ids;
   String? _initial;
   int? _revision;
@@ -85,11 +89,30 @@ class SearchPermissions {
         // A thought grants permission for this invocation only. Older
         // conversations saved a pinned URL without a separate toggle.
         if (webVisit &&
-            const {'search_web', 'search_book', 'search_notes'}.contains(id) &&
             session != null &&
             local[id] != true &&
             defaults[id] != true &&
-            !(id == 'search_web' && webEndpoint != null && pinned)) return false;
+            !(id == 'search_web' && webEndpoint != null && pinned))
+          return false;
+      }
+      if (webVisit && _ids.contains('load_reading_skill')) {
+        // A request may narrow the stored candidates, never restore one the
+        // reader excluded in another tab. A missing list means all methods.
+        final pinnedIds = local['skillIds'];
+        if (pinnedIds != null &&
+            (pinnedIds is! List ||
+                pinnedIds.any((id) => id is! String) ||
+                skillIds == null ||
+                !pinnedIds.toSet().containsAll(skillIds!))) return false;
+        if (customSkills != null && customSkills!.isNotEmpty) {
+          final enabled = _read('enabled-skills-v1');
+          for (final entry in customSkills!.entries) {
+            if (skillIds?.contains(entry.key) == false) continue;
+            if (entry.value is! String || enabled[entry.key] != entry.value) {
+              return false;
+            }
+          }
+        }
       }
       final stamp = jsonEncode([
         for (final choice in [defaults, local])

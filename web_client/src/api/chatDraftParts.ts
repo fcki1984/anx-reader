@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { cloudState } from './cloudState';
-import type { AiChatMessage, CloudServicesConfig } from './types';
+import type { AiChatMessage, AiTurn, CloudServicesConfig } from './types';
 
 export type DraftReference = { label: string; text: string; pin?: string };
 type DraftParts = {
@@ -14,7 +14,14 @@ type DraftParts = {
 // Keep different branches and changed book files separate too.
 // Keep the text seen alongside an attachment. Another browser can replace
 // the draft while this conversation is closed.
-type Entry = { slot: string; value: DraftParts; text: string };
+type DraftOrigin = {
+  book: string;
+  edition?: string | null;
+  branch?: string;
+  leaf?: string;
+  target: string;
+};
+type Entry = { slot: string; value: DraftParts; text: string; origin?: DraftOrigin };
 const pending = new Map<string, Entry>();
 const empty: DraftParts = {};
 const subscribers = new Set<() => void>();
@@ -35,16 +42,89 @@ function publish() {
   for (const fn of subscribers) fn();
 }
 
+type PausedDraft = DraftOrigin & {
+  slot: string;
+  text: string;
+  value?: DraftParts;
+  page?: number;
+  otherBooks?: import('../components/OtherBookTools').OtherBook[];
+  resend?: string;
+};
+// Unsent attachments stay in the document only. Pause first isolates them
+// from all editors and invalidates callbacks from the old visit. A new /me
+// must match before a freshly loaded conversation can claim its draft.
+const composers = new Set<() => PausedDraft | undefined>();
+const dispatched = new WeakSet<object>();
+const suspended = new Map<string, PausedDraft>();
+let owner = '';
+let verified = false;
+export function watchComposer(snapshot: () => PausedDraft | undefined) {
+  composers.add(snapshot);
+  return () => { composers.delete(snapshot); };
+}
+export function markDispatched(...items: (object | undefined)[]) {
+  for (const item of items) if (item) dispatched.add(item);
+  return () => { for (const item of items) if (item) dispatched.delete(item); };
+}
+export function wasDispatched(item?: object) {
+  return !!item && dispatched.has(item);
+}
+export function pauseChatParts(identity?: string) {
+  if (identity) {
+    if (owner !== identity) suspended.clear();
+    owner = identity;
+    verified = false;
+    // Closed conversations can also hold private images and quotes.
+    for (const [key, { slot, value, text, origin }] of pending) {
+      if (origin && !wasDispatched(value)) suspended.set(key, { ...origin, slot, value, text });
+    }
+    for (const snapshot of composers) {
+      const draft = snapshot();
+      if (draft) suspended.set(JSON.stringify([draft.slot, draft.branch, draft.edition]), draft);
+    }
+  } else if (verified) {
+    suspended.clear();
+    owner = '';
+    verified = false;
+  }
+  // A recheck can end the old visit a second time before /me returns.
+  // Keep the isolated copy locked until that check or an explicit logout.
+  clearPending();
+}
+export function verifyChatParts(identity: string) {
+  if (owner !== identity) {
+    suspended.clear();
+    owner = '';
+  }
+  verified = owner === identity;
+}
+export function pausedDrafts(slot: string) {
+  return verified ? Array.from(suspended.values()).filter(draft => draft.slot === slot) : [];
+}
+export function releasePausedDraft(draft: PausedDraft) {
+  const key = JSON.stringify([draft.slot, draft.branch, draft.edition]);
+  return suspended.get(key) === draft && suspended.delete(key);
+}
+function clearPending() {
+  cleared = ++generation;
+  pending.clear();
+  deletedAt.clear();
+  composers.clear();
+  publish();
+}
 export function forgetChatParts(base?: string) {
   if (!base) {
-    cleared = ++generation;
-    pending.clear();
-    deletedAt.clear();
-  } else {
-    deletedAt.set(base, ++generation);
-    for (const [key, { slot }] of pending)
-      if (slot === base || slot.startsWith(base + ':')) pending.delete(key);
+    suspended.clear();
+    owner = '';
+    verified = false;
+    clearPending();
+    return;
   }
+  deletedAt.set(base, ++generation);
+  for (const [key, { slot }] of pending)
+    if (slot === base || slot.startsWith(base + ':')) pending.delete(key);
+  for (const [key, { slot }] of suspended)
+    if (slot === base || slot.startsWith(base + ':')) suspended.delete(key);
   publish();
 }
 
@@ -102,8 +182,22 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
   return {
     key,
     value,
+    privateDraft: value === empty ? undefined : value,
+    rememberOrigin(origin?: DraftOrigin) {
+      if (submitted && submitted === pending.get(key)) submitted.origin = origin;
+    },
     current: () => current(slot, version),
     update: (patch: Partial<DraftParts>) => put({ ...read(), ...patch }),
+    // A regenerated answer can be a new sibling. Transfer the exact, still
+    // unsubmitted entry once. Never copy into a pre-existing branch draft.
+    moveToBranch(branch?: string) {
+      if (!submitted || branch === tip || !current(slot, version) || pending.get(key) !== submitted) return;
+      const destination = JSON.stringify([slot, branch, edition]);
+      if (pending.has(destination)) return;
+      pending.delete(key);
+      pending.set(destination, submitted);
+      publish();
+    },
     // An acknowledgement may arrive after leaving and reopening this same
     // session. Never clear a newer image or picker result in that editor.
     consumed() {
@@ -126,6 +220,40 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
 }
 
 export type ChatParts = ReturnType<typeof useChatParts>;
+
+// A tip identifies a point in history, not the next draft. Follow a locally
+// initiated resend only when its own accepted edit or new answer appears.
+// Explicit branch switches change reset, as do remote branch replacements.
+export function useConversationParts(
+  slot: string, book: string, edition: string | null | undefined, reset: number,
+  messages: AiChatMessage[], tip: number | undefined, turns: AiTurn[],
+) {
+  const scope = JSON.stringify([slot, book, edition, reset]);
+  const branch = draftBranch(messages, tip);
+  const parts = useChatParts(slot, branch, edition);
+  const [following, follow] = useState<{
+    scope: string; submissionId: string; target?: string; move: ChatParts['moveToBranch'];
+  }>();
+  const leaf = messages[tip ?? messages.length - 1]?.id;
+  const receipt = following && turns.find(t => t.submissionId === following.submissionId);
+  const target = following?.target ?? receipt?.messageId;
+  useLayoutEffect(() => {
+    if (!following) return;
+    if (following.scope !== scope || (!target && receipt && receipt.status !== 'running')) follow(undefined);
+    else if (target && (target === leaf || target === branch)) {
+      following.move(branch);
+      follow(undefined);
+    }
+  }, [scope, following, receipt, target, leaf, branch]);
+  return {
+    ...parts,
+    draftScope: scope,
+    slot, book, edition, branch, leaf,
+    followResend(submissionId: string, target?: string) {
+      if (parts.value !== empty) follow({ scope, submissionId, target, move: parts.moveToBranch });
+    },
+  };
+}
 
 // Keep in sync with native ChatImageTarget. Unknown names can be private
 // aliases. Do not select a different provider on the reader's behalf.

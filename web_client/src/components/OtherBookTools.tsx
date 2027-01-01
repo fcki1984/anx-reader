@@ -107,7 +107,7 @@ export function OtherBookTools({
                 type="checkbox"
                 className="size-4 shrink-0 accent-[var(--anx-primary)]"
                 checked={!!item && item.fileSha256 === book.fileSha256}
-                disabled={!book.fileSha256 || book.hasFile === false || (!item && chosen.length >= 8)}
+                disabled={!book.fileSha256 || book.hasFile === false}
                 onChange={(e) => {
                   const rest = chosen.filter((b) => b.bookKey !== book.bookKey);
                   setChosen(
@@ -142,7 +142,6 @@ export function OtherBookTools({
         <button type="button" disabled={!chosen.length} onClick={() => setChosen([])}>
           清空选择
         </button>
-        {chosen.length >= 8 && <small>本轮最多另选 8 本。</small>}
         <button
           type="button"
           className="rounded-xl bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)] disabled:opacity-50"

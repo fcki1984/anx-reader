@@ -71,8 +71,7 @@ void main() {
       () async {
     final grants = {groups, tags};
     final tools = <String, ReaderTool>{};
-    void install() => addLibraryTools(tools,
-        fts: app.fts, grants: grants, readerQuery: '请整理书架的文件夹和标签');
+    void install() => addLibraryTools(tools, fts: app.fts, grants: grants);
     install();
     expect(tools, isEmpty);
     grants.addAll(['bookshelf_lookup', 'tags_list', 'books_tags_list']);
@@ -130,16 +129,12 @@ void main() {
     expect(folder(a), id('连载'));
     expect(folder(c), 'group:root');
     final tools = <String, ReaderTool>{};
-    addLibraryTools(tools,
-        fts: app.fts, grants: {'bookshelf_lookup'}, readerQuery: '整理书架');
+    addLibraryTools(tools, fts: app.fts, grants: {'bookshelf_lookup'});
     final result = await tools['bookshelf_lookup']!
         .invoke({'foldersOnly': true, 'format': 'cbz'});
     expect(result['folders'].map((f) => f['name']), ['连载']);
     addLibraryTools(tools,
-        fts: app.fts,
-        grants: {'bookshelf_lookup'},
-        readerQuery: '整理书架',
-        bookKey: c);
+        fts: app.fts, grants: {'bookshelf_lookup'}, bookKey: c);
     final scoped = await tools['bookshelf_lookup']!
         .invoke({'foldersOnly': true, 'format': 'cbz'});
     expect(scoped['folders'].map((f) => f['name']), ['books']);
@@ -199,6 +194,23 @@ void main() {
     ]));
     for (final k in [a, b, c]) expect(folder(k), id('新山水'));
   });
+  test(
+      'one atomic plan may contain more than twenty tag definitions and assignments',
+      () async {
+    final names = [for (var index = 0; index < 32; index++) '书签-$index'];
+    final plan = await draft(tags, [
+      for (final name in names) {'action': 'create', 'name': name},
+      set(a, names),
+    ]);
+    expect(plan['state'], 'pending');
+    expect(app.db.listTags(), isEmpty);
+    await apply(plan);
+    expect(app.db.listTags().map((t) => t.name), unorderedEquals(names));
+    expect(links(a), names.map(tag).toSet());
+    expect(links(b), isEmpty);
+    await expectLater(apply(plan), throwsFormatException);
+  });
+
   test(
       'no partial plan, no wrong book or grant, no occupied cleanup, deleted or changed targets',
       () async {

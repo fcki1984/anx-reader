@@ -86,7 +86,9 @@ class CloudNoteRow {
         if (steps.isNotEmpty) 'toolSteps': steps,
         if (data['memoryCount'] is int) 'memoryCount': data['memoryCount'],
         if (const {'stopped', 'interrupted'}.contains(data['interruption']))
-          'interruption': data['interruption'],
+          'interruption': data['interruption']
+        else if (isLegacyToolFailure(record.readerNote, steps))
+          'interruption': 'interrupted',
       };
     } on FormatException {
       return const {};

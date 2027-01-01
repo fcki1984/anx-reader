@@ -10,12 +10,24 @@ extension _BackgroundReplies on AiAndServicesRoutes {
       _activeTurns.values.any((turn) =>
           turn != except && !turn.settled && turn.sessionId == sessionId);
 
+  // A background badge needs just the message links. Avoid decoding every
+  // tool timeline on each poll. Only scoped views and retries need the seal.
+  static const _viewFields = '''
+    submission_id, request_id, session_id, question_id, book_key, note_key,
+    thought_id, cfi, operation_id, status, seq, unread, updated_at_ms,
+    retry_sealed IS NOT NULL AS retry_available''';
+  static const _alertSnapshot = r'''
+    json_object('messageId', json_extract(snapshot, '$.messageId'),
+                'retryMessageId', json_extract(snapshot, '$.retryMessageId'))
+    AS snapshot''';
+
   Document _turnView(Map row, String device,
       {bool detail = false, bool summary = false}) {
     final id = row['submission_id'];
     final active = _activeTurns[id];
-    final data = (row['status'] == 'running' ? active?.live : null) ??
-        jsonDecode(row['snapshot']) as Document;
+    final data =
+        (!summary && row['status'] == 'running' ? active?.live : null) ??
+            jsonDecode(row['snapshot']) as Document;
     final sessionId = row['session_id'];
     final noteKey = row['note_key'];
     final result = <String, dynamic>{
@@ -33,7 +45,7 @@ extension _BackgroundReplies on AiAndServicesRoutes {
           active?.deviceId == device &&
           !active!.stop.isCompleted,
       'canRetryReadOnly':
-          row['status'] != 'running' && row['retry_sealed'] != null,
+          row['status'] != 'running' && row['retry_available'] == 1,
       if (sessionId != null) 'sessionId': sessionId,
       if (row['question_id'] != null) 'questionId': row['question_id'],
       if (row['book_key'] != null) 'bookKey': row['book_key'],
@@ -43,6 +55,9 @@ extension _BackgroundReplies on AiAndServicesRoutes {
         'operationId': row['operation_id'],
       },
     };
+    if (!summary && sessionId != null && result['canRetryReadOnly'] == true) {
+      result.addAll(AiTurn.retryScopeFor(db, configStore.vault, row, data));
+    }
     if (detail && sessionId != null) {
       final current = db.db.select(
           'SELECT payload_json,server_seq FROM ai_sessions WHERE session_id=? AND is_deleted=0',
@@ -86,8 +101,9 @@ extension _BackgroundReplies on AiAndServicesRoutes {
     } else {
       return jsonError(400, 'bad_scope', '请指定会话或想法位置。');
     }
+    final snapshot = summary ? _alertSnapshot : 'snapshot, retry_sealed';
     final rows = db.db.select(
-        'SELECT * FROM ai_turns WHERE $where ORDER BY updated_at_ms DESC,rowid DESC',
+        'SELECT $_viewFields, $snapshot FROM ai_turns WHERE $where ORDER BY updated_at_ms DESC,rowid DESC',
         parameters);
     return jsonOk({
       'turns': [
@@ -151,6 +167,11 @@ extension _BackgroundReplies on AiAndServicesRoutes {
   /// Pin the resolved route to the question as well as the eventual answer.
   /// A failed first response must never move a chat to a new default.
   void _pinQuestion(Document body, Document write) {
+    // Opting in to send an original PDF page binds it to a user-confirmed
+    // model. Supplying the current default here would bypass that check.
+    if (body['pdfImagePage'] != null && body['chatTarget'] == null) {
+      throw const ConversationConflict();
+    }
     final provider =
         configStore.forScene('chat', providerId: body['providerId'] as String?);
     if (provider == null) return;
@@ -410,7 +431,8 @@ extension _BackgroundReplies on AiAndServicesRoutes {
     }
     if (_closing) return jsonError(503, 'server_stopping', '服务正在停止，未发送本轮问题。');
     final saved = db.db.select(
-        'SELECT * FROM ai_turns WHERE submission_id=?', [id]).firstOrNull;
+        'SELECT $_viewFields, fingerprint, snapshot, retry_sealed FROM ai_turns WHERE submission_id=?',
+        [id]).firstOrNull;
     if (saved != null) {
       if (saved['fingerprint'] != fingerprint)
         throw const ConversationConflict();

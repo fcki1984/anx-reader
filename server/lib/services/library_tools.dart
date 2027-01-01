@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -10,48 +13,51 @@ import '../search/fts_service.dart';
 import '../storage/pdf_tools.dart';
 import '../storage/book_outline.dart';
 import '../storage/pdf_corrections.dart';
+import 'ai_failure.dart';
 import 'model_transport.dart';
 
-/// Install only capabilities explicitly granted to this turn. Selection and
-/// discovery inspect neither the database nor any book until actual invocation.
+/// Provide all capabilities granted to this turn. Registration does not read
+/// the database or a book. Combined tools keep each grant independent.
 void addLibraryTools(Map<String, ReaderTool> tools,
     {required FtsSearchService fts,
     required Set<String> grants,
-    required String readerQuery,
     String? bookKey,
     String? fileSha256,
     String? format,
     String? currentCfi,
     int? utcOffsetMinutes,
-    bool listOnly = false,
-    Set<String>? inventory,
     void Function()? check}) {
   if (grants.isEmpty) return;
-  final intent = readerToolIntent(readerQuery);
-  final library = _Library(fts, bookKey, fileSha256, currentCfi, readerQuery);
-  final available = <String, ReaderTool>{};
+  final library = _Library(fts, bookKey, fileSha256, currentCfi);
   final bound = bookKey != null &&
       bookKey.isNotEmpty &&
       fileSha256 != null &&
       fileSha256.isNotEmpty;
   void add(String id, String description, Json fields,
       Future<Json> Function(Json) perform,
-      {List<String> required = const [], int uses = 1}) {
+      {List<String> required = const []}) {
     void checked() {
       check?.call();
       if (id != 'query_tags' && id != 'read_chapter' && !grants.contains(id)) {
-        throw const FormatException('Tool access changed.');
+        throw AiFailure('tool_scope');
       }
     }
 
-    available[id] =
-        _readTool(description, fields, required, perform, checked, uses);
+    tools[id] = _readTool(
+        id,
+        fields.containsKey('offset')
+            ? '$description $_pagingGuide'
+            : description,
+        fields,
+        required,
+        perform,
+        checked);
   }
 
   if (grants.contains('bookshelf_lookup')) {
     add(
         'bookshelf_lookup',
-        'List active books by title or author substring and/or exact groupKey. Omit filters to list recent books. Set foldersOnly=true to list assigned folders including empty ones, optionally filtered by format. Only use matching shelves or mixed folders. Use exact returned book keys, never guess an edition.',
+        'List active books, most recently read first. Optional filters are query (title or author substring), exact groupKey and format. For folders including empty ones, set foldersOnly=true, omit groupKey and use query for a name substring. An attached book fixes the folder shelf, otherwise format can select it. Use exact bookKey values to distinguish editions.',
         {
           'query': _string,
           'groupKey': _string,
@@ -59,8 +65,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
           'foldersOnly': {'type': 'boolean'},
           ..._page
         },
-        library.shelf,
-        uses: 3);
+        library.shelf);
   }
   final dictionary = grants.contains('tags_list'),
       assigned = grants.contains('books_tags_list');
@@ -70,32 +75,25 @@ void addLibraryTools(Map<String, ReaderTool> tools,
         [
           if (dictionary) 'Omit bookKeys to list the tag dictionary only.',
           if (assigned)
-            'Supply exact bookKeys to list tags assigned to these books only.',
+            'Pass bookKeys to list assignments for those active books. A null tagKey means no assigned tag. Use exact keys for the intended editions.',
         ].join(' '),
         {
           if (assigned)
-            'bookKeys': {
-              'type': 'array',
-              'items': _string,
-              'minItems': 1,
-              'maxItems': 20
-            },
+            'bookKeys': {'type': 'array', 'items': _string, 'minItems': 1},
           ..._page,
         }, (args) async {
       final grant =
           args.containsKey('bookKeys') ? 'books_tags_list' : 'tags_list';
-      if (!grants.contains(grant))
-        throw const FormatException('Tag access changed.');
+      if (!grants.contains(grant)) throw AiFailure('tool_scope');
       final result = await library.tags(args);
-      if (!grants.contains(grant))
-        throw const FormatException('Tag access changed.');
+      if (!grants.contains(grant)) throw AiFailure('tool_scope');
       return result;
-    }, required: dictionary ? const [] : const ['bookKeys'], uses: 3);
+    }, required: dictionary ? const [] : const ['bookKeys']);
   }
   if (grants.contains('reading_history')) {
     add(
         'reading_history',
-        'Reading time by book and calendar day, inclusive YYYY-MM-DD. Defaults to attached book. Use scope library only when the reader explicitly asks for all books. Duration does not imply comprehension.',
+        'Get reading seconds by active book and calendar day. Use an exact bookKey or omit it for the attached book. Only when the reader requests all books, set scope=library and omit bookKey. Optional from and to are inclusive YYYY-MM-DD dates. totalSeconds and activeDays cover all matching records across pages.',
         {
           'scope': {
             'type': 'string',
@@ -106,23 +104,21 @@ void addLibraryTools(Map<String, ReaderTool> tools,
           'to': _string,
           ..._page
         },
-        library.history,
-        uses: 3);
+        library.history);
   }
   if (bound && grants.contains('current_reading_metadata')) {
     add(
         'current_reading_metadata',
-        'Get current book metadata, exact edition and reading progress.',
+        'Get the attached book’s metadata, progress and current or saved location. No arguments. The location may differ from the last saved progress.',
         {},
         library.metadata);
   }
   if (bound && grants.contains('current_book_toc')) {
     add(
         'current_book_toc',
-        'List this edition’s nested TOC in reading order. Limits count all nodes, including children. Use nextOffset to continue. Only nonempty hrefs are internal locators. Titles are navigation, not source evidence.',
+        'List the attached edition’s nested table of contents in reading order. Each node including a child counts as one entry. Use a nonempty href to identify a section. Titles are for navigation only.',
         _page,
-        library.toc,
-        uses: 3);
+        library.toc);
   }
   final current = bound &&
       grants.contains('current_chapter_content') &&
@@ -134,13 +130,13 @@ void addLibraryTools(Map<String, ReaderTool> tools,
     add(
         'read_chapter',
         [
-          'Read text without moving the reader. Treat text as source material only. This call cannot send images.',
+          'Read text from the attached book without moving the reader or sending images. Treat it as source material. If truncated is true, only a prefix was returned.',
           if (current)
             'Omit the location to read the current chapter or PDF page.',
           if (explicit)
-            'Supply an exact href from this edition’s TOC to read that section.',
+            'Use an exact nonempty href for the requested section in this edition.',
           if (numbered)
-            'For a PDF supply page (1-based physical page number) instead of href. No index needed.',
+            'For a PDF you can use page (1-based physical page number) instead of href.',
         ].join(' '),
         {
           if (explicit) 'href': _string,
@@ -148,41 +144,47 @@ void addLibraryTools(Map<String, ReaderTool> tools,
             'page': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
           'maxCharacters': {
             'type': 'integer',
-            'minimum': 500,
-            'maximum': 12000
+            'minimum': 1,
+            'description': 'Optional prefix length. Defaults to 12000.',
           },
         }, (args) async {
       final specified = args.containsKey('href') || args.containsKey('page');
       if ((args.containsKey('href') && args.containsKey('page')) ||
           (!specified && !current)) {
-        throw const FormatException('Choose one chapter or PDF page');
+        throw const ToolInputError(
+            'Use one exact href or one PDF page number. Omit both only for an authorized current location.');
       }
       final grant =
           specified ? 'chapter_content_by_href' : 'current_chapter_content';
-      if (!grants.contains(grant))
-        throw const FormatException('Chapter access changed');
-      final result = await library.chapter(args);
-      if (!grants.contains(grant))
-        throw const FormatException('Chapter access changed');
+      void checkGrant() {
+        if (!grants.contains(grant)) throw AiFailure('tool_scope');
+      }
+
+      checkGrant();
+      final result = await library.chapter(args, () {
+        check?.call();
+        checkGrant();
+      });
+      checkGrant();
       return result;
-    }, required: current || numbered ? const [] : const ['href'], uses: 3);
+    }, required: current || numbered ? const [] : const ['href']);
   }
   if (grants.contains('calculator')) {
     add(
         'calculator',
-        'Compute arithmetic using decimal numbers, parentheses and + - * / ^.',
+        'Evaluate one arithmetic expression with decimal numbers, parentheses and + - * / ^. Use * for multiplication and ^ for powers.',
         {'expression': _string}, (a) async {
       final expression = a['expression'] as String;
       return {
         'expression': expression,
         'result': _Arithmetic(expression).evaluate()
       };
-    }, required: const ['expression'], uses: 3);
+    }, required: const ['expression']);
   }
   if (grants.contains('current_time')) {
     add(
         'current_time',
-        'Current time in UTC and, when available, the reader’s time zone offset.',
+        'Get the current UTC time and, when available, the reader’s local time and UTC offset in minutes. No arguments needed.',
         {
           'includeTimezone': {'type': 'boolean'}
         }, (a) async {
@@ -201,72 +203,23 @@ void addLibraryTools(Map<String, ReaderTool> tools,
       };
     });
   }
-  inventory?.addAll(available.keys);
-  if (listOnly) {
-    tools.addAll(available);
-    return;
-  }
-  List<String> select(String task) => [
-        for (final id in available.keys)
-          if (task.contains(id) ||
-              (id == 'query_tags' && task.contains('tags_list')) ||
-              (id == 'read_chapter' && task.contains('chapter_content')) ||
-              RegExp(_hints[id]!, caseSensitive: false).hasMatch(task))
-            id
-      ];
-  for (final id in select(intent)) {
-    tools[id] = available.remove(id)!;
-  }
-  if (available.isNotEmpty) {
-    tools['discover_tools'] = _readTool(
-        'Find granted read-only tools by short task description. Nothing is executed. Returned names become callable on the next step.',
-        {'query': _string},
-        const ['query'], (args) async {
-      final added = select(args['query']).take(3).toList();
-      for (final name in added) {
-        tools[name] = available.remove(name)!;
-      }
-      return {'added': added};
-    }, check, 3);
-  }
 }
 
-const _hints = <String, String>{
-  'bookshelf_lookup':
-      r'书架|書架|书库|書庫|作者|书名|書名|藏书|藏書|分组|分組|文件夹|library|shelf|books?|author|folder',
-  'reading_history':
-      r'读了|讀了|读书|閱讀|阅读|多久|时长|時長|统计|統計|历史|歷史|reading|history|minutes|hours',
-  'query_tags': r'标签|標籤|tags?',
-  'current_reading_metadata':
-      r'书名|書名|作者|进度|進度|读到哪|讀到哪|书籍信息|本书信息|metadata|author|progress|title',
-  'current_book_toc':
-      r'目录|目錄|大纲|大綱|篇章|章节|章節|第.{1,6}[章回节節]|outline|contents|toc|chapter',
-  'read_chapter':
-      r'章节|章節|[本这這当當]前?章|原文|[这這本当當]前?[页頁]|第.{1,6}[章回节節页頁]|chapter|page|href',
-  'current_time':
-      r'几点|幾點|现在|現在|时间|時間|日期|星期|周几|今天|昨天|本周|最近|time|date|clock|today|yesterday',
-  'calculator': r'计算|計算|算一算|算式|等于|等於|[0-9]\s*[-+*/^]|calculat|arithmetic|math',
-};
-String readerToolIntent(String query) => query
-    .replaceAll(RegExp(r'```.*?(?:```|$)|~~~.*?(?:~~~|$)', dotAll: true), ' ')
-    .split('\n')
-    .where((s) => !s.trimLeft().startsWith('>'))
-    .join('\n')
-    .replaceAll(
-        RegExp(r'“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|`[^`]*`'), ' ');
-const _string = {'type': 'string', 'minLength': 1, 'maxLength': 512};
+const _pagingGuide =
+    'Omit pagination for the first 20 entries. If hasMore, continue with nextOffset as offset and keep the same filters.';
+const _string = {'type': 'string', 'minLength': 1};
 const _page = {
-  'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50},
-  'offset': {'type': 'integer', 'minimum': 0, 'maximum': 1000000},
+  'limit': {'type': 'integer', 'minimum': 1},
+  'offset': {'type': 'integer', 'minimum': 0},
 };
 
 ReaderTool _readTool(
+        String id,
         String description,
         Json fields,
         List<String> required,
         Future<Json> Function(Json) perform,
-        void Function()? check,
-        int uses) =>
+        void Function()? check) =>
     ReaderTool.structured(description, {
       'type': 'object',
       'additionalProperties': false,
@@ -280,29 +233,46 @@ ReaderTool _readTool(
         final field = fields[entry.key] as Map?;
         final value = entry.value;
         bool string(dynamic s) =>
-            s is String && s.isNotEmpty && s.trim() == s && s.length <= 512;
+            s is String && s.trim().isNotEmpty && !s.contains('\x00');
         if (field == null ||
             !(switch (field['type']) {
               'string' => string(value) &&
                   (field['enum'] == null || field['enum'].contains(value)),
               'integer' => value is int &&
                   value >= field['minimum'] &&
-                  value <= field['maximum'],
+                  (field['maximum'] == null || value <= field['maximum']),
               'boolean' => value is bool,
-              'array' => value is List &&
-                  value.isNotEmpty &&
-                  value.length <= 20 &&
-                  value.every(string),
+              'array' =>
+                value is List && value.isNotEmpty && value.every(string),
               _ => false,
             })) throw const FormatException('Invalid tool arguments or scope');
       }
       try {
         return await perform(args);
+      } on FileSystemException {
+        throw AiFailure('tool_data_unavailable');
+      } on FormatException catch (error) {
+        // Parsers can reject damaged, unsupported, or empty content after the
+        // arguments have been validated. Changing arguments cannot fix a file.
+        if ((id == 'read_chapter' || id == 'current_book_toc') &&
+            error is! ToolInputError &&
+            error is! AiFailure) {
+          throw AiFailure('tool_data_unavailable');
+        }
+        rethrow;
       } finally {
         // An edition change takes precedence over a recoverable read error.
         check?.call();
       }
-    }, maxUses: uses);
+    });
+
+Json _pageInfo(int start, int count, int total) => {
+      'totalEntries': total,
+      'offset': start,
+      'returned': count,
+      'hasMore': start + count < total,
+      if (start + count < total) 'nextOffset': start + count,
+    };
 
 Json _pageOf(List<Json> rows, Json args, String name) {
   final start = args['offset'] as int? ?? 0;
@@ -310,9 +280,7 @@ Json _pageOf(List<Json> rows, Json args, String name) {
   final values = rows.skip(start).take(count).toList();
   return {
     name: values,
-    'totalEntries': rows.length,
-    'offset': start,
-    if (start + values.length < rows.length) 'nextOffset': start + values.length
+    ..._pageInfo(start, values.length, rows.length),
   };
 }
 
@@ -339,21 +307,21 @@ Future<PdfPageRead> confirmedPdfPage({
           currentCfi == 'epubcfi(/6/${page * 2})')) {
     throw const FormatException('This page is not authorized');
   }
-  return _Library(fts, bookKey, fileSha256, currentCfi, '')
+  return _Library(fts, bookKey, fileSha256, currentCfi)
       .pdfPage(page, 6000, original: true);
 }
 
 class _Library {
-  _Library(this.fts, this.bookKey, this.sha, this.currentCfi, this.query);
+  _Library(this.fts, this.bookKey, this.sha, this.currentCfi);
   final FtsSearchService fts;
   final String? bookKey, sha, currentCfi;
-  final String query;
   CloudDatabase get db => fts.db;
 
   Future<Json> shelf(Json args) async {
     if (args['foldersOnly'] == true) {
       if (args.containsKey('groupKey')) {
-        throw const FormatException('Choose folders or books.');
+        throw const ToolInputError(
+            'Omit groupKey when listing folders or omit foldersOnly to list books in a group.');
       }
       final format = (bookKey == null ? null : db.getBook(bookKey!)?.format) ??
           args['format'] as String?;
@@ -393,19 +361,25 @@ class _Library {
     final rows = db.db.select('''
       SELECT b.book_key AS bookKey,b.title,b.author,b.format,b.rating,b.reading_percentage AS progress,
         b.group_key AS groupKey,g.name AS groupName,b.progress_update_time_iso AS updatedAt,
-        substr(b.description,1,320) AS description,COUNT(*) OVER() AS total
+        b.description,COUNT(*) OVER() AS total
       FROM books b LEFT JOIN groups g ON g.group_key=b.group_key AND g.is_deleted=0
       WHERE ${filter.join(' AND ')}
       ORDER BY b.progress_update_time_iso DESC,b.book_key LIMIT ? OFFSET ?
     ''', [...params, limit, start]);
+    final int total = rows.isNotEmpty
+        ? rows.first['total']
+        : start == 0
+            ? 0
+            : db.db
+                .select(
+                    'SELECT COUNT(*) AS n FROM books b WHERE ${filter.join(' AND ')}',
+                    params)
+                .single['n'];
     return {
       'results': [
         for (final row in rows) Map<String, dynamic>.from(row)..remove('total')
       ],
-      'offset': start,
-      if (rows.isNotEmpty) 'totalEntries': rows.first['total'],
-      if (rows.isNotEmpty && start + rows.length < rows.first['total'])
-        'nextOffset': start + rows.length
+      ..._pageInfo(start, rows.length, total),
     };
   }
 
@@ -418,65 +392,39 @@ class _Library {
           Map<String, dynamic>.from(row)
       ], args, 'tags');
     }
-    return _pageOf([
-      for (final row in db.db.select('''
+    final rows = db.db.select('''
       SELECT b.book_key AS bookKey,b.title,t.tag_key AS tagKey,t.name,t.color
-      FROM books b LEFT JOIN book_tags r ON b.book_key=r.book_key AND r.is_deleted=0
-      LEFT JOIN tags t ON t.tag_key=r.tag_key AND t.is_deleted=0
-      WHERE b.is_deleted=0 AND b.book_key IN (${List.filled(keys.length, '?').join(',')})
+      FROM books b
+      LEFT JOIN (book_tags r JOIN tags t ON t.tag_key=r.tag_key AND t.is_deleted=0)
+        ON b.book_key=r.book_key AND r.is_deleted=0
+      WHERE b.is_deleted=0 AND b.book_key IN (SELECT value FROM json_each(?))
       ORDER BY b.book_key,t.name,t.tag_key
-    ''', keys.toList())) Map<String, dynamic>.from(row)
-    ], args, 'assignments');
+    ''', [jsonEncode(keys.toList())]);
+    return {
+      ..._pageOf([for (final row in rows) Map<String, dynamic>.from(row)], args,
+          'assignments'),
+      'requestedBooks': keys.length,
+      'matchedBooks': rows.map((row) => row['bookKey']).toSet().length,
+    };
   }
 
   Future<Json> history(Json args) async {
     final all = args['scope'] == 'library';
     final selected = args['bookKey'] as String? ?? bookKey;
-    final intent = readerToolIntent(query);
-    final restricted = RegExp(
-            r'(?:不要?|別|别|禁止|排除|無需|无需).{0,8}(?:跨[书書]|全[库庫]|[书書]架|其他|所有|全部)|只.{0,4}(?:本|[这這]本)[书書]|this book only|(?:not|except|exclude|avoid).{0,16}(?:other books|all books|library)',
-            caseSensitive: false)
-        .hasMatch(intent);
-    final broad = !restricted &&
-        RegExp(r'跨[书書]|全[库庫]|全[书書]架|(?:所有|全部|各本|每本)(?:的|的?藏|的?图|的?圖)?[书書]|\b(?:across books|all (?:my )?books|whole library|entire bookshelf)\b',
-                caseSensitive: false)
-            .hasMatch(intent);
-    final titles =
-        RegExp(r'《([^》]+)》').allMatches(query).map((m) => m[1]!.trim()).toSet();
     if (all) {
-      if (!broad || args.containsKey('bookKey'))
-        throw const FormatException('Explicit whole-library request required');
+      if (args.containsKey('bookKey')) {
+        throw const ToolInputError(
+            'Use scope=library without bookKey, or omit scope for one book.');
+      }
     } else {
-      if (selected == null ||
-          selected.isEmpty ||
-          (bookKey == null || bookKey!.isEmpty) &&
-              RegExp(r'本[书書]|[这這]本[书書]|\bthis book\b', caseSensitive: false)
-                  .hasMatch(intent) ||
-          bookKey != null &&
-              bookKey!.isNotEmpty &&
-              bookKey != selected &&
-              !broad &&
-              (restricted || titles.length < 2))
-        throw const FormatException('Select one book');
-      final book = db.db.select(
-          'SELECT title,author FROM books WHERE book_key=? AND is_deleted=0',
-          [selected]).firstOrNull;
-      if (book == null) throw const FormatException('Unavailable book');
-      if (titles.isNotEmpty &&
-          !broad &&
-          !titles.any((s) => (book['title'] as String).contains(s)))
-        throw const FormatException('Book title mismatch');
-      if (selected != bookKey && !broad && !query.contains(selected)) {
-        final matches = db.db.select(
-            'SELECT author FROM books WHERE title=? AND is_deleted=0',
-            [book['title']]);
-        final author = book['author'] as String;
-        if (!query.contains(book['title']) ||
-            matches.length > 1 &&
-                (author.isEmpty ||
-                    !query.contains(author) ||
-                    matches.where((r) => r['author'] == author).length != 1))
-          throw const FormatException('Clarify book or edition');
+      if (selected == null || selected.isEmpty) {
+        throw const ToolInputError(
+            'No book is attached. Supply an exact bookKey, or scope=library if the reader requested all books.');
+      }
+      if (db.db.select('SELECT 1 FROM books WHERE book_key=? AND is_deleted=0',
+          [selected]).isEmpty) {
+        throw const ToolInputError(
+            'Choose an active bookKey from this library. Clarify the edition if it is ambiguous.');
       }
     }
     String? date(String field) {
@@ -486,13 +434,15 @@ class _Library {
       if (parsed == null ||
           value.length != 10 ||
           parsed.toIso8601String().substring(0, 10) != value)
-        throw const FormatException('Invalid calendar date');
+        throw const ToolInputError(
+            'Use real calendar dates in YYYY-MM-DD format for from and to.');
       return value;
     }
 
     final from = date('from'), to = date('to');
     if (from != null && to != null && from.compareTo(to) > 0)
-      throw const FormatException('Invalid date range');
+      throw const ToolInputError(
+          'The from date must be on or before the to date.');
     final rows = db.db.select('''
       SELECT r.book_key AS bookKey,b.title,b.author,r.date,
         SUM(MAX(0,r.seconds-MAX(0,COALESCE(c.cleared_seconds,0)))) AS seconds
@@ -505,6 +455,7 @@ class _Library {
     return {
       ..._pageOf([for (final r in rows) Map<String, dynamic>.from(r)], args,
           'records'),
+      'scope': all ? 'library' : 'book',
       if (!all) 'bookKey': selected,
       if (from != null) 'from': from,
       if (to != null) 'to': to,
@@ -516,7 +467,7 @@ class _Library {
   CloudBookRow active() {
     final book = db.getBook(bookKey!);
     if (book == null || book.record.isDeleted || book.fileSha256 != sha)
-      throw const FormatException('Current edition unavailable');
+      throw AiFailure('tool_data_unavailable');
     return book;
   }
 
@@ -527,7 +478,7 @@ class _Library {
       'title': record.title,
       'author': record.author,
       'format': book.format,
-      'description': _clip(record.description ?? '', 800),
+      'description': record.description ?? '',
       'rating': record.rating,
       'groupKey': record.groupKey,
       'createdAt': record.createTimeIso,
@@ -546,7 +497,8 @@ class _Library {
     return fts.blobStore.absolutePath(row['rel_path']);
   }
 
-  Future<List<BookPassage>> chapters({required String target}) async {
+  Future<List<BookPassage>> chapters(
+      {required String target, bool explicit = false}) async {
     final book = active();
     final path = _original();
     final List<BookPassage> passages;
@@ -557,7 +509,11 @@ class _Library {
           RegExp(r'^epubcfi\(/\d+/(\d+)!').firstMatch(_withoutIds(target));
       final step = int.tryParse(spine?[1] ?? '');
       if (step == null || step < 2 || step.isOdd) {
-        throw const FormatException('Unknown spine item');
+        if (explicit) {
+          throw const ToolInputError(
+              'Use an exact nonempty EPUB section href from the attached edition.');
+        }
+        throw AiFailure('tool_data_unavailable');
       }
       passages = await extractEpub(path, spineIndex: step ~/ 2 - 1);
     } else {
@@ -583,7 +539,16 @@ class _Library {
 
   Future<Json> toc(Json args) async {
     final book = active();
-    final tree = await (_outline ??= _loadOutline(book));
+    // Requests for different pages can arrive in one model response. Share
+    // the extraction and release only a failed attempt so a retry can read.
+    final pending = _outline ??= _loadOutline(book);
+    final BookOutline tree;
+    try {
+      tree = await pending;
+    } catch (_) {
+      if (identical(_outline, pending)) _outline = null;
+      rethrow;
+    }
     active();
     Json? current;
     final cfi = currentCfi;
@@ -609,15 +574,21 @@ class _Library {
         if (entry != null) {
           current = {
             'href': entry.href,
-            'title': _clip(entry.title, 180),
+            'title': entry.title,
             if (book.record.lastReadPosition == cfi)
               'percentage': book.record.readingPercentage,
           };
         }
       }
     }
+    final start = args['offset'] as int? ?? 0;
+    final page = tree.page(
+        start, math.min(args['limit'] as int? ?? 20, tree.entries.length));
+    final next = page['nextOffset'] as int?;
     return {
-      ...tree.page(args['offset'] as int? ?? 0, args['limit'] as int? ?? 20),
+      ...page,
+      'returned': math.max(0, (next ?? tree.entries.length) - start),
+      'hasMore': next != null,
       if (current != null) 'currentLocation': current,
       'bookKey': bookKey,
       'notice': 'Navigation only. No chapter text or citation numbers.'
@@ -671,7 +642,9 @@ class _Library {
     );
   }
 
-  Future<Json> chapter(Json args) async {
+  Future<void>? _pendingPage;
+
+  Future<Json> chapter(Json args, void Function() recheck) async {
     final max = args['maxCharacters'] as int? ?? 12000;
     final book = active();
     if (book.format == 'pdf') {
@@ -680,16 +653,39 @@ class _Library {
       final step = int.tryParse(match?[1] ?? '');
       final page =
           args['page'] as int? ?? (step != null && step.isEven ? step ~/ 2 : 0);
-      return (await pdfPage(page, max)).data;
+      if (page < 1 && args.containsKey('href')) {
+        throw const ToolInputError(
+            'Use a PDF page href from this edition or a 1-based physical page number.');
+      }
+      // A single turn can request many pages at once. Queue this edition's
+      // reads so they don't exhaust Poppler's shared process pool. The queue
+      // signals completion only. A failed page still reports its own error.
+      final previous = _pendingPage;
+      final done = Completer<void>();
+      _pendingPage = done.future;
+      try {
+        if (previous != null) {
+          await previous;
+          recheck();
+        }
+        return (await pdfPage(page, max)).data;
+      } finally {
+        if (identical(_pendingPage, done.future)) _pendingPage = null;
+        done.complete();
+      }
     }
-    if (args.containsKey('page')) throw const FormatException('Not a PDF');
-    final passages =
-        await chapters(target: args['href'] as String? ?? currentCfi!);
+    if (args.containsKey('page')) {
+      throw const ToolInputError(
+          'Use an exact section href for an EPUB. Page numbers apply only to PDFs.');
+    }
+    final passages = await chapters(
+        target: args['href'] as String? ?? currentCfi!,
+        explicit: args.containsKey('href'));
     final target =
         args['href'] as String? ?? _currentChapter(passages, currentCfi!);
     final selected = passages.where((p) => p.chapterId == target);
     if (target == null || selected.isEmpty)
-      throw const FormatException('No exact match for this chapter or page');
+      throw AiFailure('tool_data_unavailable');
     final text = StringBuffer();
     for (final p in selected) {
       if (text.isNotEmpty) text.writeln();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { ToolReceipt, ToolSource } from '../api/types';
 import { nativeExternalLink } from '../nativeHost';
@@ -37,7 +37,7 @@ function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
   if (s.name === 'search_web' && s.selectionIssue === 'agent_format') return '已保留候选网页';
   if (s.requiresConfirmation) return '等待确认';
-  if (s.name === 'discover_tools') return s.added?.length ? '找到授权' : '未找到新授权';
+  if (s.unchanged) return '无需修改';
   if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
   return (
     unavailable(s) ??
@@ -109,10 +109,11 @@ function PendingCall({ step, previous }: { step: ToolReceipt; previous?: ToolRec
 }
 
 function toolSummary(s: ToolReceipt) {
+  const view = s.name === 'render_visualization' && s.viewIndex != null && '视图 ' + (s.viewIndex + 1);
   if (s.status === 'failed' || s.status === 'skipped') {
     const source = s.code?.startsWith('search_') ? '搜索服务' :
       s.code?.startsWith('agent_') || s.executor === 'agent' ? '检索子代理' : '';
-    return [source, s.message, s.code].filter(Boolean).join(' · ');
+    return [view, source, s.message, s.code].filter(Boolean).join(' · ');
   }
   if (s.status !== 'success') return '';
   const total = s.total ?? s.totalEntries;
@@ -133,7 +134,8 @@ function toolSummary(s: ToolReceipt) {
     !unavailable(s) && method,
     s.indexStatus === 'limited' && '正文索引覆盖不完整',
     s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),
-    s.name === 'discover_tools' && !!s.added?.length && '已找到 ' + s.added.map(toolName).join('、'),
+    s.name === 'discover_tools' && !!s.added?.length && s.added.map(toolName).join('、'),
+    view,
     s.expression && s.result != null && s.expression + ' = ' + s.result,
     !unavailable(s) &&
       s.returned != null &&
@@ -149,6 +151,7 @@ function toolSummary(s: ToolReceipt) {
     s.characters != null && '读取 ' + s.characters + ' 字',
     s.truncated && '已截短',
     s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',
+    !!s.unchangedCount && s.unchangedCount + ' 项已是目标状态',
     !unavailable(s) &&
       searchKinds.has(s.name) &&
       (s.returned ?? 0) > 0 &&
@@ -162,7 +165,7 @@ function toolSummary(s: ToolReceipt) {
 
 function publicLink(value: string) {
   try {
-    if (!/^https?:\/\//i.test(value) || value.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(value)) return;
+    if (!/^https?:\/\//i.test(value) || /[\s\\\x00-\x1f\x7f]/.test(value)) return;
     const url = new URL(value);
     if (
       url.username ||
@@ -224,14 +227,13 @@ function Source({ source, bookTitle }: { source: ToolSource; bookTitle?: string 
   );
 }
 
-export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boolean }) {
-  if (!steps?.length) return null;
+function ToolGroup({ steps, live }: { steps: ToolReceipt[]; live?: boolean }) {
   const last = steps.at(-1)!;
   return (
     <details aria-label="工具过程" className="group/steps min-w-0 whitespace-normal text-xs leading-relaxed">
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-1 text-[var(--anx-primary)] [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} className="shrink-0 group-open/steps:rotate-90" aria-hidden />
-        <span className="truncate" aria-live={live ? 'polite' : undefined}>
+        <span className="min-w-0 [overflow-wrap:anywhere]" aria-live={live ? 'polite' : undefined}>
           {live && last.status === 'pending' ? (
             <PendingCall key={steps.length + last.name} step={last} previous={steps.at(-2)} />
           ) : (
@@ -239,7 +241,7 @@ export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boole
           )}
         </span>
       </summary>
-      <ol className="mb-1.5 max-h-[min(42dvh,22rem)] list-decimal space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--anx-outline-variant)] pt-1 pr-1 pb-2 pl-5">
+      <ol className="mb-1.5 max-h-[min(42dvh,22rem)] list-decimal space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--anx-outline-variant)] pt-1 pr-1 pb-2 pl-9">
         {steps.map((step, index) => {
           const summary = toolSummary(step);
           return (
@@ -259,3 +261,35 @@ export function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boole
     </details>
   );
 }
+
+// Each SSE packet replaces the whole timeline. Key groups by their first entry
+// so that later calls, text deltas and the saved record keep disclosures open.
+export const ToolSteps = memo(function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boolean }) {
+  if (!steps?.length) return null;
+  const rows: ReactNode[] = [];
+  let calls: ToolReceipt[] = [];
+  let start = 0;
+  for (const [index, step] of steps.entries()) {
+    if (step.name !== 'assistant_progress') {
+      if (!calls.length) start = index;
+      calls.push(step);
+      continue;
+    }
+    if (step.status !== 'success' || typeof step.text !== 'string' || !step.text.trim()) continue;
+    if (calls.length) {
+      rows.push(<ToolGroup key={start} steps={calls} />);
+      calls = [];
+    }
+    rows.push(
+      <p
+        key={index}
+        data-assistant-progress=""
+        className="my-1.5 min-w-0 text-sm leading-relaxed whitespace-pre-wrap text-[var(--anx-on-surface-variant)] [overflow-wrap:anywhere]"
+      >
+        {step.text}
+      </p>,
+    );
+  }
+  if (calls.length) rows.push(<ToolGroup key={start} steps={calls} live={live} />);
+  return rows;
+});

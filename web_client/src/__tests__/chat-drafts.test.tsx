@@ -8,7 +8,7 @@ import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { useChatReferences } from '../components/ChatReferences';
 import type { AiChatMessage, AiSession, CloudServicesConfig } from '../api/types';
 import { useChatImage } from '../components/ChatImage';
-import { bindCloudState, cloudState, resetCloudState, snapshotReceiver } from '../api/cloudState';
+import { bindCloudState, cloudState, resetCloudState, saveReviewReceiver, saveIssues, snapshotReceiver } from '../api/cloudState';
 import { cloudAvailable, reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
 
 afterEach(() => {
@@ -737,7 +737,7 @@ it('sends only typed text in a cloud draft and isolates the other browser’s ve
   }
 });
 
-it('stops on a rejected stale deletion before receiving the other browser’s edit and reloads the server copy', async () => {
+it('isolates a rejected stale deletion and adopts the other browser’s edit without another delete', async () => {
   const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
   vi.stubGlobal(
     'fetch',
@@ -755,13 +755,12 @@ it('stops on a rejected stale deletion before receiving the other browser’s ed
     const submitted = app.draft;
     await act(async () => {
       submitted.clearSubmitted('late');
-      await expect(cloudState.flush()).rejects.toMatchObject({ code: 'web_state_changed' });
+      await expect(cloudState.flush()).rejects.toThrow('未确认保存');
     });
     expect(save).toHaveBeenCalledExactlyOnceWith([{ key, previous: '送出的文字', value: null }]);
-    expect(cloudAvailable()).toBe(false);
-    resumeCloud();
-    bindCloudState(identity, { [key]: '另一窗口已续写' }, save);
-    await app.render('late');
+    expect(cloudAvailable()).toBe(true);
+    expect(saveIssues()).toMatchObject([{ key, value: null, reason: 'conflict' }]);
+    await act(async () => saveReviewReceiver(saveIssues()[0])!('另一窗口已续写', false));
     await act(async () => {
       submitted.clearSubmitted('late');
       await cloudState.flush();
@@ -838,5 +837,36 @@ it('unblocks a separately preserved draft if a remote deletion is followed by ne
     expect(cloudState.getItem(key)).toBe('另一浏览器的新稿');
   } finally {
     await app.stop();
+  }
+});
+
+it.each([true, false])('discarding an unsaved draft never revives it under a pending image, editor open %s', async (open) => {
+  const identity = { deviceId: 'web', libraryId: 'bookcase', generation: 'gen' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url === '/api/auth/logout' ? { ok: true } : identity)));
+  await api.me();
+  const key = 'draft.["ai","rejected",""]';
+  const save = vi.fn(async () => { throw new ApiError(413, 'request_failed', '拒绝'); });
+  bindCloudState(identity, { [key]: '旧文字' }, save);
+  const app = mount();
+  try {
+    await app.render('rejected');
+    await act(async () => {
+      app.image.attach(snapshot);
+      app.draft.setDraft('本页将丢弃的未保存文字');
+      await expect(cloudState.flush()).rejects.toThrow('未确认保存');
+    });
+    if (!open) await app.render('elsewhere');
+    await act(async () => saveReviewReceiver(saveIssues()[0])!('另一窗口的文字', false));
+    if (!open) await app.render('rejected');
+    await cloudState.flush();
+    expect(app.draft.draft).toBe('');
+    expect(app.image.image).toBe(snapshot.url);
+    expect(app.el.textContent).toContain('切换草稿 · 另一窗口的文字');
+    expect(cloudState.getItem(libraryStorageKey(key))).toBe('另一窗口的文字');
+    expect(save).toHaveBeenCalledTimes(1);
+  } finally {
+    await app.stop();
+    resetCloudState();
+    await api.logout();
   }
 });

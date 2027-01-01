@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:anx_cloud_server/services/ai_failure.dart';
+import 'package:anx_sync_core/reading_search.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/chat_compaction.dart';
@@ -255,32 +258,28 @@ void main() {
       () async {
     final agents = ReadingAgents(ttl: const Duration(milliseconds: 40));
     final inputs = <Json>[];
-    Future<List<Json>> search(String scope, {bool invalid = false}) =>
-        agents.select(
-            scope: scope,
-            query: 'start',
-            lookup: (q) async => q == 'start'
-                ? []
-                : [
-                    {'locator': 'real', 'excerpt': 'fact'}
-                  ],
-            decide: (s) async {
-              final data = jsonDecode(s) as Json;
-              inputs.add(data);
-              return invalid
-                  ? '{"select":[99]}'
-                  : data['candidates'].isEmpty
-                      ? '{"query":"found"}'
-                      : '{"select":[1]}';
-            },
-            check: () {});
+    Future<List<Json>> search(String scope) => agents.select(
+        scope: scope,
+        query: 'start',
+        lookup: (q) async => q == 'start'
+            ? []
+            : [
+                {'locator': 'real', 'excerpt': 'fact'}
+              ],
+        decide: (s) async {
+          final data = jsonDecode(s) as Json;
+          inputs.add(data);
+          return data['candidates'].isEmpty
+              ? '{"query":"found"}'
+              : '{"select":[1]}';
+        },
+        check: () {});
     expect((await search('A')).single['locator'], 'real');
     await search('A');
     expect(inputs.last['previousSearches'], ['found']);
     await search('B');
     expect(inputs.last['previousSearches'], isEmpty);
     expect(inputs.last['previousSources'], isEmpty);
-    await expectLater(search('B', invalid: true), throwsFormatException);
     await Future.delayed(const Duration(milliseconds: 80));
     await search('A');
     expect(inputs.last['previousSearches'], isEmpty);
@@ -383,9 +382,11 @@ void main() {
     Future<String> decide(String input) async {
       final data = jsonDecode(input) as Json;
       inputs.add(data);
-      return inputs.length == 1
-          ? '{"select":[1,2]}'
-          : '{"adjacent":{"source":2,"direction":"previous"}}';
+      return switch (inputs.length) {
+        1 => '{"select":[1,2]}',
+        2 => '{"adjacent":{"source":2,"direction":"previous"}}',
+        _ => '{"select":[3]}',
+      };
     }
 
     await agents.select(
@@ -412,6 +413,7 @@ void main() {
           };
         });
     expect(adjacentCalls, 1);
+    expect(inputs.last['lastResult']['ids'], [3]);
     expect(fresh.single['excerpt'], 'fresh eight');
     expect(jsonEncode(inputs.last['previousSources']),
         isNot(contains('old eight')));
@@ -433,24 +435,29 @@ void main() {
         lookup: lookup,
         decide: (_) async => '{"select":[1]}',
         check: () {});
-    await expectLater(
-        agents.select(
-            scope: 'scope',
-            query: 'follow',
-            lookup: lookup,
-            decide: (_) async =>
-                '{"adjacent":{"source":2,"direction":"previous"}}',
-            check: () {},
-            adjacent: (_, __) async => null),
-        throwsFormatException);
-    await expectLater(
-        agents.select(
-            scope: 'scope',
-            query: 'follow',
-            lookup: lookup,
-            decide: (_) async => '{"adjacent":{"source":1,"direction":"next"}}',
-            check: () {}),
-        throwsFormatException);
+    for (final granted in [true, false]) {
+      var rounds = 0;
+      final results = await agents.select(
+        scope: 'scope',
+        query: 'follow',
+        lookup: lookup,
+        decide: (input) async {
+          final data = jsonDecode(input);
+          expect(data['adjacentAllowed'], granted);
+          if (rounds++ == 0) {
+            return granted
+                ? '{"adjacent":{"source":2,"direction":"previous"}}'
+                : '{"adjacent":{"source":1,"direction":"next"}}';
+          }
+          expect(data['lastResult']['error'], isNotEmpty);
+          return '{"select":[1]}';
+        },
+        check: () {},
+        adjacent: granted ? (_, __) async => fail('unauthorized read') : null,
+      );
+      expect(rounds, 2);
+      expect(results.single['excerpt'], 'fresh');
+    }
     agents.clear('scope');
   });
 
@@ -556,10 +563,340 @@ void main() {
         decide: decide,
         check: () {});
     expect(inputs.last['previousSources'], [
-      {'id': 1, 'title': 'Public title', 'url': 'https://public.invalid/public topic'}
+      {
+        'id': 1,
+        'title': 'Public title',
+        'url': 'https://public.invalid/public topic'
+      }
     ]);
     expect(inputs.last['adjacentAllowed'], false);
-    expect(jsonEncode(inputs.last['previousSources']), isNot(contains('snippet')));
+    expect(
+        jsonEncode(inputs.last['previousSources']), isNot(contains('snippet')));
     agents.clear('web-scope');
+  });
+
+  test('worker can revisit terms, correct mistakes and combine many sources',
+      () async {
+    final agents = ReadingAgents();
+    final long = '调查方向' * 180;
+    final searches = <String>[];
+    final decisions = [
+      '{"query":"first"}',
+      '{"query":"second"}',
+      '{"query":"first"}',
+      '{"query":"third"}',
+      '{"query":"fourth"}',
+      '{"query":"fifth"}',
+      '{"select":[1,999]}',
+      '{"query":""}',
+      '{"select":[2,2]}',
+      '{"query":"PRIVATE_INVALID_OUTPUT","extra":false}',
+      '{"query":"blocked"}',
+      '{"query":"later"}',
+      '{"select":[1,7,5,4,3,2,6]}',
+    ];
+    var round = 0;
+    final result = await agents.select(
+        scope: 'several',
+        query: long,
+        check: () {},
+        lookup: (term) async {
+          searches.add(term);
+          if (term == 'blocked') throw AiFailure('search_query');
+          return [
+            {'bookKey': 'attached', 'locator': 'id:$term', 'excerpt': term}
+          ];
+        },
+        decide: (input) async {
+          final data = jsonDecode(input);
+          expect(data['moreAllowed'], true);
+          expect(input, isNot(contains('PRIVATE_INVALID_OUTPUT')));
+          if (round >= 7 && round <= 10) {
+            expect(
+                data['lastResult']['error'],
+                contains(switch (round) {
+                  8 => 'non-empty string',
+                  10 => 'extra fields',
+                  _ => 'distinct integer IDs',
+                }));
+            expect(data['candidates'], hasLength(6));
+          }
+          if (round == 11) {
+            expect(data['lastResult']['error'], 'search_query');
+            expect(data['candidates'], hasLength(6));
+          }
+          return decisions[round++];
+        });
+    expect(round, decisions.length);
+    expect(searches, [
+      long,
+      'first',
+      'second',
+      'first',
+      'third',
+      'fourth',
+      'fifth',
+      'blocked',
+      'later'
+    ]);
+    expect(result.map((e) => e['excerpt']),
+        [long, 'later', 'fourth', 'third', 'second', 'first', 'fifth']);
+    await agents.select(
+        scope: 'several',
+        query: 'follow',
+        lookup: (_) async => [],
+        check: () {},
+        decide: (input) async {
+          final data = jsonDecode(input);
+          expect(data['previousSearches'],
+              [long, 'first', 'second', 'third', 'fourth', 'fifth', 'later']);
+          expect(data['previousSources'], hasLength(7));
+          return '{"select":[]}';
+        });
+    agents.clear('several');
+  });
+
+  test('large valid selections survive Web parsing and follow-up provenance',
+      () async {
+    final agents = ReadingAgents();
+    final hits = [
+      for (var id = 1; id <= 320; id++)
+        {'url': 'https://source.invalid/$id', 'snippet': 'body $id'}
+    ];
+    final choice = jsonEncode({
+      'select': [for (var id = hits.length; id > 0; id--) id]
+    });
+    expect(choice.length, greaterThan(1024));
+    expect(
+        () => readSearchDecision(choice, hits.length), throwsFormatException);
+    expect(() => readSearchDecision('{"select":[1,2,3,4]}', 4),
+        throwsFormatException);
+    final selected = await agents.select(
+        scope: 'wide',
+        query: 'sources',
+        lookup: (_) async => hits,
+        decide: (_) async => choice,
+        check: () {});
+    expect(selected, hits.reversed);
+    await agents.select(
+        scope: 'wide',
+        query: 'follow',
+        lookup: (_) async => [],
+        check: () {},
+        decide: (input) async {
+          expect(jsonDecode(input)['previousSources'], hasLength(hits.length));
+          expect(input, isNot(contains('body ')));
+          return '{"select":[]}';
+        });
+    agents.clear('wide');
+  });
+
+  test('worker can inspect new neighbors and continue after an empty read',
+      () async {
+    final agents = ReadingAgents();
+    final calls = <(String, int)>[];
+    final actions = [
+      '{"adjacent":{"candidate":1,"direction":"previous"}}',
+      '{"adjacent":{"candidate":1,"direction":"next"}}',
+      '{"adjacent":{"candidate":2,"direction":"next"}}',
+      '{"select":[1,2,3]}',
+    ];
+    Json hit(int page) =>
+        {'bookKey': 'one', 'locator': 'pdf:$page', 'excerpt': 'page $page'};
+    var round = 0;
+    final result = await agents.select(
+        scope: '',
+        query: 'one',
+        lookup: (_) async => [hit(1)],
+        check: () {},
+        adjacent: (source, direction) async {
+          expect(source, isNot(contains('excerpt')));
+          expect(source['bookKey'], 'one');
+          calls.add((source['locator'] as String, direction));
+          return direction == -1 ? null : hit(calls.length);
+        },
+        decide: (input) async {
+          if (round == 1)
+            expect(jsonDecode(input)['lastResult']['ids'], isEmpty);
+          return actions[round++];
+        });
+    expect(calls, [('pdf:1', -1), ('pdf:1', 1), ('pdf:2', 1)]);
+    expect(result, [hit(1), hit(2), hit(3)]);
+  });
+
+  test('worker asks for a final selection at the shared round limit', () async {
+    expect(maxToolIterations, 1024);
+    for (final select in [true, false]) {
+      var decides = 0, lookups = 0;
+      final future = ReadingAgents().select(
+          scope: '',
+          query: 'same',
+          check: () {},
+          lookup: (term) async {
+            lookups++;
+            return [
+              {'locator': 'one', 'excerpt': 'actual'}
+            ];
+          },
+          decide: (input) async {
+            final data = jsonDecode(input);
+            final last = decides++ == maxToolIterations;
+            expect(data['moreAllowed'], !last);
+            expect(data['candidates'], hasLength(1));
+            if (last && select) return '{"select":[1]}';
+            return '{"query":"same"}';
+          });
+      if (select) {
+        expect((await future).single['excerpt'], 'actual');
+      } else {
+        await expectLater(
+            future,
+            throwsA(isA<AiFailure>()
+                .having((e) => e.code, 'code', 'agent_format')));
+      }
+      expect(lookups, maxToolIterations + 1); // Includes the parent's query.
+      expect(decides, maxToolIterations + 1);
+    }
+  });
+
+  test('a failed last lookup is not reported as a successful empty search',
+      () async {
+    var calls = 0;
+    await expectLater(
+        ReadingAgents().select(
+            scope: '',
+            query: 'first',
+            check: () {},
+            lookup: (term) async {
+              if (term == 'retry') throw AiFailure('search_5xx');
+              return [];
+            },
+            decide: (_) async =>
+                calls++ == 0 ? '{"query":"retry"}' : '{"select":[]}'),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'search_5xx')));
+    expect(calls, 2);
+  });
+
+  test('revocation while deciding prevents the next delegated operation',
+      () async {
+    var allowed = true, lookups = 0;
+    await expectLater(
+        ReadingAgents().select(
+            scope: 'restricted',
+            query: 'start',
+            check: () {
+              if (!allowed) throw const ConversationConflict();
+            },
+            lookup: (term) async {
+              lookups++;
+              return [];
+            },
+            decide: (_) async {
+              allowed = false;
+              return '{"query":"more"}';
+            }),
+        throwsA(isA<ConversationConflict>()));
+    expect(lookups, 1);
+  });
+
+  test('plain JSON and complete Markdown blocks identify the same action',
+      () async {
+    for (final decision in [
+      '{"select":[1]}',
+      '```json\n{"select":[1]}\n```',
+      '  ```JSON \r\n{"select":[1]}\r\n```\n',
+      '```\n{\n "select": [1]\n}\n```',
+      '~~~json\n{"select":[1]}\n~~~',
+      '~~~~json\n{"select":[1]}\n~~~~',
+    ]) {
+      var calls = 0;
+      final evidence = await ReadingAgents().select(
+          scope: '',
+          query: 'topic',
+          check: () {},
+          lookup: (_) async => [
+                {'locator': 'id', 'excerpt': 'real'}
+              ],
+          decide: (_) async {
+            calls++;
+            return decision;
+          });
+      expect(calls, 1);
+      expect(evidence.single['excerpt'], 'real');
+    }
+  });
+
+  test('unrecognized responses report agent_format without replaying the task',
+      () async {
+    for (final decision in [
+      'PRIVATE_INVALID_OUTPUT',
+      '{"select":',
+      '{}',
+      '{"tool":"other","arguments":{"query":"private"}}',
+      '["query","private"]',
+      'Here is an action: {"query":"private"}',
+      '```json\n{"query":"private"}',
+      '```json\n{"query":"private"}\n```\nUnexpected text',
+      '```json\n{"select":[]}\n```\n```json\n{"select":[1]}\n```',
+    ]) {
+      var calls = 0, lookups = 0;
+      await expectLater(
+          ReadingAgents().select(
+              scope: '',
+              query: 'topic',
+              check: () {},
+              lookup: (_) async {
+                lookups++;
+                return [
+                  {'locator': 'id', 'excerpt': 'real'}
+                ];
+              },
+              decide: (_) async {
+                calls++;
+                return decision;
+              }),
+          throwsA(isA<AiFailure>()
+              .having((e) => e.code, 'code', 'agent_format')
+              .having(
+                  (e) => e.message, 'message', isNot(contains('PRIVATE')))));
+      expect(calls, 1);
+      expect(lookups, 1);
+    }
+  });
+
+  test('overlapping investigations retain both trails with independent IDs',
+      () async {
+    final agents = ReadingAgents();
+    final pause = Completer<void>(), started = Completer<void>();
+    Future<List<Json>> select(String term) => agents.select(
+        scope: 'same-scope',
+        check: () {},
+        query: term,
+        lookup: (q) async => [
+              {'bookKey': 'one', 'locator': 'id:$q', 'excerpt': 'excerpt $q'}
+            ],
+        decide: (input) async {
+          final data = jsonDecode(input);
+          expect(data['candidates'].single['id'], 1);
+          expect(data['candidates'].single['text'], 'excerpt $term');
+          if (term == 'a') {
+            started.complete();
+            await pause.future;
+          }
+          if (term == 'c') {
+            expect(data['previousSearches'], ['b', 'a']);
+            expect(data['previousSources'].map((s) => s['locator']),
+                ['id:b', 'id:a']);
+          }
+          return '{"select":[1]}';
+        });
+    final first = select('a');
+    await started.future;
+    final second = await select('b');
+    pause.complete();
+    expect((await first).single['excerpt'], 'excerpt a');
+    expect(second.single['excerpt'], 'excerpt b');
+    await select('c');
+    agents.clear('same-scope');
   });
 }

@@ -1,5 +1,5 @@
-import { running, sendTurn, useAiTurns, useMarkRead } from '../api/aiTurns';
-import { replyFeedback, TurnStatus, type ReplyFailure } from '../components/BackgroundReply';
+import { running, savedProgress, sendTurn, useAiTurns, useMarkRead } from '../api/aiTurns';
+import { failedTools, replyFeedback, savedTurn, TurnStatus, type ReplyFailure } from '../components/BackgroundReply';
 import type { AiTurn } from '../api/types';
 import { focusReply, ReplyTarget } from './ReplyTarget';
 import { MarkSwatches } from './MarkSwatches';
@@ -25,6 +25,7 @@ import type { CloudNote, ToolReceipt } from '../api/types';
 
 interface LiveReply {
   parent: CloudNote;
+  submissionId: string;
   text: string;
   steps?: ToolReceipt[];
   requestId?: string;
@@ -129,14 +130,18 @@ export function ThoughtThreadPanel({
     n.isAiThought && n.replyTo === parent.thoughtId && (stream?.saved
       ? n.noteKey === stream.saved.noteKey
       : !stream?.previous?.has(n.noteKey)));
+  const recoveredFailure = stream?.unconfirmed && turns.some(turn =>
+    turn.submissionId === stream.submissionId && !running(turn) && !turn.messageId &&
+    turn.status !== 'done' && (!stream.text || turn.text?.startsWith(stream.text) ||
+      savedProgress(stream.text, stream.steps, turn.toolSteps)));
   // Query notifications can land on either side of the final SSE packet.
   // Bridge that gap using the confirmed answer, with the same disclosure key.
   useLayoutEffect(() => {
-    if (stream && (hasReply || (!busy && !currentParent))) {
+    if (stream && (hasReply || recoveredFailure || (!busy && !currentParent))) {
       if (stream.unconfirmed) setStatus('');
       setStream(undefined);
     }
-  }, [busy, stream, hasReply, currentParent]);
+  }, [busy, stream, hasReply, currentParent, recoveredFailure]);
   // Each question owns its own task, even when two devices are writing
   // replies at the same passage. Keep the local SSE preview until a snapshot
   // has taken over, without hiding any previously saved sibling replies.
@@ -147,7 +152,7 @@ export function ThoughtThreadPanel({
       const note = threadNotes.find(n => n.thoughtId === turn.thoughtId && !n.pendingId && !n.isAiThought);
       if (!note || (note.noteKey === parent?.noteKey && !stream?.unconfirmed)) continue;
       previews.set('stream:' + note.noteKey, {
-        parent: note, text: turn.text ?? '', steps: turn.toolSteps,
+        parent: note, submissionId: turn.submissionId, text: turn.text ?? '', steps: turn.toolSteps,
         requestId: turn.canStop ? turn.requestId : undefined, stopping: stopping.has(turn.requestId),
       });
     }
@@ -234,7 +239,16 @@ export function ThoughtThreadPanel({
     const text = retry ? retry.note.readerNote ?? '' : draft;
     if (!text.trim() || busy || submitting.current) return;
     if (retry && turns.some(t => running(t) && t.thoughtId === retry.note.thoughtId)) return;
-    if (retry && !confirm('将按当前权限重新请求 AI 阅读此处的选文和讨论。继续吗？')) return;
+    let turnOptions = options;
+    if (retry) {
+      const prepared = permissions.thoughtRetry(retry.readOnly ? failedTools(retry.turn) : undefined);
+      if (!prepared) return setStatus('无法确认失败项所需的工具，或工具已在云库禁用。请核对权限后重试。');
+      const names = prepared.labels.join('、');
+      const access = retry.readOnly ? '仅本次允许使用' + names + '，重查原问题的失败项。'
+        : names ? '按 @AI 常用设置允许使用' + names + '。' : '本次不调用工具。';
+      if (!confirm('AI 将重新阅读此处的选文和讨论。' + access + '继续吗？')) return;
+      turnOptions = prepared.options;
+    }
     const panel = new AbortController();
     detached.current = panel;
     submitting.current = true;
@@ -279,13 +293,13 @@ export function ThoughtThreadPanel({
       setStatus('正在发送…');
       const operationId = retry?.turn.operationId ?? newId();
       const thoughtWrite = retry ? undefined : { ...body, clientThoughtId: newId() };
-      const config = options.searchBook
+      const config = turnOptions.searchBook
         ? await queryClient.fetchQuery({
             queryKey: ['servicesConfig'], queryFn: () => api.getServicesConfig(),
           })
         : undefined;
       if (!current()) return;
-      const tools = conversationTools(options, config, { bookKey, scope: 'thought' });
+      const tools = conversationTools(turnOptions, config, { bookKey, scope: 'thought' });
       if (typeof tools === 'string') throw Error(tools);
       const submissionId = newId();
       const recovered = await sendTurn(queryClient, panel.signal,
@@ -306,10 +320,10 @@ export function ThoughtThreadPanel({
             if (!current()) return;
             confirmed = thoughtNote ?? retry?.note;
             savedQuestion();
-            setOptions({});
+            if (!retry) setOptions({});
             setStatus('');
             if (confirmed) setStream({
-              parent: confirmed, text: '', previous: new Set(threadNotes.map(n => n.noteKey)),
+              parent: confirmed, submissionId, text: '', previous: new Set(threadNotes.map(n => n.noteKey)),
             });
             refresh();
           },
@@ -318,10 +332,11 @@ export function ThoughtThreadPanel({
             activeRequest.current = requestId;
             setStream((s) => s && { ...s, requestId });
           },
-          onToolSteps: (steps) => {
+          onToolSteps: (steps, resetText) => {
             if (!current()) return;
             latestSteps = steps;
-            setStream((s) => s && { ...s, steps });
+            if (resetText) received = false;
+            setStream((s) => s && { ...s, steps, text: resetText ? '' : s.text });
           },
           onDelta: (chunk) => {
             if (!current() || !chunk) return;
@@ -348,15 +363,14 @@ export function ThoughtThreadPanel({
               }
             }
             if (text) outcome = '';
-            else if (interruption === 'stopped') outcome = '已停止，尚未生成回复正文。';
+            else if (interruption === 'stopped') outcome = {
+              submissionId, message: '已停止，尚未生成回复正文。', stopped: true, steps: latestSteps,
+            };
           },
           onError: (message) => {
             if (!current()) return;
             finished = true;
-            outcome = {
-              submissionId, message,
-              steps: latestSteps?.some(step => step.status === 'failed') ? latestSteps : undefined,
-            };
+            outcome = { submissionId, message, steps: latestSteps };
           },
         },
       );
@@ -374,7 +388,7 @@ export function ThoughtThreadPanel({
       activeRequest.current = '';
       if (current() && saved) {
         setStream((s) => s && { ...s, requestId: undefined, saved });
-      } else if (current() && received && !finished) {
+      } else if (current() && (received || latestSteps?.length) && !finished) {
         // A broken browser connection is not a second write. Preserve the
         // visible text until the authoritative cloud row replaces it.
         setStream((s) => s && { ...s, requestId: undefined, unconfirmed: true });
@@ -488,7 +502,10 @@ export function ThoughtThreadPanel({
         ) : (
           rows.map(({ note, child, floor, number, target, rootKey, replyCount }) => {
             if (child && collapsed.has(rootKey)) return null;
-            const turn = turnFor(note);
+            const attempt = turnFor(note);
+            const answer = attempt?.messageId ? threadNotes.find(n =>
+              n.isAiThought && n.replyTo === note.thoughtId && n.thoughtId === attempt.messageId) : undefined;
+            const turn = attempt && savedTurn(attempt, answer);
             const reference = parseReference(note.referenceJson);
             const isEditing = editing?.noteKey === note.noteKey;
             const preview = previews.get(note.noteKey);
@@ -630,8 +647,8 @@ export function ThoughtThreadPanel({
                   </button>
                 )}
                 {!isEditing && turn && <TurnStatus turn={turn}
-                  hasFullReply={threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId && !n.interruption)}
-                  showSteps={!running(turn) && (!turn.messageId || !threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId))}
+                  retryFailedOnly={threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId && !n.interruption)}
+                  showSteps={!running(turn) && !answer && turn.submissionId !== stream?.submissionId}
                   retry={inline && !busy && !running(turn) && turn.operationId && !note.pendingId && !note.hasConflict &&
                     (turn.status !== 'done' || turn.canRetryReadOnly)
                       ? (readOnly) => void submit({ turn, note, readOnly }) : undefined} />}
@@ -721,8 +738,8 @@ export function ThoughtThreadPanel({
         <div className="anx-thought-tools contents">
           {(feedback.error || !!feedback.steps?.length) && (
             <div className="mb-2 text-sm">
-              {feedback.error && <p role="status">{feedback.error}</p>}
               <ToolSteps steps={feedback.steps} />
+              {feedback.error && <p role="status">{feedback.error}</p>}
             </div>
           )}
           {onOpenReference && (

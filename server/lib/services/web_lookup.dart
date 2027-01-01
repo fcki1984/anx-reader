@@ -8,7 +8,7 @@ export 'search_endpoint.dart';
 
 Future<List<Json>> webLookup(
     http.Client client, Map config, String term, Future<void> abort,
-    {int count = 5, Duration timeout = const Duration(seconds: 15)}) async {
+    {int? count, Duration timeout = const Duration(seconds: 15)}) async {
   final expired = Completer<void>();
   try {
     return await _lookup(
@@ -24,36 +24,61 @@ Future<List<Json>> webLookup(
   }
 }
 
+// Match credential syntax and addresses, leaving ordinary mentions, public
+// paths containing @, and whitespace in a multi-line search untouched.
+final _privateData = RegExp(
+  r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+  r'|//[^\s/?#]*@'
+  r'|[\w.%+-]@[\w-]+(?:\.[\w-]+)+'
+  r'|\bBearer\s+[a-z0-9._~+/-]+=*'
+  r'|\b(?:sk|tvly)-[\w-]{6,}'
+  r'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|'
+  r'client[_-]?secret|token|password|secret|signature|x-amz-signature|'
+  r'x-goog-signature|credential|session[_-]?id|auth|sig|key)"?\s*[:=]\s*\S',
+  caseSensitive: false,
+);
+final _escaped = RegExp(r'(?:%[0-9a-fA-F]{2})+');
+
+bool _containsPrivateData(String value, String key) {
+  bool blocked(String text) =>
+      (key.isNotEmpty && text.contains(key)) || _privateData.hasMatch(text);
+  if (blocked(value)) return true;
+  if (!value.contains('%')) return false;
+  // A literal percent in the surrounding prose must not prevent inspection
+  // of encoded parameters or user information in a URL.
+  final decoded = value.replaceAllMapped(_escaped, (match) {
+    try {
+      return Uri.decodeComponent(match[0]!);
+    } on FormatException {
+      return match[0]!;
+    }
+  });
+  return blocked(decoded);
+}
+
 Future<List<Json>> _lookup(http.Client client, Map config, String term,
-    Future<void> abort, int count) async {
+    Future<void> abort, int? count) async {
   final endpoint = searchEndpoint(config['baseUrl']);
   final key = config['apiKey'] as String;
   if (endpoint == null ||
       term.trim().isEmpty ||
-      term.length > 120 ||
-      RegExp(r'[\x00-\x1f@]|https?://|\bBearer\s|\b(?:sk|tvly)-\w+-',
-              caseSensitive: false)
-          .hasMatch(term) ||
-      key.isNotEmpty && term.contains(key)) throw AiFailure('search_query');
+      _containsPrivateData(term, key)) {
+    throw AiFailure('search_query');
+  }
   final request = http.AbortableRequest('POST', endpoint, abortTrigger: abort)
     ..followRedirects = false
     ..headers.addAll({
       'content-type': 'application/json',
       if (key.isNotEmpty) 'authorization': 'Bearer $key'
     })
-    ..body = jsonEncode({'query': term.trim(), 'max_results': count});
+    ..body = jsonEncode({'query': term.trim(), 'max_results': count ?? 5});
   final res = await client.send(request);
   if (res.statusCode != 200) {
     await res.stream.listen(null).cancel();
     throw AiFailure.httpStatus('search', res.statusCode);
   }
-  final data = <int>[];
-  await for (final chunk in res.stream) {
-    if (data.length + chunk.length > 1024 * 1024)
-      throw AiFailure('search_format');
-    data.addAll(chunk);
-  }
-  final payload = jsonDecode(utf8.decode(data));
+  final payload =
+      await res.stream.transform(utf8.decoder).transform(json.decoder).single;
   if (payload is! Map ||
       payload['error'] != null ||
       payload['results'] is! List) {
@@ -63,24 +88,28 @@ Future<List<Json>> _lookup(http.Client client, Map config, String term,
   final seen = <Uri>{}, hits = <Json>[];
   for (final result in results.whereType<Map>()) {
     final raw = result['url'];
-    if (raw is! String || raw.length > 2048 || RegExp(r'[\s\\]').hasMatch(raw))
-      continue;
+    if (raw is! String ||
+        RegExp(r'[\s\\]').hasMatch(raw) ||
+        _containsPrivateData(raw, key)) continue;
     final uri = Uri.tryParse(raw);
     if (uri == null ||
         !{'http', 'https'}.contains(uri.scheme) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        !seen.add(uri)) continue;
-    String clip(Object? value, int n) =>
-        value is String ? String.fromCharCodes(value.trim().runes.take(n)) : '';
-    final title = clip(result['title'], 180);
+        uri.port < 1 ||
+        uri.port > 65535) continue;
+    final title = result['title'];
+    final content = result['content'];
     final hit = {
       'url': uri.toString(),
-      'title': title.isEmpty ? uri.host : title,
-      'snippet': clip(result['content'], 600)
+      'title':
+          title is String && title.trim().isNotEmpty ? title.trim() : uri.host,
+      'snippet': content is String ? content : ''
     };
     if (key.isNotEmpty && hit.values.any((v) => v.contains(key))) continue;
+    if (!seen.add(uri)) continue;
     hits.add(hit);
+    // Only the explicit probe/native request constrains local consumption.
     if (hits.length == count) break;
   }
   if (results.isNotEmpty && hits.isEmpty) throw AiFailure('search_format');

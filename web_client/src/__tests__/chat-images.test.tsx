@@ -3,13 +3,14 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { afterEach, expect, it, vi } from 'vitest';
-import { api, ApiError, libraryStorageKey } from '../api/client';
-import { confirmPdfOriginal } from '../api/pdfOriginal';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api, ApiError, currentDeviceId, libraryStorageKey } from '../api/client';
+import { pdfOriginalIssue } from '../api/pdfOriginal';
 import { forgetChatParts } from '../api/chatDraftParts';
-import { cloudState, resetCloudState } from '../api/cloudState';
+import { bindCloudState, cloudState, resetCloudState, type WebIdentity } from '../api/cloudState';
+import { cloudAvailable, endCloudVisit, reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
 import { rememberChat } from '../api/sessionChoice';
-import type { AiSession, AiTurn, CloudBook, CloudServicesConfig } from '../api/types';
+import type { AiSession, AiTurn, CloudBook, CloudServicesConfig, ToolReceipt } from '../api/types';
 import { turnLink } from '../api/aiTurns';
 import { AiPage } from '../pages/AiPage';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
@@ -40,14 +41,42 @@ const config = (model: string) =>
 const data =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==';
 
-afterEach(() => {
+afterEach(async () => {
   forgetChatParts();
   resetCloudState();
+  resumeCloud();
+  if (currentDeviceId()) {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+    await api.logout();
+  }
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
+
+let identity: WebIdentity;
+let savedState: Record<string, string>;
+let browserNumber = 0;
+beforeEach(() => {
+  identity = { libraryId: 'offline-fixture', generation: '1', deviceId: 'browser-' + ++browserNumber };
+});
+async function authenticate(entries: Record<string, string> = {}, owner: WebIdentity = identity) {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/auth/me') return Response.json(owner);
+    if (url === '/api/auth/logout') return Response.json({ ok: true });
+    throw new Error('unexpected network request ' + url);
+  }));
+  await api.me();
+  const state = savedState = { ...entries };
+  bindCloudState(owner, state, async edits => {
+    for (const edit of edits) {
+      if (edit.value === null) delete state[edit.key];
+      else state[edit.key] = edit.value;
+    }
+    return Object.fromEntries(edits.map(edit => [edit.key, edit.value]));
+  });
+}
 
 async function chat(session: AiSession = saved, services = config('vision'), source = book) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -78,7 +107,7 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
       });
     expect(ready()).toBe(true);
   }
-  async function open(where: 'library' | 'reader', quote?: string, focusTurn?: AiTurn) {
+  async function open(where: 'library' | 'reader', quote?: string, focusTurn?: AiTurn, answer = '上一条答复') {
     await act(async () =>
       root.render(
         <QueryClientProvider client={client}>
@@ -106,7 +135,7 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
         </QueryClientProvider>,
       ),
     );
-    await until(() => !!target.textContent?.includes('上一条答复') && !input().disabled);
+    await until(() => !!target.textContent?.includes(answer) && !input().disabled);
   }
   async function startPick() {
     const file = target.querySelector<HTMLInputElement>('[aria-label="选择对话附图"]')!;
@@ -149,6 +178,15 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
     pick,
     type,
     submit,
+    async attachOriginal() {
+      const page = target.querySelector<HTMLInputElement>('[aria-label="PDF 实际页码"]')!;
+      if (!page.value) await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(page, '2');
+        page.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => [...target.querySelectorAll('button')].find(b => b.textContent === '本轮附上原图')!.click());
+      expect(target.querySelector('[data-pdf-original]')?.textContent).toContain('第 2 页');
+    },
     save,
     stream,
     client,
@@ -162,6 +200,15 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
       });
     },
     branch: () => target.querySelector<HTMLSelectElement>('[aria-label="对话分支"]')!,
+    async pause() {
+      await act(async () => { reportConnectionLoss(); root.render(null); });
+      client.clear();
+      resetCloudState(true);
+      resumeCloud();
+      // The identity check can release the previous UI a second time.
+      endCloudVisit();
+      return { ...savedState };
+    },
     close: async () => {
       await act(async () => root.unmount());
       client.clear();
@@ -169,58 +216,320 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
   };
 }
 
-it('does not request PDF pixels for other materials, quotes, refusals or ambiguous requests', () => {
-  const prompt = vi.spyOn(window, 'confirm').mockReturnValue(true);
+it('requires a valid PDF page, matching grant, original file, copy access and an image model', () => {
   const base = {
-    model: { label: 'vision', request: { chatTarget: 'route' } },
+    model: { label: 'vision', request: { chatTarget: 'route', providerId: 'site', model: 'vision' } },
     config: config('vision'), book: { ...book, format: 'pdf' },
     currentCfi: 'epubcfi(/6/4)', grants: ['current_chapter_content'],
-    draft: '帮我核对第 2 页原图',
   };
-  for (const draft of ['请解释原图和 OCR 文字有什么区别', '帮我讲讲原图的概念', '核对原文第2页', '「查看第2页原图」', '“核对第 2 页原图”', '> 核对原图',
-      '不要看原图', '第2页原图', '请解释「核对第2页原图」']) {
-    expect(confirmPdfOriginal({ ...base, draft })).toEqual({});
-  }
-  for (const draft of ['核对第3页原图', '帮我看第1页和第2页原图', '核对第1到2页原图',
-      '核对下一页原图', '帮我看第十页原图', '帮我看第 0 页原图']) {
-    expect(confirmPdfOriginal({ ...base, draft }).issue).toBeTruthy();
-  }
-  expect(confirmPdfOriginal({ ...base, book })).toEqual({});
-  expect(confirmPdfOriginal({ ...base, grants: [] }).issue).toContain('读取章节或页');
-  expect(confirmPdfOriginal({ ...base, config: config('o3-mini') }).issue).toContain('无法处理图片');
-  expect(confirmPdfOriginal({ ...base, allowCopy: false }).issue).toContain('不允许复制');
-  expect(prompt).not.toHaveBeenCalled();
-  expect(confirmPdfOriginal(base)).toEqual({ page: 2 });
-  expect(confirmPdfOriginal({ ...base, grants: ['chapter_content_by_href'],
-    draft: '你刚才引用的第 35 页内容是不是识别错了？帮我看看原图。' })).toEqual({ page: 35 });
-  expect(prompt).toHaveBeenCalledTimes(2);
+  for (const page of [0, -1, 2.5, 1000000, NaN, Infinity]) expect(pdfOriginalIssue(base, page)).toContain('实际页码');
+  expect(pdfOriginalIssue(base, 3)).toContain('仅允许读取本页');
+  expect(pdfOriginalIssue({ ...base, book }, 2)).toContain('原件不可用');
+  expect(pdfOriginalIssue({ ...base, book: { ...base.book, fileSha256: '' } }, 2)).toContain('原件不可用');
+  expect(pdfOriginalIssue({ ...base, grants: [] }, 2)).toContain('读取章节或页');
+  expect(pdfOriginalIssue({
+    ...base, config: config('o3-mini'), model: {
+      ...base.model, request: { ...base.model.request, model: 'o3-mini' },
+    },
+  }, 2)).toContain('无法处理图片');
+  expect(pdfOriginalIssue({ ...base, allowCopy: false }, 2)).toContain('不允许复制');
+  expect(pdfOriginalIssue(base, 2)).toBeUndefined();
+  expect(pdfOriginalIssue({ ...base, grants: ['chapter_content_by_href'] }, 35)).toBeUndefined();
 });
 
 for (const where of ['reader', 'library'] as const) {
-  it(where + ' confirms one original page before committing and keeps a cancelled draft', async () => {
+  it(where + ' sends an explicitly attached original once, independent of the question wording', async () => {
     const view = await chat(saved, config('vision'), { ...book, format: 'pdf' });
     const grant = where === 'reader' ? 'current_chapter_content' : 'chapter_content_by_href';
     cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ [grant]: true }));
-    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const ask = vi.spyOn(window, 'confirm');
     try {
       await view.open(where);
-      const question = where === 'reader' ? '帮我看看本页原图' : '核对第2页原图';
+      const question = '这个数字对吗？';
       await view.type(question);
-      await view.submit();
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(ask.mock.calls[0][0]).toMatch(/合成书.*第 2 页.*vision/);
+      const page = view.target.querySelector<HTMLInputElement>('[aria-label="PDF 实际页码"]')!;
+      const attach = () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '本轮附上原图')!;
+      const chip = () => view.target.querySelector('[data-pdf-original]');
+      if (where === 'reader') expect(page.value).toBe('2');
+      else {
+        expect(page.value).toBe('');
+        expect(attach().disabled).toBe(true);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(page, '2');
+          page.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      expect(page.closest('fieldset')?.textContent).toMatch(/合成书.*第 2 页.*合成服务.*vision.*不存入对话/);
+      await act(async () => attach().click());
+      expect(chip()?.textContent).toMatch(/第 2 页.*vision/);
+      expect(view.target.querySelector<HTMLInputElement>('[aria-label="选择对话附图"]')?.disabled).toBe(true);
+      await act(async () => view.target.querySelector<HTMLButtonElement>('[aria-label="移除 PDF 原图"]')!.click());
+      expect(chip()).toBeNull();
       expect(view.input().value).toBe(question);
       expect(view.stream).not.toHaveBeenCalled();
       expect(view.save).not.toHaveBeenCalled();
+      await act(async () => attach().click());
       await view.submit();
       await view.until(() => !!view.stream.mock.calls.length);
+      expect(ask).not.toHaveBeenCalled();
       expect(view.stream.mock.calls[0][0]).toMatchObject({
         pdfImagePage: 2, sendImage: false, bookKey: 'book', fileSha256: 'current',
+        providerId: 'site', model: 'vision', grants: [grant],
       });
+      expect(chip()).toBeNull();
       expect(view.save.mock.calls[0][1].messages?.at(-1)?.upload).toBeUndefined();
     } finally { await view.close(); }
   });
+
+  it(where + ' never guesses permission or a page number from a PDF request', async () => {
+    const view = await chat(saved, config('vision'), { ...book, format: 'pdf' });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ chapter_content_by_href: true }));
+    const ask = vi.spyOn(window, 'confirm');
+    try {
+      await view.open(where);
+      await view.type('核对第 2 页原图，再帮我看下一页原图。');
+      await view.submit();
+      expect(view.stream).toHaveBeenCalledOnce();
+      expect(view.stream.mock.calls[0][0].pdfImagePage).toBeUndefined();
+      expect(ask).not.toHaveBeenCalled();
+    } finally { await view.close(); }
+  });
+
+  it.each(['manual', 'remote', 'clone'])(where + ' isolates a PDF selection on a %s branch change', async change => {
+    const original: AiSession = {
+      ...saved, activeTip: 1, leaves: [1, 2],
+      messages: [...saved.messages, { role: 'assistant', id: 'alternate', parent: 0, content: '另一分支' }],
+    };
+    const view = await chat(original, config('vision'), { ...book, format: 'pdf' });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ chapter_content_by_href: true }));
+    try {
+      await view.open(where);
+      await view.type('仍然留在原处的草稿');
+      await view.attachOriginal();
+      if (change === 'remote') {
+        await view.refresh({ ...original, revision: 2, activeTip: 2 });
+      } else if (change === 'clone') {
+        vi.spyOn(api, 'cloneAiSession').mockResolvedValue({
+          session: { ...original, id: 'clone', title: '独立副本', activeTip: 2, revision: 2 }, tip: 2,
+        });
+        await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '复制对话')!.click());
+      } else {
+        await act(async () => {
+          view.branch().value = '2';
+          view.branch().dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      await view.until(() => !!view.target.querySelector('[data-chat-row="alternate"]'));
+      expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+      expect(view.stream).not.toHaveBeenCalled();
+      if (change === 'clone') expect(view.input().value).toBe('');
+      if (change === 'remote') expect(view.review()).toBeDefined();
+    } finally { await view.close(); }
+  });
+
+  it.each(['before dispatch', 'after dispatch', 'accepted', 'removed'])(where +
+    ' reconnects a normal question without duplicating an attachment, interruption %s', async mode => {
+    await authenticate();
+    const view = await chat(saved, config('vision'), { ...book, format: 'pdf' });
+    const storage = vi.spyOn(Storage.prototype, 'setItem');
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ chapter_content_by_href: true }));
+    try {
+      await view.open(where);
+      await view.type('留下同样的文字，仍然不能复用已发附件');
+      await view.attachOriginal();
+      if (mode === 'removed') {
+        await act(async () => view.target.querySelector<HTMLButtonElement>('[aria-label="移除 PDF 原图"]')!.click());
+      } else {
+        vi.mocked(api.streamAiChat).mockImplementationOnce(async (request, handlers) => {
+          expect(request.pdfImagePage).toBe(2);
+          if (mode !== 'before dispatch') handlers.onDispatch?.();
+          if (mode === 'accepted') handlers.onAccepted?.({
+            submissionId: request.submissionId!, requestId: 'original', revision: 2,
+          });
+          reportConnectionLoss();
+          throw new TypeError('no SSE response');
+        });
+        await act(async () => view.send().click());
+        expect(cloudAvailable()).toBe(false);
+      }
+      const state = await view.pause();
+      expect(storage).not.toHaveBeenCalled();
+      await authenticate(state);
+      await view.open(where);
+      const page = view.target.querySelector('[data-pdf-original]');
+      if (mode === 'before dispatch') expect(page?.textContent).toContain('第 2 页');
+      else expect(page).toBeNull();
+      expect(api.streamAiChat).toHaveBeenCalledTimes(mode === 'removed' ? 0 : 1);
+      expect(view.stream).not.toHaveBeenCalled();
+      expect(view.save).not.toHaveBeenCalled();
+    } finally { await view.close(); }
+  });
 }
+
+it.each([
+  'same visit', 'changed model', 'changed edition', 'changed text', 'changed device',
+  'changed generation', 'changed library', 'logout', 'expired', 'other tab', 'submitted',
+])('checks private image ownership on reconnect, %s', async mode => {
+  await authenticate();
+  const view = await chat();
+  const storage = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    await view.open('library');
+    await view.type('我的未发问题');
+    await view.pick();
+    if (mode === 'submitted') {
+      vi.mocked(api.streamAiChat).mockImplementationOnce(async (request, handlers) => {
+        expect(request.sendImage).toBe(true);
+        handlers.onDispatch?.();
+        reportConnectionLoss();
+        throw new TypeError('lost before acceptance');
+      });
+      await act(async () => view.send().click());
+      expect(cloudAvailable()).toBe(false);
+    }
+    const state = await view.pause();
+    expect(storage).not.toHaveBeenCalled();
+    expect(JSON.stringify(state)).not.toContain(data);
+    if (mode === 'changed model') {
+      delete state['chat-choice-v1.one'];
+      vi.mocked(api.getServicesConfig).mockResolvedValue(config('different-vision-model'));
+    }
+    if (mode === 'changed edition')
+      vi.mocked(api.listBooks).mockResolvedValue({ latestSeq: 2, books: [{ ...book, fileSha256: 'changed' }] });
+    if (mode === 'changed text') state['draft.["ai","one",""]'] = '另一个浏览器写的草稿';
+    if (mode === 'logout') await api.logout();
+    if (mode === 'expired') new ApiError(401, 'unauthorized', '登录已失效');
+    if (mode === 'other tab') window.dispatchEvent(new StorageEvent('storage', { key: 'anx:session-change' }));
+    if (mode === 'changed generation' || mode === 'changed library') {
+      const changed = mode === 'changed generation' ? { generation: '2' } : { libraryId: 'another' };
+      await expect(authenticate(state, { ...identity, ...changed })).rejects.toMatchObject({ code: 'library_changed' });
+    }
+    await authenticate(state, mode === 'changed device' ? { ...identity, deviceId: 'other' } : identity);
+    await view.open('library');
+    if (mode === 'same visit') expect(view.picture()?.src).toContain(data);
+    else expect(view.picture()).toBeNull();
+    expect(view.input().value).toBe(mode === 'changed text' ? '另一个浏览器写的草稿' : '我的未发问题');
+    expect(api.streamAiChat).toHaveBeenCalledTimes(mode === 'submitted' ? 1 : 0);
+    expect(view.save).not.toHaveBeenCalled();
+  } finally { await view.close(); }
+});
+
+it('does not reattach PDF originals across new sessions or books with identical files', async () => {
+  const pdf = { ...book, format: 'pdf' };
+  const view = await chat(saved, config('vision'), pdf);
+  vi.mocked(api.listBooks).mockResolvedValue({
+    latestSeq: 2, books: [pdf, { ...pdf, bookKey: 'copy', title: '同一文件的另一本书' }],
+  });
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ chapter_content_by_href: true }));
+  try {
+    await view.open('library');
+    await view.attachOriginal();
+    await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '新对话')!.click());
+    const picker = () => view.target.querySelector<HTMLSelectElement>('[data-testid="ai-book-select"]')!;
+    await view.until(() => !!picker() && !picker().disabled);
+    expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+    await view.attachOriginal();
+    for (const key of ['copy', book.bookKey]) {
+      await act(async () => {
+        picker().value = key;
+        picker().dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+    }
+    expect(view.stream).not.toHaveBeenCalled();
+  } finally { await view.close(); }
+});
+
+it('blocks an attached PDF page after a model switch until it is explicitly reviewed or removed', async () => {
+  const services = config('vision');
+  services.ai.providers[0].models = ['vision', 'another'];
+  const view = await chat({ ...saved, serviceId: 'site', model: 'vision' }, services, { ...book, format: 'pdf' });
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ current_chapter_content: true }));
+  try {
+    await view.open('reader');
+    await view.type('这个数字对吗？');
+    await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '本轮附上原图')!.click());
+    await view.choose(JSON.stringify(['site', 'another']));
+    expect(view.send().disabled).toBe(true);
+    expect(view.target.textContent).toContain('接收原图的模型已变化');
+    expect(view.stream).not.toHaveBeenCalled();
+    await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '更换本轮原图')!.click());
+    await view.submit();
+    expect(view.stream.mock.calls[0][0]).toMatchObject({ pdfImagePage: 2, model: 'another' });
+  } finally { await view.close(); }
+});
+
+it('distinguishes PDF recipients with the same displayed service and model names', async () => {
+  const services = config('vision');
+  services.ai.providers.push({ ...services.ai.providers[0], id: 'other', baseUrl: 'https://other.invalid' });
+  const view = await chat({ ...saved, serviceId: 'site', model: 'vision' }, services, { ...book, format: 'pdf' });
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ current_chapter_content: true }));
+  try {
+    await view.open('reader');
+    await view.type('核对原页');
+    const attach = () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '本轮附上原图')!;
+    expect(attach().closest('fieldset')?.textContent).toContain('合成服务 (site) · vision');
+    await act(async () => attach().click());
+    await view.choose(JSON.stringify(['other', 'vision']));
+    expect(view.send().disabled).toBe(true);
+    expect(view.target.querySelector('[data-pdf-original]')?.textContent).toContain('接收原图的模型已变化');
+    const page = view.target.querySelector('[aria-label="PDF 实际页码"]')!;
+    expect(page.closest('fieldset')?.textContent).toContain('合成服务 (other) · vision');
+    expect(view.stream).not.toHaveBeenCalled();
+  } finally { await view.close(); }
+});
+
+it('drops an original-page selection when the file is replaced, even if the old edition returns', async () => {
+  const pdfBook = { ...book, format: 'pdf' };
+  const view = await chat(saved, config('vision'), pdfBook);
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ chapter_content_by_href: true }));
+  try {
+    await view.open('library');
+    await view.type('核对原图。');
+    const page = view.target.querySelector<HTMLInputElement>('[aria-label="PDF 实际页码"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(page, '9');
+      page.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '本轮附上原图')!.click());
+    expect(view.target.querySelector('[data-pdf-original]')?.textContent).toContain('第 9 页');
+    for (const fileSha256 of ['new-edition', book.fileSha256]) {
+      vi.mocked(api.listBooks).mockResolvedValue({ latestSeq: 2, books: [{ ...pdfBook, fileSha256 }] });
+      await act(async () => {
+        await view.client.invalidateQueries({ queryKey: ['books'] });
+        await new Promise(resolve => setTimeout(resolve, 10));
+      });
+      expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+    }
+    await view.submit();
+    expect(view.stream.mock.calls[0][0].pdfImagePage).toBeUndefined();
+  } finally { await view.close(); }
+});
+
+it('does not re-upload old tool history when sending another turn or editing session metadata', async () => {
+  const text = '不会随提问发出的进度说明';
+  const toolSteps: ToolReceipt[] = Array.from({ length: 270 }, () => ({
+    name: 'assistant_progress', status: 'success', text,
+  }));
+  const message = { ...saved.messages[1], toolSteps };
+  const next = { id: 'next', role: 'user' as const, content: '再来一次' };
+  const sessionWrite = { ...saved, messages: [saved.messages[0], message, next] };
+  const outgoing: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    outgoing.push(String(init.body));
+    return init.method === 'PUT' ? Response.json({ ok: true, seq: 2 }) : new Response('');
+  }));
+  await api.upsertAiSession(saved.id, sessionWrite);
+  await api.streamAiChat({ sessionId: saved.id, sessionWrite, revision: 1, messages: [next] }, {});
+  expect(outgoing).toHaveLength(2);
+  for (const body of outgoing) {
+    expect(body).not.toContain('toolSteps');
+    expect(body).not.toContain(text);
+    expect(body).toContain(message.content);
+    expect(body).toContain(next.content);
+  }
+  expect(message.toolSteps).toHaveLength(270);
+});
 
 it('keeps unsent image, selection and text when moving between the open book and the AI page', async () => {
   const view = await chat();
@@ -931,6 +1240,130 @@ for (const where of ['reader', 'library'] as const) {
 
 // The same stream and history contract is shared by the reader and global chat.
 for (const where of ['reader', 'library'] as const) {
+  it(where + ' moves provisional content into the timeline once and starts a clean final answer', async () => {
+    const view = await chat();
+    const intro = '先对照章节。';
+    const next = '再核对一次。';
+    const answer = '收到的最终正文。';
+    const call: ToolReceipt = { name: 'calculator', status: 'success', expression: '8+4', result: 12 };
+    const steps: ToolReceipt[] = [
+      { name: 'assistant_progress', status: 'success', text: intro }, call,
+      { name: 'assistant_progress', status: 'success', text: next }, call,
+    ];
+    let finish!: () => void;
+    view.stream.mockImplementationOnce(async (request, handlers) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [{
+        ...saved, revision: 3, messages: [...request.sessionWrite!.messages!,
+          { id: 'result', role: 'assistant', content: answer, toolSteps: steps }],
+      }] });
+      handlers.onDone?.({ revision: 3, messageId: 'result', text: answer, citations: [] });
+    });
+    const live = () => view.target.querySelector('[data-chat-row="streaming"]');
+    const groups = () => [...view.target.querySelectorAll<HTMLDetailsElement>('details[aria-label="工具过程"]')];
+    try {
+      await view.open(where);
+      await view.type('算一下');
+      await act(async () => view.send().click());
+      await view.until(() => !!view.stream.mock.calls.length);
+      const handlers = view.stream.mock.calls[0][1];
+      await act(async () => {
+        handlers.onCitations?.([{ bookKey: 'book', bookTitle: '旧书', chapter: '暂存出处', locator: 'old', index: 1, excerpt: '旧文' }]);
+        handlers.onDelta?.(intro);
+      });
+      expect(live()?.textContent).toContain(intro);
+      expect(live()?.textContent).toContain('暂存出处');
+      await act(async () => handlers.onToolSteps?.(steps.slice(0, 2), true));
+      expect(live()?.textContent?.split(intro)).toHaveLength(2);
+      expect(live()?.textContent).toContain('暂存出处');
+      const first = groups()[0];
+      await act(async () => first.querySelector('summary')!.click());
+      await act(async () => handlers.onDelta?.(next));
+      expect(first.nextElementSibling?.textContent).toBe(next);
+      await act(async () => {
+        handlers.onToolSteps?.(steps, true);
+        handlers.onDelta?.(answer);
+        handlers.onToolSteps?.([...steps]);
+      });
+      expect(groups()).toHaveLength(2);
+      expect(groups()[0]).toBe(first);
+      expect(first.open).toBe(true);
+      expect(groups()[1].open).toBe(false);
+      expect(groups()[1].nextElementSibling?.textContent).toBe(answer);
+      expect(live()?.textContent?.split(next)).toHaveLength(2);
+      await act(async () => finish());
+      await view.until(() => !!view.target.querySelector('[data-chat-row="result"]'));
+      expect(groups()[0]).toBe(first);
+      expect(first.open).toBe(true);
+      expect(view.target.querySelector('[data-chat-row="result"] [data-chat-answer]')?.textContent).toBe(answer);
+      expect(view.target.querySelectorAll('[data-assistant-progress]')).toHaveLength(2);
+    } finally { finish?.(); await view.close(); }
+  });
+
+  it.each(['done', 'failed', 'stopped'] as const)(where + ' recovers a lost progress reset from the matching %s receipt', async status => {
+    const view = await chat();
+    const progress = '核对这本书时还需要查一条笔记。';
+    const toolSteps: ToolReceipt[] = [
+      { name: 'assistant_progress', status: 'success', text: progress },
+      { name: 'search_notes', status: 'success', returned: 1 },
+    ];
+    const message = { id: 'result', role: 'assistant' as const, content: '根据笔记作出的回答。', toolSteps };
+    view.stream.mockImplementationOnce(async (request, handlers) => {
+      const messages = request.sessionWrite!.messages!;
+      handlers.onDelta?.(progress.slice(0, 7));
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [
+        { ...saved, revision: status === 'done' ? 3 : 2, messages: status === 'done' ? [...messages, message] : messages },
+      ] });
+      vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+        submissionId: request.submissionId!, sessionId: saved.id, questionId: messages.at(-1)!.id,
+        requestId: 'generation', status, canStop: false, seq: 2, updatedAtMs: 2, unread: false,
+        ...(status === 'done' ? { messageId: message.id } : { toolSteps }),
+      }] });
+      throw new TypeError('disconnected before resetText');
+    });
+    try {
+      await view.open(where);
+      await view.type('再查一次');
+      await view.submit();
+      await view.until(() => !!view.target.querySelector('[data-assistant-progress]'));
+      expect(view.target.textContent?.split(progress.slice(0, 7))).toHaveLength(2);
+      expect(view.target.querySelector('[data-chat-row="streaming"]')).toBeNull();
+      expect(view.target.textContent).not.toContain('返回已保存记录');
+      expect(view.target.querySelectorAll('details[aria-label="工具过程"]')).toHaveLength(1);
+      if (status === 'done') {
+        expect(view.target.querySelector('[data-chat-row="result"] [data-chat-answer]')?.textContent).toBe(message.content);
+      } else {
+        await view.until(() => !!view.target.textContent?.includes('重新回答'));
+        expect(view.target.textContent).toContain(status === 'failed' ? '回答失败' : '已停止');
+      }
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally { await view.close(); }
+  });
+
+  it(where + ' treats a legacy done turn as interrupted when its matching reply is marked incomplete', async () => {
+    const view = await chat({ ...saved, messages: [saved.messages[0], {
+      ...saved.messages[1], interruption: 'interrupted', toolSteps: [
+        { name: 'assistant_progress', status: 'success', text: '查询过程中断' },
+        { name: 'current_time', status: 'success' },
+      ],
+    }] });
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+      submissionId: 'old', sessionId: 'one', questionId: 'q', messageId: 'a', requestId: 'old-request',
+      status: 'done', canStop: false, seq: 1, updatedAtMs: 1, unread: false,
+    }] });
+    try {
+      await view.open(where);
+      const row = () => view.target.querySelector('[data-chat-row="q"]');
+      await view.until(() => !!row()?.textContent?.includes('重新回答'));
+      expect(row()?.textContent).toContain('回答中断');
+      expect(row()?.textContent).not.toContain('已回答');
+      expect(view.target.querySelectorAll('[data-assistant-progress]')).toHaveLength(1);
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      await act(async () => [...row()!.querySelectorAll('button')].find(b => b.textContent === '重新回答')!.click());
+      expect(view.stream.mock.calls[0][0]).toMatchObject({ retryMessageId: 'a', sessionWrite: undefined });
+    } finally { await view.close(); }
+  });
+
   it(`${where} keeps local errors until this submission has a visible failure receipt`, async () => {
     const view = await chat();
     const error = { code: 'tool_denied', stage: 'tool', message: '该工具未获得授权。', traceId: 'trace-1' };
@@ -1325,7 +1758,10 @@ for (const where of ['reader', 'library'] as const) {
     const live = {
       submissionId: 'submission', requestId: 'request', status: 'running' as const, canStop: true,
       sessionId: 'one', questionId: 'phone-q', updatedAtMs: 1, seq: 4, unread: false,
-      text: '另一设备已收到的片段', toolSteps: [{ status: 'pending' as const, name: 'search_web' }],
+      text: '另一设备已收到的片段', toolSteps: [
+        { status: 'success' as const, name: 'assistant_progress', text: '正在查找补充证据。' },
+        { status: 'pending' as const, name: 'search_web' },
+      ],
     };
     vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [live] });
     const stop = vi.spyOn(api, 'stopReply').mockResolvedValue({ ok: true });
@@ -1334,13 +1770,14 @@ for (const where of ['reader', 'library'] as const) {
       await view.open(where);
       await view.until(() => !!view.target.textContent?.includes(live.text));
       expect(view.target.textContent).toContain('正在查网页');
+      expect(view.target.querySelector('[data-assistant-progress]')?.textContent).toBe('正在查找补充证据。');
       expect(stop).not.toHaveBeenCalled();
       expect(read).not.toHaveBeenCalled();
       await act(async () => view.target.querySelector<HTMLButtonElement>('[title="停止生成"]')!.click());
       expect(stop).toHaveBeenCalledWith('request');
       const failure = { ...live, status: 'failed' as const, text: '', seq: 5, canStop: false, unread: true,
         error: { stage: 'search', code: 'search_429', message: '搜索服务暂时限流', traceId: 'trace-1' },
-        toolSteps: [{ status: 'failed' as const, name: 'search_web', code: 'search_429', message: '暂时限流' }],
+        toolSteps: [live.toolSteps[0], { status: 'failed' as const, name: 'search_web', code: 'search_429', message: '暂时限流' }],
         canRetryReadOnly: true };
       vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [failure] });
       await view.refresh({ ...pending, replying: false });
@@ -1348,6 +1785,8 @@ for (const where of ['reader', 'library'] as const) {
       const question = () => view.target.querySelector('[data-chat-row="phone-q"]');
       await view.until(() => !!question()?.textContent?.includes('重新搜索'));
       expect(question()?.textContent).toContain('排查编号 trace-1');
+      expect(question()?.querySelector('[data-assistant-progress]')?.textContent).toBe('正在查找补充证据。');
+      expect(view.target.querySelectorAll('[data-assistant-progress]')).toHaveLength(1);
       expect(question()?.textContent).toContain('重新回答');
       expect(read).toHaveBeenCalledWith('submission', 5);
       expect(view.stream).not.toHaveBeenCalled();
@@ -1390,6 +1829,368 @@ for (const where of ['reader', 'library'] as const) {
     error: { code: 'agent_401', stage: 'agent', message: '重答失败' }, canRetryReadOnly: true,
     toolSteps: [{ status: 'failed', name: 'search_book', code: 'agent_401' }],
   };
+  const oldBook = { bookKey: 'earlier', title: '旧问题的书', fileSha256: 'earlier-edition' };
+  const originalSearch: AiTurn = {
+    ...failedRetry, questionId: 'q', retryMessageId: 'a', unread: false,
+    retryToolNames: ['search_book'], retryScope: { library: false, otherBooks: [oldBook] },
+  };
+  function finishResend(view: Awaited<ReturnType<typeof chat>>, original = saved, loseFinal: boolean | 'offline' = false) {
+    view.stream.mockImplementationOnce(async (request, handlers) => {
+      const edit = request.sessionWrite?.editMessageId;
+      const selected = request.sessionWrite?.messages?.at(-1);
+      const messages = edit && selected ? [...original.messages, { ...selected, parent: -1 }] : original.messages;
+      const result: AiSession = {
+        ...original, revision: edit ? 3 : 2, activeTip: messages.length, leaves: [1, messages.length],
+        messages: [...messages, {
+          role: 'assistant', id: 'resent', parent: edit ? 2 : 0, content: '重查后的答复',
+        }],
+      };
+      vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [result] });
+      vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+        submissionId: request.submissionId!, status: 'done', sessionId: saved.id, questionId: edit ? selected!.id : 'q',
+        messageId: 'resent', requestId: 'resend', updatedAtMs: 8, seq: 2, canStop: false, unread: false,
+      }] });
+      if (loseFinal === 'offline') reportConnectionLoss();
+      if (loseFinal) throw new TypeError('connection closed after saving the answer');
+      handlers.onDone?.({ text: '重查后的答复', messageId: 'resent', revision: result.revision, citations: [] });
+    });
+  }
+  async function waitForResend(view: Awaited<ReturnType<typeof chat>>) {
+    await view.until(() => !!view.target.querySelector('[data-chat-row="resent"]') && !!view.send());
+    await act(async () => {
+      await view.client.invalidateQueries({ queryKey: ['aiSessions'] });
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+  }
+
+  it.each(['unrelated', 'still running', 'revoked'])(where +
+    ' checks the exact retry receipt and current permission before reconnect recovery, %s', async mode => {
+    await authenticate();
+    const view = await chat({ ...saved, activeTip: 1 }, config('vision'), { ...book, format: 'pdf' });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({
+      search_book: true, chapter_content_by_href: true,
+    }));
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [originalSearch] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await view.open(where);
+      await view.type('留在原来的问题和版本');
+      await view.attachOriginal();
+      finishResend(view, saved, 'offline');
+      const retry = () => [...view.target.querySelectorAll('button')].find(button => button.textContent === '重查失败项');
+      await view.until(() => !!retry());
+      await act(async () => retry()!.click());
+      expect(cloudAvailable()).toBe(false);
+      const state = await view.pause();
+      const { turns: [receipt] } = await api.listAiTurns({ sessionId: 'one' });
+      const { sessions: [completed] } = await api.listAiSessions({});
+      if (mode === 'revoked') state['tool-defaults-v1'] = JSON.stringify({ search_book: true });
+      if (mode === 'unrelated') vi.mocked(api.listAiTurns).mockResolvedValue({
+        turns: [{ ...receipt, submissionId: 'another-device-request' }],
+      });
+      if (mode === 'still running') {
+        vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+          ...receipt, status: 'running', messageId: undefined, retryMessageId: 'a', text: '重查还在继续',
+        }] });
+        vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [{ ...saved, activeTip: 1, replying: true }] });
+      }
+      await authenticate(state);
+      await view.open(where, undefined, undefined, mode === 'still running' ? '重查还在继续' : '重查后的答复');
+      expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+      if (mode === 'still running') {
+        vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [receipt] });
+        vi.mocked(api.listAiSessions).mockResolvedValue({ sessions: [completed] });
+        await act(async () => { await view.client.invalidateQueries({ queryKey: ['aiTurns'] }); });
+        await waitForResend(view);
+        expect(view.target.querySelector('[data-pdf-original]')?.textContent).toContain('第 2 页');
+        expect(view.review()).toBeUndefined();
+      }
+      expect(view.input().value).toBe('留在原来的问题和版本');
+      expect(view.stream).toHaveBeenCalledOnce();
+    } finally { await view.close(); }
+  });
+
+  it.each([false, true, 'offline'] as const)(where + ' keeps the selected PDF page through a completed web-only retry and a fresh history read, dropped done=%s', async loseFinal => {
+    if (loseFinal === 'offline') await authenticate();
+    const toolSteps: ToolReceipt[] = [
+      { status: 'failed', name: 'search_web', code: 'search_429' },
+      { status: 'success', name: 'calculator', expression: '6*7', result: 42 },
+    ];
+    const original = {
+      ...saved, scope: where === 'reader' ? 'current_chapter' : 'whole_book', activeTip: 1,
+      messages: [saved.messages[0], { ...saved.messages[1], toolSteps }],
+    };
+    const services = { ...config('vision'), search: { baseUrl: 'https://search.invalid' } };
+    const view = await chat(original, services, { ...book, format: 'pdf' });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({
+      search_web: true, calculator: true, chapter_content_by_href: true,
+    }));
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+      ...originalSearch, status: 'done', messageId: 'a', retryMessageId: undefined, error: undefined,
+      retryScope: undefined, retryToolNames: ['search_web'], toolSteps: [toolSteps[0]],
+    }] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const button = (text: string) => [...view.target.querySelectorAll('button')].find(b => b.textContent === text);
+    const page = () => view.target.querySelector('[data-pdf-original]');
+    try {
+      await view.open(where);
+      await view.type('保留给下一问的文字');
+      await view.attachOriginal();
+      finishResend(view, original, loseFinal);
+      await view.until(() => !!button('重新搜索'));
+      await act(async () => button('重新搜索')!.click());
+      if (loseFinal === 'offline') {
+        expect(cloudAvailable()).toBe(false);
+        const state = await view.pause();
+        await authenticate(state);
+        await view.open(where, undefined, undefined, '重查后的答复');
+      }
+      await waitForResend(view);
+      expect(view.stream).toHaveBeenCalledOnce();
+      const retry = view.stream.mock.calls[0][0];
+      expect(retry).toMatchObject({
+        retryReadOnlyOf: originalSearch.submissionId, retryMessageId: 'a', webSearch: services.search.baseUrl,
+        messages: [{ role: 'user', content: '问题' }], sendImage: false, searchBook: false, searchNotes: false,
+      });
+      expect(retry.pdfImagePage).toBeUndefined();
+      expect(retry.submittedDraft).toBeUndefined();
+      expect(view.branch()?.value).toBe('2');
+      expect(view.input().value).toBe('保留给下一问的文字');
+      expect(page()?.textContent).toContain('第 2 页');
+      expect(view.review()).toBeUndefined();
+      await view.submit();
+      expect(view.stream.mock.calls[1][0].pdfImagePage).toBe(2);
+      expect(page()).toBeNull();
+    } finally { await view.close(); }
+  });
+  it.each([
+    ['重查失败项', 'online'], ['重新回答', 'online'], ['编辑并重发', 'online'],
+    ['重查失败项', 'offline'], ['重新回答', 'offline'], ['编辑并重发', 'offline'],
+  ])(where + ' keeps the next draft, books and PDF separate from %s while %s', async (label, mode) => {
+    if (mode === 'offline') await authenticate();
+    const pdf = { ...book, format: 'pdf' };
+    const view = await chat(saved, config('vision'), pdf);
+    const newBook = { ...book, bookKey: 'next', title: '下一问的书', fileSha256: 'next-edition' };
+    vi.mocked(api.listBooks).mockResolvedValue({ latestSeq: 1, books: [pdf, newBook] });
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [originalSearch] });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({
+      search_book: true, search_notes: true, chapter_content_by_href: true,
+    }));
+    const modal = HTMLDialogElement.prototype;
+    const { showModal, close } = modal;
+    modal.showModal = modal.close = vi.fn();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const button = (text: string) => [...view.target.querySelectorAll('button')].find(b => b.textContent === text);
+    const click = async (text: string) => {
+      await view.until(() => !!button(text) && !button(text)?.disabled);
+      await act(async () => button(text)!.click());
+    };
+    try {
+      await view.open(where);
+      await view.type('下一条未发的新问题');
+      await click('选书');
+      const box = () => view.target.querySelector<HTMLInputElement>('dialog[aria-label="选书"] input[type="checkbox"]');
+      await view.until(() => !!box());
+      await act(async () => box()!.click());
+      await click('确认 · 1');
+      await view.attachOriginal();
+      const retained = () => {
+        expect(view.target.querySelector('[aria-label="移除《下一问的书》"]')).not.toBeNull();
+        expect(view.target.querySelector('[data-pdf-original]')?.textContent).toContain('第 2 页');
+        expect(view.input().value).toBe('下一条未发的新问题');
+      };
+      retained();
+      const targeted = label === '重查失败项';
+      finishResend(view, saved, mode === 'offline' ? 'offline' : false);
+      if (mode === 'offline') {
+        // The entire response can go missing, even the acceptance packet.
+        vi.mocked(api.streamAiChat).mockImplementationOnce(async (request, handlers) => {
+          handlers.onDispatch?.();
+          return view.stream(request, handlers);
+        });
+      }
+      if (targeted) {
+        confirm.mockReturnValueOnce(false);
+        await click(label);
+        expect(view.stream).not.toHaveBeenCalled();
+        retained();
+        confirm.mockClear();
+      }
+      await click(label);
+      if (label === '编辑并重发') await click('发送到新分支');
+      expect(view.stream).toHaveBeenCalledOnce();
+      const request = view.stream.mock.calls[0][0];
+      expect(request.pdfImagePage).toBeUndefined();
+      expect(request.submittedDraft).toBeUndefined();
+      expect(request.messages.at(-1)?.content).toBe('问题');
+      expect(request.retryReadOnlyOf).toBe(targeted ? originalSearch.submissionId : undefined);
+      if (targeted) {
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(confirm.mock.calls[0][0]).toContain('原查询重查《合成书》、《旧问题的书》');
+        expect(confirm.mock.calls[0][0]).not.toContain('下一问的书');
+        expect(request).toMatchObject({
+          scope: 'whole_book', searchBook: true, searchNotes: false,
+          otherBooks: [{ bookKey: oldBook.bookKey, fileSha256: oldBook.fileSha256 }],
+        });
+        expect(request.otherBooks?.[0]).not.toHaveProperty('title');
+      } else {
+        expect(request.otherBooks).toBeUndefined();
+      }
+      if (mode === 'offline') {
+        expect(cloudAvailable()).toBe(false);
+        await authenticate(await view.pause());
+        await view.open(where, undefined, undefined, '重查后的答复');
+      }
+      await waitForResend(view);
+      retained();
+      expect(view.review()).toBeUndefined();
+      await view.submit();
+      expect(view.stream.mock.calls[1][0]).toMatchObject({
+        pdfImagePage: 2, otherBooks: [{ bookKey: 'next', fileSha256: 'next-edition' }],
+      });
+      expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+      expect(view.target.querySelector('[aria-label="移除《下一问的书》"]')).toBeNull();
+    } finally {
+      await view.close();
+      Object.assign(modal, { showModal, close });
+    }
+  });
+
+  it.each([
+    ['重新搜索', 'online'], ['重新生成', 'online'], ['重新搜索', 'offline'], ['重新生成', 'offline'],
+  ])(where + ' carries only the active draft’s image, quote and references after a completed %s while %s', async (label, mode) => {
+    if (mode === 'offline') await authenticate();
+    const services = { ...config('vision'), search: { baseUrl: 'https://search.invalid' } };
+    const view = await chat(saved, services);
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_web: true }));
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+      ...originalSearch, retryScope: undefined, retryToolNames: ['search_web'],
+      toolSteps: [{ status: 'failed', name: 'search_web' }, { status: 'success', name: 'calculator', result: 42 }],
+    }] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const button = (text: string) => [...view.target.querySelectorAll('button')].find(b => b.textContent === text);
+    try {
+      await view.open('reader', '新草稿的选文');
+      if (where === 'library') await view.open(where);
+      await view.type('另一条问题');
+      await view.pick();
+      await act(async () => {
+        const range = document.createRange();
+        const answer = view.target.querySelector('[data-chat-answer]')!;
+        range.selectNodeContents(document.createTreeWalker(answer, NodeFilter.SHOW_TEXT).nextNode()!);
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await act(async () => button('引用选中文字')!.click());
+      const retained = () => {
+        expect(view.input().value).toBe('另一条问题');
+        expect(view.picture()?.src).toContain(data);
+        expect(view.target.querySelector('[aria-label="移除引用"]')).not.toBeNull();
+        expect(view.target.textContent).toContain('新草稿的选文');
+      };
+      retained();
+      finishResend(view, saved, mode === 'offline' ? 'offline' : false);
+      await view.until(() => !!button(label));
+      await act(async () => button(label)!.click());
+      if (mode === 'offline') {
+        const state = await view.pause();
+        expect(JSON.stringify(state)).not.toContain(data);
+        expect(JSON.stringify(state)).not.toContain('新草稿的选文');
+        await authenticate(state);
+        await view.open(where, undefined, undefined, '重查后的答复');
+      }
+      await waitForResend(view);
+      const request = view.stream.mock.calls[0][0];
+      expect(request.sendImage).toBe(false);
+      expect(request.selectedText).toBeUndefined();
+      expect(request.messages).toEqual([{ role: 'user', content: '问题' }]);
+      retained();
+      await view.submit();
+      expect(view.stream.mock.calls[1][0]).toMatchObject({ sendImage: true, selectedText: '新草稿的选文' });
+      expect(view.stream.mock.calls[1][0].messages.at(-1)?.content).toContain('上一条答复');
+      expect(view.picture()).toBeNull();
+      expect(view.target.querySelector('[aria-label="移除引用"]')).toBeNull();
+    } finally { await view.close(); }
+  });
+
+  it(where + ' restores a failed library query without broadening the next question', async () => {
+    const view = await chat();
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+      ...originalSearch, retryScope: { library: true, otherBooks: [] },
+    }] });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_book: true }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await view.open(where);
+      const retry = () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '重查失败项');
+      await view.until(() => !!retry());
+      await act(async () => retry()!.click());
+      expect(confirm.mock.calls[0][0]).toContain('原查询重查整个书库');
+      expect(view.stream.mock.calls[0][0]).toMatchObject({ scope: 'library', searchBook: true });
+      expect(view.stream.mock.calls[0][0].otherBooks).toBeUndefined();
+      expect(view.save).not.toHaveBeenCalled();
+      await view.type('只查本书');
+      await view.until(() => !view.send()?.disabled);
+      await view.submit();
+      expect(view.stream.mock.calls.at(-1)?.[0].scope).toBe('whole_book');
+    } finally { await view.close(); }
+  });
+
+  it(where + ' allows only the saved search when the other screen used a different scope', async () => {
+    const view = await chat({ ...saved, scope: where === 'reader' ? 'library' : 'current_chapter' });
+    const library = where === 'reader';
+    const retryScope = library ? { library, otherBooks: [] } : originalSearch.retryScope;
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{ ...originalSearch, retryScope }] });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_book: true }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await view.open(where);
+      const retry = () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '重查失败项');
+      await view.until(() => !!retry());
+      await view.type('另一条尚未发送的消息');
+      expect(view.send().disabled).toBe(true);
+      expect(view.target.textContent).not.toContain('重新回答');
+      await act(async () => retry()!.click());
+      expect(view.stream.mock.calls[0][0]).toMatchObject({
+        scope: library ? 'library' : 'whole_book', searchBook: true, retryReadOnlyOf: originalSearch.submissionId,
+      });
+      expect(view.input().value).toBe('另一条尚未发送的消息');
+      expect(view.send().disabled).toBe(true);
+    } finally { await view.close(); }
+  });
+
+  it(where + ' blocks a saved search after the tool is turned off', async () => {
+    const view = await chat();
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [originalSearch] });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_book: false }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await view.open(where);
+      const retry = () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '重查失败项');
+      await view.until(() => !!retry());
+      await act(async () => retry()!.click());
+      expect(view.target.textContent).toContain('原查询所需的工具已关闭');
+      expect(view.stream).not.toHaveBeenCalled();
+    } finally { await view.close(); }
+  });
+
+  it.each(['unknown', 'unavailable'] as const)(where + ' explains a missing original scope on an answered turn (%s)', async issue => {
+    const view = await chat();
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+      ...originalSearch, status: 'done', messageId: 'a', error: undefined,
+      canRetryReadOnly: false, retryScope: undefined, retryScopeIssue: issue,
+    }] });
+    try {
+      await view.open(where);
+      const reason = issue === 'unknown' ? '无法核对原查询的书籍范围' : '已删除、换版或缺少原件';
+      await view.until(() => !!view.target.textContent?.includes(reason));
+      expect(view.target.textContent).not.toContain('重查失败项');
+      expect(view.target.textContent).toContain('重新生成');
+      expect(view.stream).not.toHaveBeenCalled();
+    } finally { await view.close(); }
+  });
+
   it(where + ' never presents, stops or marks read the retry of another answer branch', async () => {
     const view = await chat(sibling);
     const read = vi.spyOn(api, 'readAiTurn').mockResolvedValue({ ok: true });

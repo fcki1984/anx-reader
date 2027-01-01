@@ -354,7 +354,7 @@ void main() {
               'search_book': ReaderTool('search', 'query', (query) async {
                 calls.add(query);
                 return {'result': 'private result ${calls.length}'};
-              }, maxUses: 3)
+              })
             },
             onToolSteps: steps.add, onDelta: (delta) {
           deltas.add(delta);
@@ -450,8 +450,12 @@ void main() {
         }
         final body = jsonDecode(req.body);
         final history = (body['input'] ?? body['messages']) as List;
-        expect(body['tools'], isNull);
-        expect(body['include'], isNull);
+        expect(body['tools'], hasLength(1));
+        expect(
+            body['include'],
+            protocol == 'responses'
+                ? equals(['reasoning.encrypted_content'])
+                : isNull);
         for (final i in [1, 2]) {
           final result = history[history.length - 3 + i];
           expect(result['tool_call_id'] ?? result['call_id'], 'call-$i');
@@ -490,7 +494,7 @@ void main() {
           'search_book': ReaderTool('search', 'query', (q) async {
             calls.add(q);
             return {'result': q};
-          }, maxUses: 2)
+          })
         },
         onDelta: text.add,
       );
@@ -523,7 +527,7 @@ void main() {
               'search_book': ReaderTool('search', 'query', (_) async {
                 calls++;
                 return {};
-              }, maxUses: 3)
+              })
             },
             onDelta: (_) => fail('no text expected')),
         throwsFormatException);
@@ -588,7 +592,9 @@ void main() {
     }
   });
 
-  test('provider context rejection never leaks, trims or retries the active memories', () async {
+  test(
+      'provider context rejection never leaks, trims or retries the active memories',
+      () async {
     for (final status in [200, 400, 422]) {
       var calls = 0;
       final client = MockClient((req) async {
@@ -599,21 +605,27 @@ void main() {
           'message': 'private detail, invalid prompt_cache_key'
         };
         return status == 200
-            ? http.Response(_data({
-                'type': 'response.failed',
-                'response': {'error': error}
-              }), 200, headers: _headers)
+            ? http.Response(
+                _data({
+                  'type': 'response.failed',
+                  'response': {'error': error}
+                }),
+                200,
+                headers: _headers)
             : http.Response(jsonEncode({'error': error}), status);
       });
       addTearDown(client.close);
-      await expectLater(streamModel(client,
-        provider: _provider('responses'),
-        systemPrompt: '',
-        messages: _messages,
-        promptCacheKey: 'fixture',
-        memoryReferences: const {0: 'active-memory'},
-        onDelta: (_) => fail('unexpected public text'),
-      ), throwsA(isA<ModelInputTooLarge>()));
+      await expectLater(
+          streamModel(
+            client,
+            provider: _provider('responses'),
+            systemPrompt: '',
+            messages: _messages,
+            promptCacheKey: 'fixture',
+            memoryReferences: const {0: 'active-memory'},
+            onDelta: (_) => fail('unexpected public text'),
+          ),
+          throwsA(isA<ModelInputTooLarge>()));
       expect(calls, 1);
     }
   });
@@ -767,7 +779,7 @@ Future<void> _reject(String protocol, List<Object> events,
             'search_book': ReaderTool('search', 'query', (_) async {
               calls++;
               return {};
-            }, maxUses: 3)
+            })
           },
           onToolSteps: (_) => fail('no dispatch expected'),
           onDelta: deltas.add),

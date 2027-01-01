@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { libraryStorageKey } from '../api/client';
-import type { AiChatMessage, AiSession } from '../api/types';
+import { savedProgress } from '../api/aiTurns';
+import type { AiChatMessage, AiSession, AiTurn } from '../api/types';
 import type { Resend } from './TurnActions';
 import { notify } from './Notifications';
 
@@ -15,6 +16,7 @@ export function promptPath(path: AiChatMessage[], next: AiChatMessage, resend?: 
 
 type Pending = {
   session: string;
+  submissionId?: string;
   path: AiChatMessage[];
   previous?: Set<string>;
   revision?: number;
@@ -109,11 +111,17 @@ export function useReplyView() {
     generating: boolean,
     stream: AiChatMessage,
     refresh: () => Promise<AiSession | undefined>,
+    turns?: AiTurn[],
   ) {
     // A cached question from the PUT alone is never permission to retry.
     const checked = !!record && matches(record, saved ?? undefined);
     const settled = checked && !!verified && !saved?.replying;
     const preview = !record?.final?.messageId && (record?.final?.text || record?.partial)?.trim();
+    const receipt = preview && settled && record?.submissionId ? turns?.find(t =>
+      t.submissionId === record.submissionId && t.questionId === verified && t.status !== 'running') : undefined;
+    const failed = preview && receipt && !receipt.messageId && receipt.status !== 'done' &&
+      (!receipt.retryMessageId || path.some(m => m.id === receipt.retryMessageId)) &&
+      (receipt.text?.trimStart().startsWith(preview) || savedProgress(preview, stream.toolSteps, receipt.toolSteps));
     // If the final event was lost, a renamed question or the old answer to
     // a regeneration is not proof that the streamed words reached storage.
     const recovered =
@@ -123,10 +131,11 @@ export function useReplyView() {
               m.role === 'assistant' &&
               path[i - 1]?.id === verified &&
               !record?.previous?.has(m.id) &&
-              m.content.trimStart().startsWith(preview),
+              (m.content.trimStart().startsWith(preview) ||
+                (receipt?.messageId === m.id && savedProgress(preview, stream.toolSteps, m.toolSteps))),
           )
         : undefined;
-    const confirmed = checked && (record?.final?.messageId || (settled && (!preview || recovered)));
+    const confirmed = checked && (record?.final?.messageId || (settled && (!preview || recovered || failed)));
     const pending = record && (generating || checking || !confirmed) ? record : undefined;
     const final = pending?.final;
     const message = {
@@ -150,6 +159,7 @@ export function useReplyView() {
     const answerId = record?.final?.messageId ?? recovered?.id;
     return {
       rows: pending ? [...pending.path, message] : path,
+      pendingSubmission: pending?.submissionId,
       // A failed retry can leave an older assistant answer last. Only this
       // turn's live or saved bubble can own the current receipt.
       errorSteps: record && !pending && !answerId ? stream.toolSteps : undefined,

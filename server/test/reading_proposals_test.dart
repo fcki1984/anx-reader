@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/ai_failure.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/reading_proposals.dart';
@@ -47,6 +48,7 @@ void main() {
         bookKey: scope,
         currentCfi: 'cbz:1:3:5:0',
         grants: {tool},
+        memoryIds: (args['ids'] as List? ?? []).cast<String>().toSet(),
         proposals: items);
     final before = app.db.latestSeq;
     final output = await tools[tool]!.invoke(jsonEncode(args));
@@ -107,6 +109,119 @@ void main() {
     await expectLater(apply(proposal, scope: other), throwsFormatException);
     expect(app.db.latestSeq, seq);
   });
+  test(
+      'repeated drafts survive a later invalid call and remain independently confirmable',
+      () async {
+    final tools = <String, ReaderTool>{};
+    final proposals = <Json>[];
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        bookKey: key,
+        grants: {'create_book_note'},
+        proposals: proposals);
+    expect(tools.keys, ['create_book_note']);
+    final notes = tools.values.single;
+    final start = app.db.latestSeq;
+    final longText = '长' * 33000;
+    for (var i = 0; i < 30; i++) {
+      final result = await notes.invoke({
+        'note': i == 0 ? longText : '提议$i',
+        if (i == 0) 'excerpt': '文' * 1300,
+        if (i == 0) 'chapter': '章' * 300,
+      });
+      expect(result, {'requiresConfirmation': true, 'count': 1});
+    }
+    final before = jsonEncode(proposals);
+    await expectLater(
+        notes.invoke({'note': '改错书', 'bookKey': other}), throwsFormatException);
+    expect(jsonEncode(proposals), before);
+    expect(proposals, hasLength(30));
+    expect(proposals.map((p) => p['id']).toSet(), hasLength(30));
+    expect(proposals.every((p) => p['state'] == 'pending'), isTrue);
+    expect(app.db.latestSeq, start);
+    await apply(proposals.first, scope: key);
+    await apply(proposals.last, scope: key);
+    final saved =
+        app.db.listNotes(bookKey: key).map((n) => n.record.readerNote);
+    expect(saved, containsAll([longText, '提议29']));
+    expect(saved, isNot(contains('提议28')));
+  });
+
+  test('proposal declarations match the attached book and supplied memories',
+      () async {
+    final tools = <String, ReaderTool>{};
+    final proposals = <Json>[];
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        bookKey: key,
+        grants: {'bookshelf_organize', 'apply_book_tags', 'personal_memory'},
+        proposals: proposals);
+    for (final (name, actions) in [
+      ('bookshelf_organize', ['move', 'ungroup']),
+      ('apply_book_tags', ['set']),
+    ]) {
+      final fields = tools[name]!.schema['properties'];
+      expect(fields.containsKey('atomic'), isFalse);
+      final item = fields['changes']['items'];
+      expect(item['properties']['action']['enum'], actions);
+      expect(item['required'], contains('action'));
+    }
+    final memory = tools['personal_memory']!;
+    final fields = memory.schema['properties'];
+    expect(fields['action']['enum'], ['add']);
+    expect(fields.containsKey('ids'), isFalse);
+    expect(fields['text']['maxLength'], 500);
+    await expectLater(memory.invoke({'action': 'add', 'text': '字' * 501}),
+        throwsFormatException);
+    await expectLater(
+        memory.invoke({
+          'action': 'delete',
+          'ids': ['foreign']
+        }),
+        throwsFormatException);
+    expect(proposals, isEmpty);
+    await memory.invoke({'action': 'add', 'text': '字' * 500});
+    expect(proposals, hasLength(1));
+    expect(records('memories'), isEmpty);
+    final one = <String, ReaderTool>{};
+    addProposalTools(one,
+        db: app.db,
+        sessionId: id,
+        grants: {'personal_memory'},
+        memoryIds: {'42'},
+        proposals: proposals);
+    expect(one.values.single.schema['properties']['action']['enum'],
+        ['add', 'edit', 'delete']);
+    await expectLater(
+        one.values.single.invoke({
+          'action': 'delete',
+          'ids': ['43']
+        }),
+        throwsA(isA<ToolInputError>()));
+    expect(proposals, hasLength(1));
+  });
+
+  test('a library draft accepts a known exact key without a separate lookup',
+      () async {
+    final tools = <String, ReaderTool>{};
+    final proposals = <Json>[];
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        grants: {'create_book_note'},
+        proposals: proposals);
+    final notes = tools.values.single;
+    expect(notes.schema['required'], containsAll(['note', 'bookKey']));
+    await expectLater(
+        notes.invoke({'note': '目录'}), throwsA(isA<ToolInputError>()));
+    await notes.invoke({'note': '目录', 'bookKey': key});
+    expect(proposals.single['args']['bookKey'], key);
+    expect(proposals.single['state'], 'pending');
+    expect(proposals.single.containsKey('cfi'), isFalse);
+  });
+
   test(
       'note uses exact active anchor, preserves progress and AI identity and cannot repeat',
       () async {
@@ -217,9 +332,13 @@ void main() {
   });
   test('proposal edits and merges retain distinct original question sources',
       () async {
-    final sources = [for (final i in [1, 2]) {'sessionId': 's', 'messageId': 'q$i'}];
+    final sources = [
+      for (final i in [1, 2]) {'sessionId': 's', 'messageId': 'q$i'}
+    ];
     await app.db.writeTxn(() {
-      app.db.putReadingDataRecordsInTxn(kind: 'memories', sourceDevice: 'peer',
+      app.db.putReadingDataRecordsInTxn(
+          kind: 'memories',
+          sourceDevice: 'peer',
           incomingRecords: {
             for (final i in [1, 2])
               '$i': ThoughtVersions.initial(
@@ -232,19 +351,25 @@ void main() {
           });
     });
     final edit = (await draft('personal_memory', {
-      'action': 'edit', 'ids': ['1'], 'text': 'edited'
-    })).single;
+      'action': 'edit',
+      'ids': ['1'],
+      'text': 'edited'
+    }))
+        .single;
     expect(jsonEncode(edit), isNot(contains('messageId')));
     await apply(edit);
     expect(records('memories')['1']!['sources'], [sources.first]);
     final merge = (await draft('personal_memory', {
-      'action': 'merge', 'ids': ['1','2'], 'text': 'combined'
-    })).single;
+      'action': 'merge',
+      'ids': ['1', '2'],
+      'text': 'combined'
+    }))
+        .single;
     expect(jsonEncode(merge), isNot(contains('messageId')));
     await apply(merge);
     final combined = records('memories').values.single;
     expect(combined['sources'], sources);
-    expect(combined['tags'], ['tag-1','tag-2']);
+    expect(combined['tags'], ['tag-1', 'tag-2']);
   });
 
   test(
@@ -559,7 +684,6 @@ void main() {
       {'tag': ''},
       {'tag': 'a,b'},
       {'limit': 0},
-      {'limit': 51},
       {'offset': -1},
       {'offset': 0.5},
       {'offset': '0'},
@@ -579,6 +703,150 @@ void main() {
         (await all.invoke({'bookKey': other, 'query': '第 2 卷'}))['items']
             .single['id'],
         'e');
+  });
+
+  test(
+      'already applied independent changes need no confirmation and never hide invalid targets',
+      () async {
+    insertChat('ready', book: key, archived: true);
+    insertChat('pending', book: key);
+    insertChat('wrong-book', book: other, archived: true);
+    final tools = <String, ReaderTool>{};
+    final proposals = <Json>[];
+    final grants = {'manage_chats', 'apply_book_tags', 'bookshelf_organize'};
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        bookKey: key,
+        grants: grants,
+        proposals: proposals);
+    final manage = tools['manage_chats']!;
+    const noChange = {
+      'count': 0,
+      'unchanged': true,
+      'unchangedCount': 1,
+      'requiresConfirmation': false,
+    };
+    final before = app.db.latestSeq;
+    for (final (name, change) in [
+      ('manage_chats', {'id': 'ready', 'archived': true}),
+      ('apply_book_tags', {'action': 'set', 'tags': <String>[]}),
+      ('bookshelf_organize', {'action': 'move', 'name': '连载'}),
+    ]) {
+      expect(
+          await tools[name]!.invoke({
+            'changes': [change]
+          }),
+          noChange,
+          reason: name);
+    }
+    await expectLater(
+        manage.invoke({
+          'changes': [
+            {'id': 'ready'}
+          ]
+        }),
+        throwsA(isA<ToolInputError>()));
+    await expectLater(
+        manage.invoke({
+          'changes': [
+            {'id': 'wrong-book', 'archived': true}
+          ]
+        }),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
+    await expectLater(
+        manage.invoke({
+          'changes': [
+            {'id': 'missing', 'archived': true}
+          ]
+        }),
+        throwsA(isA<AiFailure>()
+            .having((e) => e.code, 'code', 'tool_data_unavailable')));
+    expect(proposals, isEmpty);
+    final mixed = await manage.invoke({
+      'changes': [
+        {'id': 'ready', 'archived': true},
+        {'id': 'pending', 'archived': true},
+      ]
+    });
+    expect(
+        mixed, {'requiresConfirmation': true, 'count': 1, 'unchangedCount': 1});
+    expect(proposals.single['args']['id'], 'pending');
+    expect(app.db.latestSeq, before);
+    expect(storedChat('pending')['archived'], isFalse);
+    // A concurrent edit to the requested value must invalidate the old preview.
+    app.db.db.execute(
+        "UPDATE ai_sessions SET archived=1 WHERE session_id='pending'");
+    await expectLater(
+        apply(proposals.single, scope: key), throwsFormatException);
+    grants.clear();
+    await expectLater(
+        manage.invoke({
+          'changes': [
+            {'id': 'ready', 'archived': true}
+          ]
+        }),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
+    expect(proposals, hasLength(1));
+  });
+
+  test(
+      'lookup can page through every result and draft large batches without dropping earlier plans',
+      () async {
+    for (var i = 0; i < 65; i++) {
+      insertChat('batch-$i', book: key, tags: ['专题']);
+    }
+    final tools = <String, ReaderTool>{};
+    final proposals = <Json>[];
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: id,
+        grants: {'search_chat_metadata', 'manage_chats'},
+        proposals: proposals);
+    final lookup = tools['search_chat_metadata']!;
+    final found = <String>{};
+    var offset = 0;
+    for (var i = 0; i < 13; i++) {
+      final result =
+          await lookup.invoke({'query': '专题', 'offset': offset, 'limit': 5});
+      expect(result['returned'], 5);
+      expect(result['totalEntries'], 65);
+      expect(result['hasMore'], i < 12);
+      for (final item in result['items']) {
+        expect(found.add(item['id']), isTrue);
+      }
+      if (i < 12) offset = result['nextOffset'];
+    }
+    expect(found, hasLength(65));
+    final all = await lookup.invoke({'tag': '专题', 'limit': 100});
+    expect(all['returned'], 65);
+    expect(all['hasMore'], isFalse);
+    expect(all.containsKey('nextOffset'), isFalse);
+    expect((await lookup.invoke({'query': '长' * 8193}))['returned'], 0);
+
+    final manage = tools['manage_chats']!;
+    final items = [
+      for (final k in found) {'id': k, 'archived': true}
+    ];
+    final start = app.db.latestSeq;
+    for (final batch in [items.take(30).toList(), items.skip(30).toList()]) {
+      final result = await manage.invoke({'changes': batch});
+      expect(result, {'requiresConfirmation': true, 'count': batch.length});
+    }
+    final before = jsonEncode(proposals);
+    await expectLater(
+        manage.invoke({
+          'changes': [items.first, items.first]
+        }),
+        throwsA(isA<ToolInputError>()));
+    expect(jsonEncode(proposals), before);
+    expect(proposals, hasLength(65));
+    expect(app.db.latestSeq, start);
+    await apply(proposals.first);
+    await apply(proposals.last);
+    expect(storedChat(found.first)['archived'], isTrue);
+    expect(storedChat(found.last)['archived'], isTrue);
+    expect(storedChat(found.elementAt(1))['archived'], isFalse);
   });
 
   test(
@@ -636,6 +904,19 @@ void main() {
           };
         case 4:
           expect(previous, {'requiresConfirmation': true, 'count': 2});
+          input = {'tag': '待办', 'untagged': true};
+        case 5:
+          expect(previous['code'], 'tool_input');
+          expect(previous['instruction'], contains('untagged'));
+          // A separate failed lookup cannot invalidate an already known ID.
+          tool = 'manage_chats';
+          input = {
+            'changes': [
+              {'id': 'target-01', 'title': '另一个提议'},
+            ],
+          };
+        case 6:
+          expect(previous, {'requiresConfirmation': true, 'count': 1});
           return http.Response(
               jsonEncode({
                 'choices': [
@@ -681,7 +962,10 @@ void main() {
         onToolSteps: (steps) => receipts = steps,
         tools: tools,
         stream: false);
-    expect(calls, 4);
+    expect(calls, 6);
+    expect(receipts.map((r) => r['status']),
+        ['success', 'success', 'success', 'failed', 'success']);
+    expect(drafts, hasLength(3));
     expect(receipts[1]['offset'], 20);
     expect(receipts[1]['returned'], 2);
     expect(jsonEncode(receipts), isNot(contains('待办')));
@@ -698,8 +982,11 @@ void main() {
     expect(edited['customTags'], ['整理']);
     expect(edited['messages'], old['messages']);
     expect(storedChat('target-21')['archived'], true);
-    await apply(drafts.last);
+    await apply(drafts[1]);
     expect(storedChat('target-21')['archived'], false);
+    expect(storedChat('target-01')['customTitle'], isNull);
+    await apply(drafts.last);
+    expect(storedChat('target-01')['customTitle'], '另一个提议');
     await expectLater(apply(drafts.first), throwsFormatException);
   });
 

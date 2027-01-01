@@ -355,6 +355,91 @@ void main() {
         '第一段断流前已生成的正文。第二段合成正文。');
   });
 
+  test(
+      'a detached turn moves streamed progress to the timeline before its answer',
+      () async {
+    const intro = '正在核对两项结果。';
+    const id = 'detached-tools-progress';
+    final release = Completer<void>();
+    final sent = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    final seen = <Map>[];
+    onProviderStream = (req, body) async {
+      seen.add(body);
+      final stream = req.response;
+      stream.bufferOutput = false;
+      stream.headers.contentType =
+          ContentType('text', 'event-stream', charset: 'utf-8');
+      if (seen.length == 1) {
+        stream.write(event({
+          'type': 'response.output_text.delta',
+          'delta': '$intro<think>内部过程</think>',
+        }));
+        await stream.flush();
+        final step = completed('$intro<think>内部过程</think>');
+        step['response']['output'].add({
+          'type': 'function_call',
+          'name': 'calculator',
+          'arguments': jsonEncode({'expression': '6*7'}),
+          'call_id': 'calc-prog',
+          'id': 'fc-calc-prog',
+          'status': 'completed',
+        });
+        stream.write(event(step));
+      } else {
+        sent.complete();
+        await release.future;
+        stream.write(event(completed('最终结果为 42。')));
+      }
+      await stream.close();
+    };
+    final outgoing = http.Request('POST', Uri.parse('$base/api/ai/chat/stream'))
+      ..headers.addAll(headers)
+      ..body = jsonEncode({
+        ...sessionPayload(submissionId: id),
+        'grants': ['calculator'],
+      });
+    final response = await client.send(outgoing);
+    final events = <String>[];
+    final reset = Completer<void>();
+    final subscription = response.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      events.add(line);
+      if (line.contains('"resetText":true') && !reset.isCompleted) {
+        reset.complete();
+      }
+    });
+    await sent.future.timeout(const Duration(seconds: 5));
+    await reset.future.timeout(const Duration(seconds: 5));
+    expect(events.join(), isNot(contains('内部过程')));
+    await subscription.cancel();
+    Future<Map> receipt() async => jsonDecode(
+            (await request('GET', 'ai/turns', null, {'submissionId': id}))
+                .body)['turns']
+        .single;
+    final running = await receipt();
+    expect(running['status'], 'running');
+    expect(running['text'] ?? '', isEmpty);
+    final steps = running['toolSteps'] as List;
+    expect(steps, hasLength(2));
+    expect(steps.first,
+        {'name': 'assistant_progress', 'status': 'success', 'text': intro});
+    expect(steps.last['result'], 42);
+    release.complete();
+    await waitForTurn(id, (turn) => turn['status'] == 'done');
+    final saved = await receipt();
+    final answer = saved['session']['messages'].last;
+    expect(answer['content'], '最终结果为 42。');
+    expect(answer['toolSteps'], steps);
+    expect(jsonEncode(saved), isNot(contains('内部过程')));
+    expect(seen, hasLength(2));
+    expect(seen.last['tools'], seen.first['tools']);
+  });
+
   test('server failure and an empty model reply persist distinct failed states',
       () async {
     onProvider = (request, body) async => http.Response(

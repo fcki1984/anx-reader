@@ -142,7 +142,6 @@ void main() {
     addLibraryTools(tools,
         fts: app.fts,
         grants: {'current_chapter_content'},
-        readerQuery: '当前页',
         bookKey: key,
         currentCfi: 'epubcfi(/6/${page * 2})',
         fileSha256: pdf.sha256);

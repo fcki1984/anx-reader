@@ -1,4 +1,4 @@
-import { forgetChatParts } from './chatDraftParts';
+import { forgetChatParts, pauseChatParts, verifyChatParts } from './chatDraftParts';
 import { enabledSkills } from './skillSelection';
 import { requireScene, stopOnSceneDisabled } from './scenePermissions';
 import { memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
@@ -71,6 +71,7 @@ export class ApiError extends Error {
       forgetChatParts();
     }
     if (status === 409 && code === 'device_changed') {
+      forgetChatParts();
       window.dispatchEvent(new Event(sessionCheckEvent));
     }
     if (status === 409 && code === 'library_changed') {
@@ -89,6 +90,7 @@ let serverOffsetMs = 0;
 let currentLibrary: { libraryId: string; generation: string } | undefined;
 let chatDevice: string | undefined;
 export function currentDeviceId() { return chatDevice; }
+const chatIdentity = () => libraryStorageKey('chat.' + chatDevice);
 export function libraryStorageKey(key: string) {
   return JSON.stringify([key, currentLibrary?.libraryId, currentLibrary?.generation]);
 }
@@ -99,7 +101,7 @@ const openedFiles = new Map<string, string>();
 const chapterKey = (key: string) => libraryStorageKey('bookChapter.' + key);
 if (typeof window !== 'undefined') window.addEventListener('anx:cloud-paused', () => {
   openedFiles.clear();
-  forgetChatParts();
+  pauseChatParts(!cloudAvailable() && currentLibrary && chatDevice ? chatIdentity() : undefined);
   cancelCompression();
 });
 export function shelfChapter(book: CloudBook): string {
@@ -163,13 +165,14 @@ export function uploadFile<T>(url: string, file: Blob, headers: Record<string, s
 
 // The connection guard only owns library traffic. A cancelled operation or a
 // provider's HTTP response is not evidence that the whole library is offline.
-async function libraryFetch(url: string, init: RequestInit) {
+type LibraryTransport = (url: string, init: RequestInit) => Promise<Response>;
+async function libraryFetch(url: string, init: RequestInit, send: LibraryTransport = fetch) {
   if (url.startsWith('/api/auth/') || url === '/api/health') return fetch(url, init);
   if (!cloudAvailable()) throw new DOMException('云端连接已中断', 'AbortError');
   const bound = isCloudBound();
   const signal = bound ? visitSignal(init.signal) : init.signal;
   try {
-    const response = await fetch(url, { ...init, signal });
+    const response = await send(url, { ...init, signal });
     signal?.throwIfAborted();
     return response;
   } catch (error) {
@@ -179,7 +182,7 @@ async function libraryFetch(url: string, init: RequestInit) {
   }
 }
 
-export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+export async function requestJson<T>(url: string, init: RequestInit = {}, send?: LibraryTransport): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   if (currentLibrary) for (const [k, v] of Object.entries(libraryHeaders())) headers.set(k, v);
@@ -194,7 +197,7 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
     method,
     headers,
     credentials: 'include',
-  });
+  }, send);
   if (!res.ok) {
     let code = 'request_failed';
     let message = `HTTP ${res.status}`;
@@ -240,6 +243,15 @@ function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'devic
   }
 }
 
+// Tool history belongs to the revision already on the server. Long timelines
+// and their public progress are display data, never input to a new turn.
+function sessionWriteBody(session: Partial<AiSession>) {
+  return {
+    ...session,
+    messages: session.messages?.map(({ toolSteps: _steps, ...message }) => message),
+  };
+}
+
 export const api = {
   health: () => requestJson<{ status: string; version: string; configured: boolean }>('/api/health'),
 
@@ -259,6 +271,7 @@ export const api = {
     if (chatDevice && chatDevice !== me.deviceId) forgetChatParts();
     chatDevice = me.deviceId;
     currentLibrary = { libraryId: me.libraryId, generation: me.generation };
+    if (cloudAvailable()) verifyChatParts(chatIdentity());
     return me;
   },
 
@@ -730,7 +743,7 @@ export const api = {
   upsertAiSession: (sessionId: string, session: Partial<AiSession>) =>
     requestJson<{ ok: boolean; seq: number; session: AiSession }>(
       `/api/ai/sessions/${encodeURIComponent(sessionId)}`,
-      { method: 'PUT', body: JSON.stringify(session) },
+      { method: 'PUT', body: JSON.stringify(sessionWriteBody(session)) },
     ),
 
   markProposal: (
@@ -828,7 +841,7 @@ export const api = {
     handlers: {
       onMemory?: (added: number | null) => void;
       onTrim?: (removed: number) => void;
-      onToolSteps?: (steps: ToolReceipt[]) => void;
+      onToolSteps?: (steps: ToolReceipt[], resetText?: boolean) => void;
       onStarted?: (requestId: string) => void;
       onDispatch?: () => void;
       onAccepted?: (receipt: AiAccepted) => void;
@@ -861,6 +874,7 @@ export const api = {
           payload.persistMessages?.filter((m) => (m as {role:string}).role === 'user').length)
       : undefined;
     const { memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
+    if (request.sessionWrite) request.sessionWrite = sessionWriteBody(request.sessionWrite);
     const extract = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought &&
       !payload.sendImage && !payload.pdfImagePage && !payload.retryMessageId && !payload.selectedText;
     const memory = memoryRequest(memoryDefaultRoute, payload.sessionId, !!extract);
@@ -953,7 +967,7 @@ export const api = {
             } else if (currentEvent === 'context' && typeof parsed.removed === 'number') {
               handlers.onTrim?.(parsed.removed);
             } else if (currentEvent === 'toolSteps' && Array.isArray(parsed.steps)) {
-              handlers.onToolSteps?.(parsed.steps as ToolReceipt[]);
+              handlers.onToolSteps?.(parsed.steps as ToolReceipt[], parsed.resetText === true);
             } else if (currentEvent === 'citations') {
               handlers.onCitations?.((parsed.citations as AiCitation[]) ?? []);
             } else if (currentEvent === 'delta') {

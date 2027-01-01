@@ -79,34 +79,84 @@ Stream<Json> _modelEvents(Stream<String> chunks, ModelUsage? usage) async* {
 /// Forward public answer text while it arrives. Only a completed tool turn
 /// returns a provider envelope for the normal, shared dispatch path. A null
 /// result means all answer text has already been delivered.
-Future<Json?> _readModelStream(Stream<String> chunks, String protocol,
-    ModelUsage? usage, void Function(dynamic) emit) {
+Future<Json?> _readModelStream(
+    Stream<String> chunks,
+    String protocol,
+    ModelUsage? usage,
+    void Function(dynamic) emit,
+    void Function(List<String>)? preview) {
   final events = _modelEvents(chunks, usage);
   return switch (protocol) {
-    'responses' => _responsesStream(events, emit),
+    'responses' => _responsesStream(events, emit, preview),
     'anthropic' => _anthropicStream(events, emit),
     'gemini' => _geminiStream(events, emit),
     _ => _chatStream(events, emit),
   };
 }
 
-Iterable<String> _responseText(List output) sync* {
-  for (final item in output) {
-    if (item['type'] != 'message' || item['phase'] == 'commentary') continue;
-    for (final part in item['content'] ?? []) {
-      if (part['type'] == 'output_text' && part['text'] is String) {
-        yield part['text'];
-      }
+/// Provider-visible prose is separate from internal reasoning, signatures,
+/// and tool arguments. A single response can contain multiple messages.
+({Map<int, List<String>> progress, String answer}) _publicOutput(
+    Json obj, String protocol, bool hasCalls) {
+  final progress = <int, List<String>>{};
+  final visible = PublicChatDeltas();
+  final answer = StringBuffer();
+  var after = 0;
+  void record(Object? text, {bool commentary = false}) {
+    if (text is! String || text.isEmpty) return;
+    if (commentary || hasCalls) {
+      final clean = visible.add(text);
+      if (clean.trim().isNotEmpty) (progress[after] ??= []).add(clean);
+    } else {
+      answer.write(text);
     }
   }
+
+  if (protocol == 'responses') {
+    for (final item in obj['output'] ?? []) {
+      if (item['type'] == 'function_call') after++;
+      if (item['type'] != 'message' ||
+          item['role'] != null && item['role'] != 'assistant') continue;
+      record(_messageText(item), commentary: item['phase'] == 'commentary');
+    }
+  } else if (protocol == 'anthropic') {
+    for (final block in obj['content'] ?? []) {
+      if (block['type'] == 'tool_use') after++;
+      if (block['type'] == 'text') record(block['text']);
+    }
+  } else if (protocol == 'gemini') {
+    final candidate = (obj['candidates'] as List?)?.firstOrNull;
+    final text = StringBuffer();
+    for (final part in candidate?['content']?['parts'] ?? []) {
+      if (part['functionCall'] != null) {
+        record(text.toString());
+        text.clear();
+        after++;
+      }
+      if (part['thought'] != true && part['text'] is String)
+        text.write(part['text']);
+    }
+    record(text.toString());
+  } else {
+    final choice = (obj['choices'] as List?)?.firstOrNull;
+    record(choice?['message']?['content']);
+  }
+  return (progress: progress, answer: answer.toString());
 }
 
-Future<Json?> _responsesStream(
-    Stream<Json> events, void Function(dynamic) emit) async {
+String _messageText(Map item) => [
+      for (final part in item['content'] ?? [])
+        if (part['type'] == 'output_text' && part['text'] is String)
+          part['text'] as String,
+    ].join();
+
+Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
+    void Function(List<String>)? preview) async {
   final items = SplayTreeMap<int, Json>();
   final args = <int, StringBuffer>{};
   final indices = <String, int>{};
-  final delivered = StringBuffer(), finishedText = StringBuffer();
+  final fragments = <int, StringBuffer>{};
+  final phases = <int, String>{};
   var hasCall = false;
   await for (final event in events) {
     final id = event['item_id'] ?? event['item']?['id'];
@@ -128,7 +178,34 @@ Future<Json?> _responsesStream(
             args.remove(index);
           }
         }
+        final phase = next['phase'] ?? item?['phase'] ?? phases[index];
+        if (phase is String) phases[index] = phase;
+        if (next['type'] == 'message' && phase != null) next['phase'] ??= phase;
         items[index] = next;
+        if (!hasCall &&
+            preview != null &&
+            event['type'] == 'response.output_item.done' &&
+            next['type'] == 'message' &&
+            phase == 'commentary') {
+          final current = _publicOutput({
+            'output': [
+              for (final e in items.entries)
+                if (e.value['type'] == 'message')
+                  {
+                    ...e.value,
+                    if (_messageText(e.value).isEmpty &&
+                        fragments[e.key] != null)
+                      'content': [
+                        {
+                          'type': 'output_text',
+                          'text': fragments[e.key].toString()
+                        }
+                      ],
+                  },
+            ],
+          }, 'responses', false);
+          preview(current.progress[0] ?? const []);
+        }
       case 'response.function_call_arguments.delta':
       case 'response.function_call_arguments.done':
         if (item?['type'] != 'function_call') throw _incomplete;
@@ -143,15 +220,16 @@ Future<Json?> _responsesStream(
         }
       case 'response.output_text.delta':
       case 'response.output_text.done':
-        if (!hasCall &&
-            item?['phase'] != 'commentary' &&
-            event['phase'] != 'commentary' &&
-            (item == null || item['type'] == 'message')) {
+        if (item == null || item['type'] == 'message') {
+          final phase = event['phase'] ?? item?['phase'];
+          if (phase is String) phases[index] = phase;
           if (event['delta'] case String text) {
-            delivered.write(text);
-            emit(text);
+            (fragments[index] ??= StringBuffer()).write(text);
+            if (!hasCall && phases[index] != 'commentary') emit(text);
           } else if (event['text'] case String text) {
-            finishedText.write(text);
+            final chunks = fragments[index] ??= StringBuffer();
+            if (text.startsWith(chunks.toString()))
+              chunks.write(text.substring(chunks.length));
           }
         }
       case 'response.completed':
@@ -168,21 +246,56 @@ Future<Json?> _responsesStream(
             items[entry.key]!['arguments'] = entry.value.toString();
           }
         }
-        final output =
-            full != null && full.isNotEmpty ? full : items.values.toList();
-        if (output.any((item) => item['type'] == 'function_call')) {
-          return {'output': output};
+        final output = full != null && full.isNotEmpty
+            ? List<Json>.from(full)
+            : items.values.toList();
+        if (hasCall && !output.any((item) => item['type'] == 'function_call')) {
+          throw _incomplete;
         }
-        if (hasCall) throw _incomplete;
-        // Some gateways omit deltas but still supply a final snapshot.
-        // Never repeat a prefix or replace text the reader already saw.
-        final message = _responseText(output).join();
-        final fullText = message.isEmpty ? finishedText.toString() : message;
-        if (fullText.length > delivered.length &&
-            fullText.startsWith(delivered.toString())) {
-          emit(fullText.substring(delivered.length));
+        // Some compatible gateways omit the text, phase or entire item from
+        // their final snapshot. Preserve the message at its original index.
+        final messages = SplayTreeSet<int>.from(fragments.keys)
+          ..addAll(items.keys.where((i) => items[i]?['type'] == 'message'));
+        final originalPositions = items.keys.toList();
+        for (final index in messages) {
+          final prior = items[index];
+          final position = prior?['id'] == null
+              ? (full != null && full.isNotEmpty
+                  ? index
+                  : originalPositions.indexOf(index))
+              : output.indexWhere((item) => item['id'] == prior?['id']);
+          final current = position >= 0 && position < output.length
+              ? output[position]
+              : null;
+          final found = current?['type'] == 'message' ? current : null;
+          final message = <String, dynamic>{
+            'type': 'message',
+            'role': 'assistant',
+            ...?prior,
+            ...?found,
+          };
+          if (phases[index] != null) message['phase'] ??= phases[index];
+          if (_messageText(message).isEmpty) {
+            final previous = prior == null ? '' : _messageText(prior);
+            final recovered = previous.isNotEmpty
+                ? previous
+                : fragments[index]?.toString() ?? '';
+            if (recovered.isNotEmpty) {
+              message['content'] = [
+                {'type': 'output_text', 'text': recovered}
+              ];
+            }
+          }
+          if (found != null) {
+            output[position] = message;
+          } else {
+            final position = index.clamp(0, output.length);
+            output.insert(position, message);
+            originalPositions.insert(
+                position.clamp(0, originalPositions.length), index);
+          }
         }
-        return null;
+        return {'output': output};
       case '[DONE]':
         throw _incomplete;
     }
@@ -200,7 +313,7 @@ Future<Json?> _chatStream(
     Stream<Json> events, void Function(dynamic) emit) async {
   final calls = SplayTreeMap<int, Json>();
   final args = <int, StringBuffer>{};
-  final reasoning = StringBuffer();
+  final reasoning = StringBuffer(), public = StringBuffer();
   var done = false;
   String? finish;
   await for (final event in events) {
@@ -234,7 +347,10 @@ Future<Json?> _chatStream(
     if (delta?['reasoning_content'] is String) {
       reasoning.write(delta['reasoning_content']);
     }
-    if (calls.isEmpty) emit(delta?['content']);
+    if (delta?['content'] case String text) {
+      public.write(text);
+      if (calls.isEmpty) emit(text);
+    }
     finish = choice['finish_reason'] as String?;
   }
   if (calls.isEmpty) {
@@ -248,6 +364,7 @@ Future<Json?> _chatStream(
         'message': {
           'role': 'assistant',
           if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
+          if (public.isNotEmpty) 'content': public.toString(),
           'tool_calls': [
             for (final entry in calls.entries)
               {
@@ -312,7 +429,12 @@ Future<Json?> _anthropicStream(
       case 'content_block_stop':
         final raw = pending.remove(index);
         if (raw != null && raw.isNotEmpty) {
-          block!['input'] = jsonDecode(raw.toString());
+          try {
+            block!['input'] = jsonDecode(raw.toString());
+          } on FormatException {
+            // Complete malformed block, still identified by tool_use.id.
+            block!['input'] = null;
+          }
         }
       case 'message_delta':
         stop = event['delta']?['stop_reason'] as String?;

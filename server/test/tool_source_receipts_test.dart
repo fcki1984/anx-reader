@@ -27,6 +27,7 @@ void main() {
     ]);
     expect(chosen.map((row) => row['url']), [
       'https://example.org/a', 'https://example.org/e', 'https://example.org/b',
+      'https://example.org/d', 'https://example.org/f', 'https://example.org/c',
     ]);
     expect(jsonEncode(chosen), isNot(contains('PRIVATE')));
     expect(rankedWebEvidence([
@@ -37,6 +38,23 @@ void main() {
       'executor': 'main', 'selectionIssue': 'agent_format', 'results': chosen,
     });
     expect(direct['selectionIssue'], isNull);
+  });
+
+  test('long public links and fallback evidence remain intact', () {
+    final url = 'https://example.org/${'x' * 8500}';
+    final row = {
+      'url': url, 'title': '标题' * 140,
+      'snippet': '${'摘要' * 560}尾句',
+    };
+    final evidence = rankedWebEvidence([
+      [row, {...row, 'url': '$url?token=PRIVATE'}],
+    ]);
+    expect(evidence, [row]);
+    final receipt = toolReceipt('search_web', 'success', {'results': evidence});
+    final source = receipt['details'].single;
+    expect(source['url'], url);
+    expect(source['title'], row['title']);
+    expect(source.containsKey('snippet'), isFalse);
   });
 
   const passage = {
@@ -156,8 +174,14 @@ void main() {
         onDelta: answer.write);
     expect(count, 2);
     expect(answer.toString(), 'done');
-    expect(events.map((steps) => steps.last['status']),
-        ['pending', 'success', 'pending', 'success']);
+    // A second read may already be pending while the first one finishes.
+    // The positions, not the completion order, identify the two lookups.
+    expect(events, hasLength(4));
+    expect(events.first.single['status'], 'pending');
+    expect(events[1].map((step) => step['status']), ['pending', 'pending']);
+    expect(events[2].map((step) => step['status']),
+        unorderedEquals(['success', 'pending']));
+    expect(events.last.map((step) => step['status']), ['success', 'success']);
     final receipts = events.last;
     expect(receipts, hasLength(2));
     expect(receipts.first['details'].first['kind'], 'thought');
@@ -264,7 +288,7 @@ void main() {
   });
 
   test(
-      'caps summaries, excludes unknown authors, raw input, credentials and markup',
+      'keeps all eligible results, excludes unknown authors, raw input, credentials and markup',
       () {
     final receipt = toolReceipt('search_notes', 'success', {
       'notes': [
@@ -276,16 +300,18 @@ void main() {
           {'author': '书签', 'excerpt': 'password=PRIVATE'},
         ])
           item,
-        for (var n = 0; n < 8; n++)
+        for (var n = 0; n < 80; n++)
           {'author': '读者笔记', 'excerpt': '观察\n$n', 'index': n + 1},
       ],
       'executor': 'PRIVATE',
       'params': 'PRIVATE',
       'error': 'PRIVATE',
     });
-    expect(receipt['returned'], 13);
-    expect(receipt['details'], hasLength(6));
-    expect(receipt['details'].last['excerpt'], '观察 5');
+    expect(receipt['returned'], 85);
+    expect(receipt['details'], hasLength(80));
+    expect(receipt['details'].last['excerpt'], '观察 79');
+    expect(messageToolReceipts({'type': 'ai'}, [receipt], allowLegacy: false),
+        [receipt]);
     expect(jsonEncode(receipt), isNot(contains('PRIVATE')));
     final action = toolReceipt('create_book_note', 'success', {
       'requiresConfirmation': true,

@@ -132,19 +132,25 @@ export function TurnResults({
     return null;
   const position = session.messages.findIndex((m) => m.id === message.id);
   if (position < 0) return null;
+  const revision = session.revision;
   const view = message.visualization;
+  const extra = view && typeof view === 'object' && 'additionalViews' in view && Array.isArray(view.additionalViews)
+    ? view.additionalViews : [];
+  const allowed = grants.includes('render_visualization') && !disabled;
   return (
     <>
-      {view && typeof view === 'object' ? (
+      {[view, ...extra].map((item, index) => item && typeof item === 'object' ? (
         <ReadingVisualization
+          key={index}
           sessionId={session.id}
-          revision={session.revision}
+          revision={revision}
           position={position}
+          viewIndex={extra.length ? index : undefined}
           citations={message.citations}
-          view={grants.includes('render_visualization') && !disabled ? view : { ...view, available: false }}
+          view={allowed ? item : { ...item, available: false }}
           onDraft={onDraft}
         />
-      ) : null}
+      ) : null)}
       {message.proposals?.length ? (
         <ReadingProposals
           sessionId={session.id}

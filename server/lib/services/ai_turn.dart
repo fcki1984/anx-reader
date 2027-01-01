@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:uuid/uuid.dart';
 
 import '../db/cloud_database.dart';
@@ -25,12 +26,14 @@ class AiTurn {
   final drained = Completer<void>();
   bool _dirty = false;
   final Document _snapshot = {};
+  List? _pendingSteps;
   final _text = StringBuffer();
   final _clock = Stopwatch()..start();
   bool _settled = false;
   bool get settled => _settled;
   final _failed = <Document>[];
   String? _sealed;
+  bool _failuresChanged = false;
   List<Document>? _replay;
   Set<String>? get retryTools =>
       _replay?.map((q) => q['name'] as String).toSet();
@@ -51,30 +54,67 @@ class AiTurn {
         error.code == 'search_query') {
       return;
     }
-    final query = {'name': name, 'args': args, 'scope': scope};
-    if (jsonEncode(query).length > 65536) return;
-    _failed.add(query);
+    _failed.add({
+      'name': name,
+      'args': jsonDecode(jsonEncode(args)),
+      'scope': scope,
+    });
+    _failuresChanged = true;
+    // A parallel batch can settle after its last public progress event.
+    _dirty = true;
+  }
+
+  // A later successful query resolves only failures for the exact same
+  // arguments and grant. The public timeline still shows every attempt.
+  void rememberRecovery(String name, Document args, String scope) {
+    if (_settled || _failed.isEmpty) return;
+    final count = _failed.length;
+    _failed.removeWhere((q) =>
+        q['name'] == name &&
+        q['scope'] == scope &&
+        const DeepCollectionEquality().equals(q['args'], args));
+    if (_failed.length != count) {
+      _failuresChanged = true;
+      _dirty = true;
+    }
+  }
+
+  void _sealFailures() {
+    if (!_failuresChanged) return;
+    _failuresChanged = false;
+    if (_failed.isEmpty) {
+      _sealed = null;
+      return;
+    }
     try {
       _sealed =
           jsonEncode(_vault.seal({'id': submissionId, 'queries': _failed}));
-    } on Exception {
-      // A broken vault must not turn a recoverable tool error into a lost
-      // answer. Only offer a replay if the complete set can be recovered.
+    } on Object {
+      // A key or permission error must not lose the answer or expose a
+      // partial replay. A later checkpoint may be able to seal the full set.
       _sealed = null;
+      _failuresChanged = true;
     }
   }
 
   void loadFailures(String prior, Map row, Document data) {
-    if (row['retry_sealed'] == null) throw const ConversationConflict();
+    _replay = _openFailures(_vault, prior, row, data);
+  }
+
+  static List<Document> _openFailures(
+      ServiceVault vault, String prior, Map row, Document data) {
+    final steps = data['toolSteps'];
+    if (row['retry_sealed'] == null || steps is! List) {
+      throw const ConversationConflict();
+    }
     final Document saved;
     try {
-      saved = _vault.open(jsonDecode(row['retry_sealed']));
+      saved = vault.open(jsonDecode(row['retry_sealed']));
     } on Object {
       throw const ConversationConflict();
     }
     final failed = {
-      for (final step
-          in (data['toolSteps'] as List? ?? const []).whereType<Map>())
+      for (final step in steps.whereType<Map>())
         if (step['status'] == 'failed') step['name']
     };
     final queries = saved['queries'];
@@ -89,7 +129,98 @@ class AiTurn {
             q['scope'] is! String)) {
       throw const ConversationConflict();
     }
-    _replay = queries.cast<Document>();
+    return queries.cast<Document>();
+  }
+
+  /// A retry must let the reader confirm the original editions, without
+  /// revealing query arguments, the search provider, or the agent's route.
+  /// This projection is for display only. replayQueries still checks the
+  /// complete sealed scope and every live grant before running any lookup.
+  static Document retryScopeFor(
+      CloudDatabase db, ServiceVault vault, Map row, Document data) {
+    const searches = {'search_book', 'search_notes'};
+    final names = data['retryToolNames'];
+    final steps = data['toolSteps'];
+    final hasBookQuery = names is List
+        ? names.any(searches.contains)
+        : steps is List &&
+            steps.whereType<Map>().any((step) =>
+                step['status'] == 'failed' && searches.contains(step['name']));
+    if (!hasBookQuery) return const {};
+
+    const unknown = {'canRetryReadOnly': false, 'retryScopeIssue': 'unknown'};
+    const unavailable = {
+      'canRetryReadOnly': false,
+      'retryScopeIssue': 'unavailable'
+    };
+    try {
+      final queries = _openFailures(vault, row['submission_id'], row, data);
+      final toolNames = queries.map((q) => q['name']).toSet().toList();
+      final scopes = {
+        for (final q in queries)
+          if (searches.contains(q['name'])) (q['name'], q['scope'] as String),
+      };
+      // An older receipt can also contain an invalid, non-retryable query.
+      if (scopes.isEmpty) return {'retryToolNames': toolNames};
+      List? range;
+      for (final (name, scope) in scopes) {
+        final decoded = jsonDecode(scope);
+        // queryScope stores an additional agent route only for book text.
+        if (decoded is! List ||
+            decoded.length != (name == 'search_book' ? 5 : 4) ||
+            decoded[0] is! String ||
+            decoded[0] != (row['book_key'] ?? '') ||
+            decoded[1] is! String? ||
+            decoded[2] is! bool ||
+            decoded[3] is! List) return unknown;
+        final books = decoded.sublist(0, 4);
+        range ??= books;
+        if (!const DeepCollectionEquality().equals(range, books))
+          return unknown;
+      }
+      final attached = range![0] as String;
+      final library = range[2] as bool;
+      final selected = range[3] as List;
+      if (library && selected.isNotEmpty ||
+          !library && selected.isEmpty && attached.isEmpty) return unknown;
+      String? title(String key, String? sha) {
+        final current = db.db.select(
+            'SELECT title, file_sha256 FROM books WHERE book_key=? AND is_deleted=0',
+            [key]).firstOrNull;
+        return current != null && current['file_sha256'] == sha
+            ? current['title'] as String
+            : null;
+      }
+
+      if (attached.isNotEmpty && title(attached, range[1]) == null) {
+        return unavailable;
+      }
+      final otherBooks = <Document>[];
+      final seen = {attached};
+      for (final pair in selected) {
+        if (pair is! String) return unknown;
+        final book = jsonDecode(pair);
+        if (book is! List ||
+            book.length != 2 ||
+            book[0] is! String ||
+            book[1] is! String ||
+            book[0].isEmpty ||
+            book[1].isEmpty ||
+            !seen.add(book[0])) return unknown;
+        final label = title(book[0], book[1]);
+        if (label == null) return unavailable;
+        otherBooks
+            .add({'bookKey': book[0], 'fileSha256': book[1], 'title': label});
+      }
+      return {
+        'retryToolNames': toolNames,
+        'retryScope': {'library': library, 'otherBooks': otherBooks},
+      };
+    } on ConversationConflict {
+      return unknown;
+    } on FormatException {
+      return unknown;
+    }
   }
 
   List<({String name, Document args})> replayQueries(
@@ -142,8 +273,8 @@ class AiTurn {
     });
   }
 
-  /// Checkpoint visible text at most twice a second and immediately on
-  /// changes of phase. A reconnect to this process sees the latest deltas.
+  /// Coalesce bursts of deltas or full tool snapshots. A reconnect to this
+  /// process and any terminal event always see the latest complete snapshot.
   void record(String event, Document data) {
     if (_settled) return;
     switch (event) {
@@ -155,9 +286,18 @@ class AiTurn {
           return;
         }
       case 'toolSteps':
-        _snapshot['toolSteps'] = messageToolReceipts(
-            const {'type': 'ai'}, data['steps'],
-            allowLegacy: false);
+        final steps = data['steps'];
+        if (steps is! List) return;
+        _pendingSteps = steps;
+        // A later tool call can identify text already streamed as progress.
+        // Transfer it to the timeline and clear the answer atomically.
+        if (data['resetText'] == true) {
+          _text.clear();
+        } else if (_snapshot.containsKey('toolSteps') &&
+            _clock.elapsedMilliseconds < 500) {
+          _dirty = true;
+          return;
+        }
       case 'citations':
         if ((data['citations'] as List).isEmpty) return;
         _snapshot['citations'] = data['citations'];
@@ -199,13 +339,26 @@ class AiTurn {
     if (!stop.isCompleted) stop.complete();
   }
 
-  Document get live =>
-      {..._snapshot, if (_text.isNotEmpty) 'text': _text.toString()};
+  // Sanitize each checkpoint once. Streaming sends full ordered snapshots,
+  // so processing every prefix would repeatedly scan the entire history.
+  void _collectSteps() {
+    if (_pendingSteps == null) return;
+    _snapshot['toolSteps'] = messageToolReceipts(
+        const {'type': 'ai'}, _pendingSteps,
+        allowLegacy: false);
+    _pendingSteps = null;
+  }
+
+  Document get live {
+    _collectSteps();
+    return {..._snapshot, if (_text.isNotEmpty) 'text': _text.toString()};
+  }
 
   /// Called in the same DB transaction as saving a reply. On rollback an
   /// error may still be recorded against the original running receipt.
   void saveReply(String messageId,
       {int? revision, String? interruption, Map? error}) {
+    _collectSteps();
     final data = {
       ..._snapshot,
       'messageId': messageId,
@@ -248,6 +401,11 @@ class AiTurn {
   }
 
   bool _write(String status, Document snapshot) {
+    _sealFailures();
+    if (_sealed != null) {
+      snapshot['retryToolNames'] =
+          _failed.map((q) => q['name']).toSet().toList();
+    }
     db.db.execute("""
       UPDATE ai_turns SET status=?,seq=seq+1,updated_at_ms=?,unread=?,snapshot=?,retry_sealed=?
       WHERE submission_id=? AND status='running'

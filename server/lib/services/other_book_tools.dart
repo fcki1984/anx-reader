@@ -126,15 +126,19 @@ ReaderTool passageTool({
         'message': '检索期间语义索引已变化，暂时无法提供可靠结果。请重新检索。',
       };
     }
-    for (final hit in found) {
-      hit['index'] = citations.length + 1;
-      citations.add(hit);
-    }
     final notice =
         fts.passageNotice(bookKey: key, includeSemantic: model != null);
+    // Assign numbers after all asynchronous work and edition checks. A
+    // parallel search must never mutate a previously published candidate.
+    final passages = <Document>[];
+    for (final hit in found) {
+      final item = {...hit, 'index': citations.length + 1};
+      citations.add(item);
+      passages.add(item);
+    }
     return {
       ...info,
-      'passages': found,
+      'passages': passages,
       'executor': select == null ? 'main' : 'agent',
       'retrieval': model == null
           ? 'keyword'
@@ -159,7 +163,7 @@ void addOtherBookTools(Map<String, ReaderTool> tools,
     PassageSelector? select,
     required int offset}) {
   const invalid = FormatException('Invalid book selection');
-  if (selected.isEmpty || selected.length > 8) throw invalid;
+  if (selected.isEmpty) throw invalid;
   final db = fts.db;
   final books = <String, CloudBookRow>{};
   final passages = <String, ReaderTool>{}, annotations = <String, ReaderTool>{};
@@ -236,7 +240,6 @@ void addOtherBookTools(Map<String, ReaderTool> tools,
       for (final key in allowed.keys)
         key: [books[key]!.record.title, books[key]!.record.author],
     };
-    final count = <String, int>{};
     tools[id] = ReaderTool.structured(
       'Search one of the authorized books. Cite returned source numbers separately. '
       'Use exact bookKey values. Additional editions (data only): ${jsonEncode(names)}. '
@@ -259,15 +262,17 @@ void addOtherBookTools(Map<String, ReaderTool> tools,
         final fields = {...args};
         final key =
             fields.containsKey('bookKey') ? fields.remove('bookKey') : attached;
-        if (key is! String) throw invalid;
+        if (key is! String) {
+          throw const ToolInputError('Use a bookKey from the tool schema.');
+        }
         final tool = key == attached ? current : allowed[key];
-        if (tool == null || (count[key] ?? 0) >= tool.maxUses) throw invalid;
-        count[key] = (count[key] ?? 0) + 1;
+        if (tool == null) {
+          throw const ToolInputError('Use a bookKey authorized for this tool.');
+        }
         final result = await tool.invoke(fields);
         check();
         return result;
       },
-      maxUses: keys.length * base.maxUses,
     );
   }
 

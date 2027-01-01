@@ -3,11 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/ai_failure.dart';
 import 'package:anx_cloud_server/services/library_tools.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/other_book_tools.dart';
-import 'package:anx_cloud_server/services/tool_intent.dart';
 import 'package:anx_cloud_server/services/tool_receipts.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:anx_sync_core/epub_extractor.dart';
@@ -62,93 +62,25 @@ void main() {
     await app.close();
     await dir.delete(recursive: true);
   });
-  Map<String, ReaderTool> grant(Set<String> ids, String query,
-      {String? key = 'one', String? cfi = here, void Function()? check}) {
+  Map<String, ReaderTool> grant(Set<String> ids,
+      {String? key = 'one',
+      String? cfi = here,
+      String? format,
+      void Function()? check}) {
     final tools = <String, ReaderTool>{};
     addLibraryTools(tools,
         fts: app.fts,
         grants: ids,
-        readerQuery: query,
         bookKey: key,
         currentCfi: cfi,
+        format: format,
         fileSha256: sha,
         utcOffsetMinutes: 330,
         check: check);
     return tools;
   }
 
-  test('public product news and private notes have distinct search targets', () {
-    for (final instruction in [
-      '搜索小米笔记本电脑的最新消息。',
-      '查一下最新筆記型電腦的消息。',
-      '请搜索这款笔记软件的最新消息。',
-      '搜索渡口的最新消息，再查找我的笔记。',
-    ]) {
-      expect(onlyPrivateLookup(instruction), isFalse, reason: instruction);
-      expect(needsWebEvidence(instruction), isTrue, reason: instruction);
-    }
-    for (final instruction in [
-      '搜索我的笔记里的最新消息。', '在筆記裡搜一下渡口。',
-      '查一下我的笔记本中关于渡口的记录。',
-      '查本书里关于笔记本的最新消息。',
-    ]) {
-      expect(onlyPrivateLookup(instruction), isTrue, reason: instruction);
-      expect(needsWebEvidence(instruction), isFalse, reason: instruction);
-    }
-  });
-
-  test('separate searches are requests, never override a local-only instruction', () {
-    for (final instruction in [
-      '这次请分别搜索 A 和 B 的最新消息。',
-      '请分别联网搜索这两份标准的消息。',
-      '請分別搜尋網頁查兩項標準的最新消息。',
-      '请分别查询甲和乙的消息。'
-    ]) {
-      expect(localOnly(instruction), isFalse, reason: instruction);
-    }
-    for (final instruction in [
-      '别搜索这条消息', '別搜尋網頁', '这部分别联网', '不要分别搜索',
-      '分别搜索？不必联网，只使用本书', '分别分析。请别再查资料。',
-      'Please do not search the web for the latest news.'
-    ]) {
-      expect(localOnly(instruction), isTrue, reason: instruction);
-      expect(needsWebEvidence(instruction), isFalse, reason: instruction);
-    }
-  });
-
-  test(
-      'tool status and explicit operations use the question, not quoted examples',
-      () {
-    expect(statusOnly('你能看到哪些工具？'), isTrue);
-    expect(statusOnly('列出可用工具，并帮我计算 2+3'), isFalse);
-    expect(localOnly('请不要联网，查一下本书。'), isTrue);
-    expect(requestsTool('create_book_note', '不要联网，请只用本书写一篇笔记。'), isTrue);
-    expect(localOnly('Search online'), isFalse);
-    for (final item in {
-      'create_book_note': '请写一篇读书笔记',
-      'bookshelf_organize': '整理书架的分组',
-      'companion_catalog': '请修改自定义技能',
-      'manage_chats': '为这次对话改名',
-      'apply_book_tags': '合并标签',
-      'personal_memory': '请记住我爱短句',
-      'cleanup_rule': '请新建替换规则',
-      'chapter_rule': '生成分章规则',
-    }.entries) {
-      expect(requestsTool(item.key, item.value), isTrue, reason: item.key);
-      for (final sample in [
-        '> ${item.value}',
-        '不要${item.value}',
-        '说明“${item.value}”的意思'
-      ]) {
-        expect(requestsTool(item.key, readerToolIntent(sample)), isFalse,
-            reason: sample);
-      }
-    }
-    expect(
-        toolReceipt('discover_tools', 'success', {
-          'added': ['calculator', 'unknown']
-        })['added'],
-        ['calculator']);
+  test('skill receipts exclude private instructions', () {
     expect(
         toolReceipt('load_reading_skill', 'success', {
           'skill': 'original',
@@ -169,7 +101,12 @@ void main() {
       () async {
     final stamp = app.db.nextServerHlc(nodeId: 'test');
     await app.db.writeTxn(() {
-      for (final type in ['highlight', 'bookmark', 'thought:v1:user:private', 'thought:v1:ai:reply:private']) {
+      for (final type in [
+        'highlight',
+        'bookmark',
+        'thought:v1:user:private',
+        'thought:v1:ai:reply:private'
+      ]) {
         app.db.upsertMergedNoteInTxn(
             SyncNoteRecord(
               noteKey: type,
@@ -263,10 +200,14 @@ void main() {
     expect(jsonEncode(result), contains('highlight'));
     expect(result['total'], 4);
     expect(result['notes'].map((m) => m['author']),
-        unorderedEquals(['读者笔记','书签','读者想法','AI 回复']));
-    expect((await notes.invoke({'bookKey':'two', 'kind':'thoughts'}))['total'], 1);
-    expect((await notes.invoke({'bookKey':'two', 'kind':'discussion'}))['total'], 2);
-    expect((await notes.invoke({'bookKey':'two', 'kind':'all'}))['total'], 4);
+        unorderedEquals(['读者笔记', '书签', '读者想法', 'AI 回复']));
+    expect(
+        (await notes.invoke({'bookKey': 'two', 'kind': 'thoughts'}))['total'],
+        1);
+    expect(
+        (await notes.invoke({'bookKey': 'two', 'kind': 'discussion'}))['total'],
+        2);
+    expect((await notes.invoke({'bookKey': 'two', 'kind': 'all'}))['total'], 4);
     expect(citations.every((item) => item['bookKey'] == 'two'), isTrue);
     final original = ReaderTool.structured(
         'only attachment', notes.schema, (args) async => {'attached': true});
@@ -309,19 +250,16 @@ void main() {
         selected: [selectedPassages],
         attached: 'one',
         citations: citations,
-        check: () {},
-        select: (query, lookup, verify) async {
-          expect(await lookup('空无一物'), isEmpty);
-          final results = await lookup(query);
-          expect(results, isNotEmpty);
-          expect(citations, hasLength(beforeSelection));
-          verify();
-          await File(path).rename('$path.missing');
-          expect(verify, throwsA(isA<ConversationConflict>()));
-          return results;
-        },
-        abort: Future<void>.delayed(const Duration(seconds: 1)),
-        offset: 0);
+        check: () {}, select: (query, lookup, verify) async {
+      expect(await lookup('空无一物'), isEmpty);
+      final results = await lookup(query);
+      expect(results, isNotEmpty);
+      expect(citations, hasLength(beforeSelection));
+      verify();
+      await File(path).rename('$path.missing');
+      expect(verify, throwsA(isA<ConversationConflict>()));
+      return results;
+    }, abort: Future<void>.delayed(const Duration(seconds: 1)), offset: 0);
     await expectLater(
         delayed['search_book']!.invoke({'bookKey': 'two', 'query': '渡口'}),
         throwsA(isA<ConversationConflict>()));
@@ -337,8 +275,9 @@ void main() {
         throwsA(isA<ConversationConflict>()));
   });
 
-  test('direct intent and existing discovery agree on the granted read tools',
-      () async {
+  test(
+      'all granted read tools are available immediately, with no discovery step',
+      () {
     final scopes = {
       'bookshelf_lookup',
       'current_reading_metadata',
@@ -349,69 +288,63 @@ void main() {
       'tags_list',
       'books_tags_list',
       'current_chapter_content',
-      'chapter_content_by_href'
+      'chapter_content_by_href',
     };
-    for (final (task, name) in [
-      ('按作者查书架', 'bookshelf_lookup'),
-      ('这本书的进度', 'current_reading_metadata'),
-      ('查看目录', 'current_book_toc'),
-      ('阅读历史', 'reading_history'),
-      ('计算 3*5', 'calculator'),
-      ('现在几点', 'current_time'),
-      ('这本书的标签', 'query_tags'),
-      ('本章原文', 'read_chapter')
-    ]) {
-      final direct = grant(scopes, task);
-      final discovered = grant(scopes, '继续');
-      expect(direct.containsKey(name), isTrue, reason: task);
-      expect(discovered.keys, ['discover_tools']);
-      final result =
-          await discovered['discover_tools']!.invoke({'query': task});
-      expect(result['added'], contains(name));
-      expect(discovered[name]!.schema, equals(direct[name]!.schema));
-      expect(discovered.keys, unorderedEquals(direct.keys));
-    }
-    final denied = grant({'calculator'}, '继续');
-    expect(await denied['discover_tools']!.invoke({'query': '我想修改替换规则，查书架'}),
-        {'added': <String>[]});
+    final tools = grant(scopes);
+    expect(
+        tools.keys,
+        unorderedEquals([
+          'bookshelf_lookup',
+          'current_reading_metadata',
+          'current_book_toc',
+          'reading_history',
+          'calculator',
+          'current_time',
+          'query_tags',
+          'read_chapter',
+        ]));
+    expect(grant({'calculator'}).keys, ['calculator']);
+    expect(grant({}), isEmpty);
+    expect(grant({'current_book_toc', 'read_chapter', 'edit'}, key: null),
+        isEmpty);
+    expect(
+        grant(scopes, key: null).keys,
+        unorderedEquals([
+          'bookshelf_lookup',
+          'reading_history',
+          'calculator',
+          'current_time',
+          'query_tags',
+        ]));
   });
-  test('discovery and combined chapter grants cannot survive revocation',
-      () async {
+
+  test('independent grants are rechecked even after repeated uses', () async {
     final scopes = {
       'current_chapter_content',
       'chapter_content_by_href',
       'current_time'
     };
-    final available = grant(scopes, '你好');
-    expect(
-        await available['discover_tools']!
-            .invoke({'query': 'chapter_content_by_href'}),
-        {
-          'added': ['read_chapter']
-        });
+    final available = grant(scopes);
+    final read = available['read_chapter']!;
+    const href = 'epubcfi(/6/2!/4/4)';
+    // An exact identifier works without granting or first calling the TOC.
+    expect((await read.invoke({'href': href}))['content'], contains('雪山'));
     scopes.remove('chapter_content_by_href');
-    await expectLater(available['read_chapter']!.invoke({'href': 'part.xhtml'}),
-        throwsFormatException);
-    expect((await available['read_chapter']!.invoke({}))['content'],
-        contains('北风'));
+    await expectLater(read.invoke({'href': href}), throwsFormatException);
+    expect((await read.invoke({}))['content'], contains('北风'));
+    final time = available['current_time']!;
+    for (var i = 0; i < 30; i++) {
+      expect((await time.invoke({}))['utcIso'], isA<String>());
+    }
     scopes.remove('current_time');
-    await available['discover_tools']!.invoke({'query': '现在几点'});
-    await expectLater(
-        available['current_time']!.invoke({}), throwsFormatException);
+    await expectLater(time.invoke({}),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
   });
-  test(
-      'default deny; discovery exposes only granted read tools, never user data',
+
+  test('shelf filtering and pagination report complete and empty result sets',
       () async {
-    expect(grant({}, '书架 列出所有标签'), isEmpty);
-    expect(grant({'current_book_toc', 'read_chapter', 'edit'}, '目录', key: null),
-        isEmpty);
-    final tools = grant({'tags_list', 'bookshelf_lookup'}, '你好\n> 标签和书架');
-    expect(tools.keys, ['discover_tools']);
-    expect(await tools['discover_tools']!.invoke({'query': '修改笔记和设置'}),
-        {'added': []});
-    expect(await tools['discover_tools']!.invoke({'query': '书架'}), {
-      'added': ['bookshelf_lookup']
-    });
+    final tools = grant({'tags_list', 'bookshelf_lookup'});
+    expect(tools.keys, unorderedEquals(['query_tags', 'bookshelf_lookup']));
     final shelf = tools['bookshelf_lookup']!;
     final result = await shelf.invoke({
       'query': '作家',
@@ -427,15 +360,40 @@ void main() {
     expect(
         await shelf.invoke({'query': '%'}).then((s) => s['results']), isEmpty);
     expect(shelf.invoke({'include_deleted': true}), throwsFormatException);
-    expect(shelf.invoke({'limit': 5000}), throwsFormatException);
+    expect(result['returned'], 1);
+    expect(result['hasMore'], isTrue);
+    final all = await shelf.invoke({'limit': 5000});
+    expect(all['returned'], 2);
+    expect(all['hasMore'], isFalse);
+    expect(all, isNot(contains('nextOffset')));
+    for (final (args, total) in [
+      ({'query': '词' * 2048}, 0),
+      ({'offset': 2000000}, 2),
+    ]) {
+      final empty = await shelf.invoke(args);
+      expect(empty['results'], isEmpty);
+      expect(empty['totalEntries'], total);
+      expect(empty['returned'], 0);
+      expect(empty['hasMore'], isFalse);
+      expect(empty, isNot(contains('nextOffset')));
+    }
+    await expectLater(shelf.invoke({'limit': 0}), throwsFormatException);
     expect(app.fts.getStatus()['indexedBooks'], 0);
   });
   test(
       'dictionary and per-book assignments are independent; malformed input cannot switch scopes',
       () async {
-    final dict = grant({'tags_list'}, '标签')['query_tags']!;
-    final attached = grant({'books_tags_list'}, '标签')['query_tags']!;
+    final dict = grant({'tags_list'})['query_tags']!;
+    final attached = grant({'books_tags_list'})['query_tags']!;
     expect((await dict.invoke({}))['tags'], hasLength(2));
+    final entries = await attached.invoke({
+      'bookKeys': [for (int i = 0; i < 1200; i++) 'missing-$i', 'one', 'two']
+    });
+    expect(entries['requestedBooks'], 1202);
+    expect(entries['matchedBooks'], 2);
+    expect(entries['returned'], 2);
+    expect(entries['totalEntries'], 2);
+    expect(entries['hasMore'], isFalse);
     expect(
         dict.invoke({
           'bookKeys': ['one']
@@ -456,44 +414,65 @@ void main() {
         '树');
   });
   test(
-      'history accounts for cleared seconds and all matching days, disallows cross-book escalation',
+      'deleted tag links do not turn an assigned book into a second untagged result',
       () async {
-    ReaderTool history(String q, {String? key = 'one'}) =>
-        grant({'reading_history'}, q, key: key)['reading_history']!;
-    final single = history('阅读历史\n> 请给我全库历史');
-    final result = await single.invoke({'limit': 1});
+    app.db.db.execute(
+        "INSERT INTO book_tags VALUES('one:hidden','one','hidden',0,'',1)");
+    final tool = grant({'books_tags_list'})['query_tags']!;
+    final result = await tool.invoke({
+      'bookKeys': ['one', 'deleted']
+    });
+    expect(result['requestedBooks'], 2);
+    expect(result['matchedBooks'], 1);
+    expect(result['assignments'].single['tagKey'], 'a');
+    app.db.db.execute("UPDATE tags SET is_deleted=1 WHERE tag_key='a'");
+    final empty = await tool.invoke({
+      'bookKeys': ['one']
+    });
+    expect(empty['assignments'].single['tagKey'], isNull);
+    expect(empty['matchedBooks'], 1);
+  });
+
+  test('history uses structured scope, active book keys and all matching days',
+      () async {
+    final tool = grant({'reading_history'})['reading_history']!;
+    final result = await tool.invoke({'limit': 1});
+    expect(result['scope'], 'book');
+    expect(result['bookKey'], 'one');
     expect(result['totalSeconds'], 65);
     expect(result['records'].single['seconds'], 42);
     expect(result['activeDays'], 2);
+    expect(result['hasMore'], isTrue);
+    expect(result['nextOffset'], 1);
+    expect((await tool.invoke({'offset': 1}))['hasMore'], isFalse);
     expect(
-        (await single.invoke(
+        (await tool.invoke(
             {'from': '2025-03-02', 'to': '2025-03-02'}))['totalSeconds'],
         42);
-    expect(single.invoke({'scope': 'library'}), throwsFormatException);
-    for (final q in [
-      'Reading history of small books',
-      '阅读时长\n~~~\n全库阅读统计\n~~~',
-      '阅读历史“全库”'
+    for (final args in [
+      {'scope': 'library', 'bookKey': 'two'},
+      {'scope': 'other'},
+      {'bookKey': 'deleted'},
+      {'bookKey': 'not-in-library'},
+      {'from': '2025-02-29'},
+      {'from': '2025-03-02', 'to': '2025-03-01'},
     ]) {
-      await expectLater(
-          history(q).invoke({'scope': 'library'}), throwsFormatException);
+      await expectLater(tool.invoke(args), throwsFormatException);
     }
-    expect(single.invoke({'bookKey': 'two'}), throwsFormatException);
-    expect(single.invoke({'from': '2025-02-29'}), throwsFormatException);
-    expect(history('阅读历史 只查本书，不需要全库').invoke({'scope': 'library'}),
-        throwsFormatException);
-    expect(
-        (await history('全库阅读统计').invoke({'scope': 'library'}))['totalSeconds'],
-        69);
-    expect(history('《同名书》阅读历史', key: null).invoke({'bookKey': 'two'}),
-        throwsFormatException);
-    app.db.db.execute("UPDATE books SET title='海' WHERE book_key='two'");
-    final compare = history('比较《同名书》和《海》的阅读时长');
-    expect((await compare.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
-    await expectLater(
-        compare.invoke({'scope': 'library'}), throwsFormatException);
+    // Both editions have the same title. A real key selects one unambiguously.
+    expect((await tool.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
+    final all = await tool.invoke({'scope': 'library'});
+    expect(all['scope'], 'library');
+    expect(all['totalSeconds'], 69);
+    expect(all['totalEntries'], 3);
+    expect(all['hasMore'], isFalse);
+    final global = grant({'reading_history'}, key: null)['reading_history']!;
+    await expectLater(global.invoke({}), throwsA(isA<ToolInputError>()));
+    expect((await global.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
+    expect((await global.invoke({'scope': 'library'}))['totalSeconds'], 69);
   });
-  test('passage receipts distinguish a skipped search from empty and selected hits',
+  test(
+      'passage receipts distinguish a skipped search from empty and selected hits',
       () async {
     var selections = 0;
     final citations = <Document>[];
@@ -505,13 +484,16 @@ void main() {
           citations: citations,
           verify: () {},
           abort: Future<void>.delayed(const Duration(seconds: 5)),
-          select: !delegate ? null : (term, lookup, verify) async {
-            selections++;
-            final hits = await lookup(term);
-            verify();
-            return hits.take(1).toList();
-          });
-      return toolReceipt('search_book', 'success', await tool.invoke({'query': query}));
+          select: !delegate
+              ? null
+              : (term, lookup, verify) async {
+                  selections++;
+                  final hits = await lookup(term);
+                  verify();
+                  return hits.take(1).toList();
+                });
+      return toolReceipt(
+          'search_book', 'success', await tool.invoke({'query': query}));
     }
 
     final skipped = await search('渡口', delegate: true);
@@ -541,35 +523,52 @@ void main() {
     expect(jsonEncode(matched), isNot(contains('epubcfi(')));
   });
 
+  test('a failed outline load can recover on the same tool instance', () async {
+    final toc = grant({'current_book_toc'})['current_book_toc']!;
+    final file = await File(path).rename('$path.missing');
+    await expectLater(
+        toc.invoke({}),
+        throwsA(isA<AiFailure>()
+            .having((e) => e.code, 'code', 'tool_data_unavailable')));
+    await file.rename(path);
+    final page = await toc.invoke({'limit': 1});
+    expect(page['returned'], 1);
+    expect(page['hasMore'], isTrue);
+    final next = await toc.invoke({'limit': 100, 'offset': page['nextOffset']});
+    expect(next['returned'], 1);
+    expect(next['hasMore'], isFalse);
+    expect(next, isNot(contains('nextOffset')));
+  });
+
   test(
       'read exactly current or requested chapter, check edition and revocation without changing progress',
       () async {
     final db = app.db.db;
     final changes = db.select('SELECT total_changes() n').single['n'];
-    final toc = grant({'current_book_toc'}, '目录')['current_book_toc']!;
+    final toc = grant({'current_book_toc'})['current_book_toc']!;
     final outline = await toc.invoke({});
     final list = outline['toc'];
     expect(list, hasLength(2));
     expect(outline['currentLocation'],
         {'href': list.first['href'], 'title': '同名'});
     expect(list.toString(), isNot(contains('北风')));
-    final current =
-        grant({'current_chapter_content'}, '当前章原文')['read_chapter']!;
-    final other = grant({'chapter_content_by_href'}, '第二章原文')['read_chapter']!;
+    final current = grant({'current_chapter_content'})['read_chapter']!;
+    final other = grant({'chapter_content_by_href'})['read_chapter']!;
     final read = await current.invoke({});
     expect(read['content'], '起点\n北风和渡口');
-    final detail = toolReceipt('read_chapter', 'success', read)['details'].single;
+    final detail =
+        toolReceipt('read_chapter', 'success', read)['details'].single;
     expect(detail['bookTitle'], '同名书');
     expect(detail['chapter'], read['title']);
     expect(detail['excerpt'], '起点 北风和渡口');
     expect(detail.containsKey('locator'), isFalse);
     expect(current.invoke({'href': list.last['href']}), throwsFormatException);
     expect(other.invoke({}), throwsFormatException);
-    expect(other.invoke({'href': 'unknown'}), throwsFormatException);
+    expect(other.invoke({'href': 'unknown'}), throwsA(isA<ToolInputError>()));
     expect((await other.invoke({'href': list.last['href']}))['content'],
         '终点\n雪山与渡口');
-    expect(grant({'current_chapter_content'}, '当前章', cfi: null), isEmpty);
-    final range = grant({'current_chapter_content'}, '当前章',
+    expect(grant({'current_chapter_content'}, cfi: null), isEmpty);
+    final range = grant({'current_chapter_content'},
         cfi: 'epubcfi(/6/2[part]!/4/4,/2/1:0,/4/1:2)')['read_chapter']!;
     expect((await range.invoke({}))['content'], '终点\n雪山与渡口');
     for (final cfi in [
@@ -578,15 +577,15 @@ void main() {
       'epubcfi(/6/4!/4/4/1:0)'
     ]) {
       final invalid =
-          grant({'current_chapter_content'}, '当前章', cfi: cfi)['read_chapter']!;
+          grant({'current_chapter_content'}, cfi: cfi)['read_chapter']!;
       await expectLater(invalid.invoke({}), throwsFormatException);
     }
     final metadata =
-        grant({'current_reading_metadata'}, '进度')['current_reading_metadata']!;
+        grant({'current_reading_metadata'})['current_reading_metadata']!;
     expect((await metadata.invoke({}))['position'], here);
     expect(db.select('SELECT total_changes() n').single['n'], changes);
     var calls = 0;
-    final revoked = grant({'current_book_toc'}, '目录', check: () {
+    final revoked = grant({'current_book_toc'}, check: () {
       if (++calls == 2) throw StateError('revoked');
     });
     await expectLater(
@@ -594,6 +593,20 @@ void main() {
     db.execute("UPDATE books SET file_sha256='different' WHERE book_key='one'");
     await expectLater(current.invoke({}), throwsFormatException);
   });
+  test('chapter prefix requests are optional and report actual truncation',
+      () async {
+    final chapter = grant({'current_chapter_content'})['read_chapter']!;
+    final short = await chapter.invoke({'maxCharacters': 2});
+    expect(short['content'], '起点');
+    expect(short['truncated'], isTrue);
+    final large = await chapter.invoke({'maxCharacters': 50000});
+    expect(large['content'], '起点\n北风和渡口');
+    expect(large['truncated'], isFalse);
+    await expectLater(
+        chapter.invoke({'maxCharacters': 0}), throwsFormatException);
+    expect(await chapter.invoke({}), large);
+  });
+
   test(
       'UTF-16 quote ranges distinguish repeated text and reject mismatched counts',
       () async {
@@ -618,17 +631,18 @@ void main() {
     app.db.db.execute(
         "UPDATE books SET format='pdf', file_md5=?, file_sha256=? WHERE book_key='one'",
         [blob.md5, sha]);
-    final list = await grant({'current_book_toc'}, '目录',
+    final list = await grant({'current_book_toc'},
             cfi: 'epubcfi(/6/6)')['current_book_toc']!
         .invoke({});
     expect(list['toc'].single['title'], 'Chinese');
     expect(list['toc'].single['href'], 'epubcfi(/6/4)');
     expect(list['currentLocation'],
         {'href': 'epubcfi(/6/4)', 'title': 'Chinese', 'percentage': 1.0});
-    final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
+    final chapter = grant({'chapter_content_by_href'})['read_chapter']!;
     final selected = await chapter.invoke({'page': 2});
     expect(selected['title'], '第 2 页');
-    final detail = toolReceipt('read_chapter', 'success', selected)['details'].single;
+    final detail =
+        toolReceipt('read_chapter', 'success', selected)['details'].single;
     expect(detail['bookTitle'], '同名书');
     expect(detail['chapter'], '第 2 页');
     expect(detail['excerpt'], contains('中文检索第三节'));
@@ -648,24 +662,27 @@ void main() {
       await expectLater(chapter.invoke(args), throwsFormatException,
           reason: '$args');
     }
-    final hereOnly = grant({'current_chapter_content'}, '当前页',
+    final hereOnly = grant({'current_chapter_content'},
         cfi: 'epubcfi(/6/4)')['read_chapter']!;
     await expectLater(hereOnly.invoke({'page': 3}), throwsFormatException);
     expect(
         (await chapter.invoke({'href': list['toc'].single['href']}))['content'],
         contains('中文检索第三节'));
-    Future<Json> current(int page) => grant({'current_chapter_content'}, '当前页',
+    Future<Json> current(int page) => grant({'current_chapter_content'},
             cfi: 'epubcfi(/6/${page * 2})')['read_chapter']!
         .invoke({});
     final second = await current(2);
     expect(second['content'], contains('中文检索第三节'));
     expect(second['content'], isNot(contains('READ THIS PAGE')));
-    await expectLater(current(1), throwsFormatException);
+    await expectLater(
+        current(1),
+        throwsA(isA<AiFailure>()
+            .having((e) => e.code, 'code', 'tool_data_unavailable')));
     expect(app.fts.getStatus()['indexedBooks'], 0);
   }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
   test('page arguments and original images cannot read any EPUB chapter',
       () async {
-    final reader = grant({'chapter_content_by_href'}, '第一章原文')['read_chapter']!;
+    final reader = grant({'chapter_content_by_href'})['read_chapter']!;
     await expectLater(reader.invoke({'page': 1}), throwsFormatException);
     await expectLater(
         confirmedPdfPage(
@@ -676,78 +693,26 @@ void main() {
             page: 1),
         throwsFormatException);
   });
-  test('continued edits require a distinct reader request on the same topic',
-      () {
-    const plan = '那就按照第二种方式修改吧。';
-    const first = '帮我检查一下这本书的替换规则。';
-    const mixed = '请列出分章规则与本书替换规则。这个替换规则如何修改？请给两种方案。';
-    expect(continuedEditor(plan, [first]), 'cleanup_rule');
-    expect(continuedEditor(plan, [mixed]), 'cleanup_rule');
-    expect(continuedEditor('那就按第二种方案修改吧', [mixed]), 'cleanup_rule');
-    expect(
-        continuedEditor('就按第二种方案修改', ['第二种方案会误伤正文吗？', first]), 'cleanup_rule');
-    expect(continuedEditor('第二种方案会误伤正文吗？', [first]), isNull);
-    expect(continuedEditor('按第二种方案会改掉标签吗？', [first]), isNull);
-    expect(requestsTool('apply_book_tags', '请给这次会话加标签'), isFalse);
-    expect(requestsTool('manage_chats', '请给这次会话加标签'), isTrue);
-    expect(requestsTool('apply_book_tags', '给这本书加标签'), isTrue);
-    expect(continuedEditor(plan, ['第二种方案会误伤正文吗？', '我们换个话题', first]), isNull);
-    expect(continuedEditor('再改成黑白', [plan, first]), 'cleanup_rule');
-    expect(continuedEditor(plan, ['这本书怎么分章？']), 'chapter_rule');
-    expect(continuedEditor('请重新命名', ['帮我整理会话']), 'manage_chats');
-    expect(continuedEditor('就用前者', ['帮我新建一个角色']), 'companion_catalog');
-    expect(continuedEditor('Use the second option', ['edit a chapter rule']),
-        'chapter_rule');
-    for (final current in [
-      '不要按第二种方式修改',
-      '只看看就好',
-      '先不改',
-      '有哪些工具？',
-      '请修改分章规则',
-      '把这个章节讲给我听',
-      '“改成大写”',
-      '介绍下第二种方案'
+  test('PDF original requires a matching current-page or explicit-page grant',
+      () async {
+    for (final grants in [
+      <String>{},
+      {'current_chapter_content'}
     ]) {
-      expect(continuedEditor(readerToolIntent(current), [first]), isNull,
-          reason: current);
-    }
-    for (final earlier in [
-      '你能看到哪些替换规则工具？',
-      '分章规则和替换规则',
-      '请帮我写篇笔记',
-      '继续讨论原著人物',
-      '记住我爱短句',
-      '「帮我改替换规则」',
-      '> 请修改分章规则'
-    ]) {
-      expect(continuedEditor(plan, [readerToolIntent(earlier), first]), isNull,
-          reason: earlier);
+      await expectLater(
+          () => confirmedPdfPage(
+                fts: app.fts,
+                bookKey: 'one',
+                fileSha256: sha,
+                grants: grants,
+                page: 2,
+                currentCfi: 'epubcfi(/6/2)',
+              ),
+          throwsA(isA<FormatException>()
+              .having((e) => e.message, 'message', contains('authorized'))));
     }
   });
-  test('only an explicit single-page image request can send the confirmed page',
-      () {
-    bool ask(String input) =>
-        requestsPdfOriginal(readerToolIntent(input), 35, 'epubcfi(/6/70)');
-    expect(ask('你刚才引用的第 35 页内容是不是识别错了？帮我看看原图。'), isTrue);
-    expect(ask('请核对本页原图'), isTrue);
-    expect(ask('Please check the original image on page 35.'), isTrue);
-    for (final invalid in [
-      '请解释原图和 OCR 文字有什么区别',
-      '帮我讲讲原图的概念',
-      '> 核对第35页原图',
-      '“核对第35页原图”',
-      '不要发第35页原图',
-      '直接看原文第35页',
-      '请帮我核对第1页原图',
-      '核对第34到35页原图',
-      '核对第1页与第35页原图',
-      '核对下一页原图',
-      '核对第十页原图',
-      '第35页原图'
-    ]) {
-      expect(ask(invalid), isFalse, reason: invalid);
-    }
-  });
+
   Future<void> replaceCurrent(Uint8List data, String format) async {
     final blob = await app.blobStore
         .putBytes(data, kind: 'book', originalFileName: 'a.$format');
@@ -787,7 +752,7 @@ void main() {
             occurrence: 0,
             totalOccurrences: 1),
         cfi);
-    final nav = grant({'current_book_toc'}, '目录', cfi: cfi);
+    final nav = grant({'current_book_toc'}, cfi: cfi);
     expect(nav.containsKey('read_chapter'), isFalse);
     final outline = await nav['current_book_toc']!
         .invoke({'offset': largeEpubChapters - 1});
@@ -796,14 +761,13 @@ void main() {
     expect(outline.toString(), isNot(contains('末章潮声')));
     expect(outline['currentLocation'], {'href': href, 'title': '第3203章'});
     final current =
-        grant({'current_chapter_content'}, '当前章', cfi: cfi)['read_chapter']!;
+        grant({'current_chapter_content'}, cfi: cfi)['read_chapter']!;
     final result = await current.invoke({});
     expect(result['href'], href);
     expect(result['content'], contains('海面上，末章潮声响起。'));
     expect(result['content'], isNot(contains('第3202章')));
     await expectLater(current.invoke({'href': href}), throwsFormatException);
-    final byHref =
-        grant({'chapter_content_by_href'}, '第3203章原文')['read_chapter']!;
+    final byHref = grant({'chapter_content_by_href'})['read_chapter']!;
     expect(await byHref.invoke({'href': href}), result);
     expect(app.fts.getStatus()['indexedBooks'], 0);
     print('EPUB ${blob.sizeBytes} bytes, ${outline['totalEntries']} entries, '
@@ -826,7 +790,7 @@ void main() {
       }
       await replaceCurrent(
           Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
-      final read = grant({'current_chapter_content'}, '当前章',
+      final read = grant({'current_chapter_content'},
           cfi: 'epubcfi(/6/2!/4)')['read_chapter']!;
       await expectLater(read.invoke({}), throwsFormatException, reason: large);
       await expectLater(
@@ -841,7 +805,8 @@ void main() {
     }
   });
 
-  Future<void> epubWithOutline({String? nav, String? ncx}) async {
+  Future<void> epubWithOutline(
+      {String? nav, String? ncx, String first = '首段正文'}) async {
     final archive = Archive();
     for (final item in {
       'META-INF/container.xml':
@@ -861,7 +826,7 @@ void main() {
         </body></html>''',
       if (ncx != null) 'Book/toc.ncx': '<ncx><navMap>$ncx</navMap></ncx>',
       'Book/a.xhtml':
-          '<html><body><p id="one">首段正文</p><p id="二">第二段正文</p><p id="empty">无标题正文</p></body></html>',
+          '<html><body><p id="one">$first</p><p id="二">第二段正文</p><p id="empty">无标题正文</p></body></html>',
       'Book/b.xhtml': '<html><body><img src="local.jpg"/></body></html>',
     }.entries) {
       archive.addFile(ArchiveFile.string(item.key, item.value));
@@ -869,6 +834,26 @@ void main() {
     await replaceCurrent(
         Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
   }
+
+  test('a longer explicit prefix can include the end of one EPUB section',
+      () async {
+    await epubWithOutline(
+        nav:
+            '<li><a href="../a.xhtml#one">起始</a></li><li><a href="../a.xhtml#二">第二段</a></li>',
+        first: '${'正文' * 7000}尾句');
+    final reader =
+        grant({'chapter_content_by_href'}, format: 'epub')['read_chapter']!;
+    expect(reader.schema['required'], ['href']);
+    expect(reader.schema['properties'], isNot(contains('page')));
+    const args = {'href': 'epubcfi(/6/2!/4/2)'};
+    final preview = await reader.invoke(args);
+    expect(preview['truncated'], isTrue);
+    expect(preview['content'].length, 12000);
+    final full = await reader.invoke({...args, 'maxCharacters': 20000});
+    expect(full['truncated'], isFalse);
+    expect(full['content'], endsWith('尾句'));
+    expect(full['content'], isNot(contains('第二段正文')));
+  });
 
   test('quote matching does not join text across TOC anchors', () async {
     Future<String?> locate() => locateEpubQuote(path,
@@ -902,8 +887,7 @@ void main() {
       <li><a href="../b.xhtml">插图</a></li>''',
         ncx:
             '<navPoint><navLabel><text>旧目录</text></navLabel><content src="b.xhtml"/></navPoint>');
-    final tools =
-        grant({'current_book_toc'}, '目录', cfi: 'epubcfi(/6/2[a]!/4/4/1:1)');
+    final tools = grant({'current_book_toc'}, cfi: 'epubcfi(/6/2[a]!/4/4/1:1)');
     expect(tools.keys, ['current_book_toc']);
     final toc = tools['current_book_toc']!;
     final result = await toc.invoke({});
@@ -945,7 +929,7 @@ void main() {
     expect(next['toc'], [second, untitled]);
     expect(next['nextOffset'], 4);
     await expectLater(toc.invoke({'bookKey': 'two'}), throwsFormatException);
-    final chapter = grant({'chapter_content_by_href'}, '章节')['read_chapter']!;
+    final chapter = grant({'chapter_content_by_href'})['read_chapter']!;
     for (final (node, text) in [
       (first, '首段正文'),
       (second, '第二段正文'),
@@ -968,7 +952,7 @@ void main() {
         <navPoint><navLabel><text>同名</text></navLabel><content src="a.xhtml#二"/></navPoint>
       </navPoint>''');
     final outline =
-        await grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!
+        await grant({'current_book_toc'}, cfi: null)['current_book_toc']!
             .invoke({});
     final tree = outline['toc'].single;
     expect(tree['title'], '卷');
@@ -978,7 +962,7 @@ void main() {
     expect(outline.containsKey('currentLocation'), isFalse);
     await epubWithOutline();
     final fallback =
-        await grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!
+        await grant({'current_book_toc'}, cfi: null)['current_book_toc']!
             .invoke({});
     expect(fallback['source'], 'inferred headings');
     expect(fallback['toc'].single['href'], 'epubcfi(/6/2!/4)');
@@ -995,7 +979,7 @@ void main() {
       'epubcfi(/6/2!/4/999/1:0)'
     ]) {
       final result =
-          await grant({'current_book_toc'}, '目录', cfi: cfi)['current_book_toc']!
+          await grant({'current_book_toc'}, cfi: cfi)['current_book_toc']!
               .invoke({});
       expect(result['totalEntries'], 2);
       expect(result.containsKey('currentLocation'), isFalse);
@@ -1003,34 +987,120 @@ void main() {
     await epubWithOutline(
         nav: '${'<li><span>层</span><ol>' * 33}${'</ol></li>' * 33}');
     await expectLater(
-        grant({'current_book_toc'}, '目录')['current_book_toc']!.invoke({}),
+        grant({'current_book_toc'})['current_book_toc']!.invoke({}),
         throwsFormatException);
   });
 
-  test('one oversized subtree cannot bypass limits or break continuation',
+  test('a large subtree preserves full titles and pages across a parent',
       () async {
-    final title = '图' * 179 + '😀' * 90;
+    final title = '图' * 179 + '😀' * 90 + '末尾';
     await epubWithOutline(
         nav:
             '<li><span>总卷</span><ol>${'<li><a href="../a.xhtml#one">$title</a></li>' * 80}</ol></li>');
-    final tool =
-        grant({'current_book_toc'}, '目录', cfi: null)['current_book_toc']!;
-    final first = await tool.invoke({'limit': 50});
+    final tool = grant({'current_book_toc'},
+        cfi: 'epubcfi(/6/2!/4/2)')['current_book_toc']!;
+    final first = await tool.invoke({'limit': 67});
     expect(first['totalEntries'], 81);
-    expect(first['nextOffset'], lessThan(50));
-    expect(utf8.encode(jsonEncode(first)).length, lessThan(25000));
-    final child = first['toc'].first['children'].first;
-    expect(child['title'], '图' * 179);
+    expect(first['returned'], 67);
+    expect(first['hasMore'], isTrue);
+    expect(first['nextOffset'], 67);
+    expect(first['toc'].single['children'], hasLength(66));
+    expect(first['toc'].single['children'].first['title'], title);
+    expect(first['currentLocation']['title'], title);
     final next = await tool.invoke({'offset': first['nextOffset']});
-    expect(next['toc'].first['id'], first['nextOffset'].toString());
+    expect(next['toc'].first['id'], '67');
     expect(next['toc'].first['parentId'], '0');
+    expect(next['toc'].last['title'], title);
+    expect(next['returned'], 14);
+    expect(next['hasMore'], isFalse);
+    expect(next, isNot(contains('nextOffset')));
   });
+
+  test('PDF bookmark and current location have the same complete long title',
+      () async {
+    final title = '名' * 280 + '末尾';
+    final encoded =
+        title.codeUnits.map((n) => n.toRadixString(16).padLeft(4, '0')).join();
+    await replaceCurrent(_outlinePdf(second: '<FEFF$encoded>'), 'pdf');
+    final toc = grant({'current_book_toc'},
+        format: 'pdf', cfi: 'epubcfi(/6/4)')['current_book_toc']!;
+    final result = await toc.invoke({'offset': 2, 'limit': 1});
+    expect(result['toc'].single['title'], title);
+    expect(result['currentLocation']['title'], title);
+    expect(result['nextOffset'], 3);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test('parallel PDF page requests keep every result after a blank page',
+      () async {
+    await replaceCurrent(
+        pdfFixture(
+            pages: 13,
+            pageContent: (page) =>
+                page == 4 ? '' : 'BT /A 24 Tf 30 560 Td (Page $page) Tj ET'),
+        'pdf');
+    final read =
+        grant({'chapter_content_by_href'}, format: 'pdf')['read_chapter']!;
+    final results = await Future.wait([
+      for (int page = 1; page <= 13; page++)
+        () async {
+          if (page == 4) {
+            await expectLater(
+                read.invoke({'page': page}),
+                throwsA(isA<AiFailure>()
+                    .having((e) => e.code, 'code', 'tool_data_unavailable')));
+            return null;
+          }
+          return read.invoke({'page': page});
+        }(),
+    ]);
+    for (final (i, result) in results.indexed) {
+      if (i == 3) {
+        expect(result, isNull);
+      } else {
+        expect(result!['page'], i + 1);
+        expect(result['content'], 'Page ${i + 1}');
+      }
+    }
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test('queued PDF reads recheck their own grant before parsing', () async {
+    await replaceCurrent(pdfFixture(), 'pdf');
+    final grants = {'chapter_content_by_href', 'current_chapter_content'};
+    final read =
+        grant(grants, format: 'pdf', cfi: 'epubcfi(/6/4)')['read_chapter']!;
+    final current = read.invoke({});
+    final queued = expectLater(read.invoke({'page': 1}),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
+    final another = read.invoke({});
+    grants.remove('chapter_content_by_href');
+    await queued;
+    expect((await current)['page'], 2);
+    expect((await another)['page'], 2);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
+
+  test('parallel PDF outline pages share a single pending extraction',
+      () async {
+    await replaceCurrent(_outlinePdf(), 'pdf');
+    final tools = grant({'current_book_toc', 'chapter_content_by_href'},
+        format: 'pdf', cfi: 'epubcfi(/6/2)');
+    expect(tools['read_chapter']!.schema['properties'], contains('page'));
+    final toc = tools['current_book_toc']!;
+    final results = await Future.wait([
+      for (int i = 0; i < 12; i++) toc.invoke({'offset': i % 4, 'limit': 1}),
+    ]);
+    for (final (i, result) in results.indexed) {
+      expect(result['toc'].single['id'], 'pdf_toc_${i % 4}');
+      expect(result['returned'], 1);
+      expect(result['hasMore'], i % 4 < 3);
+    }
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
   test(
       'PDF uses native bookmarks, including blank pages and an untargeted group, no text or OCR',
       () async {
     await replaceCurrent(_outlinePdf(), 'pdf');
-    final toc = grant({'current_book_toc'}, '目录',
-        cfi: 'epubcfi(/6/4)')['current_book_toc']!;
+    final toc =
+        grant({'current_book_toc'}, cfi: 'epubcfi(/6/4)')['current_book_toc']!;
     final db = app.db.db;
     final changes = db.select('SELECT total_changes() n').single['n'];
     final result = await toc.invoke({});
@@ -1056,7 +1126,7 @@ void main() {
     expect(app.fts.getStatus()['indexedBooks'], 0);
     await replaceCurrent(_outlinePdf(empty: true), 'pdf');
     await expectLater(toc.invoke({}), throwsFormatException);
-    final none = await grant({'current_book_toc'}, '目录',
+    final none = await grant({'current_book_toc'},
             cfi: 'epubcfi(/6/2)')['current_book_toc']!
         .invoke({});
     expect(none['toc'], isEmpty);
@@ -1070,26 +1140,30 @@ void main() {
     // Poppler 26 represents an empty title as U+200B. Keep meaningful
     // word boundaries inside nonempty titles.
     await replaceCurrent(_outlinePdf(second: '<FEFF200B>'), 'pdf');
-    final toc = grant({'current_book_toc'}, '目录',
-        cfi: 'epubcfi(/6/4)')['current_book_toc']!;
+    final toc =
+        grant({'current_book_toc'}, cfi: 'epubcfi(/6/4)')['current_book_toc']!;
     final result = await toc.invoke({});
     expect(result['toc'].first['children'].last['title'], '');
     expect(result['currentLocation']['title'], 'Page 2');
 
     await replaceCurrent(_outlinePdf(second: '<FEFF540C200B540D>'), 'pdf');
-    final next = await grant({'current_book_toc'}, '目录',
+    final next = await grant({'current_book_toc'},
             cfi: 'epubcfi(/6/4)')['current_book_toc']!
         .invoke({});
     expect(next['toc'].first['children'].last['title'], '同\u200b名');
     expect(next['currentLocation']['title'], '同\u200b名');
   }, skip: _hasPoppler() ? false : 'Install poppler-utils');
 
-  test('arithmetic is bounded and clock uses the browser offset', () async {
-    final tools = grant({'calculator', 'current_time'}, '计算，现在几点');
+  test(
+      'arithmetic accepts long finite expressions and clock uses the browser offset',
+      () async {
+    final tools = grant({'calculator', 'current_time'});
     final calc = tools['calculator']!;
     expect((await calc.invoke({'expression': '-2^2 + (3 * 2) / .5'}))['result'],
         '8.0');
     expect((await calc.invoke({'expression': '2^3^2'}))['result'], '512.0');
+    expect((await calc.invoke({'expression': '1+' * 600 + '1'}))['result'],
+        '601.0');
     for (final s in ['1/0', 'sqrt(4)', '2 +', '1e9', '(-2)^0.5']) {
       await expectLater(calc.invoke({'expression': s}), throwsFormatException);
     }

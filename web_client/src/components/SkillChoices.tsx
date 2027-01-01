@@ -55,7 +55,7 @@ export function TurnSkills({ ids, change }: { ids?: string[]; change: (ids?: str
         可用技能 · {selected.length} 项{ids ? '（已限定）' : ''}
       </summary>
       <p className="my-2 text-xs">
-        按需加载其中一种。仅发出名称和适用情形，选中后才加载指令。可取消勾选以限制候选。
+        模型可以按需加载勾选的技能。先提供名称和适用情形，调用时再加载指令。
       </p>
       {choices.map(([id, name, description]) => (
         <label key={id} className="my-1 block [overflow-wrap:anywhere]">

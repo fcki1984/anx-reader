@@ -6,6 +6,7 @@ import { ChatReferences } from './ChatReferences';
 import { ChatAdd } from './ChatMenu';
 import { MessageInput } from './MessageInput';
 import type { useToolPermissions } from './ToolPermissions';
+import type { usePdfOriginal } from '../api/pdfOriginal';
 import './composer.css';
 
 interface ComposerProps {
@@ -21,6 +22,7 @@ interface ComposerProps {
   refs: ComponentProps<typeof ChatReferences>['refs'];
   referencesDisabled: boolean;
   image: ComponentProps<typeof ChatImage>;
+  pdf?: ReturnType<typeof usePdfOriginal>;
   imageScope: string;
   imageBusy: boolean;
   associated?: boolean;
@@ -47,6 +49,7 @@ export function Composer({
   refs,
   referencesDisabled,
   image,
+  pdf,
   imageScope,
   imageBusy,
   associated,
@@ -153,12 +156,31 @@ export function Composer({
             {!searching && <small>选书前请先开启「书内搜索」或「搜索笔记」。</small>}
             {picker}
             <div className="anx-chat-menu-row">
-              <ChatImage key={imageScope} {...image} />
+              <ChatImage key={imageScope} {...image} disabled={image.disabled || !!pdf?.page} />
             </div>
+            {pdf && (
+              <PdfOriginalPicker
+                key={JSON.stringify([pdf.scope, pdf.current])}
+                pdf={pdf}
+                disabled={referencesDisabled || image.disabled || image.draft.reading}
+                hasImage={!!image.draft.image}
+              />
+            )}
             {association}
           </ChatAdd>
         )}
       />
+      {pdf?.page && (
+        <div className="anx-composer-quote mt-1 min-w-0 justify-self-start text-[13px] [grid-area:original]" data-pdf-original="">
+          <span className="min-w-0">
+            本轮原图 · 第 {pdf.page} 页
+            {pdf.issue ? <small role="alert" className="block">{pdf.issue}</small> : ' · ' + pdf.destination}
+          </span>
+          <button type="button" aria-label="移除 PDF 原图" disabled={imageBusy} onClick={pdf.remove}>
+            <X size={15} />
+          </button>
+        </div>
+      )}
       {bookPicker === refs.scope && !referencesDisabled && searching && (
         <OtherBookTools
           current={refs.book}
@@ -175,7 +197,7 @@ export function Composer({
         className="anx-composer-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!disabled && !streaming) send();
+          if (!disabled && !streaming && !pdf?.issue) send();
         }}
       >
         <MessageInput {...input} />
@@ -197,7 +219,7 @@ export function Composer({
             aria-label="发送"
             title="发送"
             data-testid={book ? 'inbook-ai-send-btn' : 'ai-chat-send-btn'}
-            disabled={disabled}
+            disabled={disabled || !!pdf?.issue}
           >
             <ArrowUp size={21} strokeWidth={2.5} />
           </button>
@@ -205,5 +227,52 @@ export function Composer({
       </form>
       {children}
     </div>
+  );
+}
+
+function PdfOriginalPicker({ pdf, disabled, hasImage }: {
+  pdf: NonNullable<ComposerProps['pdf']>;
+  disabled: boolean;
+  hasImage: boolean;
+}) {
+  const [value, setValue] = useState(String(pdf.page ?? pdf.current ?? ''));
+  const page = Number(value);
+  const issue = hasImage ? '请先移除对话附图。' : pdf.issueFor(page);
+  return (
+    <fieldset disabled={disabled} className="grid min-w-0 gap-1 border-t border-[var(--anx-outline-variant)] pt-2 [overflow-wrap:anywhere]">
+      <label className="flex flex-wrap items-center gap-2">
+        PDF 原图
+        <input
+          type="number"
+          min={1}
+          max={999999}
+          inputMode="numeric"
+          aria-label="PDF 实际页码"
+          placeholder="实际页码"
+          className="h-9 w-24 rounded-lg border px-2"
+          value={value}
+          onChange={event => setValue(event.target.value)}
+        />
+        {pdf.current && page !== pdf.current && (
+          <button type="button" className="min-h-9 underline" onClick={() => setValue(String(pdf.current))}>
+            回到本页
+          </button>
+        )}
+      </label>
+      {issue ? <small>{issue}</small> : (
+        <small>发送时将《{pdf.title}》第 {page} 页原图和本页文字交给 {pdf.destination}。原图仅用于本轮，不存入对话。</small>
+      )}
+      <button
+        type="button"
+        disabled={!!issue}
+        className="min-h-9 text-left text-[var(--anx-primary)] disabled:opacity-50"
+        onClick={event => {
+          pdf.attach(page);
+          event.currentTarget.closest('.anx-chat-add')?.removeAttribute('open');
+        }}
+      >
+        {pdf.page ? '更换本轮原图' : '本轮附上原图'}
+      </button>
+    </fieldset>
   );
 }

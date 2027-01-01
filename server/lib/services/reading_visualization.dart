@@ -13,10 +13,17 @@ import 'model_transport.dart';
 const _name = 'render_visualization';
 
 // Keep the declaration concise. Put rendering tips beside the HTML argument.
-const _webGuide = '${VisualizationInput.description} '
-    'Combine charts, relationship maps, flashcards or other activities freely '
-    'in ONE view. Use only evidence numbers provided this turn in sources.';
+const _webGuide = 'Create an interactive offline view when it helps the reader '
+    'explore facts, vary inputs or practise. Combine related charts, relationship '
+    'maps and flashcards, or make separate calls for distinct views. Each call '
+    'adds a new result and preserves earlier ones. Give a standalone alternative '
+    'in text and the main answer in your reply. Use only evidence numbers from '
+    'this turn in sources. A button can offer a draft for reader confirmation '
+    'with openwebui.sendMessage(text). It cannot send a message.';
 const _htmlGuide =
+    'Use plain HTML and a classic inline script at the end. Use textContent, '
+    'value, style, classList or canvas 2D. Avoid innerHTML, onclick, forms, '
+    'external libraries, links and network requests. '
     'Use a fluid single column, wrapping labels and touch buttons. '
     'For charts, label CSS bars or SVG with viewBox, show values and units, '
     'and update a visible result on input. In maps, label links and let node '
@@ -31,6 +38,11 @@ final _webSchema = {
   ...VisualizationInput.schema,
   'properties': {
     ..._fields,
+    'sources': {
+      ..._fields['sources'],
+      'items': {'type': 'integer', 'minimum': 1},
+      'maxItems': 64,
+    },
     'html': {
       ..._fields['html'],
       'description': "${_fields['html']['description']}. $_htmlGuide",
@@ -44,25 +56,41 @@ Json _textOnly(Json input) {
   return {...input}..remove('html');
 }
 
-/// The model sees only the receipt. The accepted source belongs to this turn.
-ReaderTool visualizationTool(void Function(Json) accept) =>
-    ReaderTool.structured(_webGuide, _webSchema, (input) async {
-      if (VisualizationInput.textFromInput(input) == null) {
-        throw const FormatException('Provide a standalone text answer.');
-      }
-      try {
-        VisualizationInput.validateMarkup(input);
-      } on FormatException {
-        accept(_textOnly(input));
-        return const {
-          'accepted': false,
-          'fallback':
-              'No view was created. Answer in plain text with the main result and evidence.'
-        };
-      }
-      accept(input);
-      return const {'accepted': true};
-    });
+/// Store each result in call order, including usable plain alternatives.
+/// Keep the first view in its original shape for older readers. Only the
+/// receipt is returned to the model, never a copy of the HTML.
+ReaderTool visualizationTool(void Function(Json) accept) {
+  final views = <Json>[];
+  return ReaderTool.structured(_webGuide, _webSchema, (input) async {
+    if (VisualizationInput.textFromInput(input) == null) {
+      throw const ToolInputError(
+          'Supply a standalone plain text answer in text (1 to 4096 characters).');
+    }
+    Json view;
+    try {
+      VisualizationInput.validateMarkup(input);
+      view = input;
+    } on FormatException {
+      view = _textOnly(input);
+    }
+    final index = views.length;
+    accept(views.isEmpty
+        ? view
+        : {
+            ...views.first,
+            'additionalViews': [...views.skip(1), view],
+          });
+    views.add(view);
+    final rendered = view.containsKey('html');
+    return {
+      'accepted': rendered,
+      'viewIndex': index,
+      if (!rendered)
+        'fallback':
+            'Only the plain text alternative was saved. You can correct the local HTML and call again. Use an inline script with addEventListener, no external scripts, modules or inline event attributes, and keep the HTML within 256 KiB.',
+    };
+  });
+}
 
 /// Only the native reasoning envelope can contain a historical tool receipt.
 /// Never interpret tool-like markup in the visible answer as authorization.
@@ -90,26 +118,49 @@ Json? _historical(Map message) {
   return null;
 }
 
-Json? _view(Json data, int position) {
+List<Json?> _views(Json data, int position) {
   final messages = data['messages'];
   if (messages is! List || position < 0 || position >= messages.length)
-    return null;
+    return const [];
   final message = messages[position];
-  if (message is! Map || message['type'] != 'ai') return null;
+  if (message is! Map || message['type'] != 'ai') return const [];
   final extra = data['_webMeta'];
   final meta =
       extra is List && position < extra.length ? extra[position] : null;
   if (meta is Map && meta.containsKey('visualization')) {
     final stored = meta['visualization'];
-    return stored is Json ? stored : null;
+    if (stored is! Json) return const [];
+    final more = stored['additionalViews'];
+    if (more is! List) return [stored];
+    return [
+      Json.of(stored)..remove('additionalViews'),
+      for (final item in more) item is Json ? item : null,
+    ];
   }
-  return _historical(message);
+  return [_historical(message)];
 }
 
-/// The session list carries plain strings only. Source never comes from
-/// browser input and is only rendered on an explicitly opened revision.
+/// The session list carries plain strings only. Keep the original indices
+/// even if an old record is damaged, so an open request never selects a
+/// different view. Source is only returned for an explicitly opened revision.
 Json? visualizationSummary(Json data, int position) {
-  final input = _view(data, position);
+  final summaries = _views(data, position).map(_summary).toList();
+  if (summaries.every((view) => view == null)) return null;
+  const unavailable = {
+    'title': '交互视图',
+    'text': '此视图不可用，请查看文字回复。',
+    'available': false
+  };
+  return {
+    ...summaries.first ?? unavailable,
+    if (summaries.length > 1)
+      'additionalViews': [
+        for (final view in summaries.skip(1)) view ?? unavailable,
+      ],
+  };
+}
+
+Json? _summary(Json? input) {
   if (input == null) return null;
   final text = VisualizationInput.textFromInput(input);
   try {
@@ -146,7 +197,14 @@ class ReadingVisualizationRoutes {
     final id = params['sessionId'] ?? '';
     final rev = int.tryParse(params['revision'] ?? '');
     final pos = int.tryParse(params['position'] ?? '');
-    if (id.isEmpty || rev == null || rev <= 0 || pos == null || pos < 0) {
+    final index = int.tryParse(params['viewIndex'] ?? '0');
+    if (id.isEmpty ||
+        rev == null ||
+        rev <= 0 ||
+        pos == null ||
+        pos < 0 ||
+        index == null ||
+        index < 0) {
       return jsonError(400, 'invalid_view', '请在原回复中重新打开视图。');
     }
     final rows = db.db.select(
@@ -157,7 +215,9 @@ class ReadingVisualizationRoutes {
     try {
       final data = jsonDecode(rows.single['payload_json'] as String);
       if (data is! Json || data['id'] != id) throw const FormatException();
-      final input = _view(data, pos);
+      final views = _views(data, pos);
+      if (index >= views.length) throw const FormatException();
+      final input = views[index];
       if (input == null) throw const FormatException();
       VisualizationInput.validate(input);
       final channel = const Uuid().v4();

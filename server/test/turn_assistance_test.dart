@@ -697,8 +697,7 @@ void main() {
       await app.close();
       await dir.delete(recursive: true);
     });
-    test(
-        'discussion of the same option allows only the granted editor on the active branch',
+    test('only current grants determine which proposal tools are available',
         () async {
       final path = [
         {'role': 'user', 'id': 'a1', 'content': '请帮我整理会话，给两个方案。'},
@@ -706,38 +705,16 @@ void main() {
         {'role': 'user', 'id': 'a3', 'content': '第二种方案会改掉标签吗？'},
         {'role': 'assistant', 'id': 'a4', 'content': '请修改角色。'},
       ];
-      for (final (label, grants, discussion, expected) in [
-        (
-          'granted',
-          ['manage_chats', 'companion_catalog'],
-          path,
-          ['manage_chats']
-        ),
-        ('revoked', ['companion_catalog'], path, <String>[]),
-        (
-          'new-topic',
-          ['manage_chats', 'companion_catalog'],
-          [
-            path.first,
-            path[1],
-            {...path[2], 'content': '如何阅读一本小说？'},
-            path.last
-          ],
-          <String>[]
-        ),
-        (
-          'quote',
-          ['manage_chats', 'companion_catalog'],
-          [
-            {...path.first, 'content': '解释「请整理会话」是什么意思'},
-            ...path.skip(1)
-          ],
-          <String>[]
-        ),
+      for (final (label, grants, question) in [
+        ('granted', ['manage_chats', 'companion_catalog'], '就按第二种方案修改'),
+        ('revoked', ['companion_catalog'], '请整理本会话'),
+        ('new-topic', ['manage_chats', 'companion_catalog'], '如何阅读一本小说？'),
+        ('quote', ['manage_chats', 'companion_catalog'], '解释「请整理会话」是什么意思'),
+        ('disabled', <String>[], '请帮我重新命名这次会话。'),
       ]) {
-        final q = {'id': 'a5', 'role': 'user', 'content': '就按第二种方案修改'};
+        final q = {'id': 'a5', 'role': 'user', 'content': question};
         final saved = await getJson('PUT', 'ai/sessions/$label', {
-          'messages': [...discussion, q]
+          'messages': [...path, q]
         });
         final reply = await call('POST', 'ai/chat/stream', {
           'sessionId': label,
@@ -747,8 +724,34 @@ void main() {
         });
         expect(reply.body, contains('event: done'), reason: label);
         final tools = requests.last['tools'] as List? ?? const [];
-        expect(tools.map((m) => m['function']['name']), expected,
+        expect(tools.map((m) => m['function']['name']), unorderedEquals(grants),
             reason: label);
+        expect(reply.body, isNot(contains('proposals')));
+      }
+    });
+
+    test('title and follow-up omit both saved references and nested selections',
+        () async {
+      const mixed = '> 【private note】\n> private reference\n\n'
+          '> 【private chat】\n> private answer\n\n'
+          '「private start「nested quotation」\nprivate end」\nHow do I read it?';
+      final saved = await putChat({
+        'messages': [
+          {...first, 'content': mixed},
+          second,
+        ]
+      });
+      final response =
+          await getJson('POST', 'ai/turn-assistance', aux(saved['seq']));
+      expect(response['unavailable'], isEmpty);
+      expect(requests.map((r) => r['model']),
+          unorderedEquals(['cheap', 'suggest']));
+      for (final request in requests) {
+        expect(jsonDecode(request['messages'].last['content']), {
+          'question': 'How do I read it?',
+          'answer': 'Choose one paragraph.',
+        });
+        expect(jsonEncode(request), isNot(contains('private')));
       }
     });
 

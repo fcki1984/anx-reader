@@ -457,7 +457,7 @@ class FtsSearchService {
     if (orTerms.isEmpty) {
       return buildFtsMatchQuery(cleaned, relaxed: false);
     }
-    return orTerms.take(24).join(' OR ');
+    return orTerms.join(' OR ');
   }
 
   static ({String pre, String match, String post}) extractSnippet(

@@ -677,7 +677,7 @@ void main() {
     expect(second, contains('SKILL_TEXT'));
     expect(second, contains('old city'));
     expect(second, isNot(contains('wrong volume')));
-    expect(requests.last.containsKey('tools'), false);
+    expect(requests.last['tools'], requests[prev]['tools']);
     replies.add('data: {"choices":[{"delta":{"content":"unfinished"}}]}\n\n');
     final partial = await post(
         'ai/chat/stream', {'messages': messages, 'sessionId': 'partial-web'});

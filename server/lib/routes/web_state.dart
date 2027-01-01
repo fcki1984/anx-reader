@@ -50,8 +50,21 @@ class WebStateRoutes {
 
   Future<Response> _patch(Request req) async {
     if (!_webVisit(req)) return _wrongVisit();
-    final raw = (await readJsonBody(req, maxBytes: 8 << 20))['updates'];
-    if (raw is! List || raw.isEmpty || raw.length > 64) return _invalid();
+    // The Web client batches ordinary edits by encoded size. One long draft
+    // and its previous version still have to be compared in one transaction.
+    final Object? raw;
+    try {
+      // Decode incrementally to avoid holding another complete copy of the
+      // request while validating and writing a large draft.
+      // A real HttpRequest yields Uint8List chunks. Bind the decoder to
+      // that stream without narrowing the decoder's List<int> input type.
+      final body = await json.decoder.bind(utf8.decoder.bind(req.read())).single;
+      if (body is! Map) return _invalid();
+      raw = body['updates'];
+    } on FormatException {
+      return _invalid();
+    }
+    if (raw is! List || raw.isEmpty) return _invalid();
     final edits = <String, _Edit>{};
     for (final update in raw) {
       if (update is! Map ||
@@ -59,19 +72,17 @@ class WebStateRoutes {
           !update.containsKey('previous') ||
           !update.containsKey('value') ||
           update['previous'] is! String? ||
+          update['strict'] is! bool? ||
           update['value'] is! String?) {
         return _invalid();
       }
       final key = update['key'] as String;
       final value = update['value'] as String?;
       final previous = update['previous'] as String?;
-      if (key.isEmpty ||
-          key.length > 16384 ||
-          edits.containsKey(key) ||
-          (value?.length ?? 0) > 1024 * 1024 ||
-          (previous?.length ?? 0) > 1024 * 1024) return _invalid();
+      if (key.isEmpty || edits.containsKey(key)) return _invalid();
       try {
-        edits[key] = _Edit(previous, value, _session(key, value));
+        edits[key] = _Edit(
+            previous, value, _session(key, value), update['strict'] == true);
       } on FormatException {
         return _invalid();
       }
@@ -97,15 +108,25 @@ class WebStateRoutes {
           if (!_cursor(key)) return _conflict();
           proposed = current;
         }
+        // A lost response can be followed by another tab sending this exact
+        // new draft. An empty slot in that case is not the original empty base.
+        if (edit.strict &&
+            current == null &&
+            proposed != null &&
+            key.startsWith('draft.') &&
+            _wasSent(key, proposed)) {
+          return _conflict();
+        }
         if (proposed != current && current != edit.previous) {
+          // After a lost receipt a second merge could double count an edit
+          // or revive a consumed draft. Only its exact base may be retried.
+          if (edit.strict) return _conflict();
           // The previous draft was consumed by an accepted chat just
           // before this tab saved its next edit. Only that exact, different
           // follow-up can occupy an empty slot. Never revive deleted drafts.
           final afterSend = current == null && proposed != null &&
               edit.previous != null && proposed != edit.previous &&
-              key.startsWith('draft.') && db.db.select(
-                'SELECT 1 FROM web_sent_drafts WHERE state_key=? AND digest=?',
-                [key, sha256.convert(utf8.encode(edit.previous!)).toString()]).isNotEmpty;
+              key.startsWith('draft.') && _wasSent(key, edit.previous!);
           if (afterSend) {
             proposed = edit.value;
           } else if (_cursor(key)) {
@@ -174,13 +195,20 @@ class WebStateRoutes {
     return response;
   }
 
+  bool _wasSent(String key, String text) {
+    final row = db.db.select(
+        'SELECT digest FROM web_sent_drafts WHERE state_key=?', [key]).firstOrNull;
+    return row != null && row['digest'] == sha256.convert(utf8.encode(text)).toString();
+  }
+
   Response _invalid() => jsonError(400, 'invalid_web_state', '设置或草稿格式无效。');
   Response _conflict() =>
       jsonError(409, 'web_state_changed', '另一页面已更新内容，请重新读取。');
 }
 
 class _Edit {
-  const _Edit(this.previous, this.value, this.session);
+  const _Edit(this.previous, this.value, this.session, this.strict);
+  final bool strict;
   final String? previous;
   final String? value;
   final String? session;

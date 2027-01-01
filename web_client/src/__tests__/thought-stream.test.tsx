@@ -40,6 +40,7 @@ const steps: ToolReceipt[] = [
     details: [{ kind: 'reply', excerpt: '旧的讨论内容' }],
   },
 ];
+const progress: ToolReceipt = { name: 'assistant_progress', status: 'success', text: '我再对照一条批注。' };
 
 let qc: QueryClient;
 let el: HTMLElement;
@@ -245,6 +246,60 @@ it.each([false, true])(
   },
 );
 
+it('reclassifies streamed text on a real SSE reset and retains public progress in the thread but outside the answer', async () => {
+  await submit(true);
+  const timeline = [steps[0], progress, steps[1]];
+  await act(async () => {
+    packet('toolSteps', { steps: [steps[0]] });
+    packet('delta', { text: progress.text });
+  });
+  expect(panel()?.textContent).toContain(progress.text);
+  expect(panel()?.querySelector('[data-assistant-progress]')).toBeNull();
+  await act(async () => details()!.querySelector('summary')!.click());
+  await act(async () => {
+    packet('toolSteps', { resetText: true, steps: [steps[0], progress, { ...steps[1], status: 'pending' }] });
+  });
+  expect(panel()?.textContent?.split(progress.text!)).toHaveLength(2);
+  expect(panel()?.querySelector('[data-assistant-progress]')?.textContent).toBe(progress.text);
+  expect(panel()?.textContent).toContain('正在查笔记…');
+  await act(async () => {
+    packet('toolSteps', { steps: timeline });
+    packet('delta', { text: '最后的判断。' });
+  });
+  const groups = panel()!.querySelectorAll<HTMLDetailsElement>('details[aria-label="工具过程"]');
+  expect(groups).toHaveLength(2);
+  expect(groups[0].open).toBe(true);
+  expect(groups[1].open).toBe(false);
+  expect(groups[0].nextElementSibling?.textContent).toBe(progress.text);
+  expect(groups[1].nextElementSibling?.textContent).toBe('最后的判断。');
+  const answer = save('最后的判断。', undefined, timeline);
+  await complete(answer);
+  expect(details()?.open).toBe(true);
+  await mount('progress-history');
+  expect(el.querySelectorAll('[data-assistant-progress]')).toHaveLength(1);
+  expect(el.querySelectorAll('details[aria-label="工具过程"]')).toHaveLength(2);
+  expect(el.textContent?.split('最后的判断。')).toHaveLength(2);
+  expect(exportNotesAsJson([answer], new Map())).not.toContain(progress.text);
+  expect(exportNotesAsMarkdown([answer], new Map())).not.toContain(progress.text);
+});
+
+it.each(['error', 'stopped'])('retains a successful call and public update after %s with no final text', async (event) => {
+  await submit(true);
+  await act(async () => {
+    packet('delta', { text: progress.text });
+    packet('toolSteps', { resetText: true, steps: [progress, steps[0]] });
+    packet(event, event === 'error'
+      ? { code: 'model_empty', message: '模型未返回正文。' }
+      : { interruption: 'stopped', text: '' });
+    controller.close();
+  });
+  expect(panel()).toBeNull();
+  expect(el.querySelectorAll('[data-assistant-progress]')).toHaveLength(1);
+  expect(details()?.textContent).toContain('已查正文 · 1 次');
+  expect(el.textContent).toContain(event === 'error' ? '模型未返回正文。' : '已停止，尚未生成回复正文。');
+  expect(records).toHaveLength(2);
+});
+
 it('keeps the disclosure open through calls, deltas and stop, then reopens once with a collapsed receipt', async () => {
   await submit(true);
   await act(async () => packet('toolSteps', { steps: [{ name: 'search_book', status: 'pending' }] }));
@@ -357,6 +412,38 @@ it('keeps an unconfirmed partial during an SSE disconnect only until the server 
   expect(writes).toBe(1);
 });
 
+it.each([
+  ['failed', true], ['stopped', true], ['failed', false], ['stopped', false],
+] as const)('hands the preview to the %s snapshot exactly once, received reset=%s', async (status, receivedReset) => {
+  await submit(true);
+  const toolSteps = [progress, ...steps];
+  await act(async () => {
+    packet('delta', { text: progress.text });
+    if (receivedReset) packet('toolSteps', { resetText: true, steps: toolSteps });
+    controller.close();
+  });
+  expect(panel()?.textContent).toContain('保存待确认');
+  expect(panel()?.textContent?.split(progress.text!)).toHaveLength(2);
+  const post = records[1];
+  const turn = {
+    submissionId: String(sent[0].submissionId), requestId: 'request-1', status,
+    operationId: (sent[0].thought as { operationId: string }).operationId,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, toolSteps, text: '断线后又收到一段',
+    seq: 3, updatedAtMs: 2, unread: false, canStop: false,
+  };
+  vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await act(async () => {
+    await qc.invalidateQueries({ queryKey: ['aiTurns'] });
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  expect(panel()).toBeNull();
+  expect(el.textContent).not.toContain('保存待确认');
+  expect(el.textContent?.split(progress.text!)).toHaveLength(2);
+  expect(el.textContent?.match(/断线后又收到一段/g)).toHaveLength(1);
+  expect(el.querySelector('[data-thread-note="mine"]')?.textContent).toContain('重新回答');
+  expect(records).toHaveLength(2);
+});
+
 it('shows tool failure without creating an empty AI note or losing the question', async () => {
   await submit(true);
   await act(async () => {
@@ -459,7 +546,7 @@ it('restores a running floor on reopen, then shows the saved error and retries t
   expect(panel()?.textContent).toContain('另一设备已接收');
   expect(details()?.textContent).toContain('已查正文和笔记');
   expect(sent).toHaveLength(1);
-  lookup.mockResolvedValue({ turns: [{ ...turn, text: '', status: 'failed', canStop: false,
+  lookup.mockResolvedValue({ turns: [{ ...turn, text: '', status: 'failed', canStop: false, retryToolNames: ['search_book'],
     error: { code: 'agent_401', stage: 'agent', message: '请检查凭据。' }, canRetryReadOnly: true }] });
   await act(async () => {
     packet('error', { message: '请检查凭据。' });
@@ -471,10 +558,25 @@ it('restores a running floor on reopen, then shows the saved error and retries t
   expect(row.textContent).toContain('检索子代理 · 请检查凭据。');
   expect(row.textContent).toContain('重查失败项');
   expect(panel()).toBeNull();
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const input = el.querySelector<HTMLTextAreaElement>('[data-testid=thought-input]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '@AI 下一份草稿');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const notes = () => el.querySelector<HTMLInputElement>('[aria-label="搜索笔记"]')!;
+  await act(async () => notes().click());
+  const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  await act(async () => button('重查失败项')!.click());
+  expect(ask.mock.calls[0][0]).toContain('仅本次允许使用书内搜索');
+  expect(ask.mock.calls[0][0]).not.toContain('搜索笔记');
+  expect(sent).toHaveLength(1);
   await act(async () => button('重查失败项')!.click());
   expect(sent).toHaveLength(2);
-  expect(sent[1]).toMatchObject({ retryReadOnlyOf: turn.submissionId, thought: { operationId } });
+  expect(sent[1]).toMatchObject({
+    retryReadOnlyOf: turn.submissionId, thought: { operationId },
+    searchBook: true, searchNotes: false, useSkills: false,
+    messages: [{ role: 'user', content: '@AI 请讨论' }],
+  });
   expect(sent[1].submissionId).not.toBe(turn.submissionId);
   expect(sent[1].thoughtWrite).toBeUndefined();
   expect(writes).toBe(1);
@@ -483,6 +585,31 @@ it('restores a running floor on reopen, then shows the saved error and retries t
     packet('stopped', { text: '', interruption: 'stopped' });
     controller.close();
   });
+  expect(input.value).toBe('@AI 下一份草稿');
+  expect(notes().checked).toBe(true);
+});
+
+it('does not reauthorize a disabled query when retrying a previous @AI floor', async () => {
+  await submit(true);
+  const turn = {
+    submissionId: String(sent[0].submissionId), requestId: 'request-1', status: 'failed' as const,
+    operationId: (sent[0].thought as { operationId: string }).operationId,
+    bookKey: 'book', thoughtId: records[1].thoughtId!, cfi: 'anchor',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, canRetryReadOnly: true,
+    toolSteps: [{ name: 'search_notes', status: 'failed' as const }],
+  };
+  vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await act(async () => {
+    packet('error', { message: '本次检索失败。' });
+    controller.close();
+  });
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_notes: false }));
+  await mount('revoked-retry');
+  const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await act(async () => button('重查失败项')!.click());
+  expect(ask).not.toHaveBeenCalled();
+  expect(el.textContent).toContain('工具已在云库禁用');
+  expect(sent).toHaveLength(1);
 });
 
 it('loads a new question from a sibling tab before its first reply is saved', async () => {
@@ -530,21 +657,32 @@ it('restores two running questions at one passage and stops only the selected fl
   expect(sent).toHaveLength(0);
 });
 
-it('keeps the interrupted floor visible while another reply to the same question streams', async () => {
+it.each(['interrupted', 'done'] as const)('retries the interrupted floor while preserving existing replies, stored turn status %s', async (oldStatus) => {
   await submit();
   const post = records[1];
   const operationId = (sent[0].thought as { operationId: string }).operationId;
   await complete(save('上次中断的内容', 'interrupted'));
   const turn = {
     submissionId: String(sent[0].submissionId), operationId, requestId: 'request-1',
-    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: 'interrupted' as const,
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: oldStatus,
     bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, messageId: 'ai-id',
   };
   const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ thought_search_notes: true }));
   await mount('retry');
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  expect(el.querySelector('[data-thread-note="mine"]')?.textContent).toContain('回答中断');
+  const input = el.querySelector<HTMLTextAreaElement>('[data-testid=thought-input]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '@AI 下一条问题');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const search = () => el.querySelector<HTMLInputElement>('[aria-label="书内搜索"]')!;
+  await act(async () => search().click());
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   await act(async () => button('重新回答')!.click());
-  expect(sent[1]).toMatchObject({ thought: { operationId } });
+  expect(confirm.mock.calls[0][0]).toContain('按 @AI 常用设置允许使用搜索笔记');
+  expect(confirm.mock.calls[0][0]).not.toContain('书内搜索');
+  expect(sent[1]).toMatchObject({ thought: { operationId }, searchNotes: true, searchBook: false });
   expect(sent[1].thoughtWrite).toBeUndefined();
   expect(sent[1].submissionId).not.toBe(turn.submissionId);
   await act(async () => {
@@ -552,6 +690,8 @@ it('keeps the interrupted floor visible while another reply to the same question
     packet('delta', { text: '第二条回复' });
   });
   expect(panel()?.textContent).toContain('第二条回复');
+  expect(input.value).toBe('@AI 下一条问题');
+  expect(search().checked).toBe(true);
   expect(el.textContent?.match(/上次中断的内容/g)).toHaveLength(1);
   const answer = Object.assign(save('第二条回复'), {
     noteKey: 'new', serverSeq: 4, thoughtId: 'new-id', updateTimeIso: '2026-01-04',

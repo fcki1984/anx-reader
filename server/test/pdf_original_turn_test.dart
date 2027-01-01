@@ -132,7 +132,7 @@ void main() {
       expect(calls, hasLength(before));
     }
 
-    final turn = await question('p1', '你刚才引用的第 2 页内容是不是识别错了？帮我看看原图。');
+    final turn = await question('p1', '这段话里，作者想表达什么？');
     final check = {...turn, 'pdfImagePage': 2};
     for (final change in [
       {'fileSha256': 'another-edition'},
@@ -143,12 +143,25 @@ void main() {
         'grants': ['current_chapter_content'],
         'currentCfi': 'epubcfi(/6/2)'
       },
-      {'pdfImagePage': 1},
       {'pdfImagePage': 0},
       {'pdfImagePage': 2.5}
     ]) {
       await reject({...check, ...change});
     }
+    // An atomic submission normally pins the resolved model automatically.
+    // That default cannot stand in for the reader's PDF destination choice.
+    await reject({
+      ...check,
+      'submissionId': 'missing-confirmed-pdf-target',
+      'sessionId': 'pdf-no-target',
+      'revision': 0,
+      'sessionWrite': {
+        'id': 'pdf-no-target',
+        'bookKey': book,
+        'messages': turn['messages'],
+      },
+      'chatTarget': null,
+    });
     await send('ai/chat/stream', data: check);
     expect(calls, hasLength(1));
     final encoded = jsonEncode(calls.single);
@@ -161,8 +174,7 @@ void main() {
     expect(assistant['citations'].single['locator'], 'epubcfi(/6/4)');
     expect(assistant['toolSteps'].first['originalPage'], isTrue);
     expect(assistant['toolSteps'].first['page'], 2);
-    final next = await question('p2', '那它是什么意思？', previous: stored);
-    await reject({...next, 'pdfImagePage': 2});
+    final next = await question('p2', '帮我看看第 2 页原图。', previous: stored);
     await send('ai/chat/stream', data: next);
     expect(calls, hasLength(2));
     expect(jsonEncode(calls.last), isNot(contains('data:image/')));

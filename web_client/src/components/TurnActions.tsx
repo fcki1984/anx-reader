@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Copy, Pencil, RefreshCw } from 'lucide-react';
-import type { AiChatMessage } from '../api/types';
+import type { AiChatMessage, AiTurn } from '../api/types';
 import { useTextDraft } from '../api/useReadingDraft';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { MessageInput } from './MessageInput';
 
-export type Resend = {
+export type Resend = Pick<AiTurn, 'retryScope' | 'retryToolNames'> & {
   source: AiChatMessage;
   content: string;
   retryMessageId?: string;
@@ -14,13 +14,15 @@ export type Resend = {
   onSaved?: () => void;
 };
 
-export function confirmRetry(question: AiChatMessage, tools?: boolean) {
+export function confirmRetry(question: AiChatMessage, steps?: AiChatMessage['toolSteps'], originalRange?: string) {
   const image = question.images?.length === 1;
   // Older transcripts mark a short selection only on the saved answer.
   // Unanswered questions still retain the quoted passage in their body.
   const quoted = question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
-  if (!image && !quoted && !tools) return true;
-  return confirm('将按当前模型和工具权限重新请求。' + (image ? '本次会再次发送原图。' : '') +
+  if (!originalRange && !image && !quoted && !steps?.some(step => step.name !== 'assistant_progress')) return true;
+  return confirm('将按当前模型和工具权限重新请求。' +
+    (originalRange ? '将用原查询重查' + originalRange + '。' : '') +
+    (image ? '本次会再次发送原图。' : '') +
     (quoted ? '请核对问题中的原选文。' : '') + '继续吗？');
 }
 
@@ -84,7 +86,7 @@ export function TurnActions({
           className="flex min-h-8 items-center gap-1 opacity-80"
           disabled={disabled}
           onClick={() => {
-            if (!confirmRetry(question, !!message.toolSteps?.length)) return;
+            if (!confirmRetry(question, message.toolSteps)) return;
             void submit({
               source: question,
               content: question.content,
