@@ -516,6 +516,24 @@ void main() {
       'SELECT payload_json FROM ai_sessions WHERE session_id=?',
       [target]).single['payload_json'] as String);
 
+  for (final pending in [true, false]) {
+    test('removed book blocks chat metadata changes (pending: $pending)',
+        () async {
+      insertChat('target', book: key);
+      Future<List<Json>> rename() => draft('manage_chats', {
+            'changes': [
+              {'id': 'target', 'title': 'renamed'}
+            ]
+          });
+      final card = pending ? (await rename()).single : null;
+      app.db.db
+          .execute('UPDATE books SET is_deleted=1 WHERE book_key=?', [key]);
+      await expectLater(
+          card == null ? rename() : apply(card), throwsFormatException);
+      expect(storedChat('target')['customTitle'], isNull);
+    });
+  }
+
   for (final busy in ['target', id]) {
     for (final action in ['applied', 'cancelled']) {
       test('proposal $action while $busy is replying preserves the answer',

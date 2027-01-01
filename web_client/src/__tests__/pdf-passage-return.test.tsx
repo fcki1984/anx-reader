@@ -19,6 +19,28 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   },
 }));
 
+it('keeps the continuous PDF slot in place while the page size is pending', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('main');
+  const root = createRoot(host);
+  const doc = { getPage: () => new Promise(() => {}) } as unknown as PDFDocumentProxy;
+  try {
+    await act(async () => root.render(
+      <PdfPageCanvas doc={doc} pageNumber={6} containerWidth={384} containerHeight={796}
+        initialSlotHeight={469} fit="fit-width" zoom={1} rotation={0} tone="normal" parityMargins={new Map()}
+        crop={{ crop: 'off', left: 0, right: 0, oddEven: false }} regionMode={false}
+        pageRegionNotes={[]} pageTextNotes={[]} highlightedCfi={null} searchHighlightQuery=""
+        speech={null} onTextSelected={vi.fn()} onRegionDrawn={vi.fn()} onRegionClick={vi.fn()} />,
+    ));
+    const paper = host.querySelector<HTMLElement>('[data-pdf-page="6"]')!;
+    expect(paper.style.height).toBe('469px');
+    expect(paper.parentElement!.style.width).toBe('352px');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it('locates the selected occurrence or OCR region without requiring a saved note', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const oldRange = Range.prototype.getBoundingClientRect;

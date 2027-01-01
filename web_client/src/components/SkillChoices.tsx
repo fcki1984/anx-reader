@@ -21,6 +21,12 @@ export function skillLabel(id: string) {
   return methods.find(([key]) => key === id)?.[1];
 }
 
+export function customSkillName(name: string) {
+  return name.endsWith('（自定义）') || methods.some(([, label]) => label === name)
+    ? name + '（自定义）'
+    : name;
+}
+
 function useSkills() {
   const [values, set] = useState(enabledSkills);
   useEffect(() => {
@@ -46,7 +52,7 @@ export function TurnSkills({ ids, change }: { ids?: string[]; change: (ids?: str
     ...methods,
     ...items
       .filter((item) => !item.hasConflict && item.revision && enabled[item.id] === item.revision)
-      .map((item) => [item.id, item.data.name, item.data.body]),
+      .map((item) => [item.id, customSkillName(item.data.name), item.data.body]),
   ];
   const selected = choices.filter(([id]) => !ids || ids.includes(id)).map(([id]) => id);
   return (
@@ -55,7 +61,7 @@ export function TurnSkills({ ids, change }: { ids?: string[]; change: (ids?: str
         可用技能 · {selected.length} 项{ids ? '（已限定）' : ''}
       </summary>
       <p className="my-2 text-xs">
-        模型可以按需加载勾选的技能。先提供名称和适用情形，调用时再加载指令。
+        模型先看到内置技能的名称和用途、自定义技能的名称。调用时才发送完整指令。
       </p>
       {choices.map(([id, name, description]) => (
         <label key={id} className="my-1 block [overflow-wrap:anywhere]">

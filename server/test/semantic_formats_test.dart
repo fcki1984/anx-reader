@@ -7,6 +7,7 @@ import 'package:anx_cloud_server/search/fts_service.dart';
 import 'package:anx_cloud_server/search/index_schedule.dart';
 import 'package:anx_cloud_server/search/local_semantic.dart';
 import 'package:anx_cloud_server/search/semantic_index.dart';
+import 'package:anx_cloud_server/search/search_read.dart';
 import 'package:anx_cloud_server/search/semantic_model.dart';
 import 'package:anx_cloud_server/storage/blob_store.dart';
 import 'package:anx_cloud_server/storage/book_text_extractor.dart';
@@ -95,6 +96,79 @@ void main() {
     await index.change('build', modelKey, book: key);
     await index.idle;
   }
+
+  test('cancellation after encoding leaves the vector edition available',
+      () async {
+    await add('a', 'txt', utf8.encode('未完成的检索'));
+    await build();
+    await expectLater(
+        index.searchPage('检索', modelKey, abort: Future<void>.value()),
+        throwsA(isA<SearchCancelled>()));
+    expect((await index.searchPage('检索', modelKey)).byBook, {'a': 1});
+  });
+
+  test('hybrid windows preserve rank, bridge text and every edition count',
+      () async {
+    final text = '${('灯塔附近${'风' * 1150}\n' * 13)}${'甲' * 1199}灯塔越界🦉\n'
+        '${'乙' * 1196}段末的灯\n塔之后\n无关段落';
+    await add('a', 'txt', utf8.encode(text));
+    await add('b', 'txt', utf8.encode('另一座灯塔\n保持原貌'));
+    await build();
+    await add('pending', 'txt', utf8.encode('等待语义更新的灯塔'));
+    await fts.indexBookIfNeeded('pending');
+
+    for (final book in [null, 'a', 'pending']) {
+      const query = '灯塔';
+      final words = await fts.passagePage(query, book: book, limit: 100);
+      final vectors = book == 'pending'
+          ? <SearchHit>[]
+          : (await fts.semanticPage(query, modelKey,
+                  book: book, offset: 0, limit: 100))
+              .hits;
+      final expected = FtsSearchService.fusePassages(words.hits, vectors);
+      final results = <SearchHit>[];
+      String? fingerprint;
+      List<Map<String, dynamic>>? counts;
+      for (var offset = 0; offset <= expected.length + 1; offset += 2) {
+        final page = await fts.passagePage(query,
+            book: book, model: modelKey, offset: offset, limit: 2);
+        fingerprint ??= page.ranking;
+        counts ??= page.coverage;
+        expect(page.ranking, fingerprint);
+        expect(page.coverage, counts);
+        expect(page.total, expected.length);
+        expect(
+            page.nextOffset, offset + 2 < expected.length ? offset + 2 : null);
+        for (final row in page.coverage) {
+          final key = row['bookKey'];
+          expect(row['keywordHits'],
+              words.hits.where((h) => h.bookKey == key).length);
+          expect(row['semanticHits'],
+              vectors.where((h) => h.bookKey == key).length);
+          expect(row['hits'], expected.where((h) => h.bookKey == key).length);
+        }
+        results.addAll(page.hits);
+      }
+      expect(results.map((h) => h.toJson()), expected.map((h) => h.toJson()));
+      expect(results.map((h) => h.preview), expected.map((h) => h.preview));
+      expect(results.map((h) => h.anchor).toSet().length, expected.length);
+      if (book == 'a') {
+        expect(
+            results.any((h) => h.preview?.endsWith('灯塔越界🦉') == true), isTrue);
+        expect(results.any((h) => h.snippetMatch == '灯\n塔'), isTrue);
+      }
+    }
+  });
+
+  test('a hybrid search detects a vector edition change during keyword ranking',
+      () async {
+    await add('a', 'txt', utf8.encode('匹配的正文'));
+    await build();
+    final current = index.watchEditions('a');
+    expect(current(), isTrue);
+    await index.change('clear', modelKey, book: 'a');
+    expect(current(), isFalse);
+  });
 
   test('FB2 ZIP illustrations larger than 128 MiB do not enter semantic passages', () async {
     final path = Platform.environment['ANX_TEST_FB2'];
@@ -230,6 +304,189 @@ void main() {
     for (final row in rows) {
       expect(utf8.decode(utf8.encode(row.body)), row.body);
     }
+  });
+
+  test('large chapter names survive indexed, semantic and direct EPUB reads',
+      () async {
+    final title = '${'航' * 255}𠀀长标题末端';
+    final body = '${'a' * 69000}月光尽头';
+    final xml = '<FictionBook><body><section><title><p>$title</p></title>'
+        '<p>$body</p></section></body></FictionBook>';
+    final epub = ZipEncoder().encode(Archive()
+      ..addFile(ArchiveFile.string('META-INF/container.xml',
+          '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>'))
+      ..addFile(ArchiveFile.string(
+          'main.opf',
+          '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>'
+              '<spine><itemref idref="a"/></spine></package>'))
+      ..addFile(ArchiveFile.string(
+          'a.xhtml', '<html><body><h1>$title</h1><p>$body</p></body></html>')));
+    final file = await File('${dir.path}/long-title.epub').writeAsBytes(epub);
+    expect((await extractEpub(file.path, spineIndex: 0)).last.chapter, title);
+    final data = {
+      'epub': epub,
+      if (hasMobiTool())
+        for (final format in ['mobi', 'azw3'])
+          format: mobiFixture(
+              kf8: format == 'azw3',
+              chapter: title,
+              content: "${'a' * 1700}月光尽头"),
+      'fb2': utf8.encode(xml),
+      'fb2.zip': ZipEncoder()
+          .encode(Archive()..addFile(ArchiveFile.string('book.fb2', xml))),
+    };
+    for (final entry in data.entries) {
+      final key = entry.key;
+      await add(key, key, entry.value);
+      await fts.indexBookIfNeeded(key);
+      final page = await fts.passagePage('月光尽头', book: key, exact: true);
+      expect(page.hits.single.chapter, title, reason: key);
+      expect(fts.search(query: '月光尽头', bookKey: key).single.chapter, title);
+      await build(key);
+      final state = index.bookStates(model, key)[key]!;
+      final last = await index.searchPage('相同分值', modelKey,
+          book: key, offset: state.total - 1, limit: 1);
+      expect(last.hits.single.chapter, title, reason: key);
+    }
+  });
+
+  test(
+      'section identity, pending legacy labels, resumed vectors and replacement keep exact titles',
+      () async {
+    final prefix = '${'航' * 254}𠀀';
+    final a = '${prefix}甲卷', b = '${prefix}乙卷';
+    String section(String heading, String marker) =>
+        '<section><title><p>$heading</p></title><p>${'a' * 3800}$marker</p></section>';
+    List<int> book(String first, String second) => utf8.encode(
+        '<FictionBook><body>'
+        '${section(first, '第一标')}${section(second, '第二标')}${section(first, '第三标')}'
+        '</body></FictionBook>');
+    const key = 'group';
+    final sha = await add(key, 'fb2', book(a, b));
+    await fts.indexBookIfNeeded(key);
+    final raw = db.db.select(
+        "SELECT section_index,chapter_raw FROM fts_passages WHERE entity_type='passage' AND book_key=? ORDER BY rowid",
+        [key]);
+    expect(raw.where((r) => r['chapter_raw'] == a), hasLength(2));
+    expect(raw.where((r) => r['chapter_raw'] == b), hasLength(1));
+    expect(raw.last['chapter_raw'], '$prefix…');
+    for (final (marker, heading) in [('第一标', a), ('第二标', b), ('第三标', a)]) {
+      final hit =
+          (await fts.passagePage(marker, book: key, exact: true)).hits.single;
+      expect(hit.chapter, heading);
+      expect(fts.selectedPassage(key, sha, hit.entityKey, hit.anchor!)!.chapter,
+          heading);
+    }
+    await index.change('build', modelKey,
+        book: key,
+        active: () => (index.bookStates(model, key)[key]?.done ?? 0) < 2);
+    await index.idle;
+    expect(index.bookStates(model, key)[key]!.state, 'partial');
+    await build(key);
+    final semantic =
+        await index.searchPage('相同分值', modelKey, book: key, limit: 100);
+    expect(semantic.hits.map((h) => h.sectionIndex).toSet(), {0, 1, 2});
+    for (final h in semantic.hits) {
+      expect(h.chapter, h.sectionIndex == 1 ? b : a);
+    }
+    await add(key, 'fb2', book(b, a));
+    await fts.indexBookIfNeeded(key);
+    await build(key);
+    expect(
+        (await fts.passagePage('第二标', book: key, exact: true))
+            .hits
+            .single
+            .chapter,
+        a);
+    final state = index.bookStates(model, key)[key]!;
+    expect(
+        (await index.searchPage('相同分值', modelKey,
+                book: key, offset: state.total - 1, limit: 1))
+            .hits
+            .single
+            .chapter,
+        b);
+    // Simulate an older index with a label that stops at exactly 256 code points.
+    final legacy = '${'章' * 256}';
+    await add('old', 'fb2', book(legacy, legacy));
+    await fts.indexBookIfNeeded('old');
+    await fts.close();
+    db.setMeta('fts_full_headings', '');
+    fts = _UnitSearch(db: db, blobStore: BlobStore(dir.path));
+    index = fts.semantics;
+    expect(fts.pendingBooks().map((row) => row['bookKey']), ['old']);
+    expect(
+        (await fts.passagePage('第一标', book: 'old', exact: true))
+            .hits
+            .single
+            .chapter,
+        legacy);
+    expect((await fts.reindexLibrary())['booksProcessed'], 1);
+    expect((await fts.reindexLibrary())['booksProcessed'], 0);
+  });
+
+  test(
+      'large EPUB keeps the same final text in native CFIs, keywords and semantic results',
+      () async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.string('META-INF/container.xml',
+          '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>'))
+      ..addFile(ArchiveFile.string(
+          'main.opf',
+          '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>'
+              '<spine><itemref idref="a"/></spine></package>'))
+      ..addFile(ArchiveFile.string('a.xhtml',
+          '<html><body><p>${'青' * 1198}分区乘潮</p><img src="data:image/png;base64,${'A' * (9 << 20)}"/><p>末端金丝</p></body></html>'));
+    final bytes = ZipEncoder().encode(archive);
+    final file = await File('${dir.path}/large.epub').writeAsBytes(bytes);
+    final native = await extractEpub(file.path, bounded: true);
+    await add('large', 'epub', bytes);
+    await fts.indexBookIfNeeded('large');
+    for (final query in ['分区乘潮', '末端金丝']) {
+      final result = await fts.passagePage(query, book: 'large', exact: true);
+      expect(result.complete, isTrue);
+      expect(result.total, 1);
+    }
+    await build();
+    final state = index.bookStates(model, 'large')['large']!;
+    expect(state.state, 'current');
+    expect(state.done, native.length);
+    final last = await index.searchPage('相同分值', modelKey,
+        book: 'large', offset: state.total - 1, limit: 1);
+    expect(last.hits.single.text, endsWith('末端金丝'));
+    expect(last.hits.single.locator, native.last.locator);
+  });
+
+  test(
+      'a corrupt EPUB chapter is reported without trusting its bytes or losing the next one',
+      () async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.string('META-INF/container.xml',
+          '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>'))
+      ..addFile(ArchiveFile.string(
+          'main.opf',
+          '<package><manifest><item id="a" href="a.xhtml"/><item id="b" href="b.xhtml"/></manifest>'
+              '<spine><itemref idref="a"/><itemref idref="b"/></spine></package>'))
+      ..addFile(ArchiveFile.string(
+          'a.xhtml', '<html><body>broken-chapter</body></html>')
+        ..compression = CompressionType.none)
+      ..addFile(
+          ArchiveFile.string('b.xhtml', '<html><body>完好的后文</body></html>'));
+    final bytes = ZipEncoder().encode(archive);
+    final offset = latin1.decode(bytes).indexOf('broken-chapter');
+    expect(offset, isNonNegative);
+    bytes[offset] ^= 1;
+    await add('broken', 'epub', bytes);
+    await fts.indexBookIfNeeded('broken');
+    final result = await fts.passagePage('完好的后文', book: 'broken', exact: true);
+    expect(result.total, 1);
+    expect(result.complete, isFalse);
+    expect(result.coverage.single['reason'], contains('第 1 节'));
+    expect(fts.search(query: 'chapter'), isEmpty);
+    await build();
+    expect(
+        index.bookStates(model, 'broken')['broken']!.state, isNot('current'));
+    expect(Directory(fts.blobStore.tmpRoot).listSync(), isEmpty);
   });
 
   test(

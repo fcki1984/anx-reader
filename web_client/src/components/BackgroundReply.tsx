@@ -41,6 +41,21 @@ export function failedTools(turn: AiTurn) {
   return turn.retryToolNames ?? turn.toolSteps?.filter(s => s.status === 'failed').map(s => s.name) ?? [];
 }
 
+// A retry can fail before the first tool runs (for example after another
+// device revokes access). Show that error, but keep the last actionable
+// receipt for this exact floor or answer. Never cross a newer result.
+export function recheckReceipt(turn: AiTurn, turns: AiTurn[]) {
+  const hasResult = (t: AiTurn) => running(t) || t.status === 'done' || t.messageId ||
+    t.canRetryReadOnly || t.retryScopeIssue || t.toolSteps?.length;
+  if (hasResult(turn)) return turn;
+  const prior = turns.filter(t => turn.thoughtId
+    ? t.thoughtId === turn.thoughtId && t.operationId === turn.operationId
+    : t.sessionId === turn.sessionId && t.questionId === turn.questionId &&
+      turnFocusId(t) === turnFocusId(turn) && turnAnswerId(t) === turnAnswerId(turn))
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs).find(hasResult);
+  return prior?.canRetryReadOnly || prior?.retryScopeIssue ? prior : turn;
+}
+
 export function ReplyBadge({ turn }: { turn?: AiTurn }) {
   if (!turn) return null;
   const error = turn.status === 'failed' || turn.status === 'interrupted';
@@ -51,14 +66,15 @@ export function ReplyBadge({ turn }: { turn?: AiTurn }) {
   </span>;
 }
 
-export function TurnStatus({ turn, showSteps, retry, retryFailedOnly }: {
+export function TurnStatus({ turn, recheck = turn, showSteps, retry, retryFailedOnly }: {
+  recheck?: AiTurn;
   turn: AiTurn;
   showSteps?: boolean;
   retryFailedOnly?: boolean;
   retry?: (readOnly: boolean) => void;
 }) {
   const err = turn.error;
-  const retryTools = turn.canRetryReadOnly ? failedTools(turn) : [];
+  const retryTools = recheck.canRetryReadOnly ? failedTools(recheck) : [];
   const webOnly = retryTools.length > 0 && retryTools.every(name => name === 'search_web' || name === 'web_search');
   const stage = err && ({
     search: '搜索服务', agent: '检索子代理', model: '主模型', tool: '工具', settings: '设置', session: '会话', server: '云服务',
@@ -78,11 +94,11 @@ export function TurnStatus({ turn, showSteps, retry, retryFailedOnly }: {
       <ChatUsage usage={turn.usage} />
       <CompressionFacts report={turn.usage.compaction} />
     </>}
-    {turn.retryScopeIssue && <p>{turn.retryScopeIssue === 'unavailable'
+    {recheck.retryScopeIssue && <p>{recheck.retryScopeIssue === 'unavailable'
       ? '原查询中的书籍已删除、换版或缺少原件，无法按原范围重查。'
       : '无法核对原查询的书籍范围，请重新选书提问。'}</p>}
     {retry && <span className="inline-flex flex-wrap gap-x-3 pl-2 text-[var(--anx-primary)]">
-      {turn.canRetryReadOnly && !turn.retryScopeIssue && <button type="button" className="min-h-8 underline" onClick={() => retry(true)}>
+      {recheck.canRetryReadOnly && !recheck.retryScopeIssue && <button type="button" className="min-h-8 underline" onClick={() => retry(true)}>
         {webOnly ? '重新搜索' : '重查失败项'}
       </button>}
       {!retryFailedOnly && (turn.status !== 'done' || !turn.thoughtId) &&
@@ -142,33 +158,35 @@ export function useChatTurns(
     const turn = attempt && savedTurn(attempt, attempt.messageId ? byId.get(attempt.messageId) : undefined);
     const question = row.role === 'user' ? row : turn?.questionId && byId.get(turn.questionId);
     if (!question || question.role !== 'user') return null;
+    const recheck = turn && recheckReceipt(turn, turns);
     const missing = (question.images?.length ?? 0) > 1 || question.missingImage;
     const retry = (readOnly: boolean) => {
       const image = question.images?.length === 1;
-      const retryScope = readOnly ? turn?.retryScope : undefined;
+      const source = readOnly ? recheck : turn;
+      const retryScope = readOnly ? source?.retryScope : undefined;
       const originalRange = retryScope && (retryScope.library ? '整个书库' : [
         session?.bookKey && (bookTitle ? '《' + bookTitle + '》' : '本书'),
         ...retryScope.otherBooks.map(book => '《' + book.title + '》'),
       ].filter(Boolean).join('、'));
-      const steps = turn?.toolSteps?.length ? turn.toolSteps : turn?.messageId ? byId.get(turn.messageId)?.toolSteps : undefined;
+      const steps = source?.toolSteps?.length ? source.toolSteps : source?.messageId ? byId.get(source.messageId)?.toolSteps : undefined;
       if (!confirmRetry(question, steps, originalRange)) return;
       submit({ source: question, content: question.content, image,
-        retryMessageId: turn?.messageId ?? turn?.retryMessageId ?? question.id,
+        retryMessageId: source?.messageId ?? source?.retryMessageId ?? question.id,
         retryScope,
-        retryToolNames: readOnly ? turn?.retryToolNames : undefined,
-        retryReadOnlyOf: readOnly ? turn?.submissionId : undefined });
+        retryToolNames: readOnly ? source?.retryToolNames : undefined,
+        retryReadOnlyOf: readOnly ? source?.submissionId : undefined });
     };
     // A book panel may open a library chat, and the AI page may open a
     // current-chapter chat. Only an exact saved retry can supply its own range.
-    const hasRange = !scopeIssue || (turn?.canRetryReadOnly && turn.retryScope && !turn.retryScopeIssue);
+    const hasRange = !scopeIssue || (recheck?.canRetryReadOnly && recheck.retryScope && !recheck.retryScopeIssue);
     const again = hasRange && !disabled && !missing && ready && (!!turn && !!turnAnswerId(turn) || question.id === unanswered);
     if (!turn) return question.id === unanswered ? <div className="mt-1 text-xs">
       未找到已保存的回复
       {again && <button type="button" className="ml-2 min-h-8 underline" onClick={() => retry(false)}>重新回答</button>}
     </div> : null;
-    return <TurnStatus turn={turn} retryFailedOnly={scopeIssue}
+    return <TurnStatus turn={turn} recheck={recheck} retryFailedOnly={scopeIssue}
       showSteps={!turn.messageId && !running(turn) && turn.submissionId !== pendingSubmission}
-      retry={again && (turn.status !== 'done' || turn.canRetryReadOnly) ? retry : undefined} />;
+      retry={again && (turn.status !== 'done' || recheck?.canRetryReadOnly) ? retry : undefined} />;
   }
   const after = new Map<string, NonNullable<AiTurn['compaction']>>();
   for (const turn of turns) {

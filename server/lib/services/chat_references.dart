@@ -3,7 +3,7 @@ import 'package:crypto/crypto.dart';
 
 /// Native ChatCitation blocks are part of the reader's original message.
 /// Numbered evidence in assistant replies is independent of these quotes.
-Iterable<String> _blocks(String content) sync* {
+Iterable<String> chatReferenceBlocks(String content) sync* {
   if (!content.startsWith('> 【')) return;
   for (final section in content.split('\n\n')) {
     final lines = section.split('\n');
@@ -17,7 +17,7 @@ Iterable<String> _blocks(String content) sync* {
 
 String chatInstruction(String content) {
   var offset = 0;
-  for (final block in _blocks(content)) {
+  for (final block in chatReferenceBlocks(content)) {
     if (!content.startsWith('\n\n', offset + block.length)) break;
     offset += block.length + 2;
   }
@@ -35,7 +35,7 @@ class ChatPins {
 
   void observe(String content, int index) {
     if (_ids.isEmpty) return;
-    for (final block in _blocks(content)) {
+    for (final block in chatReferenceBlocks(content)) {
       if (_ids.contains(sha256.convert(utf8.encode(block)).toString())) {
         positions[block] = index;
       }

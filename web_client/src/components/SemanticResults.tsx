@@ -10,7 +10,7 @@ export const resultId = (hit: SearchHit) =>
 // read results visible if the next request fails, without guessing an offset.
 export function useSemanticResults(term: string, encoder: string | undefined, enabled: boolean, bookKey?: string, sha?: string | null) {
   const results = useInfiniteQuery({
-    queryKey: ['globalSearch', bookKey ? 'semanticResults' : 'related', term, encoder, bookKey, sha],
+    queryKey: ['globalSearch', bookKey ? 'semanticResults' : 'related', enabled ? term : '', encoder, bookKey, sha],
     enabled,
     gcTime: 0,
     networkMode: 'always',

@@ -773,8 +773,35 @@ void main() {
     }));
   }, timeout: const Timeout(Duration(minutes: 4)));
 
+  test('old limited EPUB awaits explicit rebuild and keeps existing matches',
+      () async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.string('META-INF/container.xml', _container))
+      ..addFile(ArchiveFile.string(
+          'OPS/main.opf',
+          '<package><manifest><item id="a" href="a.xhtml"/></manifest>'
+              '<spine><itemref idref="a"/></spine></package>'))
+      ..addFile(ArchiveFile.string('OPS/a.xhtml', '<body>仍可查阅</body>'));
+    book('old',
+        await store('epub', Uint8List.fromList(ZipEncoder().encode(archive))));
+    book('other', await store('txt', utf8.encode('另一本书')));
+    await app.fts.reindexLibrary();
+    app.db.db.execute(
+        "UPDATE fts_sources SET limited=1 WHERE kind='passage' AND id='old'");
+    app.db.db
+        .execute("INSERT INTO fts_extraction_errors VALUES('old','epubLimit')");
+    app.db.setMeta('fts_epub_sections', '');
+    final upgraded = FtsSearchService(db: app.db, blobStore: app.blobStore);
+    addTearDown(upgraded.close);
+    expect(upgraded.pendingBooks().map((row) => row['bookKey']), ['old']);
+    expect(upgraded.search(query: '仍可查阅'), hasLength(1));
+    expect((await upgraded.reindexLibrary())['booksProcessed'], 1);
+    expect(upgraded.pendingBooks(), isEmpty);
+    expect((await upgraded.reindexLibrary())['booksProcessed'], 0);
+  });
+
   test(
-      'oversized EPUB resources are skipped; v1 partial and failed indexes retry once',
+      'large EPUB sections stay searchable and v1 partial and failed indexes retry once',
       () async {
     final archive = Archive()
       ..addFile(ArchiveFile.string('META-INF/container.xml', _container))
@@ -783,9 +810,9 @@ void main() {
         <item id="huge" href="large.xhtml" media-type="application/xhtml+xml"/>
         <item id="image" href="image.png" media-type="image/png"/>
         <item id="text" href="small.xhtml" media-type="application/xhtml+xml"/>
-        </manifest><spine><itemref idref="huge"/><itemref idref="image"/><itemref idref="text"/></spine></package>'''))
+        </manifest><spine><itemref idref="huge"/><itemref idref="image"/><itemref idref="text"/><itemref idref="missing"/></spine></package>'''))
       ..addFile(ArchiveFile.string(
-          'OPS/large.xhtml', '<body>巨型条目${'a' * (8 << 20)}</body>'))
+          'OPS/large.xhtml', '<body>巨型条目${' ' * (9 << 20)}末端金丝</body>'))
       ..addFile(ArchiveFile.string('OPS/image.png', '<body>图片冒充文字</body>'))
       ..addFile(ArchiveFile.string('OPS/small.xhtml',
           '<body><script>隐藏脚本</script><style>隐藏样式</style>&#9999999;风吹柳絮<noscript>隐藏内容</noscript></body>'));
@@ -794,7 +821,12 @@ void main() {
     book('failed', await store('epub', utf8.encode('broken')));
     book('other', await store('txt', utf8.encode('另一本书')));
     await app.fts.reindexLibrary();
-    expect(app.fts.search(query: '巨型条目'), isEmpty);
+    expect(app.fts.search(query: '巨型条目'), hasLength(1));
+    final result =
+        await app.fts.passagePage('末端金丝', book: 'mixed', exact: true);
+    expect(result.total, 1);
+    expect(result.complete, isFalse);
+    expect(result.coverage.single['reason'], contains('第 4 节'));
     expect(app.fts.search(query: '图片冒充文字'), isEmpty);
     expect(app.fts.search(query: '隐藏'), isEmpty);
     expect(app.fts.search(query: '风吹柳絮').single.sectionIndex, 2);

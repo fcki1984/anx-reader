@@ -258,6 +258,7 @@ it('uses the single shared default only for separately authorized tasks and foll
       followUpTarget: address,
       followUpEffort: 'low',
       followUpDefault: true,
+      followUpFullTurn: true,
     });
     const changed = { id: 'other', model: 'analysis', effort: 'high' };
     await update({
@@ -464,6 +465,55 @@ it('carries forward an enabled title only for the unique exact scene, target and
   expect(titleSelection(prior, services([agent], { ...route, model: 'chat' })).enabled).toBe(false);
   expect(titleSelection(prior, config).enabled).toBe(false);
   expect(titleSelection({ ...prior, title: pair }, services([{ ...agent, id: 'retired' }, agent])).enabled).toBe(true);
+});
+
+it('expands only the newly enabled helper and respects old clients rewriting the settings', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', async () => Response.json({ values: {}, conflicts: [], ok: true }));
+  const key = libraryStorageKey('turn-assistance-v1');
+  const old = JSON.stringify({ title: pair, titleTarget: address, followUp: 'default' });
+  cloudState.setItem(key, old);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['servicesConfig'], { ...config, ai: { ...config.ai, scenes: { title: route } } });
+  const host = document.createElement('main');
+  const root = createRoot(host);
+  let assist!: ReturnType<typeof useTurnAssistance>;
+  function Panel({ item }: {item: 'titles' | 'followup'}) {
+    assist = useTurnAssistance();
+    return <CompanionSettings item={item} />;
+  }
+  async function visit(item: 'titles' | 'followup') {
+    await act(async () => root.render(<QueryClientProvider client={client}><Panel key={item} item={item} /></QueryClientProvider>));
+  }
+  try {
+    await visit('titles');
+    expect(host.textContent).toContain('最多 200 字');
+    expect(assist.startTurn().turnAssistance.titleFullTurn).toBeUndefined();
+    await act(async () => host.querySelector('input')!.click());
+    expect(assist.startTurn().turnAssistance.expectedTitleModel).toBeUndefined();
+    await act(async () => host.querySelector('input')!.click());
+    expect(assist.startTurn().turnAssistance.titleFullTurn).toBe(true);
+    await visit('followup');
+    expect(host.textContent).toContain('最多 360 字');
+    expect(assist.startTurn().turnAssistance.followUpFullTurn).toBeUndefined();
+    const choose = (value: string) => act(async () => {
+      const field = host.querySelector('select')!;
+      field.value = value;
+      field.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    await choose('');
+    expect(assist.startTurn().turnAssistance.followUp).toBeUndefined();
+    await choose('default');
+    expect(assist.startTurn().turnAssistance).toMatchObject({ titleFullTurn: true, followUpFullTurn: true });
+    cloudState.setItem(key, old);
+    await visit('titles');
+    expect(host.textContent).toContain('最多 200 字');
+    expect(assist.startTurn().turnAssistance.titleFullTurn).toBeUndefined();
+    expect(assist.startTurn().turnAssistance.followUpFullTurn).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
 });
 
 it('shows the retained title switch and pins the current scene on new sends without replacing the saved grant', async () => {

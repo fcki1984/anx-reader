@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_sync_core/chat_transcript.dart' show estimateChatTokens;
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/turn_assistance.dart';
@@ -25,6 +26,33 @@ void main() {
   const pair = [first, second];
   const image =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==';
+  test('redaction follows the current branch even after a summary', () {
+    const messages = [
+      {
+        'role': 'user',
+        'content': '> 【第一段】\r\n> 早期固定选文\r\n\r\n「> 昨天的原文」\n解释。',
+        'selection': {'text': '> 昨天的原文'}
+      },
+      {'role': 'assistant', 'content': '好的。'},
+      {'role': 'user', 'content': '「旁支的字」\n问问题。', 'parent': 1},
+      {'role': 'assistant', 'content': '首答。', 'parent': 2},
+      {'role': 'user', 'content': '分析早期固定选文的意思。', 'parent': 1},
+      {
+        'role': 'assistant',
+        'content': '开头\n> 昨天的原文\r\n>> 早期固定选文\n旁支的字\n结尾',
+        'parent': 4,
+        'id': 'latest'
+      },
+    ];
+    final pair = TurnAssistance.fromSession({
+      'messages': messages,
+      'activeTip': 5,
+      'contextSummary': {'through': 1, 'text': '不要转发我'},
+    }, 'latest', title: false)!;
+    expect(pair.question, '分析 的意思。');
+    expect(pair.answer, '开头 旁支的字 结尾');
+  });
+
   test(
       'only the two visible messages can be used, no stale or interrupted completion',
       () {
@@ -33,6 +61,16 @@ void main() {
     final turn = TurnAssistance.fromSession(session(pair), 'a', title: true)!;
     expect(jsonDecode(turn.input),
         {'question': 'How do I read it?', 'answer': 'Choose one paragraph.'});
+    TurnAssistance? ask(String text) => TurnAssistance.fromSession(
+        session([
+          {...first, 'content': text},
+          second
+        ]),
+        'a',
+        title: false);
+    expect(ask('[A 和 B 哪个更好？]')?.question, '[A 和 B 哪个更好？]');
+    expect(ask('「private selection」\n[tag]'), isNull);
+    expect(ask('「private selection」'), isNull);
     expect(TurnAssistance.fromSession(session(pair), 'other', title: false),
         isNull);
     expect(
@@ -59,8 +97,11 @@ void main() {
     expect(() => TurnAssistance.applyTitle({}, '{"title":""}'),
         throwsFormatException);
   });
-  test('inline follow-ups exclude private thoughts and split tags from the visible answer', () {
-    const raw = '<think><followups>hidden?</followups></think>Answer<followups>\n1. Why?\n2. Why?\n3. When?\n<script>\n</followups>';
+  test(
+      'inline follow-ups exclude private thoughts and split tags from the visible answer',
+      () {
+    const raw =
+        '<think><followups>hidden?</followups></think>Answer<followups>\n1. Why?\n2. Why?\n3. When?\n<script>\n</followups>';
     List<String> suggestions(String value) {
       final stream = PublicChatDeltas(captureFollowUps: true);
       for (final char in value.split('')) {
@@ -68,21 +109,107 @@ void main() {
       }
       return TurnAssistance.capturedSuggestions(stream);
     }
+
     expect(TurnAssistance.inlineSuggestions(raw), ['Why?', 'When?']);
     expect(suggestions(raw), ['Why?', 'When?']);
     for (final tag in ['think', 'THINK', 'think-block', 'reply', 'tool-step']) {
       final hidden = '<$tag data-x="> </$tag>"><followups>hidden?</followups>';
       expect(suggestions(hidden), isEmpty);
-      expect(suggestions('$hidden</$tag>Answer<followup>Visible?</followup>'), ['Visible?']);
+      expect(suggestions('$hidden</$tag>Answer<followup>Visible?</followup>'),
+          ['Visible?']);
     }
     expect(suggestions('Answer<followups>broken'), isEmpty);
-    expect(ConversationCodec.publicText({'type':'ai','content':raw}),'Answer');
+    expect(
+        ConversationCodec.publicText({'type': 'ai', 'content': raw}), 'Answer');
     final safe = PublicChatDeltas();
-    expect(safe.add('Answer<foll'),'Answer');
-    expect(safe.add('owups>Why?'),'');
-    expect(safe.add('</followups>'),'');
+    expect(safe.add('Answer<foll'), 'Answer');
+    expect(safe.add('owups>Why?'), '');
+    expect(safe.add('</followups>'), '');
   });
   for (final protocol in ['openai', 'responses', 'anthropic', 'gemini']) {
+    http.Response completion() {
+      final reply = switch (protocol) {
+        'gemini' => {
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': 'ok'}
+                  ]
+                }
+              }
+            ]
+          },
+        'responses' => {
+            'output': [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': 'ok'}
+                ]
+              }
+            ]
+          },
+        'anthropic' => {
+            'content': [
+              {'type': 'text', 'text': 'ok'}
+            ]
+          },
+        _ => {
+            'choices': [
+              {
+                'message': {'content': 'ok'}
+              }
+            ]
+          },
+      };
+      return http.Response(jsonEncode(reply), 200,
+          headers: {'content-type': 'application/json'});
+    }
+
+    test('$protocol fits marked excerpts to the selected window only',
+        () async {
+      final pair = TurnAssistance(
+          'Q-start ${'油画🦋' * 2300} q-end', 'A-start ${'绘图"\\' * 3200} a-end');
+      var sent = 0;
+      final mock = MockClient((request) async {
+        sent++;
+        final wire = utf8.decode(request.bodyBytes);
+        expect(estimateChatTokens(wire), lessThanOrEqualTo(1024 - 150));
+        final envelope = jsonDecode(wire);
+        final user =
+            (envelope['messages'] ?? envelope['input'] ?? envelope['contents'])
+                .last;
+        final data =
+            jsonDecode(user['content'] ?? user['parts'].single['text']);
+        expect(data['question'], startsWith('Q-start'));
+        expect(data['question'], endsWith('q-end'));
+        expect(data['answer'], startsWith('A-start'));
+        expect(data['answer'], endsWith('a-end'));
+        expect('omitted'.allMatches(wire), hasLength(2));
+        expect(wire, isNot(contains('�')));
+        return completion();
+      });
+      addTearDown(mock.close);
+      Future<void> run(int limit) => streamModel(mock,
+          provider: {
+            'protocol': protocol,
+            'baseUrl': 'http://localhost.invalid/v1',
+            'model': 'read',
+            'contextLimit': limit,
+            'maxTokens': 150,
+          },
+          systemPrompt: TurnAssistance.titlePrompt,
+          excerpt: pair.excerpt,
+          messages: [
+            {'role': 'user', 'content': pair.input}
+          ],
+          onDelta: (_) {});
+      await run(1024);
+      expect(sent, 1);
+      await expectLater(run(151), throwsA(isA<ModelInputTooLarge>()));
+      expect(sent, 1);
+    });
     test(
         '$protocol sends one current image only and never forwards it on a later turn',
         () async {
@@ -100,43 +227,7 @@ void main() {
       final seen = <Map>[];
       final mock = MockClient((request) async {
         seen.add(jsonDecode(request.body));
-        final reply = switch (protocol) {
-          'gemini' => {
-              'candidates': [
-                {
-                  'content': {
-                    'parts': [
-                      {'text': 'ok'}
-                    ]
-                  }
-                }
-              ]
-            },
-          'responses' => {
-              'output': [
-                {
-                  'type': 'message',
-                  'content': [
-                    {'type': 'output_text', 'text': 'ok'}
-                  ]
-                }
-              ]
-            },
-          'anthropic' => {
-              'content': [
-                {'type': 'text', 'text': 'ok'}
-              ]
-            },
-          _ => {
-              'choices': [
-                {
-                  'message': {'content': 'ok'}
-                }
-              ]
-            },
-        };
-        return http.Response(jsonEncode(reply), 200,
-            headers: {'content-type': 'application/json'});
+        return completion();
       });
       addTearDown(mock.close);
       final provider = {
@@ -211,7 +302,9 @@ void main() {
           'messages': pair,
           if (extra != null) ...extra as Map
         });
-    test('chat route projects the actual choice, keeps scene effort, and ignores forged metadata', () async {
+    test(
+        'chat route projects the actual choice, keeps scene effort, and ignores forged metadata',
+        () async {
       final config = await getJson('GET', 'services/config');
       config['ai']['efforts']['chat'] = 'high';
       config['ai']['providers'].add({
@@ -308,8 +401,11 @@ void main() {
       expect(requests.last['reasoning_effort'], isNull);
     });
 
-    test('chat route rejects a changed destination before any upstream call', () async {
-      final saved = await putChat({'messages': [first]});
+    test('chat route rejects a changed destination before any upstream call',
+        () async {
+      final saved = await putChat({
+        'messages': [first]
+      });
       final url = 'http://127.0.0.1:${upstream.port}/v1';
       for (final wrong in [
         ['site', 'suggest', url, 'openai'],
@@ -742,6 +838,33 @@ void main() {
       }
     });
 
+    test(
+        'older explicit requests retain their original allowances and see both ends',
+        () async {
+      final question = '开头${'问' * 1000}末尾只讨论绘画';
+      final answer = '说明${'答' * 2200}末尾保留法语术语';
+      final saved = await putChat({
+        'messages': [
+          {...first, 'content': '「private one」\n「private two」\n$question'},
+          {...second, 'content': '<think>private thoughts</think>$answer'},
+        ]
+      });
+      final response =
+          await getJson('POST', 'ai/turn-assistance', aux(saved['seq']));
+      expect(response['unavailable'], isEmpty);
+      expect(requests, hasLength(2));
+      for (final request in requests) {
+        final pair = jsonDecode(request['messages'].last['content']);
+        final title = request['model'] == 'cheap';
+        expect(pair['question'].runes.length, title ? 200 : 360);
+        expect(pair['answer'].runes.length, title ? 240 : 960);
+        expect(pair['question'], endsWith('末尾只讨论绘画'));
+        expect(pair['answer'], endsWith('末尾保留法语术语'));
+        expect(pair['answer'], contains('omitted'));
+        expect(jsonEncode(request), isNot(contains('private')));
+      }
+    });
+
     test('title and follow-up omit both saved references and nested selections',
         () async {
       const mixed = '> 【private note】\n> private reference\n\n'
@@ -871,6 +994,8 @@ void main() {
             {...prompt, 'titleTarget': target, 'followUpTarget': target});
         expect(requests, isEmpty);
         expect(response['unavailable'], unorderedEquals(['title', 'followUp']));
+        expect(response['reasons'],
+            {'title': 'settings_changed', 'followUp': 'settings_changed'});
         expect(response['revision'], saved['seq']);
       }
       final response = await getJson(

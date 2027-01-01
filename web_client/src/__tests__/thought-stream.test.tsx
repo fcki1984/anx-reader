@@ -657,6 +657,145 @@ it('restores two running questions at one passage and stops only the selected fl
   expect(sent).toHaveLength(0);
 });
 
+it.each(['skipped', 'failed'] as const)('asks again only by consent, keeping the completed answer with a %s tool', async status => {
+  await submit();
+  const post = records[1];
+  const operationId = (sent[0].thought as { operationId: string }).operationId;
+  const text = status === 'failed' ? '模型给出的原答案' : '我无法访问网页。';
+  const original = save(text, undefined, [{ name: 'search_web', status }]);
+  await complete(original);
+  const turn = {
+    submissionId: String(sent[0].submissionId), operationId, requestId: 'original-ask',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: 'done' as const,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, messageId: original.thoughtId,
+  };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await mount('old-reply');
+  expect(sent).toHaveLength(1);
+  expect(button('重新回答')).toBeUndefined();
+  expect(button('重查失败项')).toBeUndefined();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  await act(async () => button('再问一次')!.click());
+  expect(confirm.mock.calls[0][0]).toContain('保留原回复，再次请求 AI 服务');
+  expect(sent).toHaveLength(1);
+  const again = button('再问一次')!;
+  await act(async () => { again.click(); again.click(); });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toMatchObject({
+    thought: { operationId, cfi: 'anchor', askAgainOf: turn.submissionId },
+    messages: sent[0].messages,
+  });
+  expect(sent[1].thoughtWrite).toBeUndefined();
+  expect(sent[1].retryReadOnlyOf).toBeUndefined();
+  expect(sent[1].submissionId).not.toBe(turn.submissionId);
+  expect(writes).toBe(1);
+  await act(async () => packet('started', {
+    requestId: 'next-ask', submissionId: sent[1].submissionId, thoughtNote: post,
+  }));
+  const answer = Object.assign(save('新增答复'), {
+    noteKey: 'second', serverSeq: 4, thoughtId: 'second-id', updateTimeIso: '2026-01-04',
+  });
+  lookup.mockResolvedValue({ turns: [turn, { ...turn, requestId: 'next-ask',
+    messageId: answer.thoughtId, updatedAtMs: 2, submissionId: String(sent[1].submissionId) }] });
+  await complete(answer);
+  await mount('reopened');
+  expect(button('再问一次')).toBeUndefined();
+  expect(el.textContent).toContain(text);
+  expect(el.textContent).toContain('新增答复');
+  expect(sent).toHaveLength(2);
+});
+
+it('keeps the original failed query after a blocked retry until a new reply arrives', async () => {
+  await submit(true);
+  const post = records[1];
+  const operationId = (sent[0].thought as { operationId: string }).operationId;
+  const original = save('原答复', undefined, [{ name: 'search_book', status: 'failed' }]);
+  await complete(original);
+  const first = {
+    submissionId: String(sent[0].submissionId), operationId, requestId: 'original-ask',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: 'done' as const,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, messageId: original.thoughtId,
+    canRetryReadOnly: true, retryToolNames: ['search_book'],
+  };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [first] });
+  await mount('original');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await act(async () => button('重查失败项')!.click());
+  expect(sent[1].retryReadOnlyOf).toBe(first.submissionId);
+  const blocked = {
+    ...first, submissionId: String(sent[1].submissionId), updatedAtMs: 2, requestId: 'blocked',
+    status: 'failed' as const, canRetryReadOnly: false, messageId: undefined, retryToolNames: undefined,
+    error: { code: 'permission_changed', stage: 'settings', message: '授权已变动。' },
+  };
+  lookup.mockResolvedValue({ turns: [blocked, first] });
+  await act(async () => {
+    packet('started', { requestId: blocked.requestId, submissionId: blocked.submissionId, thoughtNote: post });
+    packet('error', blocked.error);
+    controller.close();
+  });
+  const defaults = libraryStorageKey('tool-defaults-v1');
+  cloudState.setItem(defaults, JSON.stringify({ search_book: false }));
+  await mount('blocked');
+  expect(el.textContent).toContain(blocked.error.message);
+  expect(button('重查失败项')).toBeDefined();
+  await act(async () => button('重查失败项')!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(sent).toHaveLength(2);
+  cloudState.setItem(defaults, JSON.stringify({ search_book: true }));
+  await mount('authorized');
+  expect(button('重新回答')).toBeUndefined();
+  expect(button('再问一次')).toBeUndefined();
+  await act(async () => button('重查失败项')!.click());
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(sent[2]).toMatchObject({
+    retryReadOnlyOf: first.submissionId, thought: { operationId },
+    searchBook: true, searchNotes: false, messages: sent[0].messages,
+  });
+  await act(async () => packet('started', {
+    requestId: 'accepted', submissionId: sent[2].submissionId, thoughtNote: post,
+  }));
+  const answer = Object.assign(save('重查成功'), {
+    noteKey: 'second', serverSeq: 4, thoughtId: 'second-id', updateTimeIso: '2026-01-04',
+  });
+  const done = { ...first, submissionId: String(sent[2].submissionId), updatedAtMs: 3,
+    messageId: answer.thoughtId, canRetryReadOnly: false, retryToolNames: undefined };
+  lookup.mockResolvedValue({ turns: [first, blocked, done] });
+  await complete(answer);
+  await mount('reopened');
+  expect(el.textContent).toContain('原答复');
+  expect(el.textContent).toContain('重查成功');
+  expect(button('重查失败项')).toBeUndefined();
+  lookup.mockResolvedValue({ turns: [first, done, { ...blocked, updatedAtMs: 4, submissionId: 'later-error' }] });
+  await mount('newer-failure');
+  expect(el.textContent).toContain(blocked.error.message);
+  expect(button('重查失败项')).toBeUndefined();
+  expect(sent).toHaveLength(3);
+  expect(writes).toBe(1);
+});
+
+it('does not infer an error from text or duplicate an available read-only retry', async () => {
+  await submit();
+  const post = records[1];
+  const operationId = (sent[0].thought as { operationId: string }).operationId;
+  const original = save('模型没有返回回复正文。', undefined, [{ name: 'search_notes', status: 'success' }]);
+  await complete(original);
+  const turn = {
+    submissionId: String(sent[0].submissionId), operationId, requestId: 'original-ask',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, status: 'done' as const,
+    bookKey: 'book', thoughtId: post.thoughtId!, cfi: post.cfi, messageId: original.thoughtId,
+  };
+  const lookup = vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await mount('success');
+  expect(button('再问一次')).toBeUndefined();
+  records = [rootPost, post, { ...original, toolSteps: [{ name: 'search_notes', status: 'failed' }] }];
+  lookup.mockResolvedValue({ turns: [{ ...turn, canRetryReadOnly: true }] });
+  await refresh();
+  await mount('recheck');
+  expect(button('重查失败项')).toBeDefined();
+  expect(button('再问一次')).toBeUndefined();
+  expect(sent).toHaveLength(1);
+});
+
 it.each(['interrupted', 'done'] as const)('retries the interrupted floor while preserving existing replies, stored turn status %s', async (oldStatus) => {
   await submit();
   const post = records[1];

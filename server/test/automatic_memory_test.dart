@@ -262,6 +262,66 @@ void main() {
         throwsFormatException);
   });
 
+  test(
+      'compound corrections require verbatim evidence and preserve every other clause',
+      () {
+    const original = '仅在校对时，保留「旧，词」；不改引号。';
+    const current = '改用「新，词」。';
+    const updated = '仅在校对时，改用「新，词」；不改引号。';
+    MemoryFact compare(String? merged, {String text = current, String? quote}) {
+      return MemoryEvidence.selected(
+          jsonEncode({
+            'facts': [
+              {
+                'index': 0,
+                'correction': true,
+                'relation': 'replace',
+                'memory': 0,
+                'topic': 'terms',
+                'scope': 'editing',
+                'value': 'new',
+                if (merged != null) 'merged_content': merged,
+                if (quote != null) 'replace_quote': quote,
+              }
+            ]
+          }),
+          [text],
+          comparisonIds: ['one']).single;
+    }
+
+    expect(compare(updated).replacement(original), updated);
+    expect(compare(null, text: updated).replacement(original), updated);
+    for (final proposal in [
+      null,
+      current,
+      '改用「新，词」；不改引号。',
+      '仅在校对时，改用「新，词」；改引号。',
+      '仅在校对时，模型杜撰；不改引号。',
+      '仅在校对时。改用「新，词」；不改引号。'
+    ]) {
+      expect(compare(proposal).replacement(original), isNull, reason: proposal);
+    }
+    expect(compare(updated, quote: '旧').replacement(original), isNull);
+    expect(
+        compare('标题改用英文并保留编号。', text: '标题改用英文。', quote: '标题用中文')
+            .replacement('标题用中文并保留编号。'),
+        '标题改用英文并保留编号。');
+    for (final proposal in [null, '标题改用英文。']) {
+      expect(compare(proposal, text: '标题改用英文。').replacement('标题用中文并保留编号。'),
+          isNull);
+    }
+    expect(
+        compare(null, text: '标题改用英文。', quote: '标题用中文')
+            .replacement('标题用中文并保留编号。'),
+        '标题改用英文并保留编号。');
+    expect(compare(null, text: '改用英文。', quote: '原文').replacement('原文和原文都要保留。'),
+        isNull);
+    expect(
+        compare(null, text: '默认温度改为 0.6。', quote: '默认温度用 0.8。')
+            .replacement('默认温度用 0.8。'),
+        '默认温度改为 0.6。');
+  });
+
   late Directory dir;
   late AnxCloudApp app;
   setUp(() async {

@@ -55,11 +55,16 @@ _ModelReply _modelReply(Json obj, {bool packet = false, bool started = false}) {
   final contextError = _contextError(obj);
   if (contextError) {
     if (!started && !_generated(snapshot)) throw const ModelInputTooLarge();
+  } else if (type == 'response.cancelled' || status == 'cancelled') {
+    throw AiFailure('model_cancelled');
   } else if (obj['error'] != null ||
       snapshot['error'] != null ||
-      const ['error', 'response.failed', 'response.cancelled'].contains(type) ||
-      const ['failed', 'cancelled'].contains(status)) {
-    throw _incomplete;
+      type == 'error' ||
+      type == 'response.failed' ||
+      status == 'failed') {
+    // An explicit upstream failure is distinct from an invalid response.
+    // Do not forward the service's free-form error details or retry here.
+    throw AiFailure('model_failed');
   }
 
   final delta = obj['delta'];

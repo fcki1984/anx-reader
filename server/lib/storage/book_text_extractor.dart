@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:anx_sync_core/epub_extractor.dart' show epubDomResourceLimit;
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
@@ -32,17 +33,17 @@ class ExtractedPassage {
   final bool continuesPrevious;
 }
 
+// Keep a readable label for older readers on continuation rows. The first
+// row of each long section remains authoritative, including its whole title.
+String chapterPreview(String title) =>
+    '${String.fromCharCodes(title.runes.take(255))}…';
+
 /// Full-text passage extractor for EPUB, FB2, unprotected Kindle, PDF and TXT/Markdown,
 /// feeding SQLite FTS5 indexing and spoiler-safe AI context retrieval.
 abstract final class BookTextExtractor {
   static const formatsSql =
       "lower(b.format) IN ('pdf','epub','fb2','fb2.zip','mobi','azw3','txt','md','markdown')";
   static const int chunkChars = 1200;
-
-  // Only ZIP metadata and a single spine document are resident. The archive's
-  // image/font bytes do not count against the text budget or get decompressed.
-  static const _maxResource = 8 << 20;
-  static const _maxSpineBytes = 256 << 20;
 
   static Future<List<ExtractedPassage>> extractFile({
     required String filePath,
@@ -303,20 +304,13 @@ abstract final class BookTextExtractor {
       entries.putIfAbsent(name.toLowerCase(), () => entry);
     }
 
-    var remaining = _maxSpineBytes;
-    String? read(String path, {int limit = _maxResource}) {
+    // One spine resource is live at a time. Images are never decompressed,
+    // and earlier chapters do not consume the next chapter's DOM allowance.
+    String? read(String path, {int limit = epubDomResourceLimit}) {
       final entry = entries[path] ?? entries[path.toLowerCase()];
       if (entry == null ||
-          entry.compressedSize <= 0 ||
-          entry.uncompressedSize <= 0 ||
-          entry.compressedSize > limit ||
           entry.uncompressedSize > limit ||
-          entry.generalPurposeBitFlag & 1 != 0 ||
-          !const {0, 8}.contains(entry.compressionMethod)) return null;
-      // Charge failed attempts and repeated spine references too.
-      final size = math.max(entry.compressedSize, entry.uncompressedSize);
-      if (size > remaining) return null;
-      remaining -= size;
+          entry.compressedSize > limit) return null;
       return utf8.decode(_zipBytes(input, entry), allowMalformed: true);
     }
 
@@ -363,12 +357,18 @@ abstract final class BookTextExtractor {
           item.getAttribute('id')!: item,
     };
     final refs = spine.childElements.toList();
+    final gaps = <int>[], oversized = <int>[];
+    void skip(int index, {bool tooLarge = false}) {
+      (tooLarge ? oversized : gaps).add(index + 1);
+      onLimit?.call();
+    }
+
     for (final (index, ref) in refs.indexed) {
       if (ref.name.local != 'itemref') continue;
       final item = items[ref.getAttribute('idref')];
       final href = item?.getAttribute('href');
       if (item == null || href == null || href.length > 4096) {
-        onLimit?.call();
+        skip(index);
         continue;
       }
       final type = item.getAttribute('media-type')?.toLowerCase();
@@ -385,7 +385,10 @@ abstract final class BookTextExtractor {
         final name = uri.pathSegments.join('/');
         final html = read(name);
         if (html == null) {
-          onLimit?.call();
+          // A present entry was rejected by the per-resource size check.
+          skip(index,
+              tooLarge: entries.containsKey(name) ||
+                  entries.containsKey(name.toLowerCase()));
           continue;
         }
         final extracted = _extractHtmlTextAndTitle(html);
@@ -394,7 +397,7 @@ abstract final class BookTextExtractor {
         if (extracted.body.isEmpty) continue;
         for (final chunk in _splitChunks(extracted.body, chunkChars)) {
           yield ExtractedPassage(
-            chapter: title.length > 256 ? title.substring(0, 256) : title,
+            chapter: title,
             // A converted EPUB path is not a locator in the original MOBI.
             locator: mobi ? '' : name,
             body: chunk.body,
@@ -403,10 +406,16 @@ abstract final class BookTextExtractor {
             sectionTotal: refs.length,
           );
         }
+      } on StackOverflowError {
+        // Deeply malformed markup should not discard later chapters.
+        skip(index);
       } on Exception {
         // Keep later chapters searchable after a missing or damaged item.
-        onLimit?.call();
+        skip(index);
       }
+    }
+    if (gaps.isNotEmpty || oversized.isNotEmpty) {
+      onError?.call('epubSections:${gaps.join(",")}:${oversized.join(",")}');
     }
   }
 
@@ -527,8 +536,22 @@ abstract final class BookTextExtractor {
   }
 
   static String _stripTags(String input) {
-    var text = input.replaceAll(RegExp(r'<[^<>]+>'), '');
-    text = text
+    // A data URI or comment can make a single tag several MiB long.
+    // Avoid a regular-expression backtracking frame per character.
+    final out = StringBuffer();
+    var start = 0, open = -1;
+    for (final m in RegExp(r'[<>]').allMatches(input)) {
+      if (input.codeUnitAt(m.start) == 60) {
+        open = m.start;
+      } else if (open >= 0 && m.start > open + 1) {
+        out.write(input.substring(start, open));
+        start = m.end;
+        open = -1;
+      }
+    }
+    out.write(input.substring(start));
+    var text = out
+        .toString()
         .replaceAll('&nbsp;', ' ')
         .replaceAll('&amp;', '&')
         .replaceAll('&lt;', '<')
@@ -544,10 +567,25 @@ abstract final class BookTextExtractor {
       final code = int.tryParse(m.group(1)!);
       return code != null && code <= 0x10ffff ? String.fromCharCode(code) : '';
     });
-    return text
-        .replaceAll(RegExp(r'[ \t\f\v]+'), ' ')
-        .replaceAll(RegExp(r' *\n+ *'), '\n')
-        .trim();
+    // Scan padding once. Keep ordinary single spaces in place.
+    bool space(int c) => c == 32 || (c >= 9 && c <= 12);
+    final plain = StringBuffer();
+    start = 0;
+    for (var i = 0; i < text.length;) {
+      final first = i++;
+      if (!space(text.codeUnitAt(first))) continue;
+      var newline = text.codeUnitAt(first) == 10;
+      while (i < text.length && space(text.codeUnitAt(i))) {
+        if (text.codeUnitAt(i++) == 10) newline = true;
+      }
+      if (i == first + 1 && (newline || text.codeUnitAt(first) == 32)) continue;
+      plain.write(text.substring(start, first));
+      plain.write(newline ? '\n' : ' ');
+      start = i;
+    }
+    if (start == 0) return text.trim();
+    plain.write(text.substring(start));
+    return plain.toString().trim();
   }
 
   static List<_TextChunk> _splitChunks(String text, int maxLen) {

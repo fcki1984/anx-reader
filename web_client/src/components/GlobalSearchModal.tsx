@@ -141,7 +141,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
     return () => clearTimeout(id);
   }, [query, byMeaning]);
   const search = useQuery({
-    queryKey: ['globalSearch', term, exact ? 'passages' : scope, offset],
+    queryKey: ['globalSearch', ready ? term : '', exact ? 'passages' : scope, offset],
     queryFn: ({ signal }) =>
       api.searchLibrary(
         {

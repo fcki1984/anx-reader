@@ -119,6 +119,29 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  for (final full in [false, true]) {
+    test(
+        'confirmed manual renaming respects the page’s disclosed scope ($full)',
+        () async {
+      final question = '开头${'问' * 700}只谈绘画';
+      final answer = '说明${'答' * 900}保留法语';
+      final saved = await save('s', {
+        'messages': [
+          {...messages.first, 'content': '「选文不送」\n$question'},
+          {...messages[1], 'content': answer},
+          ...messages.skip(2),
+        ]
+      });
+      await ok('POST', title, {...generate(saved), if (full) 'fullTurn': true});
+      final request = jsonDecode(seen.single['messages'].last['content']);
+      expect(request['question'].runes.length, full ? question.length : 200);
+      expect(request['answer'].runes.length, full ? answer.length : 240);
+      expect(request['question'], endsWith('只谈绘画'));
+      expect(request['answer'], endsWith('保留法语'));
+      expect(jsonEncode(seen), isNot(anyOf(contains('选文不送'), contains('后续'))));
+    });
+  }
+
   test(
       'manual title uses only visible first pair and retains hand-written metadata',
       () async {
@@ -313,7 +336,9 @@ void main() {
       () async {
     final s = await save('broken');
     reply = '{"title":""}';
-    expect((await call('POST', title, generate(s))).statusCode, 502);
+    final failure = await call('POST', title, generate(s));
+    expect(failure.statusCode, 502);
+    expect(utf8.decode(failure.bodyBytes), contains('标题模型返回的数据无法读取'));
     expect((await list()).single, s);
     reply = good;
     await ok('POST', title, generate(s));

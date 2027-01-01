@@ -429,7 +429,7 @@ void main() {
     }
 
     test(
-        'a legacy empty-answer receipt permits one new @AI answer on the same floor',
+        'legacy completed @AI text stays intact and needs explicit consent for another answer',
         () async {
       respond = (res, i) => res.write(_text(i == 1 ? '旧回复' : '新的回复') + _end);
       final original = await begin(extra: atomicThought());
@@ -449,13 +449,40 @@ void main() {
       ]);
       final previous = (await answers()).single;
       expect(previous['readerNote'], fallback);
-      expect(previous['interruption'], 'interrupted');
-      final retry =
-          await begin(extra: {'submissionId': 'retry-an-older-empty-reply'});
+      expect(previous['interruption'], isNull);
+      _Map again(String prior) => {
+            'thought': {
+              'operationId': op,
+              'cfi': 'anchor',
+              'askAgainOf': prior,
+            },
+          };
+      for (final fields in [<String, dynamic>{}, again('another-submission')]) {
+        await json('POST', 'ai/chat/stream', status: 409, body: {
+          ...prompt(),
+          ...fields,
+          'submissionId': 'ordinary-or-stale-retry',
+        });
+      }
+      expect(calls, hasLength(1));
+      const newId = 'retry-an-older-empty-reply';
+      final request = {...again(firstPost), 'submissionId': newId};
+      final retry = await begin(extra: request);
       await retry.finish();
       expect(retry.packets('done'), hasLength(1),
           reason: retry.events.toString());
+      final replay = await begin(extra: request);
+      await replay.finish();
+      for (final prior in [firstPost, newId]) {
+        await json('POST', 'ai/chat/stream', status: 409, body: {
+          ...prompt(),
+          ...again(prior),
+          'submissionId': 'stale-or-already-answered',
+        });
+      }
       final updated = await answers();
+      expect(updated.singleWhere((n) => n['noteKey'] == previous['noteKey']),
+          previous);
       expect(updated.map((n) => n['readerNote']),
           unorderedEquals([fallback, '新的回复']));
       expect(updated.every((n) => n['replyTo'] == floorId), isTrue);
@@ -465,6 +492,52 @@ void main() {
           body: {...prompt(), 'submissionId': 'already-answered-again'},
           status: 409);
       expect(calls, hasLength(2));
+    });
+
+    test('an unsuccessful manual ask can be repeated after fresh consent',
+        () async {
+      respond = (res, i) {
+        if (i == 1) return res.write(_search(i, {'kind': 'invalid'}));
+        if (i == 3) {
+          res.statusCode = 401;
+          return;
+        }
+        res.write(_text(i == 2 ? '完整的原回复' : '后来成功的回复') + _end);
+      };
+      final first = await begin(tools: true, extra: atomicThought());
+      await first.finish();
+      final original = (await answers()).single;
+      expect(original['toolSteps'].single['code'], 'tool_input');
+      expect(original['interruption'], isNull);
+      _Map ask(String id, String previous) => {
+            'submissionId': id,
+            'thought': {
+              'operationId': op,
+              'cfi': 'anchor',
+              'askAgainOf': previous,
+            },
+          };
+      const failedId = 'failed-ask-again';
+      final failed = await begin(extra: ask(failedId, firstPost));
+      await failed.finish();
+      expect((await receipts()).first['status'], 'failed');
+      expect(await answers(), [original]);
+      const nextId = 'fresh-ask-again-2';
+      await json('POST', 'ai/chat/stream', status: 409, body: {
+        ...prompt(),
+        ...ask(nextId, firstPost),
+      });
+      expect(calls, hasLength(3));
+      final retry = await begin(extra: ask(nextId, failedId));
+      await retry.finish();
+      final saved = await answers();
+      expect(saved, hasLength(2));
+      expect(saved.singleWhere((n) => n['noteKey'] == original['noteKey']),
+          original);
+      expect(saved.any((n) => n['readerNote'] == '后来成功的回复'), isTrue);
+      expect((await receipts()).map((r) => r['status']),
+          ['done', 'failed', 'done']);
+      expect(calls, hasLength(4));
     });
 
     test('invalid input does not offer a futile replay', () async {
@@ -535,6 +608,15 @@ void main() {
       expect(receipt['canRetryReadOnly'], true, reason: receipt.toString());
       expect(receipt['toolSteps'].single['name'], 'search_book');
       expect(receipt['toolSteps'].single['code'], 'agent_5xx');
+      await json('POST', 'ai/chat/stream', status: 409, body: {
+        ...prompt(),
+        'thought': {
+          'operationId': op,
+          'cfi': 'anchor',
+          'askAgainOf': firstPost
+        },
+        'submissionId': 'do-not-duplicate-recheck',
+      });
       final draftKey = 'draft.${jsonEncode([
             'annotation',
             book,

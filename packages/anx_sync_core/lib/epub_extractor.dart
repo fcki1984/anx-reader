@@ -10,10 +10,15 @@ import 'package:xml/xml.dart';
 
 import 'book_passage.dart';
 
-// Navigation and targeted reads materialize one resource at a time. Use
-// the existing outline decode budget for that DOM, not the sum of files
-// already released. The separate full-index budget is checked in _extract.
-const _resourceLimit = 128 << 20;
+/// Maximum decoded resource materialized as one EPUB DOM, shared by
+/// navigation, chapter reads, keyword and semantic extraction.
+const epubDomResourceLimit = 128 << 20;
+
+/// Synchronous for use in a worker isolate. The callback consumes one
+/// section at a time, retaining the exact same CFI boundaries as [extractEpub].
+void visitEpubSections(String path, void Function(List<BookPassage>) consume) {
+  _extract(path, null, bounded: true, consume: consume);
+}
 
 /// Reads only the package and text resources, off the UI isolate.
 Future<List<BookPassage>> extractEpub(String path,
@@ -95,7 +100,7 @@ Future<
                 _isNav(item) ||
                 type != null && !type.contains('html')) continue;
             final root = _parseContent(
-                _read(archive, file, limit: _resourceLimit), type);
+                _read(archive, file, limit: epubDomResourceLimit), type);
             final body = _child(root, 'body');
             if (body == null) continue;
             final packagePath = '/$step/${(index + 1) * 2}';
@@ -165,7 +170,7 @@ Future<
                 ),
             ]
           );
-        }, metadataLimit: _resourceLimit));
+        }, metadataLimit: epubDomResourceLimit));
 
 List<_NavItem> _navigation(
     Archive archive, String opf, Iterable<XmlElement> items) {
@@ -183,7 +188,7 @@ List<_NavItem> _navigation(
     if (archive.findFile(path) == null) continue;
     final XmlDocument doc;
     try {
-      doc = XmlDocument.parse(_read(archive, path, limit: _resourceLimit),
+      doc = XmlDocument.parse(_read(archive, path, limit: epubDomResourceLimit),
           entityMapping: const XmlDefaultEntityMapping.html5());
     } on XmlException {
       continue;
@@ -312,7 +317,7 @@ T _withSpine<T>(
     {int? metadataLimit}) {
   final input = InputFileStream(path);
   try {
-    final archive = ZipDecoder().decodeStream(input);
+    final archive = ZipDecoder().decodeStream(input, verify: true);
     final container = XmlDocument.parse(
         _read(archive, 'META-INF/container.xml', limit: metadataLimit));
     final roots =
@@ -347,6 +352,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         Set<String> chapterBreaks = const {},
         String? expectedHref,
         _MatchSection? find,
+        void Function(List<BookPassage>)? consume,
         bool splitPassages = true,
         bool bounded = false}) =>
     _withSpine(path, (archive, opf, package, spine, items) {
@@ -357,8 +363,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
       // to be present in the publisher's navigation document.
       final pending = {for (final cfi in chapterBreaks) cfi: false};
       final spineStep = _step(package, spine);
-      final passages = <BookPassage>[];
-      var decoded = 0, characters = 0;
+      var passages = <BookPassage>[];
       for (final (index, ref) in spine.childElements.indexed) {
         if (ref.name.local != 'itemref') continue;
         if (spineIndex != null) {
@@ -388,12 +393,9 @@ List<BookPassage> _extract(String path, String? onlyLocator,
             throw const FormatException('Incomplete EPUB section');
           continue;
         }
-        if (bounded && (decoded += entry.size) > 256 << 20) {
-          throw const FormatException('EPUB sections too large');
-        }
         final root = _parseContent(
             _read(archive, file,
-                limit: spineIndex == null && !bounded ? null : _resourceLimit),
+                limit: spineIndex == null && !bounded ? null : epubDomResourceLimit),
             type);
         final body = _child(root, 'body');
         if (body == null) {
@@ -408,7 +410,6 @@ List<BookPassage> _extract(String path, String? onlyLocator,
                 (labels.containsKey(_anchor(body)) ||
                     body.descendantElements
                         .any((e) => labels.containsKey(_anchor(e))));
-        final previous = passages.length;
         final section = _Section(
           passages,
           '/$spineStep/${(index + 1) * 2}',
@@ -423,13 +424,9 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         );
         section.visit(body, '/${_step(root, body)}');
         section.flush();
-        if (bounded) {
-          for (var i = previous; i < passages.length; i++) {
-            characters += passages[i].text.length;
-            if (characters > 32000000 || i >= 100000) {
-              throw const FormatException('EPUB text too large');
-            }
-          }
+        if (consume != null && passages.isNotEmpty) {
+          consume(passages);
+          passages = <BookPassage>[];
         }
       }
       if (pending.containsValue(false)) {
@@ -438,7 +435,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
       return onlyLocator == null
           ? passages
           : passages.where((p) => p.locator == onlyLocator).toList();
-    }, metadataLimit: spineIndex == null && !bounded ? null : _resourceLimit);
+    }, metadataLimit: spineIndex == null && !bounded ? null : epubDomResourceLimit);
 
 String _read(Archive archive, String name, {int? limit}) {
   final entry = archive.findFile(name);

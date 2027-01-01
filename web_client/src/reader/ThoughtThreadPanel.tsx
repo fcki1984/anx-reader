@@ -1,5 +1,5 @@
 import { running, savedProgress, sendTurn, useAiTurns, useMarkRead } from '../api/aiTurns';
-import { failedTools, replyFeedback, savedTurn, TurnStatus, type ReplyFailure } from '../components/BackgroundReply';
+import { failedTools, recheckReceipt, replyFeedback, savedTurn, TurnStatus, type ReplyFailure } from '../components/BackgroundReply';
 import type { AiTurn } from '../api/types';
 import { focusReply, ReplyTarget } from './ReplyTarget';
 import { MarkSwatches } from './MarkSwatches';
@@ -251,7 +251,7 @@ export function ThoughtThreadPanel({
 
   const activeRequest = useRef('');
   const submitting = useRef(false);
-  const submit = async (retry?: { turn: AiTurn; note: CloudNote; readOnly: boolean }) => {
+  const submit = async (retry?: { turn: AiTurn; note: CloudNote; readOnly: boolean; askAgain?: boolean }) => {
     const text = retry ? retry.note.readerNote ?? '' : draft;
     if (!text.trim() || busy || submitting.current) return;
     if (retry && turns.some(t => running(t) && t.thoughtId === retry.note.thoughtId)) return;
@@ -262,7 +262,8 @@ export function ThoughtThreadPanel({
       const names = prepared.labels.join('、');
       const access = retry.readOnly ? '仅本次允许使用' + names + '，重查原问题的失败项。'
         : names ? '按 @AI 常用设置允许使用' + names + '。' : '本次不调用工具。';
-      if (!confirm('AI 将重新阅读此处的选文和讨论。' + access + '继续吗？')) return;
+      const notice = retry.askAgain ? '将保留原回复，再次请求 AI 服务并在原问题下追加回复，可能产生费用。' : '';
+      if (!confirm(notice + 'AI 将重新阅读此处的选文和讨论。' + access + '继续吗？')) return;
       turnOptions = prepared.options;
     }
     const panel = new AbortController();
@@ -325,7 +326,7 @@ export function ThoughtThreadPanel({
           retryReadOnlyOf: retry?.readOnly ? retry.turn.submissionId : undefined,
           bookKey,
           scope: 'thought',
-          thought: { operationId, cfi: anchorCfi },
+          thought: { operationId, cfi: anchorCfi, askAgainOf: retry?.askAgain ? retry.turn.submissionId : undefined },
           messages: [{ role: 'user', content: text }],
           ...tools,
           fileSha256,
@@ -422,6 +423,17 @@ export function ThoughtThreadPanel({
     if (!note.thoughtId || note.isAiThought || editing?.noteKey === note.noteKey) return;
     const attempts = turns.filter(t => t.thoughtId === note.thoughtId).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     return attempts.find(running) ?? attempts[0];
+  }
+  function canAskAgain(turn: AiTurn) {
+    if (turn.canRetryReadOnly) return false;
+    // A previous attempt may have failed before it produced another reply.
+    const completed = turn.status === 'done' ? turn : turns
+      .filter(t => t.thoughtId === turn.thoughtId && t.status === 'done')
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+    if (!completed?.messageId || completed.operationId !== turn.operationId || completed.canRetryReadOnly) return false;
+    const saved = threadNotes.find(n => n.isAiThought && n.replyTo === turn.thoughtId &&
+      n.thoughtId === completed.messageId && !n.interruption && !n.pendingId && !n.hasConflict);
+    return saved?.toolSteps?.some(step => step.status === 'skipped' || step.status === 'failed');
   }
   const feedback = replyFeedback(status, turns, turn => rows.some(({ note, child, rootKey }) =>
     note.thoughtId === turn.thoughtId && (!child || !collapsed.has(rootKey)) && turnFor(note) === turn));
@@ -522,6 +534,7 @@ export function ThoughtThreadPanel({
             const answer = attempt?.messageId ? threadNotes.find(n =>
               n.isAiThought && n.replyTo === note.thoughtId && n.thoughtId === attempt.messageId) : undefined;
             const turn = attempt && savedTurn(attempt, answer);
+            const recheck = turn && recheckReceipt(turn, turns);
             const reference = parseReference(note.referenceJson);
             const isEditing = editing?.noteKey === note.noteKey;
             const preview = previews.get(note.noteKey);
@@ -662,12 +675,12 @@ export function ThoughtThreadPanel({
                     {preview.stopping ? '正在停止…' : '停止生成'}
                   </button>
                 )}
-                {!isEditing && turn && <TurnStatus turn={turn}
+                {!isEditing && turn && <TurnStatus turn={turn} recheck={recheck}
                   retryFailedOnly={threadNotes.some(n => n.isAiThought && n.replyTo === note.thoughtId && !n.interruption)}
                   showSteps={!running(turn) && !answer && turn.submissionId !== stream?.submissionId}
                   retry={inline && !busy && !running(turn) && turn.operationId && !note.pendingId && !note.hasConflict &&
                     (turn.status !== 'done' || turn.canRetryReadOnly)
-                      ? (readOnly) => void submit({ turn, note, readOnly }) : undefined} />}
+                      ? (readOnly) => void submit({ turn: readOnly && recheck ? recheck : turn, note, readOnly }) : undefined} />}
                 {!isEditing && reference && <ThoughtReference passage={reference} onOpen={onOpenReference} />}
 
                 <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-[var(--anx-primary)]">
@@ -678,6 +691,13 @@ export function ThoughtThreadPanel({
                       className="min-h-8 rounded-md px-1.5 hover:underline"
                     >
                       回复
+                    </button>
+                  )}
+                  {turn && inline && !busy && !running(turn) && turn.operationId &&
+                    !note.pendingId && !note.hasConflict && !recheck?.canRetryReadOnly && canAskAgain(turn) && (
+                    <button type="button" className="min-h-8 rounded-md px-1.5 hover:underline"
+                      onClick={() => void submit({ turn, note, readOnly: false, askAgain: true })}>
+                      再问一次
                     </button>
                   )}
                   {target && <ReplyTarget list={list} target={target} />}

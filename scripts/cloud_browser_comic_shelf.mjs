@@ -35,6 +35,7 @@ const comic = {
   tagKeys: ['a', 'b', 'c'],
   filePath: 'synthetic.cbz',
   fileSha256: 'v1',
+  deleteHlc: '000000000000000-0000-',
   hasFile: true,
   hasCover: true,
   lastReadPosition: 'cbz:1:2:5:0',
@@ -70,12 +71,16 @@ async function mock(route) {
   if (path === '/api/books/trash') {
     const { action, books } = request.postDataJSON();
     trash.push(action);
+    const versions = {};
     for (const b of [book, comic])
       if (Object.hasOwn(books, b.bookKey)) {
+        assert.equal(books[b.bookKey], b.deleteHlc);
         b.isDeleted = action === 'trash';
         b.daysLeft = 30;
+        b.deleteHlc = String(trash.length).padStart(15, '0') + '-0000-test';
+        versions[b.bookKey] = b.deleteHlc;
       }
-    return reply({ versions: books, skipped: 0 });
+    return reply({ versions, skipped: 0 });
   }
   if (path === '/api/tags')
     return reply({ tags: ['冒险故事'.repeat(6), '侦探', '短篇'].map((name, i) => ({ name, tagKey: 'abc'[i] })) });

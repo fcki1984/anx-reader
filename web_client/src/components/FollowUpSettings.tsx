@@ -33,6 +33,7 @@ export function FollowUpSettings({
             saveLocal({
               ...extras,
               followUp: e.target.value,
+              followUpFullTurn: e.target.value === 'default',
               followUpTarget: '',
               followUpEffort: 'auto',
             })

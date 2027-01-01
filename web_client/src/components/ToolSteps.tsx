@@ -5,7 +5,7 @@ import { ChevronRight } from 'lucide-react';
 import type { ChatToolSource, ToolReceipt, ToolSource } from '../api/types';
 import { nativeExternalLink } from '../nativeHost';
 import { toolName } from './ReadingTools';
-import { skillLabel } from './SkillChoices';
+import { customSkillName, skillLabel } from './SkillChoices';
 import { proposalTools } from './ToolPermissions';
 
 const searchKinds = new Map([
@@ -156,7 +156,7 @@ function toolSummary(s: ToolReceipt) {
       : s.executor === 'agent' ? '子代理' : s.executor === 'main' && '主模型',
     !unavailable(s) && method,
     s.indexStatus === 'limited' && '正文索引覆盖不完整',
-    s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),
+    s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? (s.skillName ? customSkillName(s.skillName) : '自定义技能')),
     s.name === 'discover_tools' && !!s.added?.length && s.added.map(toolName).join('、'),
     view,
     s.expression && s.result != null && s.expression + ' = ' + s.result,

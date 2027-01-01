@@ -269,6 +269,42 @@ void main() {
     expect(t.calls, 0);
   });
 
+  for (final status in ['failed', 'cancelled']) {
+    test(
+        'a $status provider terminal never retries, leaks or executes a pending call',
+        () async {
+      final result = {
+        'status': status,
+        'error': {'message': _private},
+        'output': [
+          {
+            'type': 'function_call',
+            'name': 'calculator',
+            'call_id': 'unused',
+            'arguments': '{}',
+          }
+        ],
+      };
+      for (final frame in [
+        _packet(result),
+        _events([
+          {'type': 'response.$status', 'response': result}
+        ]),
+      ]) {
+        final t = _Turn();
+        await expectLater(
+            t.run('responses', [frame]),
+            throwsA(isA<AiFailure>()
+                .having((error) => error.code, 'code', 'model_$status')
+                .having((error) => error.message, 'message',
+                    isNot(contains(_private)))));
+        expect(t.requests, 1);
+        expect(t.calls, 0);
+        expect(t.text.toString(), isEmpty);
+      }
+    });
+  }
+
   final contextStop = throwsA(isA<AiFailure>()
       .having((e) => e.code, 'code', 'model_context_limit')
       .having((e) => e.message, 'message',

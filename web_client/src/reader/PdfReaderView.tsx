@@ -215,6 +215,7 @@ type PdfStop = { page: number; match: PdfFind | null };
 type PdfLink = { url?: string; dest?: unknown; left: number; top: number; width: number; height: number };
 
 interface PdfPageCanvasProps {
+  initialSlotHeight?: number;
   onPaint?: (page: number, ready: boolean) => void;
   doc: PDFDocumentProxy;
   pageNumber: number;
@@ -247,6 +248,7 @@ interface PdfPageCanvasProps {
 }
 
 export function PdfPageCanvas({
+  initialSlotHeight,
   onPaint,
   preview,
   doc,
@@ -298,7 +300,12 @@ export function PdfPageCanvas({
       : [0, 0];
   const visibleWidth = 1 - trimLeft - trimRight;
   const markerRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState<{ width: number; height: number }>({ width: 640, height: 880 });
+  // Keep the continuous slot stable until PDF.js measures the page. A larger
+  // placeholder can scroll the paper and briefly add a horizontal scrollbar,
+  // making the resize handler interrupt an in-flight wheel or touch gesture.
+  const [dims, setDims] = useState(() => initialSlotHeight === undefined
+    ? { width: 640, height: 880 }
+    : { width: Math.max(1, containerWidth - 32), height: initialSlotHeight });
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
 
@@ -2060,23 +2067,18 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                 }
               >
                 {visiblePages.map((pNum) => {
+                  const slotHeight = slotHeights.current.get(pNum) ?? Math.max(100, viewportSize.width * 1.35);
                   const visible = prefs.layout !== 'scroll' || nearPages.has(pNum) || currentPage === pNum || dragPage === pNum;
                   return (
                     <div
                       key={pNum}
                       data-pdf-slot={pNum}
                       className="shrink-0"
-                      style={
-                        visible
-                          ? undefined
-                          : {
-                              width: '100%',
-                              height: slotHeights.current.get(pNum) ?? Math.max(100, viewportSize.width * 1.35),
-                            }
-                      }
+                      style={visible ? undefined : { width: '100%', height: slotHeight }}
                     >
                       {visible && (
                         <PdfPageCanvas
+                          initialSlotHeight={prefs.layout === 'scroll' ? slotHeight : undefined}
                           onPaint={onPaint}
                           key={`${pNum}-${prefs.rotation}`}
                           doc={pdfDoc}

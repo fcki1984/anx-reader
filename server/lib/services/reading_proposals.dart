@@ -315,8 +315,11 @@ void _addLookups(
         SELECT s.session_id,s.title,s.archived,s.book_key,b.title AS book_title,
           coalesce(json_extract(s.payload_json,'$.updatedAt'),json_extract(s.payload_json,'$.updatedAtMs')) AS updated,
           json_extract(s.payload_json,'$.customTags','$.generatedTags') AS tags
-        FROM ai_sessions s LEFT JOIN books b ON b.book_key=s.book_key AND b.is_deleted=0
-        WHERE s.is_deleted=0 AND json_valid(s.payload_json)
+        FROM ai_sessions s LEFT JOIN books b ON b.book_key=s.book_key
+        WHERE s.is_deleted=0 AND (coalesce(s.book_key,'')='' OR b.is_deleted=0)
+          AND json_valid(s.payload_json)
+          AND json_extract(s.payload_json,'$.id')=s.session_id
+          AND coalesce(json_extract(s.payload_json,'$.isDeleted'),0)=0
           AND (? IS NULL OR s.book_key=?) AND (? IS NULL OR s.session_id=?)
           AND (? IS NULL OR s.archived=?)
           AND coalesce(s.book_key,'')=coalesce(json_extract(s.payload_json,'$.bookKey'),'')
@@ -819,8 +822,11 @@ class _Proposal {
           'fieldUpdates',json_extract(s.payload_json,'$.fieldUpdates'),
           'updatedAt',json_extract(s.payload_json,'$.updatedAt')
         ) AS metadata
-        FROM ai_sessions s LEFT JOIN books b ON b.book_key=s.book_key AND b.is_deleted=0
-        WHERE s.session_id=? AND s.is_deleted=0 AND json_valid(s.payload_json)
+        FROM ai_sessions s LEFT JOIN books b ON b.book_key=s.book_key
+        WHERE s.session_id=? AND s.is_deleted=0
+          AND (coalesce(s.book_key,'')='' OR b.is_deleted=0)
+          AND json_valid(s.payload_json)
+          AND coalesce(json_extract(s.payload_json,'$.isDeleted'),0)=0
           AND coalesce(s.book_key,'')=coalesce(json_extract(s.payload_json,'$.bookKey'),'')
         """, [target]).firstOrNull;
     if (row == null) throw AiFailure('tool_data_unavailable');

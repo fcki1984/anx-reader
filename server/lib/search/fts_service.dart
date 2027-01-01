@@ -19,6 +19,7 @@ import '../storage/pdf_corrections.dart';
 import 'index_task.dart';
 import 'pdf_coverage.dart';
 import 'semantic_index.dart';
+import 'search_read.dart';
 
 part 'passage_search.dart';
 
@@ -187,6 +188,39 @@ class FtsSearchService {
       _classifyLegacyBoundaries(db.db);
       db.setMeta('fts_metadata_version', '2');
     }
+    // Queue only older incomplete ebook editions for the next requested
+    // rebuild. Their readable rows stay searchable until then.
+    if (db.getMeta('fts_epub_sections') != '1') {
+      db.db.execute("""
+        DELETE FROM fts_boundaries WHERE book_key IN (
+          SELECT book_key FROM fts_extraction_errors WHERE reason='epubLimit'
+        )
+      """);
+      db.setMeta('fts_epub_sections', '1');
+    }
+    if (db.getMeta('fts_full_headings').isEmpty) {
+      // Old EPUB/Kindle labels stopped at 256 UTF-16 units. The FB2
+      // streaming worker counted code points. Keep rows usable until the
+      // next manual or scheduled build, as for other legacy boundaries.
+      final pending = <String>{};
+      for (final row in db.db.select('''
+        SELECT DISTINCT p.book_key,p.chapter_raw FROM fts_sources x
+          JOIN fts_passages p ON p.rowid BETWEEN x.first_row AND x.last_row
+            AND p.entity_type='passage' AND p.book_key=x.id
+        WHERE x.kind='passage' AND x.format IN ('epub','mobi','azw3','fb2','fb2.zip')
+          AND length(p.chapter_raw) BETWEEN 128 AND 256
+          AND NOT EXISTS (SELECT 1 FROM fts_chapter_starts c
+              WHERE c.book_key=p.book_key AND c.section_index=p.section_index)
+      ''')) {
+        final title = row['chapter_raw'] as String;
+        if (title.length == 256 || title.runes.length == 256)
+          pending.add(row['book_key']);
+      }
+      for (final book in pending) {
+        db.db.execute('DELETE FROM fts_boundaries WHERE book_key=?', [book]);
+      }
+      db.setMeta('fts_full_headings', '1');
+    }
   }
 
   late final semantics =
@@ -199,7 +233,11 @@ class FtsSearchService {
     return _semanticHits(results);
   }
 
-  List<SearchHit> _semanticHits(List<SemanticHit> results) {
+  List<SearchHit> _semanticHits(List<SemanticHit> results) =>
+      _resolveSemanticHits(db.db, results);
+
+  static List<SearchHit> _resolveSemanticHits(
+      Database connection, List<SemanticHit> results) {
     final hits = <SearchHit>[];
     final pdfBooks = <String, Row>{};
     for (final h in results) {
@@ -209,7 +247,7 @@ class FtsSearchService {
       }
       // A vector's ordinal counts chunks, not pages. Blank pages and pages
       // split into several chunks retain their original physical numbering.
-      final source = pdfBooks[h.book] ?? db.db.select('''
+      final source = pdfBooks[h.book] ?? connection.select('''
         SELECT p.section_total,s.revision FROM fts_current s
         JOIN fts_passages p ON p.rowid=s.first_row
         WHERE s.book_key=? AND s.file_sha256=? AND p.book_key=s.book_key
@@ -337,7 +375,7 @@ class FtsSearchService {
         title: source['title'],
         format: source['format'],
         pdfRevision: source['revision'],
-        chapter: row['chapter_raw'],
+        chapter: _chapter(db.db, key, row),
         locator: row['locator'],
         sectionIndex: row['section_index'],
         sectionTotal: row['section_total'],
@@ -502,7 +540,7 @@ class FtsSearchService {
         pdfRevision: source['revision'],
         format: source['format'],
         title: source['title'],
-        chapter: row['chapter_raw'],
+        chapter: _chapter(db.db, key, row),
         locator: row['locator'],
         preview: text,
         snippetPre: '',
@@ -658,58 +696,48 @@ class FtsSearchService {
     if (model != null && semantics.selected?.key != model)
       throw StateError('Local model unavailable');
     final snapshot = _editions(book);
-    final words = await page(db.dbPath,
+    SemanticPage? ranked;
+    bool Function()? stillCurrent;
+    if (model != null) {
+      final selected = semantics.selected!;
+      stillCurrent = semantics.watchEditions(book);
+      if (semantics
+          .bookStates(selected, book)
+          .values
+          .any((s) => s.state == 'current')) {
+        ranked = await semantics.searchPage(query, model,
+            book: book, abort: abort, metadataOnly: true);
+      }
+    }
+    final result = await page(db.dbPath,
         query: query,
         scope: 'passages',
         bookKey: book,
         exact: exact,
         relaxed: !exact,
-        offset: model == null ? offset : 0,
-        limit: model == null ? limit : null);
-    var result = words;
-    Map<String, int>? semanticCounts;
-    if (model != null) {
-      // A user may narrow an authorized library search to a book that
-      // doesn't have vectors yet. Retain the keyword evidence in this case.
-      final selected = semantics.selected;
-      if (selected == null || selected.key != model)
-        throw const SemanticUnavailable('模型已切换，请重新检索。');
-      final vectors = semantics.bookStates(selected, book);
-      if (vectors.values.any((s) => s.state == 'current')) {
-        final ranked = await semantics.searchPage(query, model,
-            book: book, abort: abort, metadataOnly: true);
-        semanticCounts = ranked.byBook;
-        final merged = fusePassages(words.hits, _semanticHits(ranked.hits));
-        final counts = <String, int>{};
-        for (final hit in merged) {
-          counts[hit.bookKey] = (counts[hit.bookKey] ?? 0) + 1;
-        }
-        final window = merged.skip(offset).take(limit).toList();
-        final wanted = {
-          for (final h in window)
-            if (h.entityKey.startsWith('semantic:')) h.entityKey
-        };
-        final full = semantics.hydrate([
-          for (final h in ranked.hits)
-            if (wanted.contains('semantic:${h.id}:${h.n}')) h
-        ]);
-        final restored = {for (final h in _semanticHits(full)) h.entityKey: h};
-        if (restored.length != wanted.length)
-          throw const SemanticUnavailable('语义索引已更新，请重试。');
-        result = PassagePage(
-            [for (final hit in window) restored[hit.entityKey] ?? hit],
-            merged.length,
-            offset,
-            counts,
-            ranking: _Ranking.of(merged.map((hit) => hit.entityKey)));
-      } else {
-        result = PassagePage(words.hits.skip(offset).take(limit).toList(),
-            words.total, offset, words.byBook,
-            ranking: words.ranking);
-      }
-    }
-    if (jsonEncode(snapshot) != jsonEncode(_editions(book))) {
+        offset: offset,
+        limit: limit,
+        abort: abort,
+        semantic: ranked?.hits);
+    if (jsonEncode(snapshot) != jsonEncode(_editions(book)) ||
+        stillCurrent?.call() == false) {
       throw const SemanticUnavailable('书库或正文索引已更新，请重试。');
+    }
+    if (ranked != null) {
+      final wanted = {
+        for (final h in result.hits)
+          if (h.entityKey.startsWith('semantic:')) h.entityKey
+      };
+      final full = semantics.hydrate([
+        for (final h in ranked.hits)
+          if (wanted.contains('semantic:${h.id}:${h.n}')) h
+      ]);
+      final restored = {for (final h in _semanticHits(full)) h.entityKey: h};
+      if (restored.length != wanted.length)
+        throw const SemanticUnavailable('语义索引已更新，请重试。');
+      for (final (i, h) in result.hits.indexed) {
+        result.hits[i] = restored[h.entityKey] ?? h;
+      }
     }
     final books =
         (catalog(book: book, includeSemantic: model != null)['books'] as List)
@@ -733,8 +761,8 @@ class FtsSearchService {
           if (b.containsKey(k)) k: b[k],
         if (snapshot[key]?[2] != null) 'pdfRevision': snapshot[key]![2],
         if (model != null) 'semantic': b['semantic'],
-        if (model != null) 'semanticHits': semanticCounts?[key] ?? 0,
-        'keywordHits': words.byBook[key] ?? 0,
+        if (model != null) 'semanticHits': ranked?.byBook[key] ?? 0,
+        'keywordHits': (result.keywordCounts ?? result.byBook)[key] ?? 0,
         'hits': result.byBook[key] ?? 0,
       });
     }
@@ -789,49 +817,63 @@ class FtsSearchService {
   /// Fuse by rank, without comparing incompatible BM25 and cosine scores.
   static List<SearchHit> fusePassages(
       List<SearchHit> words, List<SearchHit> ranked) {
-    final scores = <String, double>{}, hits = <String, SearchHit>{};
-    void add(SearchHit hit, int rank) {
-      scores[hit.entityKey] = (scores[hit.entityKey] ?? 0) + 1 / (60 + rank);
-      hits.putIfAbsent(hit.entityKey, () => hit);
-    }
+    final order = _fusedOrder(
+        words.length, (i) => words[i].entityKey, (i) => words[i], ranked);
+    return [
+      for (final i in order)
+        i < words.length ? words[i] : ranked[i - words.length]
+    ];
+  }
 
-    for (final (i, word) in words.indexed) {
-      add(word, i);
-    }
-    final candidates = <String, List<SearchHit>>{};
-    final shared = <String, SearchHit>{};
-    final repeated = <String>{};
-    for (final w in words) {
-      (candidates['${w.bookKey}:${w.locator}'] ??= []).add(w);
-    }
-    for (final h in ranked) {
-      final source = h.sourceKey;
-      final direct = source == null ? null : hits[source];
-      final same = source != null
-          ? [if (direct != null && _overlaps(direct, h)) direct]
-          : (candidates['${h.bookKey}:${h.locator}'] ?? const <SearchHit>[])
-              .where((w) => _overlaps(w, h))
-              .take(2)
-              .toList();
-      if (same.length != 1) continue;
-      if (shared.containsKey(same.single.entityKey))
-        repeated.add(same.single.entityKey);
-      shared[same.single.entityKey] = h;
-    }
-    final matches = {
-      for (final e in shared.entries)
-        if (!repeated.contains(e.key)) e.value.entityKey: hits[e.key]!
-    };
+  // An ordinal points into either keyword references or vector metadata.
+  // Never retain full keyword bodies just to compute a rank or a tie break.
+  static List<int> _fusedOrder(int size, String Function(int) key,
+      SearchHit Function(int) read, List<SearchHit> ranked) {
+    final sources = <String, List<int>>{};
+    final locations = <String, List<int>>{};
     for (final (i, h) in ranked.indexed) {
-      add(matches[h.entityKey] ?? h, i);
+      if (h.sourceKey != null) {
+        (sources[h.sourceKey!] ??= []).add(i);
+      } else if (h.snippetPost.isNotEmpty) {
+        (locations['${h.bookKey}:${h.locator}'] ??= []).add(i);
+      }
     }
-    final ids = hits.keys.toList();
-    final order = {for (final (i, id) in ids.indexed) id: i};
-    ids.sort((a, b) {
-      final c = scores[b]!.compareTo(scores[a]!);
-      return c == 0 ? order[a]!.compareTo(order[b]!) : c;
-    });
-    return [for (final key in ids) hits[key]!];
+    // A pair merges only if neither side has another matching candidate.
+    final match = List<int>.filled(ranked.length, -1);
+    for (var i = 0; i < size; i++) {
+      final direct = sources[key(i)];
+      if (direct == null && locations.isEmpty) continue;
+      final word = read(i);
+      void check(List<int>? candidates) {
+        if (candidates == null) return;
+        for (final j in candidates) {
+          if (_overlaps(word, ranked[j])) match[j] = match[j] == -1 ? i : -2;
+        }
+      }
+
+      check(direct);
+      if (locations.isNotEmpty)
+        check(locations['${word.bookKey}:${word.locator}']);
+    }
+    final shared = <int, int>{};
+    for (final (j, i) in match.indexed) {
+      if (i >= 0) shared[i] = shared.containsKey(i) ? -1 : j;
+    }
+    final scores = Float64List(size + ranked.length);
+    for (var i = 0; i < size; i++) scores[i] = 1 / (60 + i);
+    for (var j = 0; j < ranked.length; j++) scores[size + j] = 1 / (60 + j);
+    for (final e in shared.entries) {
+      if (e.value < 0) continue;
+      scores[e.key] += scores[size + e.value];
+      scores[size + e.value] = 0;
+    }
+    return [
+      for (var i = 0; i < scores.length; i++)
+        if (scores[i] > 0) i
+    ]..sort((a, b) {
+        final c = scores[b].compareTo(scores[a]);
+        return c == 0 ? a.compareTo(b) : c;
+      });
   }
 
   static bool _overlaps(SearchHit word, SearchHit hit) {
@@ -1346,6 +1388,7 @@ class FtsSearchService {
     int? first, last;
     var count = 0;
     final continuations = <int>[];
+    final chapterStarts = <int, int>{};
     try {
       await for (final message in inbox) {
         final batch = message as _PassageBatch;
@@ -1360,11 +1403,18 @@ class FtsSearchService {
               _remove('passage', bookKey);
               count = 0;
               first = last = null;
+              chapterStarts.clear();
             }
             final stmt = db.db.prepare(_insert);
             try {
               for (final passage in batch.rows) {
                 if (passage.removeLast() == true) continuations.add(count);
+                final chapter = passage[0] as String;
+                final section = passage[3] as int;
+                final long = chapter.length > 256;
+                if (long && chapterStarts.containsKey(section)) {
+                  passage[0] = chapterPreview(chapter);
+                }
                 stmt.execute([
                   'passage',
                   '$bookKey#${count++}',
@@ -1374,6 +1424,7 @@ class FtsSearchService {
                 ]);
                 last = db.db.lastInsertRowId;
                 first ??= last;
+                if (long) chapterStarts[section] ??= last!;
               }
             } finally {
               stmt.dispose();
@@ -1403,6 +1454,10 @@ class FtsSearchService {
               db.db.execute(
                   'INSERT OR REPLACE INTO fts_boundaries VALUES (?,?)',
                   [bookKey, jsonEncode(continuations)]);
+              for (final entry in chapterStarts.entries) {
+                db.db.execute('INSERT INTO fts_chapter_starts VALUES(?,?,?)',
+                    [bookKey, entry.key, entry.value]);
+              }
               if (batch.failure case final reason?) {
                 db.db.execute(
                     'INSERT INTO fts_extraction_errors(book_key,reason) VALUES(?,?)',
@@ -1687,8 +1742,18 @@ class FtsSearchService {
         'kindle' => '无法转换 Kindle 原件，请检查文件是否有保护、损坏或超过转换工具的资源容量。',
         'format' => '无法解析原件，请检查文件是否完整、格式是否正确。',
         'pdf' => '无法提取 PDF 页文字，请检查原件、保护限制和服务器的 PDF 工具。',
+        String s when s.startsWith('epubSections:') => _epubReason(s),
         _ => '无法读取原件，请检查文件和权限后重试。'
       };
+
+  static String _epubReason(String code) {
+    final parts = code.split(':');
+    return [
+      if (parts[1].isNotEmpty) '原书正文第 ${parts[1]} 节缺失或无法解析，未收录。',
+      if (parts.length > 2 && parts[2].isNotEmpty)
+        '原书正文第 ${parts[2]} 节超出单节安全解压容量，未收录。',
+    ].join();
+  }
 
   Map<String, dynamic> pdfGaps(int offset) {
     const limit = 5;
@@ -1931,23 +1996,23 @@ class FtsSearchService {
           bool exact = false,
           bool relaxed = false,
           required int offset,
-          required int? limit}) =>
-      Isolate.run(() {
-        final connection = sqlite3.open(path, mode: OpenMode.readOnly);
-        try {
-          connection.execute('BEGIN');
-          return _search(connection,
+          required int? limit,
+          Future<void>? abort,
+          List<SemanticHit>? semantic}) =>
+      searchRead(
+          path,
+          abort,
+          (connection) => _search(connection,
+              semantic: semantic == null
+                  ? null
+                  : _resolveSemanticHits(connection, semantic),
               query: query,
               scope: scope,
               bookKey: bookKey,
               exact: exact,
               relaxed: relaxed,
               offset: offset,
-              limit: limit);
-        } finally {
-          connection.dispose();
-        }
-      });
+              limit: limit));
 
   static String _preview(String raw, String query) {
     final snippet = extractSnippet(raw, query, radius: 700);
@@ -1962,8 +2027,9 @@ class FtsSearchService {
       bool relaxed = false,
       bool exact = false,
       required int? limit,
-      int offset = 0}) {
-    final results = _Results(offset, limit);
+      int offset = 0,
+      List<SearchHit>? semantic}) {
+    final results = _Results(offset, limit, mixed: semantic != null);
     if (query.trim().isEmpty) return results.page();
     if (exact && scope == 'passages') {
       _literal(db, results, query, bookKey);
@@ -1992,88 +2058,161 @@ class FtsSearchService {
     final useFts = expression.isNotEmpty;
     final score =
         useFts ? 'bm25(fts_passages,0,0,0,0,0,0,0,0,0,2.0,1.0)' : '0.0';
+    // Give FTS5 rowid bounds as well as a book predicate. A common term
+    // otherwise visits the whole library even when the caller names a book.
+    final bounds = useFts && scoped && scope == 'passages'
+        ? db.select(
+            'SELECT first_row,last_row FROM fts_current WHERE book_key=?',
+            [bookKey]).firstOrNull
+        : null;
     final stmt = db.prepare("""
-      SELECT p.entity_type,p.entity_key,p.book_key,p.body_raw,p.chapter_raw,p.locator,
-             p.section_index,p.section_total,b.title,b.format,bl.sha256,
-             CASE WHEN p.entity_type='book' THEN b.cover_sha256 END cover,
-             s.indexed_at_ms,s.revision,$score score
-      FROM fts_passages p JOIN books b ON p.book_key=b.book_key AND b.is_deleted=0
-        LEFT JOIN blobs bl ON b.file_sha256=bl.sha256
-        LEFT JOIN fts_current s ON p.entity_type='passage' AND s.book_key=p.book_key
-          AND p.rowid BETWEEN s.first_row AND s.last_row
+      SELECT p.rowid,p.entity_type,p.entity_key,p.book_key,p.section_index,p.section_total,
+             ${useFts ? '' : '$_detailFields,'}$score score
+      $_searchFrom
       WHERE ${useFts ? 'fts_passages MATCH ?' : "p.entity_type!='passage'"} AND $filter
         AND CASE WHEN p.entity_type='passage' THEN s.book_key IS NOT NULL
             ELSE NOT EXISTS (SELECT 1 FROM fts_dirty d WHERE d.kind=p.entity_type AND d.id=p.entity_key) END
         ${scoped ? 'AND p.book_key=?' : ''}
+        ${bounds == null ? '' : 'AND p.rowid BETWEEN ? AND ?'}
       ORDER BY score,p.rowid
     """);
+    final indexed = <String, int>{};
     final seen = <String>{};
+    final details = db.prepare("""
+      SELECT p.entity_type,p.entity_key,p.book_key,p.section_index,p.section_total,$_detailFields
+      $_searchFrom WHERE p.rowid=?
+    """);
+    SearchHit read(_Word word) => _keywordHit(
+        db, details.select([word.row]).single, query, word.score, word.bridge);
     try {
-      final rows =
-          stmt.selectCursor([if (useFts) expression, if (scoped) bookKey]);
-      while (rows.moveNext()) {
-        final r = rows.current;
-        final type = r['entity_type'] as String;
-        final id = r['entity_key'] as String;
-        final key = r['book_key'] as String;
-        final isPassage = type == 'passage';
-        if (isPassage) {
-          if (maxProgressRatio != null &&
-              r['section_index'] >
-                  (maxProgressRatio * (r['section_total'] as int)).ceil())
-            continue;
-          seen.add(id);
+      try {
+        final rows = stmt.selectCursor([
+          if (useFts) expression,
+          if (scoped) bookKey,
+          if (bounds != null) ...[bounds['first_row'], bounds['last_row']]
+        ]);
+        while (rows.moveNext()) {
+          final r = rows.current;
+          final type = r['entity_type'] as String;
+          final id = r['entity_key'] as String;
+          final key = r['book_key'] as String;
+          final isPassage = type == 'passage';
+          if (isPassage) {
+            if (maxProgressRatio != null &&
+                r['section_index'] >
+                    (maxProgressRatio * (r['section_total'] as int)).ceil())
+              continue;
+            if (seen.add(id)) indexed[key] = (indexed[key] ?? 0) + 1;
+          }
+          if (!useFts &&
+              !'${type == 'book' ? r['title'] : ''} ${r['chapter_raw']} ${r['body_raw']}'
+                  .toLowerCase()
+                  .contains(query.toLowerCase())) continue;
+          if (!results.include(key)) continue;
+          final word =
+              _Word(id, key, r['rowid'], (r['score'] as num).toDouble());
+          if (results.words != null) {
+            results.words!.add(word);
+          } else {
+            results.hits.add(useFts
+                ? read(word)
+                : _keywordHit(db, r, query, word.score, null));
+          }
         }
-        final body = r['body_raw'] as String;
-        final chapter = r['chapter_raw'] as String;
-        if (!useFts &&
-            !'${type == 'book' ? r['title'] : ''} $chapter $body'
-                .toLowerCase()
-                .contains(query.toLowerCase())) continue;
-        if (!results.include(key)) continue;
-        final snippet = extractSnippet(body.isEmpty ? chapter : body, query);
-        final where = isPassage && snippet.match.isNotEmpty
+      } finally {
+        stmt.dispose();
+      }
+      if ((scope == 'all' || scope == 'passages') &&
+          (!useFts || query.runes.length > 1)) {
+        _literal(db, results, query, bookKey,
+            exclude: seen,
+            indexed: indexed,
+            maxProgressRatio: maxProgressRatio,
+            relaxedExpression: relaxed ? expression : null);
+      }
+      if (semantic != null) {
+        final words = results.words!;
+        final n = words.length;
+        final order =
+            _fusedOrder(n, (i) => words[i].id, (i) => read(words[i]), semantic);
+        final merged = _Results(offset, limit);
+        for (final i in order) {
+          if (!merged.include(i < n ? words[i].book : semantic[i - n].bookKey))
+            continue;
+          merged.hits.add(i < n ? read(words[i]) : semantic[i - n]);
+        }
+        return PassagePage(merged.hits, merged.total, offset, merged.counts,
+            keywordCounts: results.counts,
+            ranking: _Ranking.of(order
+                .map((i) => i < n ? words[i].id : semantic[i - n].entityKey)));
+      }
+      // BM25 uses the whole FTS table even for a single-book query. Changes
+      // elsewhere can reorder the same hits without changing their counts.
+      // The insertion-ordered set also contains the appended boundary matches.
+      return results.page(ranking: relaxed ? _Ranking.of(seen) : null);
+    } finally {
+      details.dispose();
+    }
+  }
+
+  static const _detailFields = """
+    p.body_raw,p.chapter_raw,p.locator,b.title,b.format,bl.sha256,
+    CASE WHEN p.entity_type='book' THEN b.cover_sha256 END cover,
+    s.indexed_at_ms,s.revision
+  """;
+  static const _searchFrom = """
+    FROM fts_passages p JOIN books b ON p.book_key=b.book_key AND b.is_deleted=0
+      LEFT JOIN blobs bl ON b.file_sha256=bl.sha256
+      LEFT JOIN fts_current s ON p.entity_type='passage' AND s.book_key=p.book_key
+        AND p.rowid BETWEEN s.first_row AND s.last_row
+  """;
+
+  static SearchHit _keywordHit(
+      Database db, Row r, String query, double score, _Bridge? bridge) {
+    final type = r['entity_type'] as String;
+    final key = r['book_key'] as String;
+    final id = r['entity_key'] as String;
+    final isPassage = type == 'passage';
+    final chapter = r['chapter_raw'] as String;
+    final body =
+        bridge == null ? r['body_raw'] as String : bridge.preview(db, key);
+    final snippet = bridge == null
+        ? extractSnippet(body.isEmpty ? chapter : body, query)
+        : (
+            pre: bridge.pre,
+            match: body.substring(bridge.start, bridge.end),
+            post: bridge.post
+          );
+    final where = bridge != null
+        ? (bridge.start, bridge.end)
+        : isPassage && snippet.match.isNotEmpty
             ? _Phrase(snippet.match).matches(body).firstOrNull
             : null;
-        final start = where?.$1 ?? 0;
-        results.hits.add(SearchHit(
-            entityType: type,
-            entityKey: id,
-            bookKey: key,
-            title: r['title'],
-            chapter: chapter,
-            locator: r['locator'],
-            fileSha256: r['sha256'],
-            pdfRevision: r['revision'],
-            coverSha256: r['cover'],
-            format: r['format'],
-            anchor: isPassage
-                ? _anchor(
-                    id, start, (where?.$2 ?? 0) - start, r['indexed_at_ms'])
-                : null,
-            matchOffset: where?.$1,
-            preview:
-                isPassage || body.length <= 1600 ? body : _preview(body, query),
-            snippetPre: snippet.pre,
-            snippetMatch: snippet.match,
-            snippetPost: snippet.post,
-            sectionIndex: r['section_index'],
-            sectionTotal: r['section_total'],
-            rank: (r['score'] as num).toDouble()));
-      }
-    } finally {
-      stmt.dispose();
-    }
-    if ((scope == 'all' || scope == 'passages') &&
-        (!useFts || query.runes.length > 1)) {
-      _literal(db, results, query, bookKey,
-          exclude: seen,
-          maxProgressRatio: maxProgressRatio,
-          relaxedExpression: relaxed ? expression : null);
-    }
-    // BM25 uses the whole FTS table even for a single-book query. Changes
-    // elsewhere can reorder the same hits without changing their counts.
-    // The insertion-ordered set also contains the appended boundary matches.
-    return results.page(ranking: relaxed ? _Ranking.of(seen) : null);
+    final start = where?.$1 ?? 0;
+    return SearchHit(
+        entityType: type,
+        entityKey: id,
+        bookKey: key,
+        title: r['title'],
+        chapter: isPassage ? _chapter(db, key, r) : chapter,
+        locator: r['locator'],
+        fileSha256: r['sha256'],
+        pdfRevision: r['revision'],
+        coverSha256: r['cover'],
+        format: bridge == null
+            ? r['format']
+            : (r['format'] as String).toLowerCase(),
+        anchor: isPassage
+            ? _anchor(id, start, (where?.$2 ?? 0) - start, r['indexed_at_ms'])
+            : null,
+        matchOffset: where?.$1,
+        preview:
+            isPassage || body.length <= 1600 ? body : _preview(body, query),
+        snippetPre: snippet.pre,
+        snippetMatch: snippet.match,
+        snippetPost: snippet.post,
+        sectionIndex: r['section_index'],
+        sectionTotal: r['section_total'],
+        rank: score);
   }
 }

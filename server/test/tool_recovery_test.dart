@@ -153,6 +153,9 @@ void main() {
           : history.single['content'];
       expect(content, startsWith('question'));
       expect(content, contains('仅作参考'));
+      expect(content, contains('读者随后主动选择'));
+      expect(content, contains('"status":"success"'));
+      expect(content, contains('只根据本次结果'));
       expect(content, contains('fresh evidence'));
       expect(
           content,
@@ -621,6 +624,11 @@ void main() {
     expect(summary['tools'], isNull);
     expect(jsonEncode(summary['input']), contains('fresh evidence'));
     expect(jsonEncode(summary['input']), contains('search_429'));
+    final message = summary['input'].last['content'] as String;
+    final entries = jsonDecode(message.split('\n').last) as List;
+    expect(entries.map((r) => r['status']), ['failed', 'success']);
+    expect(entries.first['result']['code'], 'search_429');
+    expect(entries.last['result']['results'].single['title'], 'fresh evidence');
   });
 
   test(

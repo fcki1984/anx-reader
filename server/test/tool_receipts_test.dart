@@ -151,7 +151,6 @@ void main() {
     expect(view['messages'].last['content'], 'answer');
     expect(jsonEncode(ConversationCodec.prompt(view)), isNot(contains('第一节')));
     expect(ConversationCodec.searchableText(saved), ['question', 'answer']);
-    expect(incompleteToolAnswer([progress, receipt]), contains('成功 1 项'));
     saved['_webMeta'].last['toolSteps'].first['arguments'] = 'PRIVATE';
     final cloned = ConversationCodec.clone(saved, 1, 'copy', 1, 200);
     expect(jsonEncode(cloned), isNot(contains('PRIVATE')));
@@ -285,7 +284,7 @@ void main() {
   });
 
   test(
-      'legacy server failure summaries allow retry without mislabeling real answers',
+      'saved interruption metadata, never the wording, controls reply status',
       () {
     final steps = [
       toolReceipt('search_notes', 'failed', {'code': 'tool_failed'})
@@ -311,54 +310,42 @@ void main() {
           isDeleted: false,
           deleteHlc: stamp,
         )).toApiJson();
-    expect(thought(summary)['interruption'], 'interrupted');
+    expect(thought(summary)['interruption'], isNull);
     expect(thought('$summary\n实际查到的内容')['interruption'], isNull);
-    final saved = ConversationCodec.append(
-        null,
-        {
-          ...request,
-          '_toolSteps': steps,
-          'messages': [
-            (request['messages'] as List).first,
-            {'id': 'a', 'role': 'assistant', 'content': summary},
-          ]
-        },
-        0);
-    final after = ConversationCodec.web(saved, 1);
-    expect(after['messages'].last['interruption'], 'interrupted');
-    expect(after['messages'].last['content'], summary);
-    expect(ConversationCodec.questionForRetry(after, 'a'), 0);
-    expect(isLegacyToolFailure(summary, []), isFalse);
-    expect(isLegacyToolFailure(summary, [receipt]), isFalse);
-    expect(
-        isLegacyToolFailure(
-            '模型没有返回回复正文。请求的对象超出本轮授权范围，本批均未执行。\n已完成 0 项，失败 0 项，跳过 1 项。', [
-          toolReceipt('read_chapter', 'skipped', {'code': 'tool_scope'})
-        ]),
-        isTrue);
-  });
-
-  test(
-      'legacy search fallback needs the matching failed search and no new answer',
-      () {
-    const failure = '本次没查到可核实的最新消息。搜索服务暂时不可用，请稍后重试。';
-    final search = toolReceipt('search_web', 'failed', {'code': 'search_5xx'});
-    expect(isLegacyToolFailure(failure, [search]), isTrue);
-    expect(isLegacyToolFailure('$failure\n752+159 = 911', [search, receipt]),
-        isTrue);
-    expect(isLegacyToolFailure('$failure\n这里有新内容。', [search]), isFalse);
-    expect(
-        isLegacyToolFailure(failure, [
-          toolReceipt('search_web', 'success', {'results': []})
-        ]),
-        isFalse);
-    expect(
-        isLegacyToolFailure(failure, [
-          toolReceipt('search_web', 'failed', {'code': 'search_401'})
-        ]),
-        isFalse);
-    expect(isLegacyToolFailure(failure, [assistantProgress('先核实。')!, search]),
-        isFalse);
+    const search = '本次没查到可核实的最新消息。搜索服务暂时不可用，请稍后重试。';
+    for (final (text, receipts) in [
+      (summary, steps),
+      (search, [toolReceipt('search_web', 'failed', {'code': 'search_5xx'})]),
+      ('$search\n752+159 = 911', [
+        toolReceipt('search_web', 'failed', {'code': 'search_5xx'}),
+        receipt,
+      ]),
+    ]) {
+      for (final state in [null, 'interrupted', 'stopped']) {
+        final saved = ConversationCodec.append(
+            null,
+            {
+              ...request,
+              '_toolSteps': receipts,
+              'messages': [
+                (request['messages'] as List).first,
+                {
+                  'id': 'a',
+                  'role': 'assistant',
+                  'content': text,
+                  if (state != null) 'interruption': state,
+                },
+              ]
+            },
+            0);
+        final after = ConversationCodec.web(saved, 1);
+        final answer = after['messages'].last;
+        expect(answer['interruption'], state);
+        expect(answer['content'], text);
+        expect(answer['toolSteps'], receipts);
+        expect(ConversationCodec.questionForRetry(after, 'a'), 0);
+      }
+    }
   });
 
   group('durable tool checkpoints', () {

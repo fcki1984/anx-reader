@@ -5,7 +5,8 @@ part of 'ai_routes.dart';
 extension _ReplyAssistance on AiAndServicesRoutes {
   Future<String> _askAssistance(
       Document options, TurnAssistance pair, bool title,
-      {bool Function()? allowed}) async {
+      {bool Function()? allowed, bool fullTurn = false}) async {
+    if (!fullTurn) pair = pair.legacy(title);
     Document? resolve() {
       if (title) return configStore.forScene('title');
       final followUp = options['followUp'] as String;
@@ -32,7 +33,7 @@ extension _ReplyAssistance on AiAndServicesRoutes {
             allowed != null &&
             (options['followUpEffort'] ?? 'auto') !=
                 (provider['effort'] ?? 'auto')) {
-      throw const FormatException('The selected model changed');
+      throw const ServicesChanged();
     }
     final result = await _completeOnce(
       provider: provider,
@@ -40,6 +41,7 @@ extension _ReplyAssistance on AiAndServicesRoutes {
           title ? TurnAssistance.titlePrompt : TurnAssistance.suggestionsPrompt,
       timeout: const Duration(seconds: 30),
       allowed: allowed,
+      excerpt: pair.excerpt,
       messages: [
         {'role': 'user', 'content': pair.input}
       ],
@@ -89,6 +91,8 @@ class _AutomaticAssistance {
     followUp =
         !inline && options['followUp'] is String && _permitted('followUp');
     title = options['expectedTitleModel'] is String && _permitted('title');
+    fullTitle = title && _permitted('title', full: true);
+    fullFollowUp = followUp && _permitted('followUp', full: true);
   }
 
   final AiAndServicesRoutes owner;
@@ -96,7 +100,7 @@ class _AutomaticAssistance {
   final Document options;
   final bool Function() authorized;
   final String deviceName;
-  late final bool inline, followUp, title;
+  late final bool inline, followUp, title, fullTitle, fullFollowUp;
   final Document result = {};
 
   bool _titlePermitted(Map settings) {
@@ -136,7 +140,7 @@ class _AutomaticAssistance {
     return matches.length == 1 && matches.single['id'] == scene['id'];
   }
 
-  bool _permitted(String kind) {
+  bool _permitted(String kind, {bool full = false}) {
     try {
       if (!authorized()) return false;
       final rows = owner.db.db.select('''
@@ -150,6 +154,12 @@ class _AutomaticAssistance {
           !state.containsKey('turn-assistance-v1')) return false;
       final settings = jsonDecode(state['turn-assistance-v1']);
       if (settings is! Map) return false;
+      // The submitted page and the current cloud grant must agree. Old
+      // clients can replace this whole object while an answer is running.
+      final field = '${kind}FullTurn';
+      if (full && (settings[field] != true || options[field] != true)) {
+        return false;
+      }
       if (kind == 'title') {
         return !state.containsKey('ai-scene-off-v1.title') &&
             _titlePermitted(settings);
@@ -184,6 +194,7 @@ class _AutomaticAssistance {
     if (!inline || !_permitted('inline')) return;
     if (items.isEmpty) {
       result['unavailable'] = ['followUp'];
+      result['reasons'] = {'followUp': 'inline_missing'};
     } else {
       result['suggestions'] = items;
     }
@@ -213,13 +224,18 @@ class _AutomaticAssistance {
     if (owner.db.db.updatedRows != 1) throw const ConversationConflict();
   }
 
-  Future<void> _record(String kind, {List<String>? suggestions}) async {
+  Future<void> _record(String kind,
+      {List<String>? suggestions, Object? error}) async {
     final changed = await owner.db.writeTxn(() {
       if (!_current(kind)) return false;
       if (suggestions != null) {
         result['suggestions'] = suggestions;
       } else {
         (result['unavailable'] ??= <String>[]).add(kind);
+        if (error != null) {
+          (result['reasons'] ??= <String, String>{})[kind] =
+              TurnAssistance.failureCode(error);
+        }
       }
       _save();
       return true;
@@ -282,16 +298,20 @@ class _AutomaticAssistance {
       final naming = kind == 'title';
       try {
         if (pair == null || !_current(kind)) return;
+        final full =
+            (naming ? fullTitle : fullFollowUp) && _permitted(kind, full: true);
         final response = await owner._askAssistance(options, pair, naming,
-            allowed: () => _current(kind));
+            fullTurn: full,
+            allowed: () =>
+                _current(kind) && (!full || _permitted(kind, full: true)));
         if (naming) {
           await _applyTitle(response, initialTitle);
         } else {
           await _record(kind,
               suggestions: TurnAssistance.suggestions(response));
         }
-      } on Object {
-        await _record(kind);
+      } catch (error) {
+        await _record(kind, error: error);
       }
     }
 

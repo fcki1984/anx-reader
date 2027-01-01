@@ -48,7 +48,11 @@ Map fixtureRelation(String text, bool correction, List memories) {
   final i = memories.indexOf(text);
   if (i >= 0) return {'relation': 'same', 'memory': i};
   if (correction && memories.isNotEmpty) {
-    return {'relation': 'replace', 'memory': 0};
+    return {
+      'relation': 'replace',
+      'memory': 0,
+      'replace_quote': memories.first
+    };
   }
   return {'relation': 'new'};
 }

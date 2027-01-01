@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:isolate';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_cloud_server/search/fts_service.dart';
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/search/search_read.dart';
 import 'package:archive/archive.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -49,6 +52,54 @@ void main() {
     expect(r.statusCode, code, reason: body);
     return jsonDecode(body) as Map;
   }
+
+  test(
+      'a cancelled sqlite step closes its snapshot without affecting concurrent reads',
+      () async {
+    await _cancelDuringRead(app.db.dbPath);
+    expect(app.db.db.select('PRAGMA wal_checkpoint(TRUNCATE)').single[0], 0);
+  });
+
+  test(
+      'only the original device cancels an active search, and settled ids are reusable',
+      () async {
+    final other =
+        await app.auth.issueDeviceToken(deviceName: 'other', platform: 'web');
+    final task = {'x-anx-search-id': 'a' * 32, ...headers};
+    final uri = Uri.parse('http://localhost/api/search');
+    Future<Response> cancel({bool foreign = false}) async =>
+        handler(Request('POST', Uri.parse('$uri/cancel'), headers: {
+          ...task,
+          if (foreign) 'authorization': 'Bearer ${other.token}'
+        }));
+    for (final foreign in [true, false]) {
+      final body = StreamController<List<int>>();
+      final started = Completer<void>();
+      body.onListen = started.complete;
+      final query =
+          handler(Request('POST', uri, headers: task, body: body.stream));
+      await started.future;
+      final duplicate =
+          await handler(Request('POST', uri, headers: task, body: '{}'));
+      expect(duplicate.statusCode, 409);
+      expect((await cancel(foreign: foreign)).statusCode, 200);
+      body.add(utf8.encode('{"q":"灯塔","scope":"passages"}'));
+      await body.close();
+      final response = await query;
+      expect(response.statusCode, foreign ? 200 : 409);
+      final reply = jsonDecode(await response.readAsString());
+      if (foreign) {
+        expect(reply['total'], 0);
+      } else {
+        expect(reply['error'], 'search_cancelled');
+        expect(reply.containsKey('total'), isFalse);
+      }
+    }
+    await cancel();
+    final retry =
+        await handler(Request('POST', uri, headers: task, body: '{"q":"灯塔"}'));
+    expect(retry.statusCode, 200);
+  });
 
   test(
       'crosses real paragraphs and many forced splits, keeps original UTF16 offsets',
@@ -451,4 +502,31 @@ void main() {
       expect(ids.toSet(), hasLength(reference.length));
     }
   });
+}
+
+Future<void> _cancelDuringRead(String path) async {
+  final start = ReceivePort();
+  final ready = start.sendPort;
+  final abort = Completer<void>();
+  final query = searchRead(path, abort.future, (db) {
+    ready.send(true);
+    return db.select("""
+        WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<50000000)
+        SELECT sum(i) FROM seq
+      """).single[0];
+  });
+  final stopped = expectLater(query, throwsA(isA<SearchCancelled>()));
+  await start.first;
+  start.close();
+  final other = Completer<void>();
+  expect(
+      await searchRead(
+          path, other.future, (db) => db.select('SELECT 37').single[0]),
+      37);
+  other.complete();
+  abort.complete();
+  await stopped;
+
+  expect(await searchRead(path, null, (db) => db.select('SELECT 42').single[0]),
+      42);
 }

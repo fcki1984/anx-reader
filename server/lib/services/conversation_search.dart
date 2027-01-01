@@ -9,9 +9,52 @@ Iterable<Document> conversationHits(Document row, String query,
     {String? title, int revision = 0}) sync* {
   final needle = query.trim();
   if (needle.isEmpty) return;
-  final parents = <int>[];
-  final turns = <int>[];
-  final siblings = <int, int>{};
+  final matches = _matcher(needle);
+  final Document view;
+  try {
+    view = ConversationCodec.web(row, revision);
+  } on Object {
+    // An unreadable legacy payload must not abort searches of the other
+    // sessions. Only its separately stored public title is still trustworthy.
+    if (title != null) yield* matches(title, {});
+    return;
+  }
+  yield* matches(title ?? view['customTitle'] ?? view['title'] ?? '', {});
+  for (final tag in (view['customTags'] ?? view['generatedTags'] ?? const [])
+      .whereType<String>()) {
+    yield* matches(tag, {});
+  }
+  if (_canLocate(view)) yield* _positions(view, matches);
+}
+
+/// Model lookups must be able to tell "no matches" from a damaged transcript.
+/// Validate before emitting *any* positions, including on paginated reads.
+Iterable<Document> chatMessagePositions(Document view, String? query) sync* {
+  if (!_canLocate(view)) throw const ConversationConflict();
+  yield* _positions(view, query == null ? null : _matcher(query));
+}
+
+bool _canLocate(Document view) {
+  final ids = <String>{};
+  for (final (i, message) in (view['messages'] as List).indexed) {
+    final parent = message['parent'] ?? i - 1;
+    final id = message['id'];
+    if (parent is! int ||
+        parent < -1 ||
+        parent >= i ||
+        id is! String ||
+        id.isEmpty ||
+        id != id.trim() ||
+        !ids.add(id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+typedef _Matches = Iterable<Document> Function(String, Document);
+
+_Matches _matcher(String needle) {
   final literal =
       RegExp(RegExp.escape(needle), caseSensitive: false, unicode: true);
   final words = RegExp(r'[\p{L}\p{M}\p{N}_]+', unicode: true)
@@ -49,24 +92,16 @@ Iterable<Document> conversationHits(Document row, String query,
     }
   }
 
-  final Document view;
-  try {
-    view = ConversationCodec.web(row, revision);
-  } on Object {
-    // An unreadable legacy payload must not abort searches of the other
-    // sessions. Only its separately stored public title is still trustworthy.
-    if (title != null) yield* matches(title, {});
-    return;
-  }
+  return matches;
+}
+
+Iterable<Document> _positions(Document view, _Matches? matches) sync* {
   final messages = (view['messages'] as List).cast<Document>();
-  yield* matches(title ?? view['customTitle'] ?? view['title'] ?? '', {});
-  for (final tag in (view['customTags'] ?? view['generatedTags'] ?? const [])
-      .whereType<String>()) {
-    yield* matches(tag, {});
-  }
+  final parents = <int>[];
+  final turns = <int>[];
+  final siblings = <int, int>{};
   for (final (i, message) in messages.indexed) {
     final parent = (message['parent'] ?? i - 1) as int;
-    if (parent >= i || parent < -1) return;
     final visible = parent >= 0 && messages[parent]['internal'] == true
         ? parents[parent]
         : parent;
@@ -76,13 +111,20 @@ Iterable<Document> conversationHits(Document row, String query,
     if (message['internal'] == true) continue;
     final version =
         siblings.update(visible, (count) => count + 1, ifAbsent: () => 1);
-    yield* matches(message['content'], {
+    final body = message['content'] as String;
+    if (body.isEmpty) continue;
+    final location = <String, dynamic>{
       'role': message['role'],
       'messageId': message['id'],
       if (!user) 'answerId': message['id'],
       if (turns[i] > 0) 'turn': turns[i],
       'version': version,
-    });
+    };
+    if (matches == null) {
+      yield {...location, 'body': body};
+    } else {
+      yield* matches(body, location);
+    }
   }
 }
 

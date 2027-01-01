@@ -79,6 +79,85 @@ void main() {
     return data;
   }
 
+  test('invalid parent omits the whole session and reports partial coverage',
+      () async {
+    insert('current', book: 'A');
+    insert('corrupt', book: 'A', change: {
+      'messageParents': {'1': 3}
+    });
+    insert('bad-view', book: 'A', change: {'_webMeta': 'unreadable'});
+    final lookup = tools().values.single;
+    for (final args in <Json>[
+      {'query': '问题'},
+      {},
+      {'query': '回答'},
+      {'query': '没有'}
+    ]) {
+      final result = await lookup.invoke(args);
+      expect(result['unreadableSessions'], 2);
+      expect(result['complete'], false);
+      final ids = (result['items'] as List).map((i) => i['sessionId']);
+      expect(ids, args['query'] == '没有' ? isEmpty : everyElement('current'));
+      expect(
+          result['total'],
+          args.isEmpty
+              ? 2
+              : args['query'] == '没有'
+                  ? 0
+                  : 1);
+    }
+  });
+
+  test('repeated message IDs cannot address one answer, skip the malformed row',
+      () async {
+    insert('current', book: 'A', change: {
+      '_webMeta': [
+        {'id': 'duplicate'},
+        {'id': 'duplicate'}
+      ]
+    });
+    final lookup = tools().values.single;
+    for (final args in <Json>[
+      {'sessionId': 'current', 'messageId': 'duplicate'},
+      {'query': 'current'}
+    ]) {
+      final result = await lookup.invoke(args);
+      expect(result['unreadableSessions'], 1);
+      expect(result['complete'], false);
+      expect(result['items'], isEmpty);
+    }
+  });
+
+  test(
+      'metadata and text lookups agree on live sessions without sharing grants',
+      () async {
+    insert('active', book: 'A', archived: true);
+    insert('free');
+    insert('trash', book: 'removed');
+    insert('orphan', book: 'missing');
+    insert('deleted', book: 'A', deleted: true);
+    insert('bad-id', book: 'A', change: {'id': 'active'});
+    insert('bad-book', book: 'A', change: {'bookKey': 'B'});
+    insert('old-trash', book: 'A', change: {'isDeleted': true});
+    for (final scope in [null, 'A', 'removed']) {
+      final metadata =
+          tools(book: scope, grants: {'search_chat_metadata'}).values.single;
+      final messages = tools(book: scope).values.single;
+      final titles = await metadata.invoke({'query': '只有标题'});
+      final answers = await messages.invoke({'query': '回答'});
+      final ids = (titles['items'] as List).map((item) => item['id']);
+      expect(
+          ids,
+          scope == null
+              ? ['free', 'active']
+              : scope == 'A'
+                  ? ['active']
+                  : isEmpty);
+      expect(ids, (answers['items'] as List).map((item) => item['sessionId']));
+      expect(jsonEncode(titles), isNot(contains('回答')));
+    }
+  });
+
   test(
       'independent default-off grants and rechecks before returning message text',
       () async {

@@ -236,7 +236,7 @@ export function SessionDetails({
     if (editing.readOnly || session.readOnly || busy || disabled || stale || library !== libraryStorageKey('chat-maintenance')) return;
     if (action === 'generate') {
       if (!destination || !window.confirm(
-        `请确认生成${fields}\n${provider?.name} · ${titleModel ?? destination.model}\n${destination.baseUrl}\n\n将发送当前分支的首轮问题和回答摘录（最多 200 和 240 字），可能产生费用。手动填写的内容会保留。`,
+        `请确认生成${fields}\n${provider?.name} · ${titleModel ?? destination.model}\n${destination.baseUrl}\n\n将发送当前分支的首轮问题和回答，排除选文和附件。超出模型窗口时取首尾并标明省略。可能产生费用。手动填写的内容会保留。`,
       )) return;
     }
     setBusy(true);
@@ -251,7 +251,7 @@ export function SessionDetails({
         method: 'POST',
         body: JSON.stringify({
           id: editing.id, revision: editing.revision, action,
-          ...(action === 'generate' ? {confirmed:true, destination, tip: tip ?? editing.messages.length - 1} : {}),
+          ...(action === 'generate' ? {confirmed:true, fullTurn:true, destination, tip: tip ?? editing.messages.length - 1} : {}),
         }),
       });
       if (library !== libraryStorageKey('chat-maintenance')) return;

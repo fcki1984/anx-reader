@@ -95,6 +95,38 @@ void main() {
     expect(conversationHits(image, 'ordinary').single['messageId'], 'img_0');
   });
 
+  test(
+      'unaddressable transcripts keep public metadata but never stale locations',
+      () {
+    for (final issue in <Map<String, dynamic>>[
+      {
+        'messageParents': {'5': 10}
+      },
+      {
+        'messageParents': {'5': 'invalid'}
+      },
+      {
+        '_webMeta': [
+          {'id': 'same'},
+          null,
+          {'id': 'same'}
+        ]
+      },
+      {
+        '_webMeta': [
+          {'id': '   '}
+        ]
+      },
+    ]) {
+      final broken = {...session, ...issue};
+      expect(
+          conversationHits(broken, '2026', title: '2026').single['messageId'],
+          isNull);
+      expect(conversationHits(broken, 'question'), isEmpty);
+      expect(conversationHits(broken, 'MyTag').single['messageId'], isNull);
+    }
+  });
+
   test('an unreadable legacy record can match only its public title', () {
     expect(
         conversationHits({}, 'old', title: 'old').single['messageId'], isNull);

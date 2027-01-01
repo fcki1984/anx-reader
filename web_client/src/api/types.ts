@@ -657,6 +657,8 @@ export interface ReadingDataItem<T = Record<string, unknown>> {
 
 /** Pinned to the actual submission. Never stored in the public turn receipt. */
 export interface TurnAssistanceRequest {
+  titleFullTurn?: boolean;
+  followUpFullTurn?: boolean;
   expectedTitleModel?: string;
   originalTitleModel?: string;
   titleTarget?: string;
@@ -671,7 +673,11 @@ export interface AiTurn {
   usage?: AiChatMessage['usage'];
   /** Post-response work is recorded against this particular answer. */
   compaction?: import('./compaction').CompressionReceipt;
-  assistance?: { suggestions?: string[]; unavailable?: ('title' | 'followUp')[] };
+  assistance?: {
+    suggestions?: string[];
+    unavailable?: ('title' | 'followUp')[];
+    reasons?: Partial<Record<'title' | 'followUp', string>>;
+  };
   draftConsumed?: boolean;
   session?: AiSession;
   thoughtNote?: CloudNote;

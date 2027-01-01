@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -469,7 +470,7 @@ void main() {
           key: key,
           model: null,
           citations: citations,
-          abort: Future.value(),
+          abort: Completer<void>().future,
           verify: () {},
           select: (query, lookup, verify) async {
             final previous = await lookup(query);
@@ -532,7 +533,7 @@ void main() {
           model: SemanticModel.bge.key,
           citations: citations,
           verify: () {},
-          abort: Future.value());
+          abort: Completer<void>().future);
       await tool.invoke({'query': query});
       expect(citations.map((c) => c['locator']), hits.map((h) => h.locator));
       expect(citations[1]['excerpt'], 'ships undocked yesterday');

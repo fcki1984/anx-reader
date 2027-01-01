@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useSharedPreferences } from '../theme/sharedPreferences';
-import { builtinRoles } from './ReadingTools';
+import { builtinRoles, customRoleName } from './ReadingTools';
 import { assistanceOptions, titleSelection } from './TurnAssistance';
 import { FollowUpSettings } from './FollowUpSettings';
 
@@ -72,7 +72,7 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
                   ))}
                   {custom.map((r) => (
                     <option key={r.id} value={r.id} disabled={r.hasConflict}>
-                      {r.data.name || r.id}
+                      {customRoleName(r.data.name) || r.id}
                     </option>
                   ))}
                 </select>
@@ -136,8 +136,14 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
             <div className="font-semibold">当前云库</div>
             <p style={{ color: 'var(--anx-on-surface-variant)' }}>
               自动标题和单独生成追问会额外调用模型。关掉对话后仍会在后台完成，重开不会重复请求。
-              只发送本轮问答的短摘录，不另附选文、图片、工具过程和个人记忆。
+              新开启时会发送本轮问题和回答，超出模型窗口时取首尾并标明省略。过滤选文，不另附图片、工具过程或个人记忆。
             </p>
+            {item === 'titles' && titleEnabled && !extras.titleFullTurn && (
+              <p>沿用原授权，仅发首尾摘录（问题最多 200 字，回答最多 240 字）。关闭再开启后使用本轮问答。</p>
+            )}
+            {item === 'followup' && extras.followUp && extras.followUp !== 'inline' && !extras.followUpFullTurn && (
+              <p>沿用原授权，仅发首尾摘录（问题最多 360 字，回答最多 960 字）。关闭再开启后使用本轮问答。</p>
+            )}
             {item === 'followup' && (
               <p>建议随对应回答保存。点选只会填入输入框，由你决定是否发送。</p>
             )}
@@ -152,6 +158,7 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
                       saveLocal({
                         ...extras,
                         title: e.target.checked ? pair : '',
+                        titleFullTurn: e.target.checked,
                         titleTarget: e.target.checked ? titleTarget : '',
                       })
                     }

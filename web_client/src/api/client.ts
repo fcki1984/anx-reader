@@ -4,7 +4,7 @@ import { requireScene, stopOnSceneDisabled } from './scenePermissions';
 import { memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
 import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
 import { branchOf } from './threads';
-import { readingOutbox, readingTab } from './readingOutbox';
+import { operationId, readingOutbox, readingTab } from './readingOutbox';
 import { readingState } from './readingState';
 import { cloudAvailable, connectionEpoch, reportConnectionLoss, visitSignal } from './cloudConnection';
 import { cloudState, isCloudBound } from './cloudState';
@@ -651,8 +651,17 @@ export const api = {
   searchLibrary: (
     params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number; semanticModel?: string; exact?: boolean },
     signal?: AbortSignal,
-  ) =>
-    requestJson<{
+  ) => {
+    signal?.throwIfAborted();
+    const id = signal && operationId();
+    const headers = id ? { 'X-Anx-Search-Id': id } : undefined;
+    const visit = connectionEpoch();
+    const cancel = () => {
+      if (visit !== connectionEpoch()) return;
+      void requestJson('/api/search/cancel', { method: 'POST', headers, keepalive: true }).catch(() => {});
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    return requestJson<{
       query: string;
       scope: string;
       count: number;
@@ -662,7 +671,9 @@ export const api = {
       hasMore?: boolean;
       hits: SearchHit[];
       status: SearchIndexStatus;
-    }>('/api/search', { method: 'POST', signal, body: JSON.stringify(params) }),
+    }>('/api/search', { method: 'POST', headers, signal, body: JSON.stringify(params) })
+      .finally(() => signal?.removeEventListener('abort', cancel));
+  },
 
   previewSearchEpub: (
     hit: SearchHit, query: string, signal?: AbortSignal,
@@ -841,7 +852,7 @@ export const api = {
       selectedCfi?: string;
       selectedChapter?: string;
       selections?: ChatSelection[];
-      thought?: { operationId: string; cfi: string };
+      thought?: { operationId: string; cfi: string; askAgainOf?: string };
       roleId?: string;
       useSkills?: boolean;
       skillIds?: string[];

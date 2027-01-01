@@ -483,3 +483,11 @@ it('separates the returned text from uncertain PDF chapter boundaries and missin
   expect(container.textContent).toContain('正文文件第 4–6 个');
   expect(container.textContent).not.toContain('PDF');
 });
+
+it('distinguishes the built-in method from a custom namesake on saved receipts', () => {
+  act(() => root.render(<ToolSteps steps={[
+    { name: 'load_reading_skill', status: 'success', skill: 'terms' },
+    { name: 'load_reading_skill', status: 'success', skill: 'custom', skillName: '术语辨析' },
+  ]} />));
+  expect(details()?.textContent).toContain('术语辨析（自定义）');
+});

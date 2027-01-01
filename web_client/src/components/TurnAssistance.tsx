@@ -5,6 +5,26 @@ import { sceneEnabled } from '../api/scenePermissions';
 import type { AiChatMessage, AiTurn, CloudServicesConfig, TurnAssistanceRequest } from '../api/types';
 import { hasTaskDefault, modelList, modelTargets, taskDefault } from '../api/optionalModels';
 
+// Older servers only recorded unavailable. Never display arbitrary provider
+// text in a historical receipt, including a code from a newer server.
+const failureReasons = new Map([
+  ['model_401', '服务未接受凭据，请核对密钥。'],
+  ['model_403', '服务拒绝访问，请核对权限。'],
+  ['model_429', '服务暂时限流。'],
+  ['model_5xx', '服务暂时不可用。'],
+  ['model_http', '服务拒绝请求，请核对接口和配置。'],
+  ['model_timeout', '等待模型响应超时。'],
+  ['model_network', '连接失败，请核对网络和接口地址。'],
+  ['model_length', '模型输出达到长度上限。'],
+  ['model_context_limit', '模型的上下文窗口不足。'],
+  ['model_empty', '模型未返回正文。'],
+  ['model_format', '模型返回的格式无法解析。'],
+  ['model_failed', '服务报告生成失败。'],
+  ['model_cancelled', '服务已取消生成。'],
+  ['settings_changed', '模型或设置已变更，请重新核对。'],
+  ['inline_missing', '本次回答未附可用的追问建议。'],
+]);
+
 export function assistanceOptions() {
   let value;
   try {
@@ -14,6 +34,8 @@ export function assistanceOptions() {
     followUpEffort: ['low', 'medium', 'high'].includes(value?.followUpEffort)
       ? String(value.followUpEffort)
       : 'auto',
+    titleFullTurn: value?.titleFullTurn === true && !!value?.title,
+    followUpFullTurn: value?.followUpFullTurn === true && value?.followUp === 'default',
     titleTarget: typeof value?.titleTarget === 'string' ? value.titleTarget : '',
     followUpTarget: typeof value?.followUpTarget === 'string' ? value.followUpTarget : '',
     title: typeof value?.title === 'string' ? value.title : '',
@@ -71,12 +93,14 @@ export function useTurnAssistance() {
     const turnAssistance: TurnAssistanceRequest = {
       ...(title && {
         expectedTitleModel: title,
+        ...(current.titleFullTurn && { titleFullTurn: true }),
         titleTarget: current.titleTarget,
         ...(title !== current.title && { originalTitleModel: current.title }),
       }),
       ...(followUp && {
         followUp,
         followUpDefault: followDefault,
+        ...(current.followUpFullTurn && { followUpFullTurn: true }),
         followUpTarget: model?.target ?? current.followUpTarget,
         followUpEffort: model?.effort ?? current.followUpEffort,
       }),
@@ -111,10 +135,13 @@ export function useTurnAssistance() {
         ))}
         {!!unavailable?.length && (
           <p role="status" style={{ color: 'var(--anx-on-surface-variant)' }}>
-            {unavailable
-              .map((v) => (v === 'title' ? '标题' : v === 'followUp' ? '追问' : '对话辅助'))
-              .join('、')}
-            生成未完成，回答已保存。
+            {result.reasons ? unavailable.map((kind) => (
+              <span className="block" key={kind}>
+                {kind === 'title' ? '标题' : '追问'}生成未完成。
+                {failureReasons.get(result.reasons?.[kind] ?? '')}
+              </span>
+            )) : unavailable.map((v) => v === 'title' ? '标题' : '追问').join('、') + '生成未完成，'}
+            回答已保存。
           </p>
         )}
       </div>

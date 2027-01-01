@@ -3,9 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 // Two-record synthetic Palm database with one uncompressed UTF-8 HTML record.
-Uint8List mobiFixture({bool protected = false, bool kf8 = false}) {
+Uint8List mobiFixture(
+    {bool protected = false,
+    bool kf8 = false,
+    String chapter = '第一章',
+    String content = '山巅晨雾雁群归来。'}) {
   final text = utf8.encode(
-      '<html><head><title>测试</title></head><body><h1>第一章</h1><p>山巅晨雾雁群归来。</p></body></html>');
+      '<html><head><title>测试</title></head><body><h1>$chapter</h1><p>$content</p></body></html>');
   const first = 96;
   final titleOffset = kf8 ? 280 : 248;
   final second = first + titleOffset + 4;

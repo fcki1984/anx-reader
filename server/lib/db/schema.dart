@@ -370,6 +370,14 @@ final List<String> cloudSchemaStatements = [
   )
   ''',
   '''
+  CREATE TABLE IF NOT EXISTS fts_chapter_starts (
+    book_key TEXT NOT NULL REFERENCES fts_book_status(book_key) ON DELETE CASCADE,
+    section_index INTEGER NOT NULL,
+    first_row INTEGER NOT NULL,
+    PRIMARY KEY(book_key,section_index)
+  ) WITHOUT ROWID
+  ''',
+  '''
   CREATE VIRTUAL TABLE IF NOT EXISTS fts_passages USING fts5(
     entity_type   UNINDEXED,
     entity_key    UNINDEXED,

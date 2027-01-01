@@ -11,7 +11,6 @@ class AiFailure extends FormatException {
   final String code;
 
   static const _services = {
-    'model': '主模型',
     'agent': '检索子代理',
     'search': '搜索服务',
   };
@@ -23,6 +22,8 @@ class AiFailure extends FormatException {
     'timeout': '响应超时，请稍后重试。',
     'network': '连接失败，请检查网络和接口地址。',
     'format': '返回的数据无法读取，请检查接口格式。',
+    'failed': '报告生成失败，请稍后重试。',
+    'cancelled': '已取消本次生成。',
     'empty': '未返回回复正文，请重试。',
     'http': '请求未被接受，请检查接口地址和配置。',
     'length': '达到输出长度上限，回复未完成。可以继续提问或调整模型输出上限。',
@@ -53,12 +54,13 @@ class AiFailure extends FormatException {
     'search_redirect': '搜索服务要求跳转。为保护密钥，请直接填写最终搜索接口地址。',
   };
 
-  static String? description(Object? code) {
+  static String? description(Object? code, {String model = '主模型'}) {
     if (code is! String) return null;
     if (_tools.containsKey(code)) return _tools[code];
     final parts = code.split('_');
     if (parts.length != 2) return null;
-    final service = _services[parts.first], reason = _reasons[parts.last];
+    final service = parts.first == 'model' ? model : _services[parts.first];
+    final reason = _reasons[parts.last];
     return service == null || reason == null ? null : '$service$reason';
   }
 

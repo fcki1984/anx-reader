@@ -685,6 +685,87 @@ void main() {
     return url;
   }
 
+  for (final book in [false, true]) {
+    test(
+        'search worker isolates edited questions and answer versions (book: $book)',
+        () async {
+      const sid = 'worker-branches';
+      const trail = '12345678901234567890123456789012';
+      final url = await configureSearchAgent(book: book);
+      if (book) {
+        await edition('A', '渡船甲 渡船乙 渡船丙 渡船丁 渡船戊 渡船己 渡船庚');
+        await app.fts.reindexLibrary();
+      }
+      _Map? current;
+      Future<List> search(String tag,
+          {String? edit, int? tip, String? retry}) async {
+        final saved = current;
+        final id = 'submission-for-scope-${tag.codeUnitAt(0)}';
+        final old = (saved?['messages'] as List?) ?? [];
+        final message = {'role': 'user', 'id': 'q-$tag', 'content': '查阅渡船$tag'};
+        script.add((book ? 'search_book' : 'search_web', {'query': '渡船$tag'}));
+        decisions.add('{"select":[1]}');
+        final answer = await send({
+          'sessionId': sid,
+          'scope': book ? 'whole_book' : 'general',
+          'submissionId': id,
+          'providerId': 'main',
+          'model': 'main',
+          if (saved != null) 'revision': saved['revision'],
+          'messages': [message],
+          if (retry != null)
+            'retryMessageId': retry
+          else
+            'sessionWrite': {
+              'id': sid,
+              if (book) 'bookKey': 'A',
+              'messages': [...old, message],
+              if (saved != null) ...{
+                'revision': saved['revision'],
+                'continueFrom': tip ?? old.length - 1,
+              },
+              if (edit != null) 'editMessageId': edit,
+            },
+          if (book) ...{
+            'bookKey': 'A',
+            'searchBook': true,
+            'bookAgent': jsonEncode(['main', 'worker']),
+            'bookTarget': jsonEncode([url, 'openai']),
+            'bookDefault': true,
+            'bookTrail': trail,
+          } else ...{
+            'webSearch': endpoint,
+            'webAgent': jsonEncode(['main', 'worker']),
+            'webTarget': jsonEncode([url, 'openai']),
+            'webDefault': true,
+            'webTrail': trail,
+          }
+        });
+        expect(answer, contains('event: done'), reason: answer);
+        final data =
+            jsonDecode(await call('GET', 'ai/turns?submissionId=$id', {}));
+        current = data['turns'].single['session'];
+        final worker = main.where((m) => m['model'] == 'worker').last;
+        final input = jsonDecode(worker['messages'].last['content']);
+        expect(input['task'], '渡船$tag');
+        if (input['previousSearches'].isEmpty) {
+          expect(input['previousSources'], isEmpty);
+          expect(input['previousTask'], isNull);
+        }
+        return input['previousSearches'];
+      }
+
+      expect(await search('甲'), isEmpty);
+      expect(await search('乙', edit: 'q-甲'), isEmpty);
+      final originalAnswer = current!['messages'].last['id'] as String;
+      expect(await search('丙'), ['渡船乙']);
+      expect(await search('丁', tip: 1), isEmpty);
+      expect(await search('戊', tip: 5), ['渡船乙', '渡船丙']);
+      expect(await search('己', retry: originalAnswer), isEmpty);
+      expect(await search('庚'), isEmpty);
+    });
+  }
+
   test(
       'web workers receive public terms and results only, even after a local lookup',
       () async {
@@ -1099,6 +1180,47 @@ void main() {
     final declaration = main.single['tools'].single['function'];
     expect(declaration['parameters']['properties']['skill']['enum'], ['terms']);
     expect(jsonEncode(declaration), isNot(contains('Self-check:')));
+  });
+
+  test(
+      'distinguish a built-in from a same-name custom skill before loading either',
+      () async {
+    const name = '术语辨析';
+    const method = 'SYNTHETIC_PRIVATE_SKILL';
+    final entry = jsonDecode(await call('PUT', 'reading-data/skills/custom', {
+      'data': {'name': name, 'body': method}
+    }));
+    final enabled = {'custom': entry['revision']};
+    await call('PATCH', 'web/state', {
+      'updates': [
+        {
+          'key': 'enabled-skills-v1',
+          'previous': null,
+          'value': jsonEncode(enabled)
+        }
+      ]
+    });
+    await choice({'load_reading_skill': true});
+    script.addAll([
+      ('load_reading_skill', {'skill': 'terms'}),
+      ('load_reading_skill', {'skill': 'custom'}),
+    ]);
+    final answer = await send({
+      ...await question('same-name-skill', text: '先用内置的术语辨析，再用自定义的同名技能。'),
+      'useSkills': true,
+      'skillIds': ['terms', 'custom'],
+      'customSkills': enabled,
+    });
+    expect(answer, contains('event: done'));
+    final description =
+        main.first['tools'].single['function']['description'] as String;
+    expect(description, contains('内置：术语辨析'));
+    expect(description, contains('自定义：术语辨析'));
+    expect(jsonEncode(main.first), isNot(contains(method)));
+    expect(jsonDecode(main[1]['messages'].last['content'])['method'],
+        contains('Self-check:'));
+    expect(jsonDecode(main.last['messages'].last['content'])['method'], method);
+    expect(answer, isNot(contains(method)));
   });
 
   test('full custom role and global prompt reach only the requested model turn',

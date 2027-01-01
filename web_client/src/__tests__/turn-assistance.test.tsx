@@ -25,6 +25,12 @@ it('restores only the exact reply on each branch and appends to a draft only on 
     { ...base, sessionId: 's2', assistance: { suggestions: ['同编号其他会话'] } },
     { ...base, submissionId: 'retry', messageId: 'b', assistance: { suggestions: ['第二版的追问？'] } },
     { ...base, submissionId: 'missing', messageId: 'c', assistance: { unavailable: ['title', 'followUp'] } },
+    { ...base, submissionId: 'unavailable', messageId: 'd', assistance: {
+      unavailable: ['title', 'followUp'], reasons: { title: 'model_5xx', followUp: 'model_format' },
+    } },
+    { ...base, submissionId: 'unknown', messageId: 'e', assistance: {
+      unavailable: ['followUp'], reasons: { followUp: 'private upstream text' },
+    } },
     base,
   ];
   function Panel({ row }: { row: AiChatMessage }) {
@@ -48,6 +54,12 @@ it('restores only the exact reply on each branch and appends to a draft only on 
     expect(draft).toBe('已经写好的下一问\n第二版的追问？');
     show('c');
     expect(host.textContent).toBe('标题、追问生成未完成，回答已保存。');
+    show('d');
+    expect(host.textContent).toContain('标题生成未完成。服务暂时不可用。');
+    expect(host.textContent).toContain('追问生成未完成。模型返回的格式无法解析。');
+    show('e');
+    expect(host.textContent).not.toContain('private upstream text');
+    expect(host.textContent).toContain('回答已保存。');
     for (const [id, extra] of [
       ['a', { interruption: 'stopped' }],
       ['a', { role: 'user' }],

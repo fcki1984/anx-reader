@@ -1,3 +1,5 @@
+import * as skillSelection from '../api/skillSelection';
+import { TurnSkills } from '../components/SkillChoices';
 import { resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -246,4 +248,37 @@ it('opens long roles and skills in full, warns about old readers and allows long
       }
     }
   } finally { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); }
+});
+
+it('distinguishes a same-name custom role when picking and reopening it', async () => {
+  const name = '通用伴读';
+  client.setQueryData(['readingData', 'roles'], {
+    items: [
+      { ...role, data: { ...role.data, name } },
+      { ...role, id: 'named', data: { ...role.data, name: name + '（自定义）' } },
+    ],
+  });
+  await show(<Role active={session} />);
+  const choices = [...picker().options].map((o) => o.textContent);
+  expect(new Set(choices).size).toBe(choices.length);
+  expect(choices).toContain('通用伴读（自定义）');
+  expect(host.querySelector('[data-resolved-choice]')?.textContent).toBe('通用伴读（自定义）');
+});
+
+it('selects by ID even when two methods have the same visible name', async () => {
+  const revision = 'a'.repeat(64);
+  vi.spyOn(skillSelection, 'enabledSkills').mockReturnValue({ custom: revision, named: revision });
+  client.setQueryData(['readingData', 'skills'], {
+    items: [
+      { id: 'custom', revision, data: { name: '术语辨析', body: '用例' } },
+      { id: 'named', revision, data: { name: '术语辨析（自定义）', body: '用例' } },
+    ],
+  });
+  const change = vi.fn();
+  await show(<TurnSkills ids={['terms']} change={change} />);
+  const choices = [...host.querySelectorAll('label')].map((item) => item.textContent);
+  expect(new Set(choices).size).toBe(choices.length);
+  const label = [...host.querySelectorAll('label')].find((item) => item.textContent?.includes('术语辨析（自定义）'));
+  act(() => label!.querySelector('input')!.click());
+  expect(change).toHaveBeenCalledWith(['terms', 'custom']);
 });

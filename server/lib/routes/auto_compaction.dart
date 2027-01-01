@@ -424,9 +424,10 @@ class _AutomaticSummary {
     final cached = usage is Map ? usage['firstCacheReadTokens'] : null;
     final input = usage is Map ? usage['firstInputTokens'] : null;
     final sample = usage is Map ? usage['compaction'] : null;
+    final sameScope = sample is Map &&
+        sample['cacheScope'] == _scope(session['contextSummary']);
     final comparable = adjacent &&
-        sample is Map &&
-        sample['cacheScope'] == _scope(session['contextSummary']) &&
+        sameScope &&
         cached is int &&
         cached >= 0 &&
         input is int &&
@@ -440,7 +441,10 @@ class _AutomaticSummary {
     final reason = cold ? 'cold' : 'before';
     final checkpoint = await _summarize(
         session, tip, memoryTokens, reason, decision,
-        pending: pending, chatStop: chatStop, deferWarm: warm);
+        pending: pending,
+        chatStop: chatStop,
+        deferWarm: warm,
+        reuseUsage: sameScope);
     if (checkpoint != null) report['applied'] = reason;
     return checkpoint;
   }
@@ -449,7 +453,8 @@ class _AutomaticSummary {
       String reason, Document decision,
       {int pending = 0,
       Completer<void>? chatStop,
-      bool deferWarm = false}) async {
+      bool deferWarm = false,
+      bool reuseUsage = true}) async {
     final revision = session['revision'] as int;
     final model = provider;
     bool sameBranch() => reason == 'after'
@@ -506,6 +511,7 @@ class _AutomaticSummary {
           adaptive: true,
           decision: decision,
           deferWarm: deferWarm,
+          reuseUsage: reuseUsage,
           overhead: _overhead,
           pending: pending,
           limit: limit,

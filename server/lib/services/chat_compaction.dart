@@ -164,6 +164,7 @@ Future<Document> compactBranch(
     int overhead = 0,
     int memoryTokens = 0,
     bool deferWarm = false,
+    bool reuseUsage = true,
     Document? decision,
     int outputReserve = 0}) async {
   final plan = settings ?? CompactPlan({});
@@ -197,7 +198,9 @@ Future<Document> compactBranch(
   final remaining = messages.skip(start);
   final branchCost = pending + estimateChatTokens(prior) + size(remaining);
   final last = messages.lastOrNull;
-  final usage = last?['usage'];
+  // A different model, role or tool prefix can have a very different cost.
+  // Never apply that sample to this request's input or answer estimates.
+  final usage = reuseUsage ? (last?['usage']) : null;
   final outputReported = usage is Map ? usage['lastOutputTokens'] : null;
   final outputTokens =
       outputReported is int && outputReported > 0 ? outputReported : 0;

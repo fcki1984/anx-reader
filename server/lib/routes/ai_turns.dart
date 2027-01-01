@@ -390,6 +390,44 @@ extension _BackgroundReplies on AiAndServicesRoutes {
     }
   }
 
+  // Legacy completed replies can contain either model text or a fallback
+  // with identical wording. Only the tool receipts establish eligibility.
+  // Bind consent to the latest attempt so a stale tab cannot ask twice.
+  void _checkAskAgain(String noteKey, String operation, Object submission,
+      List<CloudNoteRow> previous) {
+    final attempts =
+        db.db.select(r'''SELECT submission_id, operation_id, status,
+                   retry_sealed IS NOT NULL AS retry_available,
+                   json_extract(snapshot, '$.messageId') AS reply
+              FROM ai_turns WHERE note_key=?
+              ORDER BY updated_at_ms DESC,rowid DESC''', [noteKey]);
+    final latest = attempts.firstOrNull;
+    final completed = attempts.where((r) => r['status'] == 'done').firstOrNull;
+    if (latest == null ||
+        latest['submission_id'] != submission ||
+        latest['operation_id'] != operation ||
+        latest['status'] == 'running' ||
+        latest['retry_available'] == 1 ||
+        completed == null ||
+        completed['operation_id'] != operation ||
+        completed['retry_available'] == 1 ||
+        completed['reply'] == null) throw const NoteWriteConflict();
+    final reply = previous
+        .where((n) => n.record.thoughtId == completed['reply'])
+        .firstOrNull;
+    final saved = reply?.toApiJson();
+    final steps = saved?['toolSteps'];
+    if (reply == null ||
+        reply.record.versions?.pending == true ||
+        saved?['interruption'] != null ||
+        steps is! List ||
+        !steps
+            .whereType<Map>()
+            .any((s) => s['status'] == 'skipped' || s['status'] == 'failed')) {
+      throw const NoteWriteConflict();
+    }
+  }
+
   Future<void> _acceptThought(Request req, Document body, AiTurn turn) async {
     final thought = body['thought'];
     final book = body['bookKey'];
@@ -439,9 +477,16 @@ extension _BackgroundReplies on AiAndServicesRoutes {
               n.record.isAiThought &&
               n.record.replyTo == note.thoughtId)
           .toList();
+      final askAgain = thought['askAgainOf'];
+      if (askAgain != null) {
+        if (write != null || body['retryReadOnlyOf'] != null)
+          throw const NoteWriteConflict();
+        _checkAskAgain(note.noteKey, operation, askAgain, previous);
+      }
       if (previous.isNotEmpty) {
         if (write != null ||
             (turn.retryTools == null &&
+                askAgain == null &&
                 previous.any((n) => n.toApiJson()['interruption'] == null))) {
           throw const NoteWriteConflict();
         }

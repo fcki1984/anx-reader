@@ -28,6 +28,13 @@ export const builtinRoles = {
   language_tutor: '外语私教',
 };
 
+export function customRoleName(name?: string) {
+  // A user can also name a role after the disambiguated label itself.
+  return name && (name.endsWith('（自定义）') || name === '跟随默认' || Object.values(builtinRoles).includes(name))
+    ? name + '（自定义）'
+    : name;
+}
+
 const toolNames = new Map([...lookupTools, ...proposalTools].map(([key, label]) => [key, label]));
 export function toolName(key: string) {
   return (

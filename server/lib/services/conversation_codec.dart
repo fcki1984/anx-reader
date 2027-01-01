@@ -489,9 +489,8 @@ abstract final class ConversationCodec {
       final steps = messageToolReceipts(m, savedSteps,
           allowLegacy: i >= extra.length || extra[i] == null);
       if (steps.isNotEmpty) meta['toolSteps'] = steps;
-      if (meta['interruption'] == null && isLegacyToolFailure(text, steps)) {
-        meta['interruption'] = 'interrupted';
-      }
+      // A model can return the exact text of an old local fallback.
+      // Keep the stored interruption state; any saved answer can be retried.
       meta.remove('visualization');
       if (visualizationSummary(data, i) case final view?) {
         meta['visualization'] = view;

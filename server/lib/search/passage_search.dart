@@ -2,7 +2,8 @@ part of 'fts_service.dart';
 
 class PassagePage {
   PassagePage(this.hits, this.total, this.offset, this.byBook,
-      {this.coverage = const [], this.ranking});
+      {this.coverage = const [], this.ranking, this.keywordCounts});
+  final Map<String, int>? keywordCounts;
   final String? ranking;
   final List<SearchHit> hits;
   final int total, offset;
@@ -20,10 +21,41 @@ class PassagePage {
           (!b.containsKey('semantic') || b['semantic'] == 'current'));
 }
 
+// These references live only inside one SQLite read transaction.
+class _Word {
+  _Word(this.id, this.book, this.row, this.score, [this.bridge]);
+  final String id, book;
+  final int row;
+  final double score;
+  final _Bridge? bridge;
+}
+
+// A literal hit can span many paragraphs. Keep just its endpoints and
+// short surrounding context until the caller asks for this result.
+class _Bridge {
+  _Bridge(this.first, this.last, this.start, this.end, this.pre, this.post);
+  final int first, last, start, end;
+  final String pre, post;
+  String preview(Database db, String book) {
+    final source = db.select("$_sources AND s.book_key=?", [book]).single;
+    final breaks = _continuations(source);
+    final group = _Section();
+    for (final row in db.select("""
+      SELECT entity_key,body_raw FROM fts_passages WHERE rowid BETWEEN ? AND ?
+      AND book_key=? AND entity_type='passage' ORDER BY rowid
+    """, [first, last, book])) {
+      group.add(row, breaks);
+    }
+    return group.text;
+  }
+}
+
 // Count every match but only materialize the requested window. This also
 // bounds allocations when a single character occurs millions of times.
 class _Results {
-  _Results(this.offset, this.limit);
+  _Results(this.offset, this.limit, {bool mixed = false})
+      : words = mixed ? [] : null;
+  final List<_Word>? words;
   final int offset;
   final int? limit;
   int total = 0;
@@ -31,7 +63,9 @@ class _Results {
   final counts = <String, int>{};
   bool include(String book) {
     counts[book] = (counts[book] ?? 0) + 1;
-    return total++ >= offset && (limit == null || hits.length < limit!);
+    final position = total++;
+    return words != null ||
+        position >= offset && (limit == null || hits.length < limit!);
   }
 
   PassagePage page({String? ranking}) =>
@@ -382,10 +416,24 @@ Iterable<(int, int)> _windows(
   yield (start, edge(probe[stop - 1], last));
 }
 
+// Only resolve real hits. Sparse references are published with the edition
+// and cascade away on replacement, leaving unmodified FTS scoring columns.
+String _chapter(Database db, String key, Row row) {
+  final label = row['chapter_raw'] as String;
+  if (label.length < 256 || !label.endsWith('…')) return label;
+  final full = db.select("""
+    SELECT p.chapter_raw FROM fts_chapter_starts c
+    JOIN fts_passages p ON p.rowid=c.first_row AND p.book_key=c.book_key
+      AND p.section_index=c.section_index AND p.entity_type='passage'
+    WHERE c.book_key=? AND c.section_index=?
+  """, [key, row['section_index']]).firstOrNull?['chapter_raw'] as String?;
+  return full != null && chapterPreview(full) == label ? full : label;
+}
+
 Iterable<_Section> _sections(Database db, Row source,
     {int? section, int? overlap, Int64List? probe}) sync* {
   final stmt = db.prepare("""
-    SELECT entity_key,body_raw,section_index,section_total,chapter_raw,locator
+    SELECT rowid,entity_key,body_raw,section_index,section_total,chapter_raw,locator
     FROM fts_passages WHERE rowid BETWEEN ? AND ? AND book_key=?
       AND entity_type='passage' ${section == null ? '' : 'AND section_index=?'} ORDER BY rowid
   """);
@@ -482,6 +530,7 @@ class _BridgeTerms {
 
 void _literal(Database db, _Results results, String query, String? book,
     {Set<String>? exclude,
+    Map<String, int>? indexed,
     double? maxProgressRatio,
     String? relaxedExpression}) {
   final terms = _BridgeTerms(relaxedExpression ?? '');
@@ -493,6 +542,9 @@ void _literal(Database db, _Results results, String query, String? book,
       "$_sources ${scoped ? 'AND s.book_key=?' : ''} ORDER BY s.book_key",
       [if (scoped) book])) {
     final key = source['book_key'] as String;
+    // The append pass deduplicates by the first row of each match. If
+    // every physical row is already present it cannot add any result.
+    if (indexed?[key] == source['last_row'] - source['first_row'] + 1) continue;
     var tail = 0;
     for (final group
         in _sections(db, source, overlap: phrase.needle.length, probe: probe)) {
@@ -521,6 +573,16 @@ void _literal(Database db, _Results results, String query, String? book,
         if (!results.include(key)) continue;
         final hit = _excerpt(text, start, end, _excerptRadius);
         final offset = start - group.starts[at];
+        if (results.words != null) {
+          results.words!.add(_Word(
+              id,
+              key,
+              row['rowid'],
+              0,
+              _Bridge(row['rowid'], group.rows[group.rowAt(end - 1)]['rowid'],
+                  offset, offset + end - start, hit.pre, hit.post)));
+          continue;
+        }
         results.hits.add(SearchHit(
             entityType: 'passage',
             entityKey: id,
@@ -532,7 +594,7 @@ void _literal(Database db, _Results results, String query, String? book,
             format: source['format'],
             pdfRevision: source['revision'],
             locator: row['locator'],
-            chapter: row['chapter_raw'],
+            chapter: _chapter(db, source['book_key'], row),
             sectionIndex: row['section_index'],
             sectionTotal: row['section_total'],
             rank: 0,
@@ -649,7 +711,7 @@ SearchHit? _neighbor(Database db, Row source, _Anchor anchor, int direction) {
       format: source['format'],
       pdfRevision: source['revision'],
       fileSha256: source['file_sha256'],
-      chapter: row['chapter_raw'],
+      chapter: _chapter(db, source['book_key'], row),
       locator: row['locator'],
       sectionIndex: row['section_index'],
       sectionTotal: row['section_total'],

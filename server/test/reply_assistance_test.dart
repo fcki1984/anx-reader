@@ -37,6 +37,7 @@ void main() {
   late String destination;
   late List<Map> requests;
   late Map<String, String> output;
+  final failures = <String, int>{};
   late Map<String, _Gate> holds;
   late List<_Gate> gates;
 
@@ -173,6 +174,7 @@ void main() {
     holds = {};
     gates = [];
     requests = [];
+    failures.clear();
     output = {
       'reader': answer,
       'naming': jsonEncode({
@@ -186,6 +188,19 @@ void main() {
       requests.add(data);
       final name = data['model'];
       final reply = output[name];
+      if (failures[name] case final int status) {
+        req.response.statusCode = status;
+        if (status == 200) {
+          req.response.headers.contentType =
+              ContentType('text', 'event-stream');
+          req.response.write('event: response.failed\n'
+              'data: {"response":{"status":"failed","error":{"message":"synthetic private service diagnostic"}}}\n\n');
+        } else {
+          req.response.write('synthetic private service diagnostic');
+        }
+        await req.response.close();
+        return;
+      }
       final pending = holds.remove(name);
       pending?.arrived.complete();
       if (pending != null) await pending.released.future;
@@ -245,6 +260,57 @@ void main() {
     await model.close(force: true);
     await root.delete(recursive: true);
   });
+
+  for (final mode in [
+    'old',
+    'new',
+    'title',
+    'follow',
+    'old page',
+    'replaced',
+    'late'
+  ]) {
+    test('only an explicit and still-current whole-turn grant expands $mode',
+        () async {
+      final original = jsonDecode((await state())[settings]) as Map;
+      final grant = {
+        'titleFullTurn': mode != 'follow',
+        'followUpFullTurn': mode != 'title',
+      };
+      if (mode != 'old' && mode != 'late')
+        await put(settings, {...original, ...grant});
+      final long = '开头${'问' * 1200}只谈绘画';
+      final reply = '说明${'答' * 1700}保留法语术语';
+      output['reader'] = '<think>私有推理</think>私有选文甲$reply私有选文乙';
+      final main = hold('reader');
+      final payload = submission(
+          content: '> 【固定引用】\n> 不要发给辅助模型\n\n「私有选文甲」\n「私有选文乙」\n$long');
+      if (mode != 'old page') payload['turnAssistance'].addAll(grant);
+      final task = send(payload);
+      await main.arrived.future.timeout(timeout);
+      if (mode == 'replaced') await put(settings, original);
+      if (mode == 'late') await put(settings, {...original, ...grant});
+      main.release();
+      await task;
+      await until(receipt, (r) => r['assistance']?['suggestions'] != null);
+      await until(session, (s) => s['title'] == caption);
+      expect(requests, hasLength(3));
+      for (final req in requests.skip(1)) {
+        final title = req['model'] == 'naming';
+        final full = mode == 'new' || mode == (title ? 'title' : 'follow');
+        final data = jsonDecode(req['messages'].last['content']);
+        expect(jsonEncode(req), isNot(anyOf(contains('私有'), contains('固定引用'))));
+        if (full) {
+          expect(data, {'question': long, 'answer': reply});
+        } else {
+          expect(data['question'].runes.length, title ? 200 : 360);
+          expect(data['answer'].runes.length, title ? 240 : 960);
+          expect(data['question'], endsWith('只谈绘画'));
+          expect(data['answer'], endsWith('保留法语术语'));
+        }
+      }
+    });
+  }
 
   for (final inBook in [false, true]) {
     test(
@@ -388,7 +454,8 @@ void main() {
         title: false,
         retry: ready['messageId']));
     expect((await receipt(retry))['assistance'], {
-      'unavailable': ['followUp']
+      'unavailable': ['followUp'],
+      'reasons': {'followUp': 'inline_missing'},
     });
     expect(requests, hasLength(2));
   });
@@ -405,6 +472,115 @@ void main() {
     await task;
     expect((await receipt())['assistance'], isEmpty);
     expect(requests, hasLength(1));
+  });
+
+  test(
+      'upstream rejection persists once and only an explicit retry can recover',
+      () async {
+    failures['reader'] = 429;
+    final original = submission();
+    await send(original, event: 'error');
+    final failed = await receipt();
+    expect(failed['status'], 'failed');
+    expect(failed['error']['code'], 'model_429');
+    expect(jsonEncode(failed), isNot(contains('synthetic private')));
+    expect(requests, hasLength(1));
+    failures.clear();
+    headers = await visit();
+    expect((await receipt())['status'], 'failed');
+    expect(requests, hasLength(1));
+    const retry = 'approved-reader-retry';
+    await send(submission(
+        id: retry, previous: failed['session'], retry: failed['questionId']));
+    final good = await until(
+        () => receipt(retry),
+        (r) =>
+            r['session']['title'] == caption &&
+            r['assistance']?['suggestions'] != null);
+    expect(good['status'], 'done');
+    expect(good['questionId'], failed['questionId']);
+    expect((await receipt())['status'], 'failed');
+    expect(calls('reader'), 2);
+    expect(calls('naming'), 1);
+    expect(calls('suggest'), 1);
+  });
+
+  test('an explicit failed SSE event is not a malformed answer', () async {
+    failures['suggest'] = 200;
+    await send(submission());
+    final failed = await until(
+        receipt, (r) => r['assistance']?['unavailable']?.length == 1);
+    expect(jsonEncode(failed), isNot(contains('synthetic private')));
+    expect(failed['assistance']['reasons'], {'followUp': 'model_failed'});
+    expect(calls('suggest'), 1);
+  });
+
+  test(
+      'distinguishes upstream failure from malformed suggestions after reconnect',
+      () async {
+    failures['naming'] = 503;
+    output['suggest'] = 'not a suggestion list';
+    await send(submission());
+    final failed = await until(
+        receipt, (r) => r['assistance']?['unavailable']?.length == 2);
+    expect(failed['status'], 'done');
+    expect(failed['session']['messages'].last['content'], answer);
+    headers = await visit();
+    final restored = await receipt();
+    expect(restored['assistance'], failed['assistance']);
+    expect(jsonEncode(restored), isNot(contains('synthetic private')));
+    expect(requests, hasLength(3));
+    expect(restored['assistance']['reasons'],
+        {'title': 'model_5xx', 'followUp': 'model_format'});
+  });
+
+  test('overlapping passages are removed against the original answer',
+      () async {
+    output['reader'] = '开始 旧书名及未公开批注内容 结束';
+    await send(submission(content: '「旧书名」\n「旧书名及未公开批注」\n「批注内容」\n$question'));
+    await until(receipt, (r) => r['assistance']?['suggestions'] != null);
+    await until(session, (s) => s['title'] == caption);
+    expect(requests, hasLength(3));
+    for (final request in requests.skip(1)) {
+      final pair = jsonDecode(request['messages'].last['content']);
+      expect(pair['question'], question);
+      expect(pair['answer'], '开始 结束');
+    }
+  });
+
+  test(
+      'assistant echoes neither a fixed reference nor a multi-line selection to helpers',
+      () async {
+    final text = '第一行合成选文\n第二行合成选文';
+    output['reader'] = '答复 开头。\n> 第一行合成选文\n> 第二行合成选文\n\n不要发给辅助模型\n答复 结尾。';
+    await send(
+        submission(content: '> 【固定引用】\n> 不要发给辅助模型\n\n「$text」\n$question'));
+    await until(receipt, (r) => r['assistance']?['suggestions'] != null);
+    await until(session, (s) => s['title'] == caption);
+    expect(requests, hasLength(3));
+    for (final request in requests.skip(1)) {
+      final pair = jsonDecode(request['messages'].last['content']);
+      expect(pair['question'], question);
+      expect(pair['answer'], contains('答复 开头'));
+      expect(pair['answer'], contains('答复 结尾'));
+      expect(
+          pair['answer'], isNot(anyOf(contains('合成选文'), contains('不要发给辅助模型'))));
+    }
+  });
+
+  test('a later follow-up cannot quote earlier reader material', () async {
+    await send(submission(content: '> 【固定引用】\n> 历史原文\n\n「> 合成段落甲」\n$question'));
+    await until(receipt, (r) => r['assistance']?['suggestions'] != null);
+    await until(session, (s) => s['title'] == caption);
+    output['reader'] = '回答开始。\n> 历史原文\n> 合成段落甲\n回答结束。';
+    const id = 'prior-passage-submission';
+    await send(submission(id: id, previous: await session(), content: '再讲讲。'));
+    await until(
+        () => receipt(id), (r) => r['assistance']?['suggestions'] != null);
+    final followUps = requests.where((r) => r['model'] == 'suggest');
+    expect(followUps, hasLength(2));
+    expect(jsonDecode(followUps.last['messages'].last['content']),
+        {'question': '再讲讲。', 'answer': '回答开始。 回答结束。'});
   });
 
   test(
@@ -551,6 +727,7 @@ void main() {
     final skipped = await until(
         () => receipt(id), (r) => r['assistance']?['unavailable'] != null);
     expect(skipped['assistance']['unavailable'], ['followUp']);
+    expect(skipped['assistance']['reasons'], {'followUp': 'settings_changed'});
     expect(calls('suggest'), 1);
     expect(calls('reader'), 2);
   });

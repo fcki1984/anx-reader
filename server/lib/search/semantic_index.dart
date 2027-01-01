@@ -17,6 +17,7 @@ import '../storage/book_text_extractor.dart';
 import 'index_task.dart';
 import 'local_semantic.dart';
 import 'semantic_model.dart';
+import 'search_read.dart';
 
 class SemanticUnavailable implements Exception {
   const SemanticUnavailable(this.message);
@@ -65,6 +66,51 @@ typedef _Chunk = ({
   int sectionTotal,
   int start,
 });
+
+// Keep native EPUB ranges, but do not hand an entire book from one isolate
+// to the other. Stage the verified sections in a private temporary file before
+// publishing any vector. Reuse unchanged headings across adjacent passages.
+Future<int> _stageEpub(String path, File file) => Isolate.run(() {
+      final sink = file.openSync(mode: FileMode.writeOnly);
+      var count = 0;
+      String? chapter;
+      try {
+        visitEpubSections(path, (passages) {
+          final buffer = StringBuffer();
+          for (final p in passages) {
+            buffer.writeln(jsonEncode(
+                [p.chapter == chapter ? null : p.chapter, p.locator, p.text]));
+            chapter = p.chapter;
+            if (++count % 48 == 0) {
+              sink.writeStringSync(buffer.toString());
+              buffer.clear();
+            }
+          }
+          if (buffer.isNotEmpty) sink.writeStringSync(buffer.toString());
+        });
+        return count;
+      } finally {
+        sink.closeSync();
+      }
+    });
+
+Stream<_Chunk> _epubChunks(File file) async* {
+  String? chapter;
+  await for (final line in file
+      .openRead()
+      .transform(utf8.decoder)
+      .transform(const LineSplitter())) {
+    final row = jsonDecode(line) as List;
+    chapter = row.first ?? chapter;
+    yield (
+      passage: BookPassage(chapter: chapter!, locator: row[1], text: row[2]),
+      entityKey: null,
+      sectionIndex: 0,
+      sectionTotal: 1,
+      start: 0,
+    );
+  }
+}
 
 /// Disposable cache only. Not a sync table, backup payload or a client vector archive.
 /// Read eligibility comes from the live library, never the contents of this file.
@@ -124,6 +170,11 @@ class SemanticIndex {
         body TEXT NOT NULL, vector BLOB NOT NULL,
         PRIMARY KEY(id,n)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS chapter_starts (
+        id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        section_index INTEGER NOT NULL, n INTEGER NOT NULL,
+        PRIMARY KEY(id,section_index)
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS segment_sources (
         id TEXT NOT NULL, n INTEGER NOT NULL, entity_key TEXT,
         section_index INTEGER NOT NULL, section_total INTEGER NOT NULL,
@@ -133,6 +184,12 @@ class SemanticIndex {
     ''');
     c.execute('DELETE FROM editions WHERE scope<>?', [_scope]);
     c.execute('DELETE FROM extraction_issues WHERE scope<>?', [_scope]);
+    // Earlier EPUB extractors reported book-wide size limits as permanent
+    // gaps. Retry on the next reader-initiated or scheduled build only.
+    if (c.userVersion == 0) {
+      c.execute("DELETE FROM extraction_issues WHERE state='limited'");
+      c.userVersion = 1;
+    }
     _opened = true;
     return c;
   }
@@ -488,6 +545,8 @@ class SemanticIndex {
     for (final original in sources) {
       if (_closed || _pause || active?.call() == false) return;
       _current = original.title;
+      Directory? staging;
+      StreamIterator<_Chunk>? reader;
       var encoding = false;
       void fail(String reason, {String? state}) {
         _lastTask!.fail(original.book, original.sha, reason);
@@ -524,19 +583,18 @@ class SemanticIndex {
         final old = _cache.select(
             'SELECT done,total FROM editions WHERE id=?', [id]).firstOrNull;
         if (!force && old != null && old['done'] == old['total']) continue;
-        final Iterable<_Chunk> chunks = source.format == 'epub'
-            ? [
-                for (final p in await extractEpub(source.path, bounded: true))
-                  (
-                    passage: p,
-                    entityKey: null,
-                    sectionIndex: 0,
-                    sectionTotal: 1,
-                    start: 0
-                  )
-              ]
-            : _indexedPassages(source.book);
-        final total = await _countChunks(chunks, active);
+        final int total;
+        File? sections;
+        Iterable<_Chunk> rows = const [];
+        if (source.format == 'epub') {
+          // Use conversion scratch so startup also removes interrupted runs.
+          staging = await Directory(blobs.tmpRoot).createTemp('anx-convert-');
+          sections = File('${staging.path}/sections');
+          total = await _stageEpub(source.path, sections);
+        } else {
+          rows = _indexedPassages(source.book);
+          total = await _countChunks(rows, active);
+        }
         if (_closed || _pause || active?.call() == false) return;
         if (!_same(source)) {
           fail('提取期间原件或页文字已变化，请刷新后重试。');
@@ -557,12 +615,21 @@ class SemanticIndex {
               'INSERT OR REPLACE INTO editions(id,scope,book,model,total,done) VALUES(?,?,?,?,?,0)',
               [id, _scope, source.book, model.key, total]);
         }
-        final iterator = chunks.skip(offset).iterator;
+        final iterator = rows.skip(offset).iterator;
+        if (sections != null) {
+          reader = StreamIterator(_epubChunks(sections).skip(offset));
+        }
         while (offset < total) {
           if (_closed || _pause || active?.call() == false) return;
           final batch = <_Chunk>[];
-          while (batch.length < batchLimit && iterator.moveNext()) {
-            batch.add(iterator.current);
+          while (batch.length < batchLimit) {
+            if (reader == null) {
+              if (!iterator.moveNext()) break;
+              batch.add(iterator.current);
+            } else {
+              if (!await reader.moveNext()) break;
+              batch.add(reader.current);
+            }
           }
           if (batch.isEmpty) {
             fail('原文分段已变化，请重新建立索引。');
@@ -579,8 +646,17 @@ class SemanticIndex {
           try {
             for (final (i, chunk) in batch.indexed) {
               final p = chunk.passage;
+              var chapter = p.chapter;
+              // Native EPUB chapters can split inside a spine item. Only
+              // shared keyword sections have one heading per section index.
+              if (chunk.entityKey != null && chapter.length > 256) {
+                _cache.execute(
+                    'INSERT OR IGNORE INTO chapter_starts VALUES(?,?,?)',
+                    [id, chunk.sectionIndex, offset]);
+                if (_cache.updatedRows == 0) chapter = chapterPreview(chapter);
+              }
               _cache.execute('INSERT INTO segments VALUES(?,?,?,?,?,?)',
-                  [id, offset, p.chapter, p.locator, p.text, vectors[i]]);
+                  [id, offset, chapter, p.locator, p.text, vectors[i]]);
               _cache.execute(
                   'INSERT OR REPLACE INTO segment_sources VALUES(?,?,?,?,?,?,?)',
                   [
@@ -612,11 +688,19 @@ class SemanticIndex {
         } else {
           fail('无法解析原件，请检查文件是否完整。', state: 'failed');
         }
-      } on FileSystemException {
-        fail('无法读取原件或模型文件，请检查文件和权限。', state: encoding ? null : 'failed');
+      } on FileSystemException catch (error) {
+        if ((error.path ?? '').startsWith(blobs.tmpRoot) &&
+            original.format == 'epub') {
+          fail('无法读写 EPUB 临时文件，请检查权限和剩余空间。');
+        } else {
+          fail('无法读取原件或模型文件，请检查文件和权限。', state: encoding ? null : 'failed');
+        }
       } catch (_) {
         fail(encoding ? '编码中断，请检查模型和剩余空间后继续。' : '提取失败，请核对原件。');
         rethrow;
+      } finally {
+        await reader?.cancel();
+        if (staging != null) await staging.delete(recursive: true);
       }
     }
   }
@@ -724,6 +808,21 @@ class SemanticIndex {
     return _hit(_cache, source, key[1], n + offset);
   }
 
+  // A hybrid search ranks keyword rows after the vector pass. Keep the
+  // same edition check alive until both result sets have been merged.
+  bool Function() watchEditions(String? book) {
+    final m = selected;
+    final epoch = _epoch;
+    final ready = m == null ? null : _ready(m, book);
+    return () =>
+        !_closed &&
+        epoch == _epoch &&
+        selected == m &&
+        (m == null ||
+            const MapEquality<String, _Source>()
+                .equals(ready, _ready(m, book)));
+  }
+
   List<SemanticHit> hydrate(List<SemanticHit> hits) {
     if (hits.isEmpty) return [];
     final m = selected;
@@ -755,6 +854,17 @@ class SemanticIndex {
     final row =
         (statement?.select(params) ?? db.select(_hitSql, params)).firstOrNull;
     if (row == null) return null;
+    var chapter = row['chapter'] as String;
+    if (row['entity_key'] != null &&
+        chapter.length >= 256 &&
+        chapter.endsWith('…')) {
+      final full = db.select('''
+        SELECT s.chapter FROM chapter_starts c
+        JOIN segments s ON s.id=c.id AND s.n=c.n
+        WHERE c.id=? AND c.section_index=?
+      ''', [id, row['section_index']]).firstOrNull?['chapter'] as String?;
+      if (full != null && chapterPreview(full) == chapter) chapter = full;
+    }
     return (
       id: id,
       n: n,
@@ -762,7 +872,7 @@ class SemanticIndex {
       sha: source.sha,
       title: source.title,
       format: source.format,
-      chapter: row['chapter'] as String,
+      chapter: chapter,
       locator: row['locator'] as String,
       text: metadataOnly ? '' : row['body'] as String,
       length: row['length'] as int? ?? (row['body'] as String).length,
@@ -804,7 +914,7 @@ class SemanticIndex {
             .encode([query], query: true, abort: abort))
         .single;
     final result =
-        await _rank(_path, eligible, probe, offset, limit, metadataOnly);
+        await _rank(_path, eligible, probe, offset, limit, metadataOnly, abort);
     if (_closed ||
         epoch != _epoch ||
         selected != m ||
@@ -815,74 +925,74 @@ class SemanticIndex {
     return result;
   }
 
-  static Future<SemanticPage> _rank(String path, Map<String, _Source> eligible,
-          Uint8List vector, int offset, int? limit, bool metadataOnly) =>
-      Isolate.run(() {
-        final db = sqlite3.open(path, mode: OpenMode.readOnly);
-        try {
-          db.execute('BEGIN');
-          final q = Float32List.sublistView(vector);
-          // Keep the weakest retained candidate at the top. Ties use a stable
-          // book key and chunk ordinal so page boundaries never lose ties.
-          int compare(_Match a, _Match b) {
-            final score = a.score.compareTo(b.score);
-            if (score != 0) return score;
-            final book = eligible[b.id]!.book.compareTo(eligible[a.id]!.book);
-            return book != 0 ? book : b.n.compareTo(a.n);
-          }
-
-          final scores = HeapPriorityQueue<_Match>(compare);
-          final byBook = <String, int>{};
-          var total = 0;
-          final stmt =
-              db.prepare('SELECT n,vector FROM segments WHERE id=? ORDER BY n');
-          try {
-            for (final entry in eligible.entries) {
-              final book = entry.value.book;
-              final rows = stmt.selectCursor([entry.key]);
-              while (rows.moveNext()) {
-                final row = rows.current;
-                final v = Float32List.sublistView(row['vector'] as Uint8List);
-                if (v.length != q.length)
-                  throw const FormatException('Invalid vector width');
-                var score = 0.0;
-                for (var i = 0; i < q.length; i++) {
-                  score += v[i] * q[i];
-                }
-                if (!score.isFinite)
-                  throw const FormatException('Invalid vector');
-                if (score <= 0) continue;
-                total++;
-                byBook[book] = (byBook[book] ?? 0) + 1;
-                final match = (id: entry.key, n: row['n'] as int, score: score);
-                if (limit != null && scores.length - offset >= limit) {
-                  if (compare(match, scores.first) <= 0) continue;
-                  scores.removeFirst();
-                }
-                scores.add(match);
-              }
-            }
-          } finally {
-            stmt.dispose();
-          }
-          final hits = <SemanticHit>[];
-          final read = db.prepare(_hitSql);
-          try {
-            for (final match in scores.toList().reversed.skip(offset)) {
-              final hit = _hit(db, eligible[match.id]!, match.id, match.n,
-                  score: match.score,
-                  metadataOnly: metadataOnly,
-                  statement: read);
-              if (hit == null) throw const SemanticUnavailable('索引已变化，请重试。');
-              hits.add(hit);
-            }
-          } finally {
-            read.dispose();
-          }
-          return (hits: hits, total: total, byBook: byBook);
-        } finally {
-          db.dispose();
+  static Future<SemanticPage> _rank(
+          String path,
+          Map<String, _Source> eligible,
+          Uint8List vector,
+          int offset,
+          int? limit,
+          bool metadataOnly,
+          Future<void>? abort) =>
+      searchRead(path, abort, (db) {
+        final q = Float32List.sublistView(vector);
+        // Keep the weakest retained candidate at the top. Ties use a stable
+        // book key and chunk ordinal so page boundaries never lose ties.
+        int compare(_Match a, _Match b) {
+          final score = a.score.compareTo(b.score);
+          if (score != 0) return score;
+          final book = eligible[b.id]!.book.compareTo(eligible[a.id]!.book);
+          return book != 0 ? book : b.n.compareTo(a.n);
         }
+
+        final scores = HeapPriorityQueue<_Match>(compare);
+        final byBook = <String, int>{};
+        var total = 0;
+        final stmt =
+            db.prepare('SELECT n,vector FROM segments WHERE id=? ORDER BY n');
+        try {
+          for (final entry in eligible.entries) {
+            final book = entry.value.book;
+            final rows = stmt.selectCursor([entry.key]);
+            while (rows.moveNext()) {
+              final row = rows.current;
+              final v = Float32List.sublistView(row['vector'] as Uint8List);
+              if (v.length != q.length)
+                throw const FormatException('Invalid vector width');
+              var score = 0.0;
+              for (var i = 0; i < q.length; i++) {
+                score += v[i] * q[i];
+              }
+              if (!score.isFinite)
+                throw const FormatException('Invalid vector');
+              if (score <= 0) continue;
+              total++;
+              byBook[book] = (byBook[book] ?? 0) + 1;
+              final match = (id: entry.key, n: row['n'] as int, score: score);
+              if (limit != null && scores.length - offset >= limit) {
+                if (compare(match, scores.first) <= 0) continue;
+                scores.removeFirst();
+              }
+              scores.add(match);
+            }
+          }
+        } finally {
+          stmt.dispose();
+        }
+        final hits = <SemanticHit>[];
+        final read = db.prepare(_hitSql);
+        try {
+          for (final match in scores.toList().reversed.skip(offset)) {
+            final hit = _hit(db, eligible[match.id]!, match.id, match.n,
+                score: match.score,
+                metadataOnly: metadataOnly,
+                statement: read);
+            if (hit == null) throw const SemanticUnavailable('索引已变化，请重试。');
+            hits.add(hit);
+          }
+        } finally {
+          read.dispose();
+        }
+        return (hits: hits, total: total, byBook: byBook);
       });
 
   Future<void> close() async {

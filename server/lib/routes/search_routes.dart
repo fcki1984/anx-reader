@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_sync_core/epub_extractor.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -5,6 +7,7 @@ import 'package:shelf_router/shelf_router.dart';
 import '../search/fts_service.dart';
 import '../search/index_schedule.dart';
 import '../search/semantic_index.dart';
+import '../search/search_read.dart';
 import '../search/semantic_model.dart';
 import 'api_helpers.dart';
 
@@ -19,6 +22,7 @@ class SearchRoutes {
     final r = Router();
     r.get('/api/search', _search);
     r.post('/api/search', _search);
+    r.post('/api/search/cancel', _cancel);
     r.get('/api/search/status', _status);
     r.get('/api/search/catalog', (Request request) => jsonOk(fts.catalog()));
     r.get('/api/search/pending',
@@ -38,7 +42,45 @@ class SearchRoutes {
     return r;
   }
 
+  final _running = <(String, String, String, String), Completer<void>>{};
+
+  (String, String, String, String)? _key(Request req) {
+    final id = req.headers['x-anx-search-id'];
+    if (id == null || !RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) return null;
+    return (
+      fts.db.libraryId,
+      fts.db.generation,
+      requirePrincipal(req).deviceId,
+      id
+    );
+  }
+
+  Response _cancel(Request req) {
+    final task = _running[_key(req)];
+    if (task != null && !task.isCompleted) task.complete();
+    // A stranger cannot learn whether the original request exists.
+    return jsonOk({'ok': true});
+  }
+
   Future<Response> _search(Request req) async {
+    final key = _key(req);
+    if (key == null) return _run(req, null);
+    if (_running.containsKey(key))
+      return jsonError(409, 'search_busy', '检索正在进行。');
+    final task = Completer<void>();
+    _running[key] = task;
+    try {
+      final response = await _run(req, task.future);
+      if (!task.isCompleted) return response;
+    } on SearchCancelled {
+      // The caller abandoned this window. Never return partial counts.
+    } finally {
+      _running.remove(key);
+    }
+    return jsonError(409, 'search_cancelled', '检索已取消。');
+  }
+
+  Future<Response> _run(Request req, Future<void>? abort) async {
     final params = req.method == 'POST'
         ? await readJsonBody(req)
         : req.url.queryParameters;
@@ -65,7 +107,7 @@ class SearchRoutes {
     if (model != null) {
       try {
         page = await fts.semanticPage(q, model,
-            book: bookKey, offset: offset, limit: limit);
+            book: bookKey, offset: offset, limit: limit, abort: abort);
       } on SemanticUnavailable catch (e) {
         return jsonError(409, 'semantic_changed', e.message);
       } catch (_) {
@@ -76,6 +118,7 @@ class SearchRoutes {
       for (var attempt = 0;; attempt++) {
         final seq = fts.db.latestSeq;
         page = await FtsSearchService.page(fts.db.dbPath,
+            abort: abort,
             offset: offset,
             query: q,
             scope: scope,

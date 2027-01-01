@@ -870,6 +870,129 @@ void main() {
     expect((await call(route, data: {'writes': restore})).statusCode, 409);
   });
 
+  test('a partial correction to one sentence must identify its old span',
+      () async {
+    headers = await browser('one');
+    await preference('auto-memory-v1', {...enabled, ...extraction()});
+    const old = '标题用中文并保留编号。';
+    const next = '标题改用英文。';
+    String fact(bool correction) => jsonEncode({
+          'facts': [
+            {
+              'index': 0,
+              'range': 'all',
+              'topic': 'heading.language',
+              'scope': 'all',
+              'value': correction ? 'en' : 'zh',
+              'correction': correction,
+            }
+          ]
+        });
+    String decision({String? quote}) => jsonEncode({
+          'decisions': [
+            {
+              'index': 0,
+              'memory': 0,
+              'relation': 'replace',
+              if (quote != null) 'replace_quote': quote,
+            }
+          ]
+        });
+    memoryReply = fact(false);
+    await capturePreference('first', old, compare: true);
+    final original = (await list()).single;
+    memoryReply = fact(true);
+    comparisonReply = decision();
+    expect(await capturePreference('missing-span', next, compare: true),
+        contains('"protected":1'));
+    expect((await list()).single, original);
+    comparisonReply = decision(quote: '标题用中文');
+    expect(await capturePreference('partial', next, compare: true),
+        contains('"updated":1'));
+    final saved = (await list()).single;
+    expect(saved['id'], original['id']);
+    expect(saved['data']['text'], '标题改用英文并保留编号。');
+    expect(saved['data']['sources'], [
+      {'sessionId': 'first', 'messageId': 'q'},
+      {'sessionId': 'partial', 'messageId': 'q'},
+    ]);
+    final flags = await flagsFor(saved['id']);
+    await ok(route, data: {
+      'writes': [
+        {
+          ...flags['originals'].single as Map,
+          'previousLocal': flags,
+          'restore': true,
+        }
+      ]
+    });
+    expect((await list()).single['data'], original['data']);
+  });
+
+  test('an unsafe correction is protected, a verified merge can be undone',
+      () async {
+    headers = await browser('one');
+    await preference('auto-memory-v1', {...enabled, ...extraction()});
+    const old = '导出用 Markdown，代码注释写中文。';
+    const next = '导出改用纯文本。';
+    const merged = '导出改用纯文本，代码注释写中文。';
+    String fact(bool correction) => jsonEncode({
+          'facts': [
+            {
+              'index': 0,
+              'range': 'all',
+              'topic': 'export.format',
+              'scope': 'all',
+              'value': correction ? 'plain' : 'markdown',
+              'correction': correction,
+            }
+          ]
+        });
+    String decision([String? proposal]) => jsonEncode({
+          'decisions': [
+            {
+              'index': 0,
+              'memory': 0,
+              'relation': 'replace',
+              if (proposal != null) 'merged_content': proposal,
+            }
+          ]
+        });
+    memoryReply = fact(false);
+    await capturePreference('first', old, compare: true);
+    final original = (await list()).single;
+    final id = original['id'];
+    memoryReply = fact(true);
+    comparisonReply = decision();
+    expect(await capturePreference('no-merge', next, compare: true),
+        contains('"protected":1'));
+    comparisonReply = decision('导出改用纯文本，代码注释写法随意。');
+    expect(await capturePreference('wrong-merge', next, compare: true),
+        contains('"protected":1'));
+    expect((await list()).single, original);
+    comparisonReply = decision(merged);
+    expect(await capturePreference('verified-merge', next, compare: true),
+        contains('"updated":1'));
+    final saved = (await list()).single;
+    expect(saved['id'], id);
+    expect(saved['data']['text'], merged);
+    expect(saved['data']['sources'], [
+      {'sessionId': 'first', 'messageId': 'q'},
+      {'sessionId': 'verified-merge', 'messageId': 'q'},
+    ]);
+    final independent = requests.where((m) => m['model'] == 'memory').last;
+    expect(jsonEncode(independent), isNot(contains('代码注释写中文')));
+    final flags = await flagsFor(id);
+    final previous = flags['originals'].single;
+    expect(previous['data'], original['data']);
+    await ok(route, data: {
+      'writes': [
+        {...previous as Map, 'previousLocal': flags, 'restore': true}
+      ]
+    });
+    expect((await list()).single['data'], original['data']);
+  });
+
   test('automatic and hand edits can be undone step by step without unpausing',
       () async {
     headers = await browser('one');

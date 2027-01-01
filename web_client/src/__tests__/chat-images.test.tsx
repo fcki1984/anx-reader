@@ -2134,6 +2134,35 @@ for (const where of ['reader', 'library'] as const) {
     } finally { await view.close(); }
   });
 
+  it(where + ' keeps the original failed query after a blocked retry on this answer only', async () => {
+    const view = await chat();
+    const blocked: AiTurn = {
+      ...originalSearch, submissionId: 'blocked', updatedAtMs: 3, canRetryReadOnly: false,
+      retryScope: undefined, retryToolNames: undefined, toolSteps: undefined,
+      error: { code: 'permission_changed', stage: 'settings', message: '授权已变动。' },
+    };
+    vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [
+      blocked, { ...originalSearch, submissionId: 'other', retryMessageId: 'other-answer' },
+      { ...originalSearch, retryScope: { library: true, otherBooks: [] } },
+    ] });
+    cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_book: true }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await view.open(where);
+      const answer = () => view.target.querySelector('[data-chat-row="a"]');
+      await view.until(() => !!answer()?.textContent?.includes('授权已变动。'));
+      const retry = [...answer()!.querySelectorAll('button')].find(b => b.textContent === '重查失败项');
+      expect(retry).toBeDefined();
+      await act(async () => retry!.click());
+      expect(confirm.mock.calls[0][0]).toContain('原查询重查整个书库');
+      expect(view.stream).toHaveBeenCalledOnce();
+      expect(view.stream.mock.calls[0][0]).toMatchObject({
+        retryReadOnlyOf: originalSearch.submissionId, retryMessageId: 'a',
+        scope: 'library', searchBook: true, searchNotes: false,
+      });
+    } finally { await view.close(); }
+  });
+
   it(where + ' restores a failed library query without broadening the next question', async () => {
     const view = await chat();
     vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{

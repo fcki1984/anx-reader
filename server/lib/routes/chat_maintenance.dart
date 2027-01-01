@@ -6,6 +6,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
+import '../services/ai_failure.dart';
 import '../services/cloud_services_config.dart';
 import '../services/conversation_codec.dart';
 import '../services/model_transport.dart';
@@ -146,6 +147,7 @@ class ChatMaintenanceRoutes {
       if (turn == null) {
         return jsonError(400, 'missing_turn', '当前分支没有完整的首轮问答。');
       }
+      final pair = body['fullTurn'] == true ? turn : turn.legacy(true);
       provider = config.forScene('title');
       final expected = body['destination'];
       if (provider == null ||
@@ -171,8 +173,9 @@ class ChatMaintenanceRoutes {
             provider: {...provider, 'apiKey': key},
             timeout: const Duration(seconds: 30),
             systemPrompt: TurnAssistance.titlePrompt,
+            excerpt: pair.excerpt,
             messages: [
-              {'role': 'user', 'content': turn.input}
+              {'role': 'user', 'content': pair.input}
             ],
             onDelta: reply.write);
         final generated = <String, dynamic>{'customTags': data['customTags']};
@@ -194,8 +197,12 @@ class ChatMaintenanceRoutes {
         rethrow;
       } on ServicesChanged {
         return jsonError(409, 'model_changed', '标题模型已变更，请刷新后核对。');
-      } catch (_) {
-        return jsonError(502, 'title_failed', '生成失败，原有标题和标签已保留。');
+      } catch (error) {
+        final reason = TurnAssistance.failureCode(error);
+        final problem = reason == 'model_context_limit'
+            ? '标题模型的上下文窗口不足。'
+            : AiFailure.description(reason, model: '标题模型') ?? '生成失败。';
+        return jsonError(502, 'title_failed', '${problem}原有标题和标签已保留。');
       } finally {
         client.close();
       }

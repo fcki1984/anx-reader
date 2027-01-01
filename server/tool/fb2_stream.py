@@ -72,12 +72,16 @@ class Document:
         self.active = self.seen = self.nonempty = False
         self.titles = ['']
         self.heading = None
+        self.emitted_title = None
         self.pending = []
         self.length = 0
 
     def send(self):
         if self.nonempty and self.pending:
-            line = (self.count, self.titles[-1], ''.join(self.pending))
+            # A large heading may span many output blocks. Send it on change.
+            title = self.titles[-1]
+            line = (self.count, title if title != self.emitted_title else None, ''.join(self.pending))
+            self.emitted_title = title
             print(json.dumps(line, ensure_ascii=False))
         self.length = 0
         self.pending.clear()
@@ -102,7 +106,7 @@ class Document:
                 self.finish_section()
                 self.titles.append(self.titles[-1])
             elif tag == 'title':
-                self.heading = ''
+                self.heading = []
 
     def end(self, tag):
         if self.skip:
@@ -116,7 +120,7 @@ class Document:
                 self.finish_section()
                 self.titles.pop()
             elif tag == 'title':
-                title = ' '.join((self.heading or '').split())
+                title = ' '.join(''.join(self.heading or ()).split())
                 if title:
                     self.titles[-1] = title
                 self.heading = None
@@ -128,7 +132,8 @@ class Document:
         if not self.active or self.skip:
             return
         if self.heading is not None:
-            self.heading += value[:256 - len(self.heading)]
+            if self.mode == 'emit':
+                self.heading.append(value)
             return
         if not self.nonempty:
             value = value.lstrip()

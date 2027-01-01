@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import type { AiSession, ReadingDataItem } from '../api/types';
-import { builtinRoles } from './ReadingTools';
+import { builtinRoles, customRoleName } from './ReadingTools';
 
 type Role = ReadingDataItem<{ name?: string; body?: string }>;
 const usable = (role: Role) => !role.hasConflict && !!role.data?.body?.trim();
@@ -38,13 +38,13 @@ export function useSessionRole(
   const builtinName = (key: string) =>
     Object.hasOwn(builtinRoles, key) ? builtinRoles[key as keyof typeof builtinRoles] : undefined;
   const defaultName = preferences.ready
-    ? items.find((r) => r.id === defaultId && usable(r))?.data.name ||
+    ? customRoleName(items.find((r) => r.id === defaultId && usable(r))?.data.name) ||
       builtinName(persona) ||
       builtinRoles.companion
     : '跟随默认';
   const choice = saving && saving.id === session?.id ? saving.value : id;
   const display = choice
-    ? (builtinName(choice) ?? items.find((r) => r.id === choice && usable(r))?.data.name ?? '原角色待核对')
+    ? (builtinName(choice) ?? customRoleName(items.find((r) => r.id === choice && usable(r))?.data.name) ?? '原角色待核对')
     : defaultName;
   const missing = custom(id) && !items.some((r) => r.id === id && usable(r));
   const issue =
@@ -133,7 +133,7 @@ export function useSessionRole(
             .filter((r) => !missing || r.id !== id)
             .map((r) => (
               <option key={r.id} disabled={!usable(r)} value={r.id}>
-                {r.data?.name || r.id}
+                {customRoleName(r.data?.name) || r.id}
               </option>
             ))}
         </ResolvedSelect>

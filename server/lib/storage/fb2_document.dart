@@ -16,16 +16,18 @@ class Fb2Document {
   static Stream<({int index, int total, String title, String text})> sections(
       File file) async* {
     int? total;
+    var title = '';
     await for (final line in _read(file)) {
       if (total == null) {
         total = int.parse(line);
         continue;
       }
       final row = jsonDecode(line) as List;
+      title = row[1] as String? ?? title;
       yield (
         index: row[0] as int,
         total: total,
-        title: row[1] as String,
+        title: title,
         text: row[2] as String
       );
     }

@@ -258,7 +258,7 @@ void main() {
             'name': 'Local model',
             'apiKey': 'synthetic',
             'model': 'reader',
-            'models': ['reader', 'compact'],
+            'models': ['reader', 'second', 'compact'],
             'protocol': 'openai',
             'baseUrl': 'http://127.0.0.1:${model.port}/v1',
             'contextLimit': 16384,
@@ -997,7 +997,14 @@ void main() {
     });
   }
 
-  for (final option in ['hit', 'unknown', 'miss', 'at-limit', 'role-change']) {
+  for (final option in [
+    'hit',
+    'unknown',
+    'miss',
+    'at-limit',
+    'role-change',
+    'model-change'
+  ]) {
     test(
         'an actual previous cache hit defers work only below the hard window ($option)',
         () async {
@@ -1019,7 +1026,12 @@ void main() {
           id: 'cache-sample-$option',
           question: 'Follow up ${'章' * (option == 'at-limit' ? 4600 : 2600)}');
       if (option == 'role-change') payload['rolePrompt'] = 'another role';
-      inputTokens = 14900;
+      if (option == 'model-change') {
+        payload['providerId'] = 'fixture';
+        payload['model'] = 'second';
+      }
+      final changed = option == 'role-change' || option == 'model-change';
+      inputTokens = changed ? 3050 : 14900;
       cacheRead = null;
       final done = await ask(payload);
       final saved = await session();
@@ -1028,12 +1040,20 @@ void main() {
       expect(decision['stage'], 'before');
       expect(
           decision['cacheReadTokens'],
-          option == 'unknown' || option == 'role-change'
+          option == 'unknown' || changed
               ? null
               : option == 'miss'
                   ? 0
                   : 9500);
-      if (option == 'hit') {
+      if (changed) {
+        expect(decision['inputTokens'], isNull);
+        expect(decision['reason'], 'below', reason: decision.toString());
+        expect(decision['action'], 'skipped');
+        expect(models(),
+            ['reader', option == 'model-change' ? 'second' : 'reader']);
+        expect(jsonEncode(requests.last), contains(marker));
+        expect(saved['contextSummary'], isNull);
+      } else if (option == 'hit') {
         expect(decision['reason'], 'warm', reason: decision.toString());
         expect(decision['action'], 'deferred');
         expect(models().take(2), ['reader', 'reader']);

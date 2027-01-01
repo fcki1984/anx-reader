@@ -455,3 +455,78 @@ it('carries the second match on a PDF page through navigation without putting th
     expect(route.state.pdfSearchQuote).toEqual({ text: 'same', before: 'same ', after: '' });
   } finally { await act(async () => root.unmount()); client.clear(); }
 });
+
+it('stops only outstanding server work when typing again or closing the dialog', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', books: 0, failed: 0, paused: false, running: false, models: [],
+  });
+  const starts: string[] = [];
+  const stops: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get('X-Anx-Search-Id')!;
+    if (url === '/api/search/cancel') {
+      stops.push(id);
+      expect(init.body).toBeUndefined();
+      expect(init.signal?.aborted).not.toBe(true);
+      return new Response('{"ok":true}');
+    }
+    expect(url).toBe('/api/search');
+    starts.push(id);
+    return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+    });
+  }));
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const client = new QueryClient();
+  const render = (open: boolean) => act(async () => root.render(
+    <MemoryRouter><QueryClientProvider client={client}>
+      <GlobalSearchModal open={open} initialQuery="第一处" onClose={() => {}} />
+    </QueryClientProvider></MemoryRouter>,
+  ));
+  try {
+    await render(true);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatch(/^[a-f0-9]{32}$/);
+    const input = el.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '第二处');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(stops).toEqual(starts);
+    await act(async () => { await vi.advanceTimersByTimeAsync(210); });
+    expect(new Set(starts).size).toBe(2);
+    expect(stops).toEqual(starts.slice(0, 1));
+    await render(false);
+    expect(stops).toEqual(starts);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
+
+it('cancels the semantic and literal requests independently and retires a completed page', async () => {
+  const events: [string, string][] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    events.push([url, new Headers(init.headers).get('X-Anx-Search-Id')!]);
+    if (url === '/api/search' && JSON.parse(String(init.body)).semanticModel) {
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener(
+        'abort', () => reject(init.signal!.reason), { once: true },
+      ));
+    }
+    return new Response('{}');
+  }));
+  const direct = new AbortController();
+  const meaning = new AbortController();
+  const semantic = api.searchLibrary({ q: '木船', semanticModel: 'bge', scope: 'passages' }, meaning.signal);
+  await api.searchLibrary({ q: '木船', exact: true, scope: 'passages' }, direct.signal);
+  direct.abort();
+  expect(events).toHaveLength(2);
+  expect(events[0][1]).not.toBe(events[1][1]);
+  meaning.abort();
+  await expect(semantic).rejects.toMatchObject({ name: 'AbortError' });
+  expect(events.slice(2)).toEqual([['/api/search/cancel', events[0][1]]]);
+});

@@ -293,7 +293,7 @@ it('rechecks manual title generation after confirmation, keeping manual edits av
     expect(calls).toEqual([]);
     await act(async () => generate()!.click());
     expect(calls).toEqual([
-      { url: '/api/ai/maintenance/title', data: expect.objectContaining({ action: 'generate' }) },
+      { url: '/api/ai/maintenance/title', data: expect.objectContaining({ action: 'generate', fullTurn: true }) },
     ]);
   } finally {
     act(() => root.unmount());
