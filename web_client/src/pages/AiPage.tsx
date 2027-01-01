@@ -1,6 +1,6 @@
 import { sendTurn } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
-import { useChatTurns } from '../components/BackgroundReply';
+import { useChatTurns, type ReplyFailure } from '../components/BackgroundReply';
 import { ChatMore } from '../components/ChatMenu';
 import { useChatBranches } from '../components/ChatBranches';
 import { useReplyView, promptPath } from '../components/useReplyView';
@@ -102,7 +102,7 @@ function Conversation() {
   const [streamText, setStreamText] = useState('');
   const [streamSteps, setStreamSteps] = useState<AiChatMessage['toolSteps']>();
   const [streamCitations, setStreamCitations] = useState<AiCitation[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | ReplyFailure | null>(null);
   const [compressing, setCompressing] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -574,12 +574,13 @@ function Conversation() {
     let partial = '';
     let committed = false;
     let reported = false;
+    const submissionId = operationId();
     function failed(message: string) {
       if (reported || ac.signal.aborted || library !== libraryStorageKey('chat') || !parts.current()) return;
       reported = true;
       const restored =
         committed && !resend && attachment.image && composer.restoreRejected(sid, parts.restore);
-      setErrorMsg(restored ? message + ' 已保留输入和附图，请核对模型是否支持图片。' : message);
+      setErrorMsg({ submissionId, message, hint: restored ? '已保留输入和附图，请核对模型是否支持图片。' : undefined });
     }
     try {
       if (!(await role.verify()) || !(await chatModel.verify())) return;
@@ -606,7 +607,7 @@ function Conversation() {
       };
       await sendTurn(queryClient, ac.signal,
         {
-          submissionId: operationId(),
+          submissionId,
           sessionWrite,
           submittedDraft: resend ? undefined : composer.submittedDraft,
           initialTools: !activeSession?.revision ? permissions.initialSettings : undefined,
@@ -1062,8 +1063,7 @@ function Conversation() {
             </div>
           )}
           <ChatFeedback
-            error={errorMsg}
-            steps={view.errorSteps}
+            {...background.feedback(errorMsg, displayedMessages, view.errorSteps)}
             model={chatModel}
             config={configQuery.data}
             range={range}

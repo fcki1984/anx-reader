@@ -350,21 +350,29 @@ void main() {
     calls.clear();
     requestedSkill = 'terms';
     final outside = await send('out-of-scope', 'inspection');
-    expect(outside.body, contains('event: error'));
+    expect(outside.body, isNot(contains('event: error')));
     expect(outside.body, contains('"status":"skipped"'));
     expect(outside.body, contains('"code":"tool_scope"'));
-    expect(outside.body, isNot(contains('event: done')));
-    expect(outside.body, isNot(contains('event: delta')));
-    expect(calls, hasLength(1));
-    expect(calls.single.body['tools'].single['function']['parameters']
+    expect(outside.body, contains('event: done'));
+    expect(outside.body, contains('event: delta'));
+    expect(calls, hasLength(2));
+    expect(calls.first.body['tools'].single['function']['parameters']
         ['properties']['skill']['enum'], ['inspection']);
-    expect(jsonEncode(calls.single.body),
-        isNot(contains(ReadingSkill.terms.procedure)));
+    expect(calls.last.body['tools'], isNull);
+    final skip = jsonDecode(calls.last.body['messages'].last['content']);
+    expect(skip['status'], 'skipped');
+    expect(skip['code'], 'tool_scope');
+    expect(skip.containsKey('method'), isFalse);
+    for (final call in calls) {
+      expect(jsonEncode(call.body), isNot(contains(ReadingSkill.terms.procedure)));
+    }
     expect(outside.body, isNot(contains(ReadingSkill.terms.procedure)));
     final sessions = jsonDecode((await http.get(base.resolve('/api/ai/sessions'),
             headers: headers)).body)['sessions'] as List;
     final retained = sessions.singleWhere((item) => item['id'] == 'out-of-scope');
-    expect(retained['messages'].length, 1);
+    expect(retained['messages'].length, 2);
+    expect(retained['messages'].last['content'], 'Finished');
+    expect(retained['messages'].last['toolSteps'].single['code'], 'tool_scope');
     expect(jsonEncode(retained), isNot(contains(ReadingSkill.terms.procedure)));
   });
 

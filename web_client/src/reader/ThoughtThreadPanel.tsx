@@ -1,5 +1,5 @@
 import { running, sendTurn, useAiTurns, useMarkRead } from '../api/aiTurns';
-import { TurnStatus } from '../components/BackgroundReply';
+import { replyFeedback, TurnStatus, type ReplyFailure } from '../components/BackgroundReply';
 import type { AiTurn } from '../api/types';
 import { focusReply, ReplyTarget } from './ReplyTarget';
 import { MarkSwatches } from './MarkSwatches';
@@ -107,14 +107,13 @@ export function ThoughtThreadPanel({
   useLayoutEffect(() => {
     setOptions({});
   }, [bookKey, version, anchorCfi, replyTo, inviting]);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<string | ReplyFailure>('');
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<LiveReply>();
   const detached = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => detached.current?.abort(), []);
   const { turns } = useAiTurns({ bookKey, cfi: anchorCfi });
   const [stopping, setStopping] = useState(new Set<string>());
-  const [failedSteps, setFailedSteps] = useState<ToolReceipt[]>();
   const threadNotes = useMemo(() => {
     return notes
       .filter((n) => n.isThought && n.bookKey === bookKey && n.cfi === anchorCfi && !n.isDeleted)
@@ -240,7 +239,6 @@ export function ThoughtThreadPanel({
     detached.current = panel;
     submitting.current = true;
     setBusy(true);
-    setFailedSteps(undefined);
     setStatus('');
     const library = libraryStorageKey('thought');
     const epoch = connectionEpoch();
@@ -256,7 +254,7 @@ export function ThoughtThreadPanel({
     let finished = false;
     let saved: CloudNote | undefined;
     let latestSteps: ToolReceipt[] | undefined;
-    let outcome = '想法已保存。暂未收到回复，可再次 @AI。';
+    let outcome: string | ReplyFailure = '想法已保存。暂未收到回复，可再次 @AI。';
     try {
       const body = {
         fileSha256, type: 'thought', color: '66CCFF', cfi: anchorCfi, content: anchorQuote,
@@ -289,9 +287,10 @@ export function ThoughtThreadPanel({
       if (!current()) return;
       const tools = conversationTools(options, config, { bookKey, scope: 'thought' });
       if (typeof tools === 'string') throw Error(tools);
+      const submissionId = newId();
       const recovered = await sendTurn(queryClient, panel.signal,
         {
-          submissionId: newId(),
+          submissionId,
           thoughtWrite,
           retryReadOnlyOf: retry?.readOnly ? retry.turn.submissionId : undefined,
           bookKey,
@@ -354,14 +353,16 @@ export function ThoughtThreadPanel({
           onError: (message) => {
             if (!current()) return;
             finished = true;
-            if (latestSteps?.some((step) => step.status === 'failed')) setFailedSteps(latestSteps);
-            outcome = message;
+            outcome = {
+              submissionId, message,
+              steps: latestSteps?.some(step => step.status === 'failed') ? latestSteps : undefined,
+            };
           },
         },
       );
       if (!current()) return;
       if (recovered) finished = true;
-      setStatus(recovered ? '' : outcome);
+      setStatus(recovered && !recovered.error ? '' : outcome);
     } catch (e) {
       if (!current()) return;
       setStatus(
@@ -386,6 +387,14 @@ export function ThoughtThreadPanel({
       setBusy(false);
     }
   };
+
+  function turnFor(note: CloudNote) {
+    if (!note.thoughtId || note.isAiThought || editing?.noteKey === note.noteKey) return;
+    const attempts = turns.filter(t => t.thoughtId === note.thoughtId).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return attempts.find(running) ?? attempts[0];
+  }
+  const feedback = replyFeedback(status, turns, turn => rows.some(({ note, child, rootKey }) =>
+    note.thoughtId === turn.thoughtId && (!child || !collapsed.has(rootKey)) && turnFor(note) === turn));
 
   return (
     <div className="flex h-full flex-col">
@@ -479,9 +488,7 @@ export function ThoughtThreadPanel({
         ) : (
           rows.map(({ note, child, floor, number, target, rootKey, replyCount }) => {
             if (child && collapsed.has(rootKey)) return null;
-            const attempts = note.thoughtId && !note.isAiThought
-              ? turns.filter(t => t.thoughtId === note.thoughtId).sort((a, b) => b.updatedAtMs - a.updatedAtMs) : [];
-            const turn = attempts.find(running) ?? attempts[0];
+            const turn = turnFor(note);
             const reference = parseReference(note.referenceJson);
             const isEditing = editing?.noteKey === note.noteKey;
             const preview = previews.get(note.noteKey);
@@ -712,10 +719,10 @@ export function ThoughtThreadPanel({
         style={{ borderColor: 'var(--anx-outline-variant)' }}
       >
         <div className="anx-thought-tools contents">
-          {status && (
+          {(feedback.error || !!feedback.steps?.length) && (
             <div className="mb-2 text-sm">
-              <p role="status">{status}</p>
-              <ToolSteps steps={failedSteps} />
+              {feedback.error && <p role="status">{feedback.error}</p>}
+              <ToolSteps steps={feedback.steps} />
             </div>
           )}
           {onOpenReference && (

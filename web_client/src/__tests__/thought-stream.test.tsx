@@ -374,6 +374,41 @@ it('shows tool failure without creating an empty AI note or losing the question'
   expect(writes).toBe(1);
 });
 
+it('uses the local error and tool steps only while the matching thought receipt is hidden', async () => {
+  await submit(true);
+  const error = { stage: 'tool', code: 'tool_denied', message: '该工具未获得授权。', traceId: 'trace-1' };
+  const toolSteps = [{ name: 'search_book', status: 'failed' as const, code: error.code }];
+  const turn = {
+    submissionId: String(sent[0].submissionId), requestId: 'request-1', status: 'failed' as const,
+    operationId: (sent[0].thought as { operationId: string }).operationId,
+    bookKey: 'book', thoughtId: records[1].thoughtId!, cfi: 'anchor',
+    seq: 2, updatedAtMs: 1, unread: false, canStop: false, error, toolSteps,
+  };
+  vi.spyOn(api, 'listAiTurns').mockResolvedValue({ turns: [turn] });
+  await act(async () => {
+    packet('toolSteps', { steps: toolSteps });
+    packet('error', { message: error.message });
+    controller.close();
+    await qc.invalidateQueries({ queryKey: ['aiTurns'] });
+  });
+  await refresh();
+  const question = () => el.querySelector('[data-thread-note="mine"]');
+  const fallback = () => el.querySelector('form p[role="status"]');
+  const count = () => el.querySelectorAll('details[aria-label="工具过程"]').length;
+  expect(question()?.textContent).toContain(error.message);
+  expect(question()?.textContent).toContain('重新回答');
+  expect(fallback()).toBeNull();
+  expect(count()).toBe(1);
+  await act(async () => button('收起 1 条回复')!.click());
+  expect(question()).toBeNull();
+  expect(fallback()?.textContent).toBe(error.message);
+  expect(count()).toBe(1);
+  await act(async () => button('展开 1 条回复')!.click());
+  expect(question()?.textContent).toContain('排查编号 trace-1');
+  expect(fallback()).toBeNull();
+  expect(count()).toBe(1);
+});
+
 it('stopping before text neither creates a blank reply nor marks the question interrupted', async () => {
   await submit();
   await act(async () => button('停止生成')!.click());

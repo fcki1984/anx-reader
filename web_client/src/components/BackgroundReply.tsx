@@ -3,6 +3,30 @@ import type { AiChatMessage, AiSession, AiTurn } from '../api/types';
 import { confirmRetry, type Resend } from './TurnActions';
 import { ToolSteps } from './ToolSteps';
 
+export type ReplyFailure = {
+  submissionId: string;
+  message: string;
+  hint?: string;
+  steps?: AiTurn['toolSteps'];
+};
+
+// Keep the local SSE error until its own receipt is actually on screen.
+// Another attempt can fail with exactly the same message.
+export function replyFeedback(
+  local: string | ReplyFailure | null,
+  turns: AiTurn[],
+  shown: (turn: AiTurn) => boolean,
+  steps?: AiTurn['toolSteps'],
+) {
+  if (!local || typeof local === 'string') return { error: local };
+  const receipt = turns.find(t => t.submissionId === local.submissionId && !running(t) && shown(t));
+  const error = receipt?.error?.message === local.message ? null : local.message;
+  return {
+    error: [error, local.hint].filter(Boolean).join(' ') || null,
+    steps: receipt?.toolSteps?.length ? undefined : local.steps ?? steps,
+  };
+}
+
 export function ReplyBadge({ turn }: { turn?: AiTurn }) {
   if (!turn) return null;
   const error = turn.status === 'failed' || turn.status === 'interrupted';
@@ -65,9 +89,18 @@ export function useChatTurns(session: AiSession | null | undefined, path: AiChat
   const ready = fresh && query.isSuccess && query.isFetchedAfterMount && !query.isFetching && !session?.replying &&
     !streaming && !live && !!session?.revision && !session.readOnly;
   const unanswered = ready && last?.role === 'user' && last.id;
-  function status(row: AiChatMessage, submit: (turn: Resend) => void, disabled: boolean) {
+  function turnFor(row: AiChatMessage) {
     const attempts = turns.filter(t => turnFocusId(t) === row.id && onPath(t));
-    const turn = attempts.find(running) ?? attempts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+    return attempts.find(running) ?? attempts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+  }
+  function feedback(local: string | ReplyFailure | null, rows: AiChatMessage[], steps?: AiTurn['toolSteps']) {
+    return replyFeedback(local, turns, turn => {
+      const row = rows.find(m => m.id !== 'streaming' && m.id === turnFocusId(turn));
+      return !!row && turnFor(row) === turn;
+    }, steps);
+  }
+  function status(row: AiChatMessage, submit: (turn: Resend) => void, disabled: boolean) {
+    const turn = turnFor(row);
     const question = row.role === 'user' ? row : turn?.questionId && byId.get(turn.questionId);
     if (!question || question.role !== 'user') return null;
     const missing = (question.images?.length ?? 0) > 1 || question.missingImage;
@@ -86,5 +119,5 @@ export function useChatTurns(session: AiSession | null | undefined, path: AiChat
     return <TurnStatus turn={turn} showSteps={!turn.messageId && !running(turn)}
       retry={again && (turn.status !== 'done' || turn.canRetryReadOnly) ? retry : undefined} />;
   }
-  return { live, liveHere, recovered, status, unanswered };
+  return { live, liveHere, recovered, status, feedback, unanswered };
 }

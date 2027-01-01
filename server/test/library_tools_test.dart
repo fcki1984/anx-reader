@@ -77,6 +77,45 @@ void main() {
     return tools;
   }
 
+  test('public product news and private notes have distinct search targets', () {
+    for (final instruction in [
+      '搜索小米笔记本电脑的最新消息。',
+      '查一下最新筆記型電腦的消息。',
+      '请搜索这款笔记软件的最新消息。',
+      '搜索渡口的最新消息，再查找我的笔记。',
+    ]) {
+      expect(onlyPrivateLookup(instruction), isFalse, reason: instruction);
+      expect(needsWebEvidence(instruction), isTrue, reason: instruction);
+    }
+    for (final instruction in [
+      '搜索我的笔记里的最新消息。', '在筆記裡搜一下渡口。',
+      '查一下我的笔记本中关于渡口的记录。',
+      '查本书里关于笔记本的最新消息。',
+    ]) {
+      expect(onlyPrivateLookup(instruction), isTrue, reason: instruction);
+      expect(needsWebEvidence(instruction), isFalse, reason: instruction);
+    }
+  });
+
+  test('separate searches are requests, never override a local-only instruction', () {
+    for (final instruction in [
+      '这次请分别搜索 A 和 B 的最新消息。',
+      '请分别联网搜索这两份标准的消息。',
+      '請分別搜尋網頁查兩項標準的最新消息。',
+      '请分别查询甲和乙的消息。'
+    ]) {
+      expect(localOnly(instruction), isFalse, reason: instruction);
+    }
+    for (final instruction in [
+      '别搜索这条消息', '別搜尋網頁', '这部分别联网', '不要分别搜索',
+      '分别搜索？不必联网，只使用本书', '分别分析。请别再查资料。',
+      'Please do not search the web for the latest news.'
+    ]) {
+      expect(localOnly(instruction), isTrue, reason: instruction);
+      expect(needsWebEvidence(instruction), isFalse, reason: instruction);
+    }
+  });
+
   test(
       'tool status and explicit operations use the question, not quoted examples',
       () {

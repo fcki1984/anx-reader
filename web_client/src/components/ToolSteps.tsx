@@ -35,6 +35,7 @@ function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.status === 'failed') return '失败';
   if (s.status === 'skipped') return '未执行';
   if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
+  if (s.name === 'search_web' && s.selectionIssue === 'agent_format') return '已保留候选网页';
   if (s.requiresConfirmation) return '等待确认';
   if (s.name === 'discover_tools') return s.added?.length ? '找到授权' : '未找到新授权';
   if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
@@ -126,7 +127,9 @@ function toolSummary(s: ToolReceipt) {
           : undefined;
   return [
     s.bookTitle && !s.details?.length && '《' + s.bookTitle + '》',
-    s.executor === 'agent' ? '子代理' : s.executor === 'main' && '主模型',
+    s.selectionIssue === 'agent_format'
+      ? '子代理未能筛选，按搜索排名保留候选网页'
+      : s.executor === 'agent' ? '子代理' : s.executor === 'main' && '主模型',
     !unavailable(s) && method,
     s.indexStatus === 'limited' && '正文索引覆盖不完整',
     s.name === 'load_reading_skill' && s.skill && (skillLabel(s.skill) ?? s.skillName ?? '自定义技能'),

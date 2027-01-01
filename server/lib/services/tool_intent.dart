@@ -82,9 +82,70 @@ bool checksAllTools(String intent) {
 bool statusOnly(String intent) =>
     _toolQuestion.hasMatch(intent) && !_taskRequest.hasMatch(intent);
 
-bool localOnly(String intent) =>
-    _localOnly.hasMatch(intent.toLowerCase()) ||
-    _noWeb.hasMatch(intent.toLowerCase());
+bool localOnly(String intent) {
+  // “分别搜索” requests a search. Keep genuine prohibitions, including
+  // “不要分别搜索”, “这部分别联网” and a later clause saying “别搜索”.
+  final text = intent.toLowerCase().replaceAll(RegExp(r'(?<!部)分[别別]'), '分开');
+  return _localOnly.hasMatch(text) || _noWeb.hasMatch(text);
+}
+
+final _currentNews = RegExp(
+  r'最新|实时|即時|今日新闻|今天的新闻|突发新闻|\b(?:latest|breaking news|real[- ]time)\b|'
+  r'(?:搜[索尋寻]|搜一下|[查找]一下|查查|[联聯][网網]查).{0,40}(?:消息|新[闻聞]|[动動][态態]|[资資][讯訊])',
+  caseSensitive: false,
+);
+final _publicLookup = RegExp(
+  r'[联聯上][网網](?:搜索|搜[寻尋]|查|找|搜|[检檢]索)|(?:搜索|[查搜]一?下?|搜[寻尋])(?:[网網][页頁路]|互[联聯][网網])|'
+  r'\b(?:search|browse|check|look up) (?:the )?(?:web|internet|online)\b',
+  caseSensitive: false,
+);
+// Naming the search feature in a help question doesn't require a live source.
+final _searchHelp = RegExp(
+  r'(?:如何|怎么|怎麼|为何|為何|什么是|什麼是|[设設]置|配置|[开開]启|[启啟]用|[关關][闭閉])'
+  r'[^，。！？,;；!\n]{0,12}[联聯][网網](?:搜索|搜[寻尋]|[检檢]索)|'
+  r'[联聯][网網](?:搜索|搜[寻尋]|[检檢]索)(?:功能|失败|失敗|[报報][错錯]|'
+  r'怎么|怎麼|如何|[设設]置|无法|無法|.{0,16}(?:有什么区别|有什麼區別|有何不同))|'
+  r'\b(?:how (?:to|do i) (?:enable|disable|configure)|what is the difference between)\b.{0,32}\b(?:web|online|internet)\b',
+  caseSensitive: false,
+);
+// A private search target isn't an invitation to send a query to the web.
+// Separate tasks such as "search the news, then check this chat" may coexist.
+final _ownMaterials = RegExp(
+  r'(?:查找|搜索|搜[寻尋]|搜一下|[检檢]索|[找查](?:一下)?|[从從在])[^，。！？,;；!\n]{0,8}'
+  r'(?:聊天[记記][录錄]|[会會][话話][记記][录錄]|[对對][话話][记記][录錄]|'
+  r'[笔筆][记記](?!(?:本|型)[电電][脑腦]|[软軟][件體])|'
+  r'本[书書](?!的?(?:最新)?(?:出版|发行|發行|上市|再版|定价|定價))|'
+  r'[书書]中|[书書][内內]|[书書][库庫]中|我的[对對][话話]|我的[会會][话話])|'
+  r'\b(?:search|find|look in|check) (?:my |our |the )?(?:chat history|chats?|conversations?|notes?)\b',
+  caseSensitive: false,
+);
+bool onlyPrivateLookup(String intent) =>
+    _ownMaterials.hasMatch(intent) && !_publicLookup.hasMatch(intent) &&
+    !intent.split(RegExp(r'[，。！？,;；!\n]')).any((part) =>
+        !_ownMaterials.hasMatch(part) && _currentNews.hasMatch(part));
+
+bool needsWebEvidence(String intent) =>
+    !localOnly(intent) && !onlyPrivateLookup(intent) &&
+    (_currentNews.hasMatch(intent) ||
+        _publicLookup.hasMatch(intent) && !_searchHelp.hasMatch(intent));
+
+// A public news lookup shouldn't search private chat metadata for a
+// second source. Keep mixed questions and tool requests on the usual path.
+bool standaloneNewsSearch(String intent) =>
+    needsWebEvidence(intent) &&
+    RegExp(r'搜[索尋寻]|搜一下|[查找]一下|查查|[联聯上][网網]|请查|請查|\b(?:search|look up|browse)\b',
+        caseSensitive: false).hasMatch(intent) &&
+    !RegExp(
+        r'聊天|[会會][话話]|[对對][话話]|[记記][录錄]|[历歷]史|[书書]架|[书書][库庫]|'
+        r'[笔筆][记記](?!(?:本|型)[电電][脑腦]|[软軟][件體])|[标標][签籤]|工具|技能|[图圖]表|可[视視]化|绘制|畫|画|'
+        r'\b(?:chats?|conversations?|history|library|notes?|tools?|skills?|charts?|draw)\b',
+        caseSensitive: false).hasMatch(intent);
+
+/// Inherit a requirement to verify, never a tool grant or the previous query.
+bool retriesPublicLookup(String intent) => RegExp(
+    r'^(?:再试一次|再查一下|再试试|重试|查到[了吗沒没]?|再搜一次|再搜搜|再查查|'
+    r'try again|retry|did you find (?:it|anything))[\s，,、。！？?!.]*(?:查到[了吗沒没有么嗎]*[？?。]?)?$',
+    caseSensitive: false).hasMatch(intent.trim());
 
 bool requestsTool(String id, String intent) {
   final expression = _explicit[id];

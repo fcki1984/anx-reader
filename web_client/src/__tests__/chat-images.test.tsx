@@ -911,6 +911,18 @@ for (const where of ['reader', 'library'] as const) {
       expect(view.picture()?.src).toContain(data);
       expect(view.input().value).toBe('是否有两块石头');
       expect(view.target.textContent).toContain('已保留输入和附图');
+      const request = view.stream.mock.calls[0][0];
+      const messages = request.sessionWrite!.messages!;
+      vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [{
+        submissionId: request.submissionId!, sessionId: saved.id, questionId: messages.at(-1)!.id,
+        requestId: 'generation', status: 'failed', canStop: false, seq: 1, updatedAtMs: 1, unread: false,
+        error: { code: 'image_unsupported', stage: 'model', message: '服务不支持图片' },
+      }] });
+      await view.refresh({ ...saved, revision: 2, messages });
+      await act(async () => { await view.client.invalidateQueries({ queryKey: ['aiTurns'] }); });
+      await view.until(() => !!view.target.textContent?.includes('回答失败 · 主模型 · 服务不支持图片'));
+      expect(view.target.textContent?.match(/服务不支持图片/g)).toHaveLength(1);
+      expect(view.target.textContent).toContain('已保留输入和附图');
     } finally {
       await view.close();
     }
@@ -919,6 +931,51 @@ for (const where of ['reader', 'library'] as const) {
 
 // The same stream and history contract is shared by the reader and global chat.
 for (const where of ['reader', 'library'] as const) {
+  it(`${where} keeps local errors until this submission has a visible failure receipt`, async () => {
+    const view = await chat();
+    const error = { code: 'tool_denied', stage: 'tool', message: '该工具未获得授权。', traceId: 'trace-1' };
+    const toolSteps = [{ name: 'search_book', status: 'failed' as const, code: error.code }];
+    const local = () => view.target.querySelector('[role="alert"] p')?.textContent;
+    const steps = () => view.target.querySelectorAll('details[aria-label="工具过程"]');
+    const show = async (turn: AiTurn) => {
+      vi.mocked(api.listAiTurns).mockResolvedValue({ turns: [turn] });
+      await act(async () => { await view.client.invalidateQueries({ queryKey: ['aiTurns'] }); });
+    };
+    view.stream.mockImplementationOnce(async (request, handlers) => {
+      vi.mocked(api.listAiSessions).mockResolvedValue({
+        sessions: [{ ...saved, revision: 2, messages: request.sessionWrite!.messages! }],
+      });
+      handlers.onToolSteps?.(toolSteps);
+      handlers.onError?.(error.message);
+    });
+    try {
+      await view.open(where);
+      await view.type('合成的追问');
+      await view.submit();
+      const request = view.stream.mock.calls[0][0];
+      const messages = request.sessionWrite!.messages!;
+      const turn: AiTurn = {
+        submissionId: request.submissionId!, sessionId: saved.id, questionId: messages.at(-1)!.id,
+        requestId: 'generation', status: 'failed', canStop: false, seq: 1, updatedAtMs: 1, unread: false,
+        error, toolSteps,
+      };
+      await view.until(() => local() === error.message && steps().length === 1);
+      await show({ ...turn, submissionId: 'earlier-attempt' });
+      await view.until(() => !!view.target.textContent?.includes('排查编号 trace-1'));
+      expect(local()).toBe(error.message);
+      await show(turn);
+      await view.until(() => !local());
+      const row = view.target.querySelector(`[data-chat-row="${turn.questionId}"]`)!;
+      expect(row.textContent).toContain(error.message);
+      await view.until(() => !!row.textContent?.includes('重新回答'));
+      expect(steps()).toHaveLength(1);
+      expect(row.contains(steps()[0])).toBe(true);
+      await show({ ...turn, error: { ...error, message: '另一个错误' } });
+      await view.until(() => local() === error.message);
+      expect(row.textContent).toContain('另一个错误');
+    } finally { await view.close(); }
+  });
+
   it(`${where} keeps the reply row on a delayed, failed or stale history refresh`, async () => {
     const view = await chat();
     let finish!: () => void;

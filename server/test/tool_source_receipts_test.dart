@@ -13,6 +13,32 @@ import 'package:test/test.dart';
 import 'fixtures/shelf_fixture.dart';
 
 void main() {
+  test('a broken selector can keep distinct public links, one per search before second ranks', () {
+    Map<String, dynamic> hit(String path, {String text = 'excerpt'}) => {
+      'url': 'https://example.org/$path',
+      'title': 'source $path',
+      'snippet': text,
+      'private': 'PRIVATE',
+    };
+    final chosen = rankedWebEvidence([
+      [hit('a'), hit('b'), hit('c')],
+      [hit('a'), hit('d')],
+      [hit('e'), hit('f')],
+    ]);
+    expect(chosen.map((row) => row['url']), [
+      'https://example.org/a', 'https://example.org/e', 'https://example.org/b',
+    ]);
+    expect(jsonEncode(chosen), isNot(contains('PRIVATE')));
+    expect(rankedWebEvidence([
+      [hit('a?token=PRIVATE'), hit('b', text: 'authorization: PRIVATE')],
+      [hit('c', text: ''), {'title': 'no URL'}, {'url': 'data:text/html,test', 'snippet': 'bad'}],
+    ]), isEmpty);
+    final direct = toolReceipt('search_web', 'success', {
+      'executor': 'main', 'selectionIssue': 'agent_format', 'results': chosen,
+    });
+    expect(direct['selectionIssue'], isNull);
+  });
+
   const passage = {
     'index': 3,
     'bookKey': 'PRIVATE',

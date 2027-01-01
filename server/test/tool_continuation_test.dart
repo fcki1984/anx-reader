@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:anx_cloud_server/services/ai_failure.dart';
@@ -18,12 +19,66 @@ class _Turn {
   final handoffs = <(int, int)>[];
   final completed = <(String, String?)>[];
   final answer = StringBuffer();
+
+  // Verify the exact call IDs and payloads delivered to the model as well
+  // as the safe receipts displayed to the reader.
+  Map<String, Json> get outputs {
+    final body = requests.last;
+    final List history = body['input'] ?? body['contents'] ?? body['messages'];
+    final results = <String, Json>{};
+    void add(String id, dynamic value, {bool? isError}) {
+      expect(results, isNot(contains(id)), reason: 'duplicate result for $id');
+      final Json result = value is String ? jsonDecode(value) : value;
+      if (isError != null) {
+        expect(isError, const ['skipped', 'failed'].contains(result['status']));
+      }
+      results[id] = result;
+    }
+
+    for (final item in history) {
+      switch (protocol) {
+        case 'responses':
+          if (item['type'] == 'function_call_output') {
+            add(item['call_id'], item['output']);
+          }
+        case 'gemini':
+          for (final part in item['parts'] ?? []) {
+            final response = part['functionResponse'];
+            if (response != null) add(response['id'], response['response']);
+          }
+        case 'anthropic':
+          if (item['content'] is List) {
+            for (final part in item['content']) {
+              if (part['type'] == 'tool_result') {
+                add(part['tool_use_id'], part['content'],
+                    isError: part['is_error'] == true);
+              }
+            }
+          }
+        default:
+          if (item['role'] == 'tool')
+            add(item['tool_call_id'], item['content']);
+      }
+    }
+    return results;
+  }
+
+  void checkSummary(int count) {
+    expect(requests, hasLength(count));
+    expect(requests.last['tools'], isNull);
+    expect(answer.toString().trim(), isNotEmpty);
+    expect(jsonEncode([receipts, outputs, answer.toString()]),
+        isNot(contains('PRIVATE')));
+  }
+
   Future<void> run(Map<String, ReaderTool> tools, List<Object> frames,
       {int? Function()? threshold,
       bool latest = false,
       int limit = 50000,
       bool images = false,
       bool Function()? allowed,
+      Future<void>? abort,
+      List<({String name, Json args})> replay = const [],
       double? temperature}) async {
     final client = MockClient((req) async {
       requests.add(jsonDecode(utf8.decode(req.bodyBytes)));
@@ -81,7 +136,10 @@ class _Turn {
         expect(ms, greaterThanOrEqualTo(0));
         completed.add((name, code));
       },
+      chatTurn: true,
       webEvidenceRequired: latest,
+      replayQueries: replay,
+      abort: abort,
       allowed: allowed,
       toolCompactionThreshold: threshold,
       onToolCompaction: (count, left) => handoffs.add((count, left)),
@@ -155,23 +213,289 @@ void main() {
       expect(turn.answer.toString(), endsWith('done'));
     });
 
-    test('$protocol unverified text never escapes the independent-read round',
+    test(
+        '$protocol a failed latest search never grants a write or publishes unverified news',
+        () async {
+      // Only a remaining independent read justifies another model request.
+      // An attempted write in that round gets one tool-free summary.
+      for (final rounds in [1, 2, 3]) {
+        final turn = _Turn(protocol);
+        var writes = 0;
+        await turn.run({
+          'search_web': _web(),
+          if (rounds > 1) 'calculator': _calc(),
+          if (rounds == 3)
+            'create_book_note': ReaderTool.structured('draft', {}, (_) async {
+              writes++;
+              return {'result': 'PRIVATE'};
+            }),
+        }, [
+          [toolCall('web', 'search_web')],
+          if (rounds == 3)
+            [
+              {
+                ...toolCall('edit', 'create_book_note'),
+                'arguments': '{"text":"PRIVATE"}'
+              },
+            ],
+          if (rounds > 1) [],
+        ], latest: true);
+        expect(turn.requests, hasLength(rounds));
+        expect(writes, 0);
+        expect(turn.completed, [('search_web', 'search_429')]);
+        expect(turn.receipts.last.map((r) => r['code']),
+            ['search_429', if (rounds == 3) 'tool_denied']);
+        expect(turn.answer.toString(), contains('没查到可核实'));
+        expect(turn.answer.toString(), contains('限流'));
+        expect(turn.answer.toString(), isNot(matches(RegExp('done|PRIVATE'))));
+        if (rounds == 3) {
+          turn.checkSummary(3);
+          expect(jsonEncode(turn.requests[1]['tools']),
+              isNot(contains('create_book_note')));
+          expect(turn.outputs['edit'], containsPair('status', 'skipped'));
+          expect(turn.outputs['edit'], containsPair('code', 'tool_denied'));
+        }
+      }
+    });
+
+    for (final reason in ['tool_denied', 'tool_limit']) {
+      test(
+          '$protocol $reason preserves independent evidence and ends tool calls even if requested again',
+          () async {
+        final limited = reason == 'tool_limit';
+        final turn = _Turn(protocol);
+        var writes = 0;
+        await turn.run({
+          'calculator': _calc(),
+          'current_time': ReaderTool.structured(
+              'clock', {}, (_) async => {'utcIso': 'clock-fixture'}),
+          'create_book_note': ReaderTool.structured('draft', {}, (_) async {
+            writes++;
+            return {'result': 'PRIVATE'};
+          }),
+        }, [
+          [
+            if (limited)
+              toolCall('first', 'current_time')
+            else
+              {
+                ...toolCall('edit', 'create_book_note'),
+                'arguments': '{"text":"PRIVATE"}'
+              },
+            toolCall('refused', limited ? 'current_time' : 'search_web'),
+            toolCall('ok', 'calculator'),
+          ],
+          [toolCall('again', 'calculator')],
+        ]);
+        turn.checkSummary(2);
+        expect(writes, 0);
+        expect(turn.completed,
+            [if (limited) ('current_time', null), ('calculator', null)]);
+        expect(turn.receipts.last.map((r) => r['status']),
+            [limited ? 'success' : 'skipped', 'skipped', 'success', 'skipped']);
+        expect(turn.receipts.last[1]['code'], reason);
+        expect(turn.receipts.last.last['code'], 'tool_summary');
+        final results = turn.outputs;
+        expect(results.keys, [limited ? 'first' : 'edit', 'refused', 'ok']);
+        expect(results['refused'], containsPair('status', 'skipped'));
+        expect(results['refused'], containsPair('code', reason));
+        expect(results['ok'], containsPair('result', 42));
+        expect(turn.answer.toString(), contains('42'));
+        expect(turn.answer.toString(), isNot(contains('again')));
+      });
+    }
+
+    test('$protocol an exhausted tool stays unavailable in a later batch',
         () async {
       final turn = _Turn(protocol);
+      await turn.run({
+        'current_time': ReaderTool.structured(
+            'clock', {}, (_) async => {'utcIso': 'clock-fixture'}),
+        'calculator': _calc(),
+      }, [
+        [toolCall('first', 'current_time')],
+        [toolCall('extra', 'current_time'), toolCall('ok', 'calculator')],
+        [],
+      ]);
+      turn.checkSummary(3);
+      expect(turn.completed, [('current_time', null), ('calculator', null)]);
+      expect(jsonEncode(turn.requests[1]['tools']),
+          isNot(contains('current_time')));
+      final results = turn.outputs;
+      expect(results['first'], containsPair('utcIso', 'clock-fixture'));
+      expect(results['extra'], containsPair('code', 'tool_limit'));
+      expect(results['ok'], containsPair('result', 42));
+      expect(turn.answer.toString(), contains('done'));
+    });
+
+    test('$protocol a disallowed book skips every sibling before dispatch',
+        () async {
+      final turn = _Turn(protocol);
+      var reads = 0;
+      final reader = ReaderTool.structured('reader', {}, (_) async {
+        reads++;
+        return {'result': 'PRIVATE'};
+      });
+      await turn.run({
+        'search_book': reader,
+        'calculator': reader
+      }, [
+        [
+          toolCall('calc', 'calculator'),
+          {
+            ...toolCall('book', 'search_book'),
+            'arguments': '{"bookKey":"PRIVATE"}'
+          },
+        ],
+        [],
+      ]);
+      turn.checkSummary(2);
+      expect(reads, 0);
+      expect(turn.completed, isEmpty);
+      expect(turn.receipts.last.map((r) => r['code']),
+          ['tool_scope', 'tool_scope']);
+      final results = turn.outputs;
+      expect(results.keys, ['calc', 'book']);
+      for (final result in results.values) {
+        expect(result, containsPair('status', 'skipped'));
+        expect(result, containsPair('code', 'tool_scope'));
+        expect(result, isNot(contains('result')));
+      }
+    });
+
+    test(
+        '$protocol incomplete envelopes, malformed arguments and duplicate IDs stay fatal',
+        () async {
+      final Json incomplete = jsonDecode(jsonEncode(modelFrame(protocol,
+          [toolCall('ok', 'calculator'), toolCall('bad', 'unknown')])));
+      switch (protocol) {
+        case 'responses':
+          incomplete['status'] = 'incomplete';
+        case 'openai':
+          incomplete['choices'].first['finish_reason'] = 'length';
+        case 'gemini':
+          incomplete['candidates'].first['finishReason'] = 'MAX_TOKENS';
+        case 'anthropic':
+          incomplete['stop_reason'] = 'max_tokens';
+      }
+      for (final (frame, matcher) in <(Object, Matcher)>[
+        (
+          http.Response(jsonEncode(incomplete), 200),
+          throwsA(isA<FormatException>()
+              .having((e) => e.message, 'message', 'Incomplete model reply'))
+        ),
+        (
+          [toolCall('one', 'calculator'), toolCall('one', 'unknown')],
+          _code('tool_id')
+        ),
+        (
+          [toolCall('one', 'calculator'), toolCall('', 'unknown')],
+          _code('tool_id')
+        ),
+        (
+          [
+            toolCall('one', 'calculator'),
+            {...toolCall('two', 'unknown'), 'arguments': '["PRIVATE"]'}
+          ],
+          _code('tool_arguments')
+        ),
+      ]) {
+        final turn = _Turn(protocol);
+        var invoked = false;
+        await expectLater(
+            turn.run({
+              'calculator': ReaderTool.structured('calc', {}, (_) async {
+                invoked = true;
+                return {'result': 'PRIVATE'};
+              }),
+            }, [
+              frame
+            ]),
+            matcher);
+        expect(invoked, isFalse);
+        expect(turn.requests, hasLength(1));
+        expect(turn.completed, isEmpty);
+        expect(turn.receipts, isEmpty);
+        expect(turn.answer.toString(), isEmpty);
+      }
+    });
+
+    test('$protocol manual replay cannot use the ordinary chat recovery path',
+        () async {
+      final turn = _Turn(protocol);
+      final query =
+          (name: 'calculator', args: <String, dynamic>{'expression': '6*7'});
       await expectLater(
           turn.run({
-            'search_web': _web(),
             'calculator': _calc()
           }, [
-            [toolCall('web', 'search_web')],
-            [],
-          ], latest: true),
-          throwsA(isA<AiFailure>()
-              .having((e) => e.code, 'code', 'search_429')
-              .having((e) => e.message, 'message', contains('没查到可核实'))));
-      expect(turn.requests, hasLength(2));
+            [toolCall('again', 'calculator')]
+          ], replay: [
+            query
+          ]),
+          _code('tool_denied'));
+      expect(turn.requests.single['tools'], isNull);
+      expect(turn.completed, [('calculator', null)]);
       expect(turn.answer.toString(), isEmpty);
+    });
+
+    test(
+        '$protocol failed manual search reports the original error without asking the model to guess',
+        () async {
+      final turn = _Turn(protocol);
+      final seen = <String>[];
+      await expectLater(
+          turn.run(
+              {
+                'search_web': ReaderTool('search', 'query', (query) async {
+                  seen.add(query);
+                  throw AiFailure('search_429');
+                }),
+              },
+              [],
+              latest: true,
+              replay: [
+                (
+                  name: 'search_web',
+                  args: <String, dynamic>{'query': 'PRIVATE'}
+                ),
+              ]),
+          _code('search_429'));
+      expect(seen, ['PRIVATE']);
       expect(turn.completed, [('search_web', 'search_429')]);
+      expect(turn.requests, isEmpty);
+      expect(turn.answer.toString(), isEmpty);
+      expect(jsonEncode(turn.receipts), isNot(contains('PRIVATE')));
+    });
+
+    test(
+        '$protocol stop or revocation before recovery cannot publish or summarize evidence',
+        () async {
+      for (final cancelling in [true, false]) {
+        final turn = _Turn(protocol);
+        final stop = Completer<void>();
+        var granted = true;
+        await expectLater(
+            turn.run({
+              'calculator': ReaderTool.structured('calc', {}, (_) async {
+                if (cancelling) {
+                  stop.complete();
+                  await stop.future;
+                } else {
+                  granted = false;
+                }
+                return {'expression': '6*7', 'result': 42};
+              }),
+            }, [
+              [toolCall('ok', 'calculator'), toolCall('denied', 'search_web')],
+            ], allowed: () => granted, abort: stop.future),
+            throwsA(isA<ServicesChanged>()));
+        expect(turn.requests, hasLength(1));
+        expect(cancelling ? stop.isCompleted : !granted, isTrue);
+        expect(turn.answer.toString(), isEmpty);
+        expect(turn.completed, isEmpty);
+        expect(jsonEncode(turn.receipts), isNot(contains('42')));
+      }
     });
 
     test(
@@ -297,25 +621,6 @@ void main() {
     final last = jsonEncode(turn.requests.last);
     expect(last, isNot(contains('PRIVATE')));
     expect(last, contains('page-two'));
-  });
-
-  test(
-      'an unsuccessful lookup alone cannot turn into a moderation or write grant',
-      () async {
-    final turn = _Turn('responses');
-    await expectLater(
-        turn.run({
-          'search_web': _web(),
-          'calculator': _calc(),
-          'create_book_note':
-              ReaderTool.structured('draft', {}, (_) async => fail('draft')),
-        }, [
-          [toolCall('web', 'search_web')],
-          [toolCall('edit', 'create_book_note')]
-        ], latest: true),
-        _code('tool_denied'));
-    expect(turn.completed, [('search_web', 'search_429')]);
-    expect(turn.requests, hasLength(2));
   });
 
   test(

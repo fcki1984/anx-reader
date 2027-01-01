@@ -44,7 +44,7 @@ export function ChatFeedback({
   else if (web)
     settings = sameSearchTarget(options.webSearch, config?.search?.baseUrl) ? 'webAgent' : 'search';
   else if (typeof tools === 'string') settings = 'bookAgent';
-  if (!issue && !error) return null;
+  if (!issue && !error && !steps?.length) return null;
   const loading = model.enabled && !config && !model.canRetry;
   return (
     <div
@@ -53,7 +53,7 @@ export function ChatFeedback({
     >
       {issue && <p>{issue}</p>}
       {error && error !== issue && <p>{error}</p>}
-      {error && <ToolSteps steps={steps} />}
+      <ToolSteps steps={steps} />
       {!loading && settings && (
         <div className="flex flex-wrap items-center gap-x-4 text-[var(--anx-primary)] [&>*]:inline-flex [&>*]:min-h-9 [&>*]:items-center">
           {web && (

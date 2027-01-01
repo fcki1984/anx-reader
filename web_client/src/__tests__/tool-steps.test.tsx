@@ -180,6 +180,21 @@ it('shows limited coverage while retaining sources and qualifies empty results',
   expect(container.textContent).toContain('正文索引覆盖不完整');
 });
 
+it('distinguishes ranked web candidates from an agent selection or no results', () => {
+  const step: ToolReceipt = {
+    name: 'search_web', executor: 'agent', status: 'success', selectionIssue: 'agent_format',
+    returned: 1, details: [{ kind: 'web', url: 'https://example.org/ferry', title: '渡口公告' }],
+  };
+  act(() => root.render(<ToolSteps steps={[step]} />));
+  expect(summary()).toContain('已保留候选网页');
+  expect(container.textContent).toContain('子代理未能筛选');
+  expect(container.textContent).not.toContain('未找到结果');
+  expect(container.querySelector('a')?.href).toBe('https://example.org/ferry');
+  act(() => root.render(<ToolSteps steps={[{ ...step, selectionIssue: undefined }]} />));
+  expect(container.textContent).not.toContain('候选网页');
+  expect(container.textContent).toContain('已完成');
+});
+
 it('does not present an omitted preview as a failed or empty search', () => {
   act(() => root.render(<ToolSteps steps={[{ name: 'search_web', status: 'success', returned: 1 }]} />));
   expect(container.textContent).toContain('返回 1 条');

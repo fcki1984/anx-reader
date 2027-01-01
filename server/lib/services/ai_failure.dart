@@ -33,7 +33,9 @@ class AiFailure extends FormatException {
     'tool_budget': '剩余调用次数不足，本批均未执行。',
     'tool_id': '工具调用编号缺失或重复，本批均未执行。',
     'tool_scope': '请求的对象超出本轮授权范围，本批均未执行。',
-    'tool_denied': '请求的工具未授权、未加载或已达到使用次数，本批均未执行。',
+    'tool_denied': '本轮没有提供该工具，已跳过。',
+    'tool_limit': '该工具已达到本轮调用上限，未重复执行。',
+    'tool_summary': '已进入答复阶段，没有再次调用工具。',
     'tool_arguments': '工具调用格式有误，本批均未执行。',
     'tool_repeated': '该工具此前执行失败，本次未再执行。请依据已有结果回答。',
     'tool_dependency': '所需的前置查询没有成功，已跳过此操作。',
@@ -41,6 +43,7 @@ class AiFailure extends FormatException {
     'tool_input': '工具参数或数据范围无效，请核对后重试。',
     'tool_failed': '工具执行失败，请稍后重试。',
     'search_query': '搜索词过长或可能含私人信息，未发送查询。',
+    'search_unverified': '本轮没有取得可核实的联网来源。',
     'search_404': '找不到搜索接口（HTTP 404）。请核对完整路径，Tavily 的默认路径为 /search。',
     'search_405': '搜索地址不接受 POST 请求（HTTP 405）。请核对接口路径，通常是 /search。',
     'search_redirect': '搜索服务要求跳转。为保护密钥，请直接填写最终搜索接口地址。',
@@ -71,6 +74,10 @@ class AiFailure extends FormatException {
 
   factory AiFailure.upstream(String service, Object error) {
     if (error is AiFailure) {
+      // Source selectors return a choice, not a second tool dispatch.
+      if (service == 'agent' && error.code.startsWith('tool_')) {
+        return AiFailure('agent_format');
+      }
       if (service == 'agent' && error.code.startsWith('model_')) {
         return AiFailure(error.code.replaceFirst('model_', 'agent_'));
       }

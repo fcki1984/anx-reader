@@ -115,11 +115,39 @@ _Map? _source(String name, Map row, {required bool saved}) {
   };
 }
 
+/// If a web selector returned an unusable decision, keep up to its usual
+/// three real hits. Interleave ranks so a revised search is represented.
+/// Only already received, public results are eligible. No agent output,
+/// earlier trail, book passage or raw search response is a candidate.
+List<_Map> rankedWebEvidence(List<List<_Map>> searches) {
+  final chosen = <String, _Map>{};
+  for (var rank = 0; searches.any((rows) => rank < rows.length); rank++) {
+    for (final rows in searches) {
+      if (rank >= rows.length) continue;
+      final row = rows[rank];
+      final link = _publicLink(row['url']);
+      final snippet = safeToolText(row['snippet'], 600);
+      if (link == null || snippet == null) continue;
+      chosen.putIfAbsent(link.toString(), () => {
+        'url': link.toString(),
+        'title': safeToolText(row['title'], 180) ?? link.host,
+        'snippet': snippet,
+      });
+      if (chosen.length == 3) return chosen.values.toList();
+    }
+  }
+  return chosen.values.toList();
+}
+
 void _details(_Map step, String name, Map result, {required bool saved}) {
   if (!_searches.contains(name) && name != 'read_chapter') return;
   if (_searches.contains(name) &&
       const {'main', 'agent'}.contains(result['executor'])) {
     step['executor'] = result['executor'];
+  }
+  if (name == 'search_web' && step['executor'] == 'agent' &&
+      result['selectionIssue'] == 'agent_format') {
+    step['selectionIssue'] = 'agent_format';
   }
   if (name == 'search_book') {
     if (_methods.contains(result['retrieval']))
@@ -253,6 +281,33 @@ _Map _receipt(String name, String status, Map? result,
     }
   }
   return step;
+}
+
+Iterable<String> completedCalculations(Iterable<_Map> steps) sync* {
+  for (final step in steps) {
+    if (step['status'] == 'success' && step['name'] == 'calculator' &&
+        step['expression'] != null && step['result'] != null) {
+      yield '${step['expression']} = ${step['result']}';
+    }
+  }
+}
+
+/// Use only the server's public receipts. Never display raw arguments or
+/// text from a private envelope, even if a model forgot its closing tag.
+String incompleteToolAnswer(List<_Map> steps) {
+  final completed = steps.where((r) => r['status'] == 'success').length;
+  final failed = steps.where((r) => r['status'] == 'failed').length;
+  final skipped = steps.where((r) => r['status'] == 'skipped').length;
+  final reason = steps.where((r) => r['status'] == 'failed' ||
+      r['status'] == 'skipped' && r['code'] != 'tool_untested').firstOrNull;
+  return [
+    if (reason != null) ...[
+      '模型没有返回回复正文。${reason['message'] ?? ''}',
+      '已完成 $completed 项，失败 $failed 项，跳过 $skipped 项。'
+    ] else
+      '模型没有返回回复正文。工具执行成功 $completed 项，失败 $failed 项，跳过 $skipped 项。',
+    ...completedCalculations(steps),
+  ].join('\n');
 }
 
 /// The server records its own read-only summaries separately. Imported native

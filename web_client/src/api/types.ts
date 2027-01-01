@@ -432,6 +432,7 @@ export type ToolSource =
 
 export interface ToolReceipt {
   executor?: 'main' | 'agent';
+  selectionIssue?: 'agent_format';
   retrieval?: 'keyword' | 'semantic' | 'hybrid' | 'none';
   indexStatus?: 'ready' | 'limited' | 'missing' | 'stale' | 'empty' | 'unavailable' | 'failed';
   bookTitle?: string;
