@@ -360,6 +360,43 @@ class NotesRoutes {
     }
   }
 
+  // The dialog has just refreshed its target. Check the same facts in the
+  // write transaction too, including a second mark added by another tab.
+  void _checkSelectionAppend(
+      Request req, Map<String, dynamic> body, CloudNoteRow? existing) {
+    final selection = body['appendSelection'];
+    final mark = existing?.record;
+    final next = body['readerNote'];
+    if (selection is! Map ||
+        selection['text'] is! String ||
+        selection['text'].trim().isEmpty ||
+        !req.headers.containsKey('x-anx-base-seq') ||
+        body['fileSha256'] is! String ||
+        body.keys.any((key) => !const {
+              'appendSelection', 'bookKey', 'fileSha256', 'readerNote'
+            }.contains(key)) ||
+        mark == null ||
+        mark.isDeleted ||
+        mark.bookKey != body['bookKey'] ||
+        !const {'highlight', 'underline'}.contains(mark.type) ||
+        mark.cfi.isEmpty ||
+        mark.cfi != selection['locator'] ||
+        mark.content.trim() != selection['text'].trim() ||
+        next is! String) {
+      throw const NoteWriteConflict();
+    }
+    final previous = mark.readerNote ?? '';
+    final prefix = previous.trim().isEmpty ? '' : '$previous\n\n---\n';
+    if (!next.startsWith(prefix) ||
+        next.substring(prefix.length).trim().isEmpty ||
+        db.db.select("""
+          SELECT 1 FROM notes WHERE book_key=? AND cfi=? AND is_deleted=0
+            AND type IN ('highlight','underline') AND note_key<>? LIMIT 1
+        """, [mark.bookKey, mark.cfi, mark.noteKey]).isNotEmpty) {
+      throw const NoteWriteConflict();
+    }
+  }
+
   Future<Response> _upsertNote(Request req, String rawNoteKey) async {
     final principal = requirePrincipal(req);
     final noteKey = decodePathParam(rawNoteKey);
@@ -383,6 +420,9 @@ class NotesRoutes {
           !matchesReadingEdition(book, body) ||
           existing != null && existing.record.bookKey != bookKey)
         throw const NoteWriteConflict();
+      if (body.containsKey('appendSelection')) {
+        _checkSelectionAppend(req, body, existing);
+      }
       final hlc = db.nextServerHlc(
         nodeId: principal.deviceId,
         observe: existing?.record.maxHlc,

@@ -1,5 +1,5 @@
-import { ArrowUp, BookOpen, ChevronRight, Square, X } from 'lucide-react';
-import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { ArrowUp, BookOpen, ChevronRight, Maximize2, Quote, Square, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { OtherBookTools } from './OtherBookTools';
 import { ChatImage, AttachedImage } from './ChatImage';
 import { ChatReferences } from './ChatReferences';
@@ -7,6 +7,7 @@ import { ChatAdd } from './ChatMenu';
 import { MessageInput } from './MessageInput';
 import type { useToolPermissions } from './ToolPermissions';
 import type { usePdfOriginal } from '../api/pdfOriginal';
+import { ReferenceDialog } from '../reader/ReferenceDialog';
 import './composer.css';
 
 interface ComposerProps {
@@ -18,6 +19,7 @@ interface ComposerProps {
   send: () => void;
   permissions: ReturnType<typeof useToolPermissions>;
   quote?: string;
+  quoteSource?: string;
   removeQuote: () => void;
   refs: ComponentProps<typeof ChatReferences>['refs'];
   referencesDisabled: boolean;
@@ -45,6 +47,7 @@ export function Composer({
   send,
   permissions,
   quote,
+  quoteSource,
   removeQuote,
   refs,
   referencesDisabled,
@@ -65,7 +68,7 @@ export function Composer({
   const bookLabel = (
     <>
       <BookOpen size={15} className="shrink-0" aria-hidden="true" />
-      <strong className="truncate">本书《{bookTitle}》</strong>
+      <strong className={quote ? 'truncate' : 'min-w-0'}>本书《{bookTitle}》</strong>
     </>
   );
   const selected = library ? [] : (options.otherBooks ?? []);
@@ -81,6 +84,40 @@ export function Composer({
         disabled={referencesDisabled}
         attachments={
           <>
+            {bookTitle && (!library || quote) && (
+              openBook ? (
+                <button
+                  type="button"
+                  className="anx-composer-book hover:underline"
+                  title={`打开阅读《${bookTitle}》`}
+                  onClick={openBook}
+                >
+                  {bookLabel}
+                  <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
+                </button>
+              ) : (
+                <span className="anx-composer-book" title={bookTitle}>
+                  {bookLabel}
+                </span>
+              )
+            )}
+            {quote && (
+              <SelectedPassage title={bookTitle} source={quoteSource} text={quote} remove={removeQuote} />
+            )}
+            <AttachedImage draft={image.draft} disabled={imageBusy} />
+            {pdf?.page && (
+              <div className="anx-composer-quote" data-pdf-original="">
+                <span className="min-w-0">
+                  本轮原图 · 第 {pdf.page} 页
+                  {pdf.issue ? (
+                    <small role="alert" className="block">{pdf.issue}</small>
+                  ) : ' · ' + pdf.destination}
+                </span>
+                <button type="button" aria-label="移除 PDF 原图" disabled={imageBusy} onClick={pdf.remove}>
+                  <X size={15} />
+                </button>
+              </div>
+            )}
             {library ? (
               <div className="anx-composer-quote">
                 <span>全库{!searching && ' · 搜索已关'}</span>
@@ -94,49 +131,27 @@ export function Composer({
                 </button>
               </div>
             ) : (
-              <>
-                {bookTitle && (openBook ? (
-                  <button type="button" className="anx-composer-book hover:underline"
-                    title={`打开阅读《${bookTitle}》`} onClick={openBook}>
-                    {bookLabel}
-                    <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <span className="anx-composer-book" title={bookTitle}>
-                    {bookLabel}
+              selected.map((item) => (
+                <div className="anx-composer-quote" key={item.bookKey}>
+                  <span
+                    className="max-w-44 truncate"
+                    title={[item.title, item.detail].filter(Boolean).join(' · ')}
+                  >
+                    本轮 · 《{item.title}》{item.detail && ' · ' + item.detail}
                   </span>
-                ))}
-                {selected.map((item) => (
-                  <div className="anx-composer-quote" key={item.bookKey}>
-                    <span
-                      className="max-w-44 truncate"
-                      title={[item.title, item.detail].filter(Boolean).join(' · ')}
-                    >
-                      本轮 · 《{item.title}》{item.detail && ' · ' + item.detail}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={'移除《' + item.title + '》' + (item.detail ?? '')}
-                      disabled={referencesDisabled}
-                      onClick={() =>
-                        change({ ...options, otherBooks: selected.filter((book) => book !== item) })
-                      }
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
-                ))}
-              </>
+                  <button
+                    type="button"
+                    aria-label={'移除《' + item.title + '》' + (item.detail ?? '')}
+                    disabled={referencesDisabled}
+                    onClick={() =>
+                      change({ ...options, otherBooks: selected.filter((book) => book !== item) })
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              ))
             )}
-            {quote && (
-              <div className="anx-composer-quote">
-                <span className="line-clamp-2 min-w-0">「{quote}」</span>
-                <button type="button" aria-label="移除选文" onClick={removeQuote}>
-                  <X size={15} />
-                </button>
-              </div>
-            )}
-            <AttachedImage draft={image.draft} disabled={imageBusy} />
           </>
         }
         add={(picker, attached) => (
@@ -170,17 +185,6 @@ export function Composer({
           </ChatAdd>
         )}
       />
-      {pdf?.page && (
-        <div className="anx-composer-quote mt-1 min-w-0 justify-self-start text-[13px] [grid-area:original]" data-pdf-original="">
-          <span className="min-w-0">
-            本轮原图 · 第 {pdf.page} 页
-            {pdf.issue ? <small role="alert" className="block">{pdf.issue}</small> : ' · ' + pdf.destination}
-          </span>
-          <button type="button" aria-label="移除 PDF 原图" disabled={imageBusy} onClick={pdf.remove}>
-            <X size={15} />
-          </button>
-        </div>
-      )}
       {bookPicker === refs.scope && !referencesDisabled && searching && (
         <OtherBookTools
           current={refs.book}
@@ -227,6 +231,57 @@ export function Composer({
       </form>
       {children}
     </div>
+  );
+}
+
+function SelectedPassage({
+  title,
+  source,
+  text,
+  remove,
+}: {
+  title?: string;
+  source?: string;
+  text: string;
+  remove: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const passage = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // A previous attachment may have been scrolled into view in this draft.
+    const materials = passage.current?.closest('.anx-composer-references');
+    if (materials) materials.scrollTop = 0;
+  }, [text, source]);
+  return (
+    <section ref={passage} className="anx-composer-selection" aria-label="本轮选文">
+      <div className="anx-selection-heading">
+        <Quote size={14} aria-hidden="true" />
+        <span className="truncate" title={source}>
+          选文{source && ' · ' + source}
+        </span>
+        <button
+          type="button"
+          aria-label="展开选文"
+          aria-haspopup="dialog"
+          onClick={() => setExpanded(true)}
+        >
+          <Maximize2 size={13} aria-hidden="true" />展开
+        </button>
+        <button type="button" aria-label="移除选文" onClick={remove}>
+          <X size={15} aria-hidden="true" />移除
+        </button>
+      </div>
+      <blockquote className="anx-selection-text">{text}</blockquote>
+      {expanded && (
+        <ReferenceDialog title="选文全文" guardReaderTouch onClose={() => setExpanded(false)}>
+          <div className="anx-selection-full" tabIndex={0} role="region" aria-label="选文内容">
+            {title && <strong>《{title}》</strong>}
+            {source && <p>{source}</p>}
+            <blockquote>{text}</blockquote>
+          </div>
+        </ReferenceDialog>
+      )}
+    </section>
   );
 }
 

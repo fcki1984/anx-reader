@@ -7,6 +7,7 @@ import { readingOutbox } from '../api/readingOutbox';
 import type { CloudNote } from '../api/types';
 import { TocPanel } from '../pages/ReaderPage';
 import { api } from '../api/client';
+import { selectionPreview } from '../api/selectionSource';
 import { CitationPreview, canOpenCitation } from '../components/CitationPreview';
 
 afterEach(() => {
@@ -144,12 +145,32 @@ it('does not navigate non-book or external evidence', () => {
     locator: 'volume/1.xhtml#s',
   };
   expect(canOpenCitation(c)).toBe(true);
+  for (const locator of ['pdf-sel:v1:p=3&s=5&e=8', 'pdf-sel:v1:p=1&s=10&ep=2&e=4',
+    'pdf-rect:v1:p=2&r=0.1000,0.2000,0.3000,0.5000']) {
+    expect(canOpenCitation({ ...c, locator })).toBe(true);
+  }
   for (const locator of [
+    'pdf-sel:v1:p=3&s=9&e=8', 'pdf-sel:v1:p=3&s=5&e=8&other=yes',
+    'pdf-rect:v1:p=2&r=0.1000,0.2000,1.3000,0.5000',
     '', 'https://example.test', '//example.test', 'anx-note:item', 'txt:section:3',
     ' https://example.test', 'http\ns://example.test', '\\\\example.test',
   ]) {
     expect(canOpenCitation({ ...c, locator })).toBe(false);
   }
+});
+
+it('expands only the selected source to the full quote and correct edition', () => {
+  const citation = { index: 1, bookKey: 'book', bookTitle: '合成书', chapter: '',
+    locator: 'pdf-sel:v1:p=3&s=5&e=605', excerpt: '摘要' };
+  const selection = { bookKey: 'book', fileSha256: 'edition', chapter: '第 3 页',
+    locator: citation.locator, text: '长文'.repeat(300) };
+  const answer = { id: 'a', role: 'assistant' as const, content: '回答' };
+  const question = { id: 'q', role: 'user' as const, content: '看看这段', selection };
+  expect(selectionPreview(citation, answer, question)).toEqual({
+    citation: { ...citation, chapter: selection.chapter, excerpt: selection.text }, sha: 'edition',
+  });
+  for (const other of [{ index: 2 }, { locator: 'another' }, { bookKey: 'different' }])
+    expect(selectionPreview({ ...citation, ...other }, answer, question)).toBeUndefined();
 });
 
 it('separates a stopped partial reply from a complete response', async () => {

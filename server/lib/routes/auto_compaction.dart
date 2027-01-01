@@ -49,24 +49,56 @@ extension _CloudMaintenance on AiAndServicesRoutes {
   /// Build while holding the same transaction that advances the web cursor.
   /// A completed job can be observed from another browser immediately.
   Future<void> _writeManagedState(Map<String, String> Function() build) async {
-    final revision = await db.writeTxn(() {
-      final writes = build();
-      if (writes.isEmpty) return null;
-      final next = db.webRevision + 1;
-      db.setMeta('web_revision', '$next');
-      const prefix = 'autoCompact-result-v1.';
-      for (final entry in writes.entries) {
-        final session = entry.key.startsWith(prefix)
-            ? entry.key.substring(prefix.length)
-            : null;
-        db.db.execute('''
-          INSERT OR REPLACE INTO web_state
-            (state_key,state_value,revision,session_id) VALUES (?,?,?,?)
-        ''', [entry.key, entry.value, next, session]);
-      }
-      return next;
-    });
+    final revision = await db.writeTxn(() => _storeManagedInTxn(build()));
     if (revision != null) eventBus.publishWebState(revision, null);
+  }
+
+  int? _storeManagedInTxn(Map<String, String> writes) {
+    if (writes.isEmpty) return null;
+    final next = db.webRevision + 1;
+    db.setMeta('web_revision', '$next');
+    const prefix = 'autoCompact-result-v1.';
+    for (final entry in writes.entries) {
+      final session = entry.key.startsWith(prefix)
+          ? entry.key.substring(prefix.length)
+          : null;
+      db.db.execute('''
+        INSERT OR REPLACE INTO web_state
+          (state_key,state_value,revision,session_id) VALUES (?,?,?,?)
+      ''', [entry.key, entry.value, next, session]);
+    }
+    return next;
+  }
+
+  // A managed report may already be visible when the title arrives. Move
+  // only a matching report from the exact pre-title version in the same
+  // transaction. Policy and session stamps stay intact, including revocation.
+  int? _advanceTitleReportInTxn(
+      String id, Document native, int before, int after) {
+    final key = 'autoCompact-result-v1.$id';
+    final stored = db.db.select(
+        'SELECT state_value FROM web_state WHERE state_key=? AND session_id=?',
+        [key, id]).firstOrNull;
+    if (stored == null) return null;
+    try {
+      final report = jsonDecode(stored['state_value']);
+      final meta = native['_webMeta'];
+      if (report is! Document ||
+          report['managed'] != true ||
+          report['revision'] != before ||
+          report['messageId'] is! String ||
+          meta is! List) return null;
+      final tip = native['activeTip'] ?? meta.length - 1;
+      if (tip is! int ||
+          tip < 0 ||
+          tip >= meta.length ||
+          meta[tip] is! Map ||
+          meta[tip]['id'] != report['messageId']) return null;
+      report['revision'] = after;
+      return _storeManagedInTxn({key: jsonEncode(report)});
+    } on FormatException {
+      return null;
+    }
   }
 }
 
@@ -184,6 +216,19 @@ class _AutomaticSummary {
     ]).isNotEmpty;
   }
 
+  // Only after-turn summaries may follow the proven title-only write.
+  // Question preparation and all other version checks remain strict.
+  int? _afterRevision(int saved) {
+    final latest = owner.db.db.select(
+        'SELECT server_seq FROM ai_sessions WHERE session_id=? AND is_deleted=0',
+        [sessionId]).firstOrNull?['server_seq'] as int?;
+    if (latest == null ||
+        (saved != latest &&
+            !owner._onlyAutomaticTitle(sessionId, saved, latest)) ||
+        !current(latest)) return null;
+    return latest;
+  }
+
   int? toolThreshold() =>
       plan.automatic && current() ? (limit * plan.trigger / 100).ceil() : null;
   void toolSummary(int covered, int retained) {
@@ -232,13 +277,16 @@ class _AutomaticSummary {
       {int pending = 0, Completer<void>? chatStop}) async {
     final revision = session['revision'] as int;
     final model = provider;
-    if (model == null || !current(revision)) return null;
+    bool sameBranch() => reason == 'after'
+        ? _afterRevision(revision) != null
+        : current(revision);
+    if (model == null || !sameBranch()) return null;
     final stop =
         owner._compressions.start(sessionId, deviceId, const Uuid().v4(), plan);
     if (stop == null) return null;
     owner._summaryStops[sessionId] = stop;
     bool valid() =>
-        !stop.isCompleted && chatStop?.isCompleted != true && current(revision);
+        !stop.isCompleted && chatStop?.isCompleted != true && sameBranch();
     void cancel() {
       if (!stop.isCompleted) stop.complete();
     }
@@ -281,9 +329,10 @@ class _AutomaticSummary {
 
   Future<void> after(
       int revision, String messageId, List<List<String>> recalled) async {
-    if (!current(revision)) return;
-    final stored = owner._stored(sessionId, revision);
-    final session = ConversationCodec.web(stored, revision);
+    final latest = _afterRevision(revision);
+    if (latest == null) return;
+    final stored = owner._stored(sessionId, latest);
+    final session = ConversationCodec.web(stored, latest);
     final messages = session['messages'] as List;
     final tip = messages.length - 1;
     if (tip < 0 ||
@@ -311,16 +360,16 @@ class _AutomaticSummary {
       final checkpoint = await _summarize(session, tip, memoryTokens, 'after');
       if (checkpoint != null) report['checkpoint'] = checkpoint;
     }
-    if (!current(revision)) return;
     await owner._writeManagedState(() {
-      if (!current(revision)) return {};
+      final published = _afterRevision(revision);
+      if (published == null) return {};
       final prior = owner.db.db
           .select('SELECT 1 FROM web_state WHERE state_key=?', [key]);
       if (report.isEmpty && prior.isEmpty) return {};
       return {
         key: jsonEncode({
           'managed': true,
-          'revision': revision,
+          'revision': published,
           'messageId': messageId,
           'sessionStamp': sessionStamp,
           'policyStamp': plan.values['stamp'] ?? '',

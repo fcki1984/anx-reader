@@ -113,7 +113,7 @@ export function ThoughtThreadPanel({
   const [stream, setStream] = useState<LiveReply>();
   const detached = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => detached.current?.abort(), []);
-  const { turns } = useAiTurns({ bookKey, cfi: anchorCfi });
+  const { turns, query: turnQuery } = useAiTurns({ bookKey, cfi: anchorCfi });
   const [stopping, setStopping] = useState(new Set<string>());
   const threadNotes = useMemo(() => {
     return notes
@@ -174,15 +174,31 @@ export function ThoughtThreadPanel({
   const replyTarget = rows.find(({ note }) => note.thoughtId && note.thoughtId === replyTo);
   const list = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  useMarkRead(turns, t => rows.some(r => r.note.thoughtId === t.thoughtId && (!r.child || !collapsed.has(r.rootKey))));
+  // A saved reply can arrive after the question, or be hidden under a
+  // collapsed floor. Failed requests without a reply live on the question.
+  useMarkRead(turns, t => rows.some(({ note, child, rootKey }) =>
+    note.thoughtId === (t.messageId || t.thoughtId) && (!child || !collapsed.has(rootKey))),
+    turnQuery.isSuccess && turnQuery.isFetchedAfterMount && !turnQuery.isFetching);
   const focused = useRef('');
   useLayoutEffect(() => {
-    if (!focusThought || !list.current || focused.current === focusThought) return;
+    if (!focusThought) {
+      focused.current = '';
+      return;
+    }
+    if (!list.current || focused.current === focusThought) return;
     const match = rows.find(r => r.note.thoughtId === focusThought);
     if (!match) return;
+    if (collapsed.has(match.rootKey)) {
+      setCollapsed(previous => {
+        const next = new Set(previous);
+        next.delete(match.rootKey);
+        return next;
+      });
+      return;
+    }
     focused.current = focusThought;
     focusReply(list.current, match.note.noteKey);
-  }, [focusThought, rows]);
+  }, [focusThought, rows, collapsed]);
   const trigger = useRef<{ button: HTMLButtonElement; top: number }>(null);
   const inline = useSceneEnabled('inline');
   const reveal = useRef<string>(null);

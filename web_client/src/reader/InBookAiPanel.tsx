@@ -1,4 +1,4 @@
-import { sendTurn, turnAnswerId, turnFocusId } from '../api/aiTurns';
+import { cancelTurnLookup, sendTurn, turnAnswerId, turnFocusId } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
 import { useChatTurns, useSessionTurns, type ReplyFailure } from '../components/BackgroundReply';
 import { usedEdition } from '../api/personalMemory';
@@ -45,11 +45,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookmarkPlus, MessagesSquare, Sparkles, X } from 'lucide-react';
 import { api, ApiError, libraryStorageKey } from '../api/client';
-import { rememberChat, resumeChat } from '../api/sessionChoice';
+import { editedSelection, selectionPreview } from '../api/selectionSource';
+import { originalLocation } from '../api/readingOrigin';
+import { encodePdfPageCfi } from './locators';
+import type { ReadingVisit } from './readingVisit';
 import { modelContext } from '../api/context';
 import type { AiChatMessage, AiCitation, AiSession, AiTurn } from '../api/types';
 
 interface InBookAiPanelProps {
+  readingVisit?: ReadingVisit;
   focusTurn?: AiTurn;
   initialSession?: string;
   capturePage?: import('./pageCapture').CapturePage;
@@ -61,7 +65,12 @@ interface InBookAiPanelProps {
   currentCfi: string;
   initialQuote?: string;
   initialQuoteCfi?: string;
-  getChapterText: (limit: number) => Promise<string>;
+  chapterHref?: string;
+  initialQuoteChapter?: string;
+  initialQuoteHref?: string;
+  initialQuotePosition?: string;
+  onQuoteReady?: () => void;
+  getChapterText: (limit: number, origin?: { currentCfi?: string; chapterHref?: string }) => Promise<string>;
   onJumpToLocator: (locator: string) => void;
   onSaveAsThought?: (payload: {
     cfi: string;
@@ -72,12 +81,13 @@ interface InBookAiPanelProps {
   onClose: () => void;
 }
 
-// The reader reopens the same thread as the main AI page.
+// A book visit owns its choice independently of the library chat page.
 export function InBookAiPanel(props: InBookAiPanelProps) {
   return <BookConversation key={libraryStorageKey(props.bookKey)} {...props} />;
 }
 
 function BookConversation({
+  readingVisit,
   focusTurn,
   initialSession,
   capturePage,
@@ -89,23 +99,35 @@ function BookConversation({
   currentCfi,
   initialQuote,
   initialQuoteCfi,
+  chapterHref,
+  initialQuoteChapter,
+  initialQuoteHref,
+  initialQuotePosition,
+  onQuoteReady,
   getChapterText,
   onJumpToLocator,
   onSaveAsThought,
   onClose,
 }: InBookAiPanelProps) {
+  const [localVisit] = useState<ReadingVisit>(() => ({}));
+  const visit = readingVisit ?? localVisit;
+  // Closing and immediately reopening during the first POST must not
+  // create a second chat or select an unrelated item from the history list.
+  const [opening, setOpening] = useState(() => visit.pending);
   const [preview, setPreview] = useState<{ citation: AiCitation; sha?: string }>();
   // The message is refreshed from the server after streaming. Keep only the
   // selected edition, keyed by reply, never the temporary search permission.
   const sourceEditions = useRef(new Map<string, Map<string, string>>());
   const queryClient = useQueryClient();
   const appliedSelection = useRef<string | undefined>(undefined);
-  const [defaultScope, setScope] = useState<'current_chapter' | 'whole_book' | 'notes'>('current_chapter');
+  const [defaultScope, setScope] = useState('current_chapter');
   const assistance = useTurnAssistance();
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const revision = useRef(0);
   const [sessionId, setSessionId] = useState('');
-  const showCitation = (message: AiChatMessage, citation: AiCitation) => {
+  const showCitation = (message: AiChatMessage, citation: AiCitation, previous?: AiChatMessage) => {
+    const selected = selectionPreview(citation, message, previous);
+    if (selected) return setPreview(selected);
     const sha = usedEdition(sessionId, message.id, citation.bookKey) ??
       sourceEditions.current.get(JSON.stringify([sessionId, message.id]))?.get(citation.bookKey);
     setPreview({ citation, sha });
@@ -134,12 +156,26 @@ function BookConversation({
     select: (data) => ({ sessions: data.sessions.filter((s) => s.bookKey === bookKey && !s.archived) }),
     refetchOnMount: 'always',
   });
+  useEffect(() => {
+    if (!opening) return;
+    let active = true;
+    void opening.then(async () => {
+      if (!active) return;
+      await history.refetch();
+      if (active) setOpening(undefined);
+    });
+    return () => { active = false; };
+  }, [opening]);
   const [reset, resetPending] = React.useReducer((i) => i + 1, 0);
   const clearTemporary = () => {
     resetPending();
     setPreview(undefined);
   };
-  const switchChat = (session?: AiSession) => {
+  const switchChat = (session?: AiSession, viewedAnswer?: string) => {
+    visit.pending = undefined;
+    visit.dispatchedId = undefined;
+    visit.sessionId = session?.id;
+    visit.viewedAnswer = viewedAnswer;
     if (sessionId) clearTemporary();
     abortRef.current?.abort();
     abortRef.current = null;
@@ -147,26 +183,34 @@ function BookConversation({
     setStreamText('');
     setStreamCitations([]);
     setRequestId('');
-    assistance.reset();
     setOptions({});
-    if (!session && ready) chatModel.startNew(bookKey);
+    if (!session && (ready || !visit.opened)) chatModel.startNew(bookKey);
+    visit.opened = true;
     revision.current = session?.revision ?? 0;
     listed.current = !!session;
     setReview(false);
     setSessionId(session?.id ?? `book_ai_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
     reply.clear();
-    setTip(session?.activeTip);
+    const needBranch = session && viewedAnswer &&
+      !visibleMessages(session.messages, session.activeTip).some(m => m.id === viewedAnswer);
+    const leaf = needBranch ? session.leaves?.slice().reverse().find(i =>
+      visibleMessages(session.messages, i).some(m => m.id === viewedAnswer)) : undefined;
+    setTip(leaf ?? session?.activeTip);
     setNotice('');
     setCurrent(session);
     role.reset();
     setScope(
-      session?.scope === 'notes' || session?.scope === 'whole_book' ? session.scope : 'current_chapter',
+      !session ? visit.draftScope ?? 'current_chapter' :
+        session.scope === 'notes' || session.scope === 'whole_book' ? session.scope : 'current_chapter',
     );
     setMessages(session?.messages ?? []);
     setStreamSteps(undefined);
-    setErrorMsg(null);
+    if (needBranch && leaf === undefined) {
+      visit.viewedAnswer = undefined;
+      setReview(true);
+      setErrorMsg('原回答已不在此会话中，请核对当前分支和草稿。');
+    } else setErrorMsg(null);
     setReady(true);
-    rememberChat(bookKey, session?.id ?? '');
   };
   // A metadata-only write must not reopen the chat, change branches or
   // clear the composer. Ignore late replies if a different turn has won.
@@ -188,7 +232,7 @@ function BookConversation({
     if (saved) apply(saved);
     else void history.refetch().then(({ data }) => apply(data?.sessions.find((s) => s.id === before.id)));
   }
-  const composer = useChatDraft(current?.id ?? '', bookKey);
+  const composer = useChatDraft(current?.id ?? '', bookKey, visit);
   const { draft, setDraft, clearSubmitted } = composer;
   const [tip, setTip] = useState<number>();
   const [notice, setNotice] = useState('');
@@ -228,11 +272,34 @@ function BookConversation({
   useEffect(() => {
     if (!ready) return;
     const text = initialQuote?.trim();
+    if (!text) {
+      appliedSelection.current = undefined;
+      return;
+    }
     const selection = JSON.stringify([bookKey, text, initialQuoteCfi]);
     if (appliedSelection.current === selection) return;
-    appliedSelection.current = selection;
-    if (text) parts.update({ quote: { text, cfi: initialQuoteCfi } });
-  }, [ready, initialQuote, initialQuoteCfi, bookKey]);
+    if (composer.startSelection(parts, {
+      text, cfi: initialQuoteCfi, chapter: initialQuoteChapter ?? chapterTitle,
+      href: initialQuoteHref ?? chapterHref, currentCfi: initialQuotePosition ?? currentCfi,
+    })) {
+      appliedSelection.current = selection;
+      clearTemporary();
+      setOptions(prev => ({ ...prev, otherBooks: undefined }));
+      onQuoteReady?.();
+    }
+  }, [ready, initialQuote, initialQuoteCfi, initialQuoteChapter, initialQuoteHref, initialQuotePosition,
+    bookKey, composer.slot, sessionId]);
+
+  function keepCurrentChoice() {
+    cancelTurnLookup(queryClient);
+    followed.current = focusTurn;
+  }
+  function chooseChat(session?: AiSession) {
+    keepCurrentChoice();
+    if (session?.id === current?.id) return;
+    composer.moveSelection(parts, session);
+    switchChat(session);
+  }
 
   const reply = useReplyView();
   const refresh = async () => {
@@ -290,10 +357,11 @@ function BookConversation({
     tip,
     streaming || !!background.live || view.waiting || compressing || role.pending || !ready,
     (saved, index) => {
+      keepCurrentChoice();
+      visit.viewedAnswer = undefined;
       clearTemporary();
       setErrorMsg(null);
       reply.clear();
-      assistance.reset();
       setCurrent(saved);
       revision.current = saved.revision ?? 0;
       setMessages(saved.messages);
@@ -302,7 +370,7 @@ function BookConversation({
       setOptions({});
       setNotice('');
     },
-    switchChat,
+    chooseChat,
     setErrorMsg,
   );
   useEffect(() => {
@@ -314,12 +382,15 @@ function BookConversation({
       return;
     }
     if (sessionId !== target.id) {
-      switchChat(target);
+      switchChat(target, turnAnswerId(focusTurn));
       setManaging(false);
       return;
     }
-    const source = turnFocusId(focusTurn);
-    const branch = turnAnswerId(focusTurn) || source;
+    const update = sessionTurns.turns.find(t => t.submissionId === focusTurn.submissionId);
+    const targetTurn = update?.messageId ? update : focusTurn;
+    const source = turnFocusId(targetTurn);
+    const branch = turnAnswerId(targetTurn) || source;
+    visit.viewedAnswer = branch;
     if (branch && !path.some(m => m.id === branch)) {
       const leaf = target.leaves?.find(i => visibleMessages(target.messages, i).some(m => m.id === branch));
       if (leaf !== undefined && leaf !== tip) {
@@ -339,12 +410,13 @@ function BookConversation({
     if (!history.data || history.isFetching || history.isError || streaming || compressing || role.pending)
       return;
     if (!sessionId) {
-      const requested = focusTurn?.sessionId ?? initialSession;
-      const session = requested === undefined
-        ? resumeChat(bookKey, history.data.sessions)
-        : history.data.sessions.find((s) => s.id === requested);
-      switchChat(session);
-      if (requested && !session) setErrorMsg('未找到本书中的对应会话，请到 AI 对话核对。');
+      const explicit = focusTurn?.sessionId ?? initialSession;
+      if (opening && explicit === undefined) return;
+      const requested = explicit ?? visit.sessionId ?? visit.dispatchedId;
+      const session = history.data.sessions.find((s) => s.id === requested);
+      const answer = focusTurn ? turnAnswerId(focusTurn) : session?.id === visit.sessionId ? visit.viewedAnswer : undefined;
+      switchChat(session, answer);
+      if (explicit && !session) setErrorMsg('未找到本书中的对应会话，请到 AI 对话核对。');
       return;
     }
     // Never use another tab's most recent chat for a refresh or a conflict.
@@ -409,6 +481,7 @@ function BookConversation({
       setErrorMsg('此会话已在别处更新，请核对后继续。');
     } else setErrorMsg((error) => (error === unavailable ? null : error));
   }, [
+    opening,
     ready,
     history.data,
     history.isFetching,
@@ -458,6 +531,13 @@ function BookConversation({
 
     if (!resend && pdf?.issue) return;
     const pdfImagePage = resend || attachment.image ? undefined : pdf?.page;
+    const selected = resend ? undefined : parts.value.quote;
+    const edited = resend && !retry
+      ? editedSelection(resend.source.selection, resend.content, bookKey, fileSha256) : undefined;
+    const original = resend ? originalLocation(resend.source, bookKey, fileSha256) : undefined;
+    const origin = resend ? original : selected ? {
+      currentCfi: selected.currentCfi, chapterTitle: selected.chapter, chapterHref: selected.href,
+    } : { currentCfi, chapterTitle, chapterHref };
     const nowMs = Date.now();
     if (attachment.reading) return;
     const userMsg: AiChatMessage = {
@@ -476,8 +556,8 @@ function BookConversation({
     setNotice('');
     const nextMessages = [...messages, userMsg];
     const baseRevision = revision.current;
-    assistance.reset();
     setRequestId('');
+    keepCurrentChoice();
     const releaseDraft = resend ? undefined : composer.beginSubmission();
     if (!resend) attachment.sending(sessionId, userMsg.id);
     const requested = promptPath(path, userMsg, resend);
@@ -490,12 +570,26 @@ function BookConversation({
     const library = libraryStorageKey('chat');
     const ac = new AbortController();
     abortRef.current = ac;
+    let resolveOpening: (() => void) | undefined;
+    const pending = !baseRevision ? new Promise<void>(resolve => { resolveOpening = resolve; }) : undefined;
+    if (pending) visit.pending = pending;
+    function settled(accepted: boolean) {
+      if (pending && visit.pending === pending) {
+        visit.pending = undefined;
+        if (accepted) {
+          visit.sessionId = sessionId;
+          visit.draftScope = undefined;
+        }
+      }
+      resolveOpening?.();
+    }
     let chapterText = '';
-    if (search.range.scope === 'current_chapter' && !pdfImagePage) {
+    if (origin && search.range.scope === 'current_chapter' && !pdfImagePage &&
+      (!original?.pdfImagePage || original.currentCfi === encodePdfPageCfi(original.pdfImagePage))) {
       try {
         // Also bound PDF and fallback extractors before building the HTTP request.
         const limit = 6000;
-        chapterText = (await getChapterText(limit)).slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
+        chapterText = (await getChapterText(limit, resend || selected ? origin : undefined)).slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
       } catch {
         chapterText = '';
       }
@@ -552,16 +646,18 @@ function BookConversation({
           sessionTitle: `《${bookTitle}》· ${text.slice(0, 20)}`,
           bookKey,
           scope: search.range.scope,
-          chapterTitle,
+          chapterTitle: origin?.chapterTitle,
+          chapterHref: origin?.chapterHref,
           chapterText,
-          selectedText: resend ? undefined : quote,
-          selectedCfi: !resend && quote ? parts.value.quote?.cfi : undefined,
+          selectedText: edited?.text ?? selected?.text,
+          selectedCfi: edited?.locator ?? selected?.cfi,
+          selectedChapter: edited?.chapter ?? selected?.chapter,
           roleId,
           ...tools,
           ...chatModel.request,
           verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(baseRevision ? id : undefined),
           ...assistance.startTurn(),
-          currentCfi,
+          currentCfi: origin?.currentCfi,
           fileSha256,
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
           messages: modelContext(requested, checkpoint ?? current?.contextSummary),
@@ -574,15 +670,22 @@ function BookConversation({
             : nextMessages.map(({ id, role, content }) => ({ id, role, content })),
         },
         {
-          onDispatch: () => { releaseDispatch = recordDispatch(submissionId, !!resend); },
+          onDispatch: () => {
+            if (pending && visit.pending === pending) visit.dispatchedId = sessionId;
+            releaseDispatch = recordDispatch(submissionId, !!resend);
+          },
           onAccepted: (turn) => {
+            settled(true);
+            if (visit.sessionId === sessionId && !ac.signal.aborted) visit.viewedAnswer = undefined;
             releaseDraft?.();
             if (!resend && parts.current()) {
               committed = true;
               pdf?.remove();
               refs.committed(sessionId);
               parts.consumed();
-              clearSubmitted(sessionId, !ac.signal.aborted, turn.draftConsumed);
+              // Closing detaches the stream but leaves this editor's next
+              // question with the new chat. A deliberate switch clears ac.
+              clearSubmitted(sessionId, abortRef.current === ac, turn.draftConsumed);
             }
             resend?.onSaved?.();
             if (!baseRevision) {
@@ -594,7 +697,6 @@ function BookConversation({
             reply.update({ revision: turn.revision, submissionId: turn.submissionId });
             if (resend) parts.followResend(submissionId, retry ? undefined : userMsg.id);
             if (turn.session) setCurrent(turn.session);
-            rememberChat(bookKey, sessionId);
             revision.current = turn.revision ?? baseRevision;
             if (checkpoint) {
               consumePreparedSummary(sessionId, baseRevision);
@@ -646,19 +748,6 @@ function BookConversation({
             }
             finalAssistantText = d.text || finalAssistantText;
             followAnswer(d);
-            if (!ac.signal.aborted)
-              void assistance.run(sessionId, d, messages.length === 0, async (before, after) => {
-                const latest = (await history.refetch()).data?.sessions.find((s) => s.id === sessionId);
-                if (
-                  openSession.current !== sessionId ||
-                  revision.current !== before ||
-                  latest?.revision !== after
-                )
-                  return;
-                revision.current = after;
-                setCurrent(latest);
-                setMessages(latest.messages);
-              });
           },
           onError: failed,
         },
@@ -705,6 +794,7 @@ function BookConversation({
         failed(String((err as Error).message || err));
       }
     } finally {
+      settled(false);
       releaseDraft?.();
       if (!committed) releaseDispatch?.();
       if (abortRef.current !== ac || ac.signal.aborted) return;
@@ -751,6 +841,7 @@ function BookConversation({
           sourceSha={preview.sha}
           onClose={() => setPreview(undefined)}
           currentBook={bookKey}
+          currentSha={fileSha256}
           onContinue={(item) => {
             onJumpToLocator(item.locator);
             onClose();
@@ -765,7 +856,7 @@ function BookConversation({
               type="button"
               className="shrink-0 rounded-xl border px-3 py-1.5"
               onClick={() => {
-                switchChat();
+                chooseChat();
                 setManaging(false);
               }}
             >
@@ -784,7 +875,7 @@ function BookConversation({
               tip={tip}
               busy={!ready || streaming || compressing || role.pending}
               onSelect={(session) => {
-                if (session.id !== sessionId) switchChat(session);
+                chooseChat(session);
                 setManaging(false);
               }}
               onUpdated={applySessionUpdate}
@@ -827,7 +918,7 @@ function BookConversation({
                 style={{ background: 'var(--anx-surface)', borderColor: 'var(--anx-outline-variant)' }}
                 disabled={!ready || branches.saving || compressing || role.pending}
                 value={current?.id ?? ''}
-                onChange={(e) => switchChat(history.data?.sessions.find((s) => s.id === e.target.value))}
+                onChange={(e) => chooseChat(history.data?.sessions.find((s) => s.id === e.target.value))}
               >
                 <option value="">{ready ? '新对话' : '正在读取对话…'}</option>
                 {current && !history.data?.sessions.some((s) => s.id === current.id) && (
@@ -901,7 +992,7 @@ function BookConversation({
         <button
           type="button"
           aria-label="关闭书内 AI 对话"
-          onClick={onClose}
+          onClick={() => { keepCurrentChoice(); onClose(); }}
           className="grid size-8 place-items-center"
         >
           <X size={16} />
@@ -934,7 +1025,7 @@ function BookConversation({
               book
               message={m}
               imagePreview={attachment.preview(sessionId, m.id)}
-              onJumpCitation={(citation) => showCitation(m, citation)}
+              onJumpCitation={(citation) => showCitation(m, citation, displayedMessages[index - 1])}
               onPick={
                 !ready || review || streaming || compressing || current?.readOnly || composer.stale
                   ? undefined
@@ -995,14 +1086,26 @@ function BookConversation({
                     <button
                       type="button"
                       onClick={async () => {
-                        const src = m.citations?.find(
+                        const selection = m.selection;
+                        if (selection && (selection.bookKey !== bookKey || selection.fileSha256 !== fileSha256 ||
+                            !selection.locator)) {
+                          notify('无法核对原版位置，请用「存为笔记」另存。');
+                          return;
+                        }
+                        const legacy = !selection && (m.legacySelectionText || m.quotedSelection);
+                        const src = legacy ? m.citations?.[0] : m.citations?.find(
                           (c) => c.bookKey === bookKey && c.locator.startsWith('epubcfi('),
                         );
+                        if (legacy && (!src?.locator || src.bookKey !== bookKey || src.nativeRef)) {
+                          notify('旧选文无法核对原位置，请用「存为笔记」另存。');
+                          return;
+                        }
+                        if (legacy && !confirm('旧会话没有记录书籍版本。确认原文位置仍然有效，存为想法？')) return;
                         try {
                           await onSaveAsThought({
-                            cfi: src?.locator || currentCfi,
-                            chapter: src?.chapter || chapterTitle,
-                            content: src?.excerpt || chapterTitle || bookTitle,
+                            cfi: selection?.locator || src?.locator || currentCfi,
+                            chapter: selection?.chapter || src?.chapter || chapterTitle,
+                            content: selection?.text || m.legacySelectionText || src?.excerpt || chapterTitle || bookTitle,
                             readerNote: m.content,
                           });
                           notify('已存入本书想法');
@@ -1022,8 +1125,8 @@ function BookConversation({
             />
           ))}
 
-          {!streaming &&
-            assistance.render(sessionId, displayedMessages.at(-1), (q) =>
+          {ready && !review && !composer.stale && !turnBusy && !current?.readOnly &&
+            assistance.render(sessionId, displayedMessages.at(-1), sessionTurns.turns, (q) =>
               setDraft(draft ? draft + '\n' + q : q),
             )}
         </div>
@@ -1078,6 +1181,7 @@ function BookConversation({
         }}
         permissions={permissions}
         quote={quote}
+        quoteSource={parts.value.quote?.chapter}
         removeQuote={() => parts.update({ quote: undefined })}
         refs={refs}
         referencesDisabled={!ready || turnBusy || compressing || !!current?.readOnly}
@@ -1136,6 +1240,7 @@ function BookConversation({
                     type="button"
                     data-testid={`inbook-ai-scope-${val}`}
                     onClick={() => {
+                      if (!current) visit.draftScope = val;
                       chatModel.chooseScope(val);
                       setScope(val);
                     }}

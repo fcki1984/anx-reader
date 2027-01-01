@@ -15,7 +15,6 @@ import {
   libraryUrl,
 } from '../api/client';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
-import { rememberChat, resumeChat } from '../api/sessionChoice';
 import { compressBranch } from '../api/context';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
 
@@ -47,21 +46,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('scopes the remembered chat, keeps a deliberate new conversation and never follows a deleted chat', () => {
-  const sessions = [first, newer, { ...newer, id: 'old', archived: true, updatedAtMs: 5 }];
-  expect(resumeChat('a', sessions)?.id).toBe('recent');
-  rememberChat('a', 'saved');
-  expect(resumeChat('a', sessions)?.id).toBe('saved');
-  expect(resumeChat('b', sessions)).toBeUndefined();
-  expect(resumeChat('a', [newer])).toBeUndefined();
-  rememberChat('a', '');
-  expect(resumeChat('a', sessions)).toBeUndefined();
-});
-
 it('reopens a selected book thread and keeps old messages while sending a shorter prompt', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
-  rememberChat('a', 'saved');
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [newer, first] });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
@@ -73,6 +60,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
   const panel = (
     <QueryClientProvider client={client}>
       <InBookAiPanel
+        initialSession={first.id}
         bookKey="a"
         bookTitle="A"
         chapterTitle="Chapter One"
@@ -112,7 +100,7 @@ it('reopens a selected book thread and keeps old messages while sending a shorte
       choose.value = '';
       choose.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    expect(resumeChat('a', [newer, first])).toBeUndefined();
+    expect(choose.value).toBe('');
     expect(target.textContent).not.toContain('On the hill.');
   } finally {
     await act(async () => root.unmount());
@@ -199,7 +187,6 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
     ],
     contextSummary: { throughId: 'right', text: 'private summary' },
   };
-  rememberChat('a', 'saved');
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [newer, first] });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(cloud);
   vi.spyOn(api, 'listReadingData').mockResolvedValue({ kind: 'roles', items: [] });
@@ -211,6 +198,7 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
   const panel = (
     <QueryClientProvider client={client}>
       <InBookAiPanel
+        initialSession={first.id}
         bookKey="a"
         bookTitle="A"
         chapterTitle="Chapter One"

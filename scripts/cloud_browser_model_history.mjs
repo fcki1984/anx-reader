@@ -123,7 +123,10 @@ export async function checkModelHistory({
   );
   await ai();
   const picker = page.getByLabel('本书对话', { exact: true });
-  assert.equal(await picker.inputValue(), id);
+  // Entering from the shelf never implicitly resumes a book session.
+  assert.equal(await picker.inputValue(), '');
+  assert.equal(await model(page).inputValue(), dialog);
+  await picker.selectOption(id);
   assert.equal(await model(page).inputValue(), selected);
   const other = (await read('ai/sessions')).sessions.find((s) => s.id !== id && s.bookKey === epubKey);
   await picker.selectOption(other.id);

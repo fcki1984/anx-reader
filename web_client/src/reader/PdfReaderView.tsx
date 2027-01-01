@@ -1,4 +1,3 @@
-import { openTurn } from '../api/aiTurns';
 import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
@@ -904,7 +903,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const exit = useReaderExit();
   const [params] = useSearchParams();
   const { tokens, prefs: appearance } = useAnxTheme();
-  const [aiQuote, setAiQuote] = useState<Pick<PdfTextSelectionPopup, 'text' | 'cfi'> | null>(null);
+  const [aiQuote, setAiQuote] = useState<Pick<PdfTextSelectionPopup, 'text' | 'cfi' | 'pageNumber'> | null>(null);
   const selectionBack = useRef<() => boolean>(null);
   const [reflow, setReflow] = useState(false);
   const routeQuote = useLocation().state?.pdfSearchQuote;
@@ -1684,7 +1683,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
     },
     ocr: panelTool('ocr'),
     display: panelTool('display'),
-    ai: () => replyAlert && sidePanel !== 'ai' ? openTurn(replyAlert) : panelTool('ai')(),
+    ai: panelTool('ai'),
     toc: panelTool('toc'),
     thumbs: panelTool('thumbs'),
     search: panelTool('search'),
@@ -1692,12 +1691,12 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   };
   const alert = useReadingAlert();
   const plan = pdfToolbarPlan(viewportSize.width, !!(back.length || forward.length), !!alert.problem);
-  const { alert: replyAlert, focus: replyFocus, initialSession } = useReaderTurns(bookKey, sidePanel, notes,
+  const { alert: replyAlert, focus: replyFocus, initialSession, readingVisit } = useReaderTurns(bookKey, sidePanel, notes,
     () => { setAiQuote(null); setSidePanel('ai'); },
     note => {
       setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
       setSidePanel('thought');
-    }, readingStarted ? exit.chat : undefined);
+    }, readingStarted ? exit.chat : undefined, fileSha256);
   const toolbar = { plan, replyAlert, actions: tools, prefs, region: regionMode, speech: showTts, panel: sidePanel };
   const bookMenu = useReaderBookMenu(
     numPages ? { ...book, lastReadPosition: encodePdfPageCfi(currentPage), readingPercentage: currentPage / numPages } : book,
@@ -2155,6 +2154,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
             {sidePanel === 'ai' ? (
               <InBookAiPanel
                 focusTurn={replyFocus}
+                readingVisit={readingVisit}
                 initialSession={initialSession}
                 capturePage={allowCopy && pdfDoc
                   ? (signal) => capturePdfPage(pdfDoc, currentPage, prefs.rotation, signal)
@@ -2168,7 +2168,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                 currentCfi={encodePdfPageCfi(currentPage)}
                 initialQuote={aiQuote?.text}
                 initialQuoteCfi={aiQuote?.cfi}
-                getChapterText={async () => (await readPage(currentPage)).text}
+                initialQuoteChapter={aiQuote ? `第 ${aiQuote.pageNumber} 页` : undefined}
+                initialQuotePosition={aiQuote ? encodePdfPageCfi(aiQuote.pageNumber) : undefined}
+                onQuoteReady={() => setAiQuote(null)}
+                getChapterText={async (_, origin) => {
+                  const page = origin ? extractPdfPageNumber(origin.currentCfi ?? '') : currentPage;
+                  return page && page <= numPages ? (await readPage(page)).text : '';
+                }}
                 onJumpToLocator={(locator) => {
                   const target = extractPdfPageNumber(locator, numPages || undefined);
                   if (target) jumpToPage(target);
@@ -2395,7 +2401,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                           readingViewport={viewportRef}
                           visiblePages={spread ? visiblePages : [currentPage]}
                           askAi={(text: string, area: PdfRegionAnchor) => {
-                            setAiQuote({ text, cfi: encodePdfRegionAnchor(area) });
+                            setAiQuote({ text, cfi: encodePdfRegionAnchor(area), pageNumber: area.pageNumber });
                             setSidePanel('ai');
                           }}
                           id={corrections.data.id}

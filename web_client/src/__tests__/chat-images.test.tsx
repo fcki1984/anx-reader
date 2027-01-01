@@ -9,7 +9,6 @@ import { pdfOriginalIssue } from '../api/pdfOriginal';
 import { forgetChatParts } from '../api/chatDraftParts';
 import { bindCloudState, cloudState, resetCloudState, type WebIdentity } from '../api/cloudState';
 import { cloudAvailable, endCloudVisit, reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
-import { rememberChat } from '../api/sessionChoice';
 import type { AiSession, AiTurn, CloudBook, CloudServicesConfig, ToolReceipt } from '../api/types';
 import { turnLink } from '../api/aiTurns';
 import { AiPage } from '../pages/AiPage';
@@ -81,7 +80,6 @@ async function authenticate(entries: Record<string, string> = {}, owner: WebIden
 async function chat(session: AiSession = saved, services = config('vision'), source = book) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
-  rememberChat(book.bookKey, saved.id);
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [session] });
   vi.spyOn(api, 'listBooks').mockResolvedValue({ latestSeq: 1, books: [source] });
   vi.spyOn(api, 'getServicesConfig').mockResolvedValue(services);
@@ -116,6 +114,7 @@ async function chat(session: AiSession = saved, services = config('vision'), sou
               <AiPage />
             ) : (
               <InBookAiPanel
+                initialSession={saved.id}
                 bookKey={book.bookKey}
                 bookTitle={book.title}
                 fileSha256={book.fileSha256}
@@ -428,6 +427,11 @@ it('does not reattach PDF originals across new sessions or books with identical 
     const picker = () => view.target.querySelector<HTMLSelectElement>('[data-testid="ai-book-select"]')!;
     await view.until(() => !!picker() && !picker().disabled);
     expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
+    expect(picker().value).toBe('');
+    await act(async () => {
+      picker().value = book.bookKey;
+      picker().dispatchEvent(new Event('change', { bubbles: true }));
+    });
     await view.attachOriginal();
     for (const key of ['copy', book.bookKey]) {
       await act(async () => {
@@ -877,6 +881,14 @@ for (const where of ['reader', 'library'] as const) {
         }
       });
       await view.until(() => !view.target.textContent?.includes('上一条答复') && !view.input().disabled);
+      if (target === 'library') {
+        const picker = view.target.querySelector<HTMLSelectElement>('[data-testid="ai-book-select"]')!;
+        expect(picker.value).toBe('');
+        await act(async () => {
+          picker.value = book.bookKey;
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
     };
     try {
       await fresh(where);

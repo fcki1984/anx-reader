@@ -3,6 +3,7 @@ import { useNativeCloudHost } from './nativeHost';
 import { Notifications } from './components/Notifications';
 import { CloudSaveWarning } from './components/CloudSaveWarning';
 import { hasPendingSaves } from './api/cloudState';
+import { ReadingVisitContext, useReadingSlot } from './reader/readingVisit';
 import { ReaderRoutes } from './reader/ReaderRoutes';
 import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -57,6 +58,7 @@ function ReaderRoute({ animate }: { animate: boolean }) {
 function AuthenticatedApp() {
   const { me, changed, loading, cookieMissing, uncertain, retry, recheck } = useWebIdentity();
   const { ready, paused, reconnect } = useCloudLibrary(changed ? undefined : me, recheck);
+  const readingSlot = useReadingSlot(me, changed);
   const waitingForHost = useNativeCloudHost(me, ready, loading, changed, !!paused);
   const reader = useMatch('/read/:bookKey');
   const { state } = useLocation();
@@ -154,7 +156,11 @@ function AuthenticatedApp() {
               <Route path="/notes" element={<NotesPage />} />
               <Route path="/settings" element={settings} />
             </Route>
-            <Route path="/read/:bookKey" element={<ReaderRoute animate={animate} />} />
+            <Route path="/read/:bookKey" element={
+              <ReadingVisitContext.Provider value={readingSlot}>
+                <ReaderRoute animate={animate} />
+              </ReadingVisitContext.Provider>
+            } />
             <Route path="*" element={<Navigate to="/" replace />} />
           </ReaderRoutes>
         </ReadingSyncStatus>

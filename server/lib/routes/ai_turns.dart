@@ -55,6 +55,8 @@ extension _BackgroundReplies on AiAndServicesRoutes {
         'operationId': row['operation_id'],
       },
     };
+    result.remove('_titleFrom');
+    result.remove('_titleTo');
     if (!summary && sessionId != null && result['canRetryReadOnly'] == true) {
       result.addAll(AiTurn.retryScopeFor(db, configStore.vault, row, data));
     }
@@ -220,6 +222,17 @@ extension _BackgroundReplies on AiAndServicesRoutes {
       final old =
           raw == null ? null : jsonDecode(raw['payload_json']) as Document;
       var revision = raw?['server_seq'] as int? ?? 0;
+      // The author may have pressed Send as the first automatic title
+      // arrived. Only the exact receipt of that metadata write permits this
+      // rebase. append() still verifies the entire submitted transcript.
+      final before = body['revision'];
+      if (before is int &&
+          before != revision &&
+          (write == null || write is Document && write['revision'] == before) &&
+          _onlyAutomaticTitle(sid, before, revision)) {
+        body['revision'] = revision;
+        if (write is Document) write['revision'] = revision;
+      }
       final initial = body['initialTools'];
       if (initial != null) {
         if (raw != null ||
@@ -275,11 +288,11 @@ extension _BackgroundReplies on AiAndServicesRoutes {
             body['retryReadOnlyOf'] != null ||
             (body['revision'] ?? revision) != revision)
           throw const ConversationConflict();
-        final before = old == null
-            ? 0
-            : (ConversationCodec.web(old, revision)['messages'] as List).length;
+        final saved = old == null
+            ? const []
+            : ConversationCodec.web(old, revision)['messages'] as List;
         final messages = write['messages'] as List;
-        if (messages.length != before + 1 ||
+        if (messages.length != saved.length + 1 ||
             messages.last is! Map ||
             messages.last['id'] is! String ||
             (messages.last['id'] as String).isEmpty ||
@@ -295,6 +308,23 @@ extension _BackgroundReplies on AiAndServicesRoutes {
           'updatedAtMs': now,
         };
         _pinQuestion(body, payload);
+        final edited = write['editMessageId'];
+        final source = edited == null
+            ? null
+            : saved.whereType<Document>().where((m) =>
+                m['id'] == edited && m['role'] == 'user').firstOrNull;
+        if (edited != null && source == null) throw const ConversationConflict();
+        final origin = _submittedReadingOrigin(body, book ?? '',
+            editedQuestion: source);
+        if (origin != null) payload['_readingOrigin'] = origin;
+        final selection = _selectedPassage(body, book ?? '');
+        if (source != null &&
+            body['selectedText'] != null &&
+            !ChatSelection.matchesEdit(
+                source['selection'], selection, messages.last['content'])) {
+          throw const ConversationConflict();
+        }
+        if (selection != null) payload['_selection'] = selection;
         final normalized = ConversationCodec.append(old, payload, revision);
         revision = _writeSession(sid, normalized, principal.deviceId);
         session = ConversationCodec.web(normalized, revision);

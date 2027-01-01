@@ -1,4 +1,5 @@
 import { cloudState, resetCloudState } from '../api/cloudState';
+import { libraryStorageKey } from '../api/client';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -18,7 +19,7 @@ import { CompanionSettings } from '../components/CompanionSettings';
 import { CompressionSettings } from '../components/CompressionSettings';
 import { AutomaticMemory } from '../components/PersonalMemory';
 import { conversationTools } from '../components/ReadingTools';
-import { assistanceOptions, useTurnAssistance } from '../components/TurnAssistance';
+import { assistanceOptions, titleSelection, useTurnAssistance } from '../components/TurnAssistance';
 
 const agent: AiProviderConfig = {
   id: 'aux',
@@ -217,7 +218,6 @@ it('uses the single shared default only for separately authorized tasks and foll
     act(async () => {
       const answer = { messageId: 'answer', revision: 7 };
       expect(assist.startTurn().sameTurnSuggestions).toBe(false);
-      await assist.run('session', answer, false);
       compressionTurn('session', {}, 10).done(answer);
     });
   try {
@@ -229,6 +229,8 @@ it('uses the single shared default only for separately authorized tasks and foll
       ),
     );
     const follow = select('智能追问建议');
+    expect(host.textContent).toContain('关掉对话后仍会在后台完成，重开不会重复请求');
+    expect(host.textContent).toContain('点选只会填入输入框，由你决定是否发送');
     expect(follow.value).toBe('');
     expect(select('压缩模型').value).toBe('default');
     expect(host.textContent).toContain('提取模型 · analysis');
@@ -236,6 +238,7 @@ it('uses the single shared default only for separately authorized tasks and foll
     expect(label('自动压缩长对话').querySelector('input')!.checked).toBe(false);
     await finish();
     expect(writes).toEqual([]);
+    expect(assist.startTurn().turnAssistance).toEqual({});
     expect(memoryRequest(full)).toEqual({});
     await choose(follow, '单独生成 · 跟随默认');
     await act(async () => label('开启记忆').querySelector('input')!.click());
@@ -249,18 +252,13 @@ it('uses the single shared default only for separately authorized tasks and foll
       memoryDefault: true,
     });
     await finish();
-    expect(writes).toEqual([
-      { url: '/api/ai/memory/stop', data: undefined },
-      {
-        url: '/api/ai/turn-assistance',
-        data: expect.objectContaining({
-          followUp: pair,
-          followUpTarget: address,
-          followUpEffort: 'low',
-          followUpDefault: true,
-        }),
-      },
-    ]);
+    expect(writes).toEqual([{ url: '/api/ai/memory/stop', data: undefined }]);
+    expect(assist.startTurn().turnAssistance).toEqual({
+      followUp: pair,
+      followUpTarget: address,
+      followUpEffort: 'low',
+      followUpDefault: true,
+    });
     const changed = { id: 'other', model: 'analysis', effort: 'high' };
     await update({
       ...config.ai,
@@ -269,7 +267,7 @@ it('uses the single shared default only for separately authorized tasks and foll
     expect(host.textContent).toContain('提取模型 · analysis');
     expect(follow.value).toBe('default');
     await finish();
-    expect(writes.at(-1)?.data).toMatchObject({
+    expect(assist.startTurn().turnAssistance).toMatchObject({
       followUp: '["other","analysis"]',
       followUpEffort: 'high',
       followUpTarget: '["https://other.invalid","responses"]',
@@ -280,6 +278,7 @@ it('uses the single shared default only for separately authorized tasks and foll
     const before = writes.length;
     await finish();
     expect(writes).toHaveLength(before);
+    expect(assist.startTurn().turnAssistance).toEqual({});
     expect(memoryRequest(null)).not.toHaveProperty('memoryAgent');
     expect(follow.selectedOptions[0].disabled).toBe(true);
     expect(select('压缩模型').selectedOptions[0].disabled).toBe(true);
@@ -439,5 +438,70 @@ it('groups identical names in all ten scenes while storing only the original pai
     expect(modelTargets([{ ...agent, prefix: 'task' }])[1].route).toBe(full);
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('carries forward an enabled title only for the unique exact scene, target and actual model protocol', () => {
+  const prior = { title: '["retired","analysis"]', titleTarget: address };
+  const existing = { ...agent, id: 'retired', model: 'chat', models: ['chat'] };
+  const services = (all: AiProviderConfig[], title = route) => ({
+    ...config, ai: { ...config.ai, providers: all, scenes: { title } },
+  });
+  const selected = services([existing, agent]);
+  expect(titleSelection(prior, selected).enabled).toBe(true);
+  expect(titleSelection(prior, services([agent])).enabled).toBe(true);
+  for (const change of [
+    { ...agent, enabled: false }, { ...agent, available: false },
+    { ...agent, baseUrl: 'https://other.invalid/v1' }, { ...agent, modelProtocols: {} },
+  ]) expect(titleSelection(prior, services([change])).enabled).toBe(false);
+  for (const duplicate of [
+    { ...agent, id: 'retired' }, { ...agent, id: 'another' },
+    { ...agent, id: 'another', enabled: false }, { ...agent, id: 'retired', available: false },
+  ]) expect(titleSelection(prior, services([duplicate, agent])).enabled).toBe(false);
+  for (const title of ['', 'not-json', '["retired","chat"]', '[null,"analysis"]', '["","analysis"]'])
+    expect(titleSelection({ ...prior, title }, selected).enabled).toBe(false);
+  expect(titleSelection({ ...prior, titleTarget: '' }, selected).enabled).toBe(false);
+  expect(titleSelection(prior, services([agent], { ...route, model: 'chat' })).enabled).toBe(false);
+  expect(titleSelection(prior, config).enabled).toBe(false);
+  expect(titleSelection({ ...prior, title: pair }, services([{ ...agent, id: 'retired' }, agent])).enabled).toBe(true);
+});
+
+it('shows the retained title switch and pins the current scene on new sends without replacing the saved grant', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', async () => Response.json({ values: {}, conflicts: [], ok: true }));
+  const prior = { title: '["retired","analysis"]', titleTarget: address };
+  const key = libraryStorageKey('turn-assistance-v1');
+  cloudState.setItem(key, JSON.stringify(prior));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const current = { ...config, ai: { ...config.ai, scenes: { title: route } } };
+  client.setQueryData(['servicesConfig'], current);
+  const host = document.createElement('main');
+  const root = createRoot(host);
+  let assist!: ReturnType<typeof useTurnAssistance>;
+  function Panel() {
+    assist = useTurnAssistance();
+    return <CompanionSettings item="titles" />;
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Panel /></QueryClientProvider>));
+    expect(host.querySelector('input')?.checked).toBe(true);
+    expect(host.textContent).not.toContain('自动生成已暂停');
+    const chosen = assist.startTurn().turnAssistance;
+    expect(chosen).toEqual({ expectedTitleModel: pair, originalTitleModel: prior.title, titleTarget: address });
+    expect(cloudState.getItem(key)).toBe(JSON.stringify(prior));
+    await act(async () => {
+      client.setQueryData(['servicesConfig'], {
+        ...current, ai: { ...current.ai, providers: [agent, { ...agent, id: 'retired' }] },
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+    expect(host.querySelector('input')?.checked).toBe(false);
+    expect(host.textContent).toContain('自动生成已暂停');
+    expect(assist.startTurn().turnAssistance).toEqual({});
+    expect(chosen.expectedTitleModel).toBe(pair);
+    expect(cloudState.getItem(key)).toBe(JSON.stringify(prior));
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
   }
 });

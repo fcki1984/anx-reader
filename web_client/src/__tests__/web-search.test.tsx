@@ -6,7 +6,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, libraryStorageKey } from '../api/client';
-import { rememberChat } from '../api/sessionChoice';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { AiPage } from '../pages/AiPage';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
@@ -69,7 +68,6 @@ async function chat(where: 'library' | 'reader', services = config, original = s
     },
     configurable: true,
   });
-  rememberChat('book', saved.id);
   vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [original] });
   vi.spyOn(api, 'listBooks').mockResolvedValue({
     latestSeq: 1,
@@ -98,6 +96,7 @@ async function chat(where: 'library' | 'reader', services = config, original = s
             <AiPage />
           ) : (
             <InBookAiPanel
+              initialSession={saved.id}
               bookKey="book"
               bookTitle="合成书"
               chapterTitle="第一章"

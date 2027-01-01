@@ -43,7 +43,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, libraryStorageKey } from '../api/client';
-import { aiTabChoice, rememberAiTab, rememberChat } from '../api/sessionChoice';
+import { aiTabChoice, globalChat, rememberAiTab } from '../api/sessionChoice';
+import { editedSelection, selectionPreview } from '../api/selectionSource';
+import { originalLocation } from '../api/readingOrigin';
 import { modelContext } from '../api/context';
 import { rememberConversation } from '../reader/readerReturn';
 import { readable } from '../utils/shelf';
@@ -55,6 +57,22 @@ const SCOPE_OPTIONS = [
   { id: 'notes', label: '本书笔记' },
   { id: 'library', label: '全库检索' },
 ] as const;
+
+// A round trip through the reader unmounts the composer. As with the
+// reader's return positions, only an opaque entry key goes into history.
+const draftScopes = new Map<string, { book: string; scope: string }>();
+
+type ChatNavigation = {
+  action: 'select' | 'draft' | 'accepted' | 'replace';
+  params: URLSearchParams;
+  draftPage?: string;
+};
+
+function linkedLeaf(session: AiSession, message: string) {
+  const leaves = session.leaves?.length ? session.leaves : [session.activeTip ?? session.messages.length - 1];
+  return leaves.slice().reverse().find(index =>
+    visibleMessages(session.messages, index).some(row => row.id === message));
+}
 
 // Old bookmarks still lead directly to the relocated settings.
 export function AiPage() {
@@ -70,30 +88,48 @@ export function AiPage() {
 function Conversation() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [preview, setPreview] = useState<AiCitation>();
+  const [routeParams, setSearchParams] = useSearchParams();
+  const [preview, setPreview] = useState<{ citation: AiCitation; sha?: string }>();
   const queryClient = useQueryClient();
 
   const [chatLibrary] = useState(() => libraryStorageKey('chat-maintenance'));
-  // Router transitions can commit after an ordinary state update. A second
-  // copy of the session id would mistake our first send for a back gesture.
-  const [initialChoice] = useState(aiTabChoice);
-  const [restoring, setRestoring] = useState(() => !searchParams.has('session') && !!initialChoice.id);
-  const activeSessionId = searchParams.get('session') ?? (restoring ? initialChoice.id : '');
-  const openingTurn = useRef<string | null>(null);
+  // React Router can defer rendering the new URL. Apply an explicit choice
+  // to the editor in the click itself so typing cannot overwrite the old
+  // draft. Back can cancel a pending push without ever changing the
+  // committed location, so the override lives only for that transition.
+  const [navigating, startNavigation] = React.useTransition();
+  const [intent, setIntent] = useState<ChatNavigation>();
+  const reachedTarget = !!intent && intent.params.toString() === routeParams.toString();
+  const selecting = navigating && (intent?.action === 'select' || intent?.action === 'draft') ? intent : undefined;
+  const searchParams = selecting?.params ?? routeParams;
+  const changeEntry = React.useCallback((
+    target: URLSearchParams | Record<string, string>, action: ChatNavigation['action'] = 'replace', draftPage?: string,
+  ) => {
+    const params = new URLSearchParams(target);
+    setIntent({ action, params, draftPage });
+    startNavigation(() => setSearchParams(params, {
+      replace: action === 'draft' || action === 'replace', state: draftPage ? { draftPage } : undefined,
+    }));
+  }, [setSearchParams]);
+  // The main navigation can revisit /ai without remounting this page.
+  // An explicit empty session denotes a new draft, including a book the
+  // reader chose for this entry. Neither it nor a deep link changes /ai.
+  const explicitSession = searchParams.get('session');
+  const sourceId = searchParams.get('message');
+  const sourceBranch = searchParams.get('answer') || sourceId;
+  const restoring = useMemo(() => explicitSession === null ? aiTabChoice().id : '',
+    [location.key, explicitSession]);
+  const activeSessionId = explicitSession ?? restoring;
+  const draftBook = explicitSession === '' ? searchParams.get('book') ?? '' : '';
+  const openingTurn = intent?.action === 'accepted' ? intent.params.get('session') ?? undefined : undefined;
+  const awaitingRoute = !activeSessionId && navigating && !!openingTurn;
   const lastSessionId = useRef(activeSessionId);
   const [collapsed, setCollapsed] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const [showSessions, setShowSessions] = useState(false);
 
   // Composer & active draft state
-  const [selectedBookKey, setSelectedBookKey] = useState(() =>
-    searchParams.has('session') ? '' : initialChoice.bookKey,
-  );
-  const composer = useChatDraft(activeSessionId, selectedBookKey);
-  const { draft, setDraft, clearSubmitted } = composer;
   const [reset, resetPending] = React.useReducer((i) => i + 1, 0);
-  const [defaultScope, setScope] = useState<string>(() => (selectedBookKey ? 'whole_book' : 'general'));
   const assistance = useTurnAssistance();
   const [chosen, setChosen] = useState<
     { sessionId: string; tip: number; revision?: number } | { sessionId: string; review: true }
@@ -151,26 +187,59 @@ function Conversation() {
   });
   const books = booksQuery.data?.books ?? [];
   const bookMap = useMemo(() => new Map<string, CloudBook>(books.map((b) => [b.bookKey, b])), [books]);
+  const sessions = sessionsQuery.data?.sessions ?? [];
+  const activeSession = useMemo(
+    () => sessions.find(s => s.id === activeSessionId && (!restoring || globalChat(s))) ?? null,
+    [sessions, activeSessionId, restoring],
+  );
+  // Keep the viewed historical leaf after a notification's one-time
+  // scroll. Reconnecting or opening the cited book can unmount this editor.
+  const restoredTip = useMemo(() => activeSession && sourceBranch && !sourceId
+    ? linkedLeaf(activeSession, sourceBranch) : undefined, [activeSession, sourceBranch, sourceId]);
+  const missingAnswer = !!sourceBranch && !sourceId && restoredTip === undefined;
+  // Router navigation within this page does not trigger refetchOnMount.
+  // A notification or another browser's choice can precede the list update.
+  const [checkedEntry, setCheckedEntry] = useState(location.key);
+  const rechecking = checkedEntry !== location.key && !!activeSessionId &&
+    (!!restoring || !!sourceId || missingAnswer || (!activeSession && !streaming));
+  useEffect(() => {
+    if (!rechecking) return;
+    let active = true;
+    void sessionsQuery.refetch({ cancelRefetch: false }).then(() => {
+      if (active) setCheckedEntry(location.key);
+    });
+    return () => { active = false; };
+  }, [location.key, rechecking, sessionsQuery.refetch]);
+  const selectedBookKey = activeSession?.bookKey ?? draftBook;
+  // The accepted question can clear the field before the router commits
+  // its new URL. Keystrokes in that gap already belong to the new session.
+  const composer = useChatDraft(awaitingRoute ? openingTurn : activeSessionId, selectedBookKey);
+  const { draft, setDraft, clearSubmitted } = composer;
   const permissions = useToolPermissions(activeSessionId, {
     book: !!selectedBookKey,
     webUrl: configQuery.data?.search?.baseUrl,
     format: bookMap.get(selectedBookKey)?.format,
   });
   const { options, setOptions } = permissions;
-  const sessions = sessionsQuery.data?.sessions ?? [];
-
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
-  );
 
   const chatModel = useChatModel(activeSession, configQuery, () => setErrorMsg(null), activeSessionId ? null : selectedBookKey);
-  const scope = chatModel.scope || activeSession?.scope || defaultScope;
+  const defaultScope = selectedBookKey ? 'whole_book' : 'general';
+  const draftPage = selecting ? selecting.draftPage : location.state?.draftPage;
+  const draftChoice = draftPage ? draftScopes.get(libraryStorageKey(draftPage)) : undefined;
+  const scope = activeSession
+    ? chatModel.scope || activeSession.scope || defaultScope
+    : draftChoice?.book === draftBook ? draftChoice.scope : defaultScope;
   const scopeIssue = !SCOPE_OPTIONS.some((o) => o.id === scope);
   const range = { bookKey: selectedBookKey, scope };
+  const chooseDraft = (book: string, scope?: string) => {
+    const key = draftPage ?? operationId();
+    if (scope) draftScopes.set(libraryStorageKey(key), { book, scope });
+    else draftScopes.delete(libraryStorageKey(key));
+    changeEntry(book ? { session: '', book } : { session: '' }, 'draft', scope ? key : undefined);
+  };
   const chooseScope = (next: string) => {
-    chatModel.chooseScope(next);
-    setScope(next);
+    if (activeSession) chatModel.chooseScope(next);
+    else if (!activeSessionId) chooseDraft(draftBook, next);
   };
   // The pending scope can also be updated from a second browser.
   useEffect(() => {
@@ -181,20 +250,13 @@ function Conversation() {
   // The chosen thread and the unsubmitted new-chat draft coexist. Do not
   // open the latter while awaiting history, even if it already contains text.
   useEffect(() => {
-    if (!restoring) return;
-    if (searchParams.has('session')) {
-      setRestoring(false);
-      return;
-    }
+    if (!restoring || rechecking) return;
     if (!sessionsQuery.data || sessionsQuery.isFetching || sessionsQuery.isError) return;
-    if (activeSession && !activeSession.archived && (activeSession.bookKey ?? '') === initialChoice.bookKey) {
-      setSearchParams({ ...Object.fromEntries(searchParams), session: activeSession.id }, { replace: true });
-    } else {
-      rememberAiTab('', initialChoice.bookKey);
-      setRestoring(false);
-    }
+    if (!activeSession && aiTabChoice().id === restoring) rememberAiTab('');
+    changeEntry({ ...Object.fromEntries(searchParams), session: activeSession?.id ?? '' });
   }, [
     restoring,
+    rechecking,
     searchParams,
     activeSession,
     sessionsQuery.data,
@@ -211,9 +273,7 @@ function Conversation() {
       !booksQuery.isError &&
       !bookMap.has(selectedBookKey)
     ) {
-      setSelectedBookKey('');
-      setScope('general');
-      rememberAiTab('', '');
+      changeEntry({ session: '' });
     }
   }, [
     activeSessionId,
@@ -223,14 +283,20 @@ function Conversation() {
     booksQuery.isFetching,
     booksQuery.isError,
   ]);
-  const unavailable =
-    restoring || (!!activeSessionId && (!activeSession || (activeSession.bookKey ?? '') !== selectedBookKey));
+  const unavailable = awaitingRoute || !!restoring || rechecking || missingAnswer || (!!sourceId && sessionsQuery.isError) ||
+    (!!activeSessionId && !activeSession) ||
+    (!!draftBook && !bookMap.has(draftBook));
   const associatedBook = bookMap.get(selectedBookKey);
   const edition = associatedBook?.fileSha256;
   const continueChat = !activeSession?.archived && associatedBook?.format.toLowerCase() !== 'cbz';
   const openBook = !unavailable && edition && readable(associatedBook) ? () => {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
-    const aiPage = rememberConversation(location.key, selectedBookKey, continueChat ? activeSessionId : undefined);
+    const answerId = continueChat && activeSession ? path.at(-1)?.id : undefined;
+    // Let the reader flag a scope it cannot use. The implicit book default
+    // after linking is not an explicit choice of reading material.
+    const draftScope = continueChat && !activeSessionId && draftChoice?.book === selectedBookKey ? scope : undefined;
+    const aiPage = rememberConversation(location.key, selectedBookKey,
+      continueChat ? activeSessionId : undefined, answerId, draftScope);
     // Let the reader fetch current progress. Never position it at an earlier citation.
     navigate(`/read/${encodeURIComponent(selectedBookKey)}?sha=${encodeURIComponent(edition)}`,
       { state: { aiPage } });
@@ -240,7 +306,13 @@ function Conversation() {
   const choice = chosen?.sessionId === activeSessionId ? chosen : undefined;
   const selected = choice && 'tip' in choice ? choice : undefined;
   const staleBranch = !!choice && ('review' in choice || choice.revision !== activeSession?.revision);
-  const tip = selected?.tip ?? activeSession?.activeTip;
+  const tip = selected?.tip ?? restoredTip ?? activeSession?.activeTip;
+  const currentEntry = useRef(location.key);
+  currentEntry.current = location.key;
+  const leaveLinkedBranch = () => {
+    if (sourceBranch && currentEntry.current === location.key)
+      changeEntry({ session: activeSessionId });
+  };
   const reply = useReplyView();
   const role = useSessionRole(activeSession, (before, revision) => {
     if (
@@ -251,20 +323,12 @@ function Conversation() {
       setChosen({ sessionId: before.id, tip, revision });
   });
   const roleId = role.id;
-  React.useLayoutEffect(() => {
-    if (lastSessionId.current === activeSessionId) return;
-    setChosen(undefined);
-    lastSessionId.current = activeSessionId;
-    const continuing = openingTurn.current === activeSessionId;
-    openingTurn.current = null;
-    // The first stream can finish before its session URL commits. Keep
-    // that turn's notices when adopting its ID, clear them on a real switch.
-    if (continuing) return;
+  const lastDraftBook = useRef(draftBook);
+  const clearReply = () => {
     setNotice('');
     reply.clear();
     setCompressing(false);
     setPreview(undefined);
-    assistance.reset();
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);
@@ -273,21 +337,53 @@ function Conversation() {
     setStreamSteps(undefined);
     setErrorMsg(null);
     setOptions({});
+  };
+  React.useLayoutEffect(() => {
+    if (!navigating && intent) {
+      setIntent(undefined);
+      // Back can cancel the switch while the previous URL still owns
+      // the same history key. Reveal that editor even in this case.
+      if (!reachedTarget) setShowSessions(false);
+    }
+    const canceled = !navigating && openingTurn && openingTurn !== activeSessionId;
+    if (!canceled && lastSessionId.current === activeSessionId && lastDraftBook.current === draftBook) return;
+    lastDraftBook.current = draftBook;
+    setChosen(undefined);
+    lastSessionId.current = activeSessionId;
+    const continuing = openingTurn === activeSessionId;
+    // The first stream can finish before its session URL commits. Keep
+    // that turn's notices when adopting its ID, clear them on a real switch.
+    if (continuing) return;
+    clearReply();
     role.reset();
-  }, [activeSessionId]);
+  }, [activeSessionId, draftBook, navigating, intent, reachedTarget]);
 
   React.useLayoutEffect(() => {
-    if (activeSession && !restoring) {
-      if (!activeSession.archived) {
-        rememberChat(activeSession.bookKey ?? '', activeSession.id);
-        rememberAiTab(activeSession.id, activeSession.bookKey ?? '');
-      }
-      setSelectedBookKey(activeSession.bookKey ?? '');
-      if (activeSession.scope && SCOPE_OPTIONS.some((o) => o.id === activeSession.scope))
-        setScope(activeSession.scope);
-      else setScope(activeSession.bookKey ? 'whole_book' : 'general');
+    if (activeSession && restoredTip !== undefined && !choice)
+      setChosen({ sessionId: activeSession.id, tip: restoredTip, revision: activeSession.revision });
+  }, [restoredTip, activeSession?.id]);
+
+  const previousEntry = useRef({ key: location.key, session: activeSessionId });
+  React.useLayoutEffect(() => {
+    const previous = previousEntry.current;
+    previousEntry.current = { key: location.key, session: activeSessionId };
+    if (previous.key === location.key) return;
+    // The list was already closed on selection. A local URL update must
+    // not undo a later click to reopen it. ReaderRoutes passes an explicit
+    // location, which makes the router report POP even for replacements.
+    if (explicitSession !== null && reachedTarget) return;
+    setShowSessions(false);
+    // Back/forward can change branches without changing session IDs.
+    // The main entry and URLs without an answer use the saved branch.
+    if (previous.session !== activeSessionId || !activeSession || sourceId) return;
+    const target = restoredTip ?? activeSession.activeTip;
+    if (missingAnswer || (selected?.tip ?? activeSession.activeTip) !== target) {
+      setChosen(restoredTip === undefined ? undefined
+        : { sessionId: activeSession.id, tip: restoredTip, revision: activeSession.revision });
+      resetPending();
+      clearReply();
     }
-  }, [activeSession?.id, activeSession?.bookKey, restoring]);
+  }, [location.key]);
 
   const checkChatLibrary = () => {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) throw new Error('书库已切换，请刷新。');
@@ -296,8 +392,7 @@ function Conversation() {
     if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
     deleteChatDrafts(ids);
     if (!ids.includes(lastSessionId.current)) return;
-    rememberAiTab('', selectedBookKey);
-    setSearchParams({}, { replace: true });
+    changeEntry({});
   };
   const upsertSessionMut = useMutation({
     networkMode: 'always',
@@ -312,7 +407,7 @@ function Conversation() {
     reply.clear();
     setShowSessions(false);
     setOptions({});
-    chatModel.startNew(selectedBookKey);
+    chatModel.startNew('');
     role.reset();
     abortRef.current?.abort();
     abortRef.current = null;
@@ -320,19 +415,14 @@ function Conversation() {
     setStreamText('');
     setStreamCitations([]);
     setErrorMsg(null);
-    setRestoring(false);
-    setScope(selectedBookKey ? 'whole_book' : 'general');
     resetPending();
-    rememberAiTab('', selectedBookKey);
-    rememberChat(selectedBookKey, '');
-    openingTurn.current = null;
-    setSearchParams({});
+    changeEntry({ session: '' }, 'select');
   };
 
   const selectSession = (s: AiSession) => {
     setShowSessions(false);
+    if (globalChat(s)) rememberAiTab(s.id);
     if (s.id === activeSessionId && !restoring) return;
-    setRestoring(false);
     setOptions({});
     abortRef.current?.abort();
     abortRef.current = null;
@@ -340,8 +430,7 @@ function Conversation() {
     setStreamText('');
     setStreamCitations([]);
     setErrorMsg(null);
-    openingTurn.current = null;
-    setSearchParams({ session: s.id });
+    changeEntry({ session: s.id }, 'select');
   };
 
   const refresh = async (id: string) => {
@@ -365,8 +454,6 @@ function Conversation() {
     () => refresh(activeSessionId),
     sessionTurns.turns,
   );
-  const sourceId = searchParams.get('message');
-  const sourceBranch = searchParams.get('answer') || sourceId;
   const onTarget = !sourceBranch || path.some(m => m.id === sourceBranch);
   const background = useChatTurns(sessionTurns, path, streaming, !showSessions && onTarget,
     sessionsQuery.isFetchedAfterMount && sessionsQuery.isSuccess && !sessionsQuery.isFetching && !view.waiting,
@@ -393,12 +480,8 @@ function Conversation() {
       handled.current === searchParams
     )
       return;
-    setShowSessions(false);
     if (!path.some((row) => row.id === sourceBranch)) {
-      const leaf = activeSession.leaves
-        ?.slice()
-        .reverse()
-        .find((index) => visibleMessages(activeSession.messages, index).some((row) => row.id === sourceBranch));
+      const leaf = linkedLeaf(activeSession, sourceBranch || sourceId);
       if (leaf !== undefined && leaf !== tip) {
         setErrorMsg(null);
         resetPending();
@@ -414,8 +497,11 @@ function Conversation() {
     handled.current = searchParams;
     const next = new URLSearchParams(searchParams);
     next.delete('message');
-    next.delete('answer');
-    setSearchParams(next, { replace: true });
+    const savedTip = activeSession.activeTip ?? activeSession.messages.length - 1;
+    if (onTarget && tip !== undefined && tip !== savedTip && activeSession.messages[tip]?.id)
+      next.set('answer', activeSession.messages[tip].id);
+    else next.delete('answer');
+    changeEntry(next);
   }, [
     sourceId,
     sourceBranch,
@@ -428,18 +514,18 @@ function Conversation() {
     displayedMessages,
     tip,
     scroll.jump,
-    setSearchParams,
+    changeEntry,
   ]);
   const branches = useChatBranches(
     activeSession,
     tip,
     streaming || !!background.live || view.waiting || compressing || role.pending || upsertSessionMut.isPending,
     (saved, index) => {
+      leaveLinkedBranch();
       setChosen({ sessionId: saved.id, tip: index, revision: saved.revision });
       reply.clear();
       resetPending();
       setErrorMsg(null);
-      assistance.reset();
       setOptions({});
       setNotice('');
     },
@@ -466,6 +552,12 @@ function Conversation() {
   const priorPath = useRef<AiSession | null>(null);
   const ownTurn = useRef<{ session: string; question?: string; answer?: string } | null>(null);
   React.useLayoutEffect(() => {
+    // The cached path was never the requested branch. Its replacement
+    // by the first matching transcript is part of opening the link.
+    if (missingAnswer) {
+      priorPath.current = null;
+      return;
+    }
     const before = priorPath.current;
     if (streaming || (!activeSession && before?.id === activeSessionId)) return;
     priorPath.current = activeSession;
@@ -509,7 +601,7 @@ function Conversation() {
       setOptions({});
     }
     setChosen({ sessionId: before.id, review: true });
-  }, [activeSession, activeSessionId, streaming]);
+  }, [activeSession, activeSessionId, streaming, missingAnswer]);
   const handleSend = async (resend?: Resend) => {
     const retry = resend?.retryMessageId;
     const content = resend?.content ?? refs.question(draft);
@@ -546,6 +638,12 @@ function Conversation() {
     }
 
     if (!resend && pdf?.issue) return;
+    // The global page has no open chapter. Preserve only coordinates that
+    // belong to this selection or to the original question's exact edition.
+    const origin = resend ? originalLocation(resend.source, selectedBookKey, edition) : undefined;
+    const edited = resend && !retry
+      ? editedSelection(resend.source.selection, content, selectedBookKey, edition)
+      : undefined;
     const sid = activeSession?.id || `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nowMs = Date.now();
     if (attachment.reading) return;
@@ -571,7 +669,6 @@ function Conversation() {
       activeSession?.title ||
       (content.length > 26 ? `${content.slice(0, 26)}…` : content);
 
-    assistance.reset();
     setRequestId('');
     const releaseDraft = resend ? undefined : composer.beginSubmission();
     if (!resend) attachment.sending(sid, userMsg.id);
@@ -636,11 +733,15 @@ function Conversation() {
           verifyTools: (id) => chatModel.current() && !!options.verifyTools?.(activeSession?.revision ? id : undefined),
           ...assistance.startTurn(),
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
-          fileSha256: bookMap.get(selectedBookKey)?.fileSha256,
+          fileSha256: edition || undefined,
+          currentCfi: resend ? origin?.currentCfi : quote?.currentCfi,
+          chapterHref: resend ? origin?.chapterHref : quote?.href,
+          chapterTitle: resend ? origin?.chapterTitle : quote?.chapter,
           revision: activeSession?.revision,
           messages: modelContext(requested, checkpoint ?? activeSession?.contextSummary),
-          selectedText: resend ? undefined : quote?.text,
-          selectedCfi: resend ? undefined : quote?.cfi,
+          selectedText: resend ? edited?.text : quote?.text,
+          selectedCfi: resend ? edited?.locator : quote?.cfi,
+          selectedChapter: resend ? edited?.chapter : quote?.chapter,
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
           pdfImagePage: resend || attachment.image ? undefined : pdf?.page,
@@ -658,7 +759,9 @@ function Conversation() {
               pdf?.remove();
               refs.committed(sid);
               parts.consumed();
-              clearSubmitted(sid, !ac.signal.aborted, turn.draftConsumed);
+              // Closing detaches the stream but leaves this editor's next
+              // question with the new chat. A deliberate switch clears ac.
+              clearSubmitted(sid, abortRef.current === ac, turn.draftConsumed);
             }
             resend?.onSaved?.();
             if (!activeSession?.revision) {
@@ -670,17 +773,18 @@ function Conversation() {
             reply.update({ revision: turn.revision, submissionId: turn.submissionId });
             if (resend) parts.followResend(submissionId, retry ? undefined : userMsg.id);
             ownTurn.current = { session: sid, question: retry ? resend?.source.id : userMsg.id };
-            if (!retry) setChosen(undefined);
+            if (!retry) {
+              leaveLinkedBranch();
+              setChosen(undefined);
+            }
             if (checkpoint) {
               consumePreparedSummary(sid, activeSession?.revision);
               setNotice('已使用此分支的后台摘要，历史原文已保留。');
             }
             if (!resend) setOptions((prev) => ({ ...prev, otherBooks: undefined }));
-            rememberAiTab(sid, selectedBookKey);
-            rememberChat(selectedBookKey, sid);
+            if (!selectedBookKey && !resend && !activeSession?.archived) rememberAiTab(sid);
             if (activeSessionId !== sid) {
-              openingTurn.current = sid;
-              setSearchParams({ session: sid });
+              changeEntry({ session: sid }, 'accepted');
             }
           },
           onMemory: (added) => {
@@ -723,7 +827,6 @@ function Conversation() {
                 setErrorMsg({ submissionId, message: '已停止，尚未生成回复正文。', stopped: true });
               }
               followAnswer(answer.messageId);
-              void assistance.run(sid, answer, priorMessages.length === 0);
             }
           },
         },
@@ -732,7 +835,10 @@ function Conversation() {
 
       function followAnswer(messageId?: string) {
         if (ownTurn.current?.session === sid) ownTurn.current.answer = messageId;
-        if (retry && messageId) parts.followResend(submissionId, messageId);
+        if (retry && messageId) {
+          leaveLinkedBranch();
+          parts.followResend(submissionId, messageId);
+        }
         setChosen(undefined);
       }
     } catch (err) {
@@ -767,17 +873,22 @@ function Conversation() {
     }
   };
 
+  const showCitation = (citation: AiCitation, message: AiChatMessage, previous?: AiChatMessage) => {
+    setPreview(selectionPreview(citation, message, previous) ?? { citation });
+  };
   const jumpToCitation = (c: AiCitation) => {
     if (!c.bookKey) return;
-    const qs = c.locator ? `?cfi=${encodeURIComponent(c.locator)}` : '';
-    navigate(`/read/${encodeURIComponent(c.bookKey)}${qs}`);
+    const query = new URLSearchParams({ cfi: c.locator });
+    if (preview?.sha && preview.citation.bookKey === c.bookKey) query.set('sha', preview.sha);
+    navigate(`/read/${encodeURIComponent(c.bookKey)}?${query}`);
   };
 
   return (
     <div className="flex h-full overflow-hidden">
       {preview && (
         <CitationPreview
-          citation={preview}
+          citation={preview.citation}
+          sourceSha={preview.sha}
           onClose={() => setPreview(undefined)}
           onContinue={jumpToCitation}
         />
@@ -944,6 +1055,10 @@ function Conversation() {
               <button type="button" onClick={() => void sessionsQuery.refetch()}>
                 对话加载失败，点击重试
               </button>
+            ) : missingAnswer && activeSession && !sessionsQuery.isFetching && !rechecking ? (
+              <button type="button" onClick={leaveLinkedBranch}>
+                找不到原回答，查看当前分支
+              </button>
             ) : sessionsQuery.isFetching || activeSession ? (
               '正在读取对话…'
             ) : (
@@ -985,7 +1100,7 @@ function Conversation() {
                       key={JSON.stringify([activeSessionId, m.id])}
                       generating={streaming || !!background.live}
                       message={m}
-                      onJumpCitation={setPreview}
+                      onJumpCitation={c => showCitation(c, m, displayedMessages[index - 1])}
                     />
                   ) : (
                     <ChatBubble
@@ -1017,6 +1132,7 @@ function Conversation() {
                             disabled={
                               turnBusy ||
                               compressing ||
+                              unavailable ||
                               staleBranch ||
                               role.blocked ||
                               !!chatModel.issue ||
@@ -1057,13 +1173,13 @@ function Conversation() {
                           ? undefined
                           : (text) => setDraft([draft, text].filter(Boolean).join('\n'))
                       }
-                      onJumpCitation={setPreview}
+                      onJumpCitation={c => showCitation(c, m, displayedMessages[index - 1])}
                     />
                   ),
                 )}
 
-                {!streaming &&
-                  assistance.render(activeSessionId, displayedMessages.at(-1), (q) =>
+                {!turnBusy && !staleBranch && !unavailable && !composer.stale && !activeSession?.readOnly &&
+                  assistance.render(activeSessionId, displayedMessages.at(-1), sessionTurns.turns, (q) =>
                     setDraft(draft ? draft + '\n' + q : q),
                   )}
               </div>
@@ -1115,13 +1231,14 @@ function Conversation() {
               'data-testid': 'ai-chat-input',
               value: draft,
               onChange: setDraft,
-              disabled: activeSession?.readOnly,
+              disabled: !!restoring || activeSession?.readOnly,
               placeholder: activeSession?.readOnly
                 ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
                 : '输入你的阅读问题…',
             }}
             permissions={permissions}
             quote={quote?.text}
+            quoteSource={quote?.chapter}
             removeQuote={() => parts.update({ quote: undefined })}
             refs={refs}
             referencesDisabled={
@@ -1146,19 +1263,13 @@ function Conversation() {
                   <select
                     aria-label="关联书籍"
                     data-testid="ai-book-select"
-                    disabled={!!activeSessionId || turnBusy}
+                    disabled={!!activeSessionId || awaitingRoute || turnBusy}
                     title={activeSession ? '如需换书，请新开对话。' : undefined}
                     value={selectedBookKey}
                     onChange={(e) => {
                       const nextKey = e.target.value;
-                      rememberChat(nextKey, '');
-                      rememberAiTab('', nextKey);
-                      setSelectedBookKey(nextKey);
                       setOptions({});
-                      if (nextKey && scope === 'general') setScope('whole_book');
-                      if (!nextKey && (scope === 'whole_book' || scope === 'notes')) {
-                        setScope('general');
-                      }
+                      chooseDraft(nextKey, scope === 'library' || (nextKey && scope === 'notes') ? scope : undefined);
                     }}
                     className="h-8 max-w-[200px] rounded-xl border px-2.5 text-[12.5px] outline-none"
                     style={{

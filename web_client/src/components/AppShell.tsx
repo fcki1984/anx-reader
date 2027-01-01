@@ -1,4 +1,4 @@
-import { firstAlert, turnLink, useAiTurns } from '../api/aiTurns';
+import { firstAlert, useAiTurns } from '../api/aiTurns';
 import { ReplyBadge } from './BackgroundReply';
 import { useNativeHost, leaveNativeHost, nativeManagement } from '../nativeHost';
 import { useMedia } from '../theme/useMedia';
@@ -81,7 +81,7 @@ export function AppShell() {
                 <span className="anx-nav-icon"><ArrowLeft size={22} /></span>
                 返回书架
               </button>
-            ) : <NavLink to={to === '/ai' && next ? turnLink(next) : to} end className="anx-nav-item">
+            ) : <NavLink to={to} end className="anx-nav-item">
               <span className="anx-nav-icon relative">
                 <Icon size={22} />
                 {to === '/ai' && <ReplyBadge turn={next} />}

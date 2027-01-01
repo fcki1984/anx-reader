@@ -101,6 +101,27 @@ class AiTurn {
     _replay = _openFailures(_vault, prior, row, data);
   }
 
+  /// Older questions have no readingOrigin. An exact retry can still recover
+  /// the position of a failed implicit chapter read from its sealed scope.
+  /// replayQueries checks the entire scope again after live grant checks.
+  String? retryChapterCfi(String bookKey, String? fileSha256) {
+    if (bookKey.isEmpty || fileSha256 == null || fileSha256.isEmpty) return null;
+    for (final query in _replay ?? const <Document>[]) {
+      final args = query['args'] as Document;
+      if (query['name'] != 'read_chapter' ||
+          args['href'] != null ||
+          args['page'] != null) continue;
+      final scope = jsonDecode(query['scope']);
+      if (scope is! List ||
+          scope.length != 3 ||
+          scope[0] != bookKey ||
+          scope[1] != fileSha256 ||
+          scope[2] is! String?) throw const ConversationConflict();
+      return scope[2] as String?;
+    }
+    return null;
+  }
+
   static List<Document> _openFailures(
       ServiceVault vault, String prior, Map row, Document data) {
     final steps = data['toolSteps'];
@@ -357,11 +378,12 @@ class AiTurn {
   /// Called in the same DB transaction as saving a reply. On rollback an
   /// error may still be recorded against the original running receipt.
   void saveReply(String messageId,
-      {int? revision, String? interruption, Map? error}) {
+      {int? revision, String? interruption, Map? error, Document? assistance}) {
     _collectSteps();
     final data = {
       ..._snapshot,
       'messageId': messageId,
+      if (assistance != null) 'assistance': assistance,
       if (revision != null) 'revision': revision
     };
     // The full reply, citations and tool details are already in chat/notes.

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from './client';
 import { isCloudBound } from './cloudState';
 import {
-  markDispatched, pausedDrafts, releasePausedDraft, wasDispatched, watchComposer,
+  markDispatched, pausedDrafts, recoverableParts, releasePausedDraft, wasDispatched, watchComposer,
   type useConversationParts,
 } from './chatDraftParts';
 import type { usePdfOriginal } from './pdfOriginal';
@@ -42,9 +42,10 @@ export function useChatRecovery(
     const origin = target ? { book, edition, branch, leaf, target } : undefined;
     parts.rememberOrigin(origin);
     if (!origin) return;
+    parts.recoverCopies(origin);
     return watchComposer(() => {
       if (!parts.current()) return;
-      const value = !wasDispatched(privateDraft) ? privateDraft : undefined;
+      const value = parts.currentEntry() ? recoverableParts(privateDraft) : undefined;
       const page = !pdf?.issue && !wasDispatched(pdf?.choice) ? pdf?.page : undefined;
       const extra = !wasDispatched(otherBooks) ? otherBooks : undefined;
       if (!value && !page && !extra?.length) return;
@@ -102,7 +103,7 @@ export function useChatRecovery(
     resend.current = undefined;
     // The server can accept a question before the first SSE event. Keep
     // these exact objects out of recovery even if its acknowledgement is lost.
-    return markDispatched(privateDraft, pdf?.choice, otherBooks);
+    return markDispatched(privateDraft, privateDraft?.quote, pdf?.choice, otherBooks);
   }
   return { recordDispatch, recoveredAnswer };
 }

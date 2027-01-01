@@ -5,7 +5,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, libraryStorageKey, outbox } from '../api/client';
 import { conversationTools } from '../api/conversationTools';
-import { rememberChat } from '../api/sessionChoice';
 import type { CloudServicesConfig } from '../api/types';
 import { useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
@@ -264,7 +263,6 @@ it.each([
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true });
     const session = { id: 'existing', bookKey: 'book', revision: 1, messages: [] };
-    rememberChat('book', session.id);
     vi.spyOn(api, 'listAiSessions').mockResolvedValue({ sessions: [session] });
     vi.spyOn(api, 'getServicesConfig').mockResolvedValue({
       ai: {
@@ -305,6 +303,7 @@ it.each([
               />
             ) : (
               <InBookAiPanel
+                initialSession={session.id}
                 bookKey="book"
                 bookTitle="Book"
                 currentCfi="cfi"

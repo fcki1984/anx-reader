@@ -1,14 +1,20 @@
 import { api } from '../api/client';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AiCitation } from '../api/types';
+import {
+  decodePdfSelectionAnchor, decodePdfRegionAnchor, encodePdfSelectionAnchor, encodePdfRegionAnchor,
+} from '../reader/locators';
 import { onDemand } from './onDemand';
 
 const CitationBook = onDemand(() => import('../reader/CitationBook').then((m) => m.default), '原书');
 
 export function canOpenCitation(c: AiCitation) {
+  if (!c.bookKey || !c.locator) return false;
+  const selection = decodePdfSelectionAnchor(c.locator);
+  if (selection) return encodePdfSelectionAnchor(selection) === c.locator;
+  const area = decodePdfRegionAnchor(c.locator);
+  if (area) return encodePdfRegionAnchor(area) === c.locator;
   return (
-    !!c.bookKey &&
-    !!c.locator &&
     c.locator === c.locator.trim() &&
     !/[\r\n\t\\]/.test(c.locator) &&
     !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(c.locator)
@@ -19,6 +25,7 @@ export function CitationPreview({
   citation: provided,
   currentBook,
   sourceSha,
+  currentSha,
   onClose,
   onContinue,
 }: {
@@ -26,6 +33,7 @@ export function CitationPreview({
   onClose: () => void;
   currentBook?: string;
   sourceSha?: string;
+  currentSha?: string | null;
   onContinue?: (item: AiCitation) => void;
 }) {
   const [lookup, setLookup] = useState<{ source: AiCitation; resolved?: AiCitation; error?: string }>();
@@ -48,6 +56,7 @@ export function CitationPreview({
   }, [provided]);
   const citation = resolved ?? provided;
   const [original, setOriginal] = useState<AiCitation>();
+  const differentEdition = currentBook === citation.bookKey && !!sourceSha && currentSha !== sourceSha;
   const crossBook =
     currentBook &&
     citation.bookKey !== currentBook &&
@@ -81,6 +90,7 @@ export function CitationPreview({
         >
           {error || citation.excerpt || (provided.nativeRef ? '正在核对原文…' : '这条引文没有保存原文片段。')}
         </blockquote>
+        {differentEdition && <p className="text-sm">这条出处来自另一版本，无法在当前书中定位。</p>}
         {open && (
           <CitationBook citation={citation} sha={sourceSha} />
         )}
@@ -97,7 +107,7 @@ export function CitationPreview({
           <button type="button" className="p-2" onClick={onClose}>
             关闭
           </button>
-          {onContinue &&
+          {onContinue && !differentEdition &&
             (!provided.nativeRef || resolved) &&
             (!currentBook || citation.bookKey === currentBook) &&
             canOpenCitation(citation) && (

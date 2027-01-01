@@ -94,7 +94,16 @@ export async function checkBackgroundReply({ page, url, sessions, notifySession 
   await revealReaderToolbar(page);
   await page.getByTestId('epub-ai-btn').locator('[aria-label="回答失败"]').waitFor();
   await page.getByTestId('epub-ai-btn').click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="本书对话"]')?.disabled === false);
+  const picker = page.getByLabel('本书对话', { exact: true });
+  assert.equal(await picker.inputValue(), '');
+  assert.equal(reads.length, 0);
   const question = page.locator('[data-chat-row="' + turn.questionId + '"]');
+  assert.equal(await question.count(), 0);
+  await page.getByRole('button', { name: '管理本书会话' }).click();
+  await openBackground(page, '回答失败');
+  await page.getByRole('dialog', { name: '管理本书对话' }).waitFor({ state: 'detached' });
+  assert.equal(await picker.inputValue(), session.id);
   await question.getByRole('button', { name: '重新搜索' }).waitFor();
   await question.getByRole('button', { name: '重新回答' }).waitFor();
   await question.getByText(/回答失败.*搜索服务/).click();
@@ -105,6 +114,16 @@ export async function checkBackgroundReply({ page, url, sessions, notifySession 
   assert.equal(posts.length, 1);
   assert.equal(stops.length, 0);
   console.log('PASS single POST, switch session, background notice, live snapshot, failed badge, exact reader question and read acknowledgement');
+}
+
+// The badge only signals activity. Only the entry in the list opens a particular answer.
+async function openBackground(page, status) {
+  const button = page.getByRole('button', { name: /^后台回复/ });
+  if (!await button.isVisible() && !await page.getByRole('dialog', { name: '管理本书对话' }).isVisible()) {
+    await page.getByRole('button', { name: '会话列表', exact: true }).click();
+  }
+  await button.click();
+  await page.getByRole('group', { name: '后台回复' }).getByRole('button').filter({ hasText: status }).click();
 }
 
 // CHECK_BACKGROUND_HUB=1 node scripts/cloud_browser_assistance.mjs
@@ -267,7 +286,7 @@ export async function checkThoughtHub({ page, read, api, headers, address, wait,
     await badge('正在回答');
     await notifications(['changed']);
     await page.getByRole('button', { name: '查看', exact: true }).click();
-    await page.getByText(chat, { exact: true }).waitFor();
+    await page.locator('[data-chat-row]').getByText(chat, { exact: true }).waitFor();
     assert.equal(posts.length, 3);
     const submission = posts[2];
     const sessionId = submission.sessionId;
@@ -284,9 +303,12 @@ export async function checkThoughtHub({ page, read, api, headers, address, wait,
     assert.equal((await current()).unread, true);
     assert.deepEqual(stops, [task.requestId]);
     await nav.locator('a').filter({ has: page.locator('[aria-label="新回复"]') }).click();
+    await page.getByTestId('ai-chat-input').waitFor();
+    assert.notEqual(new URL(page.url()).searchParams.get('session'), sessionId);
+    await openBackground(page, '新回复');
     await page.waitForURL(loc => loc.searchParams.get('session') === sessionId);
     await page.locator('[data-chat-row="' + message + '"]').waitFor();
-    await page.getByText(chat, { exact: true }).waitFor();
+    await page.locator('[data-chat-row]').getByText(chat, { exact: true }).waitFor();
     await wait(async () => !(await current()).unread);
     assert.equal((await current()).status, 'done');
     assert.equal(posts.length, 3);
@@ -318,6 +340,9 @@ export async function checkThoughtHub({ page, read, api, headers, address, wait,
     assert.equal(posts[3].sessionWrite, undefined);
     assert.equal(posts[3].retryMessageId, before.messages.at(-1).id);
     await nav.locator('a').filter({ has: page.locator('[aria-label="回答失败"]') }).click();
+    await page.getByTestId('ai-chat-input').waitFor();
+    assert.notEqual(new URL(page.url()).searchParams.get('session'), sessionId);
+    await openBackground(page, '回答失败');
     const originalAnswer = before.messages.at(-1).id;
     assert.equal(record.retryMessageId, originalAnswer);
     const originalRow = page.locator('[data-chat-row="' + originalAnswer + '"]');

@@ -10,8 +10,10 @@ import { cloudAvailable, connectionEpoch, reportConnectionLoss, visitSignal } fr
 import { cloudState, isCloudBound } from './cloudState';
 import type {
   AiCitation,
+  ChatSelection,
   AiAccepted,
   AiTurn,
+  TurnAssistanceRequest,
   AiTestDraft,
   ToolReceipt,
   AiSession,
@@ -248,7 +250,9 @@ function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'devic
 function sessionWriteBody(session: Partial<AiSession>) {
   return {
     ...session,
-    messages: session.messages?.map(({ toolSteps: _steps, ...message }) => message),
+    messages: session.messages?.map(
+      ({ toolSteps: _steps, selection: _selection, legacySelectionText: _legacy, readingOrigin: _origin, ...message }) => message,
+    ),
   };
 }
 
@@ -801,14 +805,17 @@ export const api = {
       bookKey?: string;
       scope?: string;
       chapterTitle?: string;
+      chapterHref?: string;
       chapterText?: string;
       selectedText?: string;
       selectedCfi?: string;
+      selectedChapter?: string;
       thought?: { operationId: string; cfi: string };
       roleId?: string;
       useSkills?: boolean;
       skillIds?: string[];
       sameTurnSuggestions?: boolean;
+      turnAssistance?: TurnAssistanceRequest;
       otherBooks?: { bookKey: string; fileSha256: string }[];
       bookDefault?: boolean;
       webDefault?: boolean;
@@ -856,6 +863,8 @@ export const api = {
         interruption?: 'stopped' | 'interrupted';
         text: string;
         citations: AiCitation[];
+        selection?: ChatSelection;
+        legacySelectionText?: string;
         model?: string;
       }) => void;
       onError?: (message: string) => void;
@@ -993,6 +1002,12 @@ export const api = {
                   ? parsed.suggestions.filter((v): v is string => typeof v === 'string').slice(0, 3) : undefined,
                 text: String(parsed.text ?? ''),
                 citations: (parsed.citations as AiCitation[]) ?? [],
+                ...(parsed.selection && typeof parsed.selection === 'object'
+                  ? { selection: parsed.selection as ChatSelection }
+                  : {}),
+                ...(typeof parsed.legacySelectionText === 'string'
+                  ? { legacySelectionText: parsed.legacySelectionText }
+                  : {}),
                 model: parsed.model ? String(parsed.model) : undefined,
               });
             } else if (currentEvent === 'error') {

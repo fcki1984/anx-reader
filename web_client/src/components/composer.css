@@ -132,11 +132,19 @@
   }
 }
 
+/* Use the actual space left by the virtual keyboard and navigation. */
+.anx-conversation {
+  container-type: size;
+}
 .anx-composer-dock {
   flex: none;
   margin-inline: auto;
   width: min(100%, 808px);
   padding: 6px 20px 16px;
+}
+/* Share the reader sheet's compact controls in a short desktop split too. */
+.anx-book-chat {
+  container: reader-sheet / size;
 }
 .anx-book-chat > .anx-composer {
   flex: none;
@@ -148,7 +156,6 @@
   grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     'references references references references references references'
-    'original original original original original original'
     'input input input input input input'
     'add tools web model parameters send';
   align-items: center;
@@ -166,23 +173,28 @@
 .anx-composer-references {
   grid-area: references;
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-height: clamp(100px, var(--anx-keyboard-height, 100dvh) * 0.28, 14rem);
   align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  overscroll-behavior-inline: contain;
+  gap: 4px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 13px;
   scrollbar-width: thin;
 }
-/* Leave room inside the horizontal strip for the picture's corner control. */
+/* Keep the image's corner control inside the wrapping attachment area. */
 .anx-composer-references > button:has(img) {
   margin-block-start: 4px;
 }
 .anx-composer-references:empty {
   display: none;
 }
-.anx-composer-quote {
+.anx-composer-quote,
+.anx-composer-reference {
   display: flex;
   flex: none;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   padding-inline: 10px 4px;
@@ -197,6 +209,128 @@
   place-items: center;
   min-width: 32px;
   min-height: 32px;
+}
+.anx-composer-reference > button {
+  min-height: 32px;
+}
+.anx-composer-selection {
+  flex: 0 0 100%;
+  min-width: 0;
+  padding: 0 6px 6px 10px;
+  border-inline-start: 3px solid var(--anx-primary);
+  border-radius: 4px 12px 12px 4px;
+  background: var(--anx-surface-container-high);
+  color: var(--anx-on-surface);
+}
+.anx-selection-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--anx-primary);
+}
+.anx-selection-heading > svg,
+.anx-selection-heading > button {
+  flex: none;
+}
+.anx-selection-heading > span {
+  flex: 1;
+  font-weight: 500;
+}
+.anx-selection-heading > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  min-height: 34px;
+  padding-inline: 5px;
+}
+.anx-selection-heading > button:last-child {
+  color: var(--anx-on-surface-variant);
+}
+.anx-selection-heading > button:hover,
+.anx-selection-heading > button:focus-visible {
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-selection-text,
+.anx-selection-full blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.anx-selection-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.anx-selection-full {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding-inline: 3px;
+}
+.anx-selection-full p {
+  color: var(--anx-on-surface-variant);
+}
+.anx-selection-full blockquote {
+  margin-block: 0.6em;
+  font-size: var(--anx-chat-size-px, 16px);
+  line-height: 1.7;
+}
+@container (height < 560px) {
+  .anx-composer {
+    --anx-materials-height: clamp(112px, 30cqh, 155px);
+  }
+  .anx-composer-references {
+    max-height: var(--anx-materials-height);
+  }
+  /* The input and attachments can scroll, the send row must stay reachable
+     below a two-line session header, including in the smallest reader sheet. */
+  .anx-composer:has(.anx-composer-references:not(:empty))
+    .anx-composer-form .anx-message-input :is(textarea, .anx-message-format) {
+    max-height: min(6lh + 10px, max(41px, 100cqh - var(--anx-materials-height) - 204px));
+  }
+}
+@container (height < 365px) {
+  .anx-conversation > [data-chat-scroll='global'],
+  .anx-book-chat[data-book-chat-expanded] > [data-chat-scroll='book'] {
+    min-height: 0;
+    padding-block: 0;
+  }
+  .anx-book-chat[data-book-chat-expanded] > .anx-composer {
+    margin-block: 0 2px;
+    padding-block: 2px;
+  }
+  .anx-composer {
+    --anx-materials-height: 78px;
+  }
+  .anx-composer-references {
+    row-gap: 2px;
+  }
+  .anx-composer .anx-composer-book {
+    padding-block: 3px;
+  }
+  .anx-composer-selection {
+    padding-block-end: 3px;
+  }
+  .anx-selection-heading > button {
+    min-height: 28px;
+  }
+  .anx-selection-text {
+    line-height: 1.35;
+    -webkit-line-clamp: 1;
+  }
+}
+@container (height < 400px) {
+  .anx-composer .anx-message-input[data-heading]
+    :is(textarea, .anx-message-format) {
+    line-height: 1.1;
+    min-height: max(41px, 1lh);
+    padding-block: 0;
+  }
 }
 .anx-composer-form {
   display: contents;
@@ -350,8 +484,11 @@
   flex: none;
   align-items: center;
   gap: 5px;
-  max-width: min(80%, 24rem);
+  min-width: 0;
+  max-width: 100%;
   padding: 5px 10px;
+  overflow-wrap: anywhere;
+  text-align: start;
   border-radius: 12px;
   background: var(--anx-primary-container);
   color: var(--anx-on-primary-container);

@@ -61,9 +61,21 @@ void main() {
   });
   test('inline follow-ups exclude private thoughts and split tags from the visible answer', () {
     const raw = '<think><followups>hidden?</followups></think>Answer<followups>\n1. Why?\n2. Why?\n3. When?\n<script>\n</followups>';
+    List<String> suggestions(String value) {
+      final stream = PublicChatDeltas(captureFollowUps: true);
+      for (final char in value.split('')) {
+        stream.add(char);
+      }
+      return TurnAssistance.capturedSuggestions(stream);
+    }
     expect(TurnAssistance.inlineSuggestions(raw), ['Why?', 'When?']);
-    expect(TurnAssistance.inlineSuggestions('<think><followups>hidden?</followups>'), isEmpty);
-    expect(TurnAssistance.inlineSuggestions('Answer<followups>broken'), isEmpty);
+    expect(suggestions(raw), ['Why?', 'When?']);
+    for (final tag in ['think', 'THINK', 'think-block', 'reply', 'tool-step']) {
+      final hidden = '<$tag data-x="> </$tag>"><followups>hidden?</followups>';
+      expect(suggestions(hidden), isEmpty);
+      expect(suggestions('$hidden</$tag>Answer<followup>Visible?</followup>'), ['Visible?']);
+    }
+    expect(suggestions('Answer<followups>broken'), isEmpty);
     expect(ConversationCodec.publicText({'type':'ai','content':raw}),'Answer');
     final safe = PublicChatDeltas();
     expect(safe.add('Answer<foll'),'Answer');

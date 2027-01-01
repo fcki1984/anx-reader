@@ -18,11 +18,13 @@ export function confirmRetry(question: AiChatMessage, steps?: AiChatMessage['too
   const image = question.images?.length === 1;
   // Older transcripts mark a short selection only on the saved answer.
   // Unanswered questions still retain the quoted passage in their body.
-  const quoted = question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
-  if (!originalRange && !image && !quoted && !steps?.some(step => step.name !== 'assistant_progress')) return true;
+  const pdfPage = question.readingOrigin?.pdfImagePage;
+  const quoted = question.selection || question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
+  if (!originalRange && !image && !quoted && !pdfPage && !steps?.some(step => step.name !== 'assistant_progress')) return true;
   return confirm('将按当前模型和工具权限重新请求。' +
     (originalRange ? '将用原查询重查' + originalRange + '。' : '') +
     (image ? '本次会再次发送原图。' : '') +
+    (pdfPage ? `原问题附带的 PDF 第 ${pdfPage} 页原图不会再次发送。` : '') +
     (quoted ? '请核对问题中的原选文。' : '') + '继续吗？');
 }
 
@@ -119,6 +121,9 @@ export function TurnActions({
       {editing && (
         <ReferenceDialog title="编辑并重发" onClose={() => setEditing(undefined)}>
           <p className="mb-3 text-sm">修改后从这条问题开始新分支，保留原问题、回答和后续追问。</p>
+          {message.readingOrigin?.pdfImagePage && (
+            <p className="mb-2 text-sm">原问题附带的 PDF 第 {message.readingOrigin.pdfImagePage} 页原图不会再次发送。</p>
+          )}
           <MessageInput
             scope={message.id}
             value={text}

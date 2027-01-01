@@ -57,9 +57,9 @@ export function shelfPosition(key: string) {
 
 // Keep the session id in this document, just like shelf and note return state.
 // An empty id opens this book’s unsent draft. An archived chat is read-only here.
-const conversations = new Map<string, { bookKey: string; sessionId?: string }>();
-export function rememberConversation(key: string, bookKey: string, sessionId?: string) {
-  conversations.set(libraryStorageKey(key), { bookKey, sessionId });
+const conversations = new Map<string, { bookKey: string; sessionId?: string; answerId?: string; draftScope?: string }>();
+export function rememberConversation(key: string, bookKey: string, sessionId?: string, answerId?: string, draftScope?: string) {
+  conversations.set(libraryStorageKey(key), { bookKey, sessionId, answerId, draftScope });
   return key;
 }
 

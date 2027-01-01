@@ -26,6 +26,8 @@ type Pending = {
     text: string;
     revision?: number;
     citations: AiChatMessage['citations'];
+    selection?: AiChatMessage['selection'];
+    legacySelectionText?: string;
     interruption?: AiChatMessage['interruption'];
     model?: string;
   };
@@ -138,10 +140,18 @@ export function useReplyView() {
     const confirmed = checked && (record?.final?.messageId || (settled && (!preview || recovered || failed)));
     const pending = record && (generating || checking || !confirmed) ? record : undefined;
     const final = pending?.final;
+    const question = pending?.path.at(-1);
+    // A provisional path can predate the server's acknowledgement. Only
+    // this question in this conversation may supply the live citation.
+    const accepted = pending && saved?.id === pending.session && question?.role === 'user'
+      ? saved.messages.find((m) => m.id === question.id && m.role === 'user' && m.content === question.content)
+      : undefined;
     const message = {
       ...stream,
       content: final?.text || pending?.partial || (final?.interruption ? '' : stream.content),
       citations: final?.citations?.length ? final.citations : stream.citations,
+      selection: final?.selection ?? accepted?.selection ?? question?.selection ?? stream.selection,
+      legacySelectionText: final?.legacySelectionText,
       model: final?.model ?? stream.model,
       memoryCount: final?.memoryCount ?? stream.memoryCount,
       interruption: final?.interruption,

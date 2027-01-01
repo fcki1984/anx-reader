@@ -6,7 +6,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import { forgetChatParts } from '../api/chatDraftParts';
-import { rememberChat } from '../api/sessionChoice';
 import type { AiSession } from '../api/types';
 import { InBookAiPanel } from '../reader/InBookAiPanel';
 
@@ -57,7 +56,6 @@ async function view(initialSession?: string) {
   dialog.showModal = dialog.close = Element.prototype.scrollIntoView = vi.fn();
   const copy = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
-  rememberChat('book', first.id);
   let rows: AiSession[] = [
     first,
     other,
@@ -97,7 +95,7 @@ async function view(initialSession?: string) {
     root.render(
       <QueryClientProvider client={client}>
         <InBookAiPanel
-          initialSession={initialSession}
+          initialSession={initialSession ?? first.id}
           bookKey="book"
           bookTitle="合成书"
           currentCfi="cfi"

@@ -72,7 +72,9 @@ try {
   }));
   let release,
     reject = false;
-  const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==';
+  // A 32-pixel blue square with a yellow circle, visible in both thumbnails
+  // and history. Some decoders report dimensions for a damaged PNG.
+  const bytes = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAWElEQVR42mMQSN9MU8QwasGoBXSz4MsBEzRENQswjSbJGgZKTCfGDgYKTSdoBwPlpuO3Y4AsINV0PHaMWjBiLRj6+YAeRQU9Cjt6FNf0qHBGK/1RCwbcAgAuFWZMqGINLwAAAABJRU5ErkJggg==';
   const savedImages = new Map();
   let stateRevision = 0;
   const mockState = createMockState((revision) => { stateRevision = revision; });
@@ -198,7 +200,7 @@ try {
   const inside = () => page.getByTestId('inbook-ai-input');
   const choose = async (id, p = page) => {
     await button('会话列表', p).click();
-    await p.getByText('会话' + id, { exact: true }).click();
+    await p.locator('[data-chat-session="' + id + '"]').getByText('会话' + id, { exact: true }).click();
     await p.waitForURL('**/ai?session=' + id);
     await p.getByText('回答' + id, { exact: true }).waitFor();
   };
@@ -238,9 +240,11 @@ try {
   const blank = async () => {
     await button('会话列表').click();
     await page.getByTestId('ai-new-session-btn').click();
-    await page.waitForURL('**/ai');
+    await page.waitForURL('**/ai?session=');
     // React may commit the new draft after the navigation event.
     await page.locator('.anx-conversation-heading .anx-chat-title').filter({ hasText: '新对话' }).waitFor();
+    assert.equal(await page.getByTestId('ai-book-select').inputValue(), '');
+    assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
   };
   const expectText = async (locator, text) => {
     await locator.evaluate(
@@ -290,6 +294,15 @@ try {
     assert.deepEqual(streams, []);
     console.log('PASS display changes never send a message or leave loopback');
   } else {
+  for (const id of ['free', 'library']) {
+    sessions.push({
+      ...sessions[0], id, title: '会话' + id, bookKey: null, scope: id === 'free' ? 'general' : 'library',
+      messages: [
+        { role: 'user', id: id + '-q', content: '问题' + id },
+        { role: 'assistant', id: id + '-a', content: '回答' + id },
+      ],
+    });
+  }
   await page.goto(url + '/ai');
   await input().fill('**书中有多个地方值得继续思考。**'.repeat(6));
   for (const width of [320, 620, 390]) {
@@ -306,12 +319,21 @@ try {
     if (!await book.isVisible()) await page.locator('.anx-chat-add > summary').click();
     await book.selectOption(value);
   };
+  // Start typing immediately. The selected book must own that first
+  // keystroke even when the router has yet to render its new URL.
   await chooseBook('a');
   await input().fill('甲书空稿');
   await chooseBook('b');
   await input().fill('乙书空稿');
   await chooseBook('a');
   await expectText(input(), '甲书空稿');
+  await chooseBook('b');
+  await expectText(input(), '乙书空稿');
+  await chooseBook('');
+  await expectText(input(), '全局空稿');
+  console.log('PASS immediate typing after choosing or unlinking a book preserves each unsent draft');
+  await choose('free');
+  await input().fill('独立对话的下一问');
   await choose('a1');
   await choose('a2');
   await input().fill('待核对的新问题');
@@ -322,15 +344,20 @@ try {
   await snap('global-remote-draft');
   await button('沿当前显示的分支继续').click();
   assert(await page.getByTestId('ai-chat-send-btn').isEnabled());
-  await input().fill('');
+  await input().fill('另一个话题');
   await choose('a1');
   console.log('PASS global sync keeps a draft and waits for review before continuing the remote turn');
   await input().fill('在原会话写');
   await flush();
-  await page.goto(url + '/ai');
+  await page.getByRole('link', { name: 'AI 对话', exact: true }).click();
+  await page.waitForURL('**/ai?session=free');
+  await expectText(input(), '独立对话的下一问');
+  assert.equal(await book.inputValue(), '');
+  await choose('a1');
   await expectText(input(), '在原会话写');
-  await page.waitForURL('**/ai?session=a1');
   await blank();
+  await expectText(input(), '全局空稿');
+  await chooseBook('a');
   await expectText(input(), '甲书空稿');
   await flush();
   await page.reload();
@@ -364,7 +391,7 @@ try {
     await peer.route('**/*', handleRequest);
     const other = await peer.newPage();
     other.on('pageerror', (err) => errors.push(err.message));
-    await other.goto(url + '/ai?session=' + id);
+    await other.goto(url + '/ai' + (id ? '?session=' + id : ''));
     return other;
   };
   const other = await freshChat('a1');
@@ -389,11 +416,15 @@ try {
   await button('切换草稿 · 甲页正在写').click();
   await expectText(input(), '甲页正在写');
   await flush();
+  await choose('library', other);
   await choose('a2', other);
+  await expectText(input(other), '另一个话题');
   await flush(other);
   await other.context().close();
   await page.goto(url + '/ai');
-  await page.waitForURL('**/ai?session=a2');
+  await page.waitForURL('**/ai?session=library');
+  assert.equal(await book.inputValue(), '');
+  assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'library');
   await choose('a1');
   await expectText(input(), '甲页正在写');
   console.log('PASS independent browser contexts, two cloud drafts, explicit selection after reload and shared conversation choice');
@@ -426,12 +457,25 @@ try {
   await button('移除引用').waitFor();
   const picture = page.getByAltText('待发送的图片');
   assert.equal(await picture.count(), 0);
+  const checkPicture = async (locator) => {
+    const sample = await locator.evaluate(async (image) => {
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+      return [image.naturalWidth, image.naturalHeight, pixel(2, 2), pixel(16, 16)];
+    });
+    assert.deepEqual(sample, [32, 32, [16, 103, 179, 255], [244, 192, 52, 255]]);
+  };
   const pickImage = async () => {
     await page.getByLabel('选择对话附图').setInputFiles({
       name: 'single.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
     });
     await picture.waitFor();
     assert.equal(await picture.getAttribute('src'), 'data:image/png;base64,' + bytes);
+    await checkPicture(picture);
   };
   await pickImage();
   await choose('a2');
@@ -475,6 +519,8 @@ try {
   delete sessions[0].leaves;
   delete sessions[0].activeTip;
   await blank();
+  await expectText(input(), '全局空稿');
+  await chooseBook('a');
   await expectText(input(), '甲书空稿');
   await page.getByTestId('ai-chat-send-btn').click();
   for (let n = 0; n < 200 && !release; n++) await page.waitForTimeout(20);
@@ -485,9 +531,13 @@ try {
   await expectText(input(), '第一轮提交时补写的追问');
   await page.getByTestId('ai-chat-send-btn').waitFor();
   assert.equal(sent[0].payload.messages.at(-1).content, '甲书空稿');
+  assert.equal(sent[0].payload.bookKey, 'a');
+  assert.equal(sent[0].payload.scope, 'whole_book');
   assert.equal(streams.length, 1);
   assert(!JSON.stringify(streams).includes('追问'));
   await blank();
+  await expectText(input(), '全局空稿');
+  await chooseBook('a');
   await expectText(input(), '');
   await choose('a1');
   console.log(
@@ -497,7 +547,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi,
   );
-  await page.evaluate(() => {
+  const excerpt = await page.evaluate(() => {
     const w = document.querySelector('iframe').contentWindow,
       view = w.reader.view;
     const { doc, index } = view.renderer.getContents()[0],
@@ -510,29 +560,49 @@ try {
       left: 0.1,
       bottom: 0.3,
     });
+    return range.toString().trim();
   });
   await button('问 AI').click();
-  await expectText(inside(), '甲页正在写');
-  await button('移除选文').waitFor();
   const picker = page.getByLabel('本书对话');
-  await picker.selectOption('a2');
   await expectText(inside(), '');
-  assert.equal(await button('移除选文').count(), 0);
-  await inside().fill('另一个话题');
-  await picker.selectOption('a1');
-  await expectText(inside(), '甲页正在写');
   await button('移除选文').waitFor();
-  await pickImage();
+  assert.equal(await picker.inputValue(), '');
+  const passage = page.getByLabel('本轮选文');
+  assert((await passage.textContent()).includes(excerpt));
+  await inside().fill('选文要问的问题');
   await picker.selectOption('a2');
+  await expectText(inside(), '选文要问的问题');
+  await button('切换草稿 · 另一个话题').waitFor();
+  assert((await passage.textContent()).includes(excerpt));
+  await picker.selectOption('a1');
+  await expectText(inside(), '选文要问的问题');
+  await button('切换草稿 · 甲页正在写').waitFor();
+  await button('切换草稿 · 乙页另写').waitFor();
+  await button('移除选文').waitFor();
+  // A separate attachment on an older draft must stay in that copy.
+  await button('切换草稿 · 甲页正在写').click();
+  await expectText(inside(), '甲页正在写');
+  assert.equal(await passage.count(), 0);
+  await pickImage();
+  await button('切换草稿 · 选文要问的问题').click();
+  await expectText(inside(), '选文要问的问题');
+  assert.equal(await picture.count(), 0);
+  await picker.selectOption('a2');
+  await expectText(inside(), '选文要问的问题');
+  await button('切换草稿 · 另一个话题').waitFor();
   assert.equal(await picture.count(), 0);
   await picker.selectOption('a1');
-  await picture.waitFor();
+  await expectText(inside(), '选文要问的问题');
   await button('移除选文').waitFor();
+  assert.equal(await picture.count(), 0);
+  await pickImage();
+  assert.equal(sent.length, 1);
+  console.log('PASS Ask AI starts in a new book chat and carries only the chosen passage and question, preserving both older drafts');
   await snap('book-restored');
   const remoteDraft = await phoneTurn('a1', '书内有草稿时的手机回复');
   await visibleReview();
   assert(await page.getByTestId('inbook-ai-send-btn').isDisabled());
-  await expectText(inside(), '甲页正在写');
+  await expectText(inside(), '选文要问的问题');
   await picture.waitFor();
   await button('移除选文').waitFor();
   await snap('book-remote-draft');
@@ -540,14 +610,22 @@ try {
   assert.equal(sent.length, 1);
 
   reject = true;
-  await page.evaluate(async () => {
-    (await import('/src/api/sessionChoice.ts')).rememberChat('a', 'a2');
-  });
+  // A different browser chooses a global session and then a book chat.
+  // Neither action may redirect the open reader or its pending question.
+  await flush();
+  const peerChoice = await freshChat();
+  await peerChoice.waitForURL('**/ai?session=library');
+  await choose('free', peerChoice);
+  await choose('a2', peerChoice);
+  await flush(peerChoice);
+  await peerChoice.context().close();
+  await notifyState(page);
+  assert.equal(await picker.inputValue(), 'a1');
   await page.getByTestId('inbook-ai-send-btn').click();
   await page.getByText('此会话已在别处更新，请核对后继续。').waitFor();
   assert.equal(await picker.inputValue(), 'a1');
-  await expectText(inside(), '甲页正在写');
-  assert.match(sent[1].payload.messages.at(-1).content, /^「.+」\n甲页正在写$/s);
+  await expectText(inside(), '选文要问的问题');
+  assert.equal(sent[1].payload.messages.at(-1).content, '「' + excerpt + '」\n选文要问的问题');
   assert.equal(sent[1].payload.revision, remoteDraft.revision);
   assert.equal(sent[1].payload.continueFrom, remoteDraft.tip);
   assert.equal(sent[1].payload.messages.at(-2).content, '书内有草稿时的手机回复');
@@ -557,12 +635,23 @@ try {
   assert.equal(sent.length, 2);
   assert.equal(streams.length, 1);
   await snap('conflict');
+  await button('切换草稿 · 甲页正在写').click();
+  await expectText(inside(), '甲页正在写');
+  await picture.waitFor();
+  assert.equal(await passage.count(), 0);
   await picker.selectOption('a2');
   await expectText(inside(), '另一个话题');
+  assert.equal(await picture.count(), 0);
+  await flush();
   await page.reload();
   await revealReaderToolbar(page);
   await page.getByTitle('书内 AI 对话', { exact: true }).click();
+  await expectText(inside(), '');
+  assert.equal(await picker.inputValue(), '');
+  await picker.selectOption('a2');
   await expectText(inside(), '另一个话题');
+  assert.equal(await passage.count(), 0);
+  console.log('PASS re-entering the book starts a fresh chat while an explicit history choice restores its older draft');
   release = undefined;
   reject = false;
   await page.getByTestId('inbook-ai-send-btn').click();
@@ -593,6 +682,11 @@ try {
   await expectText(inside(), '甲页正在写');
   assert.equal(await picture.count(), 0);
   assert.equal(await button('移除选文').count(), 0);
+  await button('切换草稿 · 选文要问的问题').click();
+  await expectText(inside(), '选文要问的问题');
+  assert.equal(await picture.count(), 0);
+  assert.equal(await passage.count(), 0);
+  await button('切换草稿 · 甲页正在写').click();
   console.log('PASS reader and global share the conversation, 409 keeps input and attachments, reload drops private excerpts');
   await picker.selectOption('a2');
   await expectText(inside(), '');
@@ -638,15 +732,16 @@ try {
   const reopened = await freshChat('a2');
   await reopened.waitForFunction(() => {
     const image = document.querySelector('img[alt="对话附图"]');
-    return image?.naturalWidth === 1 && image.src.includes('/api/ai/attachment?');
+    return image?.src.includes('/api/ai/attachment?');
   });
+  await checkPicture(reopened.getByAltText('对话附图'));
   assert.equal(await reopened.getByAltText('待发送的图片').count(), 0);
   if (process.env.EVIDENCE) await reopened.screenshot({ path: join(process.env.EVIDENCE, 'chat-history-image.png') });
   assert.equal(streams.length, 3);
   await flush(reopened);
   await reopened.context().close();
   await notifyState(page);
-  await page.waitForFunction(async () => (await import('/src/api/sessionChoice.ts')).aiTabChoice().id === 'a2');
+  assert.equal(await picker.inputValue(), 'a2');
   console.log('PASS new browser restores the sent image from chat history, never from draft storage');
   await picker.selectOption('a1');
   await expectText(inside(), '甲页正在写');
@@ -666,7 +761,10 @@ try {
   await picture.waitFor({ state: 'detached' });
   assert.equal(await inside().inputValue(), '');
   await flush();
-  assert.equal(await page.evaluate(async () => (await import('/src/api/sessionChoice.ts')).aiTabChoice().id), 'a2');
+  const remembered = await freshChat();
+  await remembered.waitForURL('**/ai?session=free');
+  await expectText(input(remembered), '独立对话的下一问');
+  await remembered.context().close();
   assert.equal(streams.length, 3);
   assert.deepEqual(errors, []);
   console.log('PASS a deletion receipt from another tab clears only the deleted conversation');
@@ -698,12 +796,18 @@ try {
   assert.equal(await input().count(), 0);
   await context.setOffline(false);
   await expectText(input(), '断线前的文字');
-  assert.equal(await picture.count(), 0);
+  await picture.waitFor();
+  assert.equal(await picture.getAttribute('src'), 'data:image/png;base64,' + bytes);
+  await checkPicture(picture);
   await page.getByAltText('对话附图').waitFor();
+  await button('移除附图').click();
+  await page.reload();
+  await expectText(input(), '断线前的文字');
+  assert.equal(await picture.count(), 0);
   assert.equal(streams.length, 3);
   assert.equal(sent.length, 4);
   assert.deepEqual(errors, []);
-  console.log('PASS reconnect reads confirmed text and chat history without replaying or reattaching a pending picture');
+  console.log('PASS same-page reconnect recovers the unsent picture and text without replaying, removal and reload keep it detached');
   }
 } catch (error) {
   console.error(

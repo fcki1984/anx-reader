@@ -5,11 +5,10 @@ import { useState } from 'react';
 import { useAiSettings } from './useAiSettings';
 import { useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
-import { optionalChoices } from '../api/optionalModels';
 import { sceneOff, useSceneEnabled } from '../api/scenePermissions';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { builtinRoles } from './ReadingTools';
-import { assistanceOptions } from './TurnAssistance';
+import { assistanceOptions, titleSelection } from './TurnAssistance';
 import { FollowUpSettings } from './FollowUpSettings';
 
 export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'followup' | 'instruction' }) {
@@ -25,12 +24,9 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
   const [message, setMessage] = useState('');
   const [role, setRole] = useState<string>();
   const [instruction, setInstruction] = useState<string>();
-  const title = services.data?.ai.scenes?.title;
-  const pair = title ? JSON.stringify([title.id, title.model]) : '';
-  const targets = optionalChoices(services.data, 'followUp');
-  const titleModel = targets.find((t) => t.id === pair);
+  const { model: titleModel, enabled: titleEnabled } = titleSelection(extras, services.data);
+  const pair = titleModel?.id ?? '';
   const titleTarget = titleModel?.target ?? '';
-  const titleEnabled = !!titleTarget && extras.title === pair && extras.titleTarget === titleTarget;
   const titleAllowed = useSceneEnabled('title');
   const selected =
     role ??
@@ -140,8 +136,12 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
           <>
             <div className="font-semibold">当前云库</div>
             <p style={{ color: 'var(--anx-on-surface-variant)' }}>
-              自动标题和单独生成追问会额外调用模型，只发送本轮问题和回答的短摘录。选文、图片、工具过程及个人记忆不会单独附上。
+              自动标题和单独生成追问会额外调用模型。关掉对话后仍会在后台完成，重开不会重复请求。
+              只发送本轮问答的短摘录，不另附选文、图片、工具过程和个人记忆。
             </p>
+            {item === 'followup' && (
+              <p>建议随对应回答保存。点选只会填入输入框，由你决定是否发送。</p>
+            )}
             {item === 'titles' ? (
               <>
                 <label className="flex items-center gap-2">
@@ -157,11 +157,11 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
                       })
                     }
                   />
-                  首次回复后生成标题和标签 · {titleModel?.label ?? '请先配置会话标题模型'}
+                  首次成功回复后生成标题和标签 · {titleModel?.label ?? '请先配置会话标题模型'}
                 </label>
                 {!titleAllowed && <p role="status">{sceneOff('title')}</p>}
                 {titleAllowed && !!extras.title && !titleEnabled && (
-                  <p role="status">标题模型或服务已变化，自动生成已暂停。重新勾选可使用当前模型。</p>
+                  <p role="status">无法核对原有标题模型或服务，自动生成已暂停。请确认当前选择后重新勾选。</p>
                 )}
               </>
             ) : (

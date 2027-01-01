@@ -7,7 +7,21 @@ import type { AiChatMessage, AiCitation, CloudNote } from '../api/types';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { markColors, useReadingMarks } from '../reader/useReadingMarks';
 
-export function quotedMark(bookKey: string, quote: AiCitation | undefined, notes: CloudNote[]) {
+type Quote = Pick<AiCitation, 'bookKey' | 'locator' | 'chapter' | 'excerpt'>;
+
+function replyQuote(message: AiChatMessage, bookKey: string): Quote | undefined {
+  const source = message.selection;
+  if (source) {
+    if (source.bookKey !== bookKey || !source.text) return;
+    return { bookKey, locator: source.locator, chapter: source.chapter, excerpt: source.text };
+  }
+  const first = message.citations?.[0];
+  if (!first?.locator || first.bookKey !== bookKey || first.nativeRef) return;
+  if (message.legacySelectionText) return { ...first, excerpt: message.legacySelectionText };
+  if (message.quotedSelection) return first;
+}
+
+export function quotedMark(bookKey: string, quote: Quote | undefined, notes: CloudNote[]) {
   if (!quote?.locator || !quote.excerpt || quote.bookKey !== bookKey) return;
   const exact = notes.filter(
     (n) =>
@@ -86,15 +100,16 @@ function Editor({
   const [fileSha256] = useState(book.fileSha256 || undefined);
   // Only the selection sent in this turn can identify a target. A later
   // selection, search hit, another book or the current page is not evidence.
-  const source = message.quotedSelection ? message.citations?.[0] : undefined;
-  const quote = source?.bookKey === bookKey && source.locator ? source : undefined;
+  const quote = replyQuote(message, bookKey);
+  const oldEdition = !!message.selection && message.selection.fileSha256 !== fileSha256;
+  const canCheckMark = !!quote?.locator && !!fileSha256 && !oldEdition;
   const query = useQuery({
     queryKey: ['bookNotes', bookKey],
     queryFn: () => api.listBookNotes(bookKey),
-    enabled: !!quote,
+    enabled: canCheckMark,
     refetchOnMount: 'always',
   });
-  const eligible = quotedMark(bookKey, quote, query.data?.notes ?? []);
+  const eligible = canCheckMark ? quotedMark(bookKey, quote, query.data?.notes ?? []) : undefined;
   const [append, setAppend] = useState<CloudNote>();
   const [body, setBody] = useState(message.content.trim());
   const [excerpt, setExcerpt] = useState(quote?.excerpt || title);
@@ -148,7 +163,10 @@ function Editor({
               body: {
                 fileSha256,
                 bookKey,
-                readerNote: [append.readerNote?.trim(), body.trim()].filter(Boolean).join('\n\n---\n'),
+                appendSelection: { locator: quote!.locator, text: quote!.excerpt },
+                readerNote: append.readerNote?.trim()
+                  ? append.readerNote + '\n\n---\n' + body.trim()
+                  : body.trim(),
               },
             }
           : {
@@ -160,7 +178,7 @@ function Editor({
                 cfi: 'ai-note:' + Date.now(),
                 color,
                 chapter: quote?.chapter ?? '',
-                content: excerpt.trim() || title,
+                content: excerpt.trim() ? excerpt : title,
                 readerNote: body.trim(),
               },
             },
@@ -193,6 +211,15 @@ function Editor({
           《{title}》{quote?.chapter && ' · ' + quote.chapter}
         </strong>
         <fieldset disabled={busy || disabled} className="grid min-w-0 gap-3">
+          {oldEdition && (
+            <small>原选文来自另一版本，不能追加到当前版本的标注。仍可另存独立笔记。</small>
+          )}
+          {!oldEdition && quote && !quote.locator && (
+            <small>原选文没有可核对的位置，只能另存为独立笔记。</small>
+          )}
+          {(eligible || append) && !message.selection && (
+            <small>旧对话未记录书籍版本，请核对原文和标注后再确认追加。</small>
+          )}
           {(eligible || append) && (
             <label className="flex items-center gap-2">
               <input

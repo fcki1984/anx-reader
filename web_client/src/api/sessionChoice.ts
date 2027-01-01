@@ -3,33 +3,32 @@ import { cloudState } from './cloudState';
 import { libraryStorageKey } from './client';
 import type { AiSession } from './types';
 
-// An empty selection explicitly starts a new conversation in this library.
-function key(bookKey: string) {
-  return libraryStorageKey('chat.last.' + JSON.stringify(bookKey));
+const tabKey = () => libraryStorageKey('chat.active-tab');
+const globalKey = () => libraryStorageKey('chat.last.""');
+
+export function rememberAiTab(id: string) {
+  cloudState.setItem(tabKey(), JSON.stringify({ id, bookKey: '' }));
+  // A 2.1.12 client can still overwrite the active tab with a book.
+  cloudState.setItem(globalKey(), id);
 }
 
-export function rememberChat(bookKey: string, id: string) {
-  cloudState.setItem(key(bookKey), id);
-}
-
-export function resumeChat(bookKey: string, sessions: AiSession[]): AiSession | undefined {
-  const id = cloudState.getItem(key(bookKey));
-  const eligible = sessions.filter((s) => !s.archived && (s.bookKey ?? '') === bookKey);
-  if (id !== null) return eligible.find((s) => s.id === id);
-  return eligible.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))[0];
-}
-
-export function rememberAiTab(id: string, bookKey: string) {
-  cloudState.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id, bookKey }));
-}
-
-export function aiTabChoice() {
+function savedTab() {
   try {
-    const item = JSON.parse(cloudState.getItem(libraryStorageKey('chat.active-tab')) ?? 'null');
+    const item = JSON.parse(cloudState.getItem(tabKey()) ?? 'null');
     if (typeof item?.id === 'string' && typeof item.bookKey === 'string')
       return { id: item.id as string, bookKey: item.bookKey as string };
   } catch {}
-  return { id: '', bookKey: '' };
+}
+
+// 2.1.12 kept a separate choice for each book, including the empty book
+// key for unlinked chats. An explicitly empty global tab takes precedence.
+export function aiTabChoice() {
+  const tab = savedTab();
+  return { id: tab && !tab.bookKey ? tab.id : cloudState.getItem(globalKey()) ?? '', bookKey: '' };
+}
+
+export function globalChat(session: AiSession) {
+  return !session.bookKey && !session.archived && session.messages.some(m => m.role === 'user' && !m.internal);
 }
 
 export const sessionsRemoved = 'anx:chat-sessions-removed';
@@ -64,7 +63,10 @@ export function forgetSessionSettings(ids: string[]) {
       // Ignore malformed, unrelated keys when deleting this session.
     }
   }
-  const last = aiTabChoice();
-  if (deleted.has(last.id)) rememberAiTab('', last.bookKey);
+  const last = savedTab();
+  if (last && deleted.has(last.id)) {
+    if (last.bookKey) cloudState.removeItem(tabKey());
+    else rememberAiTab('');
+  }
   window.dispatchEvent(new CustomEvent(sessionsRemoved, { detail: deleted }));
 }

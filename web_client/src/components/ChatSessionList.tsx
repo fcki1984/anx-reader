@@ -1,12 +1,12 @@
-import { firstAlert, openTurn, turnLabel, useAiTurns } from '../api/aiTurns';
+import { firstAlert, running, turnLabel, useAiTurns, viewTurn } from '../api/aiTurns';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Copy, Download, Pin, Search } from 'lucide-react';
+import { Bell, ChevronDown, Copy, Download, Pin, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { deleteChatDrafts } from '../api/useChatDraft';
 import { api, libraryStorageKey } from '../api/client';
 import { visibleMessages } from '../api/context';
-import type { AiChatMessage, AiSession, CloudBook, CloudServicesConfig } from '../api/types';
+import type { AiChatMessage, AiSession, AiTurn, CloudBook, CloudNote, CloudServicesConfig } from '../api/types';
 import { triggerDownload } from '../reader/locators';
 import { SessionDetails } from './ConversationDetails';
 import { chatMarkdown, chatTags, SessionManagement, taggedChats } from './SessionManagement';
@@ -80,6 +80,59 @@ function chapters(session: AiSession) {
   ];
 }
 
+// The list remains usable after a toast expires, even for several versions
+// of one question or a thought that has no chat session at all.
+function BackgroundReplies({ turns, sessions, books }: {
+  turns: AiTurn[];
+  sessions: AiSession[];
+  books: Map<string, BookLabel>;
+}) {
+  const client = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+  const unread = turns.filter(t => t.unread && !running(t));
+  const live = turns.filter(running);
+  const counts = [unread.length && unread.length + ' 条未读', live.length && live.length + ' 条进行中'].filter(Boolean);
+  return (
+    <div className="rounded-xl bg-[var(--anx-primary-container)] text-[var(--anx-on-primary-container)]">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        className="flex min-h-10 w-full items-center gap-1.5 px-3 text-left text-xs">
+        <Bell size={14} className="shrink-0" />
+        <span className="font-medium">后台回复</span>
+        <span className="ml-auto">{counts.join(' · ')}</span>
+        <ChevronDown size={14} className={expanded ? 'shrink-0 rotate-180' : 'shrink-0'} />
+      </button>
+      {expanded && <div role="group" aria-label="后台回复" className="px-2 pb-2">
+        {[...unread, ...live].map(turn => {
+          const session = turn.sessionId ? sessions.find(s => s.id === turn.sessionId) : undefined;
+          const book = turn.bookKey && books.get(turn.bookKey);
+          const title = session?.customTitle || session?.title || (turn.thoughtId ? '想法' : 'AI 对话');
+          const notes = turn.thoughtId && (client.getQueryData<{ notes: CloudNote[] }>(['bookNotes', turn.bookKey]) ??
+            client.getQueryData<{ notes: CloudNote[] }>(['notes', 'all']));
+          const question = notes ? notes.notes.find(n => n.bookKey === turn.bookKey && n.cfi === turn.cfi &&
+            n.thoughtId === turn.thoughtId && !n.isDeleted)?.readerNote :
+            session?.messages.find(m => m.id === turn.questionId && !m.internal)?.content;
+          const answer = session?.messages.find(m => m.id === turn.messageId && !m.internal && m.role === 'assistant');
+          const time = new Date(turn.updatedAtMs).toLocaleString('zh-CN', {
+            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+          });
+          return (
+            <button type="button" key={turn.submissionId} onClick={() => void viewTurn(client, turn.submissionId)}
+              className="block min-h-11 w-full rounded-lg px-2 py-2 text-left text-xs hover:bg-[var(--anx-surface)]">
+              <span className="flex items-center justify-between gap-2 font-medium">
+                <span className="truncate">{book && '《' + book.title + '》'}{title}</span>
+                <span className="shrink-0">{turnLabel(turn)}</span>
+              </span>
+              {question && <span className="block truncate">{question}</span>}
+              {answer?.content && <span className="block truncate opacity-75">{answer.content}</span>}
+              <span className="block text-[11px] opacity-70">{time} · 查看</span>
+            </button>
+          );
+        })}
+      </div>}
+    </div>
+  );
+}
+
 export function ChatSessionSettings() {
   const navigate = useNavigate();
   const history = useQuery({
@@ -137,6 +190,8 @@ export function ChatSessionList({
 }) {
   const client = useQueryClient();
   const { turns } = useAiTurns();
+  const alerts = turns.filter(t => (t.unread || running(t)) &&
+    (scopedBookKey === undefined || t.bookKey === scopedBookKey));
   const [library] = useState(() => libraryStorageKey('chat-maintenance'));
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [searchText, setSearchText] = useState('');
@@ -174,7 +229,10 @@ export function ChatSessionList({
     });
   }, [history.data, scopedBookKey, filter, filterBookKey, searchText, bookMap]);
   const filteredSessions = taggedChats(matchingSessions, tagFilter);
-  const refresh = () => void client.invalidateQueries({ queryKey: ['aiSessions'] });
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: ['aiSessions'] });
+    void client.invalidateQueries({ queryKey: ['aiTurns'] });
+  };
   const check = (s: AiSession) => {
     if (library !== libraryStorageKey('chat-maintenance') || !inScope(s))
       throw new Error('书库或会话已切换，请重新打开。');
@@ -283,6 +341,7 @@ export function ChatSessionList({
         )}
       </div>
       <div className={`${scopedBook ? 'min-h-28' : 'min-h-0'} flex-1 space-y-1.5 overflow-y-auto px-3 pb-4`}>
+        {alerts.length > 0 && <BackgroundReplies turns={alerts} sessions={history.data?.sessions ?? []} books={bookMap} />}
         {history.isError ? (
           <button type="button" onClick={() => void history.refetch()}>
             对话加载失败，点击重试
@@ -295,7 +354,7 @@ export function ChatSessionList({
           </div>
         ) : (
           filteredSessions.map((s) => {
-            const turn = firstAlert(turns.filter(t => t.sessionId === s.id));
+            const turn = firstAlert(alerts.filter(t => t.sessionId === s.id));
             const active = s.id === activeSessionId;
             const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
             const title = s.customTitle || s.title || '新对话';
@@ -328,7 +387,7 @@ export function ChatSessionList({
                   {turn && <button type="button" className="ml-auto shrink-0 text-xs text-[var(--anx-primary)]"
                     onClick={(event) => {
                       event.stopPropagation();
-                      openTurn(turn);
+                      void viewTurn(client, turn.submissionId);
                     }}>{turnLabel(turn)}</button>}
                   <button
                     type="button"

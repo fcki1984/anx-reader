@@ -6,6 +6,8 @@ import 'package:mime/mime.dart';
 import 'package:uuid/uuid.dart';
 
 import 'chat_references.dart';
+import 'chat_selection.dart';
+import 'reading_origin.dart';
 import 'reading_visualization.dart';
 import 'tool_receipts.dart';
 
@@ -399,6 +401,40 @@ abstract final class ConversationCodec {
           ? Document.from(extra[i] as Map)
           : <String, dynamic>{};
       meta.remove('_route');
+      final savedOrigin = meta.remove('_readingOrigin');
+      meta.remove('readingOrigin');
+      final savedSelection = meta.remove('_selection');
+      meta.remove('selection');
+      meta.remove('legacySelectionText');
+      if (human) {
+        final origin = ReadingOrigin.read(savedOrigin, data['bookKey']);
+        if (origin != null) meta['readingOrigin'] = origin;
+        final source = ChatSelection.read(savedSelection, text, data['bookKey']);
+        if (source != null) {
+          meta['selection'] = source;
+          meta['quotedSelection'] = true;
+        }
+      } else if (m['type'] == 'ai' && !toolStep) {
+        final parent = parents['$i'] ?? i - 1;
+        if (parent is int && parent >= 0 && parent < displayed.length) {
+          final question = displayed[parent];
+          if (question['role'] == 'user') {
+            if (meta['quotedSelection'] == true && question['selection'] != null) {
+              meta['selection'] = question['selection'];
+            } else if (parent < extra.length &&
+                extra[parent] is Map &&
+                extra[parent]['_selection'] != null) {
+              // Never treat a damaged versioned record as a legacy quote.
+              // Its shortened citation does not identify a safe target.
+              meta.remove('quotedSelection');
+            } else if (meta['quotedSelection'] != true) {
+              final legacy = ChatSelection.legacyText(
+                  question['content'], meta['citations'], data['bookKey']);
+              if (legacy != null) meta['legacySelectionText'] = legacy;
+            }
+          }
+        }
+      }
       final savedSteps = meta.remove('toolSteps');
       final steps = messageToolReceipts(m, savedSteps,
           allowLegacy: i >= extra.length || extra[i] == null);
@@ -591,10 +627,14 @@ abstract final class ConversationCodec {
                   'interruption',
                   'visualization',
                   'quotedSelection',
+                  '_selection',
                   'memoryCount',
                   '_route'
                 ])
                   if (m[key] != null) key: m[key],
+                if (index < publicMessages.length &&
+                    publicMessages[index]['readingOrigin'] != null)
+                  '_readingOrigin': publicMessages[index]['readingOrigin'],
                 // A clone is a new write. Copy only the revalidated timeline,
                 // never private fields from an old or imported receipt.
                 if (m['toolSteps'] is List &&
@@ -830,8 +870,14 @@ abstract final class ConversationCodec {
         }
         continue;
       }
-      for (final key in ['proposals', 'visualization', 'toolSteps', 'quotedSelection', 'memoryCount', '_route']) {
+      for (final key in [
+        'proposals', 'visualization', 'toolSteps', 'quotedSelection',
+        '_selection', 'memoryCount', '_route'
+      ]) {
         if (oldMeta[i][key] != null) meta[i][key] = oldMeta[i][key];
+      }
+      if (before[i]['readingOrigin'] != null) {
+        meta[i]['_readingOrigin'] = before[i]['readingOrigin'];
       }
     }
     // Supplied by the authenticated stream only. A title/role edit or a
@@ -843,6 +889,27 @@ abstract final class ConversationCodec {
         if (combined.last['role'] == 'user') 'model': next['_model'],
         if (next['_modelEndpoint'] != null) 'endpoint': next['_modelEndpoint'],
       };
+    }
+    if (added &&
+        (next['_selection'] is Document || next['_readingOrigin'] is Document)) {
+      // Atomic Web submissions pin this when the question commits, even if
+      // the model subsequently fails. Older clients commit in two requests.
+      final question = combined.last['role'] == 'user'
+          ? combined.length - 1
+          : parents['${combined.length - 1}'] ?? combined.length - 2;
+      if (question is! int ||
+          question < 0 ||
+          question >= combined.length ||
+          combined[question]['role'] != 'user') {
+        throw const ConversationConflict();
+      }
+      if (next['_selection'] is Document) {
+        meta[question]['_selection'] ??= ChatSelection.store(
+            next['_selection'], combined[question]['content'] as String);
+      }
+      final origin = ReadingOrigin.read(
+          next['_readingOrigin'], next['bookKey'] ?? base['bookKey']);
+      if (origin != null) meta[question]['_readingOrigin'] ??= origin;
     }
     if (added && combined.last['role'] == 'assistant') {
       if (next['_memoryCount'] is int) {

@@ -16,11 +16,24 @@ class TurnAssistance {
       text.trim().replaceAll(RegExp(r'\s+'), ' ').runes.take(limit));
 
   static TurnAssistance? fromSession(Document session, String messageId,
-      {required bool title}) {
+      {required bool title, bool firstSuccess = false}) {
     final path = ConversationCodec.branch(session);
-    if (path.length < 2 ||
-        (title && (path.length != 2 || session['customTitle'] != null)))
-      return null;
+    if (path.length < 2) return null;
+    if (title) {
+      if (session['customTitle'] != null) return null;
+      if (firstSuccess) {
+        // A stopped attempt or an unanswered question is not a successful
+        // reply. A regeneration from history must not rename the whole chat.
+        if ((session['messages'] as List).whereType<Map>().any((m) =>
+            m['id'] != messageId &&
+            m['role'] == 'assistant' &&
+            m['internal'] != true &&
+            m['interruption'] == null &&
+            (m['content'] as String).trim().isNotEmpty)) return null;
+      } else if (path.length != 2) {
+        return null;
+      }
+    }
     final pair = path.sublist(path.length - 2);
     final q = pair.first, a = pair.last;
     if (session['readOnly'] == true ||
@@ -33,8 +46,15 @@ class TurnAssistance {
     final instruction =
         chatInstruction((q['content'] as String).replaceAll('\r\n', '\n'))
             .trimLeft();
-    final close =
-        instruction.startsWith('「') ? instruction.lastIndexOf('」\n') : -1;
+    final selection = q['selection']?['text'] ?? a['legacySelectionText'];
+    final quote =
+        selection is String ? '「${selection.replaceAll('\r\n', '\n')}」' : null;
+    if (instruction == quote) return null;
+    final close = quote != null && instruction.startsWith('$quote\n')
+        ? quote.length - 1
+        : instruction.startsWith('「')
+            ? instruction.lastIndexOf('」\n')
+            : -1;
     final text = close < 0 ? instruction : instruction.substring(close + 2);
     final question = _short(
         const LineSplitter()
@@ -61,16 +81,18 @@ class TurnAssistance {
   static const inlinePrompt =
       'For conversation only, append 2–3 short follow-up questions from the reader’s perspective in the reader’s language. Put one question per line inside <followups>...</followups> at the end of the answer.';
 
-  static List<String> inlineSuggestions(String raw) {
-    if (raw.lastIndexOf('<think>') > raw.lastIndexOf('</think>'))
-      return const [];
-    return parseReasoningContent(raw)
-        .followUpSuggestions
-        .where((s) => !s.contains(RegExp(r'[\r\n<>]')))
-        .toSet()
-        .take(3)
-        .toList();
-  }
+  static List<String> inlineSuggestions(String raw) =>
+      capturedSuggestions(PublicChatDeltas(captureFollowUps: true)..add(raw));
+
+  static List<String> capturedSuggestions(PublicChatDeltas stream) =>
+      stream.followUps
+          .expand((text) =>
+              extractFollowUpSuggestions('<followups>$text</followups>')
+                  .suggestions)
+          .where((s) => !s.contains(RegExp(r'[\r\n<>]')))
+          .toSet()
+          .take(3)
+          .toList();
 
   static dynamic _parse(String raw) {
     final text = chatAnswerForContext(raw)

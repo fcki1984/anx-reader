@@ -324,6 +324,9 @@ it.each([false, true])('pins the AI note editor to the file shown when opened, a
         disabled={false}
         message={{
           id: 'm', role: 'assistant', content: '合成回复', quotedSelection: true,
+          selection: {
+            bookKey: book.bookKey, fileSha256: edition, locator: mark.cfi, text: mark.content, chapter: mark.chapter,
+          },
           citations: [{
             index: 1, bookKey: book.bookKey, bookTitle: book.title, locator: mark.cfi,
             excerpt: mark.content, chapter: mark.chapter,

@@ -1,12 +1,19 @@
-import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { cloudState } from './cloudState';
 import type { AiChatMessage, AiTurn, CloudServicesConfig } from './types';
 
 export type DraftReference = { label: string; text: string; pin?: string };
+export type DraftQuote = {
+  text: string;
+  cfi?: string;
+  chapter?: string;
+  href?: string;
+  currentCfi?: string;
+};
 type DraftParts = {
   image?: string;
   references?: DraftReference[];
-  quote?: { text: string; cfi?: string };
+  quote?: DraftQuote;
 };
 
 // Paper clips, excerpts and page captures are private to this tab. The slot
@@ -23,6 +30,9 @@ type DraftOrigin = {
 };
 type Entry = { slot: string; value: DraftParts; text: string; origin?: DraftOrigin };
 const pending = new Map<string, Entry>();
+// Only an explicit “Ask AI” selection belongs to this reading visit. Keep
+// that association out of cloud drafts, references and outgoing messages.
+const selectedIn = new WeakMap<DraftQuote, object>();
 const empty: DraftParts = {};
 const subscribers = new Set<() => void>();
 let generation = 0;
@@ -34,10 +44,10 @@ function current(slot: string, version: number) {
     if (removed > version && (slot === base || slot.startsWith(base + ':'))) return false;
   return true;
 }
-const subscribe = (fn: () => void) => {
+export function watchChatParts(fn: () => void) {
   subscribers.add(fn);
-  return () => subscribers.delete(fn);
-};
+  return () => { subscribers.delete(fn); };
+}
 function publish() {
   for (const fn of subscribers) fn();
 }
@@ -69,6 +79,15 @@ export function markDispatched(...items: (object | undefined)[]) {
 export function wasDispatched(item?: object) {
   return !!item && dispatched.has(item);
 }
+function withoutQuote({ image, references }: DraftParts) {
+  return image || references?.length ? { image, references } : undefined;
+}
+// A picker may deliver a new attachment after dispatch. The wrapper is new,
+// but its already submitted passage must not come back with the new image.
+export function recoverableParts(value?: DraftParts) {
+  if (!value || wasDispatched(value)) return;
+  return wasDispatched(value.quote) ? withoutQuote(value) : value;
+}
 export function pauseChatParts(identity?: string) {
   if (identity) {
     if (owner !== identity) suspended.clear();
@@ -76,7 +95,8 @@ export function pauseChatParts(identity?: string) {
     verified = false;
     // Closed conversations can also hold private images and quotes.
     for (const [key, { slot, value, text, origin }] of pending) {
-      if (origin && !wasDispatched(value)) suspended.set(key, { ...origin, slot, value, text });
+      const unsent = recoverableParts(value);
+      if (origin && unsent) suspended.set(key, { ...origin, slot, value: unsent, text });
     }
     for (const snapshot of composers) {
       const draft = snapshot();
@@ -151,8 +171,16 @@ export function chatPartSlots(base: string) {
   return slots;
 }
 
-export function updateChatPartText(slot: string, text: string) {
-  for (const entry of pending.values()) if (entry.slot === slot) entry.text = text;
+export function chatPartLabel(slot: string, visit: object) {
+  for (const { slot: key, value: { quote } } of pending.values()) {
+    if (key === slot && quote && selectedIn.get(quote) === visit) return '选文 · ' + quote.text.slice(0, 40);
+  }
+  return '附图或引用';
+}
+
+export function updateChatPartText(slot: string, text: string, previous?: string) {
+  for (const entry of pending.values())
+    if (entry.slot === slot && (previous === undefined || entry.text === previous)) entry.text = text;
 }
 
 export function moveChatParts(from: string, to: string) {
@@ -170,10 +198,12 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
   const key = JSON.stringify([slot, tip, edition]);
   const version = generation;
   const read = () => pending.get(key)?.value ?? empty;
-  const value = useSyncExternalStore(subscribe, read);
+  const value = useSyncExternalStore(watchChatParts, read);
   const submitted = pending.get(key);
   function put(next: DraftParts) {
     if (!current(slot, version)) return;
+    const previous = read().quote;
+    if (previous && next.quote !== previous) selectedIn.delete(previous);
     if (next.image || next.quote || next.references?.length)
       pending.set(key, { slot, value: next, text: cloudState.getItem(slot) ?? '' });
     else pending.delete(key);
@@ -186,8 +216,48 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
     rememberOrigin(origin?: DraftOrigin) {
       if (submitted && submitted === pending.get(key)) submitted.origin = origin;
     },
+    // A copy with only a picture or passage has no row in cloud state.
+    // Reopen its slot only after this exact conversation has been verified.
+    // Permissions, page captures and retries need their own active checks.
+    recoverCopies(origin: DraftOrigin) {
+      if (!verified || !current(slot, version)) return;
+      const base = slot.replace(/:\d+-\d+-\d+-\d+$/, '');
+      let restored = false;
+      for (const [key, saved] of suspended) {
+        if (saved.slot === slot || (saved.slot !== base && !saved.slot.startsWith(base + ':'))) continue;
+        if (!saved.value || saved.resend || saved.page || saved.otherBooks?.length || pending.has(key)) continue;
+        if (saved.book !== origin.book || saved.edition !== origin.edition || saved.target !== origin.target ||
+            saved.branch !== origin.branch || saved.leaf !== origin.leaf ||
+            saved.text !== (cloudState.getItem(saved.slot) ?? '')) continue;
+        suspended.delete(key);
+        pending.set(key, { slot: saved.slot, value: saved.value, text: saved.text, origin });
+        restored = true;
+      }
+      if (restored) publish();
+    },
     current: () => current(slot, version),
+    currentEntry: () => pending.get(key) === submitted,
     update: (patch: Partial<DraftParts>) => put({ ...read(), ...patch }),
+    // Start in an empty slot, or move just this selection to a different
+    // conversation. Images and citations added later remain at the source.
+    placeSelection(visit: object, target: string, branch?: string, incoming?: DraftQuote) {
+      if (!current(slot, version) || !current(target, version)) return false;
+      const destination = JSON.stringify([target, branch, edition]);
+      if (pending.has(destination)) return false;
+      const quote = incoming ? { ...incoming } : submitted?.value.quote;
+      if (!quote || !quote.text.trim()) return false;
+      if (!incoming) {
+        if (!submitted || pending.get(key) !== submitted || selectedIn.get(quote) !== visit ||
+            wasDispatched(submitted.value) || wasDispatched(quote)) return false;
+        const extras = withoutQuote(submitted.value);
+        if (extras) pending.set(key, { ...submitted, value: extras, text: '' });
+        else pending.delete(key);
+      }
+      selectedIn.set(quote, visit);
+      pending.set(destination, { slot: target, value: { quote }, text: incoming ? '' : submitted!.text });
+      publish();
+      return true;
+    },
     // A regenerated answer can be a new sibling. Transfer the exact, still
     // unsubmitted entry once. Never copy into a pre-existing branch draft.
     moveToBranch(branch?: string) {
@@ -204,8 +274,15 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
       if (!submitted || !current(slot, version)) return;
       // A concurrent edit can move this very attachment to another draft.
       const destination = JSON.stringify([submitted.slot, tip, edition]);
-      if (pending.get(destination) !== submitted) return;
-      pending.delete(destination);
+      const latest = pending.get(destination);
+      const { quote } = submitted.value;
+      if (latest !== submitted) {
+        if (!quote || latest?.value.quote !== quote || !selectedIn.has(quote)) return;
+        const extras = withoutQuote(latest.value);
+        if (extras) pending.set(destination, { ...latest, value: extras });
+        else pending.delete(destination);
+      } else pending.delete(destination);
+      if (quote) selectedIn.delete(quote);
       publish();
     },
     restore(target: string) {
@@ -231,6 +308,13 @@ export function useConversationParts(
   const scope = JSON.stringify([slot, book, edition, reset]);
   const branch = draftBranch(messages, tip);
   const parts = useChatParts(slot, branch, edition);
+  // A stale menu callback must not move a quote from a closed editor or a
+  // different branch. Late send receipts still use their original slot.
+  const editor = useMemo(() => ({ open: false }), [scope, branch]);
+  useLayoutEffect(() => {
+    editor.open = true;
+    return () => { editor.open = false; };
+  }, [editor]);
   const [following, follow] = useState<{
     scope: string; submissionId: string; target?: string; move: ChatParts['moveToBranch'];
   }>();
@@ -248,6 +332,7 @@ export function useConversationParts(
   return {
     ...parts,
     draftScope: scope,
+    selectionActive: () => editor.open,
     slot, book, edition, branch, leaf,
     followResend(submissionId: string, target?: string) {
       if (parts.value !== empty) follow({ scope, submissionId, target, move: parts.moveToBranch });

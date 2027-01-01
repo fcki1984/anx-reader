@@ -18,7 +18,6 @@ const calls: { url: string; data?: Record<string, unknown> }[] = [];
 const messages = [{ role: 'user', content: 'Synthetic question' }];
 const provider = { providerId: 'p', model: 'alternative' };
 const destination = 'a'.repeat(64);
-const answer = { messageId: 'a', revision: 3 };
 let generation = 'first';
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -189,18 +188,25 @@ it('blocks vision pages, formulas, text extraction and proofreading without disa
   expect(calls.map((c) => c.data?.engine)).toEqual(['rapid', 'mineru', 'vision']);
 });
 
-it('preserves title opt-in, checks again after the answer, and sends only a separately allowed follow-up', async () => {
+it('pins only allowed title and follow-up choices to the original send, without issuing another request', () => {
   const key = libraryStorageKey('turn-assistance-v1');
-  const opted = { title: 'pair', titleTarget: 'target' };
+  const pair = JSON.stringify(['fixture', 'naming']);
+  const target = JSON.stringify(['https://fixture.invalid', 'openai']);
+  const opted = { title: pair, titleTarget: target };
   const configure = (followUp: string) => cloudState.setItem(key, JSON.stringify({ ...opted, followUp }));
   const root = createRoot(document.createElement('main'));
   const client = new QueryClient();
+  client.setQueryData(['servicesConfig'], {
+    ai: {
+      scenes: { title: { id: 'fixture', model: 'naming' } },
+      providers: [{ id: 'fixture', model: 'naming', baseUrl: 'https://fixture.invalid', protocol: 'openai' }],
+    },
+  });
   let assist!: ReturnType<typeof useTurnAssistance>;
   function Panel() {
     assist = useTurnAssistance();
     return null;
   }
-  const finish = async () => act(async () => assist.run('chat', answer, true));
   try {
     act(() =>
       root.render(
@@ -210,31 +216,24 @@ it('preserves title opt-in, checks again after the answer, and sends only a sepa
       ),
     );
     configure('');
-    assist.startTurn();
+    expect(assist.startTurn().turnAssistance).toEqual({ expectedTitleModel: pair, titleTarget: target });
     setSceneEnabled('title', false);
-    await finish();
-    assist.startTurn();
-    setSceneEnabled('title', true);
-    await finish();
-    expect(calls).toEqual([]);
+    expect(assist.startTurn().turnAssistance).toEqual({});
     configure('independent');
-    assist.startTurn();
-    setSceneEnabled('title', false);
-    await finish();
-    expect(calls[0].data).toMatchObject({ followUp: 'independent', title: false });
-    expect(calls[0].data).not.toHaveProperty('expectedTitleModel');
+    const chosen = assist.startTurn().turnAssistance;
+    expect(chosen).toMatchObject({ followUp: 'independent' });
+    expect(chosen).not.toHaveProperty('expectedTitleModel');
     setSceneEnabled('title', true);
-    assist.startTurn();
+    expect(assist.startTurn().turnAssistance).toMatchObject({ expectedTitleModel: pair, followUp: 'independent' });
     setSceneEnabled('chat', false);
-    await finish();
-    expect(calls).toHaveLength(1);
+    expect(assist.startTurn().turnAssistance).toEqual({});
     setSceneEnabled('chat', true);
     configure('inline');
-    expect(assist.startTurn().sameTurnSuggestions).toBe(true);
-    await finish();
-    expect(calls[1].data).toMatchObject({ title: true, expectedTitleModel: 'pair' });
-    expect(calls[1].data).not.toHaveProperty('followUp');
-    expect(calls).toHaveLength(2);
+    expect(assist.startTurn()).toEqual({
+      sameTurnSuggestions: true,
+      turnAssistance: { expectedTitleModel: pair, titleTarget: target },
+    });
+    expect(calls).toEqual([]);
   } finally {
     act(() => root.unmount());
     client.clear();

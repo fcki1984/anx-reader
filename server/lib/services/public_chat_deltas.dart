@@ -1,6 +1,16 @@
 /// Strip private model envelopes while streaming. Keep only a potential tag
 /// prefix across chunks, never the contents of an unfinished reasoning block.
 class PublicChatDeltas {
+  PublicChatDeltas({this.captureFollowUps = false});
+
+  // Only an outer, completed suggestions block is public. Reuse the same
+  // nesting and attribute parser as the visible answer, including resets
+  // when a new tool call turns provisional answer text into public progress.
+  final bool captureFollowUps;
+  final _followUps = <String>[];
+  Iterable<String> get followUps => _followUps;
+  StringBuffer? _questions;
+
   static const _names = [
     'think',
     'think-block',
@@ -34,8 +44,19 @@ class PublicChatDeltas {
         } else if (c == 62) {
           final tag = _tag!;
           if (tag.startsWith('/')) {
-            if (_hidden.lastOrNull == tag.substring(1)) _hidden.removeLast();
+            if (_hidden.lastOrNull == tag.substring(1)) {
+              _hidden.removeLast();
+              if (_hidden.isEmpty && _questions != null) {
+                _followUps.add(_questions.toString());
+                _questions = null;
+              }
+            }
           } else if (!_slash) {
+            if (captureFollowUps &&
+                _hidden.isEmpty &&
+                (tag == 'followup' || tag == 'followups')) {
+              _questions = StringBuffer();
+            }
             _hidden.add(tag);
           }
           _tag = null;
@@ -47,9 +68,12 @@ class PublicChatDeltas {
       }
 
       final start = text.indexOf('<', i);
-      if (_hidden.isEmpty) {
-        out.write(text.substring(i, start < 0 ? text.length : start));
-      }
+      final destination = _hidden.isEmpty
+          ? out
+          : _hidden.length == 1
+              ? _questions
+              : null;
+      destination?.write(text.substring(i, start < 0 ? text.length : start));
       if (start < 0) break;
       final match = _marker.matchAsPrefix(text, start);
       if (match != null) {
@@ -65,7 +89,7 @@ class PublicChatDeltas {
           break;
         }
       }
-      if (_hidden.isEmpty) out.write('<');
+      destination?.write('<');
       i = start + 1;
     }
     return out.toString();

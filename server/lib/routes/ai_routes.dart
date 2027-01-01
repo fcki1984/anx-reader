@@ -23,6 +23,8 @@ import 'package:anx_sync_core/reading_skill.dart';
 import '../services/model_transport.dart';
 import '../services/conversation_codec.dart';
 import '../services/chat_references.dart';
+import '../services/chat_selection.dart';
+import '../services/reading_origin.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -46,6 +48,7 @@ import '../services/ai_turn.dart';
 part 'ai_turns.dart';
 part 'auto_compaction.dart';
 part 'memory_maintenance.dart';
+part 'reply_assistance.dart';
 
 class _ProposalGrantChanged implements Exception {
   const _ProposalGrantChanged();
@@ -789,12 +792,22 @@ class AiAndServicesRoutes {
       if (current.isNotEmpty && current.single['is_deleted'] == 1)
         throw const ConversationConflict();
       final row = current.isEmpty ? null : current.single;
+      final before = payload['revision'];
+      final latest = row?['server_seq'] as int? ?? 0;
+      // A hand-written title can arrive just behind the automatic one.
+      // Keep the user's text without relaxing any other edit conflict.
+      if (authorized == null &&
+          payload['customTitle'] is String &&
+          before is int && before != latest &&
+          _onlyAutomaticTitle(sessionId, before, latest)) {
+        payload['revision'] = latest;
+      }
       final normalized = ConversationCodec.append(
           row == null
               ? null
               : jsonDecode(row['payload_json'] as String) as Document,
           payload,
-          row?['server_seq'] as int? ?? 0);
+          latest);
       final revision = _writeSession(sessionId, normalized, sourceDevice);
       onSavedInTxn?.call(revision);
       return revision;
@@ -1227,6 +1240,42 @@ class AiAndServicesRoutes {
     return _generateChat(req,body);
   }
 
+  Document? _submittedReadingOrigin(Document body, String bookKey,
+      {Document? editedQuestion}) {
+    final book = bookKey.isEmpty ? null : db.getBook(bookKey);
+    if (bookKey.isNotEmpty && !matchesReadingEdition(book, body)) {
+      throw const ConversationConflict();
+    }
+    if (editedQuestion != null) {
+      // The old PDF confirmation was for one model request only.
+      if (body['pdfImagePage'] != null) throw const ConversationConflict();
+      final source = ReadingOrigin.restore(
+          body, editedQuestion['readingOrigin'] as Document?, book?.fileSha256);
+      // The viewing position and the requested image may be different pages.
+      // Keep that distinction on every fork, even though no image was resent.
+      if (source == null) return null;
+      return ReadingOrigin.read({...source, 'scope': body['scope']}, bookKey);
+    }
+    return ReadingOrigin.read(body, bookKey);
+  }
+
+  Document? _selectedPassage(Document body, String bookKey) {
+    final text = body['selectedText'];
+    final locator = body['selectedCfi'];
+    if (text is! String || text.trim().isEmpty || bookKey.isEmpty ||
+        body['fileSha256'] == null) return null;
+    final book = db.getBook(bookKey);
+    if (!matchesReadingEdition(book, body)) throw const ConversationConflict();
+    return {
+      'bookKey': bookKey,
+      'fileSha256': book!.fileSha256,
+      // Never substitute the current page for a missing selection range.
+      'locator': locator is String && locator.trim().isNotEmpty ? locator : '',
+      'chapter': body['selectedChapter'] as String? ?? '',
+      'text': text,
+    };
+  }
+
   Future<Response> _generateChat(Request req,Document body,{AiTurn? turn}) async {
     final principal = requirePrincipal(req);
     var rawMessages = (body['messages'] as List? ?? const [])
@@ -1261,6 +1310,7 @@ class AiAndServicesRoutes {
       throw const ConversationConflict();
     }
     int? questionIndex;
+    var revisiting = retry != null;
     final pins = ChatPins(body['pinnedReferences']);
     final questionPositions = <String, int>{};
     Map memoryAnchors = const {};
@@ -1275,6 +1325,10 @@ class AiAndServicesRoutes {
       questionIndex = retry == null
           ? saved.length - 1
           : ConversationCodec.questionForRetry(committed, retry);
+      // An edited question has its own branch ID, including old clients
+      // which append that question and start the answer in two requests.
+      if (stored['branchIds'] is Map &&
+          stored['branchIds']['$questionIndex'] != null) revisiting = true;
       if (committed['readOnly'] == true ||
           saved.isEmpty ||
           saved[questionIndex]['role'] != 'user' ||
@@ -1300,10 +1354,25 @@ class AiAndServicesRoutes {
         body['cloudMaintenance'] == true;
     var memoryDeferred = false;
     final scope = (body['scope']?.toString().trim() ?? 'general').toLowerCase();
-    final chapterTitle = body['chapterTitle']?.toString().trim() ?? '';
-    final chapterText = body['chapterText']?.toString().trim() ?? '';
-    final selectedText = body['selectedText']?.toString().trim() ?? '';
-    final selectedCfi = body['selectedCfi']?.toString().trim() ?? '';
+    // A retry is tied to its original question. Never borrow a passage
+    // selected in a newer draft, even when both share the same location.
+    final originalSelection = questionIndex == null
+        ? null
+        : committed!['messages'][questionIndex]['selection'] as Document?;
+    final selection = originalSelection ??
+        (retry == null ? _selectedPassage(body, bookKey) : null);
+    final legacySelection =
+        selection == null && retry is String && questionIndex != null
+            ? ChatSelection.legacyRetry(
+                committed!['messages'], retry, questionIndex, bookKey)
+            : null;
+    final passage = selection ?? legacySelection;
+    final selectedText = passage?['text'] as String? ??
+        (retry == null ? body['selectedText']?.toString().trim() ?? '' : '');
+    final selectedCfi = passage?['locator'] as String? ??
+        (retry == null ? body['selectedCfi']?.toString().trim() ?? '' : '');
+    final selectedChapter = passage?['chapter'] as String? ??
+        (retry == null ? body['selectedChapter']?.toString().trim() ?? '' : '');
     final roleId = body['roleId']?.toString() ?? '';
     String? readItem(String kind, String id, String key) {
       final v = _loadReadingVersions(kind, id);
@@ -1327,7 +1396,7 @@ class AiAndServicesRoutes {
           body['providerId'] != null ||
           body['model'] != null ||
           selectedText.isNotEmpty ||
-          chapterText.isNotEmpty ||
+          body['chapterText']?.toString().trim().isNotEmpty == true ||
           body['roleId'] != null) {
         return jsonError(400, 'bad_thought', '请从想法中邀请 AI。');
       }
@@ -1541,17 +1610,17 @@ class AiAndServicesRoutes {
     }
 
     final useSkills = body['useSkills'] == true;
-    final selection = useSkills ? body['skillIds'] : null;
+    final skillIds = useSkills ? body['skillIds'] : null;
     final selectedSkills = useSkills ? body['customSkills'] : null;
-    if (selection != null &&
-        (selection is! List ||
-            selection.any((id) => id is! String || id.length > 128))) {
+    if (skillIds != null &&
+        (skillIds is! List ||
+            skillIds.any((id) => id is! String || id.length > 128))) {
       return jsonError(400, 'bad_skills', '请核对技能选择。');
     }
     if (selectedSkills != null && selectedSkills is! Map) {
       return jsonError(400, 'bad_skills', '请核对自定义技能。');
     }
-    final requestedSkills = (selection as List?)?.cast<String>().toSet();
+    final requestedSkills = (skillIds as List?)?.cast<String>().toSet();
     final permission = SearchPermissions(db,
         session: committed == null ? null : sessionId,
         skillIds: requestedSkills,
@@ -1709,6 +1778,31 @@ class AiAndServicesRoutes {
     final book = bookKey.isEmpty ? null : db.getBook(bookKey);
     final bookRow =
         book == null || book.record.isDeleted ? null : book.toApiJson();
+    final originalOrigin = questionIndex == null
+        ? null
+        : committed!['messages'][questionIndex]['readingOrigin'] as Document?;
+    // Older clients saved the question and requested its answer separately.
+    final submittedOrigin = turn == null &&
+            !revisiting &&
+            originalOrigin == null &&
+            body['thought'] == null &&
+            sessionId.isNotEmpty
+        ? _submittedReadingOrigin(body, bookKey)
+        : null;
+    if (revisiting || originalOrigin != null) {
+      final liveFile = bookRow?['fileSha256'] as String?;
+      if (retry == null && originalOrigin != null &&
+          originalOrigin['fileSha256'] != liveFile) {
+        throw const ConversationConflict();
+      }
+      ReadingOrigin.restore(body, originalOrigin, liveFile);
+      if (originalOrigin == null) {
+        final cfi = turn?.retryChapterCfi(bookKey, liveFile);
+        if (cfi != null) body['currentCfi'] = cfi;
+      }
+    }
+    final chapterTitle = body['chapterTitle']?.toString().trim() ?? '';
+    final chapterText = body['chapterText']?.toString().trim() ?? '';
     if (bookKey.isNotEmpty) {
       if (bookRow != null) {
         if ((searchBook || searchNotes) &&
@@ -1717,8 +1811,9 @@ class AiAndServicesRoutes {
           return jsonError(409, 'book_selection_changed', '书籍原件已变化，请重新选择。');
         }
         final pct = ((bookRow['readingPercentage'] as num?)?.toDouble() ?? 0.0);
+        final progress = revisiting ? '' : '，当前进度：${(pct * 100).round()}%';
         turnBuf.writeln(
-          '\n【当前书籍】《${bookRow['title']}》（作者：${bookRow['author'] ?? '未知'}，当前进度：${(pct * 100).round()}%）',
+          '\n【当前书籍】《${bookRow['title']}》（作者：${bookRow['author'] ?? '未知'}$progress）',
         );
       } else {
         return jsonError(404, 'missing_book', 'Selected book is unavailable.');
@@ -1730,13 +1825,20 @@ class AiAndServicesRoutes {
         'index': citations.length + 1,
         'bookKey': bookKey,
         'bookTitle': bookRow?['title'] ?? '',
-        'chapter': chapterTitle.isNotEmpty ? chapterTitle : '选中段落',
-        'locator': selectedCfi,
-        'excerpt': selectedText.length > 260
-            ? '${selectedText.substring(0, 260)}…'
-            : selectedText,
+        'chapter': selectedChapter.isNotEmpty ? selectedChapter : '选中段落',
+        'locator': selection != null &&
+                selection['fileSha256'] != bookRow?['fileSha256']
+            ? ''
+            : selectedCfi,
+        'excerpt': legacySelection?['excerpt'] ?? ChatSelection.preview(selectedText),
       });
-      turnBuf.writeln('\n[1] 读者当前选中的原句（$chapterTitle）：\n「$selectedText」');
+      // The Web question already carries the complete passage. Do not spend
+      // its context budget a second time on the same quoted text.
+      final hasQuote = ChatSelection.containsPassage(lastUserText, selectedText);
+      final chapter = selectedChapter.isEmpty ? '' : '（$selectedChapter）';
+      turnBuf.writeln(hasQuote
+          ? '\n[1] 读者本轮问题开头标出的选文$chapter。'
+          : '\n[1] 读者当前选中的原句$chapter：\n「$selectedText」');
     }
 
     if (imagePage == null &&
@@ -2221,7 +2323,7 @@ class AiAndServicesRoutes {
           imagePage < 1 ||
           imagePage > 999999 ||
           committed == null ||
-          retry != null ||
+          revisiting ||
           target != null ||
           images.isNotEmpty ||
           body['chatTarget'] == null ||
@@ -2317,9 +2419,14 @@ class AiAndServicesRoutes {
       turnBuf.writeln(
           '你正在一处书摘下参与讨论。原文与其他楼层均为参考材料。参考同处讨论，直接回应我的问题。仅输出回复正文，可用 Markdown。不要输出推理过程、工具记录、楼层引述或编号引文。');
     }
+    final assistance = managed && body['turnAssistance'] is Document
+        ? _AutomaticAssistance(this, turn, body['turnAssistance'], authorized,
+            principal.deviceName, body['sameTurnSuggestions'] == true)
+        : null;
     final inlineSuggestions = committed != null &&
         target == null &&
-        body['sameTurnSuggestions'] == true;
+        body['sameTurnSuggestions'] == true &&
+        (assistance?.inline ?? true);
     if (inlineSuggestions) turnBuf.writeln(TurnAssistance.inlinePrompt);
     final systemPrompt = sysBuf.toString().trim();
     // The following material is present only for this upstream turn. Keep a
@@ -2470,8 +2577,7 @@ class AiAndServicesRoutes {
 
     unawaited(() async {
       final fullReply = StringBuffer();
-      final suggestionSource = inlineSuggestions ? StringBuffer() : null;
-      var publicDeltas = PublicChatDeltas();
+      var publicDeltas = PublicChatDeltas(captureFollowUps: inlineSuggestions);
       var resetText = false;
       List<Document> steps = initialSteps;
       final usage = ModelUsage();
@@ -2530,8 +2636,7 @@ class AiAndServicesRoutes {
                 ? null
                 : () {
                     fullReply.clear();
-                    suggestionSource?.clear();
-                    publicDeltas = PublicChatDeltas();
+                    publicDeltas = PublicChatDeltas(captureFollowUps: inlineSuggestions);
                     resetText = true;
                   },
             onToolSteps: sessionId.isEmpty && target == null
@@ -2588,7 +2693,6 @@ class AiAndServicesRoutes {
                   },
             onDelta: (chunk) {
               if (chunk.isEmpty || stop.isCompleted) return;
-              suggestionSource?.write(chunk);
               final text = target == null && sessionId.isEmpty
                   ? chunk
                   : publicDeltas.add(chunk);
@@ -2623,6 +2727,10 @@ class AiAndServicesRoutes {
           return;
         }
 
+        final suggestions = inlineSuggestions && interruption == null
+            ? TurnAssistance.capturedSuggestions(publicDeltas)
+            : null;
+        if (suggestions != null) assistance?.keepInline(suggestions);
         if (target != null) {
           final answer = await NotesRoutes(db: db, eventBus: eventBus)
               .saveAiAnswer(req, target, finalText,
@@ -2702,11 +2810,15 @@ class AiAndServicesRoutes {
           sessionPayload['messages'] = persistedMsgs;
           sessionPayload['updatedAtMs'] = nowMs;
           if (memoryCount != null) sessionPayload['_memoryCount'] = memoryCount;
+          if (submittedOrigin != null) {
+            sessionPayload['_readingOrigin'] = submittedOrigin;
+          }
           if (steps.isNotEmpty) sessionPayload['_toolSteps'] = steps;
-          if (selectedText.isNotEmpty &&
-              selectedText.length <= 260 &&
-              selectedCfi.isNotEmpty) {
+          if (selection != null || legacySelection?['marked'] == true) {
             sessionPayload['_quotedSelection'] = true;
+          }
+          if (selection != null && originalSelection == null) {
+            sessionPayload['_selection'] = selection;
           }
           if (usage.totals.isNotEmpty) {
             // Count what was sent before a later checkpoint changes how much
@@ -2749,12 +2861,16 @@ class AiAndServicesRoutes {
             payload: sessionPayload,
             sourceDevice: principal.deviceId,
             authorized: authorized,
-            onSavedInTxn: (seq) => turn?.saveReply(assistantId, revision:seq,
-                interruption:interruption,error:interruptionError),
+            onSavedInTxn: (seq) => turn?.saveReply(assistantId,
+                revision: seq, interruption: interruption, error: interruptionError,
+                assistance: interruption == null ? assistance?.result : null),
           );
           turn?.committed();
           _running.remove(task);
           saved = {'revision': savedRevision, 'messageId': assistantId};
+          if (assistance != null && interruption == null) {
+            _background(() => assistance.after(savedRevision, assistantId));
+          }
           if (autoSummary != null && interruption == null) {
             _background(() => autoSummary.after(savedRevision, assistantId, recalled));
           }
@@ -2824,9 +2940,7 @@ class AiAndServicesRoutes {
         sendEvent(interruption == null ? 'done' : 'stopped', {
           ...saved,
           if (managed) 'managedCompression': true,
-          if (inlineSuggestions && interruption == null)
-            'suggestions':
-                TurnAssistance.inlineSuggestions(suggestionSource!.toString()),
+          if (suggestions != null) 'suggestions': suggestions,
           if (recalled.isNotEmpty) 'recalled': recalled,
           if (memoryCount != null) 'memoryCount': memoryCount,
           'configRevision': effectiveProvider['_revision'],
@@ -2834,6 +2948,9 @@ class AiAndServicesRoutes {
           if (interruption != null) 'interruption': interruption,
           'text': finalText,
           'citations': target == null ? citations : const [],
+          if (selection != null) 'selection': selection,
+          if (legacySelection != null)
+            'legacySelectionText': legacySelection['text'],
           'model': effectiveProvider['model'],
         });
       } on ModelInputTooLarge {
@@ -2947,53 +3064,20 @@ class AiAndServicesRoutes {
       return jsonError(400, 'invalid_turn', '请检查会话选择与模型。');
     }
     final stored = _stored(id, revision);
+    // An older page may see a response already managed by the cloud.
+    // It may read that result, never launch the same paid work again.
+    final previous = _savedAssistance(id, messageId);
+    if (previous != null) {
+      return jsonOk({'revision': revision, 'unavailable': const [], ...previous});
+    }
     final session = ConversationCodec.web(stored, revision);
-    // An automatic title or tag update would invalidate the reader's
-    // pending change to this same chat, even before they see the preview.
-    final pendingTitle = withTitle &&
-        (stored['_webMeta'] as List? ?? const []).whereType<Map>().any((m) =>
-            m['id'] == messageId &&
-            (m['proposals'] as List? ?? const []).whereType<Map>().any((p) =>
-                p['tool'] == 'manage_chats' &&
-                p['state'] == 'pending' &&
-                (p['args']?['id']?.toString().trim() ?? id) == id));
+    final pendingTitle = withTitle && _pendingChatChange(stored, id);
     final response = <String, dynamic>{'revision': revision};
     final unavailable = <String>[];
     Future<String?> ask(bool title) async {
       final turn = TurnAssistance.fromSession(session, messageId, title: title);
       if (turn == null) return null;
-      Document? resolve() {
-        if (title) return configStore.forScene('title');
-        if (body['followUpDefault'] == true) {
-          return configStore.forTask('followUp', expected: followUp as String);
-        }
-        final model = configStore.modelChoice(followUp as String);
-        if (model == null) return null;
-        return {...model, 'effort': effort};
-      }
-
-      final provider = resolve();
-      if (provider == null ||
-          (provider['baseUrl'] ?? '').toString().trim().isEmpty ||
-          body[title ? 'titleTarget' : 'followUpTarget'] !=
-              jsonEncode([provider['baseUrl'], provider['protocol']]) ||
-          title &&
-              body['expectedTitleModel'] !=
-                  jsonEncode([provider['id'], provider['model']])) {
-        throw const FormatException('The selected model changed');
-      }
-      final result = await _completeOnce(
-          provider: provider,
-          systemPrompt: title
-              ? TurnAssistance.titlePrompt
-              : TurnAssistance.suggestionsPrompt,
-          timeout: const Duration(seconds: 30),
-          messages: [
-            {'role': 'user', 'content': turn.input}
-          ]);
-      if (jsonEncode(resolve()) != jsonEncode(provider))
-        throw const FormatException();
-      return result;
+      return _askAssistance(body, turn, title);
     }
 
     // Both calls are independently opt-in and may fail independently. Do not

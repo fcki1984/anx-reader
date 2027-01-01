@@ -1,5 +1,4 @@
 import { ReplyBadge } from '../components/BackgroundReply';
-import { openTurn } from '../api/aiTurns';
 import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
@@ -343,7 +342,7 @@ function EpubReaderView({
   const { current: translationRef, setStacked, reset: resetTranslation } = bilingual;
   const [showTtsBar, setShowTtsBar] = useState(false);
   const renderSpeechBar = useSpeechBar(showTtsBar, 840);
-  const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string } | null>(null);
+  const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string; chapter?: string; href?: string; currentCfi?: string } | null>(null);
   const ttsBack = useRef<() => void>(null);
   const narrating = useRef(false);
   const referenceBack = useRef<() => void>(null);
@@ -879,12 +878,12 @@ function EpubReaderView({
     exit.leave();
   };
   const traverse = (direction: 'back' | 'forward') => void bridgeRef.current?.call(direction);
-  const { alert: replyAlert, focus: replyFocus, initialSession } = useReaderTurns(bookKey, sidePanel, notes,
+  const { alert: replyAlert, focus: replyFocus, initialSession, readingVisit } = useReaderTurns(bookKey, sidePanel, notes,
     () => { setAiQuote(null); setSidePanel('ai'); },
     note => {
       setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
       setSidePanel('thought');
-    }, readyToRead ? exit.chat : undefined);
+    }, readyToRead ? exit.chat : undefined, fileSha256);
   const compare = () => setChoosingReference(true);
   const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
   const tools = {
@@ -899,7 +898,6 @@ function EpubReaderView({
     },
     search: () => togglePanel('search'),
     ai: () => {
-      if (replyAlert && sidePanel !== 'ai') return openTurn(replyAlert);
       setAiQuote(null);
       togglePanel('ai');
     },
@@ -1269,7 +1267,7 @@ function EpubReaderView({
               thought={handleOpenThoughtForSelection}
               mark={handleHighlightSelection}
               ask={({ text, cfi }) => {
-                setAiQuote({ text, cfi });
+                setAiQuote({ text, cfi, chapter: location?.chapterTitle, href: location?.chapterHref, currentCfi: location?.cfi });
                 setSidePanel('ai');
                 closeSelection();
               }}
@@ -1605,6 +1603,7 @@ function EpubReaderView({
           {sidePanel === 'ai' && book && (
             <InBookAiPanel
               focusTurn={replyFocus}
+              readingVisit={readingVisit}
               initialSession={initialSession}
               capturePage={() => captureReadingPage(iframeRef.current)}
               format={book.format}
@@ -1616,7 +1615,18 @@ function EpubReaderView({
               currentCfi={location?.cfi ?? book.lastReadPosition ?? ''}
               initialQuote={aiQuote?.text}
               initialQuoteCfi={aiQuote?.cfi}
-              getChapterText={async (limit) => (await currentChapter?.(limit))?.text ?? ''}
+              chapterHref={location?.chapterHref}
+              initialQuoteChapter={aiQuote?.chapter}
+              initialQuoteHref={aiQuote?.href}
+              initialQuotePosition={aiQuote?.currentCfi}
+              onQuoteReady={() => setAiQuote(null)}
+              getChapterText={async (limit, origin) => {
+                if (origin?.chapterHref && bridgeRef.current) {
+                  return (await epubChapter(bridgeRef.current, origin.chapterHref, alternateToc ?? toc, limit))?.text ?? '';
+                }
+                if (origin && (!origin.currentCfi || origin.currentCfi !== location?.cfi)) return '';
+                return (await currentChapter?.(limit))?.text ?? '';
+              }}
               onJumpToLocator={(locator) => {
                 if (reference || window.innerWidth < 840) setSidePanel('none');
                 if (locator.startsWith('epubcfi(')) {

@@ -103,7 +103,10 @@ export function useChatTurns(
     const answer = turnAnswerId(turn);
     return !!turn.questionId && byId.has(turn.questionId) && (!answer || byId.has(answer));
   };
-  useMarkRead(turns, t => visible && onPath(t));
+  // A cached branch or the streaming placeholder can precede the saved
+  // answer. Only acknowledge the branch actually displayed after refresh.
+  useMarkRead(turns, t => visible && onPath(t),
+    fresh && !streaming && !pendingSubmission && query.isSuccess && query.isFetchedAfterMount && !query.isFetching);
   const liveHere = live && onPath(live);
   const liveIndex = live && path.findIndex(m => m.id === live.questionId);
   const recovering = live && liveHere && !streaming && liveIndex != null && liveIndex >= 0;

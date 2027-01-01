@@ -475,10 +475,33 @@ export interface RequestUsage {
   cacheReadTokens?: number;
 }
 
+/** The passage on the original question, independent of citation previews. */
+export interface ChatSelection {
+  bookKey: string;
+  fileSha256: string;
+  locator: string;
+  chapter: string;
+  text: string;
+}
+
+export interface ReadingOrigin {
+  bookKey: string;
+  fileSha256: string;
+  scope: string;
+  currentCfi?: string;
+  chapterTitle?: string;
+  chapterHref?: string;
+  pdfImagePage?: number;
+}
+
 export interface AiChatMessage {
+  readingOrigin?: ReadingOrigin;
   memoryCount?: number;
   toolSteps?: ToolReceipt[];
   quotedSelection?: boolean;
+  selection?: ChatSelection;
+  /** A verified full quote from an older question with no stored edition. */
+  legacySelectionText?: string;
   /** Write-only. Discard once the server returns immutable attachment references. */
   upload?: string;
   reuseImageOf?: string;
@@ -547,7 +570,19 @@ export interface ReadingDataItem<T = Record<string, unknown>> {
   conflictVersions?: Array<{ stamp: string; data: T | null }>;
 }
 
+/** Pinned to the actual submission. Never stored in the public turn receipt. */
+export interface TurnAssistanceRequest {
+  expectedTitleModel?: string;
+  originalTitleModel?: string;
+  titleTarget?: string;
+  followUp?: string;
+  followUpTarget?: string;
+  followUpDefault?: boolean;
+  followUpEffort?: string;
+}
+
 export interface AiTurn {
+  assistance?: { suggestions?: string[]; unavailable?: ('title' | 'followUp')[] };
   draftConsumed?: boolean;
   session?: AiSession;
   thoughtNote?: CloudNote;

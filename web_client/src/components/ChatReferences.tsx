@@ -194,8 +194,10 @@ type References = ReturnType<typeof useChatReferences>;
 function Preview({ item, close }: { item: Reference; close: () => void }) {
   return (
     <ReferenceDialog title="引用预览" onClose={close}>
-      <strong className="truncate">{item.label}</strong>
-      <p className="my-2 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+      <div className="min-h-0 overflow-auto overscroll-contain [overflow-wrap:anywhere]">
+        <strong>{item.label}</strong>
+        <p className="my-2 whitespace-pre-wrap">{item.text}</p>
+      </div>
     </ReferenceDialog>
   );
 }
@@ -242,13 +244,13 @@ export function ChatReferences({
   return (
     <>
       {add ? add(pickerButton, !!(refs.saved.length || refs.items.length)) : pickerButton}
-      <div className="anx-composer-references">
+      <div className="anx-composer-references" role="group" aria-label="本轮材料">
         {attachments}
         {excerpt && (
           <button
             type="button"
             disabled={disabled}
-            className="shrink-0 text-[var(--anx-primary)]"
+            className="min-h-8 max-w-full text-[var(--anx-primary)]"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               const item = { label: '会话', text: excerpt };
@@ -266,15 +268,20 @@ export function ChatReferences({
           return (
             <div
               key={referenceBlock(item)}
-              className="flex shrink-0 items-center rounded-full bg-[var(--anx-primary-container)] px-2 text-[var(--anx-on-primary-container)]"
+              className="anx-composer-reference"
             >
-              <button type="button" className="flex items-center gap-1 py-1" onClick={() => setPreview(item)}>
-                {item.pin && <Pin size={14} />}
+              <button
+                type="button"
+                className="flex min-w-0 items-center gap-1"
+                title={item.label}
+                onClick={() => setPreview(item)}
+              >
+                {item.pin && <Pin size={14} className="shrink-0" />}
                 <span className="max-w-36 truncate">{item.label}</span>
               </button>
               <button
                 type="button"
-                className="p-1.5"
+                className="grid size-8 shrink-0 place-items-center"
                 aria-label={saved ? '取消固定' : '移除引用'}
                 disabled={disabled}
                 onClick={() =>

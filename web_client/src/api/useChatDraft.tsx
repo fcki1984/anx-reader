@@ -1,5 +1,9 @@
-import { chatPartSlots, forgetChatParts, moveChatParts, updateChatPartText } from './chatDraftParts';
-import { useEffect, useMemo, useReducer } from 'react';
+import {
+  chatPartLabel, chatPartSlots, draftBranch, forgetChatParts, moveChatParts, pausedDrafts,
+  updateChatPartText, watchChatParts, type DraftQuote, type useConversationParts,
+} from './chatDraftParts';
+import type { AiSession } from './types';
+import { useEffect, useLayoutEffect, useMemo, useReducer } from 'react';
 import { libraryStorageKey } from './client';
 import { cloudState, discardDraft } from './cloudState';
 import { forgetSessionSettings } from './sessionChoice';
@@ -9,6 +13,10 @@ const acknowledged = 'anx:chat-draft-consumed';
 const rejected = 'anx:chat-draft-rejected';
 const discarded = 'anx:chat-draft-deleted';
 const sending = new Map<string, { epoch: number }>();
+type ConversationParts = ReturnType<typeof useConversationParts>;
+// A quote-only draft has no server row. Remember which copy the reader
+// opened without changing another browser's selected copy.
+const selectedCopies = new WeakMap<object, Map<string, string>>();
 
 // The composer may be closed while its unsaved text is being discarded.
 // Its private attachment must not resurrect that text when reopened.
@@ -63,9 +71,24 @@ export function deleteChatDrafts(ids: string[]) {
   forgetSessionSettings(ids);
 }
 
-// Never overwrite another editor's draft. Create a second slot only if the
-// stored text changed underneath this editor. Reopening offers both versions.
-export function useChatDraft(session: string, book: string) {
+function newSlot(base: string) {
+  return base + ':' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
+
+function vacantSlot(base: string) {
+  return read(base) || chatPartSlots(base).has(base) || pausedDrafts(base).length || sending.has(base)
+    ? newSlot(base) : base;
+}
+
+// Never overwrite another editor's draft. A new reading selection also owns
+// a separate copy when there is already a question, image or reference here.
+export function useChatDraft(session: string, book: string, readingVisit?: object) {
+  const visit = useMemo(() => readingVisit ?? {}, [readingVisit]);
+  const selected = useMemo(() => {
+    const choices = selectedCopies.get(visit) ?? new Map<string, string>();
+    selectedCopies.set(visit, choices);
+    return choices;
+  }, [visit]);
   const base = chatKey(session, book);
   const choice = chatKey(session, book, 'ai-choice');
   const epoch = connectionEpoch();
@@ -76,10 +99,23 @@ export function useChatDraft(session: string, book: string) {
   const editor = useMemo(() => {
     const keys = copies(base);
     const suffix = cloudState.getItem(choice);
-    const key = suffix && keys.includes(base + suffix) ? base + suffix : (keys[0] ?? base);
+    const local = selected.get(base);
+    // A verified, private-only copy can have no text row. Open the empty
+    // slot first. useChatRecovery still checks its edition, branch and model.
+    const paused = local && pausedDrafts(local).some((item) =>
+      item.book === book && item.text === read(local) && !!item.value);
+    const key = local && (keys.includes(local) || paused) ? local :
+      suffix && keys.includes(base + suffix) ? base + suffix : (keys[0] ?? base);
     const text = chatPartSlots(base).get(key) ?? read(key);
-    return { key, keys, text, edited: false, revision: 0, stale: false, followUpFrom: '' };
-  }, [base, epoch, available]);
+    return { key, keys, text, edited: false, revision: 0, stale: false, followUpFrom: '', open: false };
+  }, [base, epoch, available, selected]);
+  useLayoutEffect(() => {
+    editor.open = true;
+    // Another copy can recover an image without changing this slot's
+    // value or producing a cloud event. Refresh the draft picker as well.
+    const stop = watchChatParts(() => { if (active()) refresh(); });
+    return () => { editor.open = false; stop(); };
+  }, [editor]);
   const slot = editor.key;
   const draft = editor.text;
   const revision = editor.revision;
@@ -89,7 +125,8 @@ export function useChatDraft(session: string, book: string) {
   }
   function fork() {
     const previous = editor.key;
-    editor.key = base + ':' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+    editor.key = newSlot(base);
+    if (selected.get(base) === previous) selected.set(base, editor.key);
     moveChatParts(previous, editor.key);
   }
   function reconcile() {
@@ -164,11 +201,56 @@ export function useChatDraft(session: string, book: string) {
   function clearChoice(key: string) {
     if (key !== base && cloudState.getItem(choice) === key.slice(base.length)) cloudState.removeItem(choice);
   }
+  function here(parts: ConversationParts) {
+    // Reconciliation can fork an old private copy in this render's first
+    // effect. Starting a new passage still needs the branch we just opened.
+    return editor.open && active() && !!book && parts.book === book && parts.slot === slot &&
+      parts.selectionActive() && parts.current();
+  }
+  function startSelection(parts: ConversationParts, quote: DraftQuote) {
+    if (!here(parts)) return false;
+    const target = vacantSlot(base);
+    if (!parts.placeSelection(visit, target, parts.branch, quote)) return false;
+    selected.set(base, target);
+    editor.key = target;
+    editor.text = editor.followUpFrom = '';
+    editor.edited = editor.stale = false;
+    editor.revision++;
+    refresh();
+    return true;
+  }
+  // Called only by an explicit same-book session choice, before switching
+  // the panel. Queue the destination first and clear only our exact text.
+  function moveSelection(parts: ConversationParts, session?: AiSession) {
+    if (!here(parts) || slot !== editor.key || !parts.value.quote ||
+        sending.get(editor.key)?.epoch === epoch ||
+        sending.get(editor.followUpFrom)?.epoch === epoch ||
+        (session && (!session.id || session.bookKey !== book || session.archived || session.readOnly))) return false;
+    const destination = chatKey(session?.id ?? '', book);
+    if (destination === base) return false;
+    const target = vacantSlot(destination);
+    const branch = session && draftBranch(session.messages, session.activeTip);
+    if (!parts.placeSelection(visit, target, branch)) return false;
+    const source = editor.key;
+    selected.set(destination, target);
+    selected.delete(base);
+    write(target, editor.text);
+    if (read(source) === editor.text) {
+      write(source, '');
+      clearChoice(source);
+    }
+    editor.text = read(source);
+    editor.followUpFrom = '';
+    editor.edited = editor.stale = false;
+    editor.revision++;
+    refresh();
+    return true;
+  }
   // A later keystroke can reach the cloud before the question POST.
   // Reserve its original copy through preflight and acceptance, even if
   // this tab closes the panel and opens the same draft elsewhere.
   function beginSubmission() {
-    if (!draft || !active()) return;
+    if (!active() || (!draft && !chatPartSlots(base).has(slot))) return;
     const token = { epoch };
     sending.set(slot, token);
     return () => {
@@ -199,9 +281,15 @@ export function useChatDraft(session: string, book: string) {
   function clearSubmitted(id: string, continuing = true, draftConsumed = false) {
     if (!active()) return;
     const followUp = editor.followUpFrom === slot;
-    if (read(slot) === draft && (editor.revision === revision || followUp)) {
-      if (draftConsumed) cloudState.acceptRemoval(slot, draft);
-      else write(slot, '');
+    // A second passage can already occupy its own slot. A confirmed server
+    // deletion belongs only to the unchanged copy used by the earlier send.
+    const consumedOtherCopy = draftConsumed && editor.key !== slot;
+    if (read(slot) === draft && (editor.revision === revision || followUp || consumedOtherCopy)) {
+      if (draftConsumed) {
+        cloudState.acceptRemoval(slot, draft);
+        // Keep a later attachment without reviving its already sent question.
+        updateChatPartText(slot, '', draft);
+      } else write(slot, '');
       clearChoice(slot);
       window.dispatchEvent(new CustomEvent(acknowledged, { detail: slot }));
     }
@@ -241,6 +329,7 @@ export function useChatDraft(session: string, book: string) {
   const others = editor.keys.filter((k) => k !== slot || editor.stale || (!draft && read(k)));
   function choose(key: string) {
     if (!active()) return;
+    if (selected.has(base)) selected.set(base, key);
     if (key !== base && read(key)) cloudState.setItem(choice, key.slice(base.length));
     else if (cloudState.getItem(choice) !== null) cloudState.removeItem(choice);
     editor.key = key;
@@ -289,11 +378,14 @@ export function useChatDraft(session: string, book: string) {
               choose(key);
             }}
           >
-            切换草稿 · {read(key).slice(0, 40) || '附图或引用'}
+            切换草稿 · {read(key).slice(0, 40) || chatPartLabel(key, visit)}
           </button>
         ))}
       </div>
     );
   }
-  return { draft, setDraft, submittedDraft, beginSubmission, clearSubmitted, restoreRejected, alternatives, stale: editor.stale, slot };
+  return {
+    draft, setDraft, submittedDraft, beginSubmission, clearSubmitted, restoreRejected,
+    startSelection, moveSelection, alternatives, stale: editor.stale, slot,
+  };
 }
