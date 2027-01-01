@@ -16,14 +16,14 @@ const inlineMode = mode => mode === TranslationMode.BILINGUAL ||
 
 const hasText = value => value?.removed === true || typeof value === 'string' && value.trim().length > 0
 
-async function translate(text, sentences, isCurrent) {
+async function translate(text, sentences, isCurrent, inlineStatus) {
   const bridge = window.flutter_inappwebview
   if (sentences?.length > 1) {
     // The bridge translates a paragraph in one batch. It can return a single
     // paragraph instead if the service couldn't preserve sentence alignment.
     const result = await bridge.callHandler('translateText', text, sentences)
     if (!isCurrent() || hasText(result) || result == null) return result
-    if (Array.isArray(result) && result.length === sentences.length && result.every(hasText))
+    if (Array.isArray(result) && result.length === sentences.length && (inlineStatus || result.every(hasText)))
       return result
   }
   return bridge.callHandler('translateText', text)
@@ -57,6 +57,26 @@ function translationSpan(doc, text, bySentence) {
   return span
 }
 
+// These labels belong to the reader UI, never to the source selection,
+// CFI text or narration, even while the translation service is slow.
+function statusMark(element, label, retry) {
+  const mark = element.ownerDocument.createElement(retry ? 'button' : 'span')
+  mark.setAttribute('data-translation-mark', 'status')
+  mark.setAttribute('data-anx-bilingual', '')
+  mark.style.cssText = 'display:block;color:inherit;background:transparent;font:inherit;font-size:.85em;padding:.35em;border:0'
+  mark.textContent = label
+  if (retry) {
+    mark.type = 'button'
+    mark.style.textDecoration = 'underline'
+    mark.addEventListener('click', event => {
+      event.preventDefault()
+      event.stopPropagation()
+      retry()
+    }, { once: true })
+  }
+  return mark
+}
+
 function hideOriginal(element) {
   const restore = []
   for (const node of element.childNodes) {
@@ -77,6 +97,7 @@ function hideOriginal(element) {
 
 export class Translator {
   #translationMode = TranslationMode.OFF
+  #status
   #elements = new Map()
   #observer = new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
@@ -87,12 +108,13 @@ export class Translator {
     }
   }, { rootMargin: '1280px' })
 
-  async setTranslationMode(mode, resetCache = false) {
+  async setTranslationMode(mode, resetCache = false, options) {
     if (!Object.values(TranslationMode).includes(mode)) {
       console.warn(`Invalid translation mode: ${mode}`)
       return
     }
     if (!resetCache && mode === this.#translationMode) return
+    this.#status = options?.inlineStatus && options.retry ? options : null
     this.#translationMode = mode
     const visible = []
     for (const [element, state] of this.#elements) {
@@ -102,23 +124,38 @@ export class Translator {
       if (resetCache) {
         delete state.paragraph
         delete state.sentence
+        delete state.partial
       }
       if (!inlineMode(mode)) continue
-      if (state.nearby === undefined) {
-        // A mode can be set before the observer's first callback. Account
-        // for the offset of a horizontally paginated chapter in its iframe.
-        const rect = element.getBoundingClientRect()
-        const frame = element.ownerDocument.defaultView?.frameElement?.getBoundingClientRect()
-        const x = frame?.left ?? 0, y = frame?.top ?? 0
-        if (rect.left + x >= window.innerWidth || rect.right + x <= 0 ||
-            rect.top + y >= window.innerHeight || rect.bottom + y <= 0) continue
-      } else if (!state.nearby) continue
+      if (!this.#isNearby(element, state)) continue
       visible.push(this.#translateElement(element, state))
     }
     await Promise.all(visible)
     if (this.#translationMode !== mode) return
     const annotations = window.reader?.annotationsByValue
     if (annotations?.size) window.renderAnnotations(Array.from(annotations.values()))
+  }
+
+  #isNearby(element, state) {
+    if (state.nearby !== undefined) return state.nearby
+    // A mode change or a spoken chapter can precede the observer callback.
+    const rect = element.getBoundingClientRect()
+    const frame = element.ownerDocument.defaultView?.frameElement?.getBoundingClientRect()
+    const x = frame?.left ?? 0, y = frame?.top ?? 0
+    return rect.left + x < window.innerWidth && rect.right + x > 0 &&
+      rect.top + y < window.innerHeight && rect.bottom + y > 0
+  }
+
+  async prepareNarration(doc) {
+    // Translation-only replaces source nodes. Do not construct a cursor on
+    // nodes that the currently visible translation is about to remove.
+    if (this.#translationMode !== TranslationMode.TRANSLATION_ONLY) return
+    const visible = []
+    for (const [element, state] of this.#elements) {
+      if (element.ownerDocument === doc && this.#isNearby(element, state))
+        visible.push(state.pending ?? this.#translateElement(element, state))
+    }
+    await Promise.all(visible)
   }
 
   getTranslationMode() {
@@ -159,18 +196,60 @@ export class Translator {
       ? readParagraph(element) : { text: element.innerText?.trim() }
     if (!text) return
     const key = sentences?.length > 1 ? 'sentence' : 'paragraph'
-    const request = {}
+    let done
+    const request = new Promise(resolve => { done = resolve })
     state.pending = request
     const isCurrent = () => state.pending === request && this.#elements.get(element) === state &&
       element.isConnected
     try {
+      const status = this.#status
       const cached = state[key]
-      const result = cached?.text === text ? cached.result : await translate(text, sentences, isCurrent)
-      if (!isCurrent() || (!Array.isArray(result) && !hasText(result))) return
-      state[key] = { text, result }
+      const retry = () => {
+        if (this.#elements.get(element) !== state) return
+        state.restore?.()
+        state.restore = null
+        this.#translateElement(element, state)
+      }
+      const missing = () => status.cachedOnly
+        ? statusMark(element, status.uncached)
+        : statusMark(element, status.retry, retry)
+      const pending = status && !status.cachedOnly && cached?.text !== text &&
+        statusMark(element, status.loading)
+      if (pending) {
+        element.append(pending)
+        state.restore = () => pending.remove()
+      }
+      let result
+      if (cached?.text === text) result = cached.result
+      else if (status && state.partial?.text === text && key === 'sentence') {
+        // A retry only submits the lines that were missing.
+        const old = state.partial.lines
+        const gaps = sentences.filter((_, i) => !hasText(old[i]))
+        const values = await translate(gaps.join(' '), gaps, isCurrent, true)
+        const lines = Array.isArray(values) ? values : [values]
+        let i = 0
+        result = old.map(line => hasText(line) ? line : lines[i++])
+      } else result = await translate(text, sentences, isCurrent, status)
+      if (!isCurrent()) return
+      if (pending) pending.remove()
+      state.restore = null
+      const partial = status && Array.isArray(result) && !result.every(hasText)
+      if ((!Array.isArray(result) && !hasText(result)) || (partial && !result.some(hasText))) {
+        if (status) {
+          const label = missing()
+          element.append(label)
+          state.restore = () => label.remove()
+        }
+        return
+      }
+      if (partial) state.partial = { text, lines: result }
+      else {
+        delete state.partial
+        state[key] = { text, result }
+      }
       if (hasText(result)) state.paragraph = state[key]
       const lines = Array.isArray(result) ? result : [result]
-      const wrappers = lines.map(line => translationSpan(element.ownerDocument, line, bySentence))
+      const wrappers = lines.map(line => hasText(line) ? translationSpan(element.ownerDocument, line, bySentence) : missing())
       for (const wrapper of wrappers) wrapper.setAttribute('data-anx-translation-position', '')
       const restore = mode === TranslationMode.TRANSLATION_ONLY ? hideOriginal(element) : null
       if (!restore) for (const wrapper of wrappers) {
@@ -205,6 +284,7 @@ export class Translator {
       console.warn('Translation failed:', error)
     } finally {
       if (state.pending === request) state.pending = null
+      done()
     }
   }
 

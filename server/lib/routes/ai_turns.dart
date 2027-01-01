@@ -360,6 +360,9 @@ extension _BackgroundReplies on AiAndServicesRoutes {
         _checkSearchQuestion(body, session['messages'][index]);
         turn.questionId = session['messages'][index]['id'];
         _scopeRetry(turn, body);
+        if (!_sameReadingOutline(body, session['messages'][index]['readingOrigin'])) {
+          throw const _ReadingOutlineChanged();
+        }
       }
       if ((session['bookKey'] ?? '') != (book ?? ''))
         throw const ConversationConflict();
@@ -501,6 +504,8 @@ extension _BackgroundReplies on AiAndServicesRoutes {
       }
       _activeTurns[id] = turn;
       eventBus.publishTurns();
+    } on _ReadingOutlineChanged catch (e) {
+      return e.response;
     } on FormatException {
       return jsonError(400, 'invalid_message', '请检查消息、图片和工具配置。');
     } on TypeError {

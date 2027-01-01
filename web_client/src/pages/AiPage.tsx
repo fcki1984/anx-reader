@@ -902,6 +902,7 @@ function Conversation() {
       {preview && (
         <CitationPreview
           citation={preview.citation}
+          sourceFormat={bookMap.get(preview.citation.bookKey)?.format}
           sourceSha={preview.sha}
           onClose={() => setPreview(undefined)}
           onContinue={jumpToCitation}

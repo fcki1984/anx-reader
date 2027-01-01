@@ -29,7 +29,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function reader(page: number, total = 5, unread = false, previous?: Partial<CloudBook>) {
+async function reader(page: number, total = 5, unread = false, previous?: Partial<CloudBook>, unsupportedImages?: Record<string, number>) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class {
     constructor(private callback: () => void) {}
@@ -52,7 +52,7 @@ async function reader(page: number, total = 5, unread = false, previous?: Partia
     ...previous,
   } as CloudBook;
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  client.setQueryData(['comicManifest', book.bookKey, book.fileSha256], { pageCount: total });
+  client.setQueryData(['comicManifest', book.bookKey, book.fileSha256], { pageCount: total, unsupportedImages });
   const host = document.createElement('div');
   const root = createRoot(host);
   await act(async () => root.render(
@@ -77,6 +77,18 @@ async function reader(page: number, total = 5, unread = false, previous?: Partia
   };
   return { host, image, load, save, book, close };
 }
+
+it('discloses missing formats without renumbering pages or changing progress', async () => {
+  const { host, close, save } = await reader(2, 5, false, undefined, { avif: 2, jxl: 1 });
+  try {
+    expect(host.textContent).toContain('3 张图片未显示');
+    expect(host.textContent).toContain('AVIF × 2');
+    expect(host.textContent).toContain('JXL × 1');
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭图片格式提醒"]')!.click());
+    expect(host.textContent).not.toContain('张图片未显示');
+    expect(save).not.toHaveBeenCalled();
+  } finally { await close(); }
+});
 
 it('only the two displayed scans finish the final pair, not a loaded preload', async () => {
   const { host, image, load, save, book, close } = await reader(4);

@@ -91,7 +91,7 @@ async function readFile(file: Source, signal: AbortSignal, active: () => boolean
 }
 
 export type OpeningFont = { fontName: string; fontPath: string };
-export type BookFileResult = { file: Blob; font?: OpeningFont; expectedText?: string; error?: never } | { error: string; file?: never };
+export type BookFileResult = { file: Blob; font?: OpeningFont; expectedText?: string; pageAnchor?: boolean; error?: never } | { error: string; file?: never };
 
 function request(file: Source, active: () => boolean) {
   const controller = new AbortController();

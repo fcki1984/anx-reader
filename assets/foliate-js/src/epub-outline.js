@@ -1,3 +1,5 @@
+import { headingMatcher } from './heading-matcher.js'
+
 // Scan detached spine documents. Neither the live text nor its CFI paths
 // should change when a reader previews or applies an alternate outline.
 const headings = 'h1,h2,h3,h4,h5,h6,[role="heading"]'
@@ -62,6 +64,16 @@ export async function scanEpubOutline(view, rule = null) {
     const publisher = rule?.supplement ? await publisherAnchors(view) : null
     const pattern = rule && !publisher ? new RegExp(rule.pattern,
         (rule.caseSensitive ? '' : 'i') + (rule.multiLine ? 'm' : '')) : null
+    const matcher = pattern && globalThis.__anxHeadingWorker
+        ? headingMatcher(globalThis.__anxHeadingWorker, pattern) : null
+    try {
+        return await scanSections(view, rule, publisher, pattern, matcher)
+    } finally {
+        matcher?.close()
+    }
+}
+
+async function scanSections(view, rule, publisher, pattern, matcher) {
     const fractions = view.getSectionFractions()
     const sections = view.book.sections
     const rows = []
@@ -97,6 +109,10 @@ export async function scanEpubOutline(view, rule = null) {
             // the previous link, including before an existing subchapter.
             rows.push({ label, href, position, rank: depth, fraction })
         }
+        const getLabel = element => element.closest(skip) || element.querySelector(blocks)
+            ? null : headingLabel(element)
+        const labels = matcher ? Array.from(candidates, getLabel) : null
+        const matches = matcher ? await matcher.match(labels) : null
         for (const [j, element] of candidates.entries()) {
             if (performance.now() - lastYield > 24) {
                 await new Promise(resolve => setTimeout(resolve, 0))
@@ -109,9 +125,9 @@ export async function scanEpubOutline(view, rule = null) {
                     & Node.DOCUMENT_POSITION_FOLLOWING)) break
                 addLink(fraction)
             }
-            if (publisher && !inContents || element.closest(skip) || element.querySelector(blocks)) continue
-            const label = headingLabel(element)
-            if (!label || label.length > 200 || tocLabel.test(label.replace(/\s+/g, ''))) continue
+            if (publisher && !inContents) continue
+            const label = labels ? labels[j] : getLabel(element)
+            if (!label || tocLabel.test(label.replace(/\s+/g, ''))) continue
             if (lastLink) {
                 const duplicate = element.contains(lastLink.node) ||
                     label.replace(/\s/g, '') === lastLink.label?.replace(/\s/g, '')
@@ -119,7 +135,7 @@ export async function scanEpubOutline(view, rule = null) {
                 if (duplicate) continue
             }
             const rank = rankOf(label)
-            if (pattern && !pattern.test(label)) {
+            if (pattern && !(matches ? matches[j] : pattern.test(label))) {
                 // Keep the parents of a matching chapter or section. A mixed
                 // outline also accepts section labels absent from the TXT rule.
                 if (!rank || !(rule.id === 'default_chapter_rule'
@@ -168,40 +184,77 @@ export async function resolveTocLocation(view, href) {
     return view.getCFI(location.index, range)
 }
 
-// Both publisher fragments and user-defined CFIs can point into one XHTML.
-// Resolve them in the same detached document, never in the live reader.
-export async function readChapter(view, href, { nextHref, maxChars } = {}) {
-    if (!href) return ''
-    const start = await view.resolveNavigation(href)
-    const section = view.book.sections[start?.index]
-    if (!section?.createDocument) return ''
-    const doc = await section.createDocument()
-    if (!doc?.body) return ''
+// Anchors are DOM nodes (publisher fragments), ranges (CFIs) or zero
+// (start of the document). A missing fragment must not widen the excerpt.
+function setBoundary(range, doc, location, start) {
+    const point = location.anchor ? location.anchor(doc) : 0
+    const node = point === 0 ? doc.body : point?.startContainer ?? point
+    if (!node?.nodeType || !doc.body.contains(node)) return false
+    if (start) range.setStart(node, point.startOffset ?? 0)
+    else range.setEnd(node, point.startOffset ?? 0)
+    return true
+}
 
-    const range = doc.createRange()
-    range.selectNodeContents(doc.body)
-    const boundary = (location, atStart) => {
-        const point = location.anchor?.(doc)
-        if (point === 0 || !location.anchor) return atStart
-        const node = point?.startContainer ?? point
-        if (!node?.nodeType || !doc.body.contains(node)) return false
-        const offset = point.startOffset ?? 0
-        if (atStart) range.setStart(node, offset)
-        else range.setEnd(node, offset)
-        return true
+// Read detached documents in spine order without loading or moving the view.
+// With no outline, an explicit null ends at the book and an omitted boundary ends at the file.
+export async function readChapter(view, href, { nextHref, maxChars, chapterHrefs } = {}) {
+    const start = typeof href === 'number' ? { index: href } : href && await view.resolveNavigation(href)
+    const { sections } = view.book
+    if (!sections[start?.index]) return ''
+    const end = nextHref && await view.resolveNavigation(nextHref)
+    if (nextHref && (!sections[end?.index] || end.index < start.index)) return ''
+    const boundaries = new Map()
+    // Automatic context follows the next distinct text location, even when
+    // the publisher lists a volume and its opening chapter in a different
+    // order. A non-linear note is always a standalone document.
+    const standalone = sections[start.index].linear === 'no'
+    let last = standalone ? start.index
+        : chapterHrefs || nextHref === null ? sections.length - 1 : end?.index ?? start.index
+    for (const link of chapterHrefs ?? []) {
+        if (link === href) continue
+        const target = await view.resolveNavigation(link)
+        if (!sections[target?.index] || target.index < start.index || target.index > last) continue
+        if (!standalone && sections[target.index].linear === 'no') continue
+        if (target.index > start.index) last = target.index
+        if (!boundaries.has(target.index)) boundaries.set(target.index, [])
+        boundaries.get(target.index).push(target)
     }
-    if (!boundary(start, true)) return ''
-    if (nextHref) {
-        const end = await view.resolveNavigation(nextHref)
-        if (end?.index === start.index && !boundary(end, false)) return ''
+    const parts = []
+    let length = 0
+    for (let index = start.index; index <= last; index++) {
+        const section = sections[index]
+        if (index !== start.index && section.linear === 'no') continue
+        const doc = await section.createDocument?.()
+        if (!doc?.body) return ''
+        const range = doc.createRange()
+        range.selectNodeContents(doc.body)
+        if (index === start.index && !setBoundary(range, doc, start, true)) return ''
+        if (index === end?.index && !setBoundary(range, doc, end, false)) return ''
+        let complete = false
+        for (const boundary of boundaries.get(index) ?? []) {
+            const candidate = range.cloneRange()
+            if (!setBoundary(candidate, doc, boundary, false)) return ''
+            // Different fragments can point to nested nodes at the same
+            // chapter start. Do not stop on an alias or on an earlier link.
+            if (candidate.compareBoundaryPoints(Range.END_TO_END, range) > 0) continue
+            if (index === start.index && (candidate.collapsed || !candidate.toString().trim())) continue
+            range.setEnd(candidate.endContainer, candidate.endOffset)
+            complete = true
+        }
+        const fragment = range.cloneContents()
+        for (const hidden of fragment.querySelectorAll('script,style,[hidden],[aria-hidden="true"]'))
+            hidden.remove()
+        for (const block of fragment.querySelectorAll(blocks + ',br'))
+            block.after('\n')
+        const text = fragment.textContent.replace(/\n\s*\n/g, '\n').trim()
+        if (!text && complete) break
+        if (!text) continue
+        length += text.length + (parts.length ? 1 : 0)
+        parts.push(text)
+        if (complete || maxChars > 0 && length >= maxChars) break
     }
-    const fragment = range.cloneContents()
-    for (const hidden of fragment.querySelectorAll('script,style,[hidden],[aria-hidden="true"]'))
-        hidden.remove()
-    for (const block of fragment.querySelectorAll(blocks + ',br'))
-        block.after('\n')
-    const text = fragment.textContent.replace(/\n\s*\n/g, '\n').trim()
+    const text = parts.join('\n')
     if (!(maxChars > 0) || text.length <= maxChars) return text
-    const end = /[\uD800-\uDBFF]/.test(text[maxChars - 1]) ? maxChars - 1 : maxChars
-    return text.slice(0, end)
+    const limit = /[\uD800-\uDBFF]/.test(text[maxChars - 1]) ? maxChars - 1 : maxChars
+    return text.slice(0, limit)
 }

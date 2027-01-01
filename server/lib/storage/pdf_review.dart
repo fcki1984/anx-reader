@@ -19,8 +19,7 @@ class PdfReview {
       PdfCorrections.bookId(cloud.getBook(key)?.record.fileMd5 ?? '');
 
   static int number(Object? value) {
-    if (value is! int || value < 1 || value > 999999)
-      throw const FormatException();
+    if (value is! int || value < 1) throw const FormatException();
     return value;
   }
 
@@ -144,22 +143,20 @@ class PdfReview {
   }
 
   static String _string(Object? value) {
-    if (value is! String || value.length > (1 << 20) || value.contains('\r')) {
+    if (value is! String || value.contains('\r')) {
       throw const FormatException();
     }
     return value;
   }
 
-  Map<String, dynamic> _input(int page, Map body, {bool useStored = false}) {
+  Map<String, dynamic> _input(int page, Map body) {
     final source = _string(body['source']);
     final origin = _source(page, source);
-    // Whole-book proofing sends a page revision, never round-trips the
-    // machine text and all of its character boxes through the browser.
-    final base = _string(
-        useStored && origin != null && !body.containsKey('base')
-            ? _text(origin)
-            : body['base']);
-    if (origin != null && _text(origin) != base) throw const OcrChanged();
+    // The verified revision already identifies the exact base for OCR and
+    // saved corrections. A draft need only transmit its edited text.
+    final stored = origin == null ? null : _text(origin);
+    final base = _string(body.containsKey('base') ? body['base'] : stored);
+    if (stored != null && stored != base) throw const OcrChanged();
     final boxes = body['boxes'];
     if (boxes != null &&
         (origin != null ||
@@ -175,7 +172,7 @@ class PdfReview {
   }
 
   Map<String, dynamic> begin(int page, Map body) {
-    final input = _input(page, body, useStored: true);
+    final input = _input(page, body);
     final source = body['source'] as String;
     final old = _check(page, body['revision']);
     final single = body['single'] == true;
@@ -186,12 +183,18 @@ class PdfReview {
             (source.startsWith('edit:') ||
                 (old?['source'] == source && old?['status'] != 'draft'))))
       throw const OcrChanged();
-    final lines = (input['base'] as String).split('\n');
-    if (!lines.any((v) => v.trim().isNotEmpty) ||
-        lines.length > 2000 ||
-        lines.any((v) => v.length > 8192)) throw const FormatException();
+    if ((input['base'] as String).trim().isEmpty) throw const FormatException();
     // A crash between dispatch and the response leaves a paid attempt visible.
     // Only a new, explicit single-page confirmation can repeat that attempt.
+    // Retrying a reviewed page must not erase a human's earlier decisions
+    // when the provider fails, the connection is lost or the server restarts.
+    if (old != null &&
+        old['source'] == source &&
+        old['base'] == input['base'] &&
+        old['changes'] != null) {
+      input['changes'] = old['changes'];
+      if (old['text'] != null) input['text'] = old['text'];
+    }
     return _put(page, source, 'checking', input);
   }
 
@@ -205,7 +208,14 @@ class PdfReview {
       int page, Map claim, List<Map<String, dynamic>>? changes) {
     if (changes == null) {
       _check(page, claim['revision']);
-      return _put(page, claim['source'] as String, 'failed', {});
+      return _put(page, claim['source'] as String, 'failed', {
+        if (claim['changes'] != null) ...{
+          'base': claim['base'],
+          'changes': claim['changes'],
+          if (claim['boxes'] != null) 'boxes': claim['boxes'],
+          if (claim['text'] != null) 'text': claim['text'],
+        },
+      });
     }
     confirm(page, claim);
     if (changes.isEmpty)

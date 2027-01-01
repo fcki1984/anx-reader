@@ -418,7 +418,7 @@ try {
       check(r.shadowRoot.querySelector('#top').classList.contains('spread'), 'missing landscape spread')
       await r.goTo({index: 0})
       await r.next()
-      check(r.page === 2 && win.ttsHere(), 'spread narration')
+      check(r.page === 2 && await win.ttsHere(), 'spread narration')
       win.ttsStop()
       win.changeStyle({ writingMode: 'vertical-rl', maxColumnCount: 1 })
       await wait(150)

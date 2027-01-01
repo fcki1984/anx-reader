@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { PasswordResponses, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { CloudBook } from '../api/types';
 import type { NoteReference } from './noteReference';
-import { decodePdfRegionAnchor, extractPdfPageNumber } from './locators';
+import { decodePdfRegionAnchor, extractPdfPageNumber, pdfSourcePage } from './locators';
 import { openPdfFile, PdfPageCanvas } from './PdfReaderView';
+
+export type PdfPreviewFocus = NonNullable<ComponentProps<typeof PdfPageCanvas>['focusedMatch']>;
 
 // Render only the cited PDF and its neighbours. Never mount a second reader,
 // start a reading clock, or route a preview through the main progress queue.
 export default function PdfReferencePreview({
   book,
   passage,
+  focus,
   onPage,
 }: {
   book: CloudBook;
   passage: NoteReference;
+  focus?: PdfPreviewFocus;
   onPage?: (page: number) => void;
 }) {
   const cited = extractPdfPageNumber(passage.cfi)!;
@@ -46,7 +50,7 @@ export default function PdfReferencePreview({
     void task.promise
       .then((pdf) => {
         if (!live) return;
-        if (cited > pdf.numPages || extractPdfPageNumber(passage.cfi, pdf.numPages) !== cited)
+        if (!pdfSourcePage(passage.cfi, pdf.numPages))
           setError('原页超出文档范围，请核对版本。');
         else setDoc(pdf);
       })
@@ -60,6 +64,7 @@ export default function PdfReferencePreview({
   }, [book, passage.cfi, cited]);
 
   useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollLeft = 0;
     if (doc) onPage?.(page);
   }, [doc, page, onPage]);
 
@@ -132,7 +137,8 @@ export default function PdfReferencePreview({
                 pageTextNotes={[]}
                 preview={passage}
                 highlightedCfi={passage.cfi}
-                searchHighlightQuery=""
+                searchHighlightQuery={focus?.page === page ? focus.text : ''}
+                focusedMatch={focus?.page === page ? focus : undefined}
                 speech={null}
                 onTextSelected={() => {}}
                 onRegionDrawn={() => {}}

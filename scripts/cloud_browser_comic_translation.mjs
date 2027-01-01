@@ -67,6 +67,8 @@ const bubbles = [
   { text: '位置重复时不覆盖原有译文。', box: [0.08, 0.055, 0.445, 0.243] },
 ];
 const calls = [];
+let profiles = 0;
+let version = 'v1';
 const errors = [];
 let browser;
 try {
@@ -101,12 +103,31 @@ try {
     if (p === '/api/web/state') return state(route);
     if (p === '/api/books/comic') return reply(book);
     if (p === '/api/books/comic/preferences') return reply({ verified: true, values: {} });
-    if (p === '/api/comics/comic/manifest') return reply({ pageCount: 1 });
-    if (p === '/api/comics/comic/page/0') return route.fulfill({ contentType: 'image/svg+xml', body: svg });
-    if (p === '/api/comics/translation') return reply({ label: '合成视觉模型', scope: 'test' });
+    if (p === '/api/comics/comic/manifest') return reply({ pageCount: 1, etag: `"cbz-manifest-${version}"` });
+    if (p === '/api/comics/comic/page/0') {
+      if (version === 'long') {
+        return route.fulfill({
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="10000">' +
+            '<rect width="512" height="10000" fill="#cee4e6"/>' +
+            '<rect x="20" y="9900" width="200" height="99" fill="#2c5a66"/></svg>',
+        });
+      }
+      const size = url.searchParams.get('variant') === 'original' ? 4 : 0.5;
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: svg.replace('width="800" height="1000"',
+          `width="${size * 800}" height="${size * 1000}" viewBox="0 0 800 1000"`),
+      });
+    }
+    if (p === '/api/comics/translation') {
+      profiles++;
+      return reply({ label: '合成视觉模型', scope: 'test' });
+    }
     if (p === '/api/comics/comic/translate/0') {
       calls.push(request.postDataJSON());
-      if (calls.length === 1) return reply({ bubbles });
+      if (version === 'long') return reply({ bubbles: [] });
+      if (calls.length === 1) return reply({ bubbles, skipped: 2 });
       // A crop starting away from the top and left of the original scan.
       const relative = (box) => box.map((n, i) => (n - (i % 2 ? 0.1 : 0.5)) * 2);
       return reply({
@@ -166,7 +187,20 @@ try {
     });
   };
   await page.goto(origin + '/read/comic');
-  await page.getByTitle('漫画翻译').click();
+  await page.getByTitle('高清原图').click();
+  const original = page.locator('[data-comic-original]');
+  await page.getByText('原图 3200 × 4000 像素', { exact: true }).waitFor();
+  const originalUrl = new URL(await original.locator('img').getAttribute('src'), origin);
+  assert.equal(originalUrl.searchParams.get('variant'), 'original');
+  assert.equal(originalUrl.searchParams.get('v'), 'v1');
+  await button('原始尺寸').click();
+  assert.equal((await original.boundingBox()).width, 3200);
+  assert.equal((await original.boundingBox()).height, 4000);
+  if (out) await page.screenshot({ path: resolve(out, '00-original.png') });
+  assert.equal(profiles, 0);
+  await button('适页').click();
+  await button('翻译这张图').click();
+  await page.getByText(/3200 × 4000.*1788 × 2236/).waitFor();
   await preview.waitFor();
   const src = await preview.locator('img').getAttribute('src');
   assert.equal(calls.length, 0);
@@ -178,7 +212,14 @@ try {
     bubbles.map((b) => b.text),
   );
   await check('01-full');
-  assert.deepEqual(calls[0].box, [0, 0, 800, 1000]);
+  await page.getByText(/另有 2 项缺少有效译文/).waitFor();
+  assert.deepEqual(await transcript.locator('li div').allTextContents(), [
+    '1 · 图中已显示', '2 · 图中已显示', '3 · 图中已显示',
+    '4 · 空间不足，仅在这里显示', '5 · 位置不明，仅在这里显示', '6 · 位置重叠，仅在这里显示',
+  ]);
+  assert.deepEqual(calls[0].box, [0, 0, 3200, 4000]);
+  assert.deepEqual(calls[0].size, [3200, 4000]);
+  assert.equal(calls[0].sha, 'v1');
   await page.setViewportSize({ width: 390, height: 844 });
   await check('02-narrow');
   await button('查看原图').click();
@@ -192,7 +233,17 @@ try {
   await button('适页').click();
   await button('重新选择范围').click();
   await button('手动框选').click();
+  assert(await button('确认发送选区并翻译').isDisabled());
+  await button('移动原图').click();
+  await button('继续框选').click();
   const rect = await preview.boundingBox();
+  await page.mouse.move(rect.x + 10, rect.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + 100, rect.y + 100);
+  await page.mouse.up();
+  await button('清除选区').click();
+  assert(await button('确认发送选区并翻译').isDisabled());
+  assert.equal(calls.length, 1);
   await page.mouse.move(rect.x + rect.width - 0.5, rect.y + rect.height * 0.6);
   await page.mouse.down();
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height * 0.1, { steps: 10 });
@@ -200,11 +251,39 @@ try {
   await button('确认发送选区并翻译').click();
   await transcript.waitFor();
   assert.equal(calls.length, 2);
-  assert(calls[1].box.every((v, i) => Math.abs(v - [400, 100, 800, 600][i]) <= 2));
+  assert(calls[1].box.every((v, i) => Math.abs(v - [1600, 400, 3200, 2400][i]) <= 8));
   await check('04-crop', [bubbles[1]]);
+  version = book.fileSha256 = 'long';
+  await page.reload();
+  await page.getByTitle('漫画翻译').click();
+  await page.getByText(/512 × 10000.*419 × 8192/).waitFor();
+  assert((await preview.boundingBox()).height > 10000, 'tall original should fit the preview width');
+  await button('原始尺寸').click();
+  await button('手动框选').click();
+  await button('移动原图').click();
+  await preview.evaluate((node) => { node.parentElement.scrollTop = node.parentElement.scrollHeight; });
+  await button('继续框选').click();
+  const long = await preview.boundingBox();
+  assert.equal(long.height, 10000);
+  await page.mouse.move(long.x + 20, long.y + 9900);
+  await page.mouse.down();
+  await page.mouse.move(long.x + 220, long.y + 9999);
+  await page.mouse.up();
+  await page.getByText(/200 × 99.*原尺寸发送/).waitFor();
+  if (out) await page.screenshot({ path: resolve(out, '05-tail.png') });
+  assert.equal(calls.length, 2);
+  await button('确认发送选区并翻译').click();
+  await page.getByText('未识别到文字，可尝试框选气泡。').waitFor();
+  assert.deepEqual(calls[2].box, [20, 9900, 220, 9999]);
+  assert.equal(calls[2].sha, 'long');
+  version = 'different';
+  await page.reload();
+  await page.getByText('漫画已更换，请重新打开。').waitFor();
+  assert.equal(await page.getByTitle('漫画翻译').count(), 0);
+  assert.equal(calls.length, 3);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS transparent labels, source clearance, complete transcript, resize, original and selected region',
+    'PASS transparent labels, source clearance, complete transcript, resize, 1:1 original, selected region, clear, tall scan tail and version mismatch',
   );
 } finally {
   await browser?.close();

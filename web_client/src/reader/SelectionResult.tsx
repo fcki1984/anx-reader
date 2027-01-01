@@ -12,12 +12,12 @@ import { onReaderStateChange } from './readerState';
 import { api } from '../api/client';
 import { ReadingMarkdown } from '../components/ReadingMarkdown';
 import { TranslationLanguages } from '../components/TranslationLanguages';
-import { explainText } from './explainText';
+import { explainText, type SelectionContext } from './explainText';
 import { displayEdits } from './displayRules';
 import type { DisplayRule } from './replaceNodes';
 import type { ReadingDataItem } from '../api/types';
 import type { AutomaticTranslation } from './useAutomaticSelection';
-import { translateSelection, translationLabel, type TranslationTarget } from './translationPreferences';
+import { translateSelection, translationLabel, type PartialTranslation, type TranslationTarget } from './translationPreferences';
 
 type Languages = Pick<TranslationTarget, 'sourceLang' | 'targetLang'>;
 type Part = '原文' | '译文';
@@ -80,7 +80,7 @@ function useSelectionAudio(bookKey: string, source: string) {
       if (host) await host.open();
       for (const segment of speechSegments(text, options)) {
         signal.throwIfAborted();
-        await speakLine(segment, { signal, options, playback, host, language, warn });
+        await speakLine(segment, { signal, options, playback, host, language, warn, selection: true });
       }
     } catch (error) {
       if (!signal.aborted) warn(error instanceof Error ? error.message : '试听失败，请检查朗读设置。');
@@ -121,7 +121,7 @@ export function SelectionResult({
 }: {
   bookKey: string;
   source: string;
-  context?: string;
+  context?: SelectionContext;
   explain: boolean;
   onClose: () => void;
   rules?: () => Promise<ReadingDataItem<DisplayRule>[]>;
@@ -129,10 +129,13 @@ export function SelectionResult({
   automatic?: AutomaticTranslation;
 }) {
   const [value, setValue] = useState('');
+  const [ruleIssue, setRuleIssue] = useState<{ message: string; retry: () => void }>();
   const [error, setError] = useState('');
   const [target, setTarget] = useState<TranslationTarget>();
   const [languages, setLanguages] = useState<Languages>();
-  const [retry, setRetry] = useState<{ languages?: Languages; destination?: string }>();
+  const [retry, setRetry] = useState<{ languages?: Languages; destination?: string; resume?: PartialTranslation }>();
+  const [partial, setPartial] = useState<PartialTranslation & { displayed: string[] }>();
+  const [retrying, setRetrying] = useState(false);
   const audio = useSelectionAudio(bookKey, source);
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
@@ -141,17 +144,23 @@ export function SelectionResult({
     setError('');
     setTarget(undefined);
     setLanguages(undefined);
+    setPartial(undefined);
+    setRetry(undefined);
+    setRetrying(false);
   }, [source, bookKey, context, explain]);
   useEffect(() => {
     let active = true;
+    setRuleIssue(undefined);
     // StrictMode's discarded mount must never send a second request.
     async function run() {
       if (!active) return;
       try {
-        let text = explain
+        let missing: PartialTranslation | undefined;
+        const text = explain
           ? await explainText(source, bookKey, context)
           : await translateSelection(source, bookKey, () => active, {
               ...(retry ?? automatic),
+              onPartial: (result) => { missing = result; },
               onTarget: (profile) => {
                 if (!active) return;
                 setTarget(profile);
@@ -159,19 +168,36 @@ export function SelectionResult({
               },
             });
         if (!active) return;
-        if (!explain) {
-          const edits = rulesRef.current
-            ? await rulesRef.current()
-            : await api.listReadingData<DisplayRule>('replacements').then((r) => r.items).catch(() => []);
+        const render = async (again: boolean) => {
           if (!active) return;
-          text = (await displayEdits([text], edits, bookKey, true))[0]?.[1] ?? text;
-        }
-        if (active) {
-          if (text.trim()) setValue(text);
-          else setError('没有返回内容。');
-        }
+          const lines = missing ? missing.parts.map(part => part.translation) : [text];
+          if (!explain) {
+            setRuleIssue(undefined);
+            const report = (message: string) => {
+              if (active) setRuleIssue({ message, retry: () => void render(true) });
+            };
+            try {
+              const edits = rulesRef.current
+                ? await rulesRef.current()
+                : (await api.listReadingData<DisplayRule>('replacements')).items;
+              if (!active) return;
+              for (const [i, line] of await displayEdits(lines, edits, bookKey, true, report, again)) {
+                if (lines[i]) lines[i] = line;
+              }
+            } catch {
+              report('未能读取替换规则，已保留原译文。');
+            }
+          }
+          if (!active) return;
+          setPartial(missing && { ...missing, displayed: lines });
+          setValue(missing ? '' : lines[0]);
+          setError(missing || lines[0].trim() ? '' : '没有返回内容。');
+        };
+        await render(false);
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : '服务暂时不可用。');
+      } finally {
+        if (active) setRetrying(false);
       }
     }
     queueMicrotask(() => void run());
@@ -203,6 +229,8 @@ export function SelectionResult({
             audio.reset();
             setValue('');
             setError('');
+            setPartial(undefined);
+            setRetrying(false);
             setRetry({ languages, destination: target?.destination });
           }}>重新翻译</button>
         </div>
@@ -210,12 +238,40 @@ export function SelectionResult({
       <blockquote className="max-h-24 overflow-auto whitespace-pre-wrap border-l-2 border-[var(--anx-primary)] pl-3 text-sm leading-relaxed">
         {source}
       </blockquote>
-      {!explain && audio.tools('原文', source, languages?.sourceLang ?? 'auto', allowCopy)}
-      {error ? <div role="alert" className="text-sm">{error}</div> : (
+      {!explain && audio.tools('原文', source, target?.sourceLang ?? 'auto', allowCopy)}
+      {error && <div role="alert" className="text-sm">{error}</div>}
+      {partial && target && (
+        <div>
+          <div role="status" className="text-sm">
+            {retrying ? '正在重试缺失的译文…' :
+              `共 ${partial.parts.length} 段，${partial.parts.filter(p => !p.translation).length} 段未译。已保留其余译文。`}
+          </div>
+          <button type="button" className="min-h-10 rounded-xl border px-2 text-sm" disabled={retrying}
+            onClick={() => {
+              audio.reset();
+              setError('');
+              setRetrying(true);
+              setRetry({ languages: { sourceLang: target.sourceLang, targetLang: target.targetLang },
+                destination: target.destination, resume: partial });
+            }}>仅重试未译段落</button>
+          <ol className="space-y-2 whitespace-pre-wrap">
+            {partial.parts.map(({ source: original, translation }, i) => (
+              <li key={i} className="select-text">
+                <span className="block text-xs opacity-70">第 {i + 1} 段 · {translation ? '译文' : '未译，以下为原文'}</span>
+                {translation ? partial.displayed[i] : original}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {!error && !partial && (
         <div role="status" className="select-text whitespace-pre-wrap">
           {explain ? <ReadingMarkdown text={value || '正在解释…'} /> : value || '正在翻译…'}
         </div>
       )}
+      {ruleIssue && <p role="alert" className="text-sm">{ruleIssue.message}
+        <button type="button" className="px-2 py-2" onClick={ruleIssue.retry}>重试替换</button>
+      </p>}
       {!explain && value && audio.tools('译文', value, target?.targetLang ?? '', allowCopy)}
       {audio.notice && <p role="status" className="text-xs">{audio.notice}</p>}
     </section>

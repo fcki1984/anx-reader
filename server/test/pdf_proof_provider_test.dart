@@ -67,6 +67,26 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('preserves long lines and every detected line of a dense page',
+      () async {
+    final engine = PdfOcrEngine.read(app.servicesConfig, 'vision')!;
+    final png = Uint8List.fromList([1]);
+    final longLine = 'x' * 8193;
+    response = jsonEncode({'text': longLine});
+    expect((await engine.recognize(png, proofread: longLine)).single.text,
+        longLine);
+    response = jsonEncode([
+      for (var i = 0; i < 2003; i++)
+        {
+          'text': '$i' + 'x' * 250,
+          'box': [0, 0, 999, 999]
+        }
+    ]);
+    final rows = await engine.recognize(png);
+    expect(rows.length, 2003);
+    expect(rows.last.text, startsWith('2002'));
+  });
+
   test('returns only exact, ordered, confidently located line changes',
       () async {
     final engine = PdfOcrEngine.read(app.servicesConfig, 'vision')!;
@@ -116,6 +136,7 @@ void main() {
     };
     for (final bad in [
       {...valid, 'lineCount': 2},
+      {...valid, 'lineCount': 3.0},
       {
         ...valid,
         'changes': [

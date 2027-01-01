@@ -74,7 +74,7 @@ it('tracks failed PDF pages, retries only outstanding pages and keeps original h
   expect(state.hits.map((hit) => hit.pageNumber)).toEqual([1, 1, 3, 3, 4, 4, 5, 5]);
 });
 
-it('distinguishes an unread page from no match, caps at 200 and ignores cancelled reads', async () => {
+it('distinguishes an unread page from no match, scans past 200 hits and ignores cancelled reads', async () => {
   let state = emptySearch;
   const report = (next: typeof state) => {
     state = next;
@@ -84,13 +84,15 @@ it('distinguishes an unread page from no match, caps at 200 and ignores cancelle
     5,
     async (n) => {
       if (n === 1) throw Error();
-      return n === 2 ? 'x'.repeat(250) : '';
+      return n === 2 ? 'x'.repeat(250) : n === 5 ? '尾页 X' : '';
     },
     () => true,
     report,
   );
-  expect(state.hits).toHaveLength(200);
-  expect(state.attempted).toBe(2);
+  expect(state.hits).toHaveLength(251);
+  expect(state.hits[249]).toMatchObject({ pageNumber: 2, matchIndex: 249 });
+  expect(state.hits.at(-1)).toMatchObject({ pageNumber: 5, matchIndex: 3 });
+  expect(state.attempted).toBe(5);
   expect(state.failed).toEqual([1]);
   await scanPdf(
     'X',
@@ -100,7 +102,7 @@ it('distinguishes an unread page from no match, caps at 200 and ignores cancelle
     report,
     state,
   );
-  expect(state.hits).toHaveLength(200);
+  expect(state.hits).toHaveLength(252);
   expect(state.hits[0].pageNumber).toBe(1);
   expect(state.failed).toEqual([]);
   let active = true;
@@ -114,7 +116,7 @@ it('distinguishes an unread page from no match, caps at 200 and ignores cancelle
     () => active,
     report,
   );
-  expect(state.hits).toHaveLength(200);
+  expect(state.hits).toHaveLength(252);
   await scanPdf(
     'X',
     1,

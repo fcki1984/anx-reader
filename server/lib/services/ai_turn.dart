@@ -105,12 +105,14 @@ class AiTurn {
   /// the position of a failed implicit chapter read from its sealed scope.
   /// replayQueries checks the entire scope again after live grant checks.
   String? retryChapterCfi(String bookKey, String? fileSha256) {
-    if (bookKey.isEmpty || fileSha256 == null || fileSha256.isEmpty) return null;
+    if (bookKey.isEmpty || fileSha256 == null || fileSha256.isEmpty)
+      return null;
     for (final query in _replay ?? const <Document>[]) {
       final args = query['args'] as Document;
       if (query['name'] != 'read_chapter' ||
           args['href'] != null ||
-          args['page'] != null) continue;
+          args['page'] != null ||
+          args['chapterId'] != null) continue;
       final scope = jsonDecode(query['scope']);
       if (scope is! List ||
           scope.length != 3 ||

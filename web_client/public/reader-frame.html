@@ -93,36 +93,83 @@
       const pendingHostCalls = new Map();
       let hostCallSeq = 0;
       document.querySelector('#close-note').onclick = () => window.closeFootNote?.();
+      window.__anxHeadingWorker = '/foliate-js/src/heading-worker.js';
       const cfiTools = import('/foliate-js/src/epubcfi.js');
       let chapters = [];
+      let auxiliary = new Map();
       let compare, collapse;
       window.__anxChapters = async (rows) => {
         ({ compare, collapse } = await cfiTools);
         for (let i=1;i<rows.length;i++)
           if (compare(rows[i-1].position||rows[i-1].href,rows[i].position||rows[i].href)>0)
             throw Error('目录顺序与正文位置不一致。');
-        chapters = rows;
-        return chapterAt(window.reader?.view?.lastLocation?.cfi);
+        const view = window.reader.view;
+        const linear = [], notes = new Map();
+        for (const row of rows) {
+          const index = view.resolveCFI(row.position || row.href).index;
+          if (!view.book.sections[index]) throw Error('目录位置不在这本书内。');
+          if (view.book.sections[index].linear === 'no') {
+            if (!notes.has(index)) notes.set(index, []);
+            notes.get(index).push(row);
+          } else linear.push(row);
+        }
+        chapters = linear;
+        auxiliary = notes;
+        return chapterAt(view.lastLocation?.cfi);
       };
       function chapterAt(cfi) {
-        if (!chapters.length || !cfi) return null;
-        let lo=0, hi=chapters.length;
-        const point=collapse(cfi);
+        const view = window.reader?.view;
+        if (!view || !cfi) return null;
+        const index = view.resolveNavigation(cfi)?.index;
+        if (!view.book.sections[index]) return null;
+        const standalone = view.book.sections[index]?.linear === 'no';
+        const rows = standalone ? auxiliary.get(index) ?? [] : chapters;
+        if (!chapters.length && !auxiliary.size) {
+          // A whole page can straddle chapter boundaries. Resolve the start
+          // of the displayed range, as the persisted CFI and tools do.
+          const range = view.lastLocation?.range?.cloneRange();
+          if (!range) return null;
+          range.collapse(true);
+          const item = view.getProgressOf(index, range).tocItem;
+          const source = item?.href && view.resolveNavigation(item.href)?.index;
+          if (item && (!standalone || source === index)) {
+            return {chapterHref:item.href,chapterTitle:item.label};
+          }
+          if (!standalone && !view.lastLocation?.tocItem) return null;
+        }
+        let lo=0, hi=rows.length;
+        const point=rows.length && collapse(cfi);
         while(lo<hi){
-          const mid=(lo+hi)>>1, row=chapters[mid];
+          const mid=(lo+hi)>>1, row=rows[mid];
           if (compare(row.position||row.href,point)<=0) lo=mid+1;
           else hi=mid;
         }
-        const row=chapters[Math.max(0,lo-1)];
+        if (!lo) return {chapterHref:'',chapterTitle:standalone ? '独立附页' : '首章之前'};
+        const row=rows[lo-1];
         return {chapterHref:row.href,chapterTitle:row.label};
       }
+      // A preface and an unlisted non-linear document do not belong to an
+      // adjacent chapter. Only read their own file up to its first heading.
+      window.__anxLocalChapter = async (cfi, maxChars) => {
+        const view = window.reader.view;
+        const { index } = view.resolveCFI(cfi);
+        if (!view.book.sections[index]) return '';
+        const find = async rows => {
+          for (const row of rows ?? []) {
+            const href = row.position || row.href;
+            if (href && (await view.resolveNavigation(href))?.index === index) return href;
+            const child = row.subitems && await find(row.subitems);
+            if (child) return child;
+          }
+        };
+        const items = chapters.length || auxiliary.size
+          ? auxiliary.get(index) ?? chapters : view.book.toc;
+        const nextHref = await find(items);
+        return window.getChapterContentByHref(index, {nextHref, maxChars});
+      };
       window.__anxBookmark = async (positions) => {
-        const location=window.reader?.view?.lastLocation?.cfi;
-        if(!location)return '';
-        const {collapse,compare}=await cfiTools;
-        const start=collapse(location),end=collapse(location,true);
-        return positions.find(cfi=>{
-          try {const pos=collapse(cfi);return compare(start,pos)===0 || (compare(start,pos)<0&&compare(pos,end)<0)} catch {return false}
+        return positions.find(cfi => {
+          try { return window.reader?.bookmarkHere(cfi); } catch { return false; }
         }) || '';
       };
 
@@ -152,18 +199,10 @@
           const safeData = cloneSafe(data);
           if (AWAITED_HANDLERS.has(name)) {
             const reqId = ++hostCallSeq;
-            const timeoutMs = name === 'replaceChapterText' ? 4000 : 35000;
             return new Promise((resolve) => {
-              // The parent cancels the file transfer on navigation. Slow
-              // downloads remain retryable without a time-based failure.
-              const timer = name === 'openBookFile' ? undefined : setTimeout(() => {
-                pendingHostCalls.delete(reqId);
-                resolve(null);
-              }, timeoutMs);
-              pendingHostCalls.set(reqId, (result) => {
-                clearTimeout(timer);
-                resolve(result);
-              });
+              // The parent watches each rule and provider request separately.
+              // A single frame deadline would discard successful earlier work.
+              pendingHostCalls.set(reqId, resolve);
               window.parent.postMessage(
                 { __anxFoliate: true, frameToken, type: 'hostCall', reqId, name, data: safeData },
                 window.location.origin,
@@ -194,8 +233,17 @@
         const page = view.renderer.getContents().find(item => item.index === index);
         if (page && anchor) return view.renderer.scrollToAnchor(anchor(page.doc));
       };
-      window.__anxSetTranslationMode = (mode, resetCache, options) =>
-        window.reader?.view?.setTranslationMode?.(mode, resetCache, options);
+      window.__anxSetTranslationMode = (mode, resetCache, options) => {
+        const view = window.reader?.view;
+        const previous = view?.getTranslationMode?.();
+        if ((mode !== previous || resetCache) && (mode === 'translation-only' || previous === 'translation-only')) {
+          // A change of spoken language invalidates the paused sentence and
+          // its prefetch. Never auto-play the new content after a mode switch.
+          window.ttsStop?.();
+          origCallHandler('onTtsNavigate');
+        }
+        return view?.setTranslationMode?.(mode, resetCache, { ...options, inlineStatus: true });
+      };
       // A browser "select entire element" range can serialize both CFI
       // endpoints to the same <p>. Recover only in that exact element, and
       // only with a unique, verbatim match. Preserve older thread identities.
@@ -274,7 +322,7 @@
             } else if (typeof fn === 'function') result = await fn(...(msg.args || []));
             // Narration moves by sentence with scrollToAnchor. Prefetching a
             // list of sentences or inspecting an existing highlight is passive.
-            if (result && ['ttsNext', 'ttsPrev', 'ttsFromCfi', 'ttsNextSection', 'ttsPrevSection'].includes(msg.method))
+            if (result && narration)
               reportProgress(window.reader.view.tts?.currentDetail()?.cfi);
             window.parent.postMessage(
               { __anxFoliate: true, frameToken, type: 'reply', id: msg.id, ok: true, result: cloneSafe(result) },
@@ -540,6 +588,13 @@
         }
         origCallHandler('onReaderPointer', point);
       }
+      // Wheel events do not move focus. A click inside the nested chapter
+      // frame can also leave the host pointing at the opposite reader.
+      function focusReadingPane() {
+        const frame = window.frameElement;
+        if (frame?.hasAttribute('data-parallel') && frame.ownerDocument.activeElement !== frame)
+          frame.focus({ preventScroll: true });
+      }
       function watchPointer(doc) {
         if (!window.frameElement?.hasAttribute('data-epub-controls')) return;
         doc.addEventListener('pointermove', e => {
@@ -560,6 +615,7 @@
           }
           readerPress = e.isPrimary && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey &&
             !e.target?.closest?.(interactive) ? readerPoint(doc, e) : null;
+          if (readerPress && !readerPress.touch) focusReadingPane();
           // WebKit can omit click entirely on the bare HTML padding. Only
           // fall back there, never on a link, image or selectable body text.
           marginTap = readerPress?.touch && e.target === doc.documentElement
@@ -585,14 +641,15 @@
         doc.addEventListener('pointercancel', () => { marginTap = readerPress = null; }, true);
         doc.addEventListener('wheel', e => {
           const view = window.reader.view;
-          if (view.renderer.scrolled || view.renderer.flow === 'scrolled' || window.isFootNoteOpen?.() ||
-              e.defaultPrevented || e.buttons || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+          if (window.isFootNoteOpen?.() || e.defaultPrevented || e.buttons || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
               !e.deltaY || Math.abs(e.deltaY) <= Math.abs(e.deltaX) ||
               e.target?.closest?.(interactive) || doc.getSelection()?.isCollapsed === false) return;
           for (let node = e.target; node && node !== doc.body; node = node.parentElement) {
             if (node.scrollHeight > node.clientHeight &&
                 /auto|scroll/.test(doc.defaultView.getComputedStyle(node).overflowY)) return;
           }
+          focusReadingPane();
+          if (view.renderer.scrolled || view.renderer.flow === 'scrolled') return;
           e.preventDefault();
           origCallHandler('onReaderWheel', { deltaY: e.deltaY, deltaMode: e.deltaMode });
         }, { passive: false, capture: true });
@@ -722,7 +779,7 @@
           watchNavigation();
           frameLoaded = true;
         }
-        if (name === 'onRelocated' && chapters.length) {
+        if (name === 'onRelocated') {
           const chapter=chapterAt(args[0].cfi);
           if(chapter) args[0]={...args[0],originalTitle:args[0].chapterTitle,originalHref:args[0].chapterHref,...chapter};
         }

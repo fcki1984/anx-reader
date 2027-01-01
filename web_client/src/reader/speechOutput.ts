@@ -9,6 +9,7 @@ type Output = {
   playback: SpeechPlayback;
   host?: NativeSpeech | null;
   language?: string;
+  selection?: boolean;
   warn: (warning: string) => void;
   narrating?: { current: boolean };
   onPlaying?: (describe: Describe) => void;
@@ -154,7 +155,7 @@ export async function speakLine(text: string, output: Output) {
     }
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) throw Error('浏览器不支持语音，请检查系统语音服务。');
-    if (output.language !== undefined && (synth.speaking || synth.pending)) {
+    if (output.selection && (synth.speaking || synth.pending)) {
       throw Error('请先停止正在播放的朗读。');
     }
     let voices = synth.getVoices();

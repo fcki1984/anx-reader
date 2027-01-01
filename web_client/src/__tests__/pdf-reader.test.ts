@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptySearch, pdfPageLayers, pdfPassage, pdfSearchLines, readPdfPage, scanPdf } from '../reader/pdfSearch';
+import { emptySearch, pdfPageLayers, pdfPassage, resolvePdfPassage, pdfSearchLines, readPdfPage, scanPdf } from '../reader/pdfSearch';
 import { correctPage, type OcrPage } from '../reader/PdfOcr';
 import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
 import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
@@ -209,4 +209,20 @@ it('checks PDF search selections against the current text and never invents offs
   expect(pdfPassage(4, { ...page, native: false }, '下一行')?.cfi).toBe('epubcfi(/6/8)');
   expect(pdfPassage(4, page, '不存在的段落')).toBeUndefined();
   expect(pdfSearchLines(page.search.replaceAll('明月', '星空'), hit, 2)).toBeUndefined();
+});
+
+it('never attaches a matching last page in place of a stale semantic result', async () => {
+  const pages: number[] = [];
+  const read = async (page: number) => {
+    pages.push(page);
+    return pdfPageLayers('章节结尾');
+  };
+  const hit = { locator: 'epubcfi(/6/26)', preview: '章节结尾' };
+  expect(await resolvePdfPassage(hit, 12, read)).toBeUndefined();
+  expect(await resolvePdfPassage({ ...hit, locator: 'pdf-page:13' }, 12, read)).toBeUndefined();
+  expect(await resolvePdfPassage({ ...hit, locator: 'pdf-sel:v1:p=12&s=1&ep=13&e=3' }, 12, read)).toBeUndefined();
+  expect(pages).toEqual([]);
+  expect(await resolvePdfPassage({ ...hit, locator: 'epubcfi(/6/24)' }, 12, read))
+    .toMatchObject({ cfi: 'pdf-sel:v1:p=12&s=0&e=4', text: hit.preview, fromSearch: true });
+  expect(pages).toEqual([12]);
 });

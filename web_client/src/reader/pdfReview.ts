@@ -179,7 +179,7 @@ export async function pushDraft(context: ProofContext, row: ReviewRow) {
     body: JSON.stringify({
       revision: row.revision,
       source: row.source,
-      base: row.base,
+      base: row.source === 'native' ? row.base : undefined,
       text: row.text,
       boxes: row.boxes,
       manual: Object.fromEntries(

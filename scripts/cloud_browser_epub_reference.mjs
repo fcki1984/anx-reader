@@ -20,12 +20,13 @@ const ruleCheck = process.env.REFERENCE_RULES ? await import('./cloud_browser_ep
 const columnCheck = process.env.EPUB_COLUMNS ? await import('./cloud_browser_epub_columns.mjs') : null;
 const columnBaselineCheck = process.env.EPUB_COLUMNS_BASELINE ? await import('./cloud_browser_epub_columns.mjs') : null;
 const columnRecoveryCheck = process.env.EPUB_COLUMNS_RECOVERY ? await import('./cloud_browser_epub_columns.mjs') : null;
+const comics = process.env.REFERENCE_COMIC ? await import('./cloud_browser_parallel_comic.mjs') : null;
 let pdf;
-if (process.env.READER_ACTIONS || process.env.READER_PREFS) {
+if (comics || process.env.READER_ACTIONS || process.env.READER_PREFS || process.env.REFERENCE_PDF) {
   const temp = await mkdtemp(resolve(tmpdir(), 'anx-actions-'));
   try {
     const file = resolve(temp, 'cited.pdf');
-    execFileSync('dart', ['server/test/pdf_fixture.dart', file]);
+    execFileSync('dart', ['server/test/pdf_fixture.dart', file, ...(comics || process.env.REFERENCE_PDF ? ['9'] : [])]);
     pdf = await readFile(file);
   } finally {
     await rm(temp, { recursive: true, force: true });
@@ -74,6 +75,13 @@ try {
     }));
     if (pdf) books.push({ ...books[0], bookKey: 'pdf', format: 'pdf', title: '引文图册',
       filePath: 'cited.pdf', fileSha256: 'test-pdf' });
+    if (process.env.REFERENCE_PDF) {
+      books.push({ ...books[2], bookKey: 'secondPdf', title: '第二图册', filePath: 'second.pdf',
+        fileSha256: 'second-pdf', lastReadPosition: 'epubcfi(/6/8)', readingPercentage: 4 / 9 });
+      books.push({ ...books[0], bookKey: 'markdown', title: '文字笔记', format: 'md',
+        filePath: 'source.md', fileSha256: 'text-edition' });
+    }
+    const comicRoute = comics?.fixtures(books);
     const mockState = createMockState();
     const notes = [];
     const opened = [];
@@ -104,8 +112,12 @@ try {
         path = url.pathname;
       if (url.origin !== origin) return route.abort();
       if (!path.startsWith('/api/')) return route.continue();
+      const comic = comicRoute?.(req, path);
+      if (comic) return route.fulfill(comic);
       if (path === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
       if (path === '/api/web/state') return mockState(route);
+      if (path.endsWith('.md')) return route.fulfill({ contentType: 'text/plain; charset=utf-8',
+        body: '# <b>原文</b>\n\n' + '第一段 MARKDOWN 字符。\n\n'.repeat(200) });
       if (path.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
       if (path.endsWith('.epub')) {
         assert.equal(url.searchParams.get('libraryId'), 'demo');
@@ -252,8 +264,15 @@ try {
     };
     const choose = async (other) => {
       await click('并排阅读');
-      if (other) await page.getByPlaceholder('按书名或作者查找另一本 EPUB').fill('另一位');
-      await page.getByRole('button', { name: other ? /对照译本/ : /对照本书/ }).click();
+      const picker = page.getByRole('dialog', { name: '并排阅读' });
+      const pane = page.getByRole('region', { name: '参考阅读' });
+      await picker.or(pane).first().waitFor();
+      if (await pane.isVisible()) {
+        await ready(1);
+        await click('更换参考书');
+      }
+      if (other) await page.getByPlaceholder('按书名或作者查找电子书、PDF 或漫画').fill('另一位');
+      await picker.getByRole('button', { name: other ? /对照译本/ : /对照本书/ }).click();
       await ready(1);
     };
     const chapter = async () => {
@@ -270,6 +289,12 @@ try {
     try {
       await page.goto(origin + '/read/main');
       await ready(0);
+      if (comics) {
+        await comics.check({ page, ready, click, shot, writes, opened, books, origin, width, cfi, makeFreshPage });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS parallel comics');
+        continue;
+      }
       if (taps) {
         await taps.check({ page, choose, click, shot, notes, writes, width, cfi });
         assert.deepEqual(errors, []);
@@ -318,6 +343,13 @@ try {
         await testPrefs.check({ page, click, ready, choose, cfi, shot, notes, writes, patches, values, origin, width });
         assert.deepEqual(errors, []);
         console.log(width, 'PASS');
+        continue;
+      }
+      if (process.env.REFERENCE_PDF) {
+        const { checkParallelPdf } = await import('./cloud_browser_parallel_pdf.mjs');
+        await checkParallelPdf({ page, ready, click, shot, notes, writes, opened, books, origin, width, cfi, makeFreshPage });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS parallel PDF');
         continue;
       }
       if (pdf) {
@@ -618,6 +650,7 @@ async function testReferences({ page, choose, click, ready, chapter, shot, notes
     await page.getByTestId('thought-input').fill('核对' + i);
     if (!i) {
       await button('关闭想法面板').click();
+      await revealReaderToolbar(page);
       await page.getByRole('button', { name: /继续想法草稿/ }).click();
       await page.getByText('出处 · ' + title + ' · Second').waitFor();
     }
@@ -734,7 +767,7 @@ async function checkClock({ page, choose, cfi, writes, books, width }) {
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction(async (before) => {
       const { cloudState } = await import('/src/api/cloudState.ts');
-      const cursor = cloudState.keys().find((key) => key.includes('epub-reference:'));
+      const cursor = cloudState.keys().find((key) => key.includes('epub-reference:['));
       const cfi = document.querySelectorAll('iframe')[1].contentWindow.reader.view.lastLocation.cfi;
       return cfi !== before && cloudState.getItem(cursor) === cfi;
     }, before);

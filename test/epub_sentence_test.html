@@ -277,7 +277,11 @@ async function exercise() {
   await view.setTranslationMode('off')
   check(doc.body.innerHTML === original && resolve(second).toString() === '乙！', 'restore source and CFI')
   check(tts.next().trim() === '丙？', 'resume narration after joining nodes')
+  view.initTTS()
+  check(view.tts.start().trim() === '甲😀。', 'start in source text')
   await view.setTranslationMode('translation-only')
+  view.initTTS()
+  check(view.tts.start().trim() === '段译', 'reuse the reader after switching to translated narration')
   check(first.innerText.trim() === '段译' && !first.querySelector('.translated-text').style.backgroundColor, 'translation only keeps plain text')
   check(new TTS(doc, null, () => {}).start().trim() === '段译', 'translation-only narration')
   const visibleTranslation = doc.createRange()
@@ -294,6 +298,8 @@ async function exercise() {
     : resolvedTranslation?.startContainer.parentElement?.closest('p')
   check(translationOwner === first, 'translation-only progress maps to its source paragraph')
   await view.setTranslationMode('bilingual')
+  view.initTTS()
+  check(view.tts.start().trim() === '甲😀。', 'return to source narration')
   const across = doc.createRange()
   across.setStart(first.firstChild, 0)
   across.setEnd(mixed.firstChild.firstChild, 2)
@@ -549,6 +555,32 @@ async function race() {
   replies[2]('stale')
   await last
   check(doc.body.innerHTML === '<p>One. Two.</p>', 'ignore response after cleanup')
+  const options = { inlineStatus: true, retry: 'Retry', loading: 'Waiting', uncached: 'Uncached' }
+  const requests = []
+  window.flutter_inappwebview.callHandler = (_, text) => new Promise(resolve => {
+    requests.push(text)
+    replies.push(resolve)
+  })
+  translator.observeDocument(doc)
+  const pending = translator.setTranslationMode('sentence', true, options)
+  check(doc.body.textContent.includes('Waiting'), 'pending marker')
+  replies[3](['first', ''])
+  await pending
+  check(doc.body.textContent.includes('first') && doc.querySelector('button')?.textContent === 'Retry',
+    'keep a partial sentence translation')
+  const narration = new TTS(doc, null, () => {})
+  check(narration.start().trim() === 'One.' && narration.next().trim() === 'Two.' && !narration.next(),
+    'skip translations and retry controls in narration')
+  doc.querySelector('button').click()
+  check(requests.join('|') === 'One. Two.|Two.', 'retry only the untranslated sentence')
+  replies[4]('second')
+  await waitFor(() => lines(doc.body).join() === 'first,second', 'retry joined first response')
+  const cached = translator.setTranslationMode('sentence', true, { ...options, cachedOnly: true })
+  replies[5](['first', ''])
+  await cached
+  check(!doc.querySelector('button') && doc.body.textContent.includes('Uncached'), 'cache-only mode')
+  translator.clearTranslations()
+  check(doc.body.innerHTML === '<p>One. Two.</p>', 'restore original source after retry')
   frame.remove()
 }
 

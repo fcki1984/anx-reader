@@ -23,7 +23,7 @@ import type { TtsServiceConfig } from '../api/types';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
 import { speechLimit, speechLimitChanged, speechLimitKey } from './speechMemory';
 import { SpeechPlayback } from './speechPlayback';
-import { speakLine } from './speechOutput';
+import { speakLine, speechSegments } from './speechOutput';
 import { SpeechSettingsLink } from './SpeechSettingsLink';
 import {
   browserVoice, minimumRate, registerSpeech, savedVolume, saveBrowserVoice, speechKey, speechProblem,
@@ -46,6 +46,7 @@ interface Narration {
 }
 interface Props {
   bookKey?: string;
+  language?: string;
   bridge: Narration | null;
   closing?: boolean;
   backRef?: Ref<() => void>;
@@ -86,6 +87,7 @@ export function SpeechPreview({
 
 export function TtsControlBar({
   bookKey,
+  language,
   bridge,
   backRef,
   closing = false,
@@ -296,6 +298,7 @@ export function TtsControlBar({
     }
   }, [
     changedService,
+    language,
     activeVoice,
     rate,
     pitch,
@@ -338,29 +341,48 @@ export function TtsControlBar({
   }, [initialCfi, bridge, config, closing, checkingSpeech]);
 
   async function speak(text: string, signal: AbortSignal) {
-    await speakLine(text, {
-      signal, options: options.current, host: hostPlayer.current, playback, narrating, warn: setNote,
-      onNativePlaying: () => narrate(true),
-      onNativeEnd: sentenceEnded,
-      onSpeaking: (value) => { speaking.current = value; },
-      onAudio: (player) => { audio.current = player; },
-      getVolume: () => options.current.volume,
-      onPlaying: (describe) => {
-        if (paused.current && audio.current && !audio.current.paused) {
-          paused.current = false;
-          setState('playing');
-        }
-        if (config?.engine !== 'openai' || preview || paused.current || signal.aborted || !bridge?.ttsPeekNext)
-          return;
-        playback.prepare((signal) => bridge.ttsPeekNext!(signal), describe);
-      },
-      onPause: () => {
-        if (paused.current || signal.aborted) return;
-        paused.current = true;
-        playback.discard();
-        setState('paused');
-      },
-    });
+    // A long OCR sentence still owns one highlight and one Next action.
+    // Look ahead at most one synthesis request, using the exact same split.
+    const parts = speechSegments(text, options.current);
+    let part = parts.next().value;
+    let offset = 0;
+    while (part) {
+      const next = parts.next().value;
+      await speakLine(part.trim(), {
+        signal, options: options.current, host: hostPlayer.current, playback, narrating, language, warn: setNote,
+        onNativePlaying: () => narrate(true),
+        onNativeEnd: sentenceEnded,
+        onSpeaking: (value) => { speaking.current = value; },
+        onAudio: (player) => { audio.current = player; },
+        getVolume: () => options.current.volume,
+        onPlaying: (describe) => {
+          if (paused.current && audio.current && !audio.current.paused) {
+            paused.current = false;
+            setState('playing');
+          }
+          if (config?.engine !== 'openai' || preview || paused.current || signal.aborted) return;
+          if (next) playback.prepare(async () => next, describe);
+          else if (bridge?.ttsPeekNext) playback.prepare(async (signal) => {
+            const line = await bridge.ttsPeekNext!(signal);
+            return speechSegments(line.trim(), options.current).next().value ?? '';
+          }, describe);
+        },
+        onPause: () => {
+          if (paused.current || signal.aborted) return;
+          paused.current = true;
+          playback.discard();
+          setState('paused');
+        },
+      });
+      if (signal.aborted) return;
+      playback.advance();
+      if (next) {
+        // Resume at the first unplayed piece on retry, even without a cache.
+        offset = text.indexOf(part, offset) + part.length;
+        last.current = text.slice(offset);
+      }
+      part = next;
+    }
   }
 
   async function run(action: 'here' | 'prev' | 'next' | 'nextSection' | 'prevSection' | 'retry') {
@@ -424,7 +446,6 @@ export function TtsControlBar({
         setSentence(last.current);
         await speak(last.current, signal);
         if (signal.aborted) return;
-        playback.advance();
         text = await bridge.ttsNext(true);
       }
       if (!signal.aborted) {

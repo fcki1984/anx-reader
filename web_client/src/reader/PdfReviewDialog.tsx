@@ -41,6 +41,9 @@ function pageStatus(row: ReviewRow) {
   if (row.dirty) return '本页有修改，保存校正后需更新索引。';
   if (row.status === 'checked') return 'AI 未发现差异，尚未人工确认。';
   if (row.status === 'checking') return 'AI 校对结果待确认';
+  if (row.status === 'failed') return row.changes?.length
+    ? '本次校对未完成，下方保留上次处理的建议。'
+    : '本次校对未完成，请对照原页或单独重试。';
   if (pending(row)) return '本页有待处理的差异';
   if (!row.base?.trim()) return '未检出文字。对照原页，可直接补录或确认无正文。';
   let count = 0;
@@ -122,6 +125,7 @@ export function PdfReviewDialog({
   const [filter, setFilter] = useState<boolean | undefined>(focusInitial ? false : undefined);
   const [message, setMessage] = useState('');
   const [operation, setOperation] = useState('');
+  const [queued, setQueued] = useState(false);
   const [limit, setLimit] = useState(60);
   const stop = useRef(false);
   const active = useRef('');
@@ -334,7 +338,10 @@ export function PdfReviewDialog({
       if (!(await queue.flush())) return;
       if (queue.live()) await fn();
     } catch (cause) {
-      if (queue.live()) setMessage(feedback(cause));
+      if (queue.live()) {
+        if (name === 'proof' && stop.current) setShowPlan(true);
+        setMessage(feedback(cause));
+      }
     } finally {
       if (queue.live()) {
         if (name === 'save' || name === 'confirmation')
@@ -384,8 +391,8 @@ export function PdfReviewDialog({
       if (result.conflicts.length) go(result.conflicts[0]);
     });
   }
-  function proof() {
-    if (!vision || !pages.length) return;
+  function proof(retry = false) {
+    if (!vision || (!retry && !pages.length)) return;
     void act('proof', async () => {
       if (!(await queue.load()) || !queue.live()) return;
       setShowPlan(false);
@@ -393,13 +400,18 @@ export function PdfReviewDialog({
         context,
         queue,
         vision,
-        pages,
-        mode === 'page',
+        retry ? [page] : pages,
+        retry || mode === 'page',
         () => !stop.current && queue.live(),
         setOperation,
+        setQueued,
       );
       if (!queue.live()) return;
       setMessage(result);
+      if (stop.current) {
+        setShowPlan(true);
+        return;
+      }
       const first = [...queue.get().rows.values()].sort((a, b) => a.page - b.page).find(pending);
       if (first) {
         const index = first.changes!.find((c) => !c.choice)!.line;
@@ -570,7 +582,7 @@ export function PdfReviewDialog({
                     <button
                       className="pdf-review-primary"
                       disabled={busy || !ready || !pages.length || !!context.batch.progress}
-                      onClick={proof}
+                      onClick={() => proof()}
                     >
                       开始 AI 校对
                     </button>
@@ -587,10 +599,10 @@ export function PdfReviewDialog({
                   <button
                     onClick={() => {
                       stop.current = true;
-                      setOperation('当前页面完成后暂停');
+                      setOperation(queued ? '正在取消排队…' : '当前页面完成后暂停');
                     }}
                   >
-                    暂停校对
+                    {queued ? '取消排队' : '暂停校对'}
                   </button>
                 )}
               </div>
@@ -621,6 +633,15 @@ export function PdfReviewDialog({
                   第 {rangeSummary(failed)} 页待核对
                 </button>
               </p>
+            )}
+            {original?.status === 'failed' && !original.confirmation && vision && !busy && (
+              <button
+                className="pdf-review-link"
+                disabled={!ready || !!context.batch.progress}
+                onClick={() => proof(true)}
+              >
+                单独重试第 {page} 页校对
+              </button>
             )}
             {original?.status === 'checking' && !busy && (
               <p>

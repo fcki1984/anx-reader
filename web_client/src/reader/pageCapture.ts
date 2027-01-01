@@ -60,7 +60,8 @@ type ReaderWindow = Window & {
 // Foliate lays out the chapter in a very wide (or tall) nested frame. Only
 // sample the current book document at visible coordinates. Never serialize
 // arbitrary HTML, take a screen share or load a URL from a book.
-export async function captureReadingPage(frame: HTMLIFrameElement | null): Promise<PageSnapshot> {
+export async function captureReadingPage(frame: HTMLIFrameElement | null, signal?: AbortSignal): Promise<PageSnapshot> {
+  signal?.throwIfAborted();
   const view = (frame?.contentWindow as ReaderWindow | null)?.reader?.view;
   const range = view?.lastLocation?.range;
   const bounds = view?.renderer?.readingBounds;
@@ -104,8 +105,22 @@ export async function captureReadingPage(frame: HTMLIFrameElement | null): Promi
     const y = (Math.max(top, rect.top) + Math.min(top + bounds.height, rect.bottom)) / 2;
     return doc.elementFromPoint(x, y) === el;
   };
+  // A dense page can require many layout queries. Share the main thread,
+  // but never put glyphs from two different viewports into one attachment.
+  let resumeAt = performance.now() + 16;
+  const resume = async () => {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
+    const area = view.renderer?.readingBounds;
+    const rect = win.frameElement?.getBoundingClientRect();
+    if (!area || !rect || view.lastLocation?.range !== range ||
+        area.width !== bounds.width || area.height !== bounds.height ||
+        area.left - rect.left !== left || area.top - rect.top !== top) throw new Error();
+    resumeAt = performance.now() + 16;
+  };
   let drawn = false;
   for (const img of doc.images) {
+    if (performance.now() >= resumeAt) await resume();
     if (!img.complete || !img.naturalWidth || !/^(blob:|data:image\/)/i.test(img.currentSrc)) continue;
     const rect = img.getBoundingClientRect();
     if (!visible(rect) || !displayed(img) || !onTop(rect, img)) continue;
@@ -118,20 +133,19 @@ export async function captureReadingPage(frame: HTMLIFrameElement | null): Promi
   const cursor = doc.createRange();
   // The progress range may still describe the previous viewport during
   // a scroll. Bisect long paragraphs using their real layout instead.
-  let remaining = 12000;
-  const paint = (node: Text, start: number, end: number) => {
+  const paint = async (node: Text, start: number, end: number): Promise<void> => {
+    if (performance.now() >= resumeAt) await resume();
     cursor.setStart(node, start);
     cursor.setEnd(node, end);
     if (!visible(cursor.getBoundingClientRect())) return;
     if (end - start > 64) {
       let middle = (start + end) >>> 1;
       if (/[\uDC00-\uDFFF]/.test(node.data[middle])) middle++;
-      paint(node, start, middle);
-      paint(node, middle, end);
+      await paint(node, start, middle);
+      await paint(node, middle, end);
       return;
     }
     for (const ch of node.data.slice(start, end)) {
-      if (--remaining < 0) throw new Error();
       const from = start;
       start += ch.length;
       if (!ch.trim()) continue;
@@ -153,14 +167,15 @@ export async function captureReadingPage(frame: HTMLIFrameElement | null): Promi
     },
   });
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (--remaining < 0) throw new Error();
+    if (performance.now() >= resumeAt) await resume();
     const el = node.parentElement;
     if (!el || !displayed(el)) continue;
     const style = win.getComputedStyle(el);
     if (style.color === 'rgba(0, 0, 0, 0)' || style.webkitTextFillColor === 'rgba(0, 0, 0, 0)') continue;
     ctx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-    paint(node as Text, 0, (node as Text).length);
+    await paint(node as Text, 0, (node as Text).length);
   }
+  signal?.throwIfAborted();
   if (!drawn) throw new Error();
   return snapshot(
     ctx.canvas,

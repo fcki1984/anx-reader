@@ -7,12 +7,12 @@ import 'package:anx_sync_core/pdf_ocr_geometry.dart';
 import 'dart:typed_data';
 
 /// Local tools only. No shell, original file upload or vendor credentials.
-/// Limit both output and wall time, drain stderr and reap the child on error.
+/// Stream text, bound buffered output and wall time, and reap each child.
 abstract final class PdfTools {
   static int _active = 0;
 
-  static Future<Uint8List> _run(String command, List<String> args,
-      {int limit = 12 << 20}) async {
+  static Future<T> _pipe<T>(String command, List<String> args,
+      Future<T> Function(Stream<List<int>>) consume) async {
     if (_active >= 4) throw const PdfBusy();
     _active++;
     try {
@@ -20,20 +20,16 @@ abstract final class PdfTools {
       final timer = Timer(const Duration(seconds: 45),
           () => process.kill(ProcessSignal.sigkill));
       final errors = process.stderr.drain<void>();
-      final output = BytesBuilder(copy: false);
       try {
-        final read = process.stdout.forEach((chunk) {
-          if (output.length + chunk.length > limit) {
-            process.kill(ProcessSignal.sigkill);
-            throw const FormatException('PDF tool output limit exceeded');
-          }
-          output.add(chunk);
-        });
-        await Future.wait(
-            [read, process.stdin.close().then<void>((_) {}), errors]);
+        final read = consume(process.stdout);
+        await Future.wait<void>([
+          read.then<void>((_) {}),
+          process.stdin.close().then<void>((_) {}),
+          errors,
+        ], eagerError: true);
         if (await process.exitCode != 0)
           throw const FormatException('PDF tool failed');
-        return output.takeBytes();
+        return await read;
       } finally {
         timer.cancel();
         process.kill(ProcessSignal.sigkill);
@@ -44,14 +40,27 @@ abstract final class PdfTools {
     }
   }
 
-  /// Poppler emits the entire bookmark tree even when only page one
-  /// is selected. Ignore page text, images and links outside the outline.
-  static Future<(int, String?)> outline(String path) async {
+  static Future<Uint8List> _run(String command, List<String> args) =>
+      _pipe(command, args, (stream) async {
+        final output = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          if (output.length + chunk.length > 12 << 20) {
+            throw const FormatException('PDF tool output limit exceeded');
+          }
+          output.add(chunk);
+        }
+        return output.takeBytes();
+      });
+
+  static const _decode = Utf8Decoder(allowMalformed: true);
+
+  /// Selecting one physical page still emits the entire bookmark tree.
+  /// Only the outline should be retained, regardless of the first page size.
+  static Future<T> outline<T>(String path,
+      Future<T> Function(int pages, Stream<String> xml) read) async {
     final file = File(path).absolute.path;
-    final info = utf8.decode(await _run('pdfinfo', [file], limit: 256 << 10),
-        allowMalformed: true);
-    final pages = _pageCount(info);
-    final bytes = await _run(
+    final pages = await checkPage(file, 1);
+    return _pipe(
         'pdftohtml',
         [
           '-q',
@@ -66,23 +75,7 @@ abstract final class PdfTools {
           '1',
           file
         ],
-        limit: 4 << 20);
-    final output = utf8.decode(bytes, allowMalformed: true);
-    final start =
-        output.indexOf('<outline>', output.lastIndexOf('</page>') + 1);
-    final end = output.lastIndexOf('</outline>');
-    if (start < 0) return (pages, null);
-    if (end < start) throw const FormatException('Invalid PDF outline');
-    return (pages, output.substring(start, end + '</outline>'.length));
-  }
-
-  static int _pageCount(String info) {
-    final match =
-        RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true).firstMatch(info);
-    final pages = int.tryParse(match?[1] ?? '');
-    if (pages == null || pages < 1)
-      throw const FormatException('Invalid PDF page count');
-    return pages;
+        (stream) => read(pages, stream.transform(_decode)));
   }
 
   static Future<List<String>> text(String path, {int? onlyPage}) async {
@@ -95,7 +88,7 @@ abstract final class PdfTools {
     // Poppler emits an FF for every physical page, including empty scans.
     // At its default scale Poppler silently drops the tail of pages with
     // many tiny glyphs. This changes text coordinates only, never rasterizes.
-    final bytes = await _run('pdftotext', [
+    final args = [
       '-r',
       '600',
       '-enc',
@@ -105,8 +98,14 @@ abstract final class PdfTools {
       if (first != null) ...['-f', '$first', '-l', '$last'],
       File(path).absolute.path,
       '-'
-    ]);
-    final pages = utf8.decode(bytes, allowMalformed: true).split('\f');
+    ];
+    // Batches can split again. A single physical page cannot, so decode
+    // directly into its result instead of retaining another byte buffer.
+    final text = first != null && first == last
+        ? await _pipe(
+            'pdftotext', args, (stream) => stream.transform(_decode).join())
+        : _decode.convert(await _run('pdftotext', args));
+    final pages = text.split('\f');
     if (pages.isNotEmpty && pages.last.isEmpty) pages.removeLast();
     return pages;
   }
@@ -114,18 +113,25 @@ abstract final class PdfTools {
   /// Keep the normal single process for small documents. When its bounded
   /// pipe fills, bisect the physical page range until each result fits.
   static Stream<({int first, int total, List<String> pages})> textBatches(
-      String path) async* {
-    try {
-      final pages = await text(path);
-      yield (first: 1, total: pages.length, pages: pages);
-      return;
-    } on FormatException catch (error) {
-      if (error.message != 'PDF tool output limit exceeded') rethrow;
-    }
+      String path,
+      {({int first, int last, int total})? range}) async* {
     final file = File(path).absolute.path;
-    final info = utf8.decode(await _run('pdfinfo', [file], limit: 256 << 10),
-        allowMalformed: true);
-    final total = _pageCount(info);
+    final int total;
+    if (range == null) {
+      try {
+        final pages = await text(path);
+        yield (first: 1, total: pages.length, pages: pages);
+        return;
+      } on FormatException catch (error) {
+        if (error.message != 'PDF tool output limit exceeded') rethrow;
+      }
+      total = await checkPage(file, 1);
+    } else {
+      total = range.total;
+      if (range.first < 1 || range.first > range.last || range.last > total) {
+        throw const FormatException('Invalid PDF page range');
+      }
+    }
     Stream<({int first, int total, List<String> pages})> read(
         int first, int last) async* {
       try {
@@ -143,8 +149,14 @@ abstract final class PdfTools {
       }
     }
 
-    if (total == 1)
-      throw const FormatException('PDF tool output limit exceeded');
+    if (range != null) {
+      yield* read(range.first, range.last);
+      return;
+    }
+    if (total == 1) {
+      yield* read(1, 1);
+      return;
+    }
     final middle = total ~/ 2;
     yield* read(1, middle);
     yield* read(middle + 1, total);
@@ -170,23 +182,30 @@ abstract final class PdfTools {
       _render(path, page, 768, jpeg: true);
 
   /// Stored OCR or corrected text alone is not proof of a physical page.
-  static Future<void> checkPage(String path, int page,
+  static Future<int> checkPage(String path, int page,
       {bool forImage = false}) async {
-    final info = utf8.decode(
-        await _run('pdfinfo', [File(path).absolute.path], limit: 256 << 10),
-        allowMalformed: true);
+    // Discard unrelated metadata such as an unusually long title. Keep all
+    // matching lines so ambiguous counts/permissions still fail closed.
+    final info = await _pipe(
+        'pdfinfo',
+        [File(path).absolute.path],
+        (stream) => stream
+            .transform(_decode)
+            .transform(const LineSplitter())
+            .where((line) =>
+                line.startsWith('Pages:') || line.startsWith('Encrypted:'))
+            .join('\n'));
     final counts = RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true)
         .allMatches(info)
         .toList();
     final restrictions = RegExp(r'^Encrypted:[ \t]+(.+)$', multiLine: true)
         .allMatches(info)
         .toList();
-    if (page < 1 ||
-        counts.length != 1 ||
-        page > (int.tryParse(counts.single[1]!) ?? 0)) {
+    final pages = counts.length == 1 ? int.tryParse(counts.single[1]!) : null;
+    if (page < 1 || pages == null || page > pages) {
       throw const FormatException('Invalid PDF page or metadata');
     }
-    if (!forImage) return;
+    if (!forImage) return pages;
     if (restrictions.length != 1)
       throw const FormatException('Unknown PDF permissions');
     final rights = restrictions.single[1]!.trim();
@@ -194,6 +213,7 @@ abstract final class PdfTools {
         !RegExp(r'^yes\s+\(.*\bcopy:yes\b').hasMatch(rights)) {
       throw const FormatException('Cannot copy this PDF');
     }
+    return pages;
   }
 
   /// Render the physical page only if Poppler established copy permission.

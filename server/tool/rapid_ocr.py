@@ -71,7 +71,7 @@ def regions(heat):
     scores = heat.ravel()
     boxes = []
     pos = 0
-    while len(boxes) < 1000:
+    while True:
         pos = mask.find(b'\x01', pos)
         if pos < 0:
             break
@@ -153,13 +153,26 @@ def recognize(stream, det, rec, batch=False):
         if not batch and stream.read(1):
             raise ValueError('Trailing raster data')
         rgb = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
-        lines = list(read_page(det, rec, rgb))
-        del rgb, data
-        if not batch:
-            print(json.dumps(lines, ensure_ascii=False))
-            return
         sequence += 1
-        print(json.dumps([sequence, lines], ensure_ascii=False), flush=True)
+        # A page may include thousands of character boxes. Frame the output
+        # without committing any partial page if inference later fails.
+        lines, offset = [], 0
+        for line in read_page(det, rec, rgb):
+            lines.append(line)
+            if len(lines) == 64:
+                print(json.dumps({'page': sequence, 'offset': offset, 'lines': lines},
+                                 ensure_ascii=False), flush=True)
+                offset += len(lines)
+                lines = []
+        del rgb, data
+        if offset:
+            reply = {'page': sequence, 'offset': offset, 'lines': lines,
+                     'total': offset + len(lines)}
+        else:
+            reply = [sequence, lines] if batch else lines
+        print(json.dumps(reply, ensure_ascii=False), flush=True)
+        if not batch:
+            return
 
 
 if __name__ == '__main__':

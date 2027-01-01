@@ -147,8 +147,7 @@ class RapidOcr {
       await release();
     }
     if (batchRevision == null) {
-      return _lines(jsonDecode(
-          await _worker(model: _package, ppm: ppm, threads: threads)));
+      return _worker(model: _package, ppm: ppm, threads: threads);
     }
     if (_closed) throw StateError('RapidOCR closed');
     _revision = batchRevision;
@@ -175,7 +174,7 @@ class RapidOcr {
       return Rect.fromLTRB(box[0], box[1], box[2], box[3]);
     }
 
-    if (lines is! List || lines.length > 1000) throw const FormatException();
+    if (lines is! List) throw const FormatException();
     return lines
         .map((line) => OcrLine(
               text: line['text'],
@@ -218,32 +217,79 @@ class RapidOcr {
         });
   }
 
-  Future<String> _worker({File? model, Uint8List? ppm, int threads = 1}) async {
+  Future<List<OcrLine>> _worker(
+      {File? model, Uint8List? ppm, int threads = 1}) async {
     final process = await _start(
         model: model, threads: threads, mode: ppm == null ? null : 'read');
-    final timeout =
-        Timer(pageTimeout, () => process.kill(ProcessSignal.sigkill));
+    final reply = _PageReply(1, single: true);
     try {
-      final result = BytesBuilder(copy: false);
-      final read = process.stdout.forEach((chunk) {
-        if (result.length + chunk.length > 4 << 20) {
-          process.kill(ProcessSignal.sigkill);
-          throw const FormatException();
-        }
-        result.add(chunk);
-      });
       if (ppm != null) process.stdin.add(ppm);
       await Future.wait([
-        read,
+        process.stdout.forEach(reply.add),
         process.stderr.drain<void>(),
-        process.stdin.close().then<void>((_) {})
-      ]);
-      if (await process.exitCode != 0) throw const FormatException();
-      return utf8.decode(result.takeBytes());
+        process.stdin.close().then<void>((_) {}),
+        process.exitCode.then<void>((code) {
+          if (code != 0) throw const FormatException();
+        }),
+      ], eagerError: true)
+          .timeout(pageTimeout);
+      if (ppm != null && !reply.complete) throw const FormatException();
+      return reply.lines;
     } finally {
-      timeout.cancel();
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;
+    }
+  }
+}
+
+/// One bounded JSON frame at a time. Verify both the page sequence and the
+/// running line count, so a dropped, reordered or unfinished frame fails the
+/// whole page. Small pages retain their original single-frame wire format.
+class _PageReply {
+  _PageReply(this.sequence, {this.single = false});
+  final int sequence;
+  final bool single;
+  final lines = <OcrLine>[];
+  final _bytes = BytesBuilder(copy: false);
+  bool complete = false;
+
+  void add(List<int> chunk) {
+    var start = 0;
+    while (start < chunk.length) {
+      final newline = chunk.indexOf(10, start);
+      final end = newline < 0 ? chunk.length : newline;
+      if (complete || _bytes.length + end - start > 4 << 20)
+        throw const FormatException();
+      _bytes.add(chunk.sublist(start, end));
+      if (newline < 0) return;
+      start = newline + 1;
+      final frame = jsonDecode(utf8.decode(_bytes.takeBytes()));
+      if (frame is Map) {
+        if (frame['page'] is! int ||
+            frame['page'] != sequence ||
+            frame['offset'] is! int ||
+            frame['offset'] != lines.length) throw const FormatException();
+        final rows = RapidOcr._lines(frame['lines']);
+        lines.addAll(rows);
+        if (frame.containsKey('total')) {
+          if (frame['total'] is! int || frame['total'] != lines.length)
+            throw const FormatException();
+          complete = true;
+        } else if (rows.isEmpty) {
+          throw const FormatException();
+        }
+      } else {
+        if (lines.isNotEmpty ||
+            frame is! List ||
+            !single &&
+                (frame.length != 2 ||
+                    frame.first is! int ||
+                    frame.first != sequence)) {
+          throw const FormatException();
+        }
+        lines.addAll(RapidOcr._lines(single ? frame : frame.last));
+        complete = true;
+      }
     }
   }
 }
@@ -270,23 +316,10 @@ class _Batch {
   Future<List<OcrLine>> read(Uint8List ppm) async {
     process.stdin.add(ppm);
     await (_flushing = process.stdin.flush());
-    final bytes = BytesBuilder(copy: false);
+    final reply = _PageReply(++_sequence);
     while (await _output.moveNext()) {
-      final chunk = _output.current;
-      if (bytes.length + chunk.length > 4 << 20) throw const FormatException();
-      bytes.add(chunk);
-      final newline = chunk.indexOf(10);
-      if (newline < 0) continue;
-      if (newline != chunk.length - 1) throw const FormatException();
-      final reply = jsonDecode(utf8.decode(bytes.takeBytes()));
-      _sequence++;
-      if (reply is! List ||
-          reply.length != 2 ||
-          reply.first is! int ||
-          reply.first != _sequence) {
-        throw const FormatException();
-      }
-      return RapidOcr._lines(reply.last);
+      reply.add(_output.current);
+      if (reply.complete) return reply.lines;
     }
     throw const FormatException();
   }

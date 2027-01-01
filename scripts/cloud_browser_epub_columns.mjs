@@ -31,8 +31,15 @@ export async function checkColumns({ page, ready, click, shot, cfi, width, value
   };
   const open = async (other) => {
     await click('并排阅读');
-    if (other) await page.getByPlaceholder('按书名或作者查找另一本 EPUB').fill('另一位');
-    await page.getByRole('button', { name: other ? /对照译本/ : /对照本书/ }).click();
+    const picker = page.getByRole('dialog', { name: '并排阅读' });
+    const pane = page.getByRole('region', { name: '参考阅读' });
+    await picker.or(pane).first().waitFor();
+    if (await pane.isVisible()) {
+      await ready(1);
+      await click('更换参考书');
+    }
+    if (other) await page.getByPlaceholder('按书名或作者查找电子书、PDF 或漫画').fill('另一位');
+    await picker.getByRole('button', { name: other ? /对照译本/ : /对照本书/ }).click();
     await page.waitForFunction(() => document.querySelectorAll('iframe').length === 2);
     await ready(1);
   };

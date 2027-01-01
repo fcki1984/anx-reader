@@ -326,6 +326,7 @@ export const api = {
     }),
 
   listBooks: (params?: {
+    replacementScopes?: boolean;
     deleted?: boolean;
     groupKey?: string;
     tagKey?: string;
@@ -334,6 +335,7 @@ export const api = {
     sort?: string;
   }) => {
     const sp = new URLSearchParams();
+    if (params?.replacementScopes) sp.set('replacementScopes', '1');
     if (params?.deleted) sp.set('deleted', '1');
     if (params?.groupKey) sp.set('groupKey', params.groupKey);
     if (params?.tagKey) sp.set('tagKey', params.tagKey);
@@ -1098,7 +1100,7 @@ export const api = {
     targetLang?: string;
     provider?: string;
     glossary?: Record<string, string>;
-  }) => {
+  }, signal?: AbortSignal) => {
     // The hub checks provider and scope against its live profile before
     // serving a miss. An unpinned request could otherwise fall back to AI.
     const provider = payload.provider?.trim().toLowerCase();
@@ -1109,10 +1111,13 @@ export const api = {
       targetLang: string;
       cachedCount: number;
       translatedCount: number;
+      failedIndices?: number[];
+      parts?: { source: string; translation: string }[];
       translation: string;
       translations: string[];
     }>('/api/translate', {
       method: 'POST',
+      signal,
       body: JSON.stringify(payload),
     });
   },
@@ -1123,7 +1128,7 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  explainSelection: async (text: string, bookKey: string, context?: string) => {
+  explainSelection: async (text: string, bookKey: string, context?: string | { before: string; after: string }) => {
     requireScene('translate');
     return requestJson<{ explanation: string }>('/api/translate/explain', {
       method: 'POST',

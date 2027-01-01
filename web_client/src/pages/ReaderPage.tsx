@@ -24,12 +24,12 @@ import { ReadingInfoBars } from '../reader/ReadingInfo';
 import { toFoliateAnnotations, useEpubAnnotations } from '../reader/useEpubAnnotations';
 import { notePassage, stagePassage, type NoteReference } from '../reader/noteReference';
 import { usePendingThoughts } from '../reader/usePendingThoughts';
-import { displayEdits } from '../reader/displayRules';
 import { useReaderRules } from '../reader/useReaderRules';
 import { BookOpening, rememberOpenedBook } from '../reader/bookFile';
 import { frameStarted, OpeningStatus } from '../reader/OpeningStatus';
 import { useResolvedProgress } from '../reader/useResolvedProgress';
 import { useReadingClock } from '../reader/useReadingClock';
+import { useOpeningTarget } from '../reader/readingVisit';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -48,7 +48,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBookTranslation } from '../reader/useBookTranslation';
 import { serviceName } from '../reader/translationPreferences';
 import { useEpubStyle } from '../reader/useEpubStyle';
@@ -60,7 +60,7 @@ import { useNativeReader } from '../reader/nativeReader';
 import { useReaderBookMenu } from '../reader/ReaderBookMenu';
 import { epubChapter } from '../reader/readerChapter';
 import { captureReadingPage } from '../reader/pageCapture';
-import { ReferencePane, ReferencePicker } from '../reader/ReferencePane';
+import { ReferencePane, useReferencePicker } from '../reader/ReferencePane';
 import { availableEpub, sameEdition } from '../reader/referencePosition';
 import { useEpubLocation } from '../reader/useEpubLocation';
 import { outlineTree } from '../reader/epubOutline';
@@ -99,7 +99,9 @@ export function ReaderPage() {
   const { bookKey: rawKey } = useParams();
   const [searchParams] = useSearchParams();
   const bookKey = rawKey ? decodeURIComponent(rawKey) : '';
-  const initialCfiParam = searchParams.get('cfi');
+  const { key } = useLocation();
+  const target = searchParams.get('cfi');
+  const initialCfiParam = useOpeningTarget(target);
   const exit = useReaderExit();
 
   // Remount the opening attempt on retry, including fresh metadata. Keep
@@ -107,7 +109,7 @@ export function ReaderPage() {
   const [retry, setRetry] = useState<RetryTarget & { attempt: number; key: string }>();
   const again = (target?: RetryTarget) =>
     setRetry((old) => ({ ...target, attempt: (old?.attempt ?? 0) + 1, key: bookKey }));
-  return <ReaderAttempt key={JSON.stringify([bookKey, retry?.attempt])} bookKey={bookKey}
+  return <ReaderAttempt key={JSON.stringify([bookKey, target && key, retry?.attempt])} bookKey={bookKey}
     initialCfiParam={initialCfiParam} expectedVersion={searchParams.get('sha')} exit={exit}
     again={again} retry={retry?.key === bookKey ? retry : undefined} />;
 }
@@ -278,7 +280,6 @@ function EpubReaderView({
   const [outline, setOutline] = useBookOutline(book);
   const alternateToc = useMemo(() => outline && outlineTree(outline.rows), [outline]);
   const [translationError, setTranslationError] = useState('');
-  const [choosingReference, setChoosingReference] = useState(false);
   const [source, setSource] = useState<{ passage: NoteReference; revision: number }>();
   const [requestedPanel, setSidePanel] = useState<SidePanel>('none');
   const chatPanel = useReaderChatLayout(requestedPanel === 'ai', paired);
@@ -332,6 +333,7 @@ function EpubReaderView({
   }>();
   const [searchQuery, setSearchQuery] = useState('');
   const searchTerm = useRef('');
+  const searchSequence = useRef(0);
   const [searchFailed, setSearchFailed] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResultPayload[]>([]);
   const [searchProgress, setSearchProgress] = useState<number>(1);
@@ -369,13 +371,11 @@ function EpubReaderView({
     return bookmarks.find((n) => n.cfi === cfi);
   }, [pageReady, location?.cfi, notesQuery.data, notesQuery.refetch]);
   const currentChapter = pageReady && bridgeRef.current
-    ? (limit?: number) => epubChapter(bridgeRef.current!, location?.chapterHref, alternateToc ?? toc, limit)
+    ? (limit?: number) => epubChapter(bridgeRef.current!, location?.chapterHref, alternateToc ?? toc, limit, location?.cfi)
     : undefined;
   const bookMenu = useReaderBookMenu(
     location ? { ...book, lastReadPosition: location.cfi, readingPercentage: location.percentage } : book,
-    currentChapter && (() => currentChapter()),
     () => setSidePanel('notes'),
-    true,
     {
       locate: locateBookmark,
       busy: savingBookmark,
@@ -418,6 +418,13 @@ function EpubReaderView({
   function removeBookmark(note: CloudNote) {
     return saveBookmark(true, () => api.deleteNote(note.noteKey, note.serverSeq, notesRef.current));
   }
+  const picker = useReferencePicker(book, paired, selected => {
+    setSidePanel('none');
+    setShowTranslateMenu(false);
+    setSource(undefined);
+    setReference(selected);
+  });
+  const choosingReference = picker.choosing;
   const nav = useEpubNavigation({
     bridge: bridgeRef,
     swap: styleCfg.swapPageTurnArea,
@@ -430,7 +437,7 @@ function EpubReaderView({
   const { visible: chromeVisible, keyDown, prev, next } = nav;
   const closeLayer = useReaderBack(
     bookMenu.dismiss,
-    choosingReference && (() => setChoosingReference(false)),
+    choosingReference && picker.close,
     zoomImage && (() => setZoomImage(null)),
     externalLink && (() => setExternalLink('')),
     shareQuote && (() => setShareQuote(null)),
@@ -449,17 +456,32 @@ function EpubReaderView({
       setReadingFocus(false);
       void bridgeRef.current?.setReadingFocus(false);
     }),
-    reference && (() => referenceBack.current?.()),
+    reference && (() => referenceBack.current ? referenceBack.current() : setReference(undefined)),
   );
 
   const replacements = useReaderRules(bookKey);
   const { rules } = replacements;
+  const editDisplay = useRef(replacements.edit);
+  editDisplay.current = replacements.edit;
+  // Retain failed display inputs for a local retry, even if the translation
+  // service has no cache. Never carry them into another chapter or session.
+  const retryLines = useRef(new Map<string, string[]>());
+  React.useLayoutEffect(() => {
+    retryLines.current = new Map();
+  }, [bookKey, fileSha256, location?.chapterHref, translationMode, cachedOnly, bilingual.session.scope]);
+  const translationJobs = useRef<AbortController | null>(null);
   const translate = useCallback(
     async (texts: string[]) => {
       const active = translationRef.current;
-      const lines: string[] = [];
-      for (let i = 0; i < texts.length; i += 32) {
-        if (active.mode === 'off' || !active.scope || translationRef.current !== active)
+      const signal = translationJobs.current?.signal;
+      if (active.mode === 'off' || !active.scope) return texts.map(() => '');
+      const saved = retryLines.current;
+      const key = JSON.stringify(texts);
+      const lines = saved.get(key) ?? [];
+      let missing = 0;
+      saved.delete(key);
+      for (let i = lines.length; i < texts.length; i += 32) {
+        if (translationRef.current !== active)
           return texts.map(() => '');
         const result = await api
           .translateTexts({
@@ -470,18 +492,31 @@ function EpubReaderView({
             provider: active.provider,
             sourceLang: active.sourceLang,
             targetLang: active.targetLang,
-          })
+          }, signal)
           .catch((e) => {
-            if (e.status === 409 && translationRef.current === active) resetTranslation();
-            throw e;
+            if (signal?.aborted || translationRef.current !== active) return;
+            if (e.status === 409) resetTranslation();
+            setTranslationError(e.message);
           });
+        // Preserve completed batches. Missing lines can be retried explicitly
+        // without submitting any of the successful sentences again.
+        if (!result) {
+          while (lines.length < texts.length) lines.push('');
+          break;
+        }
         lines.push(...result.translations);
+        missing += result.failedIndices?.length ?? 0;
       }
-      for (const [i, text] of await displayEdits(lines, await rules(), bookKey, true))
+      if (signal?.aborted || translationRef.current !== active) return texts.map(() => '');
+      if (missing) setTranslationError(`有 ${missing} 段未译，已保留其余译文。`);
+      const edits = await editDisplay.current(lines, true, () => {
+        if (lines.every(Boolean)) saved.set(key, lines.slice());
+      });
+      for (const [i, text] of edits)
         if (lines[i]) lines[i] = text || '\u200b';
       return lines;
     },
-    [rules, bookKey, translationRef, resetTranslation],
+    [bookKey, translationRef, resetTranslation],
   );
 
   const notes = usePendingThoughts(notesQuery.data?.notes ?? [], bookKey);
@@ -533,7 +568,7 @@ function EpubReaderView({
     if (progressTimerRef.current) window.clearTimeout(progressTimerRef.current);
     restoring.current = true;
     try {
-      const target = await bridgeRef.current?.goToCfi(position.cfi);
+      const target = await bridgeRef.current?.goToCfi(position.cfi, true);
       if (!target) throw Error();
       readingPosition.current = position;
       lastSavedCfiRef.current = position.cfi;
@@ -609,6 +644,12 @@ function EpubReaderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book?.bookKey, book?.fileSha256, initialCfiParam, recovery, reload, mountedRules]);
 
+  React.useLayoutEffect(() => {
+    const jobs = new AbortController();
+    translationJobs.current = jobs;
+    return () => jobs.abort();
+  }, [bookKey, initialFrameUrl, translationMode, cachedOnly, bilingual.session.scope]);
+
   const seekId = useRef(0);
   const seekSequence = useRef(0);
   // Attach before a warm iframe can ask for its validated file.
@@ -627,7 +668,7 @@ function EpubReaderView({
         if (result.file && !reload && passage?.bookKey === bookKey &&
             passage.cfi === initialCfiParam && passage.cfi.includes(',') && passage.content)
           return { ...result, expectedText: passage.content };
-        return result;
+        return result.file && (reload || !initialCfiParam) ? { ...result, pageAnchor: true } : result;
       },
       onOpeningStage: setStage,
       onLoadEnd: ({ initialTarget }) => {
@@ -691,8 +732,8 @@ function EpubReaderView({
         if (/^https?:\/\//i.test(url)) setExternalLink(url);
       },
       onSearch: (res) => {
-        if (!searchTerm.current) return;
-        setSearchFailed(false);
+        if (!searchTerm.current || res.requestId !== searchSequence.current) return;
+        if (res.failed) setSearchFailed(true);
         if (typeof res.process === 'number') {
           setSearchProgress(res.process);
         } else if (res.subitems?.length) {
@@ -741,10 +782,7 @@ function EpubReaderView({
       },
       onTranslateText: async (text, sentences) => {
         try {
-          if (sentences?.length) {
-            const lines = await translate(sentences);
-            return lines.every(Boolean) ? lines : null;
-          }
+          if (sentences?.length) return await translate(sentences);
           return (await translate([text]))[0];
         } catch (e) {
           setTranslationError((e as Error).message);
@@ -846,15 +884,16 @@ function EpubReaderView({
     const bridge = bridgeRef.current;
     const term = searchQuery.trim();
     if (!term || !bridge) return;
+    const requestId = ++searchSequence.current;
     searchTerm.current = term;
     setSearchResults([]);
     setSearchFailed(false);
     setSearchProgress(0);
     try {
       // Foliate starts a fresh search and cancels its predecessor.
-      await bridge.search(term);
+      await bridge.search(term, requestId);
     } catch {
-      if (searchTerm.current !== term || bridgeRef.current !== bridge) return;
+      if (searchSequence.current !== requestId || searchTerm.current !== term || bridgeRef.current !== bridge) return;
       setSearchProgress(1);
       setSearchFailed(true);
     }
@@ -887,7 +926,7 @@ function EpubReaderView({
       setThoughtAnchor({ cfi: note.cfi, quote: note.content, chapter: note.chapter });
       setSidePanel('thought');
     }, readyToRead ? exit.chat : undefined, fileSha256);
-  const compare = () => setChoosingReference(true);
+  const compare = picker.compare;
   const togglePanel = (panel: SidePanel) => setSidePanel((p) => p === panel ? 'none' : panel);
   const tools = {
     ...(availableEpub(book) && { compare }),
@@ -1237,6 +1276,7 @@ function EpubReaderView({
             <iframe
               ref={iframeRef}
               data-epub-controls
+              data-parallel={paired || undefined}
               key={reload}
               src={initialFrameUrl}
               onLoad={(event) => {
@@ -1329,19 +1369,7 @@ function EpubReaderView({
         )}
       </div>
 
-      {choosingReference && (
-        <ReferencePicker
-          current={book}
-          onClose={() => setChoosingReference(false)}
-          onPick={(selected) => {
-            setChoosingReference(false);
-            setSidePanel('none');
-            setShowTranslateMenu(false);
-            setSource(undefined);
-            setReference(selected);
-          }}
-        />
-      )}
+      {picker.picker}
       {reference && (
         <ReferencePane
           inert={overlay.active}
@@ -1366,13 +1394,13 @@ function EpubReaderView({
           activeSelection={activeSelection}
           onActivity={recordActivity}
           onBack={closeLayer}
-          onChange={() => setChoosingReference(true)}
+          onChange={picker.change}
           onClose={() => setReference(undefined)}
           onContinue={(current, cfi) => {
             setReference(undefined);
             setSidePanel('none');
             if (current.bookKey === bookKey) {
-              requestAnimationFrame(() => void bridgeRef.current?.goToCfi(cfi));
+              requestAnimationFrame(() => void bridgeRef.current?.goToCfi(cfi, true));
             } else {
               queryClient.setQueryData(['book', current.bookKey], current);
               const params = new URLSearchParams({ cfi, sha: current.fileSha256 || '' });
@@ -1447,7 +1475,7 @@ function EpubReaderView({
               }}
               onJumpCfi={(cfi) => {
                 if (reference || window.innerWidth < 840) setSidePanel('none');
-                void bridgeRef.current?.goToCfi(cfi);
+                void bridgeRef.current?.goToCfi(cfi, true);
               }}
             />
           )}
@@ -1460,7 +1488,7 @@ function EpubReaderView({
               onClose={closePanel}
               onRead={(n) => {
                 if (reference || overlay.active) setSidePanel('none');
-                if (n.type === 'bookmark') void bridgeRef.current?.goToCfi(n.cfi);
+                if (n.type === 'bookmark') void bridgeRef.current?.goToCfi(n.cfi, true);
                 else void bridgeRef.current?.call('showBookPassage', n.cfi, n.content).catch(() => {});
               }}
               onDiscuss={(n) => {
@@ -1619,7 +1647,7 @@ function EpubReaderView({
               focusTurn={replyFocus}
               readingVisit={readingVisit}
               initialSession={initialSession}
-              capturePage={() => captureReadingPage(iframeRef.current)}
+              capturePage={(signal) => captureReadingPage(iframeRef.current, signal)}
               format={book.format}
               fileSha256={book.fileSha256}
               key={bookKey}
@@ -1639,7 +1667,10 @@ function EpubReaderView({
                 if (origin?.chapterHref && bridgeRef.current) {
                   return (await epubChapter(bridgeRef.current, origin.chapterHref, alternateToc ?? toc, limit))?.text ?? '';
                 }
-                if (origin && (!origin.currentCfi || origin.currentCfi !== location?.cfi)) return '';
+                if (origin && bridgeRef.current && origin.currentCfi) {
+                  return (await epubChapter(bridgeRef.current, undefined, alternateToc ?? toc, limit, origin.currentCfi)).text;
+                }
+                if (origin) return '';
                 return (await currentChapter?.(limit))?.text ?? '';
               }}
               onJumpToLocator={(locator) => {
@@ -1673,6 +1704,9 @@ function EpubReaderView({
       {renderSpeechBar && (
         <TtsControlBar
           bookKey={bookKey}
+          language={translationMode === 'off' || bilingual.profile?.scope !== bilingual.session.scope
+            ? undefined
+            : translationMode === 'translation-only' ? bilingual.profile.targetLang : bilingual.profile.sourceLang}
           closing={!showTtsBar}
           backRef={ttsBack}
           narrating={narrating}

@@ -2380,6 +2380,10 @@ void main() {
       ..addFile(ArchiveFile('.hidden.png', png1.length, png1))
       ..addFile(ArchiveFile('ch1/page10.png', png10.length, png10))
       ..addFile(ArchiveFile('ch1/page2.png', png2.length, png2))
+      ..addFile(ArchiveFile('ch1/page3.AVIF', png2.length, png2))
+      ..addFile(ArchiveFile('ch1/page4.avif', png2.length, png2))
+      ..addFile(ArchiveFile('ch1/.cover.jxl', png2.length, png2))
+      ..addFile(ArchiveFile('__MACOSX/._scan.tiff', png2.length, png2))
       ..addFile(ArchiveFile('ch1/page1.png', png1.length, png1))
       ..addFile(ArchiveFile('notes.txt', 5, utf8.encode('hello')));
     final cbzBytes = Uint8List.fromList(ZipEncoder().encode(cbz));
@@ -2415,6 +2419,7 @@ void main() {
     expect(manifestRes.statusCode, 200);
     final manifest = jsonDecode(manifestRes.body) as Map<String, dynamic>;
     expect(manifest['pageCount'], 3);
+    expect(manifest['unsupportedImages'], {'avif': 2});
     final pages = (manifest['pages'] as List).cast<Map<String, dynamic>>();
     expect(pages.map((e) => e['name']).toList(), [
       'ch1/page1.png',

@@ -61,6 +61,7 @@ interface InBookAiPanelProps {
   initialSession?: string;
   capturePage?: import('./pageCapture').CapturePage;
   format?: string;
+  pdfPageCount?: number;
   bookKey: string;
   bookTitle: string;
   fileSha256?: string | null;
@@ -95,6 +96,7 @@ function BookConversation({
   focusTurn,
   initialSession,
   capturePage,
+  pdfPageCount,
   format,
   bookKey,
   bookTitle,
@@ -370,7 +372,7 @@ function BookConversation({
   const attachment = useChatImage(imageScope, parts);
   const chatModel = useChatModel(current, modelConfig, () => setErrorMsg(null), ready ? bookKey : null);
   const pdf = usePdfOriginal(parts.draftScope, {
-    book: { title: bookTitle, format, fileSha256 }, currentCfi, allowCopy: !!capturePage,
+    book: { title: bookTitle, format, fileSha256 }, currentCfi, pageCount: pdfPageCount, allowCopy: !!capturePage,
     grants: options.grants, model: chatModel, config: modelConfig.data,
   });
   const { recordDispatch, recoveredAnswer } = useChatRecovery(
@@ -864,6 +866,7 @@ function BookConversation({
       {preview && (
         <CitationPreview
           citation={preview.citation}
+          sourceFormat={preview.citation.bookKey === bookKey ? format : undefined}
           sourceSha={preview.sha}
           onClose={() => setPreview(undefined)}
           currentBook={bookKey}

@@ -141,6 +141,21 @@ void main() {
     expect(tmp(), isEmpty);
   });
 
+  test('replacement scope matches the portable JSON book key', () async {
+    final imported =
+        await http.post(url('books/import'), headers: headers, body: payload);
+    expect(imported.statusCode, 201);
+    final key = app.db.listBooks().single.record.bookKey;
+    final expected = sha256.convert(utf8.encode(jsonEncode(key))).toString();
+    Future<Map> get(String path) async =>
+        jsonDecode((await http.get(url(path), headers: headers)).body);
+    final detail = await get('books/${Uri.encodeComponent(key)}');
+    expect(detail['replacementScope'], expected);
+    final list = await get('books?replacementScopes=1');
+    expect(list['books'].single['replacementScope'], expected);
+    expect((await get('books'))['books'].single['replacementScope'], isNull);
+  });
+
   test('wrong book formats leave no originals', () async {
     final unknown = Uint8List(144)
       ..setAll(60, ascii.encode('BOOKMOBI'))

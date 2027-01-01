@@ -451,3 +451,87 @@ it('allows retrying a failed cloud read without submitting another recognition',
   expect(batch.status).toBe('');
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('cancels the waiting page, keeps the pending job and resumes only on another confirmation', async () => {
+  vi.useFakeTimers();
+  try {
+    await render();
+    const held = { queue: { ticket: 'next', ahead: 3 } };
+    const transport = vi.fn(async (_url: string, init: RequestInit) =>
+      init.method === 'POST' ? response(held, 202) : response({ cancelled: true }),
+    );
+    vi.stubGlobal('fetch', transport);
+    let running!: Promise<void>;
+    await act(async () => { running = batch.run([1, 2]); });
+    expect(batch.queued).toBe(true);
+    expect(batch.progress).toContain('前方 3 页');
+    await act(async () => batch.stop());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+      await running;
+    });
+    expect(transport.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['/api/pdf/sample/ocr/1', 'POST'],
+      ['/api/pdf/ocr-queue/next', 'DELETE'],
+    ]);
+    expect(batch.status).toContain('已取消排队');
+    expect(batch.pending?.pages).toEqual([1, 2]);
+    expect(batch.queued).toBe(false);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(transport).toHaveBeenCalledTimes(2);
+    ask.mockReturnValueOnce(false);
+    await act(async () => { await batch.resume(); });
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps waiting until the queue is ready, then only posts the same paid page once', async () => {
+  vi.useFakeTimers();
+  try {
+    const transport = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', transport);
+    const position = (ahead: number) => response({ queue: { ticket: 'q', ahead } }, 202);
+    transport.mockResolvedValueOnce(position(2)).mockResolvedValueOnce(position(1))
+      .mockResolvedValueOnce(position(0)).mockResolvedValueOnce(response({ text: 'ready' }));
+    const report = vi.fn();
+    const result = requestOcr('b', 6, {
+      engine: 'vision', scope: 'v', sha: 'version', area: [0, 0, 1, 1], extract: 'text',
+    }, { active: () => true, report });
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(await result).toEqual({ text: 'ready' });
+    expect(report.mock.calls).toEqual([[2], [1], [null]]);
+    const posts = transport.mock.calls.filter(([, init]) => init!.method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(String(posts[1][1]!.body))).toEqual({
+      ...JSON.parse(String(posts[0][1]!.body)), ticket: 'q',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never sends a queued page after cancellation while a position check is in flight', async () => {
+  vi.useFakeTimers();
+  try {
+    let active = true;
+    const transport = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', transport);
+    transport.mockResolvedValueOnce(response({ queue: { ticket: 'q', ahead: 1 } }, 202))
+      .mockImplementationOnce(async () => {
+        active = false;
+        return response({ queue: { ticket: 'q', ahead: 0 } }, 202);
+      }).mockResolvedValueOnce(response({ cancelled: true }));
+    const result = requestOcr('b', 4, {
+      engine: 'vision', scope: 'v', sha: 'version', proofPage: { source: 'native', base: 'text', revision: '', single: true },
+    }, { active: () => active, report: () => {} });
+    const check = expect(result).rejects.toMatchObject({ code: 'ocr_cancelled' });
+    await vi.advanceTimersByTimeAsync(800);
+    await check;
+    expect(transport.mock.calls.map(([, init]) => init!.method)).toEqual(['POST', 'GET', 'DELETE']);
+  } finally {
+    vi.useRealTimers();
+  }
+});

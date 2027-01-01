@@ -115,7 +115,7 @@ it.each(['text', 'formula', 'table'] as const)('extracts %s through the visual s
   expect(confirm).toHaveBeenCalledOnce();
   expect(ocr.request).toHaveBeenCalledWith('book', 7, {
     sha: 'sha', scope: 'scope', engine: 'vision', area: [0.1, 0.15, 0.8, 0.7], extract: mode,
-  });
+  }, expect.objectContaining({ active: expect.any(Function), report: expect.any(Function) }));
   expect(host.querySelector('button')?.textContent).not.toContain('复制提取结果');
   expect([...host.querySelectorAll('button')].some((button) => button.textContent === '带入 AI 对话')).toBe(false);
   const copy = new Event('copy', { cancelable: true, bubbles: true });
@@ -132,7 +132,7 @@ it.each(['rapid', 'mineru'])('runs a temporary region OCR request through %s wit
   await click([...host.querySelectorAll('button')].find((button) => button.textContent === '识别框选区域')!);
   expect(ocr.request).toHaveBeenCalledWith('book', 7, {
     sha: undefined, scope: 'scope', engine, area: [0.1, 0.15, 0.8, 0.7],
-  });
+  }, expect.objectContaining({ active: expect.any(Function), report: expect.any(Function) }));
   expect(host.textContent).toContain('region text');
 });
 
@@ -145,4 +145,25 @@ it('offers copy and AI handoff only when the caller grants those capabilities', 
   expect(host.textContent).toContain('复制提取结果');
   await click([...host.querySelectorAll('button')].find((button) => button.textContent === '带入 AI 对话')!);
   expect(askAi).toHaveBeenCalledWith('picked text', area);
+});
+
+it('distinguishes an empty OCR response from a human-confirmed page and shows the actual pending service', async () => {
+  const batch = {
+    name: 'rapid',
+    engines: [
+      { name: 'rapid', label: 'RapidOCR', scope: 'local' },
+      { name: 'vision', label: 'Vision', scope: 'remote' },
+    ],
+    pending: { engine: 'vision', pages: [4], total: 1 },
+    confirmedPages: [3],
+    pages: [{page: 2, empty: true}, {page: 3, empty: true}],
+    checking: false, serviceError: '', progress: '', protectedPages: [],
+  } as unknown as OcrBatch;
+  await render(<PdfOcrControls batch={batch} page={2} total={12} bookKey="book" saved={false} machine={false} busy={false} setBusy={vi.fn()} allowCopy jump={vi.fn()} />);
+  expect(host.textContent).toContain('第 2 页未识别出文字，待对照原页');
+  expect(query<HTMLSelectElement>('select[aria-label="识别服务"]').value).toBe('vision');
+  expect(host.textContent).toContain('可能产生费用');
+  await render(<PdfOcrControls batch={batch} page={3} total={12} bookKey="book" saved={false} machine={false} busy={false} setBusy={vi.fn()} allowCopy jump={vi.fn()} />);
+  expect(host.textContent).not.toContain('未识别出文字，待对照原页');
+  expect(host.textContent).toContain('本页已人工确认');
 });

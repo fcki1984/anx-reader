@@ -49,7 +49,8 @@ export function loadJob(value: string, total: number): Job | undefined {
       job.total < job.pages.length ||
       job.total > total ||
       !job.pages.every(
-        (p: number, i: number) => Number.isInteger(p) && p >= 1 && p <= total && (i === 0 || p > job.pages[i - 1]),
+        (p: number, i: number) =>
+          Number.isInteger(p) && p >= 1 && p <= total && (i === 0 || p > job.pages[i - 1]),
       )
     )
       return;
@@ -95,6 +96,7 @@ export function useOcrBatch(
   );
   const index = useMemo(() => new Map(snapshot?.pages.map((item) => [item.page, item])), [snapshot?.pages]);
   const [progress, setProgress] = useState('');
+  const [queued, setQueued] = useState(false);
   const [status, setStatus] = useState('');
   const [readError, setReadError] = useState('');
   const [retryRead, setRetryRead] = useState(0);
@@ -136,6 +138,8 @@ export function useOcrBatch(
       active.current++;
       pausing.current = true;
       locked.current = false;
+      setQueued(false);
+      setProgress('');
     };
     window.addEventListener('anx:cloud-paused', stop);
     return () => {
@@ -168,7 +172,9 @@ export function useOcrBatch(
     setReadError('');
     setLoaded((previous) => {
       const entries = Object.entries(previous);
-      const keep = entries.filter(([p, item]) => rendered.has(+p) && index.get(+p)?.revision === item.revision);
+      const keep = entries.filter(
+        ([p, item]) => rendered.has(+p) && index.get(+p)?.revision === item.revision,
+      );
       return keep.length === entries.length ? previous : Object.fromEntries(keep);
     });
     for (const page of rendered) {
@@ -267,12 +273,14 @@ export function useOcrBatch(
       );
       let skipped = job.pages.length - pages.length;
       if (!pages.length) {
-        if (resume) setSnapshot({ ...fresh, job: undefined, ...(await changeJob(scope, fresh.revision, null)) });
+        if (resume)
+          setSnapshot({ ...fresh, job: undefined, ...(await changeJob(scope, fresh.revision, null)) });
         setStatus('已跳过 ' + skipped + ' 页，已有校正、草稿、人工确认或完整识别。');
         return;
       }
       const description = '第 ' + formatPages(pages) + ' 页的整页图像';
       const notice =
+        (resume && isRemote(engine.name) ? '此前未收到结果的页面可能已计费，继续将重新发送待办页。\n' : '') +
         (job.scope && job.scope !== engine.scope ? '识别服务已变更，请重新核对。\n' : '') +
         (single && confirmed.has(pages[0]) ? '本页已人工确认。识别后文字变化时需要重新核对。\n' : '') +
         (job.total === 1 && !job.batch && pagesByNumber.has(pages[0])
@@ -302,15 +310,27 @@ export function useOcrBatch(
       for (let i = 0; i < pages.length; i++) {
         if (active.current !== id || pausing.current) break;
         const page = pages[i];
-        setProgress('第 ' + page + ' 页 · ' + (job.total - pages.length + i + 1) + ' / ' + job.total);
+        const progress = '第 ' + page + ' 页 · ' + (job.total - pages.length + i + 1) + ' / ' + job.total;
+        setProgress(progress);
         let result: OcrReceipt;
         try {
-          result = await requestOcr<OcrReceipt>(bookKey, page, {
-            sha,
-            engine: engine.name,
-            scope: engine.scope,
-            revision: work.revision,
-          });
+          result = await requestOcr<OcrReceipt>(
+            bookKey,
+            page,
+            {
+              sha,
+              engine: engine.name,
+              scope: engine.scope,
+              revision: work.revision,
+            },
+            {
+              active: () => active.current === id && !pausing.current,
+              report: (ahead) => {
+                setQueued(ahead !== null);
+                setProgress(progress + (ahead === null ? '' : ' · 排队中，前方 ' + ahead + ' 页'));
+              },
+            },
+          );
         } catch (error) {
           if (active.current !== id) return;
           if (!(error instanceof ApiError) || error.status !== 422) throw error;
@@ -328,7 +348,8 @@ export function useOcrBatch(
           const value: OcrPage = { lines: result.lines, ...(result.partial && { partial: true }) };
           const revision = work.revision;
           pagesByNumber.set(page, { page, revision, empty: !value.lines.some((line) => line.text.trim()) });
-          if (visible.current.has(page)) setLoaded((prev) => ({ ...prev, [page]: { revision, data: value } }));
+          if (visible.current.has(page))
+            setLoaded((prev) => ({ ...prev, [page]: { revision, data: value } }));
           if (value.lines.some((line) => line.text.trim())) done++;
           else blank++;
         }
@@ -366,6 +387,7 @@ export function useOcrBatch(
       if (id === active.current) {
         locked.current = false;
         setProgress('');
+        setQueued(false);
         void sourceRef.current.refresh().catch(() => {});
       }
     }
@@ -373,6 +395,7 @@ export function useOcrBatch(
   return {
     pending,
     progress,
+    queued,
     status,
     readError,
     engines,
@@ -384,7 +407,9 @@ export function useOcrBatch(
     checking: providers.isFetching,
     serviceError: providers.isError
       ? '无法读取识别服务，请检查云库连接。'
-      : providers.data?.locked ? '云库无法解锁外部识别服务的凭据。' : '',
+      : providers.data?.locked
+        ? '云库无法解锁外部识别服务的凭据。'
+        : '',
     checkEngines: providers.refetch,
     refresh: async () => {
       const id = active.current;
@@ -411,7 +436,7 @@ export function useOcrBatch(
     discard: () => manage(true),
     stop: () => {
       pausing.current = true;
-      setProgress('本页完成后暂停');
+      setProgress(queued ? '正在取消排队…' : '本页完成后暂停');
     },
     machine,
     read,

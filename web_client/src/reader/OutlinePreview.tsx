@@ -5,8 +5,9 @@ import type { FoliateBridge } from './foliateBridge';
 export function OutlinePreview({ rows, bridge }: { rows: OutlineRow[]; bridge: FoliateBridge }) {
   const entries = useMemo(() => outlinePreviewRows(rows), [rows]);
   const [index, setIndex] = useState<number>();
+  const [whole, setWhole] = useState(false);
   const current = index === undefined ? undefined : entries[index];
-  const [content, setContent] = useState<{ entry: typeof current; text: string }>();
+  const [content, setContent] = useState<{ entry: typeof current; text: string; more?: boolean }>();
 
   useEffect(() => {
     if (!current || index === undefined) return;
@@ -15,12 +16,16 @@ export function OutlinePreview({ rows, bridge }: { rows: OutlineRow[]; bridge: F
     // Never navigate the live view just to inspect a proposed chapter.
     void bridge
       .call<string>('getChapterContentByHref', current.href, {
-        maxChars: 800,
+        // Two extra UTF-16 units distinguish a full preview from a split emoji.
+        maxChars: whole ? undefined : 802,
         nextHref: nextChapterHref(entries, index),
       })
       .then(
         (text) => {
-          if (active) setContent({ entry: current, text: text?.trim() || '本章没有可预览的文字。' });
+          if (!active) return;
+          const more = !whole && text?.length > 800;
+          const preview = more ? text.slice(0, 800).replace(/[\uD800-\uDBFF]$/, '') : text;
+          setContent({ entry: current, text: preview?.trim() || '本章没有可预览的文字。', more });
         },
         () => {
           if (active) setContent({ entry: current, text: '无法读取章头，请重新打开预览。' });
@@ -29,7 +34,7 @@ export function OutlinePreview({ rows, bridge }: { rows: OutlineRow[]; bridge: F
     return () => {
       active = false;
     };
-  }, [bridge, current, entries, index]);
+  }, [bridge, current, entries, index, whole]);
 
   return (
     <>
@@ -42,6 +47,7 @@ export function OutlinePreview({ rows, bridge }: { rows: OutlineRow[]; bridge: F
               aria-label={'预览章头 · ' + (parent ? parent + ' › ' : '') + label}
               aria-expanded={index === i}
               onClick={() => {
+                setWhole(false);
                 setContent(undefined);
                 setIndex(index === i ? undefined : i);
               }}
@@ -69,6 +75,12 @@ export function OutlinePreview({ rows, bridge }: { rows: OutlineRow[]; bridge: F
           >
             {content?.entry === current ? content.text : '正在读取章头…'}
           </p>
+          {!whole && content?.entry === current && content.more && (
+            <button type="button" className="py-2" onClick={() => {
+              setContent(undefined);
+              setWhole(true);
+            }}>查看整章</button>
+          )}
         </section>
       )}
     </>

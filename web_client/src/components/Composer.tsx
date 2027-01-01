@@ -329,7 +329,7 @@ function PdfOriginalPicker({ pdf, disabled, hasImage }: {
         <input
           type="number"
           min={1}
-          max={999999}
+          max={pdf.pageCount}
           inputMode="numeric"
           aria-label="PDF 实际页码"
           placeholder="实际页码"

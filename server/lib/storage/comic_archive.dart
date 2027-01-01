@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
@@ -8,6 +9,17 @@ import 'package:archive/archive.dart';
 import 'package:collection/collection.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+
+({int width, int height}) comicDisplaySize(int width, int height) {
+  final scale = min(1.0, _displayScale(width, height));
+  return (
+    width: max(1, (width * scale).floor()),
+    height: max(1, (height * scale).floor())
+  );
+}
+
+double _displayScale(int width, int height) =>
+    min(8192 / max(width, height), sqrt(4000000 / (width * height)));
 
 typedef ComicPage = ({Uint8List bytes, String mimeType, String name});
 
@@ -33,14 +45,21 @@ class ComicPageMeta {
       };
 }
 
+/// These diagnostics contain only format names and sizes, never ZIP paths.
+class ComicDirectoryError extends FormatException {
+  const ComicDirectoryError(super.message);
+}
+
 class _IndexedComic {
   const _IndexedComic({
     required this.headers,
     required this.metas,
+    required this.unsupported,
   });
 
   final List<ZipFileHeader> headers;
   final List<ComicPageMeta> metas;
+  final Map<String, int> unsupported;
 }
 
 /// Safe, lazy, per-page CBZ archive reader matching Flutter's `ComicArchive`
@@ -58,7 +77,12 @@ class ComicArchiveService {
       RegExp(r'\.(?:jpe?g|jfif|png|webp|gif|bmp)$', caseSensitive: false);
   static final RegExp _drivePrefix = RegExp(r'^[A-Za-z]:');
   static const int _maxCentralDirBytes = 32 << 20;
-  static const int _maxPages = 100000;
+  // Preserve page numbers shared with native readers. Report skipped images
+  // separately instead of inserting placeholders in the numbering.
+  static final _otherImages = RegExp(
+      r'\.(avif|heif|heic|jxl|tiff?|jp2|jpe|jpx|apng|jxr|svg|ico|psd|tga|qoi|webp2)$',
+      caseSensitive: false);
+  static const int maxScanPixels = 32000000;
   static const int _maxPageBytes = 32 << 20;
 
   List<ComicPageMeta> listPages({
@@ -68,17 +92,40 @@ class ComicArchiveService {
     return _getIndexed(filePath: filePath, cacheKey: cacheKey).metas;
   }
 
+  ({List<ComicPageMeta> pages, Map<String, int> unsupported}) manifest({
+    required String filePath,
+    required String cacheKey,
+  }) {
+    final comic = _getIndexed(filePath: filePath, cacheKey: cacheKey);
+    return (pages: comic.metas, unsupported: comic.unsupported);
+  }
+
   final _pages = LinkedHashMap<String, ComicPage>();
   int _bytes = 0;
   Future<void> _pending = Future.value();
 
-  /// Serial decoding keeps a thumbnail grid from inflating many large scans at
-  /// once. Only path and ZIP entry cross the isolate boundary, never the queue.
   Future<ComicPage> readPage({
     required String filePath,
     required String cacheKey,
     required int index,
     String variant = 'original',
+  }) =>
+      withPage(
+        filePath: filePath,
+        cacheKey: cacheKey,
+        index: index,
+        variant: variant,
+        use: (page) => page,
+      );
+
+  /// Keep decoding and cropping in the same serial queue. Only the original
+  /// scan or display variant is cached, never a user's selection.
+  Future<T> withPage<T>({
+    required String filePath,
+    required String cacheKey,
+    required int index,
+    required String variant,
+    required FutureOr<T> Function(ComicPage) use,
   }) async {
     final indexed = _getIndexed(filePath: filePath, cacheKey: cacheKey);
     RangeError.checkValidIndex(index, indexed.headers);
@@ -94,7 +141,7 @@ class ComicArchiveService {
         _bytes -= _pages.remove(_pages.keys.first)!.bytes.length;
       }
       return page;
-    });
+    }).then<T>(use);
     _pending = job.then<void>((_) {}, onError: (Object _) {});
     return job;
   }
@@ -105,26 +152,10 @@ class ComicArchiveService {
         try {
           final bytes = _readHeaderBytes(path, entry);
           final name = entry.filename;
-          img.Decoder.defaultMaxPixels = 32000000;
-          img.Decoder decoder = switch (bytes.first) {
-            0xff => img.JpegDecoder(),
-            0x89 => img.PngDecoder(),
-            0x52 => img.WebPDecoder(),
-            0x47 => img.GifDecoder(),
-            0x42 => img.BmpDecoder(),
-            _ => throw const FormatException('Unknown image format'),
-          };
-          final info = decoder.startDecode(bytes);
-          if (info == null ||
-              info.width <= 0 ||
-              info.height <= 0 ||
-              info.width > 32000000 ~/ info.height) {
-            throw const FormatException('Invalid scan dimensions');
-          }
+          var (decoder, info) = _scan(bytes);
           final scale = variant == 'thumb'
               ? 200 / max(info.width, info.height)
-              : min(8192 / max(info.width, info.height),
-                  sqrt(4000000 / (info.width * info.height)));
+              : _displayScale(info.width, info.height);
           if (variant == 'original' || (variant == 'display' && scale >= 1)) {
             return (bytes: bytes, mimeType: _mimeForFileName(name), name: name);
           }
@@ -154,29 +185,51 @@ class ComicArchiveService {
         }
       });
 
-  /// Extracts the first readable image from a CBZ file to serve as its cover.
-  ({Uint8List bytes, String ext})? extractCover({
+  static (img.Decoder, img.DecodeInfo) _scan(Uint8List bytes) {
+    img.Decoder.defaultMaxPixels = maxScanPixels;
+    final decoder = switch (bytes.first) {
+      0xff => img.JpegDecoder(),
+      0x89 => img.PngDecoder(),
+      0x52 => img.WebPDecoder(),
+      0x47 => img.GifDecoder(),
+      0x42 => img.BmpDecoder(),
+      _ => throw const FormatException('Unknown image format'),
+    };
+    final info = decoder.startDecode(bytes);
+    if (info == null ||
+        info.width <= 0 ||
+        info.height <= 0 ||
+        info.width > maxScanPixels ~/ info.height) {
+      throw const FormatException('Invalid scan dimensions');
+    }
+    return (decoder, info);
+  }
+
+  /// A broken opening scan must not hide a later usable cover. Run the walk
+  /// off the HTTP isolate, keeping at most one candidate inflated at a time.
+  Future<({Uint8List bytes, String ext})?> extractCover({
     required String filePath,
     required String cacheKey,
-  }) {
+  }) async {
     try {
-      final indexed = _getIndexed(filePath: filePath, cacheKey: cacheKey);
-      for (var i = 0; i < indexed.headers.length && i < 5; i++) {
-        try {
-          final bytes = _readHeaderBytes(filePath, indexed.headers[i]);
-          if (bytes.isEmpty) continue;
-          final ext = _detectImageExt(bytes, indexed.metas[i].name);
-          if (ext != null) {
-            return (bytes: bytes, ext: ext);
+      final entries =
+          _getIndexed(filePath: filePath, cacheKey: cacheKey).headers;
+      return await Isolate.run(() {
+        for (final entry in entries) {
+          try {
+            final bytes = _readHeaderBytes(filePath, entry);
+            _scan(bytes);
+            final ext = _detectImageExt(bytes);
+            if (ext != null) return (bytes: bytes, ext: ext);
+          } catch (_) {
+            // Try the next image without moving the reader's page indices.
           }
-        } catch (_) {
-          // Skip a corrupt first image and try the next page.
         }
-      }
+        return null;
+      });
     } catch (_) {
       return null;
     }
-    return null;
   }
 
   _IndexedComic _getIndexed({
@@ -204,19 +257,17 @@ class ComicArchiveService {
     try {
       final directory = ZipDirectory();
       final headers = <ZipFileHeader>[];
+      final unsupported = <String, int>{};
       for (final entry
           in directory.headers(input, verify: true, files: false)) {
-        if (directory.centralDirectorySize > _maxCentralDirBytes ||
-            directory.totalCentralDirectoryEntries > _maxPages ||
-            headers.length >= _maxPages) {
-          throw const FormatException('CBZ directory too large');
+        if (directory.centralDirectorySize > _maxCentralDirBytes) {
+          throw const ComicDirectoryError('漫画目录超过 32 MiB，无法完整读取。');
         }
         final name = entry.filename.replaceAll('\\', '/');
         final rawParts = name.split('/');
         final parts = rawParts.where((part) => part != '.').toList();
         final mode = (entry.externalFileAttributes >> 16) & 0xf000;
-        if (!_imageExt.hasMatch(name) ||
-            name.contains('\x00') ||
+        if (name.contains('\x00') ||
             name.startsWith('/') ||
             _drivePrefix.hasMatch(name) ||
             rawParts.any((part) => part == '..') ||
@@ -228,6 +279,11 @@ class ComicArchiveService {
             (entry.externalFileAttributes & 0x12) != 0) {
           continue;
         }
+        if (!_imageExt.hasMatch(name)) {
+          final ext = _otherImages.firstMatch(name)?[1]?.toLowerCase();
+          if (ext != null) unsupported[ext] = (unsupported[ext] ?? 0) + 1;
+          continue;
+        }
         entry.filename = parts.join('/');
         entry.extraField = null;
         entry.fileComment = '';
@@ -235,7 +291,12 @@ class ComicArchiveService {
       }
 
       if (headers.isEmpty) {
-        throw const FormatException('No readable images found in CBZ archive');
+        if (unsupported.isNotEmpty) {
+          final formats = unsupported.keys.join('、').toUpperCase();
+          throw ComicDirectoryError(
+              '漫画中只有暂不支持的图片格式（$formats），请转换为 JPEG、PNG 或 WebP 后再导入。');
+        }
+        throw const ComicDirectoryError('没有找到可显示的漫画图片。');
       }
 
       headers.sort((a, b) {
@@ -259,7 +320,10 @@ class ComicArchiveService {
             sizeBytes: headers[i].uncompressedSize,
           ),
       ];
-      return _IndexedComic(headers: headers, metas: metas);
+      return _IndexedComic(
+          headers: headers,
+          metas: metas,
+          unsupported: Map.unmodifiable(unsupported));
     } finally {
       input.closeSync();
     }
@@ -311,7 +375,7 @@ class ComicArchiveService {
     }
   }
 
-  static String? _detectImageExt(Uint8List bytes, String fileName) {
+  static String? _detectImageExt(Uint8List bytes) {
     if (bytes.length < 4) return null;
     if (bytes[0] == 0xff && bytes[1] == 0xd8) return '.jpg';
     if (bytes[0] == 0x89 &&
@@ -328,7 +392,6 @@ class ComicArchiveService {
     }
     if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) return '.gif';
     if (bytes[0] == 0x42 && bytes[1] == 0x4d) return '.bmp';
-    final ext = p.extension(fileName).toLowerCase();
-    return ext.isEmpty ? null : ext;
+    return null;
   }
 }

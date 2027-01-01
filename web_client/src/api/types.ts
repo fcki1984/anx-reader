@@ -1,4 +1,5 @@
 export interface CloudBook {
+  replacementScope?: string;
   convertedFromTxt?: boolean;
   bookKey: string;
   fileMd5?: string;
@@ -186,6 +187,7 @@ export interface ComicManifest {
   pageCount: number;
   etag: string;
   pages: ComicPageInfo[];
+  unsupportedImages?: Record<string, number>;
 }
 
 export interface CloudAssetItem {
@@ -515,6 +517,15 @@ export interface ToolReceipt {
   characters?: number;
   page?: number;
   originalPage?: boolean;
+  firstPage?: number;
+  lastPage?: number;
+  totalPages?: number;
+  firstSpine?: number;
+  lastSpine?: number;
+  sharedPage?: boolean;
+  pageFallback?: boolean;
+  textComplete?: boolean;
+  unreadablePages?: number[];
 }
 
 export interface GenerationSettings {

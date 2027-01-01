@@ -28,6 +28,7 @@ export function ReferenceDialog({
         // React forwards a nested dialog's cancel even when the native
         // event does not bubble. Only dismiss the topmost dialog.
         if (event.target !== event.currentTarget) return;
+        event.stopPropagation();
         if (!held.current) return onClose();
         // Keep the native dialog in the top layer so neither book receives
         // the end of the edge gesture that dismissed its table of contents.

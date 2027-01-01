@@ -155,7 +155,7 @@ try {
     assert.deepEqual(blocked, [], 'Covered controls: ' + blocked.join(', '));
   };
   const expected = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts', 'ocr',
-    'ai', 'notes', 'search', 'display', 'thumbs', 'toc'];
+    'ai', 'notes', 'search', 'display', 'thumbs', 'compare', 'toc'];
   const bars = async () => {
     assert((await header.isVisible()) && (await footer.isVisible()));
     await ensureHit(page.locator('.anx-pdf-toolbar button, .anx-pdf-footer :is(input,button)'));
@@ -319,7 +319,7 @@ try {
     await speech.waitFor();
     await pdfTool(page, '搜索');
     const close = button('关闭 PDF 面板');
-    const input = page.getByPlaceholder('输入页内关键词…');
+    const input = page.getByLabel('书内关键词');
     await input.waitFor();
     await ensureHit(close);
     await ensureHit(input);

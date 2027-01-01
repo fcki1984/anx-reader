@@ -1,5 +1,5 @@
 import type { PDFPageProxy } from 'pdfjs-dist';
-import type { PdfRegionAnchor } from './locators';
+import type { PdfRegionAnchor, PdfSelectionAnchor } from './locators';
 
 export type PdfTextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>;
 export type PdfSpeechRange = { page: number; start: number; end: number };
@@ -47,11 +47,34 @@ export function endpoint(node: Node, offset: number) {
   const parent = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
   const span = parent?.closest<HTMLElement>('[data-pdf-offset]');
   const page = Number(span?.closest<HTMLElement>('[data-pdf-page]')?.dataset.pdfPage);
-  if (!span || !page) return null;
+  const base = Number(span?.dataset.pdfOffset);
+  if (!span || !Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(base) || base < 0) return null;
   const range = document.createRange();
   range.setStart(span, 0);
   range.setEnd(node, offset);
-  return { page, offset: Number(span.dataset.pdfOffset) + range.toString().length };
+  return { page, offset: base + range.toString().length };
+}
+
+// Scroll mode only mounts nearby canvases. A DOM selection can therefore
+// contain both endpoints and omit every page in between. Read the actual
+// pages in order, without loading a second set of canvases.
+export async function selectedPdfText(
+  anchor: PdfSelectionAnchor,
+  read: (page: number) => Promise<{ text: string; native: boolean }>,
+  active: () => boolean,
+) {
+  const parts: string[] = [];
+  for (let page = anchor.startPage; page <= anchor.endPage; page++) {
+    if (!active()) return;
+    const { text, native } = await read(page);
+    if (!active()) return;
+    const start = page === anchor.startPage ? anchor.startOffset : 0;
+    const end = page === anchor.endPage ? anchor.endOffset : text.length;
+    if (start > end || end > text.length ||
+        (!native && (page === anchor.startPage || page === anchor.endPage))) throw Error('选文位置已变化');
+    parts.push(text.slice(start, end));
+  }
+  return parts.join('\n').trim();
 }
 
 export function rotateBox(box: PdfRegionAnchor, degrees: number) {

@@ -93,7 +93,7 @@ export class ReviewQueue {
         }
       } catch (error) {
         if (!this.live()) return false;
-        if (error instanceof ApiError && ['changed_review', 'invalid_review'].includes(error.code)) {
+        if (error instanceof ApiError && ['changed_review', 'invalid_review', 'page_too_large'].includes(error.code)) {
           this.blocked.set(page, error.message);
           continue;
         }

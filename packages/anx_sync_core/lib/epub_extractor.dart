@@ -10,18 +10,23 @@ import 'package:xml/xml.dart';
 
 import 'book_passage.dart';
 
-// Match the server indexer's per-resource budget for navigation and targeted
-// reads. Full native indexing retains its existing document-size behavior.
-const _resourceLimit = 8 << 20;
+// Navigation and targeted reads materialize one resource at a time. Use
+// the existing outline decode budget for that DOM, not the sum of files
+// already released. The separate full-index budget is checked in _extract.
+const _resourceLimit = 128 << 20;
 
 /// Reads only the package and text resources, off the UI isolate.
 Future<List<BookPassage>> extractEpub(String path,
         {String? onlyLocator,
         int? spineIndex,
+        int? lastSpineIndex,
+        Set<String> chapterBreaks = const {},
         bool bounded = false,
         bool splitPassages = true}) =>
     Isolate.run(() => _extract(path, onlyLocator,
         spineIndex: spineIndex,
+        lastSpineIndex: lastSpineIndex,
+        chapterBreaks: chapterBreaks,
         bounded: bounded,
         splitPassages: splitPassages));
 
@@ -36,9 +41,29 @@ typedef EpubOutlineItem = ({
 });
 typedef _NavItem = ({String title, int level, String file, String fragment});
 
-Future<({List<EpubOutlineItem> items, bool fallback})> extractEpubOutline(
-        String path) =>
+Future<
+    ({
+      List<EpubOutlineItem> items,
+      bool fallback,
+      int spineLength,
+      Set<int> auxiliary
+    })> extractEpubOutline(String path,
+        {bool spineOnly = false}) =>
     Isolate.run(() => _withSpine(path, (archive, opf, package, spine, items) {
+          final auxiliary = <int>{};
+          // A reader-defined outline already supplies its boundaries. Avoid
+          // walking every heading or an unrelated, broken navigation file.
+          if (spineOnly) {
+            for (final (index, ref) in spine.childElements.indexed) {
+              if (ref.getAttribute('linear') == 'no') auxiliary.add(index);
+            }
+            return (
+              fallback: false,
+              spineLength: spine.childElements.length,
+              auxiliary: auxiliary,
+              items: <EpubOutlineItem>[]
+            );
+          }
           final rows = _navigation(archive, opf, items.values);
           final fallback = rows.isEmpty;
           final targets = <String, Set<String>>{};
@@ -50,9 +75,10 @@ Future<({List<EpubOutlineItem> items, bool fallback})> extractEpubOutline(
           final positions = <(String, String), String>{};
           final offsets = <String, int>{};
           final step = _step(package, spine);
-          var total = 0, decoded = 0;
+          var total = 0;
           for (final (index, ref) in spine.childElements.indexed) {
             if (ref.name.local != 'itemref') continue;
+            if (ref.getAttribute('linear') == 'no') auxiliary.add(index);
             final item = items[ref.getAttribute('idref')];
             final src = item?.getAttribute('href');
             if (item == null || src == null) continue;
@@ -68,9 +94,6 @@ Future<({List<EpubOutlineItem> items, bool fallback})> extractEpubOutline(
                 !fallback && wanted == null ||
                 _isNav(item) ||
                 type != null && !type.contains('html')) continue;
-            decoded += entry.size;
-            if (decoded > 128 << 20)
-              throw const FormatException('EPUB sections too large');
             final root = _parseContent(
                 _read(archive, file, limit: _resourceLimit), type);
             final body = _child(root, 'body');
@@ -100,30 +123,37 @@ Future<({List<EpubOutlineItem> items, bool fallback})> extractEpubOutline(
               continue;
             }
             final prefix = 'epubcfi($packagePath!';
-            void visit(XmlElement element, String path) {
-              if (path.length > 420) return;
+            if (wanted.remove('')) positions[(file, '')] = '$prefix$bodyPath)';
+            // Keep only the ancestors, including for a wide, flat chapter.
+            Iterable<(XmlElement, String)> children(
+                    XmlElement element, String path) =>
+                element.childElements.indexed
+                    .map((e) => (e.$2, '$path/${(e.$1 + 1) * 2}'));
+            final stack = [
+              [(body, bodyPath)].iterator
+            ];
+            while (wanted.isNotEmpty && stack.isNotEmpty) {
+              if (!stack.last.moveNext()) {
+                stack.removeLast();
+                continue;
+              }
+              final (element, path) = stack.last.current;
               final id = _anchor(element);
               if (id != null && wanted.remove(id))
                 positions[(file, id)] = '$prefix$path)';
-              var step = 0;
-              for (final child in element.childElements) {
-                if (wanted.isEmpty) return;
-                step += 2;
-                visit(child, '$path/$step');
-              }
+              stack.add(children(element, path).iterator);
             }
-
-            if (wanted.remove('')) positions[(file, '')] = '$prefix$bodyPath)';
-            visit(body, bodyPath);
           }
           return (
             fallback: fallback,
+            spineLength: spine.childElements.length,
+            auxiliary: auxiliary,
             items: [
               for (final h in headings.entries)
                 (
                   title: h.value.title,
                   level: 1,
-                  href: h.key.length <= 512 ? h.key : '',
+                  href: h.key,
                   fraction: total == 0 ? 0.0 : h.value.offset / total
                 ),
               for (final row in rows)
@@ -146,7 +176,7 @@ List<_NavItem> _navigation(
     ...items.where(
         (e) => e.getAttribute('media-type') == 'application/x-dtbncx+xml'),
   ];
-  for (final item in resources.take(8)) {
+  for (final item in resources) {
     final src = item.getAttribute('href');
     if (src == null) continue;
     final path = _resolve(opf, src);
@@ -177,44 +207,46 @@ List<_NavItem> _navigation(
     }
     if (list == null) continue;
     final rows = <_NavItem>[];
-    void collect(XmlElement parent, int level) {
-      for (final node in parent.childElements) {
-        if (nav
-            ? !{'li', 'a', 'span'}.contains(node.name.local)
-            : node.name.local != 'navPoint') continue;
-        if (level > 32) throw const FormatException('EPUB outline too large');
-        final link = !nav
-            ? _child(node, 'navLabel')
-            : node.name.local == 'li'
-                ? _child(node, 'a') ?? _child(node, 'span')
-                : node;
-        final label =
-            link?.innerText.trim().replaceAll(RegExp(r'\s+'), ' ') ?? '';
-        final title =
-            label.isEmpty ? link?.getAttribute('title')?.trim() ?? '' : label;
-        final raw = (nav
-                ? link?.getAttribute('href')
-                : _child(node, 'content')?.getAttribute('src'))
-            ?.trim();
-        var file = '', fragment = '';
-        if (raw != null && raw.isNotEmpty) {
-          try {
-            final uri = Uri.parse(raw);
-            if (!uri.hasScheme && !uri.hasAuthority) {
-              fragment = Uri.decodeComponent(uri.fragment);
-              file = _resolve(path, raw);
-            }
-          } on FormatException {
-            // Keep the label and children even for a broken link.
-          }
-        }
-        rows.add((title: title, level: level, file: file, fragment: fragment));
-        final nested = nav ? _child(node, 'ol') : node;
-        if (nested != null) collect(nested, level + 1);
+    final stack = [list.childElements.iterator];
+    while (stack.isNotEmpty) {
+      if (!stack.last.moveNext()) {
+        stack.removeLast();
+        continue;
       }
+      final node = stack.last.current;
+      final level = stack.length;
+      if (nav
+          ? !{'li', 'a', 'span'}.contains(node.name.local)
+          : node.name.local != 'navPoint') continue;
+      final link = !nav
+          ? _child(node, 'navLabel')
+          : node.name.local == 'li'
+              ? _child(node, 'a') ?? _child(node, 'span')
+              : node;
+      final label =
+          link?.innerText.trim().replaceAll(RegExp(r'\s+'), ' ') ?? '';
+      final title =
+          label.isEmpty ? link?.getAttribute('title')?.trim() ?? '' : label;
+      final raw = (nav
+              ? link?.getAttribute('href')
+              : _child(node, 'content')?.getAttribute('src'))
+          ?.trim();
+      var file = '', fragment = '';
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final uri = Uri.parse(raw);
+          if (!uri.hasScheme && !uri.hasAuthority) {
+            fragment = Uri.decodeComponent(uri.fragment);
+            file = _resolve(path, raw);
+          }
+        } on FormatException {
+          // Keep the label and children even for a broken link.
+        }
+      }
+      rows.add((title: title, level: level, file: file, fragment: fragment));
+      final nested = nav ? _child(node, 'ol') : node;
+      if (nested != null) stack.add(nested.childElements.iterator);
     }
-
-    collect(list, 1);
     if (rows.isNotEmpty) return rows;
   }
   return [];
@@ -311,6 +343,8 @@ T _withSpine<T>(
 
 List<BookPassage> _extract(String path, String? onlyLocator,
         {int? spineIndex,
+        int? lastSpineIndex,
+        Set<String> chapterBreaks = const {},
         String? expectedHref,
         _MatchSection? find,
         bool splitPassages = true,
@@ -319,19 +353,28 @@ List<BookPassage> _extract(String path, String? onlyLocator,
       // Even quote lookup needs these boundaries. Joining text across
       // adjacent chapter anchors can change a phrase's occurrence number.
       final titles = _chapterTitles(archive, opf, items.values);
+      // Reader-defined headings may start inside a paragraph and do not have
+      // to be present in the publisher's navigation document.
+      final pending = {for (final cfi in chapterBreaks) cfi: false};
       final spineStep = _step(package, spine);
       final passages = <BookPassage>[];
       var decoded = 0, characters = 0;
       for (final (index, ref) in spine.childElements.indexed) {
         if (ref.name.local != 'itemref') continue;
-        if (spineIndex != null && spineIndex != index) continue;
+        if (spineIndex != null) {
+          if (index < spineIndex || index > (lastSpineIndex ?? spineIndex))
+            continue;
+          if (index != spineIndex && ref.getAttribute('linear') == 'no')
+            continue;
+        }
         if (onlyLocator != null &&
             !onlyLocator.startsWith('epubcfi(/$spineStep/${(index + 1) * 2}!'))
           continue;
         final item = items[ref.getAttribute('idref')];
         final href = item?.getAttribute('href');
         if (item == null || href == null || href.isEmpty) {
-          if (bounded) throw const FormatException('Incomplete EPUB section');
+          if (bounded || lastSpineIndex != null)
+            throw const FormatException('Incomplete EPUB section');
           continue;
         }
         if (_isNav(item)) continue;
@@ -341,7 +384,8 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         if (expectedHref != null && expectedHref != file) continue;
         final entry = archive.findFile(file);
         if (entry == null) {
-          if (bounded) throw const FormatException('Incomplete EPUB section');
+          if (bounded || lastSpineIndex != null)
+            throw const FormatException('Incomplete EPUB section');
           continue;
         }
         if (bounded && (decoded += entry.size) > 256 << 20) {
@@ -353,7 +397,8 @@ List<BookPassage> _extract(String path, String? onlyLocator,
             type);
         final body = _child(root, 'body');
         if (body == null) {
-          if (bounded) throw const FormatException('Incomplete EPUB section');
+          if (bounded || lastSpineIndex != null)
+            throw const FormatException('Incomplete EPUB section');
           continue;
         }
         final title = _child(_child(root, 'head'), 'title')?.innerText.trim();
@@ -373,6 +418,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
                   ? title
                   : p.posix.basenameWithoutExtension(file)),
           find: find,
+          breaks: pending,
           splitPassages: splitPassages,
         );
         section.visit(body, '/${_step(root, body)}');
@@ -385,6 +431,9 @@ List<BookPassage> _extract(String path, String? onlyLocator,
             }
           }
         }
+      }
+      if (pending.containsValue(false)) {
+        throw const FormatException('Unresolved EPUB chapter boundary');
       }
       return onlyLocator == null
           ? passages
@@ -504,7 +553,8 @@ final _sentence = RegExp(r'[。！？.!?]');
 
 class _Section {
   _Section(this.passages, this.packagePath, this.labels, this.chapter,
-      {this.find, this.splitPassages = true});
+      {this.find, this.breaks = const {}, this.splitPassages = true});
+  final Map<String, bool> breaks;
   final _MatchSection? find;
   final bool splitPassages;
 
@@ -530,6 +580,14 @@ class _Section {
         _hidden.hasMatch(element.getAttribute('style') ?? '')) {
       return;
     }
+    if (breaks.isNotEmpty) {
+      final id = 'epubcfi($packagePath!$path)';
+      if (breaks[id] == false) {
+        flush();
+        breaks[id] = true;
+        chapterId = id;
+      }
+    }
     final heading = _headings.contains(name);
     if (heading && element.innerText.trim().isNotEmpty) {
       // Keep chunk boundaries at subheadings, but only use headings as
@@ -554,14 +612,41 @@ class _Section {
         visit(child, '$path/$step');
       } else if (child is XmlText || child is XmlCDATA) {
         final value = child.value!;
-        if (!_newParagraph || value.trim().isNotEmpty) {
-          if (_newParagraph && _text.isNotEmpty) _text.write('\n');
-          _newParagraph = false;
-          _runs.add(
-              (start: _text.length, path: '$path/${step + 1}', offset: offset));
-          // Keep the original UTF-16 length until both endpoints are known.
-          _text.write(value.replaceAll('\n', ' '));
+        final textPath = '$path/${step + 1}';
+        var start = 0;
+        void append(int end) {
+          if (end <= start) return;
+          final piece = value.substring(start, end);
+          if (!_newParagraph || piece.trim().isNotEmpty) {
+            if (_newParagraph && _text.isNotEmpty) _text.write('\n');
+            _newParagraph = false;
+            _runs.add(
+                (start: _text.length, path: textPath, offset: offset + start));
+            // Keep the original UTF-16 length until both endpoints are known.
+            _text.write(piece.replaceAll('\n', ' '));
+          }
+          start = end;
         }
+
+        if (breaks.isNotEmpty) {
+          final prefix = 'epubcfi($packagePath!$textPath:';
+          for (final id in breaks.keys) {
+            if (breaks[id]! || !id.startsWith(prefix)) continue;
+            final cut =
+                int.parse(id.substring(prefix.length, id.length - 1)) - offset;
+            if (cut < start || cut > value.length) continue;
+            if (cut < value.length &&
+                cut > 0 &&
+                value.codeUnitAt(cut) & 0xfc00 == 0xdc00) {
+              throw const FormatException('Invalid EPUB chapter boundary');
+            }
+            append(cut);
+            flush();
+            breaks[id] = true;
+            chapterId = id;
+          }
+        }
+        append(value.length);
         offset += value.length;
       }
     }

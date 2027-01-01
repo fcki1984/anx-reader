@@ -169,6 +169,10 @@ class _ToolStep {
         if (assistantProgress(node['title']) case final title?)
           'title': title['text'],
         if (node['level'] case final int level) 'level': level,
+        for (final field in ['firstPage', 'lastPage'])
+          if (node[field] case final int n) field: n,
+        if (node['sharedPage'] == true) 'sharedPage': true,
+        if (node['pageFallback'] == true) 'pageFallback': true,
         if (node['percentage'] case final num n when n.isFinite)
           'percentage': n,
         if (safeToolText(node['formattedPercentage']) case final percentage?)

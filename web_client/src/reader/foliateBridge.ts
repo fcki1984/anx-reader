@@ -46,6 +46,8 @@ export interface SelectionPayload {
 export type SelectionBounds = Pick<SelectionPayload, 'left' | 'right' | 'top' | 'bottom'>;
 
 export interface SearchResultPayload {
+  requestId?: number;
+  failed?: boolean;
   process?: number;
   label?: string;
   subitems?: Array<{
@@ -295,12 +297,17 @@ export class FoliateBridge {
       this.narrationStop();
     const id = ++this.callSeq;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(
+      // These calls walk the book or wait for multiple provider requests.
+      // Their own cancellation and dispose() settle them on navigation.
+      const extended = ['scanEpubOutline', 'search', 'resolveSearchPassage', 'theChapterContent',
+        'getChapterContentByHref', '__anxLocalChapter', '__anxSetTranslationMode', 'ttsNext', 'ttsPrev', 'ttsHere',
+        'ttsFromCfi', 'ttsNextSection', 'ttsPrevSection'].includes(method);
+      const timer = extended ? undefined : setTimeout(
         () => {
           this.pending.delete(id);
           reject(new Error(`Foliate call timeout: ${method}`));
         },
-        method === 'scanEpubOutline' || method === 'search' || method === 'resolveSearchPassage' ? 120000 : 15000,
+        15000,
       );
       this.pending.set(id, {
         resolve: (v) => {
@@ -321,7 +328,7 @@ export class FoliateBridge {
 
   nextPage = () => this.call('nextPage');
   prevPage = () => this.call('prevPage');
-  goToCfi = (cfi: string) => this.call('goToCfi', cfi);
+  goToCfi = (cfi: string, pageAnchor = false) => this.call('goToCfi', cfi, pageAnchor);
   goToHref = (href: string) => this.call('goToHref', href);
   goToPercent = (percent: number, seekId?: number) => this.call('goToPercent', percent, seekId);
   changeStyle = (style: Record<string, unknown>) => this.call('changeStyle', style);
@@ -330,7 +337,7 @@ export class FoliateBridge {
   removeAnnotation = (cfi: string, id?: string, type?: string) =>
     this.call('removeAnnotation', cfi, id, type);
   clearSelection = () => this.call('clearSelection');
-  search = (text: string) => this.call('search', text, {});
+  search = (text: string, requestId?: number) => this.call('search', text, { requestId });
   clearSearch = () => this.call('clearSearch');
   addBookmarkHere = () => this.call('addBookmarkHere');
   setReadingFocus = (enabled: boolean) =>
@@ -386,6 +393,7 @@ export class FoliateBridge {
   ttsFromCfi = (cfi: string) => this.call<string>('ttsFromCfi', cfi);
   ttsNext = (highlight = true) => this.call<string>('ttsNext', highlight);
   ttsPrev = () => this.call<string>('ttsPrev');
+  ttsCancelMove = () => { void this.call('ttsCancelMove').catch(() => {}); };
   ttsStop = () => this.call<void>('ttsStop');
   ttsCurrentDetail = () => this.call<TtsDetail | null>('ttsCurrentDetail');
   ttsCollectDetails = (count = 2, includeCurrent = false, offset = 1) =>

@@ -10,7 +10,7 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import type { CloudBook } from '../api/types';
-import { availableEpub, referencePosition, sameEdition } from '../reader/referencePosition';
+import { availableEpub, availableReference, referencePair, referencePosition, sameEdition } from '../reader/referencePosition';
 
 const book = {
   bookKey: 'book',
@@ -29,7 +29,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('limits the reference picker to available EPUBs and rechecks the exact edition before continuing', () => {
+it('accepts available Foliate books, comics and PDFs while keeping their reader and edition checks distinct', () => {
+  for (const format of ['epub', 'mobi', 'azw3', 'fb2', 'fb2.zip', 'txt', 'MD', 'markdown', 'PDF', 'CBZ']) {
+    const current = { ...book, format };
+    expect(availableReference(current)).toBe(true);
+    expect(availableEpub(current)).toBe(!['PDF', 'CBZ'].includes(format));
+    expect(sameEdition(current, { ...current, format: format.toLowerCase() })).toBe(true);
+    expect(availableReference({ ...current, hasFile: false })).toBe(false);
+    expect(availableReference({ ...current, isDeleted: true })).toBe(false);
+  }
+  expect(availableReference({ ...book, format: 'unknown' })).toBe(false);
   expect(availableEpub(book)).toBe(true);
   for (const change of [{ format: 'pdf' }, { format: 'cbz' }, { isDeleted: true }, { hasFile: false }]) {
     expect(availableEpub({ ...book, ...change })).toBe(false);
@@ -38,6 +47,17 @@ it('limits the reference picker to available EPUBs and rechecks the exact editio
   for (const change of [{ fileSha256: 'v2' }, { filePath: 'replacement.epub' }, { bookKey: 'other' }])
     expect(sameEdition(book, { ...book, ...change })).toBe(false);
   expect(sameEdition(book, { ...book, title: 'Renamed' })).toBe(true);
+});
+
+it('isolates a comic reference by edition and rejects malformed or unrelated positions', () => {
+  const comic = { ...book, format: 'cbz', filePath: 'strip.cbz' };
+  const pos = referencePosition(comic);
+  pos.save('cbz:1:3:8:500000');
+  for (const value of ['cbz:1:10:8:0', 'cbz:1:3x:8:0', 'cbz:1:3:8:1234567', cfi, 'pdf-page:2']) {
+    pos.save(value);
+    expect(referencePosition(comic).read('')).toBe('cbz:1:3:8:500000');
+  }
+  expect(referencePosition({ ...comic, fileSha256: 'changed' }).read('cbz:1:1:8:0')).toBe('cbz:1:1:8:0');
 });
 
 it('shares reference positions by edition, rejecting messages after switching libraries', async () => {
@@ -168,4 +188,36 @@ it('never overlays a saved reference with unacknowledged edits from an obsolete 
     expect(result.referenceJson).toBe('saved');
     expect(note.referenceJson).toBe('saved');
   }
+});
+
+it('keeps the last chosen pair and both reading positions separate, scoped to the library and original', () => {
+  const other = { ...book, format: 'pdf', bookKey: 'second', filePath: 'paper.pdf', fileSha256: 'v2',
+    lastReadPosition: 'epubcfi(/6/2)', title: 'Private title' };
+  const writes = vi.spyOn(api, 'updateProgress');
+  const pair = referencePair(book);
+  pair.save(other);
+  referencePosition(other).save('epubcfi(/6/12)');
+  referencePosition(book).save(cfi);
+  expect(referencePair(book).read()).toEqual({
+    bookKey: 'second', filePath: 'paper.pdf', fileSha256: 'v2', format: 'pdf',
+  });
+  expect(referencePair(other).read()).toBeUndefined();
+  expect(referencePair({ ...book, fileSha256: 'v3' }).read()).toBeUndefined();
+  expect(referencePosition(book).read('')).toBe(cfi);
+  expect(referencePosition(other).read('')).toBe('epubcfi(/6/12)');
+  expect(referencePosition({ ...other, fileSha256: 'changed' }).read('pdf-page:3')).toBe('pdf-page:3');
+  expect(other.lastReadPosition).toBe('epubcfi(/6/2)');
+  expect(writes).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
+});
+
+it('does not save a new pair without both edition digests or when a write fails', () => {
+  const unknown = { ...book, fileSha256: '' };
+  referencePair(unknown).save(book);
+  referencePair(book).save(unknown);
+  expect(referencePair(book).read()).toBeUndefined();
+  expect(referencePair(unknown).read()).toBeUndefined();
+  vi.spyOn(cloudState, 'setItem').mockImplementation(() => { throw Error('Disconnected'); });
+  expect(() => referencePair(book).save(book)).not.toThrow();
+  expect(referencePair(book).read()).toBeUndefined();
 });

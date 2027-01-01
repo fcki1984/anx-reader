@@ -239,3 +239,15 @@ it('does not bind outlines or grants to an unknown edition', async () => {
   expect(layout.save).not.toHaveBeenCalled();
   expect(writes).toHaveLength(0);
 });
+
+it('restores an outline larger than a MiB with all long titles in a new browser', async () => {
+  const rows = Array.from({ length: 4200 }, (_, i) => ({
+    label: '第' + i + '章 ' + '题'.repeat(230), href: 'ch' + i + '.xhtml', rank: 1, fraction: i / 4200,
+  }));
+  expect(JSON.stringify(rows).length).toBeGreaterThan(1048576);
+  await open();
+  act(() => outline[1]({ name: '大书', rows }));
+  await switchBrowser();
+  await open();
+  expect(outline[0]?.rows).toEqual(rows);
+});

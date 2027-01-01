@@ -392,3 +392,83 @@ it('does not request a repeated sentence again or navigate early', async () => {
   expect(synth).toHaveBeenCalledOnce();
   expect(players).toHaveLength(2);
 });
+
+it('streams an oversized OCR sentence and its lookahead without advancing the cursor between parts', async () => {
+  const { host, bridge, synth, click, emit, players } = await player();
+  const long = Array.from({ length: 32 }, (_, i) => String(i).padStart(2, '0') + '字'.repeat(1022)).join('') + '终';
+  const following = '文'.repeat(1023) + '🙂后';
+  bridge.ttsHere.mockResolvedValue(long);
+  bridge.ttsPeekNext.mockResolvedValueOnce(following).mockResolvedValue('');
+  bridge.ttsNext.mockResolvedValueOnce(following).mockResolvedValue('');
+  await click('play');
+  for (let i = 0; i < 35; i++) {
+    expect(players.length).toBe(i + 1);
+    await emit('playing');
+    if (i < 32) expect(bridge.ttsPeekNext).not.toHaveBeenCalled();
+    expect(bridge.ttsNext).toHaveBeenCalledTimes(i < 33 ? 0 : 1);
+    await emit('ended');
+  }
+  expect(bridge.ttsNext).toHaveBeenCalledTimes(2);
+  const sent = synth.mock.calls.map(([p]) => p.text);
+  expect(sent).toHaveLength(35);
+  expect(sent.every((text) => text.length <= 1024 && !/[\uD800-\uDBFF]$/.test(text))).toBe(true);
+  expect(sent.join('')).toEqual(long + following);
+  expect(host.textContent).toContain('已读完');
+});
+
+it('cancels the next part of a long sentence on navigation', async () => {
+  const { navigate, bridge, synth, click, emit, players } = await player();
+  bridge.ttsHere.mockResolvedValue('前'.repeat(1024) + '后'.repeat(1024) + '终');
+  await click('play');
+  await emit('playing');
+  expect(synth).toHaveBeenCalledTimes(2);
+  await act(async () => navigate());
+  await emit('ended');
+  expect(synth.mock.calls[1][1]?.aborted).toBe(true);
+  expect(bridge.ttsNext).not.toHaveBeenCalled();
+  expect(players).toHaveLength(1);
+});
+
+it('keeps long reader operations alive until completion or disposal', async () => {
+  vi.useFakeTimers();
+  const postMessage = vi.fn();
+  const reader = new FoliateBridge(() => ({ postMessage }) as unknown as Window, 'frame', {});
+  try {
+    const pending = Promise.allSettled([reader.search('late'), reader.ttsNext(), reader.setTranslationMode('sentence'),
+      reader.call('getChapterContentByHref', '1.xhtml')]);
+    await vi.advanceTimersByTimeAsync(150000);
+    for (const [msg] of postMessage.mock.calls) {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: location.origin, data: { ...msg, type: 'reply', ok: true, result: 'late result' },
+      }));
+    }
+    expect(await pending).toEqual(Array(4).fill({ status: 'fulfilled', value: 'late result' }));
+    const last = reader.ttsNext();
+    reader.dispose();
+    await expect(last).rejects.toThrow();
+  } finally {
+    reader.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('resumes only the failed part of a long sentence after an explicit retry', async () => {
+  const { host, bridge, synth, click, emit } = await player();
+  const first = '甲'.repeat(1024);
+  const next = '乙'.repeat(1024);
+  bridge.ttsHere.mockResolvedValue(first + next + '终');
+  bridge.ttsNext.mockResolvedValue('');
+  bridge.ttsPeekNext.mockResolvedValue('');
+  await click('play');
+  synth.mockRejectedValueOnce(Error('分段失败'));
+  await emit('playing');
+  await emit('ended');
+  expect(host.textContent).toContain('分段失败');
+  expect(bridge.ttsNext).not.toHaveBeenCalled();
+  await click('play');
+  await emit('playing');
+  await emit('ended');
+  await emit('ended');
+  expect(synth.mock.calls.map(([p]) => p.text)).toEqual([first, next, next, '终']);
+  expect(bridge.ttsNext).toHaveBeenCalledOnce();
+});

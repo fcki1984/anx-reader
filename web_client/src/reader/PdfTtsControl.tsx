@@ -50,7 +50,8 @@ export function pdfNarration(props: () => Props) {
     return text;
   }
   async function findPage(target: number, step: 1 | -1, request: number, signal?: AbortSignal) {
-    for (let skipped = 0; skipped < 20 && target >= 1 && target <= props().total; skipped++, target += step) {
+    for (; target >= 1 && target <= props().total; target += step) {
+      if (request !== generation || signal?.aborted) return;
       const data = await props().readPage(target);
       if (request !== generation || signal?.aborted) return;
       const lines = splitPdfSentences(typeof data === 'string' ? data : data.text);

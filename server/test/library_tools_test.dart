@@ -811,6 +811,396 @@ void main() {
         [format, blob.md5, sha]);
   }
 
+  Future<void> splitEpub({bool toc = true, bool missing = false}) async {
+    final archive = Archive();
+    for (final item in {
+      'META-INF/container.xml':
+          '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>',
+      'package.opf': '''
+        <package><metadata/><manifest>
+          ${toc ? '<item id="nav" href="toc.xhtml" properties="nav"/>' : ''}
+          ${[
+        1,
+        2,
+        3,
+        4,
+        5
+      ].map((n) => '<item id="s$n" href="$n.xhtml" media-type="application/xhtml+xml"/>').join()}
+        </manifest><spine>
+          <itemref idref="s1"/><itemref idref="s2"/><itemref idref="s3" linear="no"/><itemref idref="s4"/><itemref idref="s5"/>
+        </spine></package>''',
+      if (toc)
+        'toc.xhtml': '''
+        <html><body><nav><ol>
+          <li><a href="1.xhtml#a">第一卷</a><ol>
+            <li><a href="1.xhtml#a">同名章</a></li>
+            <li><a href="4.xhtml#b">同名章</a></li>
+          </ol></li>
+        </ol></nav></body></html>''',
+      '1.xhtml': '<html><body><p>章外序言</p><p id="a">甲开始</p></body></html>',
+      if (!missing)
+        '2.xhtml': '<html><body><h2>中间小标题</h2><p>连续🌊正文</p></body></html>',
+      '3.xhtml': '<html><body><p>独立脚注不能混入</p></body></html>',
+      '4.xhtml':
+          '<html><body><p>甲末尾</p><p id="b">乙开始</p><p>乙中段</p></body></html>',
+      '5.xhtml': '<html><body><p>乙末尾</p></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(item.key, item.value));
+    }
+    await replaceCurrent(
+        Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
+  }
+
+  void saveOutline(List<Map> rows, {String key = 'one', String? file}) {
+    app.db.db.execute('''
+      INSERT OR REPLACE INTO web_state(state_key,state_value,revision)
+      VALUES (?,?,1)
+    ''', [
+      'epub-outline:${jsonEncode([key, file ?? sha])}',
+      jsonEncode({'name': '自设', 'rows': rows})
+    ]);
+  }
+
+  test(
+      'reader outline preserves parent/child positions and splits chapter ends inside text',
+      () async {
+    await splitEpub();
+    const start = 'epubcfi(/6/2[s1]!/4/4[a]/1:1)';
+    const end = 'epubcfi(/6/8[s4]!/4/4[b]/1:1)';
+    final rows = [
+      {
+        'rank': 1,
+        'fraction': 0.1,
+        'label': '卷名',
+        'href': '1.xhtml#part',
+        'position': start
+      },
+      {'rank': 2, 'fraction': 0.1, 'label': '第一小节', 'href': start},
+      {'rank': 2, 'fraction': 0.7, 'label': '另一个起点', 'href': end},
+    ];
+    saveOutline(rows, key: 'other');
+    saveOutline(rows, file: 'stale');
+    final grants = {
+      'current_book_toc',
+      'current_chapter_content',
+      'chapter_content_by_href'
+    };
+    Map<String, ReaderTool> reader(
+            [String cfi = 'epubcfi(/6/4[s2]!/4/4/1:2)']) =>
+        grant(grants, format: 'epub', cfi: cfi);
+    expect((await reader()['read_chapter']!.invoke({}))['content'],
+        startsWith('甲开始'));
+    saveOutline(rows);
+    final tools = reader();
+    final tree = await tools['current_book_toc']!.invoke({});
+    expect(tree['source'], 'reader outline');
+    final volume = tree['toc'].single;
+    expect(volume['title'], '卷名');
+    expect(volume['children'].map((m) => m['title']), ['第一小节', '另一个起点']);
+    expect(tree['currentLocation']['title'], '第一小节');
+    final preface = reader('epubcfi(/6/2!/4,/2,/4/1:3)');
+    expect((await preface['read_chapter']!.invoke({}))['content'], '章外序言\n甲');
+    final read = tools['read_chapter']!;
+    final head = await read.invoke({'maxCharacters': 4});
+    final tail = await read
+        .invoke({'href': volume['href'], 'offset': head['nextOffset']});
+    expect(head['content'] + tail['content'], '开始\n中间小标题\n连续🌊正文\n甲末尾\n乙');
+    expect(tail['complete'], true);
+    expect(tail['firstSpine'], 1);
+    expect(tail['lastSpine'], 4);
+    expect(
+        (await read
+            .invoke({'href': volume['children'].last['href']}))['content'],
+        '开始\n乙中段\n乙末尾');
+    final notes = reader('epubcfi(/6/6!/4/2,,/1:8)');
+    expect((await notes['read_chapter']!.invoke({}))['content'], '独立脚注不能混入');
+    app.db.db.execute("DELETE FROM web_state");
+    await expectLater(read.invoke({'offset': 1}), throwsA(isA<AiFailure>()));
+    expect((await reader()['read_chapter']!.invoke({}))['content'],
+        startsWith('甲开始'));
+  });
+
+  test(
+      'reader chapter delimiters are checked in the source file before returning text',
+      () async {
+    await splitEpub();
+    final start = {
+      'rank': 1,
+      'fraction': 0.0,
+      'label': '开篇',
+      'href': 'epubcfi(/6/4!/4/4/1:0)'
+    };
+    final end = {
+      'rank': 2,
+      'fraction': 0.3,
+      'label': '第二节',
+      'href': 'epubcfi(/6/4!/4/4/1:4)'
+    };
+    Future<Document> read() => grant({'current_chapter_content'},
+            cfi: 'epubcfi(/6/4!/4/4/1:1)')['read_chapter']!
+        .invoke({});
+    saveOutline([start, end]);
+    expect((await read())['content'], '连续🌊');
+    for (final invalid in [
+      'epubcfi(/6/4!/4/4/1:3)',
+      'epubcfi(/6/4!/4/4/1:333)',
+      'epubcfi(/6/4!/4/600/1:1)',
+      'broken'
+    ]) {
+      saveOutline([
+        start,
+        {...end, 'href': invalid}
+      ]);
+      await expectLater(read(), throwsA(isA<AiFailure>()));
+    }
+  });
+
+  test(
+      'EPUB reads between distinct anchors across linear files, including both partial ends',
+      () async {
+    await splitEpub();
+    const first = 'epubcfi(/6/2!/4/4)';
+    const second = 'epubcfi(/6/8!/4/4)';
+    const expected = '甲开始\n中间小标题\n连续🌊正文\n甲末尾';
+    for (final cfi in [
+      first,
+      'epubcfi(/6/4[s2]!/4/4/1:1)',
+      'epubcfi(/6/8!/4/2/1:1)',
+    ]) {
+      final tools = grant({'current_chapter_content', 'current_book_toc'},
+          format: 'epub', cfi: cfi);
+      final tree = await tools['current_book_toc']!.invoke({});
+      expect(tree['currentLocation'], {'title': '同名章', 'href': first});
+      final tool = tools['read_chapter']!;
+      final head = await tool.invoke({'maxCharacters': 5});
+      final tail = await tool.invoke({'offset': head['nextOffset']});
+      expect(head['content'] + tail['content'], expected);
+      expect(tail['complete'], true);
+      expect(tail['href'], first);
+      expect(tail['firstSpine'], 1);
+      expect(tail['lastSpine'], 4);
+      await expectLater(tool.invoke({'href': second}), throwsFormatException);
+    }
+    final preface = grant({'current_chapter_content'},
+        format: 'epub', cfi: 'epubcfi(/6/2!/4/2/1:1)')['read_chapter']!;
+    expect((await preface.invoke({}))['content'], '章外序言');
+    final footnote = grant({'current_chapter_content'},
+        format: 'epub', cfi: 'epubcfi(/6/6!/4/2/1:1)')['read_chapter']!;
+    expect((await footnote.invoke({}))['content'], '独立脚注不能混入');
+    final lookup =
+        grant({'chapter_content_by_href'}, format: 'epub')['read_chapter']!;
+    expect((await lookup.invoke({'href': first}))['content'], expected);
+    final finalChapter = await lookup.invoke({'href': second});
+    expect(finalChapter['content'], '乙开始\n乙中段\n乙末尾');
+    expect(finalChapter['lastSpine'], 5);
+    final last = grant({'current_chapter_content'},
+        format: 'epub', cfi: 'epubcfi(/6/10!/4/2/1:1)')['read_chapter']!;
+    expect(await last.invoke({}), finalChapter);
+  });
+
+  test(
+      'no EPUB navigation keeps a local fallback and missing chapter resources never count as complete',
+      () async {
+    await splitEpub(toc: false);
+    final local = grant({'current_chapter_content'},
+        format: 'epub', cfi: 'epubcfi(/6/4!/4/4/1:1)')['read_chapter']!;
+    expect((await local.invoke({}))['content'], '中间小标题\n连续🌊正文');
+    await splitEpub(missing: true);
+    final broken =
+        grant({'chapter_content_by_href'}, format: 'epub')['read_chapter']!;
+    await expectLater(
+        broken.invoke({'href': 'epubcfi(/6/2!/4/4)'}),
+        throwsA(isA<AiFailure>()
+            .having((e) => e.code, 'code', 'tool_data_unavailable')));
+  });
+
+  test(
+      'a large EPUB target retains both its own text and the preceding boundary',
+      () async {
+    final archive = Archive();
+    for (final item in {
+      'META-INF/container.xml':
+          '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>',
+      'package.opf':
+          '<package><metadata/><manifest><item id="nav" href="toc.xhtml" properties="nav"/><item id="a" href="a.xhtml"/><item id="b" href="b.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+      'toc.xhtml':
+          '<html><body><nav><ol><li><a href="a.xhtml">可读章</a></li><li><a href="b.xhtml">异常章</a></li></ol></nav></body></html>',
+      'a.xhtml': '<html><body><p>可核实的本节</p></body></html>',
+      'b.xhtml': '<html><body><p>${' ' * (8 << 20)}末章尾句</p></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(item.key, item.value));
+    }
+    await replaceCurrent(
+        Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
+    final reader =
+        grant({'chapter_content_by_href'}, format: 'epub')['read_chapter']!;
+    final result = await reader.invoke({'href': 'epubcfi(/6/2!/4)'});
+    expect(result['content'], '可核实的本节');
+    expect(result['complete'], true);
+    expect(
+        (await reader.invoke({'href': 'epubcfi(/6/4!/4)'}))['content'], '末章尾句');
+  });
+
+  test(
+      'PDF legacy page reads and full chapter ranges stay separate, including page gaps',
+      () async {
+    await replaceCurrent(
+        pdfFixture(
+            pages: 25,
+            pageContent: (page) =>
+                page == 5 ? '' : 'BT /A 24 Tf 30 560 Td (Page $page) Tj ET'),
+        'pdf');
+    final tools = grant({'current_book_toc', 'current_chapter_content'},
+        cfi: 'epubcfi(/6/44)', format: 'pdf');
+    final toc = await tools['current_book_toc']!.invoke({});
+    expect(toc['totalPages'], 25);
+    expect(toc['toc'].single['firstPage'], 2);
+    expect(toc['toc'].single['lastPage'], 25);
+    final reader = tools['read_chapter']!;
+    expect((await reader.invoke({}))['content'], 'Page 22');
+    final start = await reader.invoke({'chapter': true, 'maxCharacters': 21});
+    expect(start['firstPage'], 2);
+    expect(start['lastPage'], 25);
+    expect(start['nextOffset'], 21);
+    final end = await reader.invoke({'chapter': true, 'offset': 21});
+    expect(
+        start['content'] + end['content'],
+        [
+          for (var i = 2; i <= 25; i++)
+            if (i != 5) 'Page $i'
+        ].join('\n'));
+    expect(end['unreadablePages'], [5]);
+    final receipt = toolReceipt('read_chapter', 'success', end);
+    expect(receipt['firstPage'], 2);
+    expect(receipt['lastPage'], 25);
+    expect(receipt['unreadablePages'], [5]);
+    expect(receipt['textComplete'], true);
+    expect(messageToolReceipts({'type': 'ai'}, [receipt], allowLegacy: false),
+        [receipt]);
+    expect(end['complete'], false);
+    expect(end['textComplete'], true);
+    expect(end['pageRanges'].last['page'], 25);
+    expect(end['pageRanges'].last['end'], end['characters']);
+    await expectLater(
+        reader.invoke({'chapterId': 'pdf_toc_0'}), throwsFormatException);
+    final explicit = grant({'chapter_content_by_href'},
+        format: 'pdf', cfi: null)['read_chapter']!;
+    expect(explicit.schema['properties']['page'], isNot(contains('maximum')));
+    final selected = await explicit.invoke({'chapterId': 'pdf_toc_0'});
+    expect(selected['content'], start['content'] + end['content']);
+    expect(selected['title'], 'Chinese');
+    for (final args in [
+      {'chapterId': 'pdf_toc_1'},
+      {'chapter': true},
+      {'page': 26},
+      {'page': 1000001},
+      {'chapterId': 'pdf_toc_0', 'page': 1}
+    ]) {
+      await expectLater(explicit.invoke(args), throwsFormatException);
+    }
+    final before = grant({'current_chapter_content'},
+        format: 'pdf', cfi: 'epubcfi(/6/2)')['read_chapter']!;
+    final page = await before.invoke({'chapter': true});
+    expect(page['pageFallback'], true);
+    expect(page['complete'], false);
+    expect(page['content'], 'Page 1');
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test(
+      'a complete PDF chapter has accurate page boundaries and uses only its own OCR layers',
+      () async {
+    await replaceCurrent(pdfFixture(), 'pdf');
+    final md5 = app.db.getBook('one')!.record.fileMd5!;
+    app.db.db.execute(
+        "INSERT INTO pdf_ocr_work(book_key,file_sha256,revision,text_revision) VALUES ('one',?,'done','test-rev')",
+        [sha]);
+    for (final (page, text) in [(1, '其他篇章'), (2, '章首🌊'), (3, '章末')]) {
+      app.db.db.execute('''
+        INSERT INTO pdf_ocr_pages(book_key,file_sha256,page,revision,partial,data_json)
+        VALUES ('one',?,?,'test',0,?)
+      ''', [
+        sha,
+        page,
+        jsonEncode({
+          'lines': [
+            {'text': text}
+          ]
+        })
+      ]);
+    }
+    final layer = PdfReadingText.read(app.db, 'one', sha, md5,
+        pageRange: (first: 2, last: 3));
+    expect(layer.machine, {2: '章首🌊', 3: '章末'});
+    final read = grant({'chapter_content_by_href'},
+        format: 'pdf', cfi: null)['read_chapter']!;
+    final result = await read.invoke({'chapterId': 'pdf_toc_0'});
+    expect(result['content'], '章首🌊\n章末');
+    expect(result['pageRanges'], [
+      {'page': 2, 'start': 0, 'end': 3},
+      {'page': 3, 'start': 4, 'end': 6}
+    ]);
+    expect(result['complete'], true);
+    expect(result['textComplete'], true);
+    expect(result.containsKey('unreadablePages'), false);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test(
+      'PDF bookmarks sharing a page and a missing outline disclose uncertain boundaries',
+      () async {
+    for (final empty in [true, false]) {
+      await replaceCurrent(_outlinePdf(empty: empty), 'pdf');
+      final md5 = app.db.getBook('one')!.record.fileMd5!;
+      await app.db.writeTxn(() {
+        final revision = app.db.nextServerHlc(nodeId: 'test');
+        final item = ThoughtVersions.initial(
+            revision,
+            jsonEncode({
+              'lines': [
+                {
+                  'text': '校对文字🌊',
+                  'box': [0.0, 0.0, 1.0, 1.0]
+                }
+              ],
+            }));
+        app.db.putReadingDataRecordsInTxn(
+            kind: 'corrections',
+            incomingRecords: {
+              '${PdfCorrections.bookId(md5)}/1': item.toJson(),
+            },
+            sourceDevice: 'test');
+      });
+      final tools = grant({
+        'current_book_toc',
+        'current_chapter_content',
+        'chapter_content_by_href'
+      }, format: 'pdf', cfi: 'epubcfi(/6/2)');
+      final toc = await tools['current_book_toc']!.invoke({});
+      final read = tools['read_chapter']!;
+      final page = await read.invoke({'chapter': true});
+      expect(page['content'], '校对文字🌊');
+      expect(page['complete'], false);
+      expect(page['textComplete'], true);
+      expect(page['firstPage'], 1);
+      expect(page['lastPage'], 1);
+      if (empty) {
+        expect(page['pageFallback'], true);
+        expect(page['notice'], contains('Only the current physical page'));
+      } else {
+        expect(toc['toc'].first['children'].first['sharedPage'], true);
+        expect(page['sharedPage'], true);
+        expect(toc['currentLocation']['sharedPage'], true);
+        expect(
+            toolReceipt('read_chapter', 'success', page)['sharedPage'], true);
+        expect(page['bookmarkTitles'], ['同名', '同名']);
+        expect(page['notice'], contains('cannot be separated reliably'));
+        expect((await read.invoke({'chapterId': 'pdf_toc_1'}))['content'],
+            '校对文字🌊');
+        await expectLater(
+            read.invoke({'chapterId': 'pdf_toc_0'}), throwsFormatException);
+      }
+    }
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
   test('large EPUB keeps the last TOC entry, current chapter and exact CFI',
       () async {
     final imageMiB =
@@ -861,7 +1251,7 @@ void main() {
         'last: ${result['title']}, CFI: $cfi, ${watch.elapsedMilliseconds} ms');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('targeted EPUB reads bound uncompressed metadata and chapter bytes',
+  test('targeted EPUB reads and quote locators accept large metadata or XHTML',
       () async {
     for (final large in ['META-INF/container.xml', 'main.opf', 'part.xhtml']) {
       final archive = Archive();
@@ -879,15 +1269,15 @@ void main() {
           Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
       final read = grant({'current_chapter_content'},
           cfi: 'epubcfi(/6/2!/4)')['read_chapter']!;
-      await expectLater(read.invoke({}), throwsFormatException, reason: large);
-      await expectLater(
-          locateEpubQuote(path,
+      expect((await read.invoke({}))['content'], '正文', reason: large);
+      expect(
+          await locateEpubQuote(path,
               spineIndex: 0,
               href: 'part.xhtml',
               text: '正文',
               occurrence: 0,
               totalOccurrences: 1),
-          throwsFormatException,
+          startsWith('epubcfi(/6/2!'),
           reason: large);
     }
   });
@@ -921,6 +1311,33 @@ void main() {
     await replaceCurrent(
         Uint8List.fromList(ZipEncoder().encode(archive)), 'epub');
   }
+
+  test(
+      'a deep navigation entry preserves a long locator and the end of a large chapter',
+      () async {
+    const depth = 45;
+    final label = '${'题' * 550}章尾';
+    final prefix = '甲' * 2800000;
+    await epubWithOutline(
+        nav:
+            '${' ' * (8 << 20)}${'<li><span>卷</span><ol>' * (depth - 1)}<li><a href="../a.xhtml#deep">$label</a></li>${'</ol></li>' * (depth - 1)}<li><a href="../a.xhtml#二">下章</a></li>',
+        first:
+            '${'<span>' * 260}<span id="deep">${prefix}末字</span>${'</span>' * 260}');
+    final tools =
+        grant({'current_book_toc', 'chapter_content_by_href'}, format: 'epub');
+    final toc = await tools['current_book_toc']!
+        .invoke({'offset': depth - 1, 'limit': 1});
+    final row = toc['toc'].single;
+    expect(row['level'], depth);
+    expect(row['title'], label);
+    expect(row['href'].length, greaterThan(512));
+    final last = await tools['read_chapter']!
+        .invoke({'href': row['href'], 'offset': prefix.length});
+    expect(last['content'], '末字');
+    expect(last['hasMore'], isFalse);
+    expect(last['complete'], isFalse);
+    expect(last['resumeOffset'], 0);
+  });
 
   test('a longer explicit prefix can include the end of one EPUB section',
       () async {
@@ -1139,9 +1556,12 @@ void main() {
     }
     await epubWithOutline(
         nav: '${'<li><span>层</span><ol>' * 33}${'</ol></li>' * 33}');
-    await expectLater(
-        grant({'current_book_toc'})['current_book_toc']!.invoke({}),
-        throwsFormatException);
+    final leaf = await grant({'current_book_toc'})['current_book_toc']!
+        .invoke({'offset': 32, 'limit': 1});
+    expect(leaf['totalEntries'], 33);
+    expect(leaf['toc'].single['level'], 33);
+    expect(leaf['toc'].single['parentId'], '31');
+    expect(leaf['toc'].single['href'], isEmpty);
   });
 
   test('a large subtree preserves full titles and pages across a parent',
@@ -1296,6 +1716,31 @@ void main() {
     expect(result['hasMore'], false);
   }, skip: _hasPoppler() ? false : 'Install poppler-utils');
 
+  test('large PDF metadata and streamed outline preserve the final title',
+      () async {
+    final prefix = '&<> ' + 'x' * 1800;
+    await replaceCurrent(
+        _outlinePdf(
+            siblings: 2500, prefix: prefix, metadata: 'z' * (300 << 10)),
+        'pdf');
+    final toc = grant({'current_book_toc'}, cfi: null)['current_book_toc']!;
+    final result = await toc.invoke({'offset': 2499, 'limit': 1});
+    expect(result['totalEntries'], 2500);
+    expect(result['toc'].single['title'], '${prefix}Bookmark 2500');
+    expect(result['toc'].single['href'], 'epubcfi(/6/4)');
+    expect(result['hasMore'], false);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
+  test('PDF bookmarks deeper than 32 levels retain page and depth', () async {
+    await replaceCurrent(_outlinePdf(depth: 45), 'pdf');
+    final toc = grant({'current_book_toc'}, cfi: null)['current_book_toc']!;
+    final result = await toc.invoke({'offset': 44, 'limit': 1});
+    expect(result['totalEntries'], 45);
+    expect(result['toc'].single['title'], 'Bookmark 45');
+    expect(result['toc'].single['level'], 44);
+    expect(result['toc'].single['href'], 'epubcfi(/6/4)');
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
   test('parallel PDF outline pages share a single pending extraction',
       () async {
     await replaceCurrent(_outlinePdf(), 'pdf');
@@ -1401,16 +1846,26 @@ bool _hasPoppler() {
 }
 
 Uint8List _outlinePdf(
-    {bool empty = false, String second = '()', int siblings = 0}) {
+    {bool empty = false,
+    String second = '()',
+    int siblings = 0,
+    int depth = 0,
+    String prefix = '',
+    String? metadata}) {
   final objects = [
     '<< /Type /Catalog /Pages 2 0 R ${empty ? "" : "/Outlines 5 0 R"} >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>',
     '<< /Type /Page /Parent 2 0 R >>',
     '<< /Type /Page /Parent 2 0 R >>',
-    if (siblings > 0) ...[
+    if (depth > 0) ...[
+      '<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count $depth >>',
+      for (var i = 1; i <= depth; i++)
+        '<< /Title (Bookmark $i) /Parent ${i + 4} 0 R /Dest [4 0 R /Fit] '
+            '${i < depth ? "/First ${i + 6} 0 R /Last ${i + 6} 0 R /Count ${depth - i}" : ""} >>'
+    ] else if (siblings > 0) ...[
       '<< /Type /Outlines /First 6 0 R /Last ${5 + siblings} 0 R /Count $siblings >>',
       for (var i = 1; i <= siblings; i++)
-        '<< /Title (Bookmark $i) /Parent 5 0 R /Dest [4 0 R /Fit] '
+        '<< /Title (${prefix}Bookmark $i) /Parent 5 0 R /Dest [4 0 R /Fit] '
             '${i > 1 ? "/Prev ${i + 4} 0 R" : ""} '
             '${i < siblings ? "/Next ${i + 6} 0 R" : ""} >>'
     ] else if (!empty) ...[
@@ -1420,6 +1875,7 @@ Uint8List _outlinePdf(
       '<< /Title $second /Parent 6 0 R /Dest [4 0 R /Fit] /Prev 7 0 R >>',
       '<< /Title <FEFF540C540D> /Parent 5 0 R /Dest [3 0 R /Fit] /Prev 6 0 R >>',
     ],
+    if (metadata != null) '<< /Title ($metadata) >>',
   ];
   final pdf = StringBuffer('%PDF-1.6\n');
   final xref =
@@ -1430,6 +1886,6 @@ Uint8List _outlinePdf(
   }
   final start = pdf.length;
   pdf.write(
-      '${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$start\n%%EOF\n');
+      '${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${metadata == null ? "" : "/Info ${objects.length} 0 R"} >>\nstartxref\n$start\n%%EOF\n');
   return ascii.encode(pdf.toString());
 }

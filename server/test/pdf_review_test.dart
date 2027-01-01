@@ -23,6 +23,7 @@ void main() {
   late Map<String, String> headers;
   var modelAnswer = '';
   var calls = 0;
+  String? finishReason;
   Completer<void>? modelEntered, modelRelease;
 
   Uri api(String path) =>
@@ -109,6 +110,7 @@ void main() {
     listener = await io.serve(app.buildHandler(), '127.0.0.1', 0);
     model = await HttpServer.bind('127.0.0.1', 0);
     calls = 0;
+    finishReason = null;
     modelAnswer = jsonEncode(modelResponse(1, []));
     modelEntered = null;
     modelRelease = null;
@@ -124,6 +126,7 @@ void main() {
       request.response.write(jsonEncode({
         'choices': [
           {
+            if (finishReason != null) 'finish_reason': finishReason,
             'message': {'content': modelAnswer}
           }
         ]
@@ -170,6 +173,225 @@ void main() {
     await listener.close(force: true);
     await app.close();
     await dir.delete(recursive: true);
+  });
+
+  test(
+      'a draft can refer to an exact correction revision without transmitting the base again',
+      () async {
+    await putCorrection(2, '原文', 'author');
+    final source = editToken(2);
+    final draft = await pageDraft(2, {
+      'source': source,
+      'revision': '',
+      'text': '校正',
+      'choices': {},
+    });
+    expect(draft.statusCode, 200);
+    final row = jsonDecode(draft.body);
+    expect(row['base'], '原文');
+    await putCorrection(2, '他端修改', 'other');
+    expect(
+        (await pageDraft(2, {
+          'source': source,
+          'revision': row['revision'],
+          'text': '新修改',
+          'choices': {},
+        }))
+            .statusCode,
+        409);
+  });
+
+  test(
+      'rejects invalid physical pages in plans, thumbnails, drafts and decisions',
+      () async {
+    final invalid = await http.put(api('$pdf/recognition?sha=$sha'),
+        headers: headers,
+        body: jsonEncode({
+          'revision': '',
+          'job': {
+            'engine': 'vision',
+            'scope': scope,
+            'pages': [1, 4],
+            'total': 2
+          },
+        }));
+    expect(invalid.statusCode, 422);
+    expect(jsonDecode(invalid.body)['message'], contains('3 页'));
+    expect(
+        (await http.get(api('$pdf/thumbnail/4294967297?sha=$sha'),
+                headers: headers))
+            .statusCode,
+        422);
+    expect(
+        (await pageDraft(4, {
+          'source': 'native',
+          'revision': '',
+          'base': 'a',
+          'text': 'b',
+          'choices': {}
+        }))
+            .statusCode,
+        422);
+    expect(
+        (await batch('confirm', [
+          {'page': 4, 'source': 'native', 'revision': ''}
+        ]))
+            .statusCode,
+        422);
+    expect((await allReviews())['items'], isEmpty);
+    expect(calls, 0);
+  });
+
+  test('a failed reproof retains prior human decisions about suggested lines',
+      () async {
+    modelAnswer = jsonEncode(modelResponse(1, [
+      {'line': 1, 'before': '序', 'after': '序言'},
+    ]));
+    final proposal = jsonDecode((await runProof(2, '序')).body);
+    final rejected = jsonDecode((await pageDraft(2, {
+      ...proposal,
+      'text': '序',
+      'choices': {'0': 'reject'},
+    }))
+        .body);
+    modelAnswer = jsonEncode(modelResponse(1, [], uncertain: true));
+    final retry =
+        await runProof(2, '序', revision: rejected['revision'], single: true);
+    expect(retry.statusCode, 422);
+    final failed = reviewItem((await allReviews())['items'], 2);
+    expect(failed['status'], 'failed');
+    expect(failed['changes'], rejected['changes']);
+    expect(failed['text'], '序');
+  });
+
+  test('a long manual correction keeps the entire draft and saved text',
+      () async {
+    final text = 'x' * ((1 << 20) + 1);
+    final draft = await pageDraft(1, {
+      'source': 'native',
+      'revision': '',
+      'base': text,
+      'text': text + 'end',
+      'choices': {},
+    });
+    expect(draft.statusCode, 200);
+    final row = jsonDecode(draft.body);
+    expect(row['text'], text + 'end');
+    final saved = await batch('save', [
+      {'page': 1, 'revision': row['revision'], 'source': 'native'}
+    ]);
+    expect(jsonDecode(saved.body)['pages'], [1]);
+    final records = jsonDecode(
+        (await http.get(api('$pdf/corrections?sha=$sha'), headers: headers))
+            .body);
+    expect(jsonEncode(records['items']), contains(text + 'end'));
+  });
+
+  test('out-of-range physical page never reaches an external service',
+      () async {
+    final invalid = await runProof(4294967297, 'page');
+    expect(invalid.statusCode, 422);
+    expect(calls, 0);
+    expect((await allReviews())['items'], isEmpty);
+  });
+
+  test('only an online owner can dispatch a waiting page, once and in order',
+      () async {
+    modelEntered = Completer<void>();
+    modelRelease = Completer<void>();
+    final second =
+        await app.auth.issueDeviceToken(deviceName: 'other', platform: 'web');
+    final other = {...headers, 'authorization': 'Bearer ${second.token}'};
+    Future<http.Response> submit(int page,
+            {String? ticket, String text = 'next'}) =>
+        http.post(api('$pdf/ocr/$page'),
+            headers: other,
+            body: jsonEncode({
+              'sha': sha,
+              'engine': 'vision',
+              'scope': scope,
+              'queue': true,
+              if (ticket != null) 'ticket': ticket,
+              'proofPage': {
+                'source': 'native',
+                'revision': '',
+                'base': text,
+                'single': true
+              },
+            }));
+    final first = runProof(1, 'first');
+    try {
+      await modelEntered!.future.timeout(const Duration(seconds: 5));
+      final next = await submit(2), later = await submit(3);
+      expect(next.statusCode, 202);
+      expect(later.statusCode, 202);
+      final a = jsonDecode(next.body)['queue'];
+      final b = jsonDecode(later.body)['queue'];
+      expect(a['ahead'], 1);
+      expect(b['ahead'], 2);
+      final id = a['ticket'] as String, last = b['ticket'] as String;
+      final position = api('pdf/ocr-queue/$id');
+      final end = api('pdf/ocr-queue/$last');
+      expect((await http.get(position, headers: headers)).statusCode, 409);
+      expect((await http.delete(position, headers: headers)).statusCode, 409);
+      expect((await submit(3, ticket: last)).statusCode, 202);
+      expect((await http.delete(position, headers: other)).statusCode, 200);
+      expect((await submit(2, ticket: id)).statusCode, 409);
+      expect(
+          jsonDecode((await http.get(end, headers: other)).body)['queue']
+              ['ahead'],
+          1);
+      expect((await allReviews())['items'], hasLength(1));
+      modelRelease!.complete();
+      expect((await first).statusCode, 200);
+      expect(
+          jsonDecode((await http.get(end, headers: other)).body)['queue']
+              ['ahead'],
+          0);
+      expect(
+          (await submit(3, ticket: last, text: 'different')).statusCode, 409);
+      expect((await submit(2, ticket: last)).statusCode, 409);
+      expect(calls, 1);
+      final result = await submit(3, ticket: last);
+      expect(result.statusCode, 200, reason: result.body);
+      expect((await submit(3, ticket: last)).statusCode, 409);
+      expect((await http.get(end, headers: other)).statusCode, 409);
+      expect(calls, 2);
+    } finally {
+      if (!modelRelease!.isCompleted) modelRelease!.complete();
+      await first;
+    }
+  });
+
+  test('a valid-looking answer cut short by the provider needs explicit retry',
+      () async {
+    finishReason = 'length';
+    final first = await runProof(1, 'core');
+    expect(first.statusCode, 422, reason: first.body);
+    expect(jsonDecode(first.body)['error'], 'model_length');
+    final failed = reviewItem((await allReviews())['items'], 1);
+    expect(failed['status'], 'failed');
+    finishReason = 'stop';
+    expect((await runProof(1, 'core', revision: failed['revision'])).statusCode,
+        409);
+    expect(calls, 1);
+    final retry =
+        await runProof(1, 'core', revision: failed['revision'], single: true);
+    expect(retry.statusCode, 200, reason: retry.body);
+    expect(calls, 2);
+  });
+
+  test('dense native proof maps the last changed line past blank rows',
+      () async {
+    final lines = [...List.filled(2001, 'x'), '', 'tail'];
+    modelAnswer = jsonEncode(modelResponse(2002, [
+      {'line': 2002, 'before': 'tail', 'after': 'last'},
+    ]));
+    final result = await runProof(1, lines.join('\n'));
+    expect(result.statusCode, 200, reason: result.body);
+    final row = jsonDecode(result.body);
+    expect(row['changes'].single['line'], 2002);
+    expect(row['base'], lines.join('\n'));
   });
 
   test(

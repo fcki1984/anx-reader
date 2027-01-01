@@ -10,8 +10,8 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   PDFDataRangeTransport: class {},
   TextLayer: class {
     textDivs = [document.createElement('span')];
-    constructor({ container }: { container: HTMLElement }) {
-      this.textDivs[0].textContent = 'same same';
+    constructor({ container, textContentSource }: { container: HTMLElement; textContentSource: { items: { str: string }[] } }) {
+      this.textDivs[0].textContent = textContentSource.items[0].str;
       container.append(this.textDivs[0]);
     }
     render() {}
@@ -29,17 +29,18 @@ it('locates the selected occurrence or OCR region without requiring a saved note
   Element.prototype.scrollIntoView = vi.fn();
   const context = { setTransform() {}, clearRect() {} } as unknown as CanvasRenderingContext2D;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+  let pageText = 'same same';
   const doc = { getPage: async () => ({
     getViewport: () => ({ width: 100, height: 200, scale: 1 }),
     render: () => ({ promise: Promise.resolve(), cancel() {} }),
-    getTextContent: async () => ({ items: [{ str: 'same same' }] }),
+    getTextContent: async () => ({ items: [{ str: pageText }] }),
     userUnit: 1, rotate: 0,
   }) } as unknown as PDFDocumentProxy;
   const host = document.createElement('main');
   const root = createRoot(host);
   const parityMargins = new Map<string, number[]>();
   const render = (cfi: string | null, source?: PdfSearchTarget) => act(async () => root.render(
-    <PdfPageCanvas doc={doc} pageNumber={2} containerWidth={400} containerHeight={600}
+    <PdfPageCanvas key={pageText} doc={doc} pageNumber={2} containerWidth={400} containerHeight={600}
       fit="fit-page" zoom={1} rotation={0} tone="normal" parityMargins={parityMargins}
       crop={{ crop: 'off', left: 0, right: 0, oddEven: false }} regionMode={false}
       pageRegionNotes={[]} pageTextNotes={[]} highlightedCfi={cfi}
@@ -71,6 +72,10 @@ it('locates the selected occurrence or OCR region without requiring a saved note
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(3);
     await render(null);
     expect(mark()).toBeNull();
+    pageText = 'same '.repeat(240) + 'last same';
+    await render(null, { text: 'same', before: 'last ', after: '' });
+    expect(host.querySelectorAll('.anx-pdf-mark')).toHaveLength(242);
+    expect(host.querySelector<HTMLElement>('[data-pdf-match]')?.dataset.pdfMatch).toBe('1205');
   } finally {
     await act(async () => root.unmount());
     Range.prototype.getBoundingClientRect = oldRange;

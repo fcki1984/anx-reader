@@ -5,7 +5,8 @@ import type { AiCitation, CloudBook } from '../api/types';
 import { FoliateBridge } from './foliateBridge';
 import { useKnownBookFile } from './bookFile';
 import { frameStarted } from './OpeningStatus';
-import { encodePdfPageCfi, extractPdfPageNumber } from './locators';
+import { encodePdfPageCfi, extractPdfPageNumber, pdfReadingLocator } from './locators';
+import type { PdfPreviewFocus } from './PdfReferencePreview';
 import { notePassage } from './noteReference';
 import { buildReaderFrameUrl, DEFAULT_READER_STYLE, toFoliateStylePayload } from './readerStyle';
 import { onDemand } from '../components/onDemand';
@@ -15,14 +16,22 @@ const missing = '无法核对原书或版本已变化，仍可查看引文摘录
 
 // Resolve the original separately from the active reader. Neither preview mounts
 // a reading clock, is registered with the outbox, or updates a reference cursor.
-export default function CitationBook({ citation, sha }: { citation: AiCitation; sha?: string }) {
+export default function CitationBook({ citation, sha, pdfOnly, focus, onRead }: {
+  citation: Pick<AiCitation, 'bookKey' | 'locator' | 'chapter' | 'excerpt'>;
+  sha?: string;
+  pdfOnly?: boolean;
+  focus?: PdfPreviewFocus;
+  onRead?: (cfi: string, book: CloudBook) => void;
+}) {
   const navigate = useNavigate();
   const [library] = useState(() => libraryStorageKey('citation'));
   const [book, setBook] = useState<CloudBook>();
   const [target, setTarget] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const onPage = useCallback((page: number) => setTarget(encodePdfPageCfi(page)), []);
+  const onPage = useCallback((page: number) => {
+    setTarget(page === extractPdfPageNumber(citation.locator) ? pdfReadingLocator(citation.locator) : encodePdfPageCfi(page));
+  }, [citation.locator]);
   useEffect(() => {
     let live = true;
     api
@@ -32,6 +41,7 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
         const format = source.format.toLowerCase();
         if (
           source.bookKey !== citation.bookKey ||
+          (pdfOnly && format !== 'pdf') ||
           !source.hasFile ||
           source.isDeleted ||
           !source.fileSha256 ||
@@ -51,7 +61,7 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
     return () => {
       live = false;
     };
-  }, [citation, library, sha]);
+  }, [citation.bookKey, citation.locator, library, sha, pdfOnly]);
 
   async function read(button: HTMLButtonElement) {
     if (!book || !target || busy || library !== libraryStorageKey('citation')) return;
@@ -64,11 +74,13 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
         !current.hasFile ||
         current.bookKey !== book.bookKey ||
         current.fileSha256 !== book.fileSha256 ||
+        current.format !== book.format ||
         current.filePath !== book.filePath
       ) {
         setError(missing);
         return;
       }
+      if (onRead) return onRead(target, current);
       const params = new URLSearchParams({ cfi: target, sha: book.fileSha256! });
       navigate('/read/' + encodeURIComponent(book.bookKey) + '?' + params, {
         replace: !!history.state?.anxReaderLayer,
@@ -93,6 +105,7 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
               chapter: citation.chapter,
               content: citation.excerpt,
             })}
+            focus={focus}
             onPage={onPage}
           />
         </div>

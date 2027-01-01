@@ -124,7 +124,9 @@ export function PdfOcrControls({
   // A separate settings window can be used side by side without changing
   // document visibility. Share any refetch already started on tab return.
   useEffect(() => {
-    const refresh = () => { void checkEngines({ cancelRefetch: false }); };
+    const refresh = () => {
+      void checkEngines({ cancelRefetch: false });
+    };
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
   }, [checkEngines]);
@@ -134,15 +136,21 @@ export function PdfOcrControls({
       : mode === 'all'
         ? Array.from({ length: total }, (_, i) => i + 1)
         : parsePages(range, total);
-  const engine = batch.engines.find((candidate) => candidate.name === batch.name);
   const selected = pending?.engine ?? batch.name;
+  const engine = batch.engines.find((candidate) => candidate.name === selected);
   const unavailable = !batch.engines.some((candidate) => candidate.name === selected);
   const aiEnabled = useSceneEnabled('ocr');
   const chatEnabled = useSceneEnabled('chat');
   const url = pageImage(bookKey, page, sha);
   const selectedPages = new Set(pages);
-  const protectedPages = (batch.protectedPages ?? []).filter((protectedPage) => selectedPages.has(protectedPage));
+  const protectedPages = (batch.protectedPages ?? []).filter((protectedPage) =>
+    selectedPages.has(protectedPage),
+  );
   const confirmedPages = (batch.confirmedPages ?? []).filter((p) => selectedPages.has(p));
+  const confirmed = new Set(confirmedPages);
+  const blanks = (batch.pages ?? [])
+    .filter((row) => row.empty && !row.partial && selectedPages.has(row.page) && !confirmed.has(row.page))
+    .map((row) => row.page);
   const hasPending = !!pending;
   const oldRegionJob = !!pending?.area;
   const isBatch = mode !== 'page';
@@ -161,16 +169,23 @@ export function PdfOcrControls({
       ) : batch.serviceError ? (
         <p role="alert">
           {batch.serviceError}{' '}
-          <button type="button" className="min-h-10 underline" disabled={busy || !!progress}
-            onClick={() => void checkEngines()}>
+          <button
+            type="button"
+            className="min-h-10 underline"
+            disabled={busy || !!progress}
+            onClick={() => void checkEngines()}
+          >
             重试
           </button>
         </p>
-      ) : unavailable && (aiEnabled || selected !== 'vision') && (
-        <p role="status">
-          {selected === 'rapid' ? 'RapidOCR 尚未就绪。' : '原识别方式暂不可用。'}
-          已有识别结果和校正仍可查看。 <OcrSettingsLink rapid={selected === 'rapid'} />
-        </p>
+      ) : (
+        unavailable &&
+        (aiEnabled || selected !== 'vision') && (
+          <p role="status">
+            {selected === 'rapid' ? 'RapidOCR 尚未就绪。' : '原识别方式暂不可用。'}
+            已有识别结果和校正仍可查看。 <OcrSettingsLink rapid={selected === 'rapid'} />
+          </p>
+        )
       )}
       {!aiEnabled && <p role="status">{sceneOff('ocr')}</p>}
 
@@ -179,11 +194,11 @@ export function PdfOcrControls({
         <select
           aria-label="识别服务"
           className="mt-1 w-full min-h-10 rounded border p-2"
-          value={batch.name}
+          value={selected}
           disabled={busy || !!progress || hasPending}
           onChange={(event) => batch.setName(event.target.value)}
         >
-          {engineOptions(batch.engines, batch.name, batch.checking).map((candidate) => (
+          {engineOptions(batch.engines, selected, batch.checking).map((candidate) => (
             <option key={candidate.name} value={candidate.name} disabled={candidate.disabled}>
               {candidate.label}
             </option>
@@ -191,7 +206,7 @@ export function PdfOcrControls({
         </select>
       </label>
       <p className="text-xs opacity-80">
-        {isRemote(batch.name)
+        {isRemote(selected)
           ? '确认后才会发送图像给所选服务，可能产生费用。'
           : '由云库服务器处理，图像不会发往外部识别服务。'}
       </p>
@@ -208,8 +223,8 @@ export function PdfOcrControls({
       {mode === 'range' && !pages.length && <p role="alert">请输入 1 至 {total} 之间的页码，例如 1,3–5。</p>}
       {protectedPages.length > 0 && (
         <p role="status">
-          本次范围内有 {protectedPages.length} 页已有校正、草稿或待处理建议，将跳过第 {formatPages(protectedPages)}{' '}
-          页。
+          本次范围内有 {protectedPages.length} 页已有校正、草稿或待处理建议，将跳过第{' '}
+          {formatPages(protectedPages)} 页。
         </p>
       )}
       {saved && mode === 'page' && page === pages[0] && (
@@ -223,16 +238,27 @@ export function PdfOcrControls({
         </p>
       )}
 
+      {blanks.length > 0 && (
+        <p className="text-xs">
+          第 {formatPages(blanks)}{' '}
+          页未识别出文字，待对照原页。批量识别会跳过这些页，可单独重识别或在「对照校正」中确认无正文。
+          {blanks[0] !== page && (
+            <button type="button" className="min-h-10 underline" onClick={() => jump(blanks[0])}>
+              查看第 {blanks[0]} 页
+            </button>
+          )}
+        </p>
+      )}
       {progress ? (
         <button type="button" className="min-h-10 rounded border px-3 py-2" onClick={batch.stop}>
-          暂停 · {progress}
+          {batch.queued ? '取消排队' : '暂停'} · {progress}
         </button>
       ) : pending ? (
         <div className="space-y-2 rounded border p-3">
           <p>
             待继续 ·{' '}
-            {batch.engines.find((candidate) => candidate.name === pending.engine)?.label ?? '请检查识别配置'} · 第{' '}
-            {formatPages(pending.pages)} 页{pending.area ? '（旧版框选任务）' : ''}
+            {batch.engines.find((candidate) => candidate.name === pending.engine)?.label ?? '请检查识别配置'}{' '}
+            · 第 {formatPages(pending.pages)} 页{pending.area ? '（旧版框选任务）' : ''}
           </p>
           <p className="text-sm">
             剩余 {pending.pages.length} / {pending.total} 页。已完成结果会保留。
@@ -307,7 +333,13 @@ export function PdfOcrControls({
           )}
         </div>
         {opened && (
-          <OcrRegionPicker url={url} page={page} area={area} onChange={setArea} disabled={busy || !!progress} />
+          <OcrRegionPicker
+            url={url}
+            page={page}
+            area={area}
+            onChange={setArea}
+            disabled={busy || !!progress}
+          />
         )}
         {area && engine && (
           <QuickExtract
@@ -354,8 +386,12 @@ export function PdfOcrControls({
       {batch.readError && (
         <p role="alert">
           {batch.readError}{' '}
-          <button type="button" className="min-h-10 underline" disabled={busy || !!progress || batch.checking}
-            onClick={() => void batch.refresh()}>
+          <button
+            type="button"
+            className="min-h-10 underline"
+            disabled={busy || !!progress || batch.checking}
+            onClick={() => void batch.refresh()}
+          >
             重试读取
           </button>
         </p>

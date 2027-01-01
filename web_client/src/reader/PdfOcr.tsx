@@ -272,7 +272,6 @@ function OcrPagePanel(props: Props & { onReview: () => void; busy: boolean; setB
           <pre className="whitespace-pre-wrap max-h-40 overflow-auto">{active.text}</pre>
         </details>
       )}
-      {machine && !machine.partial && !wholeOcr(machine) && <p>本页未识别出文字，可单独重试。</p>}
       {saved?.hasConflict && (
         <section className="space-y-2">
           <p role="alert">本页有多个版本，选择一个版本后可继续编辑。</p>

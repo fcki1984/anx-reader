@@ -351,7 +351,7 @@ class BookImporter {
         // Keep the title cover when no preview can be rendered.
       }
     } else if (format == 'cbz') {
-      final page = comics.extractCover(
+      final page = await comics.extractCover(
           filePath: store.absolutePath(blob.relPath), cacheKey: blob.sha256);
       if (page != null && page.bytes.isNotEmpty) {
         cover = await store.putBytes(page.bytes,

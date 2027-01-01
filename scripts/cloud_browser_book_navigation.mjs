@@ -95,7 +95,7 @@ try {
     // Existing reader panels reserve one same-URL entry for dismissal.
     await page.waitForFunction(() => history.state?.anxReaderLayer);
     const length = await page.evaluate(() => history.length);
-    const input = page.getByPlaceholder(pdf ? '输入页内关键词…' : '输入原文关键词…');
+    const input = pdf ? page.getByLabel('书内关键词') : page.getByPlaceholder('输入原文关键词…');
     await input.fill(pdf ? 'needle' : '0511');
     await input.press('Enter');
     const hits = page.locator('aside button').filter({ hasText: pdf ? 'needle' : '0511' });

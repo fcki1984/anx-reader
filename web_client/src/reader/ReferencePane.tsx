@@ -35,33 +35,78 @@ import {
   type SelectionBounds,
   type TocItem,
 } from './foliateBridge';
-import { buildReaderFrameUrl, toFoliateStylePayload, type ReaderStyleConfig } from './readerStyle';
-import { availableEpub, referencePosition, sameEdition } from './referencePosition';
+import { buildReaderFrameUrl, paneColumnCount, toFoliateStylePayload, type ReaderStyleConfig } from './readerStyle';
+import { onDemand } from '../components/onDemand';
+import { useEpubStyle } from './useEpubStyle';
+import { useReaderFont } from './useReaderFont';
+import { availableReference, referencePair, referencePosition, sameEdition } from './referencePosition';
+
+const ComicParallelPane = onDemand(() => import('./ComicReaderView').then(m => m.ComicParallelPane), '参考漫画');
+const PdfParallelPane = onDemand(() => import('./PdfParallelPane').then(m => m.PdfParallelPane), '参考 PDF');
 
 const control = 'grid size-11 shrink-0 place-items-center rounded-full hover:bg-black/5 disabled:opacity-40';
 const row = 'w-full rounded-xl p-3 text-left hover:bg-black/5 disabled:opacity-60';
 const unavailable = '参考书已删除、原件有变化或暂时无法访问。请重新选择。';
 
+export function useReferencePicker(main: CloudBook, paired: boolean, open: (book: CloudBook) => void) {
+  const [choosing, choose] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [pair] = useState(() => referencePair(main));
+  const pending = useRef(0);
+  useEffect(() => () => { pending.current++; }, []);
+  const change = () => {
+    pending.current++;
+    setFailure('');
+    choose(true);
+  };
+  const pick = (book: CloudBook) => {
+    choose(false);
+    pair.save(book);
+    open(book);
+  };
+  const compare = async () => {
+    const saved = !paired && pair.read();
+    if (!saved) return change();
+    const id = ++pending.current;
+    try {
+      const current = await api.getBook(saved.bookKey);
+      if (id !== pending.current) return;
+      if (!sameEdition(saved, current)) throw Error();
+      open(current);
+    } catch {
+      if (id !== pending.current) return;
+      setFailure(unavailable);
+      choose(true);
+    }
+  };
+  const close = () => choose(false);
+  return { choosing, close, compare, change, picker: choosing && (
+    <ReferencePicker current={main} onClose={close} onPick={pick} failure={failure} />
+  ) };
+}
+
 export function ReferencePicker({
   current,
+  failure = '',
   onPick,
   onClose,
 }: {
   current: CloudBook;
+  failure?: string;
   onPick: (book: CloudBook) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(failure);
   const [busy, setBusy] = useState(false);
   const books = useQuery({
-    queryKey: ['books', 'reference', libraryStorageKey('epub')],
-    queryFn: () => api.listBooks({ format: 'epub' }),
+    queryKey: ['books', 'reference', libraryStorageKey('readable')],
+    queryFn: () => api.listBooks(),
   });
   const matches = books.data?.books.filter(
     (b) =>
       b.bookKey !== current.bookKey &&
-      availableEpub(b) &&
+      availableReference(b) &&
       (b.title + ' ' + b.author).toLowerCase().includes(query.trim().toLowerCase()),
   );
   const pick = async (button: HTMLButtonElement, book: CloudBook) => {
@@ -90,7 +135,7 @@ export function ReferencePicker({
       <input
         type="search"
         value={query}
-        placeholder="按书名或作者查找另一本 EPUB"
+        placeholder="按书名或作者查找电子书、PDF 或漫画"
         className="my-3 rounded-xl border p-3"
         onChange={(e) => setQuery(e.target.value)}
       />
@@ -100,7 +145,7 @@ export function ReferencePicker({
           : books.isError
             ? '暂时无法读取书架。'
             : !matches?.length
-              ? '没有匹配的其他 EPUB。'
+              ? '没有匹配的其他电子书、PDF 或漫画。'
               : matches.map((book) => (
                   <button
                     key={book.bookKey}
@@ -109,7 +154,7 @@ export function ReferencePicker({
                     onClick={(e) => void pick(e.currentTarget, book)}
                   >
                     {book.title}
-                    <span className="block truncate opacity-75">{book.author}</span>
+                    <span className="block truncate opacity-75">{book.format.toUpperCase()} · {book.author}</span>
                   </button>
                 ))}
       </div>
@@ -117,14 +162,14 @@ export function ReferencePicker({
   );
 }
 
-type ReferenceProps = {
+export type ReferenceProps = {
   inert?: boolean;
   book: CloudBook;
   passage?: NoteReference;
   onOpenReference: OpenReference;
   fallback: string;
-  cfg: ReaderStyleConfig;
-  fontUrl: string;
+  cfg?: ReaderStyleConfig;
+  fontUrl?: string;
   // Same edition: null explicitly restores the publisher's table of contents.
   // Other books and standalone previews read their own saved outline.
   sharedOutline?: Outline | null;
@@ -137,7 +182,26 @@ type ReferenceProps = {
   onContinue: (current: CloudBook, cfi: string) => void;
 };
 
+type StyledReference = ReferenceProps & { cfg: ReaderStyleConfig; fontUrl: string };
+
 export function ReferencePane(props: ReferenceProps) {
+  if (props.book.format.toLowerCase() === 'cbz') return <ComicParallelPane {...props} />;
+  if (props.book.format.toLowerCase() === 'pdf') return <PdfParallelPane {...props} />;
+  if (!props.cfg) return <TextBesidePdf {...props} />;
+  return <TextReference {...props} cfg={props.cfg} fontUrl={props.fontUrl ?? ''} />;
+}
+
+function TextBesidePdf(props: ReferenceProps) {
+  const style = useEpubStyle();
+  const { cfg } = style;
+  const font = useReaderFont(cfg.fontName, cfg.fontPath, style.fontOptions, style.fontLoading, style.reloadFonts);
+  const paired = useMemo(() => ({
+    ...cfg, maxColumnCount: paneColumnCount(cfg.maxColumnCount, true), fontName: font.name, fontPath: font.path,
+  }), [cfg, font.name, font.path]);
+  return <TextReference {...props} cfg={paired} fontUrl={font.url} />;
+}
+
+function TextReference(props: StyledReference) {
   const [revision, setRevision] = useState(0);
   // The pane is keyed by edition and source. Keep its own deliberate location
   // across rule reloads even while a reference cursor is still being saved.
@@ -182,7 +246,7 @@ function ReferenceReader({
   activeSelection,
   onClose,
   onContinue,
-}: ReferenceProps & {
+}: StyledReference & {
   anchor: RefObject<string>;
   replacements: ReturnType<typeof useReaderRules>;
   retry: () => void;
@@ -281,7 +345,10 @@ function ReferenceReader({
   useLayoutEffect(() => {
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, source.token, {
       ...nav.events,
-      onOpenBookFile: () => opening.take(book, () => openingFont.current),
+      onOpenBookFile: async () => {
+        const result = await opening.take(book, () => openingFont.current);
+        return result.file && !passage ? { ...result, pageAnchor: true } : result;
+      },
       onOpeningStage: setStage,
       onLoadEnd: ({ initialTarget }) => {
         if (passage) {
@@ -457,6 +524,7 @@ function ReferenceReader({
         <iframe
           ref={frame}
           data-epub-controls
+          data-parallel
           src={source.url}
           onLoad={(event) => {
             if (!frameStarted(event.currentTarget)) {

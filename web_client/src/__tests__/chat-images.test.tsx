@@ -221,7 +221,11 @@ it('requires a valid PDF page, matching grant, original file, copy access and an
     config: config('vision'), book: { ...book, format: 'pdf' },
     currentCfi: 'epubcfi(/6/4)', grants: ['current_chapter_content'],
   };
-  for (const page of [0, -1, 2.5, 1000000, NaN, Infinity]) expect(pdfOriginalIssue(base, page)).toContain('实际页码');
+  for (const page of [0, -1, 2.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity]) expect(pdfOriginalIssue(base, page)).toContain('实际页码');
+  expect(pdfOriginalIssue({ ...base, grants: ['chapter_content_by_href'] }, 1_000_000)).toBeUndefined();
+  const known = { ...base, pageCount: 1_000_000, grants: ['chapter_content_by_href'] };
+  expect(pdfOriginalIssue(known, 1_000_000)).toBeUndefined();
+  expect(pdfOriginalIssue(known, 1_000_001)).toContain('共 1000000 页');
   expect(pdfOriginalIssue(base, 3)).toContain('仅允许读取本页');
   expect(pdfOriginalIssue({ ...base, book }, 2)).toContain('原件不可用');
   expect(pdfOriginalIssue({ ...base, book: { ...base.book, fileSha256: '' } }, 2)).toContain('原件不可用');

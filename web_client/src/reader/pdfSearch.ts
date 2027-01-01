@@ -1,5 +1,5 @@
 import type { SearchHit } from '../api/types';
-import { encodePdfPageCfi, encodePdfSelectionAnchor } from './locators';
+import { encodePdfPageCfi, encodePdfSelectionAnchor, pdfSourcePage } from './locators';
 import type { OcrPage } from './PdfOcr';
 
 export const ocrText = (page?: OcrPage) => page?.lines.map((line) => line.text).join('\n') ?? '';
@@ -16,7 +16,7 @@ export function pdfPageLayers(native: string, edit?: OcrPage, machine?: OcrPage)
   return { text, full, search: text, native: !full && !!text.trim() };
 }
 
-// Search, speech, chapter copy and AI all resolve the same source. Avoid
+// Search, speech and AI all resolve the same source. Avoid
 // fetching the other layer when the first one already supplies the page.
 export async function readPdfPage(
   edit: OcrPage | undefined,
@@ -94,36 +94,38 @@ export async function scanPdf(
   const failed: number[] = [];
   if (!query) return;
   const count = retry?.failed.length ?? total;
+  let reported = performance.now();
   for (let i = 0; i < count && active(); i++) {
     const pageNumber = retry ? retry.failed[i] : i + 1;
     try {
       const text = await read(pageNumber);
       if (!active()) return;
-      // A recovered page can precede hits already displayed at the 200-hit limit.
-      const pageHits: Hit[] = [];
       for (const index of pdfMatches(text, query)) {
-        const start = Math.max(0, index - 28);
-        const end = Math.min(text.length, index + query.length + 40);
-        pageHits.push({
+        let start = Math.max(0, index - 28);
+        let end = Math.min(text.length, index + query.length + 40);
+        if (start && /[\uDC00-\uDFFF]/.test(text[start])) start--;
+        if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end++;
+        hits.push({
           pageNumber,
           snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`,
           matchIndex: index,
           snippetOffset: index - start + (start > 0 ? 1 : 0),
         });
-        if (pageHits.length >= 200) break;
       }
-      hits.push(...pageHits);
-      if (retry && pageHits.length) hits.sort((a, b) => a.pageNumber - b.pageNumber);
-      if (hits.length > 200) hits.length = 200;
     } catch {
       failed.push(pageNumber);
     }
     if (!active()) return;
-    const capped = !retry && hits.length === 200;
-    if (capped || i === count - 1 || (!retry && (i + 1) % 5 === 0)) {
-      report({ hits: hits.slice(), failed: failed.slice(), attempted: retry?.attempted ?? i + 1 });
+    if (i === count - 1) {
+      // Only a retry can insert recovered pages before existing results.
+      if (retry) hits.sort((a, b) => a.pageNumber - b.pageNumber);
+      report({ hits, failed, attempted: retry?.attempted ?? count });
+    } else if (performance.now() - reported >= 100) {
+      if (!retry) report({ hits: hits.slice(), failed: failed.slice(), attempted: i + 1 });
+      // A cached book can scan entirely in microtasks. Let cancellation run.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      reported = performance.now();
     }
-    if (capped) return;
   }
 }
 
@@ -153,4 +155,17 @@ export function pdfPassage(
     cfi: exact ? encodePdfSelectionAnchor({ startPage: page, startOffset: exact.start, endOffset: exact.end })
       : encodePdfPageCfi(page),
   };
+}
+
+// A stale semantic hit may share text with the last page. Verify its
+// physical page before looking up that text or attaching it to a draft.
+export async function resolvePdfPassage(
+  hit: Pick<SearchHit, 'locator' | 'searchText' | 'preview'>,
+  pageCount: number,
+  read: (page: number) => Promise<ReturnType<typeof pdfPageLayers>>,
+) {
+  const page = pdfSourcePage(hit.locator, pageCount);
+  const text = hit.searchText ?? hit.preview;
+  if (!page || !text) return;
+  return pdfPassage(page, await read(page), text);
 }

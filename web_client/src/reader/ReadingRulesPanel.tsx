@@ -1,3 +1,4 @@
+import { headingMatcher } from '../../../assets/foliate-js/src/heading-matcher.js';
 import { onReaderStateChange } from './readerState';
 import { cloudState } from '../api/cloudState';
 import { useEffect, useRef, useState } from 'react';
@@ -5,10 +6,9 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
-import { digest } from './useEpubStyle';
 import { ruleEnabled, enableRule, orderedRules, ruleSelectionChanged, saveRuleOrder, swapRules } from './ruleSelection';
 import type { DisplayRule } from './replaceNodes';
-import { activeDisplayRules, previewEdits } from './displayRules';
+import { activeDisplayRules, previewEdits, ruleScope } from './displayRules';
 import { OutlinePreview } from './OutlinePreview';
 import { presets, type ChapterRule, type Outline, type OutlineRow } from './epubOutline';
 import type { FoliateBridge } from './foliateBridge';
@@ -51,17 +51,19 @@ export function ReadingRulesPanel({
   const query = useQuery({ queryKey: ['readingData', kind], queryFn: () => api.listReadingData<Rule>(kind) });
   const scope = useQuery({
     queryKey: ['ruleScope', bookKey],
-    queryFn: () => digest(JSON.stringify(bookKey)),
-    enabled: !!bookKey && !!crypto.subtle,
+    queryFn: () => ruleScope(bookKey!),
+    enabled: !!bookKey && !chapter,
+    retry: false,
   });
   const books = useQuery({
     queryKey: ['ruleBooks'],
-    enabled: !bookKey && !chapter && !!crypto.subtle,
+    enabled: !bookKey && !chapter,
+    retry: false,
     queryFn: async () =>
       Promise.all(
-        (await api.listBooks()).books.map(async (b) => ({
+        (await api.listBooks({ replacementScopes: !globalThis.crypto?.subtle })).books.map(async (b) => ({
           title: b.title,
-          id: await digest(JSON.stringify(b.bookKey)),
+          id: await ruleScope(b.bookKey, b),
         })),
       ),
   });
@@ -214,19 +216,10 @@ export function ReadingRulesPanel({
     const text = proposal ? sample : trialSample;
     const lines = text ? [text] : translation ? undefined : await bridge?.call<string[]>('cleanupSample');
     if (!lines?.length) throw Error('请填写一段试用文字。');
-    const edits = await previewEdits(lines, rules);
-    setNote(
-      edits.length
-        ? '匹配 ' +
-            edits.length +
-            ' 段。' +
-            edits
-              .slice(0, 3)
-              .map(([i, v]) => lines[i] + ' → ' + (v || '移除'))
-              .join('\n')
-              .slice(0, 500)
-        : '未匹配到内容。',
-    );
+    let warning = '';
+    const edits = await previewEdits(lines, rules, (message) => { warning = message; }, true);
+    const results = edits.map(([i, value]) => lines[i] + ' → ' + (value || '移除')).join('\n');
+    setNote(warning + (edits.length ? '匹配 ' + edits.length + ' 段。\n' + results : '没有产生替换。'));
   };
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm">
@@ -248,7 +241,9 @@ export function ReadingRulesPanel({
           ))}
         </div>
       )}
-      {query.isError && <p role="alert">无法读取云端规则。</p>}
+      {query.isError && <p role="alert">无法读取云端规则。
+        <button type="button" className={action} onClick={() => void query.refetch()}>重试</button>
+      </p>}
       {kind === start && targetId && !draft && query.isSuccess && (chapter || !scope.isLoading) && (
         <p role="status">{target && !target.hasConflict ? '已定位会话中的规则，请核对后再应用。' : '原规则已变化或不可用，请核对当前列表。'}</p>
       )}
@@ -297,7 +292,12 @@ export function ReadingRulesPanel({
           按列表从上到下依次替换，仅修改显示，原书和译文缓存保持原样。规则、启用状态和顺序都随云库保存。
         </p>
       )}
-      {!chapter && !crypto.subtle && <p>单书规则需要 HTTPS 或本机地址。</p>}
+      {!chapter && (bookKey ? scope.isError : books.isError) && (
+        <p role="alert">未能读取单书范围。
+          <button type="button" className={action}
+            onClick={() => void (bookKey ? scope.refetch() : books.refetch())}>重试</button>
+        </p>
+      )}
       {!draft && query.isSuccess && (
         <button className={action} disabled={!!bookKey && !chapter && !scope.data} onClick={create}>
           {chapter ? '新建分章规则' : selection ? '替换选文' : '新增替换'}
@@ -375,10 +375,15 @@ export function ReadingRulesPanel({
                       rule.pattern,
                       (rule.caseSensitive ? '' : 'i') + (rule.multiLine ? 'm' : ''),
                     );
-                    setNote(
-                      rule.samples.map((t) => (re.test(t) ? '✓ ' : '× ') + t).join('\n') ||
-                        '请填写标题样例。',
-                    );
+                    const url = (import.meta.env.ANX_ENGINE_URL || '/foliate-js/src/') + 'heading-worker.js';
+                    const matcher = headingMatcher(url, re);
+                    try {
+                      const found = await matcher.match(rule.samples);
+                      setNote(rule.samples.map((t, i) => (found[i] ? '✓ ' : '× ') + t).join('\n') ||
+                        '请填写标题样例。');
+                    } finally {
+                      matcher.close();
+                    }
                   })
                 }
               >
@@ -470,7 +475,7 @@ export function ReadingRulesPanel({
       {preview && (
         <div className="space-y-2">
           <p>匹配 {preview.rows.length} 项 · 应用后随云库保存到这一版书</p>
-          <p className="text-xs opacity-75">点标题预览章头，最多 800 字，不改变阅读位置。</p>
+          <p className="text-xs opacity-75">点标题预览章头，可继续查看整章，不改变阅读位置。</p>
           {bridge && <OutlinePreview rows={preview.rows} bridge={bridge} />}
           <button
             className={action}
@@ -486,7 +491,7 @@ export function ReadingRulesPanel({
         </div>
       )}
       {note && (
-        <p role="status" className="whitespace-pre-wrap break-all">
+        <p role="status" className="max-h-64 overflow-auto whitespace-pre-wrap break-all">
           {note}
         </p>
       )}

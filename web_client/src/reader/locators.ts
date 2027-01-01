@@ -36,15 +36,20 @@ export const PDF_DEST_PREFIX = 'pdf-dest:';
 export const PDF_SEL_PREFIX = 'pdf-sel:v1:';
 export const PDF_RECT_PREFIX = 'pdf-rect:v1:';
 
-function parseParams(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of raw.split('&')) {
-    if (!part) continue;
-    const eq = part.indexOf('=');
-    if (eq <= 0) continue;
-    out[part.slice(0, eq)] = part.slice(eq + 1);
+// Native v1 uses named parameters. Keep accepting a different order, but
+// never truncate a malformed number or let a duplicate replace a page.
+function parseParams(raw: string, keys: string[]) {
+  const params: Record<string, string> = {};
+  for (const pair of raw.split('&')) {
+    const [key, value, extra] = pair.split('=');
+    if (!keys.includes(key) || !value || extra != null || key in params) return null;
+    params[key] = value;
   }
-  return out;
+  return params;
+}
+
+function integer(raw?: string) {
+  return raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -62,7 +67,7 @@ export function decodePdfPageCfi(raw: string, maxPage?: number): number | null {
   const match = LEGACY_PAGE_CFI_RE.exec(trimmed);
   if (!match) return null;
   const step = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(step) || step < 2 || step % 2 !== 0) return null;
+  if (!Number.isSafeInteger(step) || step < 2 || step % 2 !== 0) return null;
   const page = step / 2;
   if (maxPage && maxPage > 0) return clamp(page, 1, maxPage);
   return page;
@@ -94,22 +99,12 @@ export function decodePdfSelectionAnchor(
 ): PdfSelectionAnchor | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith(PDF_SEL_PREFIX)) return null;
-  const params = parseParams(trimmed.slice(PDF_SEL_PREFIX.length));
-  const startPage = Number.parseInt(params.p ?? '', 10);
-  const startOffset = Number.parseInt(params.s ?? '', 10);
-  const endOffset = Number.parseInt(params.e ?? '', 10);
-  if (
-    !Number.isFinite(startPage) ||
-    !Number.isFinite(startOffset) ||
-    !Number.isFinite(endOffset) ||
-    startPage < 1 ||
-    startOffset < 0 ||
-    endOffset < 0
-  ) {
-    return null;
-  }
-  const endPage = params.ep != null ? Number.parseInt(params.ep, 10) : startPage;
-  if (!Number.isFinite(endPage) || endPage < startPage) return null;
+  const params = parseParams(trimmed.slice(PDF_SEL_PREFIX.length), ['p', 's', 'ep', 'e']);
+  if (!params) return null;
+  const startPage = integer(params.p), startOffset = integer(params.s);
+  const endPage = integer(params.ep ?? params.p), endOffset = integer(params.e);
+  if (![startPage, startOffset, endPage, endOffset].every(Number.isSafeInteger) ||
+      startPage < 1 || endPage < startPage) return null;
   if (startPage === endPage && endOffset <= startOffset) return null;
   if (maxPage && maxPage > 0 && (startPage > maxPage || endPage > maxPage)) {
     return null;
@@ -134,17 +129,37 @@ export function decodePdfRegionAnchor(
 ): PdfRegionAnchor | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith(PDF_RECT_PREFIX)) return null;
-  const params = parseParams(trimmed.slice(PDF_RECT_PREFIX.length));
-  const pageNumber = Number.parseInt(params.p ?? '', 10);
+  const params = parseParams(trimmed.slice(PDF_RECT_PREFIX.length), ['p', 'r']);
+  if (!params) return null;
+  const pageNumber = integer(params.p);
   const parts = (params.r ?? '').split(',');
-  if (!Number.isFinite(pageNumber) || pageNumber < 1 || parts.length !== 4) {
-    return null;
-  }
+  if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || parts.length !== 4 ||
+      parts.some((v) => !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(v))) return null;
   if (maxPage && maxPage > 0 && pageNumber > maxPage) return null;
-  const [l, t, r, b] = parts.map((v) => Number.parseFloat(v));
+  const [l, t, r, b] = parts.map(Number);
   if (![l, t, r, b].every(Number.isFinite)) return null;
   if (r <= l || b <= t || l < 0 || t < 0 || r > 1 || b > 1) return null;
   return { pageNumber, left: l, top: t, right: r, bottom: b };
+}
+
+// Native destinations can carry a vertical fraction or OCR line offsets.
+// The web reader can resume these at the physical page. A TOC placeholder
+// with an id but no actual destination must not be interpreted as page 1.
+export function legacyPdfPage(raw: string): number | null {
+  const match = /^(?:pdf-page:([1-9]\d*)|pdf-dest:p=([1-9]\d*)(?:&y=(?:0(?:\.\d+)?|1(?:\.0+)?)|&ocr=(\d+),(\d+)&partial=[01])?)$/.exec(raw);
+  if (!match) return null;
+  const page = Number(match[1] ?? match[2]);
+  if (!Number.isSafeInteger(page * 2)) return null;
+  if (match[3] != null) {
+    const start = Number(match[3]), end = Number(match[4]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) return null;
+  }
+  return page;
+}
+
+export function pdfReadingLocator(raw: string): string {
+  const page = legacyPdfPage(raw);
+  return page ? encodePdfPageCfi(page) : raw;
 }
 
 export function extractPdfPageNumber(raw: string, maxPage?: number): number | null {
@@ -154,22 +169,17 @@ export function extractPdfPageNumber(raw: string, maxPage?: number): number | nu
   if (sel) return sel.startPage;
   const rect = decodePdfRegionAnchor(trimmed, maxPage);
   if (rect) return rect.pageNumber;
-  if (trimmed.startsWith(PDF_DEST_PREFIX)) {
-    const params = parseParams(trimmed.slice(PDF_DEST_PREFIX.length));
-    const p = Number.parseInt(params.p ?? '', 10);
-    if (Number.isFinite(p) && p >= 1) {
-      return maxPage && maxPage > 0 ? clamp(p, 1, maxPage) : p;
-    }
-  }
-  const cfi = decodePdfPageCfi(trimmed, maxPage);
-  if (cfi != null) return cfi;
-  // Also tolerate plain `pdf-page:N` legacy values
-  const plain = /^pdf-page:(\d+)$/.exec(trimmed);
-  if (plain) {
-    const p = Number.parseInt(plain[1], 10);
-    if (p >= 1) return maxPage && maxPage > 0 ? clamp(p, 1, maxPage) : p;
-  }
-  return null;
+  const page = legacyPdfPage(trimmed);
+  if (page) return maxPage && maxPage > 0 ? clamp(page, 1, maxPage) : page;
+  return decodePdfPageCfi(trimmed, maxPage);
+}
+
+// Recovery of old progress may clamp a page. An original passage must
+// have both endpoints in this document and may never silently move to EOF.
+export function pdfSourcePage(raw: string, pageCount: number): number | null {
+  if (!Number.isSafeInteger(pageCount) || pageCount < 1) return null;
+  const page = extractPdfPageNumber(raw);
+  return page && page <= pageCount && page === extractPdfPageNumber(raw, pageCount) ? page : null;
 }
 
 export function isPdfRegionAnchor(raw: string): boolean {

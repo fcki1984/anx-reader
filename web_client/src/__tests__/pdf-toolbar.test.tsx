@@ -4,7 +4,7 @@ import { PdfExtraTools, PdfToolbar, pdfToolbarPlan } from '../reader/PdfToolbar'
 import { paperMatrix } from '../reader/PdfPaper';
 
 const order = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts',
-  'ocr', 'ai', 'notes', 'search', 'display', 'thumbs', 'toc'] as const;
+  'ocr', 'ai', 'notes', 'search', 'display', 'thumbs', 'compare', 'toc'] as const;
 
 it('reserves readable targets for the actual pane width including history, warning and more', () => {
   for (const width of [280, 300, 320, 357, 390, 416, 480, 569, 720, 780, 1023, 1024, 1100, 1440]) {

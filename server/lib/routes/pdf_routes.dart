@@ -1,20 +1,27 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:anx_sync_core/anx_sync_core.dart';
-import '../services/cloud_services_config.dart';
-import '../services/service_vault.dart';
-import '../events/event_bus.dart';
-import '../storage/pdf_ocr_engines.dart';
-import '../storage/rapid_ocr.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
+import 'package:uuid/uuid.dart';
 
 import '../db/cloud_database.dart';
+import '../events/event_bus.dart';
+import '../services/ai_failure.dart';
+import '../services/cloud_services_config.dart';
+import '../services/model_transport.dart' show ModelInputTooLarge;
+import '../services/service_vault.dart';
 import '../storage/blob_store.dart';
 import '../storage/pdf_corrections.dart';
+import '../storage/pdf_ocr_engines.dart';
 import '../storage/pdf_recognition.dart';
 import '../storage/pdf_review.dart';
 import '../storage/pdf_tools.dart';
+import '../storage/rapid_ocr.dart';
+
 import 'api_helpers.dart';
 
 class PdfRoutes {
@@ -24,6 +31,40 @@ class PdfRoutes {
   final CloudDatabase db;
   final BlobStore blobStore;
   bool _recognizing = false;
+  // Only live browsers advance a page. An abandoned position can expire,
+  // but can never start a paid request or retain a book image or text.
+  final _waiting = <String, _OcrTicket>{};
+  bool get _busy => _recognizing || _updatingModel;
+
+  void _prune() {
+    final now = DateTime.now();
+    _waiting.removeWhere((_, item) => now.isAfter(item.expires));
+  }
+
+  Response _expired() =>
+      jsonError(409, 'ocr_ticket_changed', '排队已取消或连接已中断。请核对云端记录后重新确认。');
+
+  Response _position(String ticket) {
+    final ahead = (_busy ? 1 : 0) +
+        _waiting.keys.takeWhile((key) => key != ticket).length;
+    return jsonOk({
+      'queue': {'ticket': ticket, 'ahead': ahead}
+    }, status: 202);
+  }
+
+  Response _queue(Request request, String ticket) {
+    _prune();
+    final item = _waiting[ticket];
+    if (item == null || item.device != requirePrincipal(request).deviceId)
+      return _expired();
+    if (request.method == 'DELETE') {
+      _waiting.remove(ticket);
+      return jsonOk({'cancelled': true});
+    }
+    item.renew();
+    return _position(ticket);
+  }
+
   late final _rapid = RapidOcr(blobStore.dataDir);
   bool _updatingModel = false;
   Future<Map<String, dynamic>>? _checking;
@@ -32,6 +73,8 @@ class PdfRoutes {
 
   Router get router => Router()
     ..get('/api/pdf/engines', _engines)
+    ..get('/api/pdf/ocr-queue/<ticket>', _queue)
+    ..delete('/api/pdf/ocr-queue/<ticket>', _queue)
     ..get('/api/pdf/rapid', _modelStatus)
     ..post('/api/pdf/rapid', _updateModel)
     ..delete('/api/pdf/rapid', _updateModel)
@@ -80,7 +123,8 @@ class PdfRoutes {
     if ((await readJsonBody(request))['confirm'] != true) {
       return jsonError(400, 'confirmation_required', '请确认对本云库模型的操作。');
     }
-    if (_recognizing || _updatingModel) {
+    _prune();
+    if (_busy || _waiting.isNotEmpty) {
       return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
     }
     _updatingModel = true;
@@ -105,8 +149,9 @@ class PdfRoutes {
     final body = await readJsonBody(request);
     final md5 = _book(raw)?.record.fileMd5;
     final page = int.tryParse(number);
-    if (md5 == null || md5.isEmpty || page == null || page < 1 || page > 999999)
+    if (md5 == null || md5.isEmpty || page == null || page < 1)
       return jsonError(404, 'missing_page', '无法找到此页。');
+    if (await _pageError(raw, page) case final error?) return error;
     final key = '${PdfCorrections.bookId(md5)}/$page';
     String? data;
     if (body['delete'] != true) {
@@ -161,6 +206,34 @@ class PdfRoutes {
     return book;
   }
 
+  // The edition hash identifies the exact bytes. Reuse its probe while a
+  // reader is sending drafts or OCR pages, but never trust a client page total.
+  ({String sha, int pages})? _lastCount;
+  Future<Response?> _pageError(String raw, int page,
+      {bool render = false}) async {
+    final path = _path(raw), sha = _book(raw)?.fileSha256;
+    if (path == null || sha == null) {
+      return render ? jsonError(404, 'missing_pdf', '未找到 PDF 原件。') : null;
+    }
+    try {
+      final pages = _lastCount?.sha == sha
+          ? _lastCount!.pages
+          : await PdfTools.checkPage(path, 1);
+      if (_book(raw)?.fileSha256 != sha) return _changedRecognition();
+      _lastCount = (sha: sha, pages: pages);
+      if (page > pages)
+        return jsonError(422, 'missing_page', '本书共 $pages 页，请核对页码。');
+    } on PdfBusy {
+      return jsonError(429, 'pdf_busy', '正在处理其他页面，请稍后重试。');
+    } on Exception {
+      // Passwords remain in the browser. The server may not be able to
+      // probe a book for which a reader has already unlocked and edited text.
+      if (render)
+        return jsonError(422, 'pdf_page_count', '无法核对原页，请检查文件是否损坏或需要密码。');
+    }
+    return null;
+  }
+
   Response _corrections(Request request, String raw) {
     final book = _book(raw);
     if (book == null || (book.record.fileMd5 ?? '').isEmpty) {
@@ -187,14 +260,25 @@ class PdfRoutes {
     if (req.method == 'GET') return jsonOk({'items': work.pages()});
     try {
       final body = await readJsonBody(req, maxBytes: 4 << 20);
+      var last = 0;
+      if (number != null) {
+        last = PdfReview.number(int.tryParse(number));
+      } else {
+        if (body['action'] is! String || body['pages'] is! List)
+          throw const FormatException();
+        for (final ref in body['pages'] as List) {
+          if (ref is! Map) throw const FormatException();
+          final page = PdfReview.number(ref['page']);
+          if (page > last) last = page;
+        }
+      }
+      if (await _pageError(raw, last) case final error?) return error;
       final result = await db.writeTxn(() {
         if (number == null) {
-          if (body['action'] is! String || body['pages'] is! List)
-            throw const FormatException();
           return work.batch(
               body['action'] as String, body['pages'] as List, owner.deviceId);
         }
-        final page = PdfReview.number(int.tryParse(number));
+        final page = last;
         if (req.method == 'DELETE') {
           if (body['confirm'] != true) throw const FormatException();
           work.discard(page, body['revision']);
@@ -220,7 +304,8 @@ class PdfRoutes {
       return jsonOk(result);
     } on OcrChanged {
       return jsonError(409, 'changed_review', '原件、文字或草稿已更新，请核对云端版本。');
-    } on FormatException {
+    } on FormatException catch (error) {
+      if (error.message == 'Body too large') return _largePage();
       return jsonError(400, 'invalid_review', '请核对页码、行号和校正内容。');
     }
   }
@@ -259,6 +344,8 @@ class PdfRoutes {
           await db.writeTxn(() => review.complete(page, item, suggestions));
       finished = true;
       return jsonOk(result);
+    } on AiFailure {
+      rethrow;
     } on FormatException {
       return jsonError(422, 'unverified_page', '本页未能可靠核对，可能漏行或错位。请查看原页。');
     } finally {
@@ -273,18 +360,21 @@ class PdfRoutes {
     }
   }
 
+  Response _largePage() =>
+      jsonError(413, 'page_too_large', '本页提交内容超过 4 MiB，未保存。请保留当前文字，分区提取并核对原页。');
+
   Response _changedRecognition() =>
       jsonError(409, 'changed_recognition', '原件、识别任务或识别结果已更新，请刷新核对。');
 
-  Response _readRecognition(Request req, String raw, String number) {
+  Future<Response> _readRecognition(
+      Request req, String raw, String number) async {
     final query = req.url.queryParameters;
     final page = int.tryParse(number);
     final store = PdfRecognition(db, decodePathParam(raw), query['sha'] ?? '');
-    if (page == null ||
-        page < 1 ||
-        page > 999999 ||
-        !store.current ||
-        query['revision'] == null) return _changedRecognition();
+    if (page == null || page < 1 || !store.current || query['revision'] == null)
+      return _changedRecognition();
+    if (await _pageError(raw, page) case final error?) return error;
+    if (!store.current) return _changedRecognition();
     final data = store.read(page, revision: query['revision']);
     return data == null ? _changedRecognition() : jsonOk(data);
   }
@@ -298,6 +388,16 @@ class PdfRoutes {
       final revision = body['revision'];
       if (revision is! String || revision.length > 64)
         throw const FormatException();
+      if (req.method == 'DELETE' && body['page'] != null) {
+        final page = PdfReview.number(body['page']);
+        if (await _pageError(raw, page) case final error?) return error;
+      } else if (body['job'] != null) {
+        final job = PdfRecognition.validateJob(body['job']);
+        final last = (job['pages'] as List).last as int;
+        final total = job['total'] as int;
+        if (await _pageError(raw, last > total ? last : total, render: true)
+            case final error?) return error;
+      }
       if (_activeOcrBook == store.key) {
         return jsonError(429, 'ocr_busy', '本书正在识别，请等待当前页面完成。');
       }
@@ -305,7 +405,7 @@ class PdfRoutes {
         if (req.method == 'DELETE') {
           final page = body['page'];
           if (body['confirm'] != true ||
-              (page != null && (page is! int || page < 1 || page > 999999))) {
+              (page != null && (page is! int || page < 1))) {
             throw const FormatException();
           }
           return store.clear(revision, page as int?);
@@ -393,7 +493,7 @@ class PdfRoutes {
   Future<Response> _thumbnail(
       Request request, String raw, String number) async {
     final path = _path(raw), page = int.tryParse(number);
-    if (path == null || page == null || page < 1 || page > 999999) {
+    if (path == null || page == null || page < 1) {
       return jsonError(404, 'missing_page', '无法找到此页。');
     }
     final sha = request.url.queryParameters['sha'] ?? _book(raw)?.fileSha256;
@@ -409,6 +509,8 @@ class PdfRoutes {
       return Response.notModified(headers: headers);
     }
     try {
+      if (await _pageError(raw, page, render: true) case final error?)
+        return error;
       final image = await PdfTools.thumbnail(path, page);
       if (changed()) return stale();
       return Response.ok(image, headers: {
@@ -431,7 +533,7 @@ class PdfRoutes {
 
   Future<Response> _ocr(Request request, String raw, String number) async {
     final path = _path(raw), page = int.tryParse(number);
-    if (path == null || page == null || page < 1 || page > 999999) {
+    if (path == null || page == null || page < 1) {
       return jsonError(404, 'missing_page', '无法找到此页。');
     }
     List<double>? area;
@@ -446,8 +548,9 @@ class PdfRoutes {
     final store = PdfRecognition(db, decodePathParam(raw), sha ?? '');
     late String requestedEngine, requestedScope;
     var rapid = false;
+    late Map<String, dynamic> body;
     try {
-      final body = await readJsonBody(request, maxBytes: 4 << 20);
+      body = await readJsonBody(request, maxBytes: 4 << 20);
       if ((body['sha'] != null && sha != body['sha']) || changed())
         return stale();
       final box = body['area'];
@@ -498,7 +601,6 @@ class PdfRoutes {
           (name != 'vision' ||
               box == null ||
               proofread.trim().isEmpty ||
-              proofread.length > 8192 ||
               proofread.contains(RegExp(r'[\r\n]'))))
         throw const FormatException();
       if (box != null) {
@@ -510,13 +612,38 @@ class PdfRoutes {
           throw const FormatException();
         }
       }
-    } on Object {
+    } on Object catch (error) {
+      if (error is FormatException && error.message == 'Body too large')
+        return _largePage();
       return jsonError(400, 'invalid_area', '请重新选择识别区域。');
     }
-    if (_recognizing || (rapid && _updatingModel))
-      return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
+    if (changed()) return stale();
+    _prune();
+    final ticket = body.remove('ticket');
+    if (ticket != null || _busy || _waiting.isNotEmpty) {
+      // Clients predating the queue must not interpret a 202 as a saved page.
+      if (body['queue'] != true)
+        return jsonError(429, 'ocr_busy', '正在识别或更新模型，请稍后重试。');
+      final device = requirePrincipal(request).deviceId;
+      final digest =
+          sha256.convert(utf8.encode(jsonEncode([store.key, sha, page, body])));
+      if (ticket == null) {
+        final id = const Uuid().v4();
+        _waiting[id] = _OcrTicket(device, digest);
+        return _position(id);
+      }
+      final item = _waiting[ticket];
+      if (ticket is! String ||
+          item == null ||
+          item.device != device ||
+          item.digest != digest) return _expired();
+      if (_busy || _waiting.keys.first != ticket) return _position(ticket);
+      _waiting.remove(ticket);
+    }
     _recognizing = true;
-    _activeOcrBook = store.key;
+    // Read-only extracts and review claims do not own a recognition plan.
+    // Other pages of this book can still be planned and wait their turn.
+    _activeOcrBook = revision == null ? null : store.key;
     String? batchRevision, nextRevision;
     Future<Response> finish(List<Map<String, dynamic>> lines) async {
       try {
@@ -534,6 +661,11 @@ class PdfRoutes {
     }
 
     try {
+      // A positive Dart integer need not be a valid physical page. Verify it
+      // before rendering, especially when it could overflow a native CLI.
+      if (await _pageError(raw, page, render: true) case final error?)
+        return error;
+      if (changed()) return stale();
       if (proof != null) return await _proof(store, path, page, engine!, proof);
       if (revision != null) {
         final job = store.checkPage(
@@ -589,16 +721,49 @@ class PdfRoutes {
       return serviceChanged();
     } on PdfBusy {
       return jsonError(429, 'pdf_busy', '正在处理其他页面，请稍后重试。');
+    } on ModelInputTooLarge {
+      return jsonError(
+          422, 'ocr_context', '图像和文字超过模型可处理的范围。请换用更大上下文的模型，或对照原页手动校正。');
+    } on AiFailure catch (error) {
+      final message = switch (error.code) {
+        'model_length' => '模型输出达到长度上限，未采纳不完整结果。请调高输出上限或改用其他识别服务。',
+        'model_context_limit' => '模型上下文不足，未采纳不完整结果。请换用更大上下文的模型。',
+        _ => '识别服务未完成本页。' + error.message,
+      };
+      return jsonError(422, error.code, message);
+    } on TimeoutException {
+      return jsonError(
+          422,
+          'ocr_timeout',
+          rapid
+              ? '本页识别超时，未覆盖原结果。可框选提取或换用其他服务。'
+              : '等待识别服务超时，未覆盖原结果。请求可能已计费，请核对后重试。');
+    } on FormatException {
+      return jsonError(
+          422, 'ocr_incomplete', '本页识别结果不完整或格式异常，未覆盖原结果。请核对原页后重试或框选提取。');
     } on Object {
       if (rapid)
         return jsonError(422, 'ocr_failed', 'RapidOCR 未完成，请核对云库模型、运行环境和页码。');
       return jsonError(422, 'ocr_failed', '未完成识别，请核对服务配置、图像支持和页面范围。');
     } finally {
-      if (rapid) await _rapid.pageDone(batchRevision, nextRevision);
-      _recognizing = false;
-      _activeOcrBook = null;
+      try {
+        if (rapid) await _rapid.pageDone(batchRevision, nextRevision);
+      } finally {
+        _recognizing = false;
+        _activeOcrBook = null;
+      }
     }
   }
+}
+
+class _OcrTicket {
+  _OcrTicket(this.device, this.digest) {
+    renew();
+  }
+  final String device;
+  final Digest digest;
+  late DateTime expires;
+  void renew() => expires = DateTime.now().add(const Duration(minutes: 1));
 }
 
 class _SceneOff implements Exception {

@@ -36,6 +36,17 @@ for i, command in enumerate(sys.stdin, 1):
     if command == 'malformed': print('{', flush=True)
     if command == 'duplicate': i -= 1
     lines = [{'text': str(i), 'box': [0., 0., 1., 1.], 'charBoxes': []}]
+    if command == 'dense': lines = [dict(lines[0], text=str(n)) for n in range(1201)]
+    if command in ('frames', 'truncated', 'offset', 'count'):
+        n = 0
+        for j in range(8):
+            rows = [dict(lines[0], text=str(n+k) + 'x'*9000) for k in range(64)]
+            print(json.dumps(dict(page=i, offset=n, lines=rows)))
+            n += len(rows)
+        if command == 'truncated': sys.exit(0)
+        print(json.dumps(dict(page=i, offset=n + (command == 'offset'),
+                              lines=[], total=n + (command == 'count'))), flush=True)
+        continue
     if command == 'bad-box': lines[0]['box'][0] = -1.
     print(json.dumps([i, lines] if sys.argv[-1] == 'batch' else lines), flush=True)
 ''');
@@ -50,6 +61,27 @@ for i, command in enumerate(sys.stdin, 1):
     await dir.delete(recursive: true);
   });
   group('serialized local OCR', () {
+    test('only a whole verified page can exceed the old 4 MiB pipe limit',
+        () async {
+      for (final revision in [null, 'large']) {
+        final rows =
+            await rapid.recognize(page('frames'), batchRevision: revision);
+        expect(rows.length, 512);
+        expect(rows.last.text, startsWith('511x'));
+      }
+      await rapid.pageDone('large', 'small');
+      expect(await read('small'), '2');
+    });
+
+    test('all regions survive a dense single page and batch page', () async {
+      for (final revision in [null, 'dense']) {
+        final rows =
+            await rapid.recognize(page('dense'), batchRevision: revision);
+        expect(rows.length, 1201);
+        expect(rows.last.text, '1200');
+      }
+    });
+
     test('same job reuses the process across pages and skips, then releases',
         () async {
       expect(await read('a'), '1');
@@ -104,6 +136,9 @@ for i, command in enumerate(sys.stdin, 1):
       'exit',
       'timeout',
       'oversized',
+      'truncated',
+      'offset',
+      'count',
       'malformed',
       'duplicate',
       'bad-box'

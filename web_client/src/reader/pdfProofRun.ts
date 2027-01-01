@@ -56,11 +56,6 @@ export async function planProof(
           plan.empty.push(page);
           continue;
         }
-        const lines = original.base.split('\n');
-        if (lines.length > 2000 || lines.some((line) => line.length > 8192) || original.base.length > 1 << 20) {
-          plan.unreadable.push(page);
-          continue;
-        }
         input = { source: original.source, base: original.base, boxes: original.boxes };
       }
       if (old?.status === 'failed' || old?.status === 'checking') plan.retries.push(page);
@@ -81,7 +76,7 @@ export function planSummary(plan: ProofPlan) {
   return [
     plan.empty.length ? '第 ' + rangeSummary(plan.empty) + ' 页待识别' : '',
     plan.skipped.length ? '跳过已校对或受保护的 ' + plan.skipped.length + ' 页' : '',
-    plan.unreadable.length ? '第 ' + rangeSummary(plan.unreadable) + ' 页未能读取或超出单页限制' : '',
+    plan.unreadable.length ? '第 ' + rangeSummary(plan.unreadable) + ' 页未能读取' : '',
   ]
     .filter(Boolean)
     .join('。');
@@ -95,6 +90,7 @@ export async function runProof(
   single: boolean,
   active: () => boolean,
   report: (text: string) => void,
+  onQueue?: (queued: boolean) => void,
 ) {
   const plan = await planProof(context, queue.get().rows, pages, single, active, report);
   const { tasks } = plan;
@@ -119,16 +115,29 @@ export async function runProof(
   let checked = 0,
     diffs = 0;
   const failed: number[] = [];
+  const reasons = new Set<string>();
   for (const [index, { page, input, revision }] of tasks.entries()) {
     if (!active()) break;
-    report('AI 校对第 ' + page + ' 页 · ' + (index + 1) + ' / ' + tasks.length);
+    const progress = 'AI 校对第 ' + page + ' 页 · ' + (index + 1) + ' / ' + tasks.length;
+    report(progress);
     try {
-      const answer = await requestOcr<ReviewRow>(context.bookKey, page, {
-        sha: context.sha,
-        engine: engine.name,
-        scope: engine.scope,
-        proofPage: { ...input, revision, single },
-      });
+      const answer = await requestOcr<ReviewRow>(
+        context.bookKey,
+        page,
+        {
+          sha: context.sha,
+          engine: engine.name,
+          scope: engine.scope,
+          proofPage: { ...input, revision, single },
+        },
+        {
+          active,
+          report: (ahead) => {
+            onQueue?.(ahead !== null);
+            report(progress + (ahead === null ? '' : ' · 排队中，前方 ' + ahead + ' 页'));
+          },
+        },
+      );
       if (!queue.live()) break;
       if (
         answer.page !== page ||
@@ -142,11 +151,15 @@ export async function runProof(
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 422) throw error;
       failed.push(page);
+      reasons.add(error.message);
+    } finally {
+      onQueue?.(false);
     }
   }
   return [
     (active() ? '' : '已暂停。') + '未发现差异 ' + checked + ' 页，发现差异 ' + diffs + ' 页。',
     failed.length ? '第 ' + rangeSummary(failed) + ' 页未能可靠核对。可单独重试。' : '',
+    ...reasons,
     summary,
   ]
     .filter(Boolean)

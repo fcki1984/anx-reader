@@ -24,7 +24,7 @@ export class TOCProgress {
             const [id, fragment] = await splitHref(item?.href) ?? []
             const value = { fragment, item }
             if (grouped.has(id)) grouped.get(id).items.push(value)
-            else grouped.set(id, { prev: items[i - 1], items: [value] })
+            else grouped.set(id, { id, prev: items[i - 1], items: [value] })
         }
         const map = new Map()
         for (const [i, id] of ids.entries()) {
@@ -42,7 +42,15 @@ export class TOCProgress {
         if (!obj) return null
         const { prev, items } = obj
         if (!items) return prev
-        if (!range || items.length === 1 && !items[0].fragment) return items[0].item
+        // A continuation file inherits the last heading of its predecessor.
+        // Never resolve that file's fragment IDs in the current document.
+        if (obj.id !== id) return items[items.length - 1].item
+        if (!range) {
+            let i = 0
+            while (i + 1 < items.length && items[i + 1].fragment === items[0].fragment) i++
+            return items[i].item
+        }
+        if (items.length === 1 && !items[0].fragment) return items[0].item
 
         const doc = range.startContainer.getRootNode()
         for (const [i, { fragment }] of items.entries()) {

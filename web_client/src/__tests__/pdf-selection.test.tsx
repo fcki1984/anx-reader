@@ -1,8 +1,9 @@
 import React, { act, type ComponentProps } from 'react';
+import { selectedPdfText } from '../reader/pdfText';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PdfSelectionMenu, pdfMenuPosition } from '../reader/PdfSelectionMenu';
-import { encodePdfSelectionAnchor } from '../reader/locators';
+import { encodePdfSelectionAnchor, decodePdfSelectionAnchor, pdfSourcePage } from '../reader/locators';
 
 const host = document.createElement('div');
 let root: ReturnType<typeof createRoot>;
@@ -58,18 +59,80 @@ it('uses the PDF offset, respects COPY, and hides read-from-here for OCR only', 
   await act(async () => button('标记')!.click());
   expect(ocr.mark).toHaveBeenCalledWith('143556');
 });
-it('keeps eight pages inclusive and declines unsupported note anchors', () => {
+it('copies the complete long selection', async () => {
+  const writeText = vi.fn(async (_: string) => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const chosen = '正文'.repeat(8000) + '最后一页🧭';
+  const cfi = span(25);
+  const props = menu(cfi, { selection: { text: chosen, cfi, pageNumber: 2, x: 40, y: 80 } });
+  await act(async () => button('复制')!.click());
+  expect(writeText).toHaveBeenCalledWith(chosen);
+  expect(props.close).toHaveBeenCalledOnce();
+});
+it('saves one long annotation or thought, and keeps the full source available to stage', async () => {
   menu(span(9));
   expect(button('标记')).toBeTruthy();
-  expect(button('写想法')).toBeTruthy();
-  menu(span(10));
-  expect(button('标记')).toBeNull();
-  expect(button('写想法')).toBeNull();
-  expect(host.textContent).toContain('超过 8 页');
+  expect(host.textContent).not.toContain('旧版客户端');
+  const props = menu(span(350));
+  expect(host.textContent).toContain('旧版客户端');
+  await act(async () => button('标记')!.click());
+  act(() => button('写想法')!.click());
+  expect(props.mark).toHaveBeenCalledOnce();
+  expect(props.thought).toHaveBeenCalledOnce();
   act(() => button('更多')!.click());
-  expect(button('暂存为出处')).toBeNull();
+  act(() => button('暂存为出处')!.click());
+  expect(props.stage).toHaveBeenCalledOnce();
   expect(button('摘录分享卡')).toBeTruthy();
 });
+
+it('includes unmounted middle pages and slices the ends in UTF-16 order', async () => {
+  const anchor = decodePdfSelectionAnchor(span(50))!;
+  const read = vi.fn(async (page: number) => ({
+    text: page === 2 ? '甲🧭乙起点' : page === 50 ? '12345678未选' : page === 12 ? '' : '文字' + page,
+    native: page !== 12 && page !== 25,
+  }));
+  const result = await selectedPdfText(anchor, read, () => true);
+  expect(read).toHaveBeenCalledTimes(49);
+  const pages = result!.split('\n');
+  expect(pages).toHaveLength(49);
+  expect(pages[0]).toBe('起点');
+  expect(pages[10]).toBe('');
+  expect(pages[23]).toBe('文字25');
+  expect(pages.at(-1)).toBe('12345678');
+});
+
+it('never saves a partial passage on stale selection, missing pages or changed endpoints', async () => {
+  const anchor = decodePdfSelectionAnchor(span(25))!;
+  const read = vi.fn(async (page: number) => {
+    if (page === 13) throw Error('temporary read error');
+    return { text: '123456789', native: true };
+  });
+  await expect(selectedPdfText(anchor, read, () => true)).rejects.toThrow('temporary');
+  read.mockClear();
+  expect(await selectedPdfText(anchor, read, () => read.mock.calls.length < 3)).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(3);
+  await expect(selectedPdfText(anchor, async () => ({ text: '1', native: true }), () => true)).rejects.toThrow();
+});
+
+it('requires a valid physical page and the full range in this document', () => {
+  expect(pdfSourcePage(span(200), 200)).toBe(2);
+  expect(pdfSourcePage('pdf-sel:v1:p=2&s=4&e=8&ep=200', 200)).toBe(2);
+  expect(pdfSourcePage(span(200), 199)).toBeNull();
+  expect(pdfSourcePage('pdf-page:8', 7)).toBeNull();
+  expect(pdfSourcePage('epubcfi(/6/60)', 12)).toBeNull();
+  expect(pdfSourcePage('pdf-page:1', 0)).toBeNull();
+  expect(pdfSourcePage('pdf-page:1', NaN)).toBeNull();
+  for (const bad of ['pdf-sel:v1:p=2junk&s=0&e=7', 'pdf-sel:v1:p=2&s=0&ep=9x&e=7',
+    'pdf-sel:v1:p=2&s=0&e=7&p=3', 'pdf-sel:v1:p=2&s=0&e=9007199254740993',
+    'pdf-rect:v1:p=2&r=0.1,0.2,0.4,0.5x', 'pdf-rect:v1:p=2x&r=0.1,0.2,0.4,0.5']) {
+    expect(pdfSourcePage(bad, 12), bad).toBeNull();
+    menu(bad);
+    expect(button('标记')).toBeNull();
+  }
+  menu('pdf-sel:v1:p=3&s=0&e=7');
+  expect(button('写想法')).toBeNull();
+});
+
 it('keeps screen edges and the OCR end handle clear on narrow, wide and rotated screens', () => {
   for (const [width, height] of [
     [320, 640],

@@ -14,22 +14,21 @@ const SEARCH_PREFIX = 'foliate-search:'
 class History extends EventTarget {
   #arr = []
   #index = -1
-  pushState(x) {
-    const last = this.#arr[this.#index]
+  pushState(x, pageAnchor = false) {
+    const last = this.#arr[this.#index]?.state
     if (last === x || last?.fraction && last.fraction === x.fraction) return
-    this.#arr[++this.#index] = x
+    this.#arr[++this.#index] = { state: x, pageAnchor }
     this.#arr.length = this.#index + 1
     this.dispatchEvent(new Event('index-change'))
     this.dispatchEvent(new CustomEvent('pushstate', { detail: x }))
   }
-  replaceState(x) {
-    const index = this.#index
-    this.#arr[index] = x
+  replaceState(x, pageAnchor = false) {
+    this.#arr[this.#index] = { state: x, pageAnchor }
   }
   back() {
     const index = this.#index
     if (index <= 0) return
-    const detail = { state: this.#arr[index - 1] }
+    const detail = this.#arr[index - 1]
     this.#index = index - 1
     this.dispatchEvent(new CustomEvent('popstate', { detail }))
     this.dispatchEvent(new Event('index-change'))
@@ -37,7 +36,7 @@ class History extends EventTarget {
   forward() {
     const index = this.#index
     if (index >= this.#arr.length - 1) return
-    const detail = { state: this.#arr[index + 1] }
+    const detail = this.#arr[index + 1]
     this.#index = index + 1
     this.dispatchEvent(new CustomEvent('popstate', { detail }))
     this.dispatchEvent(new Event('index-change'))
@@ -74,6 +73,7 @@ export class View extends HTMLElement {
   #tocProgress
   #pageProgress
   #searchResults = new Map()
+  #searchGeneration = 0
   #clearPassage
   #passageRequest = 0
   #index
@@ -89,7 +89,7 @@ export class View extends HTMLElement {
     super()
     this.history.addEventListener('popstate', ({ detail }) => {
       const resolved = this.resolveNavigation(detail.state)
-      this.renderer.goTo(resolved)
+      if (resolved) this.renderer.goTo({ ...resolved, pageAnchor: detail.pageAnchor })
     })
   }
   async open(book) {
@@ -184,7 +184,7 @@ export class View extends HTMLElement {
       ?.find(m => m.type.includes('bodymatter') || m.type.includes('text'))
       ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
   }
-  async init({ lastLocation, showTextStart, expectedText }) {
+  async init({ lastLocation, showTextStart, expectedText, pageAnchor }) {
     // The incoming platform view may still be 0 × 0 while the old reader
     // is closing. Wait for a layout before verifying the first relocation.
     const request = this.#passageRequest
@@ -206,7 +206,7 @@ export class View extends HTMLElement {
         code: 'ANX_POSITION_UNAVAILABLE',
       })
       const target = await this.resolveNavigation(lastLocation)
-      if (target && await renderer.goTo(target) !== false) {
+      if (target && await renderer.goTo({ ...target, pageAnchor }) !== false) {
         const location = await this.verifiedLocation(target.index)
         const page = renderer.getContents().find(page => page.index === target.index)
         if (location.resolved && page?.doc?.body) {
@@ -216,7 +216,7 @@ export class View extends HTMLElement {
             try { target.anchor(page.doc) }
             catch { throw unavailable() }
           }
-          this.history.pushState(lastLocation)
+          this.history.pushState(lastLocation, pageAnchor)
           return location
         }
       }
@@ -225,7 +225,11 @@ export class View extends HTMLElement {
     if (showTextStart) await this.goToTextStart()
     else {
       this.history.pushState(0)
-      await this.next()
+      // The fixed-layout scroller starts preloading its first row on open.
+      // Moving "next" here can skip that row before its frames are ready.
+      if (this.isFixedLayout && renderer.flow === 'scrolled')
+        await renderer.goTo({ index: this.book.sections.findIndex(section => section.linear !== 'no') })
+      else await this.next()
     }
     return { resolved: false }
   }
@@ -267,7 +271,7 @@ export class View extends HTMLElement {
     this.#thoughts?.relocate()
     this.#readingFocus?.relocate()
     if (focus || reason === 'snap' || reason === 'page' || reason === 'scroll')
-      this.history.replaceState(cfi)
+      this.history.replaceState(cfi, !focus)
 
     // Reflow can change the progress or page count at the same text.
     if (cfi && (cfi !== previous?.cfi || previous.fraction !== progress.fraction
@@ -533,11 +537,12 @@ export class View extends HTMLElement {
       console.error(`Could not resolve target ${target}`)
     }
   }
-  async goTo(target) {
+  async goTo(target, pageAnchor = false) {
     const resolved = this.resolveNavigation(target)
+    if (resolved && pageAnchor) resolved.pageAnchor = true
     try {
       if (await this.renderer.goTo(resolved) === false) return
-      this.history.pushState(target)
+      this.history.pushState(target, pageAnchor)
       return resolved
     } catch (e) {
       console.error(e)
@@ -672,19 +677,24 @@ export class View extends HTMLElement {
   async * #searchBook(matcher, query) {
     const { sections } = this.book
     for (const [index, { createDocument }] of sections.entries()) {
-      if (!createDocument) continue
-      const doc = await createDocument()
-      const subitems = Array.from(matcher(doc, query), ({ range, excerpt }) =>
-        ({ cfi: this.getCFI(index, range), excerpt }))
       const progress = (index + 1) / sections.length
-      yield { progress }
-      if (subitems.length) yield { index, subitems }
+      try {
+        const doc = await createDocument()
+        const subitems = Array.from(matcher(doc, query), ({ range, excerpt }) =>
+          ({ cfi: this.getCFI(index, range), excerpt }))
+        if (subitems.length) yield { index, subitems }
+        yield { progress }
+      } catch {
+        // Keep later hits reachable, and let the caller mark partial results.
+        yield { progress, failed: true }
+      }
     }
   }
   async * search(opts) {
-    console.log('search', opts)
     this.clearSearch()
+    const generation = this.#searchGeneration
     const { searchMatcher } = await import('./search.js')
+    if (generation !== this.#searchGeneration) return
     const { query, index } = opts
     const matcher = searchMatcher(textWalker,
       { defaultLocale: this.language, ...opts })
@@ -696,13 +706,14 @@ export class View extends HTMLElement {
     this.#searchResults.set(index, list)
 
     for await (const result of iter) {
+      if (generation !== this.#searchGeneration) return
       if (result.subitems) {
         const list = result.subitems
           .map(({ cfi }) => ({ value: SEARCH_PREFIX + cfi }))
         this.#searchResults.set(result.index, list)
         for (const item of list) this.addAnnotation(item)
         yield {
-          label: this.#tocProgress.getProgress(result.index)?.label ?? '',
+          label: this.#tocProgress?.getProgress(result.index)?.label ?? '',
           subitems: result.subitems,
         }
       }
@@ -718,16 +729,26 @@ export class View extends HTMLElement {
     yield 'done'
   }
   clearSearch() {
+    this.#searchGeneration++
     for (const list of this.#searchResults.values())
       for (const item of list) this.deleteAnnotation(item)
     this.#searchResults.clear()
   }
   oldValue = null
+  get currentContent() {
+    const pages = this.renderer.getContents()
+    // Fixed layouts may keep both sides of a spread and nearby scroll
+    // rows mounted. The first iframe is not necessarily the active page.
+    return this.isFixedLayout ? pages.find(page => page.index === this.renderer.index) : pages[0]
+  }
+  prepareNarration() {
+    return this.#translator.prepareNarration(this.currentContent?.doc)
+  }
   initTTS(stop) {
     // A renderer can finish switching documents before "relocate" arrives.
     // Bind every CFI and overlay to the document that owns the range.
-    const { doc, index } = this.renderer.getContents()[0] ?? {}
-    if (!doc) return
+    const { doc, index } = this.currentContent ?? {}
+    if (!doc) { this.tts = null; return }
     if (stop)
       return this.#getOverlayer(index)?.overlayer.remove(this.oldValue)
 
@@ -747,7 +768,7 @@ export class View extends HTMLElement {
           overlayer.add(value, range, Overlayer.highlight, { color: '#39c5bc83' });
           this.oldValue = value;
         }
-        this.renderer.scrollToAnchor(range);
+        this.renderer.scrollToAnchor?.(range);
         this.focusRange(range)
         return value;
       },
@@ -819,7 +840,15 @@ export class View extends HTMLElement {
       this.#parallel?.destroy()
       this.#parallel = null
     }
-    const result = this.#translator.setTranslationMode(mode, resetCache)
+    const previous = this.getTranslationMode()
+    if ((mode !== previous || resetCache) &&
+        (mode === TranslationMode.TRANSLATION_ONLY || previous === TranslationMode.TRANSLATION_ONLY)) {
+      // Translation-only replaces the actual text nodes. The old iterator's
+      // ranges can collapse to nothing and incorrectly advance a chapter.
+      this.initTTS(true)
+      this.tts = null
+    }
+    const result = this.#translator.setTranslationMode(mode, resetCache, options)
     if (mode === TranslationMode.PARALLEL) {
       this.#parallel ??= new ParallelReader(this, this.#translator, this.#parallelOptions)
       if (options) this.#parallel.setStacked(options.stacked === true)

@@ -192,6 +192,62 @@ void main() {
     final outside =
         await question('p4', '核对第 5 页原图', previous: await snapshot());
     await reject({...outside, 'pdfImagePage': 5});
+    final oversize = await client.post(url('ai/chat/stream'),
+        headers: headers,
+        body: jsonEncode({...outside, 'pdfImagePage': 1000001}));
+    expect(oversize.statusCode, 409);
+    expect(jsonDecode(oversize.body)['error'], 'pdf_page_unavailable');
+    expect(calls, hasLength(3));
+
+    // The automatic text beside an explicitly confirmed image must use
+    // the same real window as a chapter, without adding the displayed page.
+    Future<Map> checkLong(String text, Map turn) async {
+      app.db.db.execute(
+          "INSERT OR REPLACE INTO pdf_ocr_work (book_key,file_sha256,revision,text_revision) VALUES (?,?, 'done','dense')",
+          [book, hash]);
+      app.db.db.execute(
+          "INSERT OR REPLACE INTO pdf_ocr_pages (book_key,file_sha256,page,revision,partial,data_json) VALUES (?,?,2,'dense',0,?)",
+          [
+            book,
+            hash,
+            jsonEncode({
+              'lines': [
+                for (final line in text.split('\n'))
+                  {
+                    'text': line,
+                    'box': [0.0, 0.0, 1.0, 1.0]
+                  }
+              ]
+            })
+          ]);
+      await send('ai/chat/stream', data: {
+        ...turn,
+        'pdfImagePage': 2,
+        'chapterText': 'OTHER_PAGE_SHOULD_NOT_APPEAR',
+      });
+      expect(jsonEncode(calls.last),
+          isNot(contains('OTHER_PAGE_SHOULD_NOT_APPEAR')));
+      expect(jsonEncode(calls.last), contains('data:image/jpeg;base64,'));
+      return (await snapshot())['messages'].last as Map;
+    }
+
+    final content = '校正𠀀' * 4800 + 'DENSE_PAGE_END';
+    final full = await checkLong(content, outside);
+    expect(jsonEncode(calls.last), contains('DENSE_PAGE_END'));
+    expect(full['usage']['attachedCharacters'], content.runes.length);
+    expect(full['toolSteps'].first['characters'], content.runes.length);
+    expect(full['toolSteps'].first['complete'], isTrue);
+    final more = await question('p5', '再看看第二页。', previous: await snapshot());
+    final large = '校正𠀀' * 170000 + 'NOT_IN_CONTEXT_END';
+    final partial = await checkLong(large, more);
+    final supplied = partial['usage']['attachedCharacters'] as int;
+    expect(supplied, greaterThan(6000));
+    expect(supplied, lessThan(large.runes.length));
+    expect(partial['usage']['chapterCharacters'], large.runes.length);
+    expect(partial['toolSteps'].first['characters'], supplied);
+    expect(partial['toolSteps'].first['complete'], isFalse);
+    expect(jsonEncode(calls.last), isNot(contains('NOT_IN_CONTEXT_END')));
+    expect(jsonEncode(calls.last), contains('未包含全部正文'));
   },
       skip: !Platform.isLinux && !Platform.isMacOS
           ? 'Poppler tools required'

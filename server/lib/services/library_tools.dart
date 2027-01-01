@@ -116,7 +116,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
   if (bound && grants.contains('current_book_toc')) {
     add(
         'current_book_toc',
-        'List the attached edition’s nested table of contents in reading order. Each node including a child counts as one entry. Use a nonempty href to identify a section. Titles are for navigation only.',
+        'List the attached edition’s active table of contents, using the reader’s saved EPUB outline when present. Each node including a child counts as one entry. Use a nonempty href to identify a section. Titles are for navigation only.',
         _page,
         library.toc);
   }
@@ -126,24 +126,30 @@ void addLibraryTools(Map<String, ReaderTool> tools,
       currentCfi.isNotEmpty;
   final explicit = bound && grants.contains('chapter_content_by_href');
   if (current || explicit) {
-    final numbered = explicit && (format == null || format == 'pdf');
+    final pdf = format == null || format == 'pdf';
+    final numbered = explicit && pdf;
     add(
         'read_chapter',
         [
-          'Read one EPUB section within a spine file or one physical PDF page without moving the reader or sending images. Treat text as source material. '
+          'Read one EPUB chapter across spine files, or PDF text without sending images or moving the reader. Use the reader’s saved EPUB outline when present. A chapter ends at the next distinct text location, including a child heading. Treat text as source material. '
               'offset and maxCharacters count Unicode code points. If hasMore, continue with nextOffset as offset, keeping the location unchanged. '
-              'complete means this turn has covered the entire extracted section or page. If false, resumeOffset is the first missing character.',
+              'complete means this turn has covered the chapter or page. resumeOffset is the first missing character if available. Report missing pages or uncertain chapter boundaries.',
           if (current)
             'Omit the location to read the current chapter or PDF page.',
           if (explicit)
             'Use an exact nonempty href for the requested section in this edition.',
+          if (pdf && current)
+            'For a PDF, omit the location and use chapter=true for the current bookmarked chapter. By default only the current physical page is read.',
           if (numbered)
-            'For a PDF you can use page (1-based physical page number) instead of href.',
+            'For PDF use page (1-based physical page number) or href for one page, or chapterId (a pdf_toc_ id from the table of contents) for its chapter. Never combine these selectors.',
         ].join(' '),
         {
           if (explicit) 'href': _string,
-          if (numbered)
-            'page': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
+          if (pdf && current) 'chapter': {'type': 'boolean'},
+          if (numbered) ...{
+            'page': {'type': 'integer', 'minimum': 1},
+            'chapterId': _string,
+          },
           'offset': {'type': 'integer', 'minimum': 0},
           'maxCharacters': {
             'type': 'integer',
@@ -151,11 +157,14 @@ void addLibraryTools(Map<String, ReaderTool> tools,
             'description': 'Optional page length. Defaults to 12000.',
           },
         }, (args) async {
-      final specified = args.containsKey('href') || args.containsKey('page');
-      if ((args.containsKey('href') && args.containsKey('page')) ||
+      final selectors =
+          const ['href', 'page', 'chapterId'].where(args.containsKey).length;
+      final specified = selectors != 0;
+      if (selectors > 1 ||
+          (specified && args['chapter'] == true) ||
           (!specified && !current)) {
         throw const ToolInputError(
-            'Use one exact href or one PDF page number. Omit both only for an authorized current location.');
+            'Use one exact href, PDF page number or PDF chapterId. Use chapter=true only for the current PDF location.');
       }
       final grant =
           specified ? 'chapter_content_by_href' : 'current_chapter_content';
@@ -306,7 +315,7 @@ Future<PdfPageRead> confirmedPdfPage({
     throw const FormatException('This page is not authorized');
   }
   return _Library(fts, bookKey, fileSha256, currentCfi)
-      .pdfPage(page, 6000, original: true);
+      .pdfPage(page, null, original: true);
 }
 
 class _Library {
@@ -540,20 +549,73 @@ class _Library {
   }
 
   Future<BookOutline>? _outline;
+  late final _reader = readerOutline(db, bookKey!, sha!);
+
+  void _verifyOutline() {
+    if (readerOutline(db, bookKey!, sha!)?.id != _reader?.id) {
+      throw AiFailure('tool_data_unavailable');
+    }
+  }
+
+  List<OutlineEntry> _savedEntries(ReaderOutline saved, int spineLength) {
+    final path = <num>[];
+    final entries = <OutlineEntry>[];
+    List<int>? previous;
+    for (final row in saved.rows) {
+      final rank = row['rank'] as num;
+      while (path.isNotEmpty && path.last >= rank) {
+        path.removeLast();
+      }
+      path.add(rank);
+      // A supplemented publisher link retains an XHTML href for navigation
+      // and a second, canonical position for locating it in the spine.
+      final position = row['position'];
+      final raw = position is String && position.isNotEmpty
+          ? position
+          : row['href'] as String;
+      final href = _withoutIds(raw);
+      final point = _steps(href);
+      if (point == null ||
+          href.contains(',') ||
+          point[1] < 2 ||
+          point[1].isOdd ||
+          point[1] ~/ 2 > spineLength ||
+          previous != null && _compare(previous, point) > 0) {
+        throw AiFailure('tool_data_unavailable');
+      }
+      previous = point;
+      final canonical = point[point.length - 2].isEven
+          ? href.replaceFirst(RegExp(r':0\)$'), ')')
+          : href;
+      entries.add(OutlineEntry(row['label'], canonical, path.length,
+          (row['fraction'] as num).toDouble()));
+    }
+    return entries;
+  }
 
   Future<BookOutline> _loadOutline(CloudBookRow book) async {
     final path = _original();
     if (book.format == 'pdf') return BookOutline.pdf(path);
     if (book.format != 'epub')
       throw const FormatException('No outline for this format');
-    final outline = await extractEpubOutline(path);
+    final saved = _reader;
+    final outline = await extractEpubOutline(path, spineOnly: saved != null);
+    if (saved != null) {
+      return BookOutline(_savedEntries(saved, outline.spineLength),
+          readerDefined: true,
+          spineLength: outline.spineLength,
+          auxiliary: outline.auxiliary);
+    }
     return BookOutline([
       for (final item in outline.items)
         OutlineEntry(item.title, item.href, item.level, item.fraction),
-    ], fallback: outline.fallback);
+    ],
+        fallback: outline.fallback,
+        spineLength: outline.spineLength,
+        auxiliary: outline.auxiliary);
   }
 
-  Future<Json> toc(Json args) async {
+  Future<BookOutline> _tree() async {
     final book = active();
     // Requests for different pages can arrive in one model response. Share
     // the extraction and release only a failed attempt so a retry can read.
@@ -566,26 +628,25 @@ class _Library {
       rethrow;
     }
     active();
+    if (book.format == 'epub') _verifyOutline();
+    return tree;
+  }
+
+  Future<Json> toc(Json args) async {
+    final book = active();
+    final tree = await _tree();
     Json? current;
     final cfi = currentCfi;
     if (cfi != null && cfi.isNotEmpty) {
       if (tree.pages != null) {
         current = tree.currentPdf(cfi);
       } else {
-        final normalized = _withoutIds(cfi);
-        final prefix =
-            RegExp(r'^epubcfi\(/\d+/\d+!').firstMatch(normalized)?[0];
-        final candidates = tree.entries
-            .where((e) => prefix != null && e.href.startsWith(prefix));
-        var entry = candidates.where((e) => e.href == normalized).lastOrNull;
-        if (entry == null && candidates.isNotEmpty) {
-          try {
-            final chapter = _currentChapter(await chapters(target: cfi), cfi);
-            entry = candidates.where((e) => e.href == chapter).lastOrNull;
-          } on FormatException {
-            // A stale or unsupported location must not hide a valid outline.
-            active();
-          }
+        OutlineEntry? entry;
+        try {
+          entry = (await _epubSection(tree, cfi, explicit: false)).entry;
+        } on FormatException {
+          // A stale or unsupported location must not hide a valid outline.
+          active();
         }
         if (entry != null) {
           current = {
@@ -597,6 +658,7 @@ class _Library {
         }
       }
     }
+    if (tree.readerDefined) _verifyOutline();
     final start = args['offset'] as int? ?? 0;
     final page = tree.page(
         start, math.min(args['limit'] as int? ?? 20, tree.entries.length));
@@ -608,6 +670,83 @@ class _Library {
       'bookKey': bookKey,
       'notice': 'Navigation only. No chapter text or citation numbers.'
     };
+  }
+
+  Future<
+          ({
+            OutlineEntry? entry,
+            String href,
+            List<int>? end,
+            String? endHref,
+            int last
+          })>
+      _epubSection(BookOutline tree, String cfi,
+          {required bool explicit}) async {
+    final at = _steps(cfi);
+    if (at == null || at[1].isOdd || at[1] < 2) {
+      if (explicit)
+        throw const ToolInputError(
+            'Use an exact EPUB section href from this edition.');
+      throw AiFailure('tool_data_unavailable');
+    }
+    final spine = at[1] ~/ 2 - 1;
+    final standalone = tree.fallback || tree.auxiliary.contains(spine);
+    OutlineEntry? entry;
+    List<int>? start, end;
+    String? endHref;
+    for (final item in tree.entries) {
+      final point = _steps(item.href);
+      if (point == null || point[0] != at[0]) continue;
+      final file = point[1] ~/ 2 - 1;
+      if (standalone ? file != spine : tree.auxiliary.contains(file)) continue;
+      if (_compare(point, at) <= 0) {
+        if (start == null || _compare(point, start) >= 0) {
+          start = point;
+          entry = item;
+        }
+      } else if (end == null || _compare(point, end) < 0) {
+        end = point;
+        endHref = item.href;
+      }
+    }
+    if (tree.fallback && !explicit) {
+      // The Web reader has no publisher boundary in this case. Keep all
+      // inferred headings available for explicit reads, but no other file.
+      entry =
+          tree.entries.where((e) => _steps(e.href)?[1] == at[1]).firstOrNull;
+      end = null;
+      endHref = null;
+    }
+    final exact = entry?.href == _withoutIds(cfi);
+    if (!exact) {
+      // Validate the position in its actual spine item before choosing an
+      // earlier bookmark. Reject invented positions beyond the last passage.
+      final passages = await chapters(target: cfi, explicit: explicit);
+      final local = _currentChapter(passages, cfi);
+      if (local == null || (explicit && (entry != null || local != cfi))) {
+        throw AiFailure('tool_data_unavailable');
+      }
+      if (entry == null)
+        return (
+          entry: null,
+          href: explicit ? local : passages.first.chapterId!,
+          end: end,
+          endHref: end != null && end[1] == at[1] ? endHref : null,
+          last: spine
+        );
+    }
+    final last = standalone
+        ? spine
+        : end == null
+            ? tree.spineLength! - 1
+            : end[1] ~/ 2 - 1;
+    return (
+      entry: entry,
+      href: entry!.href,
+      end: end,
+      endHref: endHref,
+      last: last
+    );
   }
 
   // Intervals are half-open. A tail read alone or duplicate reads must
@@ -650,16 +789,17 @@ class _Library {
     };
   }
 
-  Future<PdfPageRead> pdfPage(int page, int max,
+  Future<PdfPageRead> pdfPage(int page, int? max,
       {bool original = false, int offset = 0, void Function()? recheck}) async {
     final book = active();
-    if (book.format != 'pdf' || page < 1 || page > 999999) {
+    if (book.format != 'pdf' || page < 1) {
       throw const FormatException('Invalid PDF page');
     }
     final path = _original();
     final md5 = book.record.fileMd5;
     final pdf = PdfReadingText.read(db, bookKey!, sha!, md5, onlyPage: page);
     final image = original ? await PdfTools.originalForChat(path, page) : null;
+    if (!original) await PdfTools.checkPage(path, page);
     var text = pdf.page(page, '');
     if (text.isEmpty) {
       try {
@@ -670,8 +810,6 @@ class _Library {
         // A bad text layer need not prevent checking an authorized scan.
         if (image == null) rethrow;
       }
-    } else if (image == null) {
-      await PdfTools.checkPage(path, page);
     }
     bool current() => pdf.current(db, bookKey!, sha!, md5);
     if (!current()) throw const FormatException('PDF has changed');
@@ -690,10 +828,115 @@ class _Library {
         'page': page,
         'href': locator,
         'locator': locator,
-        ..._textPage(locator, text, offset, max, revision: pdf.revision),
+        ..._textPage(locator, text, offset, max ?? text.length,
+            revision: pdf.revision),
         if (original) 'originalPage': true,
       }
     );
+  }
+
+  Future<Json> _pdfChapter(int page, String? id, int offset, int max,
+      void Function() recheck) async {
+    final tree = await _tree();
+    recheck();
+    OutlineEntry? chosen;
+    if (id != null) {
+      final index =
+          int.tryParse(RegExp(r'^pdf_toc_(\d+)$').firstMatch(id)?[1] ?? '');
+      if (index == null ||
+          index >= tree.entries.length ||
+          tree.entries[index].page == null) {
+        throw const ToolInputError(
+            'Use a chapterId for a PDF bookmark with a physical page.');
+      }
+      chosen = tree.entries[index];
+      page = chosen.page!;
+    }
+    final span = tree.pdfSpan(page);
+    final fallback = span.starts.isEmpty;
+    final shared = span.starts.length > 1;
+    final book = active();
+    final md5 = book.record.fileMd5;
+    final pdf = PdfReadingText.read(db, bookKey!, sha!, md5,
+        pageRange: (first: span.first, last: span.last));
+    final text = StringBuffer();
+    final missing = <int>[];
+    final boundaries = <({int page, int start, int end})>[];
+    var length = 0;
+    await for (final batch in PdfTools.textBatches(_original(),
+        range: (first: span.first, last: span.last, total: tree.pages!))) {
+      recheck();
+      for (final (i, native) in batch.pages.indexed) {
+        final number = batch.first + i;
+        final body = pdf.page(number, native);
+        if (body.isEmpty) {
+          missing.add(number);
+          continue;
+        }
+        if (text.isNotEmpty) {
+          text.writeln();
+          length++;
+        }
+        final start = length;
+        text.write(body);
+        length += body.runes.length;
+        boundaries.add((page: number, start: start, end: length));
+      }
+    }
+    if (!pdf.current(db, bookKey!, sha!, md5)) {
+      throw const FormatException('PDF has changed');
+    }
+    recheck();
+    final title =
+        chosen?.title ?? (shared ? null : span.starts.firstOrNull?.title);
+    final locator = 'epubcfi(/6/${span.first * 2})';
+    final result = _textPage(
+        'pdf:${span.first}-${span.last}', text.toString(), offset, max,
+        revision: pdf.revision);
+    final until = offset + (result['characters'] as int);
+    return {
+      'bookKey': bookKey,
+      'bookTitle': book.record.title,
+      'title': title?.isNotEmpty == true
+          ? title
+          : span.first == span.last
+              ? '第 ${span.first} 页'
+              : '第 ${span.first}–${span.last} 页',
+      'href': locator,
+      'locator': locator,
+      if (id != null) 'chapterId': id,
+      'firstPage': span.first,
+      'lastPage': span.last,
+      'totalPages': tree.pages,
+      'pageRanges': [
+        for (final item in boundaries)
+          if (item.start < until && item.end > offset)
+            {
+              'page': item.page,
+              'start': math.max(item.start, offset) - offset,
+              'end': math.min(item.end, until) - offset
+            }
+      ],
+      if (fallback) 'pageFallback': true,
+      if (shared) ...{
+        'sharedPage': true,
+        'bookmarkTitles': [for (final item in span.starts) item.title],
+      },
+      if (missing.isNotEmpty) 'unreadablePages': missing,
+      ...result,
+      'textComplete': result['complete'],
+      'complete':
+          result['complete'] == true && !shared && !fallback && missing.isEmpty,
+      'notice': [
+        'PDF chapter boundaries are physical pages. pageRanges use code point offsets in this response.',
+        if (shared)
+          'Several bookmarks share the first page. Their text cannot be separated reliably within that page.',
+        if (fallback)
+          'No bookmark starts at or before this page. Only the current physical page is returned.',
+        if (missing.isNotEmpty)
+          'Pages without readable text may be blank or scanned. Report the missing pages.',
+      ].join(' '),
+    };
   }
 
   Future<void>? _pendingPage;
@@ -723,6 +966,10 @@ class _Library {
           await previous;
           recheck();
         }
+        if (args['chapter'] == true || args.containsKey('chapterId')) {
+          return await _pdfChapter(
+              page, args['chapterId'] as String?, offset, max, recheck);
+        }
         return (await pdfPage(page, max, offset: offset, recheck: recheck))
             .data;
       } finally {
@@ -730,18 +977,51 @@ class _Library {
         done.complete();
       }
     }
-    if (args.containsKey('page')) {
+    if (args.containsKey('page') ||
+        args.containsKey('chapterId') ||
+        args['chapter'] == true) {
       throw const ToolInputError(
           'Use an exact section href for an EPUB. Page numbers apply only to PDFs.');
     }
-    final passages = await chapters(
-        target: args['href'] as String? ?? currentCfi!,
+    // A damaged or oversized unrelated TOC target must not disable the
+    // previously supported targeted read. Mark that fallback as partial.
+    BookOutline tree;
+    var localOnly = false;
+    try {
+      tree = await _tree();
+    } on FormatException catch (error) {
+      if (error is AiFailure || error is ToolInputError || _reader != null)
+        rethrow;
+      tree = const BookOutline([], fallback: true);
+      localOnly = true;
+    }
+    final section = await _epubSection(
+        tree, args['href'] as String? ?? currentCfi!,
         explicit: args.containsKey('href'));
-    final target =
-        args['href'] as String? ?? _currentChapter(passages, currentCfi!);
-    final selected = passages.where((p) => p.chapterId == target);
-    if (target == null || selected.isEmpty)
-      throw AiFailure('tool_data_unavailable');
+    recheck();
+    final target = section.href;
+    final start = _steps(target)!;
+    final first = start[1] ~/ 2 - 1;
+    final passages = await extractEpub(_original(),
+        spineIndex: first,
+        lastSpineIndex: section.last,
+        splitPassages: false,
+        chapterBreaks: tree.readerDefined
+            ? {
+                if (section.entry != null) target,
+                if (section.endHref != null) section.endHref!
+              }
+            : const {});
+    active();
+    _verifyOutline();
+    final selected = passages.where((passage) {
+      if (localOnly) return passage.chapterId == target;
+      final point = _steps(passage.chapterId!);
+      return point != null &&
+          _compare(point, start) >= 0 &&
+          (section.end == null || _compare(point, section.end!) < 0);
+    }).toList();
+    if (selected.isEmpty) throw AiFailure('tool_data_unavailable');
     // A grant can change while the section is being extracted. Never count
     // a denied read towards subsequent coverage of the same location.
     recheck();
@@ -749,57 +1029,72 @@ class _Library {
     return {
       'bookKey': bookKey,
       'bookTitle': book.record.title,
-      'title': selected.first.chapter,
+      'title': section.entry?.title ??
+          (tree.auxiliary.contains(first)
+              ? '独立附页'
+              : tree.entries.isNotEmpty && !tree.fallback
+                  ? '首章之前'
+                  : selected.first.chapter),
+      if (localOnly)
+        'notice':
+            'The full outline could not be verified. Only the local section is available.'
+      else if (tree.fallback || section.entry == null)
+        'notice':
+            'No matching outline entry. Only the local spine file up to the next chapter is used.',
+      'firstSpine': first + 1,
+      'lastSpine': _steps(selected.last.chapterId!)![1] ~/ 2,
       'href': target,
       'locator': selected.first.locator,
-      ..._textPage(target, text, offset, max),
+      ..._textPage(target, text, offset, max,
+          revision: localOnly ? 'local' : ''),
+      if (localOnly) 'complete': false,
     };
   }
 }
 
 String _withoutIds(String cfi) => cfi.replaceAll(RegExp(r'\[[^\]]*\]'), '');
 
+List<int>? _steps(String raw, {bool end = false}) {
+  final m = RegExp(
+          r'^epubcfi\((/\d+/\d+)!((?:/\d+)+)(?::(\d+))?(?:,((?:/\d+)*)(?::(\d+))?,((?:/\d+)*)(?::(\d+))?)?\)$')
+      .firstMatch(_withoutIds(raw));
+  if (m == null) return null;
+  final path = '${m[1]}${m[2]}${m[end ? 6 : 4] ?? ''}';
+  return [
+    ...path.split('/').skip(1).map(int.parse),
+    int.parse(m[end ? 7 : 5] ?? m[3] ?? '0')
+  ];
+}
+
+int _compare(List<int> at, List<int> other) {
+  for (var i = 0; i < other.length && i < at.length; ++i) {
+    final order = at[i].compareTo(other[i]);
+    if (order != 0) return order;
+  }
+  return at.length.compareTo(other.length);
+}
+
 String? _currentChapter(List<BookPassage> passages, String cfi) {
   if (passages.any((p) => p.chapterId == cfi)) return cfi;
   // Compare the start of the displayed range with chapter boundaries. A
   // position past all known text must not silently open the last chapter.
-  List<int>? steps(String raw, {bool end = false}) {
-    final m = RegExp(
-            r'^epubcfi\((/\d+/\d+)!((?:/\d+)+)(?::(\d+))?(?:,((?:/\d+)+)(?::(\d+))?,((?:/\d+)+)(?::(\d+))?)?\)$')
-        .firstMatch(_withoutIds(raw));
-    if (m == null) return null;
-    final path = '${m[1]}${m[2]}${m[end ? 6 : 4] ?? ''}';
-    return [
-      ...path.split('/').skip(1).map(int.parse),
-      int.parse(m[end ? 7 : 5] ?? m[3] ?? '0')
-    ];
-  }
-
-  final at = steps(cfi);
+  final at = _steps(cfi);
   if (at == null) return null;
-  int compare(List<int> other) {
-    for (var i = 0; i < other.length && i < at.length; ++i) {
-      final order = at[i].compareTo(other[i]);
-      if (order != 0) return order;
-    }
-    return at.length.compareTo(other.length);
-  }
-
   BookPassage? last;
   String? found;
   for (final p in passages) {
     if (p.chapterId == null) continue;
     if (p.chapterId != found) {
-      final start = steps(p.chapterId!);
+      final start = _steps(p.chapterId!);
       if (start == null || at[0] != start[0] || at[1] != start[1]) continue;
-      if (compare(start) < 0) break;
+      if (_compare(at, start) < 0) break;
       found = p.chapterId;
     }
     last = p;
   }
   if (last == null) return null;
-  final end = steps(last.locator, end: true);
-  return end != null && compare(end) <= 0 ? found : null;
+  final end = _steps(last.locator, end: true);
+  return end != null && _compare(at, end) <= 0 ? found : null;
 }
 
 class _Arithmetic {

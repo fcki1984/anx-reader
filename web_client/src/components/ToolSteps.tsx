@@ -41,6 +41,9 @@ function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.name === 'search_web' && s.selectionIssue === 'agent_format') return '已保留候选网页';
   if (s.requiresConfirmation) return '等待确认';
   if (s.unreadableSessions) return '部分对话无法读取';
+  if (s.pageFallback) return '仅当前页';
+  if (s.name === 'read_chapter' && (s.complete === false || s.sharedPage ||
+    s.unreadablePages?.length || s.textComplete === false || s.hasMore)) return '仅部分内容';
   if (s.unchanged) return '无需修改';
   if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
   return (
@@ -112,6 +115,22 @@ function PendingCall({ step, previous }: { step: ToolReceipt; previous?: ToolRec
   );
 }
 
+function chapterRange(s: ToolReceipt) {
+  const range = (first: number, last?: number) =>
+    last && last !== first ? first + '–' + last : String(first);
+  return [
+    s.firstPage && 'PDF 第 ' + range(s.firstPage, s.lastPage) + ' 页' +
+      (s.totalPages ? '（共 ' + s.totalPages + ' 页）' : ''),
+    s.firstSpine && '正文文件第 ' + range(s.firstSpine, s.lastSpine) + ' 个',
+    !s.firstPage && s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页',
+    s.originalPage && '本轮已附原图',
+    s.pageFallback && '无可用章节定位，仅取当前页',
+    s.sharedPage && '同页有多个章节起点，无法区分页内边界',
+    !!s.unreadablePages?.length && '第 ' + s.unreadablePages.join('、') + ' 页未能读取文字',
+    s.textComplete === false ? '可提取文字未全部返回' : s.textComplete && '已返回范围内全部可提取文字',
+  ].filter(Boolean).join(' · ');
+}
+
 function toolSummary(s: ToolReceipt) {
   const view = s.name === 'render_visualization' && s.viewIndex != null && '视图 ' + (s.viewIndex + 1);
   if (s.status === 'failed' || s.status === 'skipped') {
@@ -152,7 +171,7 @@ function toolSummary(s: ToolReceipt) {
     (s.complete === false || s.hasMore) && '仅部分结果',
     s.thoughtsDenied && '未获准读取想法',
     !!s.unreadableSessions && '跳过 ' + s.unreadableSessions + ' 个无法读取的会话',
-    s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页' + (s.originalPage ? ' · 本轮已附原图' : ''),
+    chapterRange(s),
     s.characters != null && '读取 ' + s.characters + ' 字',
     s.truncated && '已截短',
     s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',

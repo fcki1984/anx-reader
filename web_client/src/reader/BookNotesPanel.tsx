@@ -10,6 +10,7 @@ import { categories, isCategory, sortNotes, type Category } from '../utils/noteL
 import { describeNoteLocation } from '../utils/notesExport';
 import { bookmarkLabel, recoverPdfBookmark } from './bookmarkProgress';
 import { decodePdfRegionAnchor, extractPdfPageNumber, isIndependentNote } from './locators';
+import { PdfOriginalPages } from './PdfOriginalPages';
 import { PdfRegionThumbnail } from './PdfRegionThumbnail';
 import { useBookNoteScroll } from './readerReturn';
 import { ReferenceDialog } from './ReferenceDialog';
@@ -368,7 +369,14 @@ export function BookNotesPanel({
             {preview.content && <blockquote className="border-l-2 pl-3">{preview.content}</blockquote>}
             {preview.readerNote && <p className="mt-3">{preview.readerNote}</p>}
           </div>
-          <div className="flex justify-end gap-3">
+          <div className="flex flex-wrap justify-end gap-3">
+            {pdf && readable && (
+              <PdfOriginalPages bookKey={book.bookKey} sha={book.fileSha256} locator={preview.cfi}
+                content={preview.content} onRead={(cfi) => {
+                  setPreviewKey('');
+                  onRead({ ...preview, cfi });
+                }} />
+            )}
             {preview.type !== 'bookmark' && (
               <button className={control} onClick={() => onDiscuss(preview)}>
                 查看/编辑想法

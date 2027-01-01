@@ -106,14 +106,14 @@ class ComicRoutes {
     if (blob == null) return stale();
     final Uint8List crop;
     try {
-      final page = await comics.readPage(
+      crop = await comics.withPage(
         filePath: blobStore.absolutePath(blob['rel_path'] as String),
         cacheKey: sha,
         index: number,
-        variant: 'display',
+        variant: 'original',
+        use: (page) =>
+            comicCrop(page.bytes, turns, size.cast<int>(), box.cast<int>()),
       );
-      crop =
-          await comicCrop(page.bytes, turns, size.cast<int>(), box.cast<int>());
     } catch (_) {
       return invalid();
     }
@@ -123,9 +123,17 @@ class ComicRoutes {
     final confirmed = PdfOcrEngine.read(configStore, 'vision');
     if (confirmed == null || confirmed.scope != engine.scope) return changed();
     try {
-      final bubbles = await confirmed.translateComic(crop, language);
+      final result = await confirmed.translateComic(crop, language);
       if (!matches()) return stale();
-      return jsonOk({'bubbles': bubbles});
+      final denied = _translationPermission();
+      if (denied != null) return denied;
+      if (PdfOcrEngine.read(configStore, 'vision')?.scope != engine.scope) {
+        return changed();
+      }
+      return jsonOk({
+        'bubbles': result.bubbles,
+        if (result.skipped > 0) 'skipped': result.skipped,
+      });
     } on FormatException {
       return jsonError(502, 'invalid_translation', '模型未返回可用的气泡译文，可缩小框选范围后重试。');
     } on Exception {
@@ -136,7 +144,7 @@ class ComicRoutes {
   Response _manifest(Request req, String rawBookKey) {
     final bookKey = decodePathParam(rawBookKey);
     final book = db.getBook(bookKey);
-    if (book == null || book.fileSha256 == null) {
+    if (book == null || book.record.isDeleted || book.fileSha256 == null) {
       return jsonError(404, 'comic_not_found', 'Comic file is not available.');
     }
     if (book.format.toLowerCase() != 'cbz') {
@@ -160,7 +168,7 @@ class ComicRoutes {
     }
 
     try {
-      final pages = comics.listPages(
+      final comic = comics.manifest(
         filePath: file.path,
         cacheKey: book.fileSha256!,
       );
@@ -169,9 +177,10 @@ class ComicRoutes {
           'bookKey': bookKey,
           'title': book.record.title,
           'format': 'cbz',
-          'pageCount': pages.length,
+          'pageCount': comic.pages.length,
+          if (comic.unsupported.isNotEmpty) 'unsupportedImages': comic.unsupported,
           'etag': etag,
-          'pages': [for (final p in pages) p.toJson(bookKey)],
+          'pages': [for (final p in comic.pages) p.toJson(bookKey)],
         },
       ).change(
         headers: {
@@ -180,7 +189,8 @@ class ComicRoutes {
         },
       );
     } on FormatException catch (e) {
-      return jsonError(422, 'invalid_cbz', e.message);
+      return jsonError(422, 'invalid_cbz',
+          e is ComicDirectoryError ? e.message : '漫画目录无法读取，请核对压缩包是否完整。');
     }
   }
 
@@ -192,7 +202,7 @@ class ComicRoutes {
       return jsonError(400, 'invalid_page_index', 'Page index must be >= 0.');
     }
     final book = db.getBook(bookKey);
-    if (book == null || book.fileSha256 == null) {
+    if (book == null || book.record.isDeleted || book.fileSha256 == null) {
       return jsonError(404, 'comic_not_found', 'Comic file is not available.');
     }
     if (book.format.toLowerCase() != 'cbz') {
@@ -231,6 +241,12 @@ class ComicRoutes {
         cacheKey: book.fileSha256!,
         index: index,
       );
+      final current = db.getBook(bookKey);
+      if (current == null ||
+          current.record.isDeleted ||
+          current.fileSha256 != book.fileSha256) {
+        return jsonError(409, 'comic_changed', '漫画已更换，请重新打开。');
+      }
       final headers = <String, String>{
         HttpHeaders.contentTypeHeader: page.mimeType,
         HttpHeaders.contentLengthHeader: page.bytes.length.toString(),

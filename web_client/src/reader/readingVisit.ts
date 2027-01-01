@@ -12,7 +12,7 @@ export type ReadingVisit = {
   draftScope?: string;
 };
 
-type VisitSlot = { edition?: string; visit?: ReadingVisit };
+type VisitSlot = { edition?: string; visit?: ReadingVisit; targetRead?: boolean };
 export const ReadingVisitContext = createContext<VisitSlot | undefined>(undefined);
 
 // The reader unmounts while the cloud connection is paused. Retain the
@@ -31,10 +31,21 @@ export function useReadingSlot(me: AuthMe | null | undefined, changed: boolean) 
   let next = previous;
   if (changed || me === null || (!book && !visiting) || (owner && previous?.owner !== owner))
     next = undefined;
-  if (book && owner && !changed)
-    next = { owner, book, key, value: next?.book === book ? next.value : {} };
+  if (book && owner && !changed) {
+    // Reconnecting reuses this entry. Opening a new link, even the same URL,
+    // can target the same book again without forgetting the current chat.
+    const value = next?.book === book ? next.value : {};
+    next = { owner, book, key, value: next?.key === key ? value : { ...value, targetRead: false } };
+  }
   useLayoutEffect(() => { committed.current = next; });
   return next?.value;
+}
+
+// Keep the link stable during this opening, including retries. Once a page
+// was readable, a remount after a network interruption uses cloud progress.
+export function useOpeningTarget(target: string | null) {
+  const slot = useContext(ReadingVisitContext);
+  return useMemo(() => slot?.targetRead ? null : target, [slot, target]);
 }
 
 export function useReadingVisit(bookKey: string, fileSha256?: string | null): ReadingVisit {

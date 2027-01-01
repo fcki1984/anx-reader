@@ -90,9 +90,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function show(reader?: 'epub' | 'pdf', bookKey = 'book', source = selected) {
+function show(reader?: 'epub' | 'pdf', bookKey = 'book', source = selected, language?: string) {
   return act(async () => root.render(<StrictMode><QueryClientProvider client={query}>
-    {reader === 'epub' && <TtsControlBar bookKey="book" bridge={bridge} narrating={narrating} onClose={vi.fn()} />}
+    {reader === 'epub' && <TtsControlBar bookKey="book" bridge={bridge} language={language} narrating={narrating} onClose={vi.fn()} />}
     {reader === 'pdf' && <PdfTtsControl bookKey="book" {...pdf} narrating={narrating} />}
     <SelectionResult bookKey={bookKey} source={source} context="do not send this" explain={false}
       rules={async () => []} onClose={vi.fn()} />
@@ -364,5 +364,27 @@ it('preempts the reader system voice and keeps the selected engine independent f
   expect(speak.mock.calls[2][0]).toMatchObject({ text: selected, voice: voices[0] });
   expect(bridge.ttsHere).toHaveBeenCalledOnce();
   expect(saved).not.toHaveBeenCalled();
+  expect(synth).not.toHaveBeenCalled();
+});
+
+it('keeps narration and selection playback on the actual language and ignores unapplied language edits', async () => {
+  const voices = [
+    { lang: 'zh-CN', voiceURI: 'chinese', localService: true, default: true },
+    { lang: 'en-US', voiceURI: 'english', localService: true },
+    { lang: 'fr', voiceURI: 'french', localService: true },
+  ];
+  const speak = vi.fn();
+  vi.stubGlobal('speechSynthesis', { getVoices: () => voices, speak, cancel: vi.fn(), resume: vi.fn() });
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  await show('epub', 'book', selected, 'en-US');
+  await change('朗读引擎', 'browser');
+  await click('tts-play-btn');
+  expect(speak.mock.calls[0][0]).toMatchObject({ lang: 'en-US', voice: voices[1], rate: 1.35, pitch: .8 });
+  await change('本次源语言', 'fr');
+  await change('本次目标语言', 'fr');
+  await click('试听译文');
+  expect(speak.mock.calls[1][0]).toMatchObject({ lang: 'en-US', voice: voices[1], rate: 1.35, pitch: .8 });
+  await click('试听原文');
+  expect(speak.mock.calls[2][0]).toMatchObject({ lang: 'zh-CN', voice: voices[0], rate: 1.35, pitch: .8 });
   expect(synth).not.toHaveBeenCalled();
 });

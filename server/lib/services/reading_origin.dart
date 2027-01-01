@@ -19,6 +19,8 @@ abstract final class ReadingOrigin {
     return {
       'bookKey': bookKey,
       'fileSha256': value['fileSha256'],
+      if (_text(value['outlineDigest']) case final digest?)
+        'outlineDigest': digest,
       'scope': _text(value['scope'])?.toLowerCase() ?? 'general',
       if (cfi != null) 'currentCfi': cfi,
       for (final key in ['chapterTitle', 'chapterHref'])

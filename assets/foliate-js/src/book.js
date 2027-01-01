@@ -1170,7 +1170,7 @@ class Reader {
     openingStage('正在排版正文…', '正文排版失败，未能显示这一章。')
     setStyle()
     this.setView(this.view)
-    const targetResolved = await this.view.init({ lastLocation: cfi, expectedText })
+    const targetResolved = await this.view.init({ lastLocation: cfi, expectedText, pageAnchor: initialPageAnchor })
     document.documentElement.style.backgroundColor = 'grey'
     return targetResolved
   }
@@ -1341,17 +1341,26 @@ class Reader {
   }
 
   #checkBookmark(bookmark) {
-    const currCfi = this.view.lastLocation?.cfi
-    const currStart = collapse(currCfi)
-    const currEnd = collapse(currCfi, true)
-
-    const bookmarkCfi = bookmark.value
-    const bookmarkStart = collapse(bookmarkCfi)
-
-    if (compare(currStart, bookmarkStart) <= 0 &&
-      compare(currEnd, bookmarkStart) > 0) {
-      return true
+    return this.bookmarkHere(bookmark.value)
+  }
+  bookmarkHere(cfi) {
+    const location = this.view.lastLocation
+    if (!location?.cfi) return false
+    const start = collapse(location.cfi), end = collapse(location.cfi, true)
+    let pos = collapse(cfi)
+    if (compare(pos, start) === 0) return true
+    if (compare(pos, end) >= 0 || compare(collapse(cfi, true), start) <= 0) return false
+    // Use the same page boundary as navigation for both the icon and the
+    // remove action, without changing the saved bookmark identifier.
+    if (this.view.renderer.pageRange && cfi.includes(',')) {
+      try {
+        const { index, anchor } = this.view.resolveCFI(cfi)
+        const range = anchor(location.range.startContainer.ownerDocument)
+        const page = this.view.renderer.pageRange(range)
+        if (range !== page) pos = collapse(this.view.getCFI(index, page))
+      } catch { /* Older bookmarks may only have a usable start. */ }
     }
+    return compare(start, pos) <= 0 && compare(pos, end) < 0
   }
 
   removeAnnotation(cfi, id, type) {
@@ -1493,8 +1502,7 @@ class Reader {
   }
 
   getChapterContent = (options = {}) => {
-    if (!options.href) return this.#doc?.body?.textContent ?? ''
-    return this.getChapterContentByHref(options.href, options)
+    return this.getChapterContentByHref(options.href || (this.view.currentContent?.index ?? this.#index), options)
   }
 
   getChapterContentByHref = (target, options = {}) =>
@@ -1926,7 +1934,7 @@ window.changeStyle = (newStyle) => {
 
 window.goToHref = href => reader.view.goTo(href)
 
-window.goToCfi = cfi => reader.view.goTo(cfi)
+window.goToCfi = (cfi, pageAnchor) => reader.view.goTo(cfi, pageAnchor)
 window.goToCfiVerified = async (cfi, match) => {
   if (!match) return null
   const view = reader.view
@@ -2051,19 +2059,29 @@ window.initTts = () => reader.view.initTTS()
 
 // A section load may finish after stop or after a new narration has started.
 let narrationGeneration = 0
+window.ttsCancelMove = () => { narrationGeneration++ }
 window.ttsStop = () => {
   narrationGeneration++
   reader.view.initTTS(true)
 }
 
-window.ttsHere = () => {
-  narrationGeneration++
+const narrateFrom = range => {
+  const result = range ? reader.view.tts.from(range) : reader.view.tts.start()
+  return result?.trim() ? result : ttsNextSection(true)
+}
+
+window.ttsHere = async () => {
+  const generation = ++narrationGeneration
+  await reader.view.prepareNarration()
+  if (generation !== narrationGeneration) return ''
   initTts()
-  return reader.view.tts.from(reader.view.lastLocation.range)
+  return narrateFrom(reader.view.lastLocation.range)
 }
 
 window.ttsFromCfi = async (cfi) => {
   const generation = ++narrationGeneration
+  await reader.view.prepareNarration()
+  if (generation !== narrationGeneration) return ''
   initTts()
   try {
     const resolved = await reader.view.resolveNavigation(cfi)
@@ -2073,13 +2091,14 @@ window.ttsFromCfi = async (cfi) => {
       const content = contents.find(c => c.index === resolved.index) || contents[0]
       if (content && content.doc) {
         const range = resolved.anchor(content.doc)
-        return reader.view.tts.from(range)
+        return narrateFrom(range)
       }
     }
   } catch (e) {
     console.error(e)
   }
-  return reader.view.tts.from(reader.view.lastLocation.range)
+  if (generation !== narrationGeneration) return ''
+  return narrateFrom(reader.view.lastLocation.range)
 }
 
 window.ttsCurrentDetail = () => {
@@ -2098,17 +2117,8 @@ window.ttsHighlightByCfi = (cfi, highlight = true) => {
 }
 
 const _ttsSectionSnapshot = () => {
-  const contents = reader.view?.renderer?.getContents?.()
-  const first = Array.isArray(contents) && contents.length > 0 ? contents[0] : null
-  return {
-    index: first?.index ?? reader.index ?? null,
-    doc: first?.doc ?? null,
-  }
-}
-
-const _ttsMaxSectionHops = () => {
-  const count = reader.view?.book?.sections?.length
-  return Math.max((typeof count === 'number' && count > 0 ? count : 0) + 2, 64)
+  const active = reader.view.currentContent
+  return { index: active?.index ?? reader.index ?? null, doc: active?.doc ?? null }
 }
 
 const _ttsSameSection = (before, after) => {
@@ -2118,16 +2128,27 @@ const _ttsSameSection = (before, after) => {
   return before.doc === after.doc
 }
 
-const moveNarrationSection = async (move, last, highlight) => {
+const moveNarrationSection = async (direction, last, highlight) => {
   const generation = narrationGeneration
   const origin = _ttsSectionSnapshot()
   const cfi = reader.view.tts?.currentDetail()?.cfi
-  const maxHops = _ttsMaxSectionHops()
-  for (let hop = 0; hop < maxHops; hop++) {
+  const visited = new Set()
+  while (true) {
     const before = _ttsSectionSnapshot()
-    await move()
+    const key = before.index ?? before.doc
+    if (visited.has(key)) break
+    visited.add(key)
+    if (reader.view.isFixedLayout) {
+      const sections = reader.view.book.sections
+      let index = before.index + direction
+      while (sections[index]?.linear === 'no') index += direction
+      if (!sections[index]) break
+      await reader.view.renderer.goTo({ index, reason: 'narration' })
+    } else await (direction > 0 ? nextSection() : prevSection())
     if (generation !== narrationGeneration) return ''
     if (_ttsSameSection(before, _ttsSectionSnapshot())) break
+    await reader.view.prepareNarration()
+    if (generation !== narrationGeneration) return ''
     initTts()
     const result = last ? reader.view.tts.end() : reader.view.tts.next(highlight)
     if (result?.trim()) return result
@@ -2135,7 +2156,7 @@ const moveNarrationSection = async (move, last, highlight) => {
   // Trailing or leading empty spine items are not a destination. Restore the
   // iterator as well as the visible sentence so the opposite arrow still works.
   if (!_ttsSameSection(origin, _ttsSectionSnapshot())) {
-    await reader.view.renderer.goTo({ index: origin.index })
+    await reader.view.renderer.goTo({ index: origin.index, reason: 'narration' })
     if (generation !== narrationGeneration) return ''
     initTts()
     if (cfi) reader.view.tts.highlightCfi(cfi, highlight)
@@ -2144,9 +2165,9 @@ const moveNarrationSection = async (move, last, highlight) => {
 }
 
 window.ttsNextSection = (highlight = true) =>
-  moveNarrationSection(nextSection, false, highlight)
+  moveNarrationSection(1, false, highlight)
 window.ttsPrevSection = (last = false) =>
-  moveNarrationSection(prevSection, last, true)
+  moveNarrationSection(-1, last, true)
 
 window.ttsNext = async (highlight = true) => {
   const result = reader.view.tts?.next(highlight)
@@ -2184,14 +2205,9 @@ window.search = async (text, opts) => {
 
   for await (const result of reader.view.search({ ...opts, query, index })) {
     if (searchId !== activeSearchId) return
-    if (result === 'done') {
-      callFlutter('onSearch', { process: 1.0 })
-    }
-    else if ('progress' in result)
-      callFlutter('onSearch', { process: result.progress })
-    else {
-      callFlutter('onSearch', result)
-    }
+    const data = result === 'done' ? { process: 1 }
+      : 'progress' in result ? { process: result.progress, failed: result.failed } : result
+    callFlutter('onSearch', { ...data, requestId: opts.requestId })
   }
 }
 
@@ -2597,6 +2613,7 @@ window.initCodeHighlighting = (theme) => {
 var urlParams = new URLSearchParams(window.location.search)
 var importing = JSON.parse(urlParams.get('importing'))
 var url = JSON.parse(urlParams.get('url'))
+let initialPageAnchor = false
 var initialCfi = JSON.parse(urlParams.get('initialCfi'))
 var initialTargetText = JSON.parse(urlParams.get('initialTargetText') || 'null')
 var style = JSON.parse(urlParams.get('style'))
@@ -2623,6 +2640,7 @@ async function loadBook() {
       throw new Error('Book file unavailable')
     }
     blob = result.file
+    initialPageAnchor = !!result.pageAnchor
     if (result.expectedText) initialTargetText = result.expectedText
     if (result.font?.fontPath?.startsWith('blob:')) {
       style.fontName = result.font.fontName

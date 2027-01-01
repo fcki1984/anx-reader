@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey } from '../api/client';
 import type { ReadingDataItem } from '../api/types';
-import { digest } from '../theme/fonts';
 import { notify } from '../components/Notifications';
-import { activeDisplayRules, previewEdits } from './displayRules';
+import { activeDisplayRules, previewEdits, ruleScope } from './displayRules';
 import type { DisplayRule } from './replaceNodes';
 import { ruleSelectionChanged, ruleSelectionEvent } from './ruleSelection';
 import { cloudState } from '../api/cloudState';
@@ -45,35 +44,56 @@ export function useReaderRules(bookKey: string) {
     staleTime: Infinity,
     retry: false,
   });
+  const items = enabled ? query.data?.items ?? empty : empty;
+  const needsScope = items.some(({ data }) => !!data.book);
   const scope = useQuery({
     queryKey: ['ruleScope', bookKey],
-    queryFn: () => digest(JSON.stringify(bookKey)),
-    enabled: enabled && !!crypto.subtle,
+    queryFn: () => ruleScope(bookKey),
+    enabled: needsScope,
     staleTime: Infinity,
+    retry: false,
   });
-  const items = enabled ? query.data?.items ?? empty : empty;
   const active = useMemo(
     () => activeDisplayRules(items, scope.data, false),
     [items, scope.data, revision],
   );
   // A mounted frame must keep one consistent snapshot through layout. A
   // changed effective rule list remounts only the book it actually affects.
-  const signature = useMemo(() => JSON.stringify(active), [active]);
-  const current = useRef(items);
-  current.current = items;
-  const rules = useCallback(async () => current.current, []);
-  const edit = useCallback(async (input: unknown) => {
-    if (!active.length || !Array.isArray(input) || !input.length || !input.every((s) => typeof s === 'string'))
+  const [attempt, rerun] = useState(0);
+  const signature = useMemo(() => JSON.stringify([active, attempt]), [active, attempt]);
+  const current = useRef({ items, signature, hash: scope.data, bookKey });
+  current.current = { items, signature, hash: scope.data, bookKey };
+  const rules = useCallback(async () => current.current.items, []);
+  const retry = useCallback(async () => {
+    await Promise.all([query.refetch(), needsScope && scope.refetch()]);
+  }, [query.refetch, needsScope, scope.refetch]);
+  const edit = useCallback(async (input: unknown, translation = false, onFailure?: () => void) => {
+    const snapshot = current.current;
+    const selected = translation ? activeDisplayRules(snapshot.items, snapshot.hash, true) : active;
+    if (!selected.length || !Array.isArray(input) || !input.length || !input.every((s) => typeof s === 'string'))
       return [];
-    return previewEdits(input, active).catch(() => []);
-  }, [active]);
+    const isCurrent = () => current.current.bookKey === bookKey && current.current.signature === signature;
+    return previewEdits(input, selected, (message) => {
+      if (!isCurrent()) return;
+      onFailure?.();
+      notify((translation ? '译文' : '正文') + message, {
+        duration: 10000, label: '重试',
+        onClick: () => {
+          if (!isCurrent()) return;
+          void retry().then(() => {
+            if (isCurrent()) rerun((n) => n + 1);
+          });
+        },
+      });
+    }, attempt > 0);
+  }, [active, attempt, bookKey, signature, retry]);
   const warning = enabled && (query.isError || query.isPaused)
     ? query.data ? '暂时无法刷新替换规则，继续使用上次的规则。' : '未能读取替换规则，暂时显示原文。'
-    : '';
-  const retry = query.refetch;
+    : needsScope && !scope.data && (scope.isError || scope.isPaused)
+      ? '未能读取本书的替换规则，暂时只应用全库规则。' : '';
   useEffect(() => {
     if (warning) notify(warning, { label: '重试', onClick: () => void retry(), duration: 10000 });
-  }, [warning, query.errorUpdatedAt, retry]);
+  }, [warning, query.errorUpdatedAt, scope.errorUpdatedAt, retry]);
 
   return {
     ready: !enabled || (!query.isLoading && !scope.isLoading),

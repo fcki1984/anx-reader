@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:anx_sync_core/anx_sync_core.dart' show SyncBookRecord;
 import 'package:anx_sync_core/cover_format.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -83,6 +84,10 @@ class LibraryRoutes {
     return r;
   }
 
+  // Same portable book key as the native rule editor and reading proposals.
+  String _replacementScope(String key) =>
+      sha256.convert(utf8.encode(jsonEncode(key))).toString();
+
   Response _listBooks(Request req) {
     final qp = req.url.queryParameters;
     final books = db.listBooks(
@@ -105,6 +110,8 @@ class LibraryRoutes {
           if (!book.record.isDeleted || book.record.daysInTrashLeft(now) > 0)
             {
               ...book.toApiJson(),
+              if (qp['replacementScopes'] == '1')
+                'replacementScope': _replacementScope(book.record.bookKey),
               if (textSources.contains(book.record.bookKey))
                 'convertedFromTxt': true,
               if (book.record.isDeleted)
@@ -120,7 +127,11 @@ class LibraryRoutes {
     if (book == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    return jsonOk({...book.toApiJson(), 'latestSeq': db.latestSeq});
+    return jsonOk({
+      ...book.toApiJson(),
+      'replacementScope': _replacementScope(bookKey),
+      'latestSeq': db.latestSeq,
+    });
   }
 
   Future<Response> importBook(
@@ -269,7 +280,7 @@ class LibraryRoutes {
           bytes = meta.coverBytes;
           ext = meta.coverExt ?? '.png';
         case 'cbz':
-          final page = comics.extractCover(filePath: path, cacheKey: hash);
+          final page = await comics.extractCover(filePath: path, cacheKey: hash);
           bytes = page?.bytes;
           ext = page?.ext ?? '.png';
         case 'pdf':

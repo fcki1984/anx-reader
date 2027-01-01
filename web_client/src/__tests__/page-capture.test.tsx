@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { forgetChatParts, useChatParts } from '../api/chatDraftParts';
 import { AttachedImage, ChatImage, useChatImage } from '../components/ChatImage';
-import type { CapturePage, PageSnapshot } from '../reader/pageCapture';
+import { captureReadingPage, type CapturePage, type PageSnapshot } from '../reader/pageCapture';
 
 afterEach(() => {
   forgetChatParts();
@@ -83,5 +83,38 @@ it('discards late captures after cancellation, page changes and switching conver
   } finally {
     await act(async () => root.unmount());
     [dialog.showModal, dialog.close] = previous;
+  }
+});
+
+it('paints a dense current page through the last glyph and honors cancellation', async () => {
+  const iframe = document.createElement('iframe');
+  document.body.append(iframe);
+  try {
+    const doc = iframe.contentDocument!;
+    const text = 'x'.repeat(12500) + '末';
+    doc.body.textContent = text;
+    const rect = new DOMRect(0, 0, 200, 200);
+    const range = doc.createRange();
+    range.selectNodeContents(doc.body);
+    const frame = {
+      contentWindow: { reader: { view: {
+        lastLocation: { range },
+        renderer: { readingBounds: rect, getContents: () => [{ doc }] },
+      } } },
+    } as unknown as HTMLIFrameElement;
+    vi.spyOn(doc, 'createRange').mockReturnValue(Object.assign(range.cloneRange(), { getBoundingClientRect: () => rect }));
+    doc.elementFromPoint = () => doc.body;
+    const canvas = document.createElement('canvas');
+    const fillText = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      canvas, scale: vi.fn(), translate: vi.fn(), fillRect: vi.fn(), fillText,
+    } as unknown as CanvasRenderingContext2D);
+    canvas.toDataURL = () => 'data:image/png;base64,dGVzdA==';
+    expect((await captureReadingPage(frame)).url).toBe(canvas.toDataURL());
+    expect(fillText.mock.calls.map(([glyph]) => glyph).join('')).toBe(text);
+    const signal = AbortSignal.abort();
+    await expect(captureReadingPage(frame, signal)).rejects.toBe(signal.reason);
+  } finally {
+    iframe.remove();
   }
 });

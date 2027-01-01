@@ -462,3 +462,24 @@ it('distinguishes message searches from title lookups and reports incomplete his
   expect(summary()).toContain('对话标题和标签');
   expect(summary()).not.toContain('对话正文');
 });
+
+it('separates the returned text from uncertain PDF chapter boundaries and missing pages', () => {
+  const step = { name: 'read_chapter', status: 'success', firstPage: 3, lastPage: 7, totalPages: 12,
+    sharedPage: true, textComplete: true, unreadablePages: [4, 6], complete: false } satisfies ToolReceipt;
+  act(() => root.render(<ToolSteps steps={[step]} />));
+  expect(summary()).toContain('仅部分内容');
+  expect(container.textContent).toContain('PDF 第 3–7 页（共 12 页）');
+  expect(container.textContent).toContain('第 4、6 页未能读取文字');
+  expect(container.textContent).toContain('同页有多个章节起点');
+  expect(container.textContent).toContain('范围内全部可提取文字');
+  act(() => root.render(<ToolSteps steps={[{ name: 'read_chapter', status: 'success', firstPage: 2,
+    lastPage: 2, totalPages: 8, pageFallback: true, textComplete: false, truncated: true }]} />));
+  expect(summary()).toContain('仅当前页');
+  expect(container.textContent).toContain('PDF 第 2 页（共 8 页）');
+  expect(container.textContent).toContain('可提取文字未全部返回');
+  expect(container.textContent).toContain('已截短');
+  act(() => root.render(<ToolSteps steps={[{ name: 'read_chapter', status: 'success',
+    firstSpine: 4, lastSpine: 6, textComplete: true }]} />));
+  expect(container.textContent).toContain('正文文件第 4–6 个');
+  expect(container.textContent).not.toContain('PDF');
+});

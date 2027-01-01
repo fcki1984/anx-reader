@@ -109,7 +109,9 @@ class ReaderTool {
     if (name == 'read_chapter') {
       // Explicit reads always advertise href, and page only for PDFs.
       return properties?['href'] == null &&
-          (args.containsKey('href') || args.containsKey('page'));
+          (args.containsKey('href') ||
+              args.containsKey('page') ||
+              args.containsKey('chapterId'));
     }
     return false;
   }

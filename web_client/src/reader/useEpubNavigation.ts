@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { usePaneSelection } from './usePaneSelection';
+import { useCallback, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { type FoliateBridge, type EpubPointer } from './foliateBridge';
 import { useReaderChrome } from './readerChrome';
 import { pageWheel, pageStrip, type PageWheel } from './pageGestures';
@@ -48,19 +49,7 @@ export function useEpubNavigation(options: {
   const [word, setWord] = useState(false);
   const ui = useRef({ ...options, chrome, rtl, word });
   ui.current = { ...options, chrome, rtl, word };
-  // Share only the dismissal callback. Each pane keeps its own text,
-  // annotation destination, history and wheel navigation.
-  const { activeSelection, dismissSelection } = options;
-  const hasSelection = !!dismissSelection;
-  useLayoutEffect(() => {
-    if (!activeSelection || !hasSelection) return;
-    activeSelection.current?.();
-    const dismiss = () => ui.current.dismissSelection?.();
-    activeSelection.current = dismiss;
-    return () => {
-      if (activeSelection.current === dismiss) activeSelection.current = null;
-    };
-  }, [activeSelection, hasSelection]);
+  usePaneSelection(options.activeSelection, options.dismissSelection);
   const clearWord = useCallback(() => {
     setWord(false);
     void bridge.current?.clearSelection().catch(() => {});

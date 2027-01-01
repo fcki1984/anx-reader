@@ -558,6 +558,7 @@ export class Paginator extends HTMLElement {
   #rtl = false
   #margin = 0
   #index = -1
+  #pageAnchor = false
   #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
   #anchorScrollOffset = null
   #motion
@@ -1307,9 +1308,36 @@ export class Paginator extends HTMLElement {
   #scrollToPage(page, reason) {
     return this.#scrollTo(this.size * this.#sign * page, reason)
   }
-  async scrollToAnchor(anchor, select) {
+  // A saved spread can gain a leading fragment on the previous spread
+  // after reflow. Prefer the larger overlap only for a single trailing
+  // line. With multiple earlier lines or larger changes keep the start
+  // visible so that resuming never skips paragraphs.
+  pageRange(range) {
+    if (this.scrolled || !this.size || range.collapsed) return range
+    const rects = Array.from(range.getClientRects()).filter(r => r.width && r.height)
+    if (rects.length < 2) return range
+    const first = rects[0], page = this.pageForRect(first)
+    if (this.pageForRect(rects.at(-1)) !== page + 1) return range
+    const [low, high] = this.#vertical ? ['left', 'right'] : ['top', 'bottom']
+    for (const rect of rects) {
+      if (this.pageForRect(rect) !== page) break
+      if (rect[high] <= first[low] || rect[low] >= first[high]) return range
+    }
+    const visible = getVisibleRange(range.startContainer.ownerDocument,
+      (page + 1) * this.size, (page + 2) * this.size, this.#getRectMapper())
+    const { startContainer: node, startOffset: offset } = visible
+    if (range.comparePoint(node, offset) !== 0) return range
+    const before = range.cloneRange(), after = range.cloneRange()
+    before.setEnd(node, offset)
+    after.setStart(node, offset)
+    const length = part => Array.from(part.toString().replace(/\s/gu, '')).length
+    return length(after) > length(before) ? visible : range
+  }
+  async scrollToAnchor(anchor, select, pageAnchor = false) {
     this.#clearCurl()
     this.#anchor = anchor
+    this.#pageAnchor = pageAnchor
+    if (pageAnchor && anchor?.startContainer) anchor = this.pageRange(anchor)
     const rects = uncollapse(anchor)?.getClientRects?.()
     // if anchor is an element or a range
     if (rects) {
@@ -1389,8 +1417,10 @@ export class Paginator extends HTMLElement {
     this.#pageOffset = this.scrolled ? null : this.#container[this.scrollProp]
     const range = this.#getVisibleRange()
     // don't set new anchor if relocation was to scroll to anchor
-    if (reason !== 'anchor') this.#anchor = range
-    else this.#anchorScrollOffset = this.#container[this.scrollProp]
+    if (reason !== 'anchor') {
+      this.#anchor = range
+      this.#pageAnchor = true
+    } else this.#anchorScrollOffset = this.#container[this.scrollProp]
 
     const index = this.#index
     const detail = { reason, range, index }
@@ -1517,7 +1547,7 @@ export class Paginator extends HTMLElement {
     const view = stage.view = new View({
       onExpand: () => {
         if (this.#view === view && !this.#loading && !this.#motion && !this.#touchState)
-          this.scrollToAnchor(this.#anchor)
+          this.scrollToAnchor(this.#anchor, false, this.#pageAnchor)
       },
     })
     view.mount(this.#container)
@@ -1581,7 +1611,7 @@ export class Paginator extends HTMLElement {
     this.#loading = null
     this.#cancelIdle()
   }
-  async #display({ index, anchor, select, foldUntil = 0 }, request) {
+  async #display({ index, anchor, select, pageAnchor, foldUntil = 0 }, request) {
     if (!this.#canGoToIndex(index) || this.#destroyed) return false
     this.#interruptNavigation()
     this.#loading = request
@@ -1610,7 +1640,7 @@ export class Paginator extends HTMLElement {
         if (this.#loading !== request || this.#destroyed) return false
       } else this.#discardPrepared()
       await this.scrollToAnchor((typeof anchor === 'function'
-        ? anchor(this.#view.document) : anchor) ?? 0, select)
+        ? anchor(this.#view.document) : anchor) ?? 0, select, pageAnchor)
       if (request !== this.#loading || this.#destroyed) return false
       this.#loading = null
       this.#approach = request.dir ?? 0

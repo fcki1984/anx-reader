@@ -3,6 +3,7 @@ import { inspectProgressEvent, storageWarning } from '../api/readingOutbox';
 import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
 import { api } from '../api/client';
 import { formatLocalDateIso } from './locators';
+import { ReadingVisitContext } from './readingVisit';
 
 // The settings dialog covers an otherwise mounted reader, even while the
 // browser itself is focused. Its keyboard and wheel events are not reading.
@@ -18,6 +19,10 @@ export function useReadingClock(
   narrating?: { current: boolean },
   fileSha256?: string,
 ) {
+  const visitSlot = useContext(ReadingVisitContext);
+  useEffect(() => {
+    if (ready && visitSlot) visitSlot.targetRead = true;
+  }, [ready, visitSlot]);
   const paused = useContext(ReadingPausedContext);
   const active = ready && !paused;
   const opened = useRef<string | null>(null);

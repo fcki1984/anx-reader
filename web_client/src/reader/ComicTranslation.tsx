@@ -18,6 +18,8 @@ type Props = {
   turns: number;
   pair: number[];
   stripPicker?: ReactNode;
+  previewOnly: boolean;
+  translatePage: () => void;
   choose: (page: number) => void;
   url: string;
   close: () => void;
@@ -28,9 +30,24 @@ const button =
 const errorText = (error: unknown) =>
   error instanceof ApiError ? error.message : '无法连接云库，请重新打开。';
 
+type Placement = '位置不明' | '空间不足' | '位置重叠' | '图中已显示';
+
+// Mirror comicDisplaySize after cropping. These are the dimensions of the
+// image sent to the vision service, independent of CSS zoom or device DPI.
+function sendSize([left, top, right, bottom]: Box) {
+  const width = right - left, height = bottom - top;
+  if (width <= 0 || height <= 0) return '';
+  const scale = Math.min(1, 8192 / Math.max(width, height), Math.sqrt(4000000 / (width * height)));
+  const pixels = `${width} × ${height}`;
+  if (scale === 1) return `原图像素 ${pixels}，按原尺寸发送。`;
+  return `原图像素 ${pixels}，取出所选范围后缩至 ${Math.max(1, Math.floor(width * scale))} × ${Math.max(1, Math.floor(height * scale))} 发送。`;
+}
+
 // Lay out normalized positions inside the actual crop after rotation.
 // Resizing or switching fit modes only reflows the local preview.
-function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w: number; h: number }) {
+function ComicLabels({ bubbles, crop, w, h, onLayout }: {
+  bubbles: Bubble[]; crop: Box; w: number; h: number; onLayout: (status: Placement[]) => void;
+}) {
   const layer = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = layer.current!;
@@ -39,9 +56,11 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
       const bounds = ([l, t, r, b]: Box): Box => [l * width, t * height, r * width, b * height];
       const cap = Math.max(14, Math.min(24, Math.round(node.parentElement!.clientWidth * 0.044)));
       const used: Box[] = [];
+      const status = bubbles.map<Placement>((bubble) => bubble.box ? '空间不足' : '位置不明');
       const ink = bubbles.flatMap((bubble) => (bubble.sourceBox ? [bounds(bubble.sourceBox)] : []));
       for (const label of node.querySelectorAll('span')) {
-        const { box, sourceBox } = bubbles[Number(label.dataset.bubble)];
+        const index = Number(label.dataset.bubble);
+        const { box, sourceBox } = bubbles[index];
         label.style.visibility = 'hidden';
         if (!box) continue;
         const [l, t, r, b] = bounds(box);
@@ -77,9 +96,11 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
             if (
               actual > room ||
               label.scrollWidth > label.clientWidth ||
-              ink.some(overlaps) ||
-              used.some(overlaps)
+              ink.some(overlaps)
             ) {
+              max = size - 1;
+            } else if (used.some(overlaps)) {
+              status[index] = '位置重叠';
               max = size - 1;
             } else {
               best = { rect, size };
@@ -91,6 +112,7 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
         // Don't fit a second translation into the same balloon if the
         // model returned duplicate or overlapping positions.
         used.push([l, t, r, b]);
+        status[index] = '图中已显示';
         const [left, top, right] = best.rect;
         Object.assign(label.style, {
           left: left + 'px',
@@ -100,6 +122,7 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
           visibility: 'visible',
         });
       }
+      onLayout(status);
     };
     const observer = new ResizeObserver(layout);
     observer.observe(node);
@@ -109,7 +132,7 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
       observer.disconnect();
       document.fonts.removeEventListener('loadingdone', layout);
     };
-  }, [bubbles]);
+  }, [bubbles, onLayout]);
   return (
     <div
       ref={layer}
@@ -134,7 +157,7 @@ function ComicLabels({ bubbles, crop, w, h }: { bubbles: Bubble[]; crop: Box; w:
   );
 }
 
-export function ComicTranslation({ book, page, pair, turns, choose, url, close, stripPicker }: Props) {
+export function ComicTranslation({ book, page, pair, turns, choose, url, close, stripPicker, previewOnly, translatePage }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const sending = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -152,7 +175,7 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
     queryKey: ['comicTranslationModel'],
     queryFn: ({ signal }) =>
       requestJson<{ label: string; scope: string }>('/api/comics/translation', { signal }),
-    enabled: !disabled,
+    enabled: !disabled && !previewOnly,
     retry: false,
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
@@ -162,7 +185,11 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
   const target = language ?? ((typeof values.translateTo === 'string' && values.translateTo) || 'zh-CN');
   const [size, setSize] = useState<[number, number]>([0, 0]);
   const [w, h] = size;
-  const [wide, setWide] = useState(false);
+  const [fit, setFit] = useState<'width' | 'page' | 'pixels'>();
+  const mode = fit ?? (h > 2 * w ? 'width' : 'page');
+  const [pan, setPan] = useState(false);
+  const [placements, setPlacements] = useState<Placement[]>([]);
+  const [skipped, setSkipped] = useState(0);
   const [crop, setCrop] = useState(false);
   const [selection, setSelection] = useState<Box>();
   const box: Box | undefined = crop ? selection : [0, 0, w, h];
@@ -171,8 +198,9 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
   const [error, setError] = useState('');
   const [result, setResult] = useState<Bubble[]>();
   const [original, setOriginal] = useState(false);
-  const selecting = crop && !result && !pending;
+  const selecting = crop && !pan && !result && !pending;
   const ready =
+    !previewOnly &&
     w &&
     h &&
     box &&
@@ -207,7 +235,7 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
       controller.signal.throwIfAborted();
       requireScene('ocr');
       requireScene('translate');
-      const answer = await requestJson<{ bubbles: Bubble[] }>(
+      const answer = await requestJson<{ bubbles: Bubble[]; skipped?: number }>(
         '/api/comics/' + encodeURIComponent(book.bookKey) + '/translate/' + (page - 1),
         {
           method: 'POST',
@@ -223,6 +251,8 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
           }),
         },
       );
+      controller.signal.throwIfAborted();
+      setSkipped(answer.skipped ?? 0);
       setResult(answer.bubbles);
       setOriginal(false);
     } catch (e) {
@@ -237,36 +267,41 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
   return (
     <dialog
       ref={dialog}
-      aria-label="漫画翻译"
+      aria-label={previewOnly ? '高清原图' : '漫画翻译'}
       onCancel={close}
       className="m-auto max-h-[96dvh] w-[min(96vw,62rem)] overflow-y-auto rounded-2xl bg-[var(--anx-surface-container)] text-sm text-[var(--anx-on-surface)] backdrop:bg-black/70"
     >
       <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-[var(--anx-surface-container)] p-2">
-        <h2 className="mr-auto px-1 font-semibold">漫画翻译 · 第 {page} 页</h2>
+        <h2 className="mr-auto px-1 font-semibold">{previewOnly ? '高清原图' : '漫画翻译'} · 第 {page} 页{turns > 0 && ` · ${turns * 90}°`}</h2>
         {result && (
           <button className={button} onClick={() => setOriginal(!original)}>
             {original ? '查看译文' : '查看原图'}
           </button>
         )}
-        <button className={button} onClick={() => setWide(!wide)}>
-          {wide ? '适页' : '适宽'}
-        </button>
-        <button aria-label="关闭漫画翻译" className={button} onClick={close}>
+        <div className="flex gap-2 max-sm:order-last max-sm:w-full" role="group" aria-label="原图缩放">
+          {([['page', '适页'], ['width', '适宽'], ['pixels', '原始尺寸']] as const).map(([key, name]) => (
+            <button key={key} className={button} aria-pressed={mode === key} onClick={() => setFit(key)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <button aria-label={previewOnly ? '关闭高清原图' : '关闭漫画翻译'} className={button} onClick={close}>
           <X size={18} />
         </button>
       </header>
       {!pending && !result && stripPicker}
-      <div className="grid items-start gap-3 p-3 pt-0 md:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 p-3 pt-0 md:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="max-h-[60dvh] overflow-auto rounded-lg bg-black/70 md:max-h-[80dvh]">
           <div
             className="comic-translation-image relative mx-auto overflow-hidden select-none"
             style={{
-              width: wide || !w ? '100%' : `min(100%, calc(var(--preview-height) * ${w / h}))`,
+              width: mode === 'pixels' && w ? w : mode === 'width' || !w ? '100%' : `min(100%, calc(var(--preview-height) * ${w / h}))`,
               aspectRatio: w ? `${w} / ${h}` : '1',
               touchAction: selecting ? 'none' : 'auto',
               cursor: selecting ? 'crosshair' : undefined,
             }}
-            data-comic-translation={page}
+            data-comic-translation={previewOnly ? undefined : page}
+            data-comic-original={page}
             onPointerDown={(event) => {
               if (!selecting || !w || event.button !== 0 || !event.isPrimary) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -300,7 +335,11 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
                   turns % 2 ? [img.naturalHeight, img.naturalWidth] : [img.naturalWidth, img.naturalHeight],
                 )
               }
-              onError={() => setError('原图加载失败，请重新打开。')}
+              onError={() => {
+                setSize([0, 0]);
+                setSelection(undefined);
+                setError('原图加载失败，请重新打开。');
+              }}
             />
             {w > 0 && crop && box && !result && (
               <div
@@ -314,7 +353,7 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
                 }}
               />
             )}
-            {box && result && !original && <ComicLabels bubbles={result} crop={box} w={w} h={h} />}
+            {box && result && !original && <ComicLabels bubbles={result} crop={box} w={w} h={h} onLayout={setPlacements} />}
           </div>
         </div>
         <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
@@ -333,18 +372,29 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
               ))}
             </div>
           )}
-          {result ? (
+          {previewOnly ? (
+            <>
+              <p>{w ? `原图 ${w} × ${h} 像素` : '正在读取原图…'}</p>
+              <p>可切换到原始尺寸查看细节，滚动查看其他区域。查看原图不会调用 AI。</p>
+              {error && <p role="alert">{error}</p>}
+              <button className={button} disabled={!w} onClick={translatePage}>翻译这张图</button>
+            </>
+          ) : result ? (
             <>
               {!original &&
                 (result.length ? (
                   <>
                     <h3 className="font-semibold">原文与译文</h3>
                     <p className="text-xs opacity-80">
-                      图上位置仅供参考。位置不明或放不下的译文可在这里完整阅读。
+                      图上位置仅供参考。译文用透明背景显示，放不下或没有可靠位置时请看下方对照。
                     </p>
+                    {skipped > 0 && <p role="alert">模型另有 {skipped} 项缺少有效译文，可重新框选核对。</p>}
                     <ol className="space-y-3" aria-label="原文与译文">
                       {result.map(({ text, source }, i) => (
                         <li key={i} className="whitespace-pre-wrap">
+                          <div className="mb-1 text-xs opacity-80">
+                            {i + 1} · {placements[i]}{placements[i] && placements[i] !== '图中已显示' && '，仅在这里显示'}
+                          </div>
                           {source && (
                             <p dir="auto" className="opacity-75">
                               {source}
@@ -370,11 +420,24 @@ export function ComicTranslation({ book, page, pair, turns, choose, url, close, 
                 <button className={button} aria-pressed={!crop} onClick={() => setCrop(false)}>
                   整张原图
                 </button>
-                <button className={button} aria-pressed={crop} onClick={() => setCrop(true)}>
+                <button className={button} aria-pressed={crop} onClick={() => { setCrop(true); setPan(false); }}>
                   手动框选
                 </button>
               </div>
-              {crop && <p>在图上拖动框选，重新拖动可改选。只发送框内图像。</p>}
+              {crop && (
+                <>
+                  <p>{pan ? '移动到需要的区域后，点「继续框选」。' : '在图上拖动框选，重新拖动可改选。只发送框内图像。'}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button className={button} aria-pressed={pan} onClick={() => setPan(!pan)}>
+                      {pan ? '继续框选' : '移动原图'}
+                    </button>
+                    <button className={button} disabled={!selection} onClick={() => setSelection(undefined)}>清除选区</button>
+                  </div>
+                </>
+              )}
+              {w > 0 && box && box[2] > box[0] && box[3] > box[1] && (
+                <p className="text-xs tabular-nums" role="status">{sendSize(box)}</p>
+              )}
               <label className="flex flex-wrap items-center gap-2">
                 译为
                 <select

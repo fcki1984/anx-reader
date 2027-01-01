@@ -17,6 +17,12 @@ async function checkRestore(book, flow) {
   document.body.append(view)
   await view.open(book)
   if (flow) view.renderer.setAttribute('flow', flow)
+  if (flow === 'paginated') {
+    view.renderer.setAttribute('max-column-count', '1')
+    view.renderer.setAttribute('top-margin', '20px')
+    view.renderer.setAttribute('bottom-margin', '20px')
+    view.renderer.setAttribute('gap', '6%')
+  }
   const pushed = [], positions = []
   view.history.addEventListener('pushstate', event => pushed.push(event.detail))
   view.addEventListener('relocate', event => positions.push(event.detail.cfi))
@@ -47,6 +53,27 @@ async function checkRestore(book, flow) {
     view.resolveCFI(recovered.cfi).index === 1, 'recoverable CFI was rejected')
   check((await view.init({ lastLocation: 'epubcfi(/6/2)' })).resolved,
     'section-only CFI lost its valid first page')
+  if (flow === 'paginated') {
+    // Simulate an old spread whose first few characters now wrap onto
+    // the previous spread. Derive the boundary from the actual layout.
+    await view.renderer.next()
+    const { range } = view.lastLocation
+    const { startContainer: text, startOffset: edge } = range
+    check(text.nodeType === 3 && edge > 3, 'missing second spread of text')
+    const page = view.renderer.page
+    const saved = range.cloneRange()
+    for (const count of [1, 3]) {
+      saved.setStart(text, edge - count)
+      const lastLocation = view.getCFI(0, saved)
+      await view.init({ lastLocation })
+      check(view.renderer.page === page - 1, 'precise link must show its first character')
+      await view.init({ lastLocation, pageAnchor: true })
+      check(view.renderer.page === page, 'resume must show the body of the saved spread')
+    }
+    saved.setStart(text, 0)
+    await view.goTo(view.getCFI(0, saved), true)
+    check(view.renderer.page === page - 1, 'keep the first lines after substantial reflow')
+  }
   view.close()
   view.remove()
 }
@@ -65,6 +92,7 @@ async function exercise(fixed) {
     'a.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>First</p></body></html>',
     'b.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>甲😀乙</p><p hidden="">excluded</p><p id="survivor">丙丁</p></body></html>',
   }
+  if (!fixed) resources['a.xhtml'] = resources['a.xhtml'].replace('First', '沿岸的风、水位和潮汐。'.repeat(800))
   const book = await new EPUB({
     loadText: async path => resources[path],
     getSize: path => resources[path]?.length,

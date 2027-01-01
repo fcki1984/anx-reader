@@ -4,6 +4,8 @@ import { useState, type ReactNode } from 'react';
 import { MoreSemanticResults, resultId, useSemanticResults } from './SemanticResults';
 import { useSearchSource } from './SearchSource';
 import type { SearchHit } from '../api/types';
+import { PdfOriginalPages } from '../reader/PdfOriginalPages';
+import { pdfSearchTarget } from '../reader/pdfSearch';
 import { SearchPreview } from '../reader/BookNavigation';
 import { useSemanticIndex } from './SemanticIndex';
 import { SearchCoverage, useSemanticGap } from './SearchCoverage';
@@ -19,7 +21,7 @@ type Props = {
   disabled?: boolean;
   placeholder: string;
   autoFocus?: boolean;
-  open: (hit: SearchHit) => void;
+  open: (hit: SearchHit, pageLocator?: string) => void;
   matchCount: number;
   ask?: (quotes: DraftQuote[]) => void;
   resolve?: (hit: SearchHit, term: string) => Promise<DraftQuote | undefined>;
@@ -149,6 +151,14 @@ export function SemanticBookSearch({
                 {source.before}
                 {current.preview}
                 {source.after}
+                {current.format?.toLowerCase() === 'pdf' && source.locator && (
+                  <PdfOriginalPages bookKey={bookKey} sha={sha} locator={source.locator}
+                    content={current.preview} match={pdfSearchTarget(current)}
+                    onRead={(cfi) => {
+                      setPreview(undefined);
+                      open(current, cfi);
+                    }} />
+                )}
               </SearchPreview>
             )}
           </>

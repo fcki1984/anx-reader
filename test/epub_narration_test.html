@@ -45,6 +45,8 @@ async function exercise() {
     window.narrationReady = true
     return new Promise(() => {})
   }
+  await view.goTo(0)
+  equal(await ttsHere(), '1-1。', 'start in an empty spine item')
   await view.goTo(3)
   initTts()
   const verify = (text, expected) => {
@@ -83,6 +85,29 @@ async function exercise() {
   equal(await moving, '', 'late chapter after stop')
   equal(view.oldValue, last, 'no late highlight')
   view.close()
+  // Fixed EPUB pages have no visible text range. In both flow modes the
+  // active document can differ from the first mounted frame.
+  for (const flow of ['paginated', 'scrolled']) {
+    const fixed = document.createElement('foliate-view')
+    window.reader = { view: fixed }
+    document.body.append(fixed)
+    const pages = await new EPUB({
+      loadText: async path => resources[path],
+      getSize: path => resources[path]?.length,
+      loadBlob: async path => new Blob([resources[path]]),
+    }).init()
+    pages.rendition.layout = 'pre-paginated'
+    await fixed.open(pages)
+    fixed.renderer.setAttribute('flow', flow)
+    await fixed.init({})
+    equal(fixed.renderer.index, 0, 'start on the first fixed page')
+    equal(await ttsHere(), '1-1。', 'first fixed page with text')
+    const result = await ttsNextSection()
+    equal(result, '2-1。', flow + ' skip an empty fixed page at ' + fixed.renderer.index + ' in ' + fixed.renderer.getContents().map(c=>c.index))
+    equal(await ttsPrev(), '1-3。', 'return to the preceding fixed page')
+    fixed.close()
+    fixed.remove()
+  }
   return bundle ? 'bundle' : 'source'
 }
 try { document.body.textContent = 'PASS ' + await exercise() }

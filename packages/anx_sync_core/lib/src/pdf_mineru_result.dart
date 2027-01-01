@@ -113,7 +113,6 @@ void _readBlocks(List<OcrLine> output, List blocks, double width, double height,
             : _text(block))
         .trim();
     if (text.isNotEmpty) {
-      if (output.length >= 10000) throw const FormatException();
       output.add(OcrLine(text: text, box: _box(block['bbox'], width, height)));
     }
     for (final key in ['captions', 'footnotes']) {

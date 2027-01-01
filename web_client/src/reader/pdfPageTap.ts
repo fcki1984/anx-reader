@@ -37,20 +37,32 @@ export function usePdfArrows(viewport: RefObject<HTMLElement | null>, pages: num
   return position;
 }
 
+export function hasPdfSelection(viewport: HTMLElement | null) {
+  const range = window.getSelection();
+  return !!(range && !range.isCollapsed && viewport?.contains(range.anchorNode));
+}
+
+export function clearPdfSelection(viewport: HTMLElement | null) {
+  if (hasPdfSelection(viewport)) window.getSelection()?.removeAllRanges();
+}
+
 export function usePdfWheel(
   viewport: RefObject<HTMLElement | null>, enabled: boolean, spread: boolean, step: (delta: number) => void,
+  parallel = false,
 ) {
   const move = useRef(step);
   move.current = step;
   useLayoutEffect(() => {
     const el = viewport.current, pane = el?.parentElement;
-    if (!enabled || !el || !pane) return;
+    if ((!enabled && !parallel) || !el || !pane) return;
     const wheel = pageWheel();
     const onWheel = (e: WheelEvent) => {
       if (!(e.target instanceof Element) || !isPageWheel(e) ||
           !e.target.closest('[data-pdf-viewport],.reader-page-arrow') ||
           e.target.closest('input,textarea,select,dialog,[data-pdf-selection],[data-reader-toolbar]') ||
-          document.querySelector('dialog[open]') || window.getSelection()?.isCollapsed === false) return;
+          document.querySelector('dialog[open]') || hasPdfSelection(el)) return;
+      if (parallel && document.activeElement !== el) el.focus({ preventScroll: true });
+      if (!enabled) return;
       // Never change a spread or overflow page on a wheel notch, even
       // after pausing at its edge. Let the browser pan the paper normally.
       if (spread || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
@@ -67,7 +79,7 @@ export function usePdfWheel(
     };
     pane.addEventListener('wheel', onWheel, { passive: false });
     return () => pane.removeEventListener('wheel', onWheel);
-  }, [viewport, enabled, spread]);
+  }, [viewport, enabled, spread, parallel]);
 }
 
 export function pdfStep(current: number, total: number, delta: number, spread: boolean, separateCover: boolean) {

@@ -64,13 +64,14 @@ export class FixedLayout extends HTMLElement {
     #rowObserver = null
     #pinchStart = null
     #lastReportedIndex = -1
-    #loadingRows = new Set()
+    #loadingRows = new Map()
     #scrollFrame = null
     #aspect = 1000 / 1414
     #aspectInitialized = false
     // page that was asked for but could not be scrolled to yet, because the
     // view had no size; it is applied after the first layout
     #pendingIndex = -1
+    #scrollTarget = null
     // bumped whenever the frames are replaced, so that pages still loading for
     // a previous layout are discarded instead of being inserted
     #generation = 0
@@ -325,6 +326,8 @@ export class FixedLayout extends HTMLElement {
             const flow = value === 'scrolled' ? 'scrolled' : 'paginated'
             if (flow === this.#flow) return
             this.#flow = flow
+            this.spread = this.#effectiveSpread()
+            this.#buildSpreads()
             this.#applyLayout()
         } else if (name === 'max-column-count') {
             const count = parseInt(value)
@@ -439,8 +442,15 @@ export class FixedLayout extends HTMLElement {
         if (this.#flow === 'scrolled') {
             this.#index = index
             this.#lastReportedIndex = index
-            await this.#scrollToRow(index, reason !== 'page')
-            this.#reportLocation(reason ?? 'page')
+            // A scroll event from the previous page can arrive while the
+            // requested page is still loading. Keep its explicit location.
+            const target = this.#scrollTarget = {}
+            try {
+                await this.#scrollToRow(index, reason !== 'page', target)
+                if (target === this.#scrollTarget) this.#reportLocation(reason ?? 'page')
+            } finally {
+                if (target === this.#scrollTarget) this.#scrollTarget = null
+            }
             return
         }
         if (index === this.#index) {
@@ -468,12 +478,12 @@ export class FixedLayout extends HTMLElement {
         }
         this.#reportLocation(reason)
     }
-    async #scrollToRow(index, immediate = false) {
+    async #scrollToRow(index, immediate = false, target = this.#scrollTarget) {
         const scroller = this.#scroller
         const row = this.#rows[index]
         if (!scroller || !row) return
         await this.#loadRow(row)
-        if (this.#scroller !== scroller) return
+        if (this.#scroller !== scroller || target !== this.#scrollTarget) return
         // if the view has no size yet, or the pages were not laid out, the row
         // offsets are meaningless: remember the page and apply it later
         if (!this.#relayoutScroller()) {
@@ -489,7 +499,7 @@ export class FixedLayout extends HTMLElement {
         const scroller = this.#scroller
         // do not report (and do not move the current page) while the page the
         // reader asked for is still waiting for the first layout
-        if (!scroller || this.#pendingIndex >= 0) return
+        if (!scroller || this.#scrollTarget || this.#pendingIndex >= 0) return
         const top = scroller.scrollTop
         let row = this.#rows[this.#index]
         for (const candidate of this.#rows)
@@ -672,6 +682,7 @@ export class FixedLayout extends HTMLElement {
         return this.#scrollToRow(this.#index, true)
     }
     #destroyScroller() {
+        this.#scrollTarget = null
         const scroller = this.#scroller
         this.#generation++
         if (scroller) {
@@ -698,33 +709,36 @@ export class FixedLayout extends HTMLElement {
         // frames are not created until the view has a size, otherwise every row
         // would look visible and the whole book would be loaded at once
         if (!row || !this.#scroller?.clientWidth) return
-        if (this.#loadingRows.has(row)) return
+        // A navigation may reach a row while the observer is preloading it.
+        // Wait for that same task so reading starts in the intended document.
+        if (this.#loadingRows.has(row)) return this.#loadingRows.get(row)
         const generation = this.#generation
-        this.#loadingRows.add(row)
+        const loading = Promise.all(row.pages.map(async page => {
+            if (page.frame || this.#flow !== 'scrolled') return
+            const index = this.book.sections.indexOf(page.section)
+            const src = await page.section?.load?.()
+            if (this.#flow !== 'scrolled' || generation !== this.#generation)
+                return
+            const frame = await this.#createFrame(page.position, { index, src },
+                page.holder)
+            if (generation !== this.#generation) {
+                frame.element.remove()
+                return
+            }
+            page.frame = frame
+            // wheel/touch events over a page go to its own document, so
+            // listen there as well to support zooming while reading
+            const doc = frame.iframe.contentDocument
+            if (doc) {
+                doc.addEventListener('wheel', this.#onWheel, { passive: false })
+                doc.addEventListener('touchstart', this.#onTouchStart, { passive: true })
+                doc.addEventListener('touchmove', this.#onTouchMove, { passive: false })
+                doc.addEventListener('touchend', this.#onTouchEnd, { passive: true })
+            }
+        }))
+        this.#loadingRows.set(row, loading)
         try {
-            await Promise.all(row.pages.map(async page => {
-                if (page.frame || this.#flow !== 'scrolled') return
-                const index = this.book.sections.indexOf(page.section)
-                const src = await page.section?.load?.()
-                if (this.#flow !== 'scrolled' || generation !== this.#generation)
-                    return
-                const frame = await this.#createFrame(page.position, { index, src },
-                    page.holder)
-                if (generation !== this.#generation) {
-                    frame.element.remove()
-                    return
-                }
-                page.frame = frame
-                // wheel/touch events over a page go to its own document, so
-                // listen there as well to support zooming while reading
-                const doc = frame.iframe.contentDocument
-                if (doc) {
-                    doc.addEventListener('wheel', this.#onWheel, { passive: false })
-                    doc.addEventListener('touchstart', this.#onTouchStart, { passive: true })
-                    doc.addEventListener('touchmove', this.#onTouchMove, { passive: false })
-                    doc.addEventListener('touchend', this.#onTouchEnd, { passive: true })
-                }
-            }))
+            await loading
         } finally {
             this.#loadingRows.delete(row)
         }
@@ -798,7 +812,7 @@ export class FixedLayout extends HTMLElement {
         const section = book.sections[resolved.index]
         if (!section) return
         const { index, side } = this.getSpreadOf(section)
-        await this.goToSpread(index, side)
+        await this.goToSpread(index, side, resolved.reason)
     }
     async next() {
         if (this.#flow === 'scrolled') {

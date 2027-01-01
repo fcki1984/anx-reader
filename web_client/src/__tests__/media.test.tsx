@@ -71,9 +71,29 @@ it('stopping during a PDF skip rejects late text without highlight or navigation
   expect(await pending).toBe('');
   expect(readPage).toHaveBeenCalledTimes(1);
   expect(await cursor.ttsHere()).toBe('');
-  expect(readPage).toHaveBeenCalledTimes(21);
+  expect(readPage).toHaveBeenCalledTimes(501);
   expect(goToPage).not.toHaveBeenCalled();
   expect(onHighlight).toHaveBeenCalledTimes(1);
+});
+
+it('reads across long blank runs in either direction and can cancel a preview', async () => {
+  let page = 1;
+  const readPage = vi.fn(async (p: number) => p === 1 ? '第一句。' : p === 45 ? '末句。' : ' ');
+  const cursor = pdfNarration(() => ({
+    page, total: 45, readPage, goToPage: (p) => { page = p; }, onClose: vi.fn(),
+  }));
+  expect(await cursor.ttsHere()).toBe('第一句。');
+  const stop = new AbortController();
+  const preview = cursor.ttsPeekNext(stop.signal);
+  stop.abort();
+  expect(await preview).toBe('');
+  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(await cursor.ttsPeekNext(new AbortController().signal)).toBe('末句。');
+  expect(page).toBe(1);
+  expect(await cursor.ttsNext()).toBe('末句。');
+  expect(page).toBe(45);
+  expect(await cursor.ttsPrev()).toBe('第一句。');
+  expect(page).toBe(1);
 });
 
 async function player() {

@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { cloudState } from '../api/cloudState';
 import { useQuery } from '@tanstack/react-query';
-import { libraryStorageKey, requestJson } from '../api/client';
+import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
+import { ApiError, libraryStorageKey, requestJson } from '../api/client';
 import { requireScene, useSceneEnabled } from '../api/scenePermissions';
 
 export type Engine = { name: string; label: string; scope: string };
@@ -67,6 +68,9 @@ export function useOcrEngines(enabled: boolean) {
   return { engines, providers };
 }
 
+type QueuePosition = { queue: { ticket: string; ahead: number } };
+type QueueControl = { active: () => boolean; report: (ahead: number | null) => void };
+
 // Batch jobs, resumed pages, temporary selections and proofreading all use
 // this last check, including revocations while a confirmation was open.
 export async function requestOcr<T>(
@@ -82,11 +86,49 @@ export async function requestOcr<T>(
     proofread?: string;
     revision?: string;
   },
-) {
+  control?: QueueControl,
+): Promise<T> {
   if (!engineNames.includes(body.engine)) throw new Error('请选择可用的文字识别方式。');
-  if (body.engine === 'vision') requireScene('ocr');
-  return requestJson<T>('/api/pdf/' + encodeURIComponent(bookKey) + '/ocr/' + page, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
+  const endpoint = '/api/pdf/' + encodeURIComponent(bookKey) + '/ocr/' + page;
+  const visit = connectionEpoch();
+  const check = () => {
+    if ((control && !control.active()) || connectionEpoch() !== visit || !cloudAvailable())
+      throw new ApiError(409, 'ocr_cancelled', '已取消排队，本页未发送。');
+    if (body.engine === 'vision') requireScene('ocr');
+  };
+  const submit = (ticket?: string) => {
+    check();
+    return requestJson<T | QueuePosition>(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ ...body, queue: true, ticket }),
+    });
+  };
+  // Only an explicit queue receipt can lead to another POST. Network failures
+  // and lost acknowledgments are never retried, even when a ticket was used.
+  let response = await submit();
+  let waiting = '';
+  try {
+    while (response && typeof response === 'object' && 'queue' in response) {
+      const { ticket, ahead } = response.queue;
+      waiting = '/api/pdf/ocr-queue/' + encodeURIComponent(ticket);
+      check();
+      control?.report(ahead);
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      check();
+      const position = await requestJson<QueuePosition>(waiting);
+      check();
+      if (position.queue.ticket !== ticket) throw new Error('排队记录已更新，请核对后继续。');
+      if (position.queue.ahead !== 0) {
+        response = position;
+        continue;
+      }
+      control?.report(null);
+      response = await submit(ticket);
+    }
+    waiting = '';
+    return response as T;
+  } finally {
+    if (waiting && connectionEpoch() === visit)
+      void requestJson(waiting, { method: 'DELETE' }).catch(() => {});
+  }
 }

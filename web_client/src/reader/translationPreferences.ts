@@ -54,7 +54,14 @@ export function translationLabel(target: TranslationTarget) {
   return [serviceName(target.provider), target.host, target.model].filter(Boolean).join(' · ');
 }
 
+export type PartialTranslation = {
+  scope: string;
+  parts: { source: string; translation: string }[];
+};
+
 type SelectionOptions = {
+  resume?: PartialTranslation;
+  onPartial?: (value: PartialTranslation) => void;
   languages?: ReturnType<typeof languageOverrides>;
   automatic?: SelectionConsent;
   stillSelected?: () => Promise<boolean>;
@@ -122,9 +129,29 @@ export async function translateSelection(
     selectionPreferences().translation?.destination !== consent.destination
   )) throw Error('选文已变化或自动翻译已关闭，未发送。');
   if (!current()) return '';
+  const previous = options.resume;
+  if (previous && (previous.scope !== target.scope || previous.parts.map(p => p.source).join('') !== text.trim()))
+    throw Error('选文、译名表或翻译设置已变更，请重新翻译。');
   options.onTarget?.(target);
+  const texts = previous ? previous.parts.filter(p => !p.translation).map(p => p.source) : [text];
   const result = await api.translateTexts({
-    texts: [text], bookKey, usage: 'selection', scope: target.scope, provider: target.provider, ...overrides,
+    texts, bookKey, usage: 'selection', scope: target.scope, provider: target.provider, ...overrides,
   });
-  return result.translation;
+  if (!current()) return '';
+  if (!previous && !result.parts) return result.translation;
+  let index = 0;
+  const parts = previous
+    ? previous.parts.flatMap(part => {
+        if (part.translation) return [part];
+        if (result.parts && texts.length === 1) return result.parts;
+        const translated = result.translations[index++] ?? '';
+        // The hub trims the ends of a standalone request. A retried piece
+        // can still own the newline or space between two translated pieces.
+        return [{ source: part.source, translation: translated
+          ? part.source.replace(/\S[\s\S]*\S|\S/u, () => translated.trim()) : '' }];
+      })
+    : result.parts!;
+  if (parts.every(p => p.translation)) return parts.map(p => p.translation).join('');
+  options.onPartial?.({ scope: target.scope, parts });
+  return '';
 }

@@ -430,13 +430,25 @@ try {
   assert.equal(await pageButton(3).getAttribute('aria-pressed'), 'true');
   assert(Math.abs((await tile(3).boundingBox()).y - selection.y) <= 1);
   await snap('13-strip-all');
+  await text('撤销全书旋转').click();
+  await page.waitForFunction(() => document.querySelector('[data-comic-page="2"]').offsetHeight < 400);
+  assert.equal(await tile(2).locator('img').evaluate((el) => el.style.transform), '');
+  assert.match(await tile(3).locator('img').evaluate((el) => el.style.transform), /90deg/);
+  await title('高清原图').click();
+  await page.locator('[data-comic-original="3"]').waitFor();
+  await pageButton(2).click();
+  await page.locator('[data-comic-original="2"]').waitFor();
+  assert.equal(await pageButton(2).getAttribute('aria-pressed'), 'true');
+  await snap('14-strip-original');
+  await page.getByLabel('关闭高清原图').click();
+  assert.equal(sent.length, 3);
   await fresh(1160);
   const { checkConversationReading } = await import('./cloud_browser_conversation_reading.mjs');
   await checkConversationReading({ page, origin, book, comic, snap });
   assert.equal(sent.length, 3);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS 320px strip toolbar, sliver skipped, tap and scroll lock, rotation anchor, return by thumbnail, explicit translation target, whole-book cancel and confirm',
+    'PASS 320px strip toolbar, sliver skipped, tap and scroll lock, rotation anchor, return by thumbnail, explicit translation target, whole-book cancel, confirm and undo, strip original',
   );
   console.log(
     'PASS synthetic comic rotation, RTL split, scoped translation, edition change, shelf details, cancellation and recovery',

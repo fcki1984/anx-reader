@@ -1,16 +1,16 @@
 import { ReplyBadge } from '../components/BackgroundReply';
 import type { AiTurn } from '../api/types';
-import { ArrowLeft, AudioLines, BookOpen, Columns2, Grid, Highlighter, List, RotateCw, Scan,
+import { ArrowLeft, AudioLines, BookOpen, Columns2, PanelRightOpen, Grid, Highlighter, List, RotateCw, Scan,
   ScanText, Search, Settings2, Sparkles, Square, SunMoon, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { HistoryButtons } from './BookNavigation';
 
 const ids = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts',
-  'ocr', 'ai', 'notes', 'search', 'display', 'thumbs', 'toc'] as const;
+  'ocr', 'ai', 'notes', 'search', 'display', 'thumbs', 'compare', 'toc'] as const;
 type Id = (typeof ids)[number];
 const priority: Id[] = ['zoomOut', 'fit', 'zoomIn', 'ocr', 'search', 'toc',
-  'layout', 'filter', 'region', 'rotate', 'tts', 'ai', 'notes', 'display', 'thumbs'];
+  'compare', 'layout', 'filter', 'region', 'rotate', 'tts', 'ai', 'notes', 'display', 'thumbs'];
 
 // Reserve a full hit target for every control, including conditional warnings
 // and jump history. Never use CSS order: DOM and focus follow the visible rows.
@@ -64,9 +64,10 @@ function Tool({ id, replyAlert, actions, prefs, panel, region, speech, labels, c
     search: [Search, '搜索'],
     display: [Settings2, '阅读设置'],
     thumbs: [Grid, '缩略图'],
+    compare: [PanelRightOpen, '并排阅读'],
     toc: [List, '目录'],
   } as const)[id];
-  const expanded = ids.indexOf(id) >= ids.indexOf('ocr') ? panel === id : undefined;
+  const expanded = id !== 'compare' && ids.indexOf(id) >= ids.indexOf('ocr') ? panel === id : undefined;
   const pressed = id === 'region' ? region : id === 'tts' ? speech : undefined;
   const label = id === 'filter' ? '背景 · ' + tone : id === 'layout' ? '页面布局 · ' + layout :
     id === 'fit' ? '切换适宽/适页 · ' + fit : caption || title;

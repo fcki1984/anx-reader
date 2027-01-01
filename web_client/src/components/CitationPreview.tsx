@@ -4,14 +4,20 @@ import { api } from '../api/client';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AiCitation } from '../api/types';
 import {
-  decodePdfSelectionAnchor, decodePdfRegionAnchor, encodePdfSelectionAnchor, encodePdfRegionAnchor,
+  decodePdfSelectionAnchor, decodePdfRegionAnchor, encodePdfSelectionAnchor, encodePdfRegionAnchor, extractPdfPageNumber,
+  legacyPdfPage, pdfReadingLocator,
 } from '../reader/locators';
+import { PdfOriginalPages } from '../reader/PdfOriginalPages';
+import { pdfSearchTarget } from '../reader/pdfSearch';
 import { onDemand } from './onDemand';
 
 const CitationBook = onDemand(() => import('../reader/CitationBook').then((m) => m.default), '原书');
 
-export function canOpenCitation(c: AiCitation) {
+export function canOpenCitation(c: AiCitation, sourceFormat?: string) {
   if (!c.bookKey || !c.locator) return false;
+  if (legacyPdfPage(c.locator)) {
+    return (!sourceFormat || sourceFormat.toLowerCase() === 'pdf') && (!c.format || c.format.toLowerCase() === 'pdf');
+  }
   const selection = decodePdfSelectionAnchor(c.locator);
   if (selection) return encodePdfSelectionAnchor(selection) === c.locator;
   const area = decodePdfRegionAnchor(c.locator);
@@ -27,6 +33,7 @@ interface CitationProps {
   citation: AiCitation;
   onClose: () => void;
   currentBook?: string;
+  sourceFormat?: string;
   sourceSha?: string;
   currentSha?: string | null;
   onContinue?: (item: AiCitation) => void;
@@ -64,6 +71,7 @@ function IndexedCitation(props: CitationProps) {
 function CitationDialog({
   citation: provided,
   currentBook,
+  sourceFormat,
   sourceSha,
   currentSha,
   onClose,
@@ -90,12 +98,21 @@ function CitationDialog({
   }, [provided]);
   const citation = source ? { ...provided, locator: source.locator ?? '' } : resolved ?? provided;
   const [original, setOriginal] = useState<AiCitation>();
-  const differentEdition = currentBook === citation.bookKey && !!sourceSha && currentSha !== sourceSha;
+  const edition = sourceSha ?? citation.fileSha256;
+  const differentEdition = currentBook === citation.bookKey && !!edition && currentSha !== edition;
+  const canOpen = canOpenCitation(citation, sourceFormat);
   const crossBook =
     currentBook &&
     citation.bookKey !== currentBook &&
     (!provided.nativeRef || resolved) &&
-    canOpenCitation(citation);
+    canOpen;
+  const pdf = (citation.format ?? sourceFormat)?.toLowerCase() === 'pdf' ||
+    /^pdf-(sel|rect|page|dest):/.test(citation.locator);
+  const match = pdf && citation.match ? pdfSearchTarget({
+    preview: citation.excerpt, matchOffset: citation.matchOffset,
+    snippet: { pre: '', match: citation.match, post: '' },
+  }) : undefined;
+  const citedPage = match && extractPdfPageNumber(citation.locator);
   const open = crossBook && original?.bookKey === citation.bookKey && original?.locator === citation.locator;
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -128,9 +145,19 @@ function CitationDialog({
         {source?.after}
         {differentEdition && <p className="text-sm">这条出处来自另一版本，无法在当前书中定位。</p>}
         {open && (
-          <CitationBook citation={original!} sha={sourceSha} />
+          <CitationBook citation={original!} sha={edition} pdfOnly={pdf}
+            focus={match && citedPage ? { page: citedPage, text: match.text, source: match } : undefined} />
         )}
         <footer className="flex flex-wrap justify-end gap-4">
+          {pdf && !crossBook && onContinue && !differentEdition && (!provided.nativeRef || resolved) &&
+            canOpen && (
+              <PdfOriginalPages bookKey={citation.bookKey} sha={edition ?? currentSha}
+                locator={citation.locator} content={citation.excerpt} match={match}
+                onRead={(locator, book) => {
+                  onClose();
+                  onContinue({ ...citation, locator, fileSha256: book.fileSha256! });
+                }} />
+            )}
           {crossBook && !open && (
             <button
               type="button"
@@ -146,14 +173,14 @@ function CitationDialog({
           {onContinue && !differentEdition &&
             (!provided.nativeRef || resolved) &&
             (!currentBook || citation.bookKey === currentBook) &&
-            canOpenCitation(citation) && (
+            canOpen && (
               <button
                 type="button"
                 style={{ color: 'var(--anx-primary)' }}
                 className="p-2 font-semibold"
                 onClick={() => {
                   onClose();
-                  onContinue(citation);
+                  onContinue(pdf ? { ...citation, locator: pdfReadingLocator(citation.locator) } : citation);
                 }}
               >
                 从这里继续读

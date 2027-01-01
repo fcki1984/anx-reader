@@ -1,14 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, BookmarkMinus, BookOpen, Copy, MoreVertical } from 'lucide-react';
+import { Bookmark, BookmarkMinus, BookOpen, MoreVertical } from 'lucide-react';
 import { api } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
 import { BookDetail } from '../components/ShelfDialogs';
 import { root } from '../utils/shelf';
 import { ReferenceDialog } from './ReferenceDialog';
-import type { ChapterText } from './readerChapter';
 
-type Chapter = (signal: AbortSignal) => Promise<ChapterText>;
 type PageBookmark = {
   locate: () => Promise<CloudNote | undefined>;
   change: (note?: CloudNote) => void;
@@ -20,9 +18,7 @@ const action =
 
 export function useReaderBookMenu(
   book: CloudBook,
-  chapter: Chapter | undefined,
   openNotes: () => void,
-  allowCopy = true,
   bookmark?: PageBookmark,
   extra?: (close: () => void) => ReactNode,
 ) {
@@ -74,11 +70,6 @@ export function useReaderBookMenu(
         <ReferenceDialog title="更多" onClose={close} guardReaderTouch>
           {extra?.(close)}
           {bookmark && <BookmarkAction {...bookmark} close={close} />}
-          {allowCopy ? (
-            <CopyChapter chapter={chapter} done={done} />
-          ) : (
-            <p className="p-3 text-xs">此 PDF 未授予复制权限。</p>
-          )}
           <button type="button" className={action} onClick={() => setView('details')}>
             <BookOpen size={18} />
             书籍详情
@@ -145,55 +136,6 @@ function BookmarkAction({ locate, change, busy, close }: PageBookmark & { close:
 }
 
 type DialogActions = { close: () => void; done: (message: string) => void };
-
-function CopyChapter({ chapter, done }: { chapter?: Chapter; done: (message: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const pending = useRef<AbortController>(null);
-  // Dismissal, switching to book details and a revoked permission all unmount
-  // this action. Do not write a chapter that finished reading after that.
-  useLayoutEffect(() => () => pending.current?.abort(), []);
-  async function copy() {
-    if (!chapter || pending.current) return;
-    const job = new AbortController();
-    pending.current = job;
-    setBusy(true);
-    setError('');
-    try {
-      const { text, range } = await chapter(job.signal);
-      if (job.signal.aborted) return;
-      if (!text.trim()) {
-        setError('本章没有可复制的文字。');
-        return;
-      }
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        if (!job.signal.aborted) setError('无法复制，请检查剪贴板权限或使用 HTTPS。');
-        return;
-      }
-      if (!job.signal.aborted) done('已复制 ' + text.length + ' 个字符' + (range ? '（' + range + '）' : ''));
-    } catch {
-      if (!job.signal.aborted) setError('无法读取本章文字，请重试。');
-    } finally {
-      pending.current = null;
-      if (!job.signal.aborted) setBusy(false);
-    }
-  }
-  return (
-    <>
-      <button type="button" className={action} disabled={busy || !chapter} onClick={copy}>
-        <Copy size={18} />
-        {busy ? '正在读取本章…' : '复制本章内容'}
-      </button>
-      {error && (
-        <p role="alert" className="p-3 text-sm">
-          {error}
-        </p>
-      )}
-    </>
-  );
-}
 
 function ReaderDetails({
   book,

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { api } from '../api/client';
@@ -16,7 +17,7 @@ import { ReferenceDialog } from './ReferenceDialog';
 import { usePendingThoughts } from './usePendingThoughts';
 import { onDemand } from '../components/onDemand';
 
-const PdfReferencePreview = onDemand(() => import('./PdfReferencePreview').then((m) => m.default), 'PDF 原页');
+const CitationBook = onDemand(() => import('./CitationBook').then((m) => m.default), 'PDF 原页');
 
 export type OpenReference = (book: CloudBook, passage: NoteReference) => void;
 
@@ -25,6 +26,7 @@ function label(p: NoteReference) {
 }
 
 export function ThoughtReference({ passage, onOpen }: { passage: NoteReference; onOpen?: OpenReference }) {
+  const { bookKey } = useParams();
   const [preview, setPreview] = useState(false);
   const [pdf, setPdf] = useState<CloudBook>();
   const [busy, setBusy] = useState(false);
@@ -78,7 +80,16 @@ export function ThoughtReference({ passage, onOpen }: { passage: NoteReference; 
           </blockquote>
           {error && <p role="alert">{error}</p>}
           {pdf ? (
-            <PdfReferencePreview book={pdf} passage={passage} />
+            <CitationBook
+              pdfOnly
+              sha={pdf.fileSha256 || undefined}
+              citation={{ bookKey: pdf.bookKey, locator: passage.cfi, chapter: passage.chapter, excerpt: passage.content }}
+              onRead={bookKey === pdf.bookKey && onOpen ? (cfi, current) => {
+                setPdf(undefined);
+                setPreview(false);
+                onOpen(current, { ...passage, cfi });
+              } : undefined}
+            />
           ) : (
             onOpen && (
               <button

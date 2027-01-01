@@ -66,6 +66,24 @@ void main() {
           expected: expected,
           body: {'updates': updates});
 
+  test('large edition outline is available intact to a new browser', () async {
+    const key = 'epub-outline:["book","edition"]';
+    final value = jsonEncode({
+      'name': '章节',
+      'rows': List.generate(
+          6000,
+          (i) => {
+                'href': 'epubcfi(/6/${2 * i + 2})',
+                'rank': 1,
+                'fraction': i / 6000,
+                'label': '第$i章 ${'题' * 180}',
+              }),
+    });
+    expect(value.length, greaterThan(1048576));
+    await save([edit(key, value)]);
+    expect((await send(headers: second))['entries'][key], value);
+  });
+
   const draft = 'draft.["ai","","book"]';
   const tools = 'tool-defaults-v1';
   const chapter = 'bookChapter.a';

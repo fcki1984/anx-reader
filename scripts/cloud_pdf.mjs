@@ -243,7 +243,7 @@ try {
   console.log('PASS byte ranges, page 1, outline to Chinese CID page 2');
   await snap('chinese');
   await pdfTool(page, '搜索');
-  await page.getByPlaceholder('输入页内关键词…').fill('中文检索');
+  await page.getByLabel('书内关键词').fill('中文检索');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '中文检索' }).click();
   await page.getByRole('dialog', { name: '原文预览' }).getByText('从此处阅读').click();
@@ -611,7 +611,7 @@ try {
   await page.reload();
   await page.locator('[data-pdf-page="3"] canvas').waitFor();
   await pdfTool(page, '搜索');
-  await page.getByPlaceholder('输入页内关键词…').fill('校正稿');
+  await page.getByLabel('书内关键词').fill('校正稿');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '校正稿海棠' }).click();
   await page.getByRole('dialog', { name: '原文预览' }).getByText('从此处阅读').click();

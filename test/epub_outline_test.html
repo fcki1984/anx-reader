@@ -96,6 +96,15 @@ try {
     getCFI: (i, range) => view.getCFI(i, range),
     getSectionFractions: () => [],
   }
+  const long = '引言 ' + '长标题'.repeat(200)
+  const longSample = {
+    ...collection,
+    book: { sections: [{ createDocument: async () => new DOMParser().parseFromString(
+      xhtml('<h2>' + long + '</h2><p>' + long + ' 续</p>'), 'application/xhtml+xml') }] },
+  }
+  check((await scanEpubOutline(longSample))[0]?.label === long, 'long structural heading')
+  const longResults = await scanEpubOutline(longSample, { pattern: '^引言 ' })
+  check(longResults.length === 2 && longResults[1].label === long + ' 续', 'long matching paragraph')
   const combined = await scanEpubOutline(collection, { supplement: true })
   check(combined.map(r => r.rank).join() === '1,101,102,103,1,101,102' &&
     combined.map(r => r.label).join() === 'Book A,第一部,一,第一章 地下室,Book B,第一部,一',

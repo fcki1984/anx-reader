@@ -320,6 +320,11 @@ _Map _receipt(String name, String status, Map? result,
     'unchangedCount',
     'characters',
     'totalCharacters',
+    'firstPage',
+    'lastPage',
+    'totalPages',
+    'firstSpine',
+    'lastSpine',
     'matchedBooks',
     'nextOffset',
     'resumeOffset',
@@ -333,6 +338,9 @@ _Map _receipt(String name, String status, Map? result,
   for (final field in [
     'complete',
     'indexComplete',
+    'sharedPage',
+    'pageFallback',
+    'textComplete',
     'exact',
     'truncated',
     'requiresConfirmation',
@@ -361,9 +369,19 @@ _Map _receipt(String name, String status, Map? result,
   if (name == 'read_chapter' && result['content'] is String) {
     step['characters'] = (result['content'] as String).runes.length;
   }
+  if (name == 'read_chapter' && result['unreadablePages'] is List) {
+    final first = step['firstPage'], last = step['lastPage'];
+    if (first is int && first > 0 && last is int && first <= last) {
+      final missing = [
+        for (final n in result['unreadablePages'])
+          if (n is int && n >= first && n <= last) n,
+      ];
+      if (missing.isNotEmpty) step['unreadablePages'] = missing;
+    }
+  }
   if (name == 'read_chapter' && result['page'] is int) {
     final page = result['page'] as int;
-    if (page > 0 && page <= 999999) {
+    if (page > 0) {
       step['page'] = page;
       if (result['originalPage'] == true) step['originalPage'] = true;
     }

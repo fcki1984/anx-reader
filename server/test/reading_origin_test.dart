@@ -172,6 +172,65 @@ void main() {
     await upload('book.epub', Uint8List.fromList(ZipEncoder().encode(epub)));
   });
 
+  for (final startedWithReaderOutline in [true, false]) {
+    test(
+        'an outline change cannot replace the original auto chapter on a retry or fork ($startedWithReaderOutline)',
+        () async {
+      final key = 'epub-outline:${jsonEncode([book, sha])}';
+      void change(String? name) {
+        app.db.db.execute('DELETE FROM web_state WHERE state_key=?', [key]);
+        if (name == null) return;
+        final data = jsonEncode({
+          'name': '目录',
+          'rows': [
+            {
+              'label': '原问第一章',
+              'href': 'part.xhtml',
+              'position': cfi,
+              'rank': 1,
+              'fraction': 0
+            },
+            {'label': '下一章', 'href': name, 'rank': 1, 'fraction': 0.8}
+          ]
+        });
+        app.db.db.execute(
+            'INSERT INTO web_state(state_key,state_value,revision) VALUES(?,?,1)',
+            [key, data]);
+      }
+
+      const next = 'epubcfi(/6/4!/4/2/1:0)';
+      change(startedWithReaderOutline ? next : null);
+      expect(await send(initial()..['outlineDigest'] = 'forged'),
+          contains('event: done'));
+      final saved = await session();
+      final source = saved['messages'].first['readingOrigin'];
+      expect(source['outlineDigest'], isNot('forged'));
+      expect(source['outlineDigest'] != null, startedWithReaderOutline);
+      change(startedWithReaderOutline ? 'epubcfi(/6/2!/4/6/1:0)' : next);
+      for (final body in [
+        retry(saved),
+        edit(saved),
+        {
+          ...retry(saved),
+          'scope': 'whole_book',
+          'grants': ['current_chapter_content']
+        }
+      ]) {
+        body['chapterText'] = '目录已变更，不能发送';
+        expect(jsonDecode(await send(body, status: 409))['error'],
+            'reading_outline_changed');
+      }
+      if (startedWithReaderOutline) {
+        change(null);
+        await send(retry(saved), status: 409);
+      }
+      expect(calls, hasLength(1));
+      change(startedWithReaderOutline ? next : null);
+      expect(await send(retry(saved)), contains('event: done'));
+      expect(calls, hasLength(2));
+    });
+  }
+
   test(
       'the complete automatic chapter follows the model window and is not saved in history',
       () async {

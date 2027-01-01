@@ -230,6 +230,14 @@ export function QuickExtract({
   refresh: () => unknown;
 }) {
   const [result, setResult] = useState('');
+  const [queued, setQueued] = useState(false);
+  const cancelled = useRef(false);
+  useEffect(
+    () => () => {
+      cancelled.current = true;
+    },
+    [],
+  );
   const [message, setMessage] = useState('');
   const [preview, setPreview] = useState(false);
   const { left, top, right, bottom, pageNumber } = area;
@@ -239,26 +247,45 @@ export function QuickExtract({
     if (visualExtract && !mode) return;
     const remoteWarning = isRemoteEngine(engine.name) ? '可能产生费用。' : '图像只在云库服务器处理。';
     const action = visualExtract ? '提取' + modeLabel(mode!) : '识别框选区域文字';
-    if (!window.confirm('确认使用 ' + engine.label + action + '（第 ' + pageNumber + ' 页）？' + remoteWarning))
+    if (
+      !window.confirm('确认使用 ' + engine.label + action + '（第 ' + pageNumber + ' 页）？' + remoteWarning)
+    )
       return;
+    cancelled.current = false;
     setBusy(true);
-    setResult('');
     setMessage('正在提取…');
     try {
-      const answer = await requestOcr<{ text?: string; lines?: Array<{ text: string }> }>(bookKey, pageNumber, {
-        sha,
-        scope: engine.scope,
-        engine: engine.name,
-        area: box,
-        ...(visualExtract && mode ? { extract: mode } : {}),
-      });
+      const answer = await requestOcr<{ text?: string; lines?: Array<{ text: string }> }>(
+        bookKey,
+        pageNumber,
+        {
+          sha,
+          scope: engine.scope,
+          engine: engine.name,
+          area: box,
+          ...(visualExtract && mode ? { extract: mode } : {}),
+        },
+        {
+          active: () => !cancelled.current,
+          report: (ahead) => {
+            setQueued(ahead !== null);
+            setMessage(
+              ahead === null ? '正在提取…' : '第 ' + pageNumber + ' 页排队中，前方 ' + ahead + ' 页',
+            );
+          },
+        },
+      );
       const text = answer.text ?? answer.lines?.map((line) => line.text).join('\n') ?? '';
       setResult(text);
       setMessage(visualExtract ? modeLabel(mode!) + '提取完成' : '框选识别完成');
     } catch (error) {
-      setMessage(error instanceof ApiError ? error.message : '提取失败，请检查网络和文字识别模型。');
-      void refresh();
+      setMessage(
+        (error instanceof ApiError ? error.message : '提取失败，请检查网络和文字识别模型。') +
+          (result ? '下方保留上次提取结果。' : ''),
+      );
+      if (!(error instanceof ApiError && error.code === 'ocr_cancelled')) void refresh();
     } finally {
+      setQueued(false);
       setBusy(false);
     }
   };
@@ -308,6 +335,18 @@ export function QuickExtract({
         )}
       </div>
       {message && <p role="status">{message}</p>}
+      {queued && (
+        <button
+          type="button"
+          className="min-h-10 underline"
+          onClick={() => {
+            cancelled.current = true;
+            setMessage('正在取消排队…');
+          }}
+        >
+          取消排队
+        </button>
+      )}
       {result && (
         <>
           <pre

@@ -195,6 +195,7 @@ it('keeps the quoted page distinct from an attached PDF original that needs revi
   const issue = '接收原图的模型已变化，请重新选择原页或移除。';
   props.pdf = {
     scope: 'pdf-draft',
+    pageCount: 1_000_001,
     current: 8,
     page: 9,
     choice: { scope: 'pdf-draft', page: 9, target: 'original' },
@@ -206,6 +207,7 @@ it('keeps the quoted page distinct from an attached PDF original that needs revi
     remove: vi.fn(),
   };
   await render({ ...props, imageBusy: true });
+  expect(target.querySelector<HTMLInputElement>('[aria-label="PDF 实际页码"]')?.max).toBe('1000001');
   const original = target.querySelector('[data-pdf-original]')!;
   expect(original.textContent).toContain('第 9 页');
   expect(original.querySelector('[role="alert"]')?.textContent).toBe(issue);

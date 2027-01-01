@@ -108,13 +108,12 @@ class PdfRecognition {
     }
     final pages = raw['pages'] as List;
     final total = raw['total'] as int;
-    if (pages.isEmpty || pages.length > total || total > 999999) {
+    if (pages.isEmpty || pages.length > total) {
       throw const FormatException();
     }
     var previous = 0;
     for (final p in pages) {
-      if (p is! int || p <= previous || p > 999999)
-        throw const FormatException();
+      if (p is! int || p <= previous) throw const FormatException();
       previous = p;
     }
     return {

@@ -1,5 +1,6 @@
 import { indexedPassage, useSearchPassages } from './SearchPassages';
 import { newSearchDraft } from '../api/useChatDraft';
+import { PdfOriginalPages } from '../reader/PdfOriginalPages';
 import { pdfSearchTarget } from '../reader/pdfSearch';
 import { highlightedExcerpt, isTextEdition, useSearchSource } from './SearchSource';
 import { MoreSemanticResults, resultId, searchPageSize as PAGE_SIZE, useSemanticResults } from './SemanticResults';
@@ -11,7 +12,7 @@ import { ArrowLeft, BookOpen, FileText, Search, Sparkles, StickyNote, X } from '
 import { useNavigate } from 'react-router-dom';
 import { api, bookCoverUrl } from '../api/client';
 import type { SearchHit } from '../api/types';
-import { extractPdfPageNumber, parseComicProgress } from '../reader/locators';
+import { extractPdfPageNumber, parseComicProgress, pdfReadingLocator } from '../reader/locators';
 
 const SCOPES = [
   ['all', '全部'],
@@ -61,7 +62,7 @@ export function searchDestination(hit: SearchHit, verifiedCfi?: string) {
       (hit.entityType === 'note' && !cfi.startsWith('epubcfi('))
     )
       return;
-    params.set('cfi', cfi);
+    params.set('cfi', format === 'pdf' ? pdfReadingLocator(cfi) : cfi);
   }
   return '/read/' + encodeURIComponent(hit.bookKey) + '?' + params;
 }
@@ -206,6 +207,19 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
     const shelfPage = leaveSearch();
     navigate('/ai?session=', { state: { searchSlot, shelfPage } });
   });
+  const quote = active?.format?.toLowerCase() === 'pdf' && active.entityType === 'passage'
+    ? pdfSearchTarget(active) : undefined;
+  const readResult = (locator?: string) => {
+    if (!active || !link) return;
+    const destination = locator ? searchDestination(active, locator) : link;
+    if (!destination) return;
+    const shelfPage = leaveSearch();
+    // Never replay the original match on a neighbouring page.
+    const focused = quote && (!locator || locator === pdfReadingLocator(active.locator));
+    navigate(destination, {
+      state: { ...(shelfPage && { shelfPage }), ...(focused && { pdfSearchQuote: quote }) },
+    });
+  };
   const changePage = (direction: number) => {
     setExpanded(false);
     const next = search.data?.nextOffset ?? offset + (search.data?.count || PAGE_SIZE);
@@ -497,20 +511,16 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                 <ArrowLeft size={16} />
                 返回结果
               </button>
+              {active && link && active.format?.toLowerCase() === 'pdf' && active.entityType !== 'book' && (
+                <PdfOriginalPages bookKey={active.bookKey} sha={active.fileSha256}
+                  locator={active.locator} content={active.preview} match={quote} onRead={readResult} />
+              )}
               {active && link && (
                 <button
                   type="button"
                   data-testid="global-search-continue"
                   className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
-                  onClick={() => {
-                    const shelfPage = leaveSearch();
-                    // Keep original text out of URLs, including long quotations.
-                    const quote = active.format?.toLowerCase() === 'pdf' && active.entityType === 'passage'
-                      ? pdfSearchTarget(active) : undefined;
-                    navigate(link, {
-                      state: { ...(shelfPage && { shelfPage }), ...(quote && { pdfSearchQuote: quote }) },
-                    });
-                  }}
+                  onClick={() => readResult()}
                 >
                   {active.entityType === 'ai_session'
                     ? '打开对话'
