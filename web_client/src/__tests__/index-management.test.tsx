@@ -363,7 +363,7 @@ it('explains full but unequal coverage, excluded comics and independent PDF chec
   try {
     expect(el.textContent).toContain('关键词 81 / 81 本');
     expect(el.textContent).toContain('语义 80 / 80 本');
-    expect(el.textContent).toContain('《河边的树》（MOBI）仅计入关键词。语义索引仅支持 EPUB 和 PDF。');
+    expect(el.textContent).toContain('《河边的树》（MOBI）仅计入关键词，当前语义索引不支持此格式。');
     expect(el.textContent).toContain('PDF 待核对 45 页');
     expect(el.textContent).toContain('不代表整本书未建索引');
     expect(el.textContent).toContain('暂无待处理的索引');
@@ -411,4 +411,26 @@ it('lists every keyword-only edition, omits unavailable files and keeps pending 
   } finally {
     close();
   }
+});
+
+it('offers a manual update for old boundaries and distinguishes source text from encoded segments', async () => {
+  const { el, close, button, click, keyword, semantic } = await fixture(manual, {
+    selected: 'e5', tasks: [], books: [
+      { ...update, keywords: 'current', boundaryGaps: true, semantic: 'current' },
+      { ...update, bookKey: 'legacy', keywords: 'limited', boundaryGaps: true, semantic: 'limited' },
+      { ...update, bookKey: 'short', format: 'mobi', keywords: 'limited', semantic: 'limited',
+        passages: 25, done: 3, total: 14, reason: '章节资源无法读取。' },
+    ],
+  });
+  try {
+    expect(el.textContent).toContain('关键词 0 / 3 本');
+    expect(el.textContent).toContain('语义 1 / 3 本');
+    expect(el.textContent).toContain('旧版索引可能漏掉长文或跨段内容');
+    expect(el.textContent).toContain('已收录 25 段正文。章节资源无法读取');
+    expect(el.textContent).toContain('已编码 3 段，未参加语义检索。章节资源无法读取');
+    expect(keyword).not.toHaveBeenCalled();
+    await click(button('更新关键词（2）'));
+    expect(keyword).toHaveBeenCalledWith({ key: 'sha', legacy: 'sha' });
+    expect(semantic).not.toHaveBeenCalled();
+  } finally { close(); }
 });

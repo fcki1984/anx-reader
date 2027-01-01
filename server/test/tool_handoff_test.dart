@@ -1064,6 +1064,95 @@ void main() {
   });
 
   test(
+      'reading coverage and aggregate totals survive compaction without private locators',
+      () async {
+    Future<Json> summarize(String tool, Json result) async {
+      final flow = _Flow('openai');
+      await flow.run(
+        turns: 3,
+        tool: tool,
+        result: (_) => {
+          ...result,
+          'raw': 'PRIVATE-UNRECOGNIZED-${'甲' * 1700}',
+        },
+      );
+      final material = _text(_history(flow.compression.single).last);
+      expect(material, isNot(contains('PRIVATE')));
+      return jsonDecode(material)['steps'].single['events'].last;
+    }
+
+    final chapter = await summarize('read_chapter', {
+      'title': '章末',
+      'content': '风🌊',
+      'href': 'PRIVATE-locator',
+      'offset': 2000,
+      'totalCharacters': 3000,
+      'nextOffset': 2002,
+      'resumeOffset': 1000,
+      'complete': false,
+    });
+    expect(chapter['characters'], 2);
+    expect(chapter['totalCharacters'], 3000);
+    expect(chapter['nextOffset'], 2002);
+    expect(chapter['resumeOffset'], 1000);
+    expect(chapter['complete'], false);
+    final history = await summarize('reading_history', {
+      'totalSeconds': 330,
+      'activeBookSeconds': 200,
+      'retainedSeconds': 130,
+      'activeDays': 2,
+      'matchedBooks': 1,
+    });
+    expect(history['activeBookSeconds'], 200);
+    expect(history['retainedSeconds'], 130);
+    expect(history['totalSeconds'], 330);
+    final search = await summarize('search_book', {
+      'indexStatus': 'limited',
+      'indexComplete': false,
+      'complete': false,
+      'covered': 1,
+      'total': 4,
+      'matchedBooks': 2,
+      'exact': true,
+      'nextOffset': 2,
+      'coverage': [
+        {
+          'bookKey': 'PRIVATE-one',
+          'title': '同名',
+          'hits': 1,
+          'covered': 1,
+          'keywords': 'current'
+        },
+        {
+          'bookKey': 'PRIVATE-two',
+          'title': '同名',
+          'hits': 3,
+          'covered': 0,
+          'keywords': 'limited',
+          'gapPages': 7
+        }
+      ],
+      'agentSearches': [
+        {
+          'query': 'PRIVATE-query',
+          'nextOffset': 3,
+          'complete': false,
+          'coverage': [
+            {'bookKey': 'PRIVATE-one', 'title': '另一本', 'hits': 5, 'covered': 0},
+          ]
+        },
+      ],
+    });
+    expect(search['covered'], 1);
+    expect(search['matchedBooks'], 2);
+    expect(search['indexComplete'], false);
+    expect(search['coverage'].last['gapPages'], 7);
+    expect(search['coverage'].last['keywords'], 'limited');
+    expect(search['agentSearches'].single['nextOffset'], 3);
+    expect(search['agentSearches'].single['coverage'].single['hits'], 5);
+  });
+
+  test(
       'metadata, pagination and empty replacement facts survive without exposing operational IDs',
       () async {
     final flow = _Flow('openai');
@@ -1112,5 +1201,81 @@ void main() {
     final entry =
         jsonDecode(material)['steps'].single['events'].last['items'].single;
     expect(entry, {'find': '页眉', 'replacement': '', 'regex': false});
+  });
+  test(
+      'authorized in-turn message summaries keep only visible text and the fields to continue reading',
+      () async {
+    final flow = _Flow('openai');
+    await flow.run(
+      turns: 3,
+      tool: 'search_chat_messages',
+      result: (n) => {
+        'items': [
+          {
+            'sessionId': 'chat-$n',
+            'messageId': 'answer-$n',
+            'answerId': 'answer-$n',
+            'role': 'assistant',
+            'title': '历史讨论',
+            'turn': 4,
+            'version': 2,
+            'revision': 22,
+            'text': '公开证据-$n${'甲' * 1600}本页结尾',
+            'textOffset': 4,
+            'nextTextOffset': 1611,
+            'textComplete': false,
+            'bookKey': 'PRIVATE-book',
+            'reasoningContent': 'PRIVATE-think',
+          },
+          {
+            'sessionId': 'chat-$n',
+            'messageId': 'user-$n',
+            'role': 'user',
+            'title': '历史讨论',
+            'turn': 4,
+            'version': 1,
+            'start': 2,
+            'end': 4,
+            'pre': '前文',
+            'match': '命中',
+            'post': '后文',
+            'text': 'PRIVATE-hidden',
+            'raw': 'PRIVATE-internal'
+          }
+        ],
+        'nextOffset': 2,
+        'complete': false,
+        'query': 'PRIVATE-query',
+      },
+    );
+    final source =
+        jsonDecode(_text(_history(flow.compression.single).last))['steps']
+            .single['events']
+            .last;
+    expect(source['items'].first['text'], endsWith('本页结尾'));
+    expect(source['items'].first['nextTextOffset'], 1611);
+    expect(source['items'].first['messageId'], 'answer-1');
+    expect(source['items'].first['sessionId'], 'chat-1');
+    expect(source['items'].first['version'], 2);
+    expect(source['items'].last['match'], '命中');
+    expect(source['items'].last['start'], 2);
+    expect(source['nextOffset'], 2);
+    expect(source['details'], isNull);
+    expect(jsonEncode(source), isNot(contains('PRIVATE')));
+    expect(jsonEncode(source), isNot(contains('answerId')));
+    final summary = _history(flow.main.last)
+        .where((m) =>
+            m['role'] == 'assistant' &&
+            m['content'] is String &&
+            m['content'].startsWith('本轮前'))
+        .first;
+    expect(summary['content'], contains('"sessionId":"chat-1"'));
+    expect(summary['content'], contains('"messageId":"answer-1"'));
+    expect(summary['content'], contains('"nextTextOffset":1611'));
+    expect(summary['content'], isNot(contains('PRIVATE')));
+    final cards = jsonEncode(flow.receipts);
+    expect(cards, isNot(contains('公开证据')));
+    expect(cards, isNot(contains('本页结尾')));
+    expect(cards, isNot(contains('PRIVATE-think')));
   });
 }

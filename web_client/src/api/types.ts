@@ -203,6 +203,18 @@ export interface SearchSnippet {
 }
 
 export interface SearchHit {
+  searchText?: string;
+  searchOffset?: number;
+  pdfRevision?: string;
+  anchor?: string;
+  matchOffset?: number;
+  messageId?: string;
+  answerId?: string;
+  turn?: number;
+  version?: number;
+  start?: number;
+  end?: number;
+  role?: string;
   entityType: 'book' | 'passage' | 'note' | 'ai_session';
   entityKey: string;
   bookKey: string;
@@ -242,6 +254,10 @@ export interface SemanticModelStatus {
   imported: boolean;
   available: boolean;
   readyBooks: number;
+  unavailableBooks?: number;
+  emptyBooks?: number;
+  limitedBooks?: number;
+  failedBooks?: number;
   unindexedBooks?: number;
   partialBooks?: number;
   staleBooks?: number;
@@ -291,6 +307,8 @@ export interface IndexSchedule extends IndexPlan {
 }
 
 export interface SearchIndexStatus {
+  boundaryGapBooks?: number;
+  unsupportedBooks?: number;
   unindexedBooks?: number;
   staleBooks?: number;
   pendingBooks?: number;
@@ -411,6 +429,15 @@ export interface CloudServicesConfig {
 }
 
 export interface AiCitation {
+  entityKey?: string;
+  anchor?: string;
+  fileSha256?: string;
+  pdfRevision?: string;
+  format?: string;
+  match?: string;
+  matchOffset?: number;
+  sectionIndex?: number;
+  sectionTotal?: number;
   nativeRef?: { sessionId: string; revision: number; position: number; number: number };
   index: number;
   bookKey: string;
@@ -420,7 +447,27 @@ export interface AiCitation {
   excerpt: string;
 }
 
+export interface ChatToolSource {
+  kind: 'chat';
+  sessionId: string;
+  title: string;
+  bookKey?: string;
+  archived?: boolean;
+  revision?: number;
+  messageId: string;
+  answerId?: string;
+  role: 'user' | 'assistant';
+  turn?: number;
+  version?: number;
+  start?: number;
+  end?: number;
+  textOffset?: number;
+  nextTextOffset?: number;
+  textComplete?: boolean;
+}
+
 export type ToolSource =
+  | ChatToolSource
   | { kind: 'web'; title: string; url: string }
   | {
       kind: 'passage' | 'note' | 'thought' | 'reply' | 'bookmark';
@@ -440,6 +487,7 @@ export interface ToolReceipt {
   indexStatus?: 'ready' | 'limited' | 'missing' | 'stale' | 'empty' | 'unavailable' | 'failed';
   bookTitle?: string;
   details?: ToolSource[];
+  unreadableSessions?: number;
   name: string;
   skill?: string;
   skillName?: string;
@@ -488,7 +536,9 @@ export interface RequestUsage {
 }
 
 /** The passage on the original question, independent of citation previews. */
-export interface ChatSelection {
+export interface ChatSelection extends Pick<AiCitation,
+  'entityKey' | 'anchor' | 'match' | 'matchOffset' | 'format' | 'sectionIndex' | 'sectionTotal' | 'pdfRevision'> {
+  bookTitle?: string;
   bookKey: string;
   fileSha256: string;
   locator: string;
@@ -497,6 +547,7 @@ export interface ChatSelection {
 }
 
 export interface ReadingOrigin {
+  fromSearch?: boolean;
   bookKey: string;
   fileSha256: string;
   scope: string;
@@ -512,6 +563,7 @@ export interface AiChatMessage {
   toolSteps?: ToolReceipt[];
   quotedSelection?: boolean;
   selection?: ChatSelection;
+  selections?: ChatSelection[];
   /** A verified full quote from an older question with no stored edition. */
   legacySelectionText?: string;
   /** Write-only. Discard once the server returns immutable attachment references. */
@@ -531,6 +583,9 @@ export interface AiChatMessage {
     lastOutputTokens?: number;
     lastCacheReadTokens?: number;
     trimmedMessages?: number;
+    chapterCharacters?: number;
+    attachedCharacters?: number;
+    chapterUnavailable?: boolean;
     outputLimited?: boolean;
     contextLimited?: boolean;
     compaction?: import('./compaction').CompressionReceipt;

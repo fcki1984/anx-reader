@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptySearch, pdfPageLayers, readPdfPage, scanPdf } from '../reader/pdfSearch';
+import { emptySearch, pdfPageLayers, pdfPassage, pdfSearchLines, readPdfPage, scanPdf } from '../reader/pdfSearch';
 import { correctPage, type OcrPage } from '../reader/PdfOcr';
 import { endpoint, locateQuote, pdfText, rotateBox, type PdfTextContent } from '../reader/pdfText';
 import { decodePdfRegionAnchor, encodePdfRegionAnchor } from '../reader/locators';
@@ -197,4 +197,16 @@ it('defers PDF shortcuts to dialogs, editors, panel controls and already handled
   document.body.append(dialog);
   try { expect(pdfShortcutBlocked(new KeyboardEvent('keydown'))).toBe(true); }
   finally { dialog.remove(); }
+});
+
+it('checks PDF search selections against the current text and never invents offsets for repeated or OCR text', () => {
+  const page = pdfPageLayers('🌙\n明月\n  明月  \n下一行');
+  const hit = { pageNumber: 4, snippet: '…明月', snippetOffset: 1, matchIndex: 8 };
+  const line = pdfSearchLines(page.search, hit, 2)!;
+  expect(line).toEqual({ text: '明月', start: 8, end: 10 });
+  expect(pdfPassage(4, page, line.text, line)?.cfi).toBe('pdf-sel:v1:p=4&s=8&e=10');
+  expect(pdfPassage(4, page, line.text)).toMatchObject({ cfi: 'epubcfi(/6/8)', chapter: '第 4 页（仅定位到页）' });
+  expect(pdfPassage(4, { ...page, native: false }, '下一行')?.cfi).toBe('epubcfi(/6/8)');
+  expect(pdfPassage(4, page, '不存在的段落')).toBeUndefined();
+  expect(pdfSearchLines(page.search.replaceAll('明月', '星空'), hit, 2)).toBeUndefined();
 });

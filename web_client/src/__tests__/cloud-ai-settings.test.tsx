@@ -153,7 +153,7 @@ it('reloads all default grants and scene switches, layout and keyboard from the 
   localStorage.setItem(libraryStorageKey('localChatScene.enterSendsMessage'), 'true');
   act(() => root.render(<Panel />));
   expect(enter().checked).toBe(false);
-  expect(selects()).toHaveLength(26);
+  expect(selects()).toHaveLength(27);
   expect(selects().every((s) => s.value === 'ask')).toBe(true);
   for (const select of selects()) {
     act(() => {
@@ -179,7 +179,7 @@ it('reloads all default grants and scene switches, layout and keyboard from the 
   act(() => root.render(<Panel />));
   expect(display.values).toEqual(layout);
   expect(enter().checked).toBe(true);
-  expect(selects().filter((s) => s.value === 'on')).toHaveLength(25);
+  expect(selects().filter((s) => s.value === 'on')).toHaveLength(26);
   expect(
     selects()
       .find((s) => s.value === 'off')

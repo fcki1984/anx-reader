@@ -44,7 +44,7 @@ it('honours the native finish line, final comic page and unavailable books', () 
   expect(
     shelfPercent({ ...book, format: 'cbz', readingPercentage: 1, lastReadPosition: 'cbz:1:99:100:0' }),
   ).toBe(99);
-  for (const format of ['epub', 'pdf', 'cbz', 'azw3', 'fb2', 'mobi']) {
+  for (const format of ['epub', 'pdf', 'cbz', 'azw3', 'fb2', 'mobi', 'txt', 'MD', 'markdown']) {
     expect(readable({ ...book, format })).toBe(true);
     expect(readable({ ...book, format, hasFile: false })).toBe(false);
     expect(readable({ ...book, format, isDeleted: true })).toBe(false);
@@ -102,7 +102,7 @@ it('validates shelf choice, compound extensions, and the original format before 
   const { importError, shelfAccept } = await import('../utils/shelf');
   expect(shelfAccept.comic).toBe('.cbz');
   expect(shelfAccept.book).not.toContain('.cbz');
-  for (const ext of ['.epub','.pdf','.FB2.ZIP','.fb2','.MOBI','.AZW3','.txt']) {
+  for (const ext of ['.epub','.pdf','.FB2.ZIP','.fb2','.MOBI','.AZW3','.txt','.MD','.MarkDown']) {
     expect(importError('卷' + ext, 'book')).toBe('');
     expect(importError('卷' + ext, 'comic')).toContain('书籍');
   }

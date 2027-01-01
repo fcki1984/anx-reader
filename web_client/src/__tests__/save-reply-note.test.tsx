@@ -250,3 +250,42 @@ it('retains the text without a locator and only offers a standalone note, even a
     kind: 'notes', body: expect.objectContaining({ content: text, chapter: selection.chapter, cfi: expect.stringMatching(/^ai-note:/) }),
   }));
 });
+
+it('saves an explicitly chosen passage among multiple identical quotes to its own annotation', async () => {
+  const sources = [{ ...selection, locator: 'different-position' }, selection];
+  const { save } = await open({ ...reply, selection: undefined, selections: sources });
+  expect(el.querySelector('textarea')).toBeNull();
+  const choice = [...el.querySelectorAll<HTMLButtonElement>('dialog button')].find(item => item.textContent?.startsWith('选文 2'))!;
+  await act(async () => choice.click());
+  expect(el.querySelector('textarea')?.value).toBe(text);
+  await act(async () => checkbox()!.click());
+  await act(async () => submit().click());
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    kind: 'edit', key: note.noteKey, body: expect.objectContaining({ appendSelection: { text, locator: selection.locator } }),
+  }));
+});
+
+it('posts a group only for the current question and restores every source from the SSE event', async () => {
+  const selections = [selection, { ...selection, text: '另一章末句', chapter: '', locator: 'second-position' }];
+  const request = vi.fn(async (_url: string, _init: RequestInit) =>
+    new Response('event: done\ndata: ' + JSON.stringify({
+      text: '答复', messageId: 'new', selections, citations: [],
+    }) + '\n\n'),
+  );
+  vi.stubGlobal('fetch', request);
+  const question: AiChatMessage = { id: 'later', role: 'user', content: '「' + text + '」\n「另一章末句」\n比较' };
+  const onDone = vi.fn();
+  await api.streamAiChat({
+    sessionId: 'chat', bookKey: book.bookKey, fileSha256: book.fileSha256, selections,
+    sessionWrite: { id: 'chat', messages: [
+      { ...reply, selection: undefined, selections: [{ ...selection, text: '不重复提交历史位置' }, selection] },
+      question,
+    ] },
+    messages: [question],
+  }, { onDone });
+  const sent = JSON.parse(String(request.mock.calls[0][1].body));
+  expect(sent.selections).toEqual(selections);
+  expect(sent.selectedText).toBeUndefined();
+  expect(JSON.stringify(sent)).not.toContain('不重复提交历史位置');
+  expect(onDone).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selections }));
+});

@@ -432,6 +432,8 @@ class CloudDatabase {
     if (lower.endsWith('.mobi') || lower.endsWith('.azw3')) return 'mobi';
     if (lower.endsWith('.fb2') || lower.endsWith('.fb2.zip')) return 'fb2';
     if (lower.endsWith('.txt')) return 'txt';
+    if (lower.endsWith('.md')) return 'md';
+    if (lower.endsWith('.markdown')) return 'markdown';
     return 'epub';
   }
 

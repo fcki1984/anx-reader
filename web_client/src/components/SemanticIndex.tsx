@@ -82,8 +82,8 @@ export function SemanticIndex({ keywordBusy = false }: { keywordBusy?: boolean }
     <section aria-label="语义索引管理" className="space-y-2 break-words text-sm">
       <strong>本地嵌入模型</strong>
       <p className="text-xs opacity-80">
-        当前云库共用这个选择。云端本地处理 EPUB 和 PDF。建立语义索引时会先准备所需的 PDF
-        文字索引。下载模型需单独确认，检索不请求外部服务。
+        当前云库共用这个选择。服务器本地处理 EPUB、PDF、MOBI、AZW3、FB2（含 ZIP）、TXT 和 Markdown。
+        EPUB 以外的书会先准备关键词索引。下载模型需单独确认，检索不请求外部服务。
       </p>
       {!status.runtime && <p role="alert">服务器未配置本地编码程序，当前仅可用关键词。</p>}
       <button
@@ -226,7 +226,7 @@ export function SemanticIndex({ keywordBusy = false }: { keywordBusy?: boolean }
           重建语义索引
         </button>
       ) : null}
-      {!status.books && <p>未找到可用的 EPUB 或 PDF 原件。</p>}
+      {!status.books && <p>未找到支持语义索引的书籍。</p>}
       {status.error && <p role="alert">{status.error}</p>}
       {change.isError && (
         <p role="alert">

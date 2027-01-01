@@ -1,3 +1,6 @@
+import type { DraftQuote } from '../api/chatDraftParts';
+import { jumpToHit, type ChatTarget } from '../components/conversationSearch';
+import { PassageDiscussions } from './PassageDiscussions';
 import { cancelTurnLookup, sendTurn, turnAnswerId, turnFocusId } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
 import { useChatTurns, useSessionTurns, type ReplyFailure } from '../components/BackgroundReply';
@@ -13,7 +16,7 @@ import { ReferenceDialog } from './ReferenceDialog';
 import { useChatDisplay } from '../components/ChatDisplay';
 import { BookChatControls, BookChatDivider } from './BookChatControls';
 import { useChatScroll } from '../components/useChatScroll';
-import { SaveReplyNote } from '../components/SaveReplyNote';
+import { SavePassageAction, SaveReplyNote } from '../components/SaveReplyNote';
 import { TurnActions, type Resend } from '../components/TurnActions';
 import { useChatReferences } from '../components/ChatReferences';
 import { Composer } from '../components/Composer';
@@ -45,7 +48,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookmarkPlus, MessagesSquare, Sparkles, X } from 'lucide-react';
 import { api, ApiError, libraryStorageKey } from '../api/client';
-import { editedSelection, selectionPreview } from '../api/selectionSource';
+import { selectionPayload, selectionPreview, withSelections } from '../api/selectionSource';
 import { originalLocation } from '../api/readingOrigin';
 import { encodePdfPageCfi } from './locators';
 import type { ReadingVisit } from './readingVisit';
@@ -63,6 +66,7 @@ interface InBookAiPanelProps {
   fileSha256?: string | null;
   chapterTitle: string;
   currentCfi: string;
+  initialQuotes?: DraftQuote[];
   initialQuote?: string;
   initialQuoteCfi?: string;
   chapterHref?: string;
@@ -70,7 +74,7 @@ interface InBookAiPanelProps {
   initialQuoteHref?: string;
   initialQuotePosition?: string;
   onQuoteReady?: () => void;
-  getChapterText: (limit: number, origin?: { currentCfi?: string; chapterHref?: string }) => Promise<string>;
+  getChapterText: (limit?: number, origin?: { currentCfi?: string; chapterHref?: string }) => Promise<string>;
   onJumpToLocator: (locator: string) => void;
   onSaveAsThought?: (payload: {
     cfi: string;
@@ -97,6 +101,7 @@ function BookConversation({
   fileSha256,
   chapterTitle,
   currentCfi,
+  initialQuotes,
   initialQuote,
   initialQuoteCfi,
   chapterHref,
@@ -268,26 +273,30 @@ function BookConversation({
   const roleId = role.id;
   const sessionTurns = useSessionTurns(current);
   const parts = useConversationParts(composer.slot, bookKey, fileSha256, reset, messages, tip, sessionTurns.turns);
-  const quote = parts.value.quote?.text;
+  const [quote] = parts.quotes;
   useEffect(() => {
     if (!ready) return;
-    const text = initialQuote?.trim();
-    if (!text) {
+    const text = initialQuote?.trim() ?? '';
+    if (!text && !initialQuotes?.length) {
       appliedSelection.current = undefined;
       return;
     }
-    const selection = JSON.stringify([bookKey, text, initialQuoteCfi]);
+    const selection = JSON.stringify([bookKey, text, initialQuoteCfi, initialQuotes]);
     if (appliedSelection.current === selection) return;
-    if (composer.startSelection(parts, {
+    const incoming = initialQuotes?.length ? initialQuotes : {
       text, cfi: initialQuoteCfi, chapter: initialQuoteChapter ?? chapterTitle,
       href: initialQuoteHref ?? chapterHref, currentCfi: initialQuotePosition ?? currentCfi,
-    })) {
+    };
+    const appended = composer.appendSelection(parts, incoming);
+    if (appended || composer.startSelection(parts, incoming)) {
       appliedSelection.current = selection;
-      clearTemporary();
-      setOptions(prev => ({ ...prev, otherBooks: undefined }));
+      if (!appended) {
+        clearTemporary();
+        setOptions(prev => ({ ...prev, otherBooks: undefined }));
+      }
       onQuoteReady?.();
     }
-  }, [ready, initialQuote, initialQuoteCfi, initialQuoteChapter, initialQuoteHref, initialQuotePosition,
+  }, [ready, initialQuotes, initialQuote, initialQuoteCfi, initialQuoteChapter, initialQuoteHref, initialQuotePosition,
     bookKey, composer.slot, sessionId]);
 
   function keepCurrentChoice() {
@@ -335,6 +344,26 @@ function BookConversation({
     tip,
     streaming || displayedMessages.at(-1)?.id === 'streaming',
   );
+  const [hit, setHit] = useState<ChatTarget>();
+  function openMatch(session: AiSession, target?: ChatTarget) {
+    setManaging(false);
+    if (!target) return chooseChat(session);
+    keepCurrentChoice();
+    const branch = target.answerId ?? target.messageId;
+    if (sessionId !== session.id || !path.some(row => row.id === branch)) {
+      const active = visibleMessages(session.messages, session.activeTip);
+      const leaf = active.some(row => row.id === branch) ? session.activeTip :
+        session.leaves?.slice().reverse().find(i => visibleMessages(session.messages, i).some(row => row.id === branch));
+      composer.moveSelection(parts, { ...session, activeTip: leaf });
+      switchChat(session, branch);
+    }
+    setHit(target);
+  }
+  useEffect(() => {
+    if (!hit) return;
+    if (!jumpToHit(scroll, displayedMessages, hit)) setNotice('未找到命中消息，请重新搜索。');
+    setHit(undefined);
+  }, [hit, displayedMessages, scroll.jump]);
   const lastAnswer = displayedMessages.filter((m) => m.role === 'assistant').at(-1);
   const refs = useChatReferences(sessionId, bookKey, displayedMessages, parts, tip, reset);
   const imageScope = JSON.stringify([refs.scope, fileSha256]);
@@ -531,11 +560,10 @@ function BookConversation({
 
     if (!resend && pdf?.issue) return;
     const pdfImagePage = resend || attachment.image ? undefined : pdf?.page;
-    const selected = resend ? undefined : parts.value.quote;
-    const edited = resend && !retry
-      ? editedSelection(resend.source.selection, resend.content, bookKey, fileSha256) : undefined;
+    const selected = resend ? undefined : quote;
     const original = resend ? originalLocation(resend.source, bookKey, fileSha256) : undefined;
-    const origin = resend ? original : selected ? {
+    const searchPassages = resend ? original?.fromSearch : parts.quotes.some(q => q.fromSearch);
+    const origin = resend ? original : selected && !searchPassages ? {
       currentCfi: selected.currentCfi, chapterTitle: selected.chapter, chapterHref: selected.href,
     } : { currentCfi, chapterTitle, chapterHref };
     const nowMs = Date.now();
@@ -550,7 +578,7 @@ function BookConversation({
           : {}),
       id: `m_${nowMs}_u`,
       role: 'user',
-      content: resend?.content ?? refs.attach(quote ? '「' + quote + '」\n' + text : text),
+      content: resend?.content ?? refs.attach(withSelections(parts.quotes, text)),
       timestampMs: nowMs,
     };
     setNotice('');
@@ -583,13 +611,12 @@ function BookConversation({
       }
       resolveOpening?.();
     }
-    let chapterText = '';
-    if (origin && search.range.scope === 'current_chapter' && !pdfImagePage &&
+    let chapterText = searchPassages ? undefined : '';
+    if (!searchPassages && origin && search.range.scope === 'current_chapter' && !pdfImagePage &&
       (!original?.pdfImagePage || original.currentCfi === encodePdfPageCfi(original.pdfImagePage))) {
       try {
-        // Also bound PDF and fallback extractors before building the HTTP request.
-        const limit = 6000;
-        chapterText = (await getChapterText(limit, resend || selected ? origin : undefined)).slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
+        // The cloud knows the active model's window, memory and tool framing.
+        chapterText = await getChapterText(undefined, resend || selected ? origin : undefined);
       } catch {
         chapterText = '';
       }
@@ -649,9 +676,8 @@ function BookConversation({
           chapterTitle: origin?.chapterTitle,
           chapterHref: origin?.chapterHref,
           chapterText,
-          selectedText: edited?.text ?? selected?.text,
-          selectedCfi: edited?.locator ?? selected?.cfi,
-          selectedChapter: edited?.chapter ?? selected?.chapter,
+          fromSearch: searchPassages || undefined,
+          ...selectionPayload(parts.quotes, bookKey, fileSha256, resend),
           roleId,
           ...tools,
           ...chatModel.request,
@@ -874,10 +900,7 @@ function BookConversation({
               pinnedLabels={refs.saved.map((item) => item.label)}
               tip={tip}
               busy={!ready || streaming || compressing || role.pending}
-              onSelect={(session) => {
-                chooseChat(session);
-                setManaging(false);
-              }}
+              onSelect={openMatch}
               onUpdated={applySessionUpdate}
               onRemoved={(ids) => {
                 deleteChatDrafts(ids);
@@ -1086,10 +1109,8 @@ function BookConversation({
                     submit={handleSend}
                   />
                   {m.role === 'assistant' && onSaveAsThought && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const selection = m.selection;
+                    <SavePassageAction message={m}
+                      save={async (selection) => {
                         if (selection && (selection.bookKey !== bookKey || selection.fileSha256 !== fileSha256 ||
                             !selection.locator)) {
                           notify('无法核对原版位置，请用「存为笔记」另存。');
@@ -1107,7 +1128,7 @@ function BookConversation({
                         try {
                           await onSaveAsThought({
                             cfi: selection?.locator || src?.locator || currentCfi,
-                            chapter: selection?.chapter || src?.chapter || chapterTitle,
+                            chapter: selection ? selection.chapter : src?.chapter || chapterTitle,
                             content: selection?.text || m.legacySelectionText || src?.excerpt || chapterTitle || bookTitle,
                             readerNote: m.content,
                           });
@@ -1116,12 +1137,10 @@ function BookConversation({
                           notify('未能存为想法。请重新连接云库后核对。');
                         }
                       }}
-                      className="flex items-center gap-1 text-[11.5px] font-medium"
-                      style={{ color: 'var(--anx-primary)' }}
                     >
                       <BookmarkPlus size={12} />
                       存为想法
-                    </button>
+                    </SavePassageAction>
                   )}
                 </>
               }
@@ -1168,6 +1187,9 @@ function BookConversation({
       />
       {review && <ConversationReview onContinue={() => setReview(false)} />}
       <TurnReturn scroll={scroll} messages={displayedMessages} />
+      {parts.quotes.length > 0 && <PassageDiscussions bookKey={bookKey} fileSha256={fileSha256}
+        passages={parts.quotes.map(q => ({ locator: q.cfi ?? '', text: q.text }))}
+        sessions={history.data?.sessions} select={openMatch} />}
       <Composer
         book
         input={{
@@ -1178,14 +1200,20 @@ function BookConversation({
           disabled: !ready || current?.readOnly || !!preview,
           placeholder: current?.readOnly
             ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
-            : quote
-              ? '想问这段话的什么问题？'
+            : parts.quotes.length > 1
+              ? '想问这些选文的什么问题？'
+              : quote ? '想问这段话的什么问题？'
               : '输入消息…',
         }}
         permissions={permissions}
-        quote={quote}
-        quoteSource={parts.value.quote?.chapter}
-        removeQuote={() => parts.update({ quote: undefined })}
+        quotes={parts.quotes}
+        removeQuote={parts.removeQuote}
+        jumpToQuote={(locator) => { keepCurrentChoice(); onJumpToLocator(locator); onClose(); }}
+        continueSelecting={() => {
+          if (!composer.resumeSelection(parts)) return notify('当前草稿已变化或正在发送，请核对后继续。');
+          keepCurrentChoice();
+          onClose();
+        }}
         refs={refs}
         referencesDisabled={!ready || turnBusy || compressing || !!current?.readOnly}
         image={{

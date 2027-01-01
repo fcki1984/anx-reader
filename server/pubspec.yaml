@@ -1,6 +1,6 @@
 name: anx_cloud_server
 description: Self-hosted personal Anx Cloud hub (SQLite WAL + delta sync + SSE + Web Reader host).
-version: 2.1.14
+version: 2.1.15
 publish_to: none
 
 environment:

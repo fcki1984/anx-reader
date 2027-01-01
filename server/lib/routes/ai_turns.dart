@@ -211,6 +211,14 @@ extension _BackgroundReplies on AiAndServicesRoutes {
     turn.sessionId = sid;
     final write = body['sessionWrite'];
     final book = body['bookKey'] as String?;
+    // A branch using the exact saved snapshot stays editable even after
+    // rebuilding the index. Only a new selection needs a fresh lookup.
+    final search = (book ?? '').isEmpty &&
+            write is Document &&
+            write['editMessageId'] == null &&
+            body['selections'] != null
+        ? await _resolveSearchPassages(body['selections'])
+        : null;
     final now = DateTime.now().millisecondsSinceEpoch;
     int? published;
     await db.writeTxn(() {
@@ -317,14 +325,19 @@ extension _BackgroundReplies on AiAndServicesRoutes {
         final origin = _submittedReadingOrigin(body, book ?? '',
             editedQuestion: source);
         if (origin != null) payload['_readingOrigin'] = origin;
-        final selection = _selectedPassage(body, book ?? '');
-        if (source != null &&
-            body['selectedText'] != null &&
-            !ChatSelection.matchesEdit(
-                source['selection'], selection, messages.last['content'])) {
-          throw const ConversationConflict();
+        if (body['selections'] != null) {
+          payload['_selection'] = _selectedPassages(
+              body, book ?? '', messages.last['content'], edited: source, search: search);
+        } else {
+          final selection = _selectedPassage(body, book ?? '');
+          if (source != null &&
+              body['selectedText'] != null &&
+              !ChatSelection.matchesEdit(
+                  source['selection'], selection, messages.last['content'])) {
+            throw const ConversationConflict();
+          }
+          if (selection != null) payload['_selection'] = selection;
         }
-        if (selection != null) payload['_selection'] = selection;
         if (principal.viaCookie && body['cloudMaintenance'] == true) {
           // A question may arrive from a tab that has not seen a pause,
           // discard or manual rebuild yet. Only the server can attach a
@@ -344,6 +357,7 @@ extension _BackgroundReplies on AiAndServicesRoutes {
         session = ConversationCodec.web(old, revision);
         final index =
             ConversationCodec.questionForRetry(session, body['retryMessageId']);
+        _checkSearchQuestion(body, session['messages'][index]);
         turn.questionId = session['messages'][index]['id'];
         _scopeRetry(turn, body);
       }
@@ -534,6 +548,12 @@ extension _BackgroundReplies on AiAndServicesRoutes {
             if (!detached) events.add(chunk);
           }
         }
+      } on _SelectionChanged {
+        failed({
+          'stage': 'session',
+          'code': _SelectionChanged.code,
+          'message': _SelectionChanged.message,
+        });
       } on NoteWriteConflict {
         failed({
           'stage': 'session',

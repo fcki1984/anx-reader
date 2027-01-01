@@ -412,6 +412,11 @@ export async function checkConversation({
   });
   await input.fill('我要看早先的回答');
   const send = button('发送');
+  // Compare both controls in their resting position, after the route has slid in.
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((a) => a.animationName === 'anx-ai-appear')
+    .map((a) => a.finished.catch(() => {}))));
+  await paint();
   const sendBox = await send.boundingBox();
   const writing = page.waitForRequest(
     (req) => req.method() === 'POST' && req.url().endsWith('/api/ai/chat/stream') && req.postDataJSON().sessionId === 'a2',

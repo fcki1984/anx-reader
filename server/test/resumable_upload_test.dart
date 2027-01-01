@@ -142,6 +142,21 @@ void main() {
   });
 
   test(
+      'resumable Markdown preserves the original and the verified receipt after restart',
+      () async {
+    final bytes = utf8.encode('# 标题\n<em>纯文本</em>末字');
+    await start(bytes,
+        extra: {'fileName': '合成.MarkDown', 'sha256': sha(bytes)});
+    final result = await finish();
+    expect(result['result']['format'], 'markdown');
+    expect(result['result']['fileSha256'], sha(bytes));
+    await restart();
+    expect(await send('GET', base), result);
+    expect(app.db.getBook(key(bytes))!.record.filePath, endsWith('.markdown'));
+    expect(staged(), isEmpty);
+  });
+
+  test(
       'out-of-order transfers, lost replies and restarts keep one verified import',
       () async {
     final first = Uint8List(chunkSize)

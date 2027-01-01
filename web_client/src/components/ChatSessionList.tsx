@@ -1,3 +1,4 @@
+import { chatMatches, chatParams, type ChatTarget } from './conversationSearch';
 import { firstAlert, running, turnLabel, useAiTurns, viewTurn } from '../api/aiTurns';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
@@ -150,7 +151,7 @@ export function ChatSessionSettings() {
         activeSessionId=""
         config={config.data}
         busy={false}
-        onSelect={(session) => navigate('/ai?session=' + encodeURIComponent(session.id))}
+        onSelect={(session, target) => navigate('/ai?' + chatParams(session, target))}
         onRemoved={(ids) => {
           deleteChatDrafts(ids);
         }}
@@ -184,7 +185,7 @@ export function ChatSessionList({
   pinnedLabels?: string[];
   config?: CloudServicesConfig;
   busy: boolean;
-  onSelect: (session: AiSession) => void;
+  onSelect: (session: AiSession, target?: ChatTarget) => void;
   onRemoved: (ids: string[]) => void;
   onUpdated?: (before: AiSession, revision: number, saved?: AiSession) => void;
 }) {
@@ -202,9 +203,10 @@ export function ChatSessionList({
   const bookMap = useMemo(() => new Map(books.map((b) => [b.bookKey, b])), [books]);
   const scopedBook = scopedBookKey !== undefined;
   const inScope = (s: AiSession) => !scopedBook || (s.bookKey === scopedBookKey && !s.archived);
-  const matchingSessions = useMemo(() => {
+  const { matchingSessions, targets } = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return (history.data?.sessions ?? []).filter((s) => {
+    const targets = new Map<string, ChatTarget>();
+    const matchingSessions = (history.data?.sessions ?? []).filter((s) => {
       if (!inScope(s)) return false;
       if (filter === 'archived') {
         if (!s.archived) return false;
@@ -213,20 +215,17 @@ export function ChatSessionList({
         if (filter === 'book' && (!s.bookKey || (filterBookKey && s.bookKey !== filterBookKey))) return false;
       }
       if (!q) return true;
+      const first = chatMatches(s, searchText).next().value;
+      if (first) targets.set(s.id, first.target);
       if (
         (s.customTitle || s.title || '').toLowerCase().includes(q) ||
         (s.bookKey && bookMap.get(s.bookKey)?.title.toLowerCase().includes(q)) ||
         chatTags(s).some((tag) => tag.toLowerCase().includes(q))
       )
         return true;
-      return s.messages.some(
-        (m) =>
-          !m.internal &&
-          m.role !== 'system' &&
-          ((m.content ?? '').toLowerCase().includes(q) ||
-            m.citations?.some((c) => c.chapter?.toLowerCase().includes(q))),
-      );
+      return !!first;
     });
+    return { matchingSessions, targets };
   }, [history.data, scopedBookKey, filter, filterBookKey, searchText, bookMap]);
   const filteredSessions = taggedChats(matchingSessions, tagFilter);
   const refresh = () => {
@@ -368,7 +367,11 @@ export function ChatSessionList({
               <div
                 key={s.id}
                 data-chat-session={s.id}
-                onClick={() => onSelect(s)}
+                onClick={() => {
+                  const target = targets.get(s.id);
+                  if (target) onSelect(s, target);
+                  else onSelect(s);
+                }}
                 className="group cursor-pointer rounded-xl border px-3 py-2.5 transition-colors"
                 style={{
                   backgroundColor: active ? 'var(--anx-primary-container)' : 'var(--anx-surface)',
@@ -416,6 +419,10 @@ export function ChatSessionList({
                     {chatTags(s).join(' · ') || s.messages.filter((m) => !m.internal).length + ' 条'}
                   </span>
                 </div>
+                {targets.has(s.id) && (
+                  <SessionMatches key={searchText} session={s} query={searchText}
+                    select={(target) => onSelect(s, target)} />
+                )}
                 {expanded === s.id && (
                   <div
                     className="mt-2 flex cursor-default flex-wrap items-center gap-x-3 gap-y-2 text-sm [&>button]:min-h-9"
@@ -474,5 +481,35 @@ export function ChatSessionList({
         )}
       </div>
     </>
+  );
+}
+
+function SessionMatches({ session, query, select }: {
+  session: AiSession;
+  query: string;
+  select: (target: ChatTarget) => void;
+}) {
+  const [limit, setLimit] = useState(4);
+  const { hits, count } = useMemo(() => {
+    const hits = [];
+    let count = 0;
+    for (const hit of chatMatches(session, query)) {
+      if (++count <= limit) hits.push(hit);
+    }
+    return { hits, count };
+  }, [session, query, limit]);
+  return (
+    <div className="mt-1 text-xs" onClick={event => event.stopPropagation()}>
+      <small>匹配 {count} 处</small>
+      {hits.map(({ target, label, pre, match, post }, i) => (
+        <button type="button" key={i} data-chat-match={target.messageId} onClick={() => select(target)}
+          className="block min-h-11 w-full border-t py-1 text-left [overflow-wrap:anywhere]">
+          <span className="block opacity-70">{label}</span>
+          {pre}<mark>{match}</mark>{post}
+        </button>
+      ))}
+      {count > limit && <button type="button" className="min-h-9 underline"
+        onClick={() => setLimit(limit + 20)}>继续查看（剩余 {count - limit} 处）</button>}
+    </div>
   );
 }

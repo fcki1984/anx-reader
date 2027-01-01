@@ -69,6 +69,12 @@ export function ChatBubble({
           )}
         </div>
         <CompressionFacts report={message.usage?.compaction} after={after} messages={messages} jump={jump} />
+        {message.usage?.chapterUnavailable ? (
+          <small className="block">本轮未能自动附上章节正文。请核对阅读位置或选中原文再问。</small>
+        ) : message.usage?.chapterCharacters != null && message.usage.attachedCharacters != null &&
+            message.usage.attachedCharacters < message.usage.chapterCharacters && (
+          <small className="block">受模型窗口限制，本轮自动附上了正文前 {message.usage.attachedCharacters} 字，共 {message.usage.chapterCharacters} 字。</small>
+        )}
         {!!message.usage?.trimmedMessages && (
           <small className="block">本轮窗口不足，已跳过最早的 {message.usage.trimmedMessages} 条历史消息。原文仍保存在会话中。</small>
         )}

@@ -34,6 +34,27 @@ class _RankedPdf extends SemanticIndex {
   Future<List<SemanticHit>> search(String query, String key,
           {String? book, int limit = 20, Future<void>? abort}) async =>
       hits.take(limit).toList();
+
+  @override
+  Map<String, SemanticBookState> bookStates(SemanticModel model,
+          [String? book]) =>
+      {'sample': (state: 'current', done: hits.length, total: hits.length)};
+
+  @override
+  List<SemanticHit> hydrate(List<SemanticHit> hits) => hits;
+
+  @override
+  Future<SemanticPage> searchPage(String query, String key,
+          {String? book,
+          int offset = 0,
+          int? limit,
+          bool metadataOnly = false,
+          Future<void>? abort}) async =>
+      (
+        hits: hits.skip(offset).take(limit ?? hits.length).toList(),
+        total: hits.length,
+        byBook: {'sample': hits.length}
+      );
 }
 
 class _HybridSearch extends FtsSearchService {
@@ -122,6 +143,11 @@ void main() {
       for (final (n, (page, text)) in ranked.indexed)
         (
           id: 'ranked',
+          length: text.length,
+          entityKey: null,
+          sectionIndex: page - 1,
+          sectionTotal: 3,
+          start: 0,
           n: n,
           book: key,
           sha: pdf.sha256,
@@ -221,6 +247,13 @@ void main() {
       expect(cover.sectionIndex, 0);
       expect(cover.sectionTotal, 3);
       expect(cover.preview, await read(1));
+      final selected = app.fts.selectedPassage(
+          key, pdf.sha256, cover.entityKey, cover.anchor!,
+          paragraph: true)!;
+      expect(selected.preview, '扫描封面完整结果可检索');
+      expect(selected.toJson()['pdfRevision'], isNotNull);
+      expect(selected.pdfRevision, cover.pdfRevision);
+      expect(await app.fts.selectedLocator(selected), isNull);
       expect(hits('机器整页').single.preview, await read(2));
       expect(hits('LOCAL READER').single.preview, await read(3));
       for (final excluded in ['局部机器', '局部人工', '不同原件', '超出原页', '中文检索']) {

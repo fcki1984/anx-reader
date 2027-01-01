@@ -94,3 +94,14 @@ it('does not show an extra control on a normal turn below the compression thresh
   } } }} after={{ decisions: [{ stage: 'after', action: 'skipped', reason: 'below' }] }} onJumpCitation={() => {}} />);
   expect(box.textContent).toBe(row.content);
 });
+
+it('identifies an incomplete or missing automatic chapter without altering the answer', () => {
+  for (const [info, text] of [
+    [{ chapterCharacters: 28794, attachedCharacters: 11300 }, '正文前 11300 字，共 28794 字'],
+    [{ chapterUnavailable: true }, '本轮未能自动附上章节正文'],
+  ] as const) {
+    const box = render(<ChatBubble message={{ ...row, usage: { ...usage, ...info } }} onJumpCitation={() => {}} />);
+    expect(box.textContent).toContain(text);
+    expect(box.querySelector('[data-chat-content]')!.textContent).toBe(row.content);
+  }
+});

@@ -42,7 +42,7 @@ Future<void> main(List<String> args) async {
   final importFileCmd = ArgParser()
     ..addOption('file',
         help:
-            'Local ebook file (.epub/.pdf/.cbz/.txt/.mobi/.azw3/.fb2/.fb2.zip) to import directly on VPS.')
+            'Local ebook file (.epub/.pdf/.cbz/.txt/.md/.markdown/.mobi/.azw3/.fb2/.fb2.zip) to import directly on VPS.')
     ..addFlag('hardlink', negatable: false);
 
   final gcCmd = ArgParser()

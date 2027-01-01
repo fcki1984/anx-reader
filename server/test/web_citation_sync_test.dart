@@ -38,8 +38,8 @@ void main() {
     final app = AnxCloudApp(dataDir: dir.path);
     addTearDown(app.close);
     final file = File('${dir.path}/edition.epub');
-    writeEpub(file.path,
-        '<h1>原书章节</h1><p>${'岸边的树叶。' * 18}远处传来一阵汽笛声。${'风吹动水面。' * 16}</p>');
+    final passage = '${'岸边的树叶。' * 18}远处传来一阵汽笛声。${'风吹动水面。' * 16}';
+    writeEpub(file.path, '<h1>原书章节</h1><p>$passage</p>');
     final blob = await app.blobStore.putBytes(await file.readAsBytes(),
         kind: 'book', originalFileName: 'edition.epub');
     app.db.registerBlob(blob);
@@ -97,9 +97,7 @@ void main() {
     final result =
         await tools['search_book']!.invoke({'bookKey': b, 'query': '汽笛声'});
     expect(result['passages'].single['index'], 162);
-    expect(items.last['excerpt'], contains('汽笛声'));
-    expect(items.last['excerpt'], startsWith('…'));
-    expect(items.last['excerpt'], endsWith('…'));
+    expect(items.last['excerpt'], '原书章节\n$passage');
     final db = app.db;
     Future<void> put(Document row) => db.writeTxn(() {
           db.putAiHistoryBundleInTxn(bundle: {

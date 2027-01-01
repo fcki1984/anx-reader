@@ -8,7 +8,7 @@ import { engineNames } from '../reader/pdfOcrEngines';
 it('covers every reviewed capability, including separate read and write permissions', () => {
   const catalog = JSON.parse(readFileSync(resolve('../scripts/fixtures/reading_capabilities.json'), 'utf8'));
   const tools = [...lookupTools, ...otherTools, ...proposalTools].map(([id]) => id);
-  expect(tools.sort()).toEqual(Object.values(catalog.tools).flat().sort());
+  expect(tools.sort()).toEqual([...Object.values(catalog.tools).flat(), ...catalog.webOnlyTools].sort());
   expect(methods.map(([id]) => id).sort()).toEqual(catalog.skills.sort());
   expect([...engineNames].sort()).toEqual(Object.values(catalog.ocr).sort());
 });

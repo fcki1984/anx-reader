@@ -14,6 +14,7 @@ import 'package:shelf/shelf_io.dart' as io;
 import 'package:test/test.dart';
 
 import 'large_epub_fixture.dart';
+import 'mobi_fixture.dart';
 import 'pdf_fixture.dart';
 
 void main() {
@@ -266,11 +267,13 @@ void main() {
     ]) {
       final result =
           await search(needle, scope: 'passages', exact: true, key: 'words');
-      expect(result['hits'], hasLength(1), reason: needle);
-      final hit = result['hits'].single;
-      expect((hit['snippet']['match'] as String).toLowerCase(),
-          needle.toLowerCase());
-      expect(hit['bookKey'], 'words');
+      // Case-insensitive A occurs once inside cartwheel and once in ABC123.
+      expect(result['hits'], hasLength(needle == 'A' ? 2 : 1), reason: needle);
+      for (final hit in result['hits']) {
+        expect((hit['snippet']['match'] as String).toLowerCase(),
+            needle.toLowerCase());
+        expect(hit['bookKey'], 'words');
+      }
     }
     expect((await search('wheel', scope: 'passages', exact: true))['hits'],
         hasLength(1));
@@ -634,7 +637,7 @@ void main() {
     } while (app.fts.getStatus()['indexing'] == true);
     await build;
     expect((await search('小路'))['hits'], isNotEmpty);
-    if (cycles >= 210000) expect(app.fts.getStatus()['limitedBooks'], 1);
+    expect(app.fts.getStatus()['limitedBooks'], 0);
     probes.sort();
     print(jsonEncode({
       'bytes': blob.sizeBytes,
@@ -1108,7 +1111,7 @@ void main() {
     book('epub',
         await store('epub', Uint8List.fromList(ZipEncoder().encode(epub))));
     book('pdf', await store('pdf', pdfFixture()));
-    book('mobi', await store('mobi', _mobi()));
+    book('mobi', await store('mobi', mobiFixture()));
     book(
         'fb2',
         await store(
@@ -1132,8 +1135,8 @@ void main() {
       final hits = app.fts.search(query: term, scope: 'passages');
       expect(hits.first.bookKey, key);
     }
-    expect(app.fts.search(query: '超限尾声'), isEmpty);
-    expect(app.fts.getStatus()['limitedBooks'], 1);
+    expect(app.fts.search(query: '超限尾声').single.bookKey, 'fb2');
+    expect(app.fts.getStatus()['limitedBooks'], 0);
     expect(app.fts.getStatus()['indexedBooks'], 4);
     print(jsonEncode({
       'fb2Passages': counts.first,
@@ -1141,14 +1144,14 @@ void main() {
       'totalMs': clock.elapsedMilliseconds
     }));
   },
-      skip: !_mobitool() || !_poppler()
+      skip: !hasMobiTool() || !_poppler()
           ? 'Requires libmobi-tools and Poppler'
           : false);
 
   test('unprotected MOBI and AZW3 return only original-format previews',
       () async {
-    book('kindle', await store('mobi', _mobi()));
-    book('kf8', await store('azw3', _mobi(kf8: true)));
+    book('kindle', await store('mobi', mobiFixture()));
+    book('kf8', await store('azw3', mobiFixture(kf8: true)));
     await app.fts.reindexLibrary();
     for (final (key, format) in [('kindle', 'mobi'), ('kf8', 'azw3')]) {
       final hit =
@@ -1159,10 +1162,10 @@ void main() {
       expect(hit['format'], format);
       expect(hit['preview'], contains('山巅晨雾雁群归来'));
     }
-  }, skip: !_mobitool() ? 'Requires prlimit and libmobi-tools' : false);
+  }, skip: !hasMobiTool() ? 'Requires prlimit and libmobi-tools' : false);
 
   test('protected flag or invalid MOBI header never indexes text', () async {
-    book('protected', await store('mobi', _mobi(protected: true)));
+    book('protected', await store('mobi', mobiFixture(protected: true)));
     book('invalid', await store('azw3', utf8.encode('山巅晨雾')));
     await app.fts.reindexLibrary();
     expect(app.fts.search(query: '山巅晨雾'), isEmpty);
@@ -1337,62 +1340,3 @@ bool _poppler() {
 
 const _container =
     '<container><rootfiles><rootfile full-path="OPS/main.opf" media-type="application/oebps-package+xml"/></rootfiles></container>';
-
-// Two-record synthetic Palm database with one uncompressed UTF-8 HTML record.
-Uint8List _mobi({bool protected = false, bool kf8 = false}) {
-  final text = utf8.encode(
-      '<html><head><title>测试</title></head><body><h1>第一章</h1><p>山巅晨雾雁群归来。</p></body></html>');
-  const first = 96;
-  final titleOffset = kf8 ? 280 : 248;
-  final second = first + titleOffset + 4;
-  final bytes = Uint8List(second + text.length)
-    ..setAll(0, ascii.encode('Test'))
-    ..setAll(60, ascii.encode('BOOKMOBI'))
-    ..setAll(first + 16, ascii.encode('MOBI'))
-    ..setAll(first + titleOffset, ascii.encode('Test'))
-    ..setAll(second, text);
-  final data = ByteData.sublistView(bytes)
-    ..setUint16(76, 2)
-    ..setUint32(78, first)
-    ..setUint32(86, second)
-    ..setUint32(90, 1)
-    ..setUint16(first, 1)
-    ..setUint32(first + 4, text.length)
-    ..setUint16(first + 8, 1)
-    ..setUint16(first + 10, 4096)
-    ..setUint16(first + 12, protected ? 2 : 0)
-    ..setUint32(first + 20, titleOffset - 16)
-    ..setUint32(first + 24, 2)
-    ..setUint32(first + 28, 65001)
-    ..setUint32(first + 32, 123)
-    ..setUint32(first + 36, kf8 ? 8 : 6)
-    ..setUint32(first + 84, titleOffset)
-    ..setUint32(first + 88, 4);
-  for (final pos in [
-    40,
-    44,
-    48,
-    52,
-    56,
-    60,
-    64,
-    68,
-    72,
-    76,
-    108,
-    112,
-    244,
-    if (kf8) ...[192, 248, 252, 260]
-  ]) {
-    data.setUint32(first + pos, 0xffffffff);
-  }
-  return bytes;
-}
-
-bool _mobitool() {
-  try {
-    return Process.runSync('prlimit', ['--', 'mobitool', '-v']).exitCode == 0;
-  } on ProcessException {
-    return false;
-  }
-}

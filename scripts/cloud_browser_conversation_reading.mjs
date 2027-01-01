@@ -149,7 +149,7 @@ export async function checkConversationReading({ page, origin, book, comic, snap
   await page.setViewportSize({ width: 320, height: 780 });
   await button('会话列表').click();
   await page.getByTestId('ai-new-session-btn').click();
-  await page.waitForURL('**/ai');
+  await page.waitForURL('**/ai?session=');
   await page.locator('.anx-chat-add > summary').click();
   await page.getByTestId('ai-book-select').selectOption('pdf');
   await draft.fill('新对话关联另一册');

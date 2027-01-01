@@ -1,3 +1,4 @@
+import { updateSessionLists } from '../api/sessionCache';
 import { ResolvedSelect } from './ResolvedSelect';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useState } from 'react';
@@ -79,16 +80,7 @@ export function useSessionRole(
       const result = await api.upsertAiSession(session.id, { ...session, roleId: value });
       if (!sameLibrary()) return;
       updated(session, result.seq, result.session);
-      client.setQueriesData<{ sessions: AiSession[] }>(
-        { queryKey: ['aiSessions'] },
-        (data) =>
-          data && {
-            ...data,
-            sessions: data.sessions.map((s) =>
-              s.id === session.id && s.revision === session.revision ? result.session : s,
-            ),
-          },
-      );
+      updateSessionLists(client, session, result.session);
     } catch (error) {
       if (!sameLibrary()) return;
       const stale = error instanceof ApiError && error.status === 409;

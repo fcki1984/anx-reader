@@ -50,11 +50,7 @@ abstract final class PdfTools {
     final file = File(path).absolute.path;
     final info = utf8.decode(await _run('pdfinfo', [file], limit: 256 << 10),
         allowMalformed: true);
-    final match =
-        RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true).firstMatch(info);
-    final pages = int.tryParse(match?[1] ?? '');
-    if (pages == null || pages < 1)
-      throw const FormatException('Invalid PDF page count');
+    final pages = _pageCount(info);
     final bytes = await _run(
         'pdftohtml',
         [
@@ -80,22 +76,78 @@ abstract final class PdfTools {
     return (pages, output.substring(start, end + '</outline>'.length));
   }
 
+  static int _pageCount(String info) {
+    final match =
+        RegExp(r'^Pages:[ \t]+(\d+)[ \t]*$', multiLine: true).firstMatch(info);
+    final pages = int.tryParse(match?[1] ?? '');
+    if (pages == null || pages < 1)
+      throw const FormatException('Invalid PDF page count');
+    return pages;
+  }
+
   static Future<List<String>> text(String path, {int? onlyPage}) async {
     if (onlyPage != null && onlyPage < 1)
       throw const FormatException('Invalid PDF page');
+    return _text(path, onlyPage, onlyPage);
+  }
+
+  static Future<List<String>> _text(String path, int? first, int? last) async {
     // Poppler emits an FF for every physical page, including empty scans.
+    // At its default scale Poppler silently drops the tail of pages with
+    // many tiny glyphs. This changes text coordinates only, never rasterizes.
     final bytes = await _run('pdftotext', [
+      '-r',
+      '600',
       '-enc',
       'UTF-8',
       '-eol',
       'unix',
-      if (onlyPage != null) ...['-f', '$onlyPage', '-l', '$onlyPage'],
+      if (first != null) ...['-f', '$first', '-l', '$last'],
       File(path).absolute.path,
       '-'
     ]);
     final pages = utf8.decode(bytes, allowMalformed: true).split('\f');
     if (pages.isNotEmpty && pages.last.isEmpty) pages.removeLast();
     return pages;
+  }
+
+  /// Keep the normal single process for small documents. When its bounded
+  /// pipe fills, bisect the physical page range until each result fits.
+  static Stream<({int first, int total, List<String> pages})> textBatches(
+      String path) async* {
+    try {
+      final pages = await text(path);
+      yield (first: 1, total: pages.length, pages: pages);
+      return;
+    } on FormatException catch (error) {
+      if (error.message != 'PDF tool output limit exceeded') rethrow;
+    }
+    final file = File(path).absolute.path;
+    final info = utf8.decode(await _run('pdfinfo', [file], limit: 256 << 10),
+        allowMalformed: true);
+    final total = _pageCount(info);
+    Stream<({int first, int total, List<String> pages})> read(
+        int first, int last) async* {
+      try {
+        final pages = await _text(file, first, last);
+        if (pages.length != last - first + 1) {
+          throw const FormatException('Inconsistent PDF page count');
+        }
+        yield (first: first, total: total, pages: pages);
+      } on FormatException catch (error) {
+        if (error.message != 'PDF tool output limit exceeded' || first == last)
+          rethrow;
+        final middle = (first + last) ~/ 2;
+        yield* read(first, middle);
+        yield* read(middle + 1, last);
+      }
+    }
+
+    if (total == 1)
+      throw const FormatException('PDF tool output limit exceeded');
+    final middle = total ~/ 2;
+    yield* read(1, middle);
+    yield* read(middle + 1, total);
   }
 
   static Future<Uint8List> _render(String path, int page, int size,

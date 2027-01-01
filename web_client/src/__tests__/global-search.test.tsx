@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GlobalSearchModal, searchDestination } from '../components/GlobalSearchModal';
 import type { SearchHit } from '../api/types';
@@ -42,7 +42,7 @@ it('uses the exact version, distinguishes page anchors from chapters and refuses
   expect(dest({ locator: 'https://example.test/' })).toBeUndefined();
   expect(dest({ fileSha256: null })).toBeUndefined();
   expect(dest({ format: 'pdf' })).toBeUndefined();
-  expect(uri({ format: 'pdf', locator: 'epubcfi(/6/4)' }).searchParams.get('quote')).toBe('渡口');
+  expect(uri({ format: 'pdf', locator: 'epubcfi(/6/4)' }).searchParams.has('quote')).toBe(false);
   const sel = 'pdf-sel:v1:p=3&s=21&e=34';
   expect(uri({ format: 'pdf', entityType: 'note', locator: sel }).searchParams.get('cfi')).toBe(sel);
 });
@@ -291,4 +291,167 @@ it('keeps exact sources and related passages distinct, including when the model 
     await act(async () => root.unmount());
     client.clear();
   }
+});
+
+it('opens the exact message and span, keeping metadata-only matches scoped to the session', () => {
+  const match = { ...hit, entityType: 'ai_session' as const, entityKey: 's&1', start: 0, end: 5 };
+  expect(searchDestination(match)).toBe('/ai?session=s%261');
+  expect(searchDestination({ ...match, messageId: 'm&', answerId: 'a#' }))
+    .toBe('/ai?session=s%261&message=m%26&answer=a%23&hitStart=0&hitEnd=5');
+});
+
+it('posts unabridged long queries and keeps anchors and continuation offsets in the request body', async () => {
+  const fetch = vi.fn().mockImplementation(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const q = '原句😀'.repeat(1000);
+  await api.searchLibrary({ q, exact: true, offset: 1220, scope: 'passages' });
+  await api.previewSearchEpub({ ...hit, anchor: 'second' }, q, undefined, { beforeOffset: 6 });
+  const [[url, options], [source, preview]] = fetch.mock.calls;
+  expect(url).toBe('/api/search');
+  expect(options.method).toBe('POST');
+  expect(JSON.parse(options.body)).toEqual({ q, exact: true, offset: 1220, scope: 'passages' });
+  expect(source).toBe('/api/search/epub');
+  expect(JSON.parse(preview.body)).toMatchObject({ anchor: 'second', query: q, beforeOffset: 6, match: '渡口' });
+});
+
+it('keeps repeated hits distinct, continues both rankings, retries just the failed page and reads more context', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
+  const q = '渡口'.repeat(150);
+  const status = { totalBooks: 8, indexedBooks: 6, totalPassages: 500, lastIndexedAtMs: 12,
+    unavailableBooks: 1, staleBooks: 1, boundaryGapBooks: 1, unsupportedBooks: 3 };
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: true, selected: 'bge', books: 8, failed: 0, paused: false, running: false,
+    models: [{ key: 'bge', id: 'bge', title: 'BGE', dimensions: 512, modelBytes: 24010842,
+      tokenizerBytes: 439125, source: 'mounted', imported: false, available: true, readyBooks: 2,
+      staleBooks: 1, partialBooks: 1, emptyBooks: 1, limitedBooks: 1, failedBooks: 1, unavailableBooks: 1,
+      total: 4, done: 4, stored: 4 }],
+  });
+  const rows = [0, 2].map((at) => ({ ...hit, preview: '渡口渡口', matchOffset: at, anchor: 'a' + at }));
+  const cfi = 'epubcfi(/6/2!/4/2/1:22)';
+  const context = vi.spyOn(api, 'previewSearchEpub').mockImplementation(async (_hit, _q, _s, o) => ({
+    cfi, before: o?.beforeOffset ? '更早' : '前文', after: o?.afterOffset ? '更晚' : '后文',
+    hasEarlier: !o?.beforeOffset, hasLater: !o?.afterOffset,
+    nextBeforeOffset: o?.beforeOffset ? null : 3, nextAfterOffset: o?.afterOffset ? null : 3,
+  }));
+  let retry = false;
+  const search = vi.spyOn(api, 'searchLibrary').mockImplementation(async ({ offset = 0, semanticModel, scope, q }) => {
+    if (semanticModel && offset && !retry) { retry = true; throw Error('offline'); }
+    const hits = semanticModel ? [{ ...hit, anchor: 'm' + offset, chapter: '相关' + offset, locator: cfi }]
+      : offset ? [{ ...hit, anchor: 'a3', chapter: '精确末页' }] : rows;
+    return { hits, count: hits.length, query: q, total: semanticModel ? 2 : 3, matchedBooks: 2, scope: scope!,
+      hasMore: !offset, nextOffset: offset ? null : hits.length, status };
+  });
+  const client = new QueryClient(), el = document.createElement('div'), root = createRoot(el);
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(30); });
+  const click = async (label: string) => {
+    const button = [...el.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
+    expect(button, label).toBeTruthy();
+    await act(async () => button!.click()); await settle();
+  };
+  try {
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+      <GlobalSearchModal initialQuery={q} open onClose={() => {}} />
+    </QueryClientProvider></MemoryRouter>));
+    await settle(); await click('正文'); await click('语义');
+    expect(el.querySelector('input')?.hasAttribute('maxlength')).toBe(false);
+    expect(search.mock.calls.every(([p]) => p.q === q)).toBe(true);
+    expect(el.textContent).toContain('1 本旧版索引可能漏掉长文或跨段内容');
+    expect(el.textContent).toContain('另有 3 本格式不支持正文索引');
+    expect(el.textContent).toContain('语义可查 2 / 8 本');
+    expect(el.textContent).toContain('1 本语义索引失败');
+    expect(el.textContent).not.toContain('未建语义索引');
+    await act(async () => el.querySelector<HTMLButtonElement>('[data-testid="global-search-hit-1"]')!.click());
+    await settle();
+    expect(context.mock.calls[0][0].anchor).toBe('a2');
+    expect(el.querySelector('blockquote mark')?.previousSibling?.textContent).toBe('渡口');
+    await click('继续向前读'); await click('继续向后读');
+    expect(el.textContent).toContain('更早\n前文');
+    expect(el.textContent).toContain('后文\n更晚');
+    await click('返回结果'); await click('加载更多相关段落');
+    expect(el.textContent).toContain('已保留前面的段落');
+    expect(el.textContent).toContain('相关0');
+    await click('重试加载相关段落');
+    expect(el.textContent).toContain('相关1');
+    await click('下一页');
+    expect(el.textContent).toContain('精确末页');
+    expect(el.textContent).toContain('相关1');
+    expect(search.mock.calls.filter(([p]) => p.semanticModel).map(([p]) => p.offset ?? 0)).toEqual([0, 1, 1]);
+    expect(search.mock.calls.at(-1)?.[0].offset).toBe(2);
+    await click('上一页');
+    expect(el.textContent).not.toContain('精确末页');
+  } finally { await act(async () => root.unmount()); client.clear(); }
+});
+
+it('resolves an indexed AI citation against its own edition and never follows a stale chapter href', async () => {
+  const { CitationPreview } = await import('../components/CitationPreview');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
+  const cfi = 'epubcfi(/6/4!/4/2/1:18)';
+  const citation = { ...hit, index: 1, bookTitle: hit.title, fileSha256: 'hash', excerpt: '渡口明月',
+    anchor: 'first', match: '渡口', matchOffset: 0, format: 'epub' };
+  const lookup = vi.spyOn(api, 'previewSearchEpub').mockResolvedValueOnce({
+    cfi, before: '', after: '', hasEarlier: false, hasLater: false,
+  }).mockRejectedValue(new ApiError(409, 'source_changed', 'changed'));
+  const client = new QueryClient(), el = document.createElement('div'), root = createRoot(el);
+  const move = vi.fn();
+  const render = async (sha: string, anchor: string) => {
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+      <CitationPreview citation={{ ...citation, anchor }} currentBook={citation.bookKey}
+        currentSha={sha} onClose={() => {}} onContinue={move} />
+    </QueryClientProvider></MemoryRouter>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30); });
+  };
+  const read = () => [...el.querySelectorAll('button')].find((item) => item.textContent === '从这里继续读');
+  try {
+    await render('updated', 'first');
+    expect(lookup).not.toHaveBeenCalled();
+    expect(read()).toBeUndefined();
+    await render('hash', 'first');
+    expect(el.querySelector('blockquote mark')?.textContent).toBe('渡口');
+    expect(lookup.mock.calls[0][0]).toMatchObject({ anchor: 'first', entityKey: hit.entityKey });
+    await act(async () => read()!.click());
+    expect(move.mock.calls[0][0].locator).toBe(cfi);
+    await render('hash', 'stale');
+    expect(read()).toBeUndefined();
+    expect(el.textContent).toContain(citation.excerpt);
+    expect(el.textContent).toContain('未能确认原文位置');
+    expect(move).toHaveBeenCalledTimes(1);
+  } finally { await act(async () => root.unmount()); client.clear(); }
+});
+
+it('carries the second match on a PDF page through navigation without putting the quote into the URL', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} });
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', books: 0, failed: 0, paused: false, running: false, models: [],
+  });
+  const hits = [0, 5].map(matchOffset => ({
+    ...hit, anchor: 'same-' + matchOffset, matchOffset, format: 'pdf', locator: 'epubcfi(/6/2)', preview: 'same same',
+    snippet: { pre: matchOffset ? 'same ' : '', match: 'same', post: matchOffset ? '' : ' same' },
+  }));
+  vi.spyOn(api, 'searchLibrary').mockResolvedValue({
+    hits, query: 'same', scope: 'passages', count: 2,
+    status: { totalBooks: 1, indexedBooks: 1, totalPassages: 1, lastIndexedAtMs: 1 },
+  });
+  const client = new QueryClient(), el = document.createElement('div'), root = createRoot(el);
+  let route!: ReturnType<typeof useLocation>;
+  function View() {
+    route = useLocation();
+    return <GlobalSearchModal initialQuery="same" open onClose={() => {}} />;
+  }
+  const action = (id: string) => el.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+  try {
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+      <View />
+    </QueryClientProvider></MemoryRouter>));
+    for (let i = 0; i < 30 && !action('global-search-hit-1'); i++)
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    await act(async () => action('global-search-hit-1')!.click());
+    await act(async () => action('global-search-continue')!.click());
+    expect(route.search).not.toContain('same');
+    expect(route.state.pdfSearchQuote).toEqual({ text: 'same', before: 'same ', after: '' });
+  } finally { await act(async () => root.unmount()); client.clear(); }
 });

@@ -200,6 +200,7 @@ export function BookDetail({
   useEffect(() => {
     if (error) errorMessage.current?.scrollIntoView({ block: 'nearest' });
   }, [error]);
+  const plainText = ['txt', 'md', 'markdown'].includes(book.format.toLowerCase());
   const original = libraryUrl('/api/books/' + encodeURIComponent(book.bookKey) + '/original');
   const dirty =
     title !== book.title ||
@@ -267,7 +268,7 @@ export function BookDetail({
                 }}
               />
             </label>
-            {readable(book) && (
+            {readable(book) && !plainText && (
               <button
                 className="mt-1 min-h-9 w-full text-xs text-[var(--anx-primary)]"
                 onClick={async () => {
@@ -445,7 +446,7 @@ export function BookDetail({
                   bookKey: book.bookKey,
                   expectedSha256: book.fileSha256 || '',
                   fileName,
-                  mimeType: book.convertedFromTxt
+                  mimeType: book.convertedFromTxt || plainText
                     ? 'text/plain'
                     : book.format === 'pdf'
                       ? 'application/pdf'

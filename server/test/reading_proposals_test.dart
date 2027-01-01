@@ -705,6 +705,44 @@ void main() {
         'e');
   });
 
+  test('long duplicate titles and tags remain searchable only as metadata',
+      () async {
+    final title = '${'重复' * 900}最后一字';
+    final tag = '${'相同' * 700}词尾';
+    for (final session in ['one', 'two', 'elsewhere']) {
+      insertChat(session,
+          book: session == 'elsewhere' ? other : key,
+          tags: [tag],
+          extra: {'generatedTitle': title});
+    }
+    final tools = <String, ReaderTool>{};
+    addProposalTools(tools,
+        db: app.db,
+        sessionId: 'one',
+        bookKey: key,
+        grants: {'search_chat_metadata'},
+        proposals: []);
+    final lookup = tools.values.single;
+    final page = await lookup.invoke({'query': '最后一字', 'limit': 1});
+    expect(page['complete'], false);
+    expect(page['totalEntries'], 2);
+    expect(page['items'].single['title'], title);
+    expect(page['items'].single['id'], 'one');
+    final last =
+        await lookup.invoke({'query': '最后一字', 'offset': page['nextOffset']});
+    expect(last['items'].single['id'], 'two');
+    expect(last['hasMore'], false);
+    final matches = await lookup.invoke({'tag': tag, 'query': '词尾'});
+    expect(matches['complete'], true);
+    expect(matches['totalEntries'], 2);
+    expect(jsonEncode(matches), isNot(contains('private')));
+    expect(
+        (await lookup.invoke({'query': 'private reply'}))['totalEntries'], 0);
+    expect(
+        (await lookup.invoke({'query': 'private reasoning'}))['totalEntries'],
+        0);
+  });
+
   test(
       'already applied independent changes need no confirmation and never hide invalid targets',
       () async {

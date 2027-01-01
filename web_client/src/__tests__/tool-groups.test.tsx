@@ -76,7 +76,7 @@ const pairs = [
   ['书架与阅读历史', '查看书架', '整理书架'],
   ['分章规则', '分章规则名称', '编辑分章规则'],
   ['替换规则', '本书替换规则', '编辑本书替换规则'],
-  ['对话管理', '对话标题和标签', '整理对话'],
+  ['对话管理', '对话标题和标签', '对话正文', '整理对话'],
   ['时间与计算器', '当前时间', '计算器'],
   ['角色、技能与记忆', '编辑自定义角色或技能', '管理个人记忆'],
 ];
@@ -90,7 +90,7 @@ it('groups every default exactly once, keeps web opt-in and stores paired choice
   for (const [id, name] of names) {
     expect(select(name).value).toBe('ask');
     expect([...select(name).options].map((o) => o.value)).toEqual(['ask', 'on', 'off']);
-    if (id === 'search_web')
+    if (id === 'search_web' || id === 'search_chat_messages')
       expect([...select(name).options].map((o) => o.textContent)).toEqual(['默认关闭', '默认开启', '禁用']);
   }
   for (const [title, ...fields] of pairs) {
@@ -255,4 +255,34 @@ it('uses one grant per kind for all books and includes discussions without extra
   expect(labeled('阅读技能')).toBeTruthy();
   expect(labeled('书内搜索')).toBeTruthy();
   expect(labeled('搜索笔记')).toBeTruthy();
+});
+
+it('keeps message reads off for title-only grants and independent of the book conversation switch', () => {
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_chat_metadata: true }));
+  act(() => root.render(<Chat format="epub" location />));
+  expect(input('对话标题和标签').checked).toBe(true);
+  expect(input('对话正文').checked).toBe(false);
+  expect(input('对话正文').closest('label')?.textContent).toContain('关联书籍时仅查本书');
+  expect(input('对话正文').closest('label')?.textContent).toContain('给模型');
+  expect(state.options.grants).toEqual(['search_chat_metadata']);
+  act(() => input('对话正文').click());
+  act(() => input('对话标题和标签').click());
+  expect(state.options.grants).toEqual(['search_chat_messages']);
+  expect(JSON.parse(cloudState.getItem(libraryStorageKey('chat-tools-v1.sample'))!))
+    .toMatchObject({ search_chat_metadata: false, search_chat_messages: true });
+  act(() => root.render(<Chat />));
+  expect(state.options.grants).toEqual(['search_chat_messages']);
+  act(() => root.render(<Chat thought />));
+  expect(input('对话正文')).toBeNull();
+});
+
+it('respects the separate library ban on messages even with an older conversation grant', () => {
+  cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ search_chat_messages: false }));
+  cloudState.setItem(libraryStorageKey('chat-tools-v1.sample'), JSON.stringify({
+    search_chat_metadata: true, search_chat_messages: true,
+  }));
+  act(() => root.render(<Chat />));
+  expect(input('对话正文').disabled).toBe(true);
+  expect(input('对话正文').checked).toBe(false);
+  expect(state.options.grants).toEqual(['search_chat_metadata']);
 });

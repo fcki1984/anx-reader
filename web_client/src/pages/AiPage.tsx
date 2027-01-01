@@ -1,3 +1,5 @@
+import { chatParams, jumpToHit, linkedLeaf, type ChatTarget } from '../components/conversationSearch';
+import { pdfSearchTarget } from '../reader/pdfSearch';
 import { sendTurn } from '../api/aiTurns';
 import { operationId } from '../api/readingOutbox';
 import { useChatTurns, useSessionTurns, type ReplyFailure } from '../components/BackgroundReply';
@@ -44,7 +46,7 @@ import { Plus, Sparkles, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, globalChat, rememberAiTab } from '../api/sessionChoice';
-import { editedSelection, selectionPreview } from '../api/selectionSource';
+import { selectionPayload, selectionPreview, sourceCitation, withSelections } from '../api/selectionSource';
 import { originalLocation } from '../api/readingOrigin';
 import { branchSummary, modelContext } from '../api/context';
 import { rememberConversation } from '../reader/readerReturn';
@@ -67,12 +69,6 @@ type ChatNavigation = {
   params: URLSearchParams;
   draftPage?: string;
 };
-
-function linkedLeaf(session: AiSession, message: string) {
-  const leaves = session.leaves?.length ? session.leaves : [session.activeTip ?? session.messages.length - 1];
-  return leaves.slice().reverse().find(index =>
-    visibleMessages(session.messages, index).some(row => row.id === message));
-}
 
 // Old bookmarks still lead directly to the relocated settings.
 export function AiPage() {
@@ -108,9 +104,12 @@ function Conversation() {
     const params = new URLSearchParams(target);
     setIntent({ action, params, draftPage });
     startNavigation(() => setSearchParams(params, {
-      replace: action === 'draft' || action === 'replace', state: draftPage ? { draftPage } : undefined,
+      replace: action === 'draft' || action === 'replace',
+      state: draftPage ? { draftPage } :
+        action === 'replace' && location.state?.fromPassage === true && params.get('session') === routeParams.get('session')
+          ? { fromPassage: true } : undefined,
     }));
-  }, [setSearchParams]);
+  }, [setSearchParams, location.state, routeParams]);
   // The main navigation can revisit /ai without remounting this page.
   // An explicit empty session denotes a new draft, including a book the
   // reader chose for this entry. Neither it nor a deep link changes /ai.
@@ -213,7 +212,8 @@ function Conversation() {
   const selectedBookKey = activeSession?.bookKey ?? draftBook;
   // The accepted question can clear the field before the router commits
   // its new URL. Keystrokes in that gap already belong to the new session.
-  const composer = useChatDraft(awaitingRoute ? openingTurn : activeSessionId, selectedBookKey);
+  const searchSlot = !activeSessionId && !selectedBookKey && !selecting ? location.state?.searchSlot : undefined;
+  const composer = useChatDraft(awaitingRoute ? openingTurn : activeSessionId, selectedBookKey, undefined, searchSlot);
   const { draft, setDraft, clearSubmitted } = composer;
   const permissions = useToolPermissions(activeSessionId, {
     book: !!selectedBookKey,
@@ -419,10 +419,13 @@ function Conversation() {
     changeEntry({ session: '' }, 'select');
   };
 
-  const selectSession = (s: AiSession) => {
+  const selectSession = (s: AiSession, target?: ChatTarget) => {
     setShowSessions(false);
     if (globalChat(s)) rememberAiTab(s.id);
-    if (s.id === activeSessionId && !restoring) return;
+    if (s.id === activeSessionId && !restoring) {
+      if (target) changeEntry(chatParams(s, target), 'select');
+      return;
+    }
     setOptions({});
     abortRef.current?.abort();
     abortRef.current = null;
@@ -430,7 +433,7 @@ function Conversation() {
     setStreamText('');
     setStreamCitations([]);
     setErrorMsg(null);
-    changeEntry({ session: s.id }, 'select');
+    changeEntry(chatParams(s, target), 'select');
   };
 
   const refresh = async (id: string) => {
@@ -492,11 +495,17 @@ function Conversation() {
       }
       setNotice('此会话中找不到原消息。');
     } else {
-      scroll.jump(sourceId);
+      jumpToHit(scroll, displayedMessages, {
+        messageId: sourceId,
+        start: Number(searchParams.get('hitStart')),
+        end: Number(searchParams.get('hitEnd')),
+      });
     }
     handled.current = searchParams;
     const next = new URLSearchParams(searchParams);
     next.delete('message');
+    next.delete('hitStart');
+    next.delete('hitEnd');
     const savedTip = activeSession.activeTip ?? activeSession.messages.length - 1;
     if (onTarget && tip !== undefined && tip !== savedTip && activeSession.messages[tip]?.id)
       next.set('answer', activeSession.messages[tip].id);
@@ -537,7 +546,10 @@ function Conversation() {
   const parts = useConversationParts(
     composer.slot, selectedBookKey, edition, reset, activeSession?.messages ?? [], tip, sessionTurns.turns,
   );
-  const quote = parts.value.quote;
+  const [quote] = parts.quotes;
+  React.useLayoutEffect(() => {
+    if (searchSlot) setOptions({});
+  }, [searchSlot]);
   const refs = useChatReferences(activeSessionId, selectedBookKey, displayedMessages, parts, tip, reset);
   const attachment = useChatImage(refs.scope, parts);
   const pdf = usePdfOriginal(parts.draftScope, {
@@ -641,9 +653,6 @@ function Conversation() {
     // The global page has no open chapter. Preserve only coordinates that
     // belong to this selection or to the original question's exact edition.
     const origin = resend ? originalLocation(resend.source, selectedBookKey, edition) : undefined;
-    const edited = resend && !retry
-      ? editedSelection(resend.source.selection, content, selectedBookKey, edition)
-      : undefined;
     const sid = activeSession?.id || `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nowMs = Date.now();
     if (attachment.reading) return;
@@ -657,7 +666,7 @@ function Conversation() {
           : {}),
       id: `m_${nowMs}_u`,
       role: 'user',
-      content: resend ? content : refs.attach(quote ? '「' + quote.text + '」\n' + content : content),
+      content: resend ? content : refs.attach(withSelections(parts.quotes, content)),
       timestampMs: nowMs,
     };
     const priorMessages = activeSession?.messages ?? [];
@@ -734,14 +743,13 @@ function Conversation() {
           ...assistance.startTurn(),
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
           fileSha256: edition || undefined,
+          fromSearch: resend ? origin?.fromSearch : (!!selectedBookKey && parts.quotes.some(q => q.fromSearch)) || undefined,
           currentCfi: resend ? origin?.currentCfi : quote?.currentCfi,
           chapterHref: resend ? origin?.chapterHref : quote?.href,
-          chapterTitle: resend ? origin?.chapterTitle : quote?.chapter,
+          chapterTitle: resend ? origin?.chapterTitle : quote?.source ? undefined : quote?.chapter,
           revision: activeSession?.revision,
           messages: modelContext(requested, checkpoint ?? branchSummary(activeSession, requested)),
-          selectedText: resend ? edited?.text : quote?.text,
-          selectedCfi: resend ? edited?.locator : quote?.cfi,
-          selectedChapter: resend ? edited?.chapter : quote?.chapter,
+          ...selectionPayload(parts.quotes, selectedBookKey, edition, resend),
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
           pdfImagePage: resend || attachment.image ? undefined : pdf?.page,
@@ -879,8 +887,14 @@ function Conversation() {
   const jumpToCitation = (c: AiCitation) => {
     if (!c.bookKey) return;
     const query = new URLSearchParams({ cfi: c.locator });
-    if (preview?.sha && preview.citation.bookKey === c.bookKey) query.set('sha', preview.sha);
-    navigate(`/read/${encodeURIComponent(c.bookKey)}?${query}`);
+    const sha = c.fileSha256 || (preview?.citation.bookKey === c.bookKey && preview.sha);
+    if (sha) query.set('sha', sha);
+    const pdfSearchQuote = c.format === 'pdf' && c.entityKey
+      ? pdfSearchTarget({ preview: c.excerpt, matchOffset: c.matchOffset,
+          snippet: { pre: '', match: c.match ?? '', post: '' } })
+      : undefined;
+    navigate(`/read/${encodeURIComponent(c.bookKey)}?${query}`,
+      pdfSearchQuote ? { state: { pdfSearchQuote } } : undefined);
   };
 
   return (
@@ -1066,6 +1080,11 @@ function Conversation() {
             )}
           </small>
         )}
+        {location.state?.fromPassage === true && (
+          <button type="button" className="mx-3 min-h-9 self-start text-sm underline" onClick={() => navigate(-1)}>
+            返回原文
+          </button>
+        )}
         <RecalledTurns jump={scroll.jump} sessionId={activeSessionId} messages={displayedMessages} />
         {notice && (
           <small className="block px-4 py-1" role="status">
@@ -1240,9 +1259,15 @@ function Conversation() {
                 : '输入你的阅读问题…',
             }}
             permissions={permissions}
-            quote={quote?.text}
-            quoteSource={quote?.chapter}
-            removeQuote={() => parts.update({ quote: undefined })}
+            quotes={parts.quotes}
+            removeQuote={parts.removeQuote}
+            previewSource={({ source }, index) => {
+              if (source) setPreview({ citation: sourceCitation(source, index + 1), sha: source.fileSha256 });
+            }}
+            jumpToQuote={openBook && edition ? (locator) => {
+              const query = new URLSearchParams({ cfi: locator, sha: edition });
+              navigate(`/read/${encodeURIComponent(selectedBookKey)}?${query}`);
+            } : undefined}
             refs={refs}
             referencesDisabled={
               unavailable || turnBusy || compressing || staleBranch || !!activeSession?.readOnly

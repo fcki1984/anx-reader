@@ -108,8 +108,7 @@ class EditionRoutes {
     final ext = name.toLowerCase().endsWith('.fb2.zip')
         ? '.fb2.zip'
         : p.extension(name).toLowerCase();
-    if (!const {'.epub', '.pdf', '.mobi', '.azw3', '.fb2', '.fb2.zip', '.txt'}
-        .contains(ext)) {
+    if (!BookImporter.supported(name) || ext == '.cbz') {
       return jsonError(400, 'invalid_edition', 'Unsupported edition.');
     }
     final limit = ext == '.txt' ? maxTextUploadBytes : maxUploadBytes;
@@ -143,8 +142,8 @@ class EditionRoutes {
       final repair = same &&
           old.fileSha256 == null &&
           key == 'md5:${digest.md5}' &&
-          old.format ==
-              (ext == '.txt' ? 'epub' : CloudDatabase.inferFormat(name));
+          (old.format == CloudDatabase.inferFormat(name) ||
+              (ext == '.txt' && old.format == 'epub'));
       if (same || duplicate != null) {
         staged = repair && staging != null;
         return jsonOk({

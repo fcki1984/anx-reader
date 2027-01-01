@@ -120,6 +120,7 @@ try {
           },
         },
       });
+    if (path === '/api/ai/passage-discussions') return route.fulfill({ json: { questions: [] } });
     if (path === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
     if (path === '/api/ai/sessions')
       return route.fulfill({

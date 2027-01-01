@@ -142,7 +142,7 @@ function DailyIndex({ modelAvailable }: { modelAvailable: boolean }) {
             {value.mode !== 'keywords' && (
               <p className="text-xs">
                 {modelAvailable
-                  ? '使用执行时选中的云库嵌入模型。PDF 会先更新与关键词检索共用的正文。'
+                  ? '使用执行时选中的云库嵌入模型。EPUB 以外的书会先更新与关键词检索共用的正文。'
                   : '尚未启用可用的嵌入模型，语义索引将跳过。可在下方选择模型。'}
               </p>
             )}

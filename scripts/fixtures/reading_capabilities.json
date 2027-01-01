@@ -24,6 +24,7 @@
     "load_reading_skill": ["load_reading_skill"],
     "render_visualization": ["render_visualization"]
   },
+  "webOnlyTools": ["search_chat_messages"],
   "skills": [
     "inspection", "structure", "terms", "argument",
     "comprehension", "critique", "literary", "syntopical"

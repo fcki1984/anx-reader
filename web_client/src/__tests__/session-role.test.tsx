@@ -108,8 +108,18 @@ it('does not create empty chats and saves only an existing version with its orig
   await choose('critical');
   expect(state.id).toBe('critical');
   expect(save).not.toHaveBeenCalled();
+  const discussionKey = ['aiSessions', 'passageDiscussions', 'book', 'sha', undefined];
+  const bookKey = ['aiSessions', 'book', 'book'];
+  const projected = { questions: [{ messageId: 'u' }] };
+  client.setQueryData(discussionKey, projected);
+  client.setQueryData(bookKey, { sessions: [session] });
+  client.setQueryData(['aiSessions'], { sessions: [{ ...session, revision: 12 }] });
   await show(<Role active={session} />);
   await choose('scholar');
+  expect(state.issue).toBeFalsy();
+  expect(client.getQueryData(discussionKey)).toEqual(projected);
+  expect(client.getQueryData(bookKey)).toMatchObject({ sessions: [{ revision: 11, roleId: 'scholar' }] });
+  expect(client.getQueryData(['aiSessions'])).toMatchObject({ sessions: [{ revision: 12, roleId: 'custom' }] });
   expect(save).toHaveBeenCalledExactlyOnceWith('one', { ...session, roleId: 'scholar' });
   expect(updated).toHaveBeenCalledExactlyOnceWith(session, 11, {
     ...session,

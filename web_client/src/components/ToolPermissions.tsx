@@ -22,6 +22,8 @@ export const lookupTools: Grant[] = [
   ['tags_list', '标签列表', undefined, '列出标签字典。'],
   ['books_tags_list', '书籍的标签', undefined, '按书籍标识查询已分配的标签。'],
   ['search_chat_metadata', '对话标题和标签', undefined, '只查会话信息，不读取消息正文。'],
+  ['search_chat_messages', '对话正文', undefined,
+    '可浏览和检索归档对话、历史分支和各版回答。命中的可见提问和回答正文会发给模型。关联书籍时仅查本书对话。'],
   ['current_reading_metadata', '本书信息和进度', 'book'],
   ['current_book_toc', '本书可读章节', 'book', '提供目录，不包含正文。'],
   [
@@ -71,7 +73,7 @@ const groups: [title: string, ids: string[], foldDefaults?: boolean][] = [
   ['查询与调整标签', ['tags_list', 'books_tags_list', 'apply_book_tags']],
   ['分章规则', ['list_chapter_rules', 'chapter_rule']],
   ['替换规则', ['list_cleanup_rules', 'cleanup_rule']],
-  ['对话管理', ['search_chat_metadata', 'manage_chats']],
+  ['对话管理', ['search_chat_metadata', 'search_chat_messages', 'manage_chats']],
   ['角色、技能与记忆', ['companion_catalog', 'personal_memory']],
   ['时间与计算器', ['current_time', 'calculator'], true],
 ];
@@ -357,7 +359,7 @@ export function ToolDefaults({ skills = false }: { skills?: boolean } = {}) {
             save(next);
           }}
         >
-          <option value="ask">{id === 'search_web' ? '默认关闭' : '按对话选择'}</option>
+          <option value="ask">{id === 'search_web' || id === 'search_chat_messages' ? '默认关闭' : '按对话选择'}</option>
           <option value="on">默认开启</option>
           <option value="off">禁用</option>
         </select>

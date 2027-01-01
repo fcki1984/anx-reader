@@ -96,6 +96,7 @@ it.each(['new', 'repair', 'same', 'duplicate'])(
         ),
       );
       const input = target.querySelector<HTMLInputElement>('input[type=file]')!;
+      expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.txt', '.md', '.markdown']));
       Object.defineProperty(input, 'files', { value: [file] });
       await act(async () => {
         input.dispatchEvent(new Event('change', { bubbles: true }));

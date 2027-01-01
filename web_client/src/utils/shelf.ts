@@ -18,7 +18,7 @@ export function readable(book: CloudBook) {
   return (
     book.hasFile &&
     !book.isDeleted &&
-    ['epub', 'pdf', 'cbz', 'fb2', 'mobi', 'azw3'].includes(book.format.toLowerCase())
+    ['epub', 'pdf', 'cbz', 'fb2', 'fb2.zip', 'mobi', 'azw3', 'txt', 'md', 'markdown'].includes(book.format.toLowerCase())
   );
 }
 
@@ -157,7 +157,7 @@ export function pageLabel(book: CloudBook) {
 }
 
 export const shelfAccept = {
-  book: '.epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt',
+  book: '.epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt,.md,.markdown',
   comic: '.cbz',
 } as const;
 

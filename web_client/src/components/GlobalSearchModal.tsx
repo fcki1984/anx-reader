@@ -1,3 +1,8 @@
+import { indexedPassage, useSearchPassages } from './SearchPassages';
+import { newSearchDraft } from '../api/useChatDraft';
+import { pdfSearchTarget } from '../reader/pdfSearch';
+import { highlightedExcerpt, isTextEdition, useSearchSource } from './SearchSource';
+import { MoreSemanticResults, resultId, searchPageSize as PAGE_SIZE, useSemanticResults } from './SemanticResults';
 import { useSemanticIndex } from './SemanticIndex';
 import { keywordGap, SearchCoverage, useSemanticGap } from './SearchCoverage';
 import { useEffect, useRef, useState } from 'react';
@@ -21,29 +26,36 @@ const BADGES = {
   note: [StickyNote, '笔记'],
   ai_session: [Sparkles, 'AI 对话'],
 } as const;
-const PAGE_SIZE = 20;
 
-export function searchDestination(hit: SearchHit) {
-  if (hit.entityType === 'ai_session') return '/ai?session=' + encodeURIComponent(hit.entityKey);
+export function searchDestination(hit: SearchHit, verifiedCfi?: string) {
+  if (hit.entityType === 'ai_session') {
+    const params = new URLSearchParams({ session: hit.entityKey });
+    if (hit.messageId) params.set('message', hit.messageId);
+    if (hit.answerId) params.set('answer', hit.answerId);
+    if (hit.messageId && hit.start != null && hit.end != null) {
+      params.set('hitStart', String(hit.start));
+      params.set('hitEnd', String(hit.end));
+    }
+    return '/ai?' + params;
+  }
   const format = hit.format?.toLowerCase();
   if (
     !hit.bookKey ||
     !hit.fileSha256 ||
     !format ||
-    !['pdf', 'epub', 'cbz', 'mobi', 'azw3', 'fb2'].includes(format)
+    (!['pdf', 'epub', 'cbz'].includes(format) && !isTextEdition(format))
   )
     return;
   const params = new URLSearchParams({ sha: hit.fileSha256 });
   if (hit.entityType !== 'book') {
-    const cfi = hit.locator.trim();
+    const cfi = (verifiedCfi ?? hit.locator).trim();
     if (!cfi) return;
     if (format === 'pdf') {
       if (!extractPdfPageNumber(cfi)) return;
-      if (hit.entityType === 'passage' && hit.snippet.match) params.set('quote', hit.snippet.match);
     } else if (format === 'cbz') {
       if (!parseComicProgress(cfi).total) return;
     } else if (format !== 'epub') {
-      if (hit.entityType !== 'note' || !/^epubcfi\(\/6\/\d+[^\r\n]*\)$/.test(cfi)) return;
+      if ((!verifiedCfi && hit.entityType !== 'note') || !/^epubcfi\(\/6\/\d+[^\r\n]*\)$/.test(cfi)) return;
     } else if (
       /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(cfi) ||
       (hit.entityType === 'note' && !cfi.startsWith('epubcfi('))
@@ -52,21 +64,6 @@ export function searchDestination(hit: SearchHit) {
     params.set('cfi', cfi);
   }
   return '/read/' + encodeURIComponent(hit.bookKey) + '?' + params;
-}
-
-function highlight(hit: SearchHit) {
-  const text = hit.preview || Object.values(hit.snippet).join('');
-  const word = hit.snippet.match;
-  const i = word ? text.indexOf(word) : -1;
-  return i < 0 ? (
-    text
-  ) : (
-    <>
-      {text.slice(0, i)}
-      <mark className="rounded bg-amber-300 px-0.5 text-black">{word}</mark>
-      {text.slice(i + word.length)}
-    </>
-  );
 }
 
 export function useSearchShortcut(open?: () => void) {
@@ -102,11 +99,12 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
   const byMeaning = scope === 'semantic';
   const exact = byMeaning || scope === 'passages';
   const unavailable = byMeaning && (!encoder || encoder !== semantic.ready?.key);
-  const [page, setPage] = useState(0);
+  const [offsets, setOffsets] = useState([0]);
+  const page = offsets.length - 1;
+  const offset = offsets[page];
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState<SearchHit>();
-  const tooLong = query.trim().length > 256;
-  const ready = !tooLong && query.trim() === term && !!term;
+  const ready = query.trim() === term && !!term;
   const submit = () => {
     if (byMeaning) setEncoder(semantic.model?.key ?? '');
     setTerm(query.trim());
@@ -114,7 +112,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
   const reset = () => {
     setExpanded(false);
     setPreview(undefined);
-    setPage(0);
+    setOffsets([0]);
   };
 
   useEffect(() => {
@@ -142,14 +140,14 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
     return () => clearTimeout(id);
   }, [query, byMeaning]);
   const search = useQuery({
-    queryKey: ['globalSearch', term, exact ? 'passages' : scope, page],
+    queryKey: ['globalSearch', term, exact ? 'passages' : scope, offset],
     queryFn: ({ signal }) =>
       api.searchLibrary(
         {
           q: term,
           scope: byMeaning ? 'passages' : scope,
           exact: exact || undefined,
-          offset: page * PAGE_SIZE,
+          offset,
           limit: PAGE_SIZE,
         },
         signal,
@@ -162,71 +160,56 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
   });
   // Keep the inexpensive literal search independent of the model. A failed
   // or incomplete semantic index must not hide direct matches or their CFIs.
-  const related = useQuery({
-    queryKey: ['globalSearch', 'related', term, encoder],
-    queryFn: ({ signal }) =>
-      api.searchLibrary({ q: term, scope: 'passages', semanticModel: encoder, limit: 20 }, signal),
-    enabled: byMeaning && ready && !unavailable && !page,
-    gcTime: 0,
-    networkMode: 'always',
-    retry: false,
-  });
+  const related = useSemanticResults(term, encoder, byMeaning && ready && !unavailable);
   const status = ready ? search.data?.status : undefined;
   // Deployments predating the exact flag may return scattered words.
   // Never present such results as literal matches.
   const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
   const needle = normalize(term);
   const direct = ready && !search.isError
-    ? (search.data?.hits ?? []).filter((hit) => !exact ||
+    ? (search.data?.hits ?? []).filter((hit) => !exact || !!hit.anchor ||
         normalize(hit.preview || Object.values(hit.snippet).join('')).includes(needle))
     : [];
-  const similar = byMeaning && !page && ready && !unavailable && !related.isError
-    ? (related.data?.hits ?? []).filter((hit) => {
-        const body = hit.preview?.replace(/\s+/g, ' ').trim();
-        return !body || !direct.some((exact) =>
-          hit.bookKey === exact.bookKey && hit.fileSha256 === exact.fileSha256 &&
-          (hit.format?.toLowerCase() !== 'pdf' || hit.locator === exact.locator) &&
-          exact.preview?.replace(/\s+/g, ' ').includes(body));
-      })
-    : [];
+  const similar = related.hits.filter((hit) => {
+    // Older indexes did not return anchors. Compare text only for those
+    // responses so repeated paragraphs with distinct positions stay visible.
+    if (hit.anchor) return !direct.some((exact) => resultId(exact) === resultId(hit));
+    const body = hit.preview?.replace(/\s+/g, ' ').trim();
+    return !body || !direct.some((exact) =>
+      hit.bookKey === exact.bookKey && hit.fileSha256 === exact.fileSha256 &&
+      (hit.format?.toLowerCase() !== 'pdf' || hit.locator === exact.locator) &&
+      exact.preview?.replace(/\s+/g, ' ').includes(body));
+  });
   const fold = direct.length > 2 && similar.length > 0;
   const originals = fold && !expanded ? direct.slice(0, 2) : direct;
   const hits = [...originals, ...similar];
-  const active = [...direct, ...similar].find(
-    (h) =>
-      h.entityType === preview?.entityType &&
-      h.entityKey === preview.entityKey &&
-      h.fileSha256 === preview.fileSha256 &&
-      h.locator === preview.locator &&
-      h.preview === preview.preview,
+  const active = preview && [...direct, ...similar].find(
+    (h) => resultId(h) === resultId(preview) && h.locator === preview.locator && h.preview === preview.preview,
   );
-  const epub = active?.entityType === 'passage' && direct.includes(active) && active.format?.toLowerCase() === 'epub';
-  const context = useQuery({
-    queryKey: ['globalSearch', 'epub', active?.bookKey, active?.fileSha256, active?.entityKey, term],
-    queryFn: ({ signal }) => api.previewSearchEpub(active!, term, signal),
-    enabled: epub,
-    gcTime: 0,
-    retry: false,
-    networkMode: 'always',
-  });
-  const link =
-    active &&
-    (epub
-      ? context.data?.cfi && !context.isError && searchDestination({ ...active, locator: context.data.cfi })
-      : searchDestination(active));
+  const source = useSearchSource(active, term, !!active && direct.includes(active));
+  const link = active && (active.entityType !== 'passage' || source.locator)
+    && searchDestination(active, source.locator ?? undefined);
   const gap = useSemanticGap(semantic, encoder, related.error);
+  const keywordCoverage = (scope === 'all' || exact) && keywordGap(status);
   const coverage = [
-    (scope === 'all' || exact) && keywordGap(status),
-    byMeaning && !page && ready && gap,
+    keywordCoverage,
+    byMeaning && ready && gap,
   ].filter(Boolean).join('，');
   const leaveSearch = () => {
     const shelfPage = rememberShelf?.();
     onClose();
     return shelfPage;
   };
-  const changePage = (offset: number) => {
+  const selection = useSearchPassages((quotes) => {
+    const searchSlot = newSearchDraft(quotes);
+    if (!searchSlot) throw Error();
+    const shelfPage = leaveSearch();
+    navigate('/ai?session=', { state: { searchSlot, shelfPage } });
+  });
+  const changePage = (direction: number) => {
     setExpanded(false);
-    setPage((p) => p + offset);
+    const next = search.data?.nextOffset ?? offset + (search.data?.count || PAGE_SIZE);
+    setOffsets(direction > 0 ? [...offsets, next] : offsets.slice(0, -1));
     setPreview(undefined);
   };
   return (
@@ -256,7 +239,6 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
             ref={input}
             value={query}
             data-testid="global-search-input"
-            maxLength={256}
             className="min-w-0 flex-1 rounded-lg bg-[var(--anx-surface)] px-2 py-2 text-base"
             aria-label="全库关键词"
             placeholder={byMeaning ? '用自己的话查找正文…' : '搜书名、作者、正文、笔记或对话'}
@@ -276,7 +258,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
             <button
               type="button"
               className="shrink-0 px-1 py-2 text-sm"
-              disabled={!query.trim() || tooLong}
+              disabled={!query.trim()}
               onClick={submit}
             >
               搜索
@@ -354,9 +336,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
           hidden={!!preview}
           className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 text-sm [overflow-wrap:anywhere]"
         >
-          {tooLong ? (
-            <p role="alert" className="p-3">全库搜索请缩短至 256 个字符以内。</p>
-          ) : byMeaning && !ready ? (
+          {byMeaning && !ready ? (
             <p className="p-3">输入问题，按回车或点击搜索。</p>
           ) : !query.trim() ? (
             <p className="p-6 text-center opacity-75">输入关键词，在全库查找。</p>
@@ -377,7 +357,15 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
             </div>
           ) : (
             <>
+              {status && (scope === 'all' || exact) && !keywordCoverage &&
+                <p className="text-xs opacity-80">关键词可查 {status.indexedBooks} / {status.totalBooks} 本</p>}
+              {byMeaning && semantic.ready && !gap &&
+                <p className="text-xs opacity-80">语义可查 {semantic.ready.readyBooks} / {semantic.status?.books} 本</p>}
               <SearchCoverage reason={coverage} leave={leaveSearch} />
+              {search.data?.total != null && <p className="text-xs opacity-80">
+                {exact ? '精确匹配' : '命中'} {search.data.total} 处
+                {search.data.matchedBooks != null && `，分布在 ${search.data.matchedBooks} 本书中`}
+              </p>}
               {exact && <h3 className="py-2 font-semibold">精确匹配</h3>}
               {search.isError && (
                 <p role="alert">无法查找精确匹配。
@@ -395,7 +383,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
               {hits.map((h, i) => {
                 const [Icon, label] = BADGES[h.entityType];
                 return (
-                  <div key={(i < originals.length ? 'direct:' : 'related:') + h.entityType + h.entityKey}>
+                  <div key={(i < originals.length ? 'direct:' : 'related:') + resultId(h)}>
                     {byMeaning && i === originals.length && (
                       <>
                         {fold && (
@@ -407,11 +395,13 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                         <h3 className="py-2 font-semibold">相关段落</h3>
                       </>
                     )}
+                    <div className="flex min-w-0 items-stretch">
+                    {selection.checkbox(indexedPassage(h))}
                     <button
                       type="button"
                       data-testid={'global-search-hit-' + i}
                       onClick={() => setPreview(h)}
-                      className="mb-2 block w-full rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-3 text-left"
+                      className="mb-2 block min-w-0 flex-1 rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-3 text-left"
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         {h.entityType === 'book' && h.coverSha256 && (
@@ -429,7 +419,10 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                           {label}
                         </span>
                         <strong className="truncate">{h.title || '未命名'}</strong>
-                        <span className="ml-auto max-w-[42%] truncate text-xs opacity-70">{h.chapter}</span>
+                        <span className="ml-auto max-w-[42%] truncate text-xs opacity-70">{h.chapter}
+                          {h.turn != null && ` · 第 ${h.turn} 轮`}
+                          {h.version != null && ` · ${h.role === 'user' ? '提问' : '回答'} ${h.version}`}
+                        </span>
                       </span>
                       <span className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed">
                         {h.snippet.pre}
@@ -439,10 +432,11 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                         {h.snippet.post}
                       </span>
                     </button>
+                    </div>
                   </div>
                 );
               })}
-              {byMeaning && !page && !unavailable && !similar.length && (
+              {byMeaning && !unavailable && !similar.length && (
                 <div className="py-2">
                   <h3 className="py-2 font-semibold">相关段落</h3>
                   {related.isError ? (
@@ -452,6 +446,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                   ) : related.isLoading ? '正在查找相关段落…' : '没有更多相关段落。'}
                 </div>
               )}
+              {byMeaning && !unavailable && <MoreSemanticResults results={related} />}
               {(page > 0 || search.data?.hasMore) && (
                 <footer className="flex items-center justify-center gap-4">
                   <button disabled={!page} className="p-2 disabled:opacity-40" onClick={() => changePage(-1)}>
@@ -470,6 +465,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
             </>
           )}
         </div>
+        {!preview && selection.bar}
         {preview && (
           <article
             data-testid="global-search-preview"
@@ -482,35 +478,14 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                   <p className="mt-1 text-xs opacity-75">
                     {active.chapter} {active.format?.toUpperCase()} {active.fileSha256?.slice(0, 8)}
                   </p>
-                  {epub && context.data?.before && (
-                    <details className="my-2 text-sm">
-                      <summary className="cursor-pointer">查看上文</summary>
-                      <p className="whitespace-pre-wrap">
-                        {context.data.hasEarlier ? '…' : ''}
-                        {context.data.before}
-                      </p>
-                    </details>
-                  )}
+                  {source.before}
                   <blockquote className="mt-3 select-text whitespace-pre-wrap leading-relaxed">
-                    {highlight(active)}
+                    {highlightedExcerpt(active.preview || Object.values(active.snippet).join(''),
+                      active.snippet.match, active.matchOffset)}
                   </blockquote>
-                  {epub && context.data?.after && (
-                    <details className="my-2 text-sm">
-                      <summary className="cursor-pointer">查看下文</summary>
-                      <p className="whitespace-pre-wrap">
-                        {context.data.after}
-                        {context.data.hasLater ? '…' : ''}
-                      </p>
-                    </details>
-                  )}
-                  {!link && (
-                    <p role="status" className="mt-3 text-xs">
-                      {epub && context.isLoading
-                        ? '正在核对原文位置…'
-                        : epub
-                          ? '未能确认原文位置，保留当前阅读进度。'
-                          : '缺少可打开的原件或有效位置，当前只能预览。'}
-                    </p>
+                  {source.after}
+                  {!link && !source.after && (
+                    <p role="status" className="mt-3 text-xs">缺少可打开的原件或有效位置，当前只能预览。</p>
                   )}
                 </>
               ) : (
@@ -529,10 +504,9 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                   className="rounded-full bg-[var(--anx-primary)] px-4 py-2 text-[var(--anx-on-primary)]"
                   onClick={() => {
                     const shelfPage = leaveSearch();
-                    // Related text comes from the book, so pass it only in
-                    // navigation state, without adding it to a request URL.
-                    const quote = active.format?.toLowerCase() === 'pdf' && similar.includes(active)
-                      ? active.preview?.trim().split(/\n/)[0]?.slice(0, 100) : undefined;
+                    // Keep original text out of URLs, including long quotations.
+                    const quote = active.format?.toLowerCase() === 'pdf' && active.entityType === 'passage'
+                      ? pdfSearchTarget(active) : undefined;
                     navigate(link, {
                       state: { ...(shelfPage && { shelfPage }), ...(quote && { pdfSearchQuote: quote }) },
                     });

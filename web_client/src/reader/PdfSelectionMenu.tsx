@@ -1,3 +1,4 @@
+import { PassageDiscussions } from './PassageDiscussions';
 import { useImperativeHandle, useState, type Ref } from 'react';
 import {
   BookOpen,
@@ -33,11 +34,13 @@ export interface PdfTextSelectionPopup {
   y: number;
   bottom?: number;
   contextText?: string;
+  nativePage?: string;
 }
 
 type Mode = 'main' | 'extra' | 'color' | 'search' | 'translate' | 'explain';
 interface Props {
   bookKey: string;
+  fileSha256?: string | null;
   selection: PdfTextSelectionPopup;
   marks: ReturnType<typeof useReadingMarks>;
   labels?: boolean;
@@ -73,6 +76,7 @@ export function pdfMenuPosition(
 
 export function PdfSelectionMenu({
   bookKey,
+  fileSha256,
   selection,
   labels = true,
   marks,
@@ -198,6 +202,8 @@ export function PdfSelectionMenu({
             </div>
           )}
         </div>
+        <PassageDiscussions bookKey={bookKey} fileSha256={fileSha256}
+          passages={[{ locator: selection.cfi, text: selection.text, nativePage: selection.nativePage }]} />
       </fieldset>
     </div>
   );

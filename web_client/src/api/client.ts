@@ -253,7 +253,7 @@ function sessionWriteBody(session: Partial<AiSession>) {
     ...session,
     contextSummaries: undefined,
     messages: session.messages?.map(
-      ({ toolSteps: _steps, selection: _selection, legacySelectionText: _legacy, readingOrigin: _origin, ...message }) => message,
+      ({ toolSteps: _steps, selection: _selection, selections: _selections, legacySelectionText: _legacy, readingOrigin: _origin, ...message }) => message,
     ),
   };
 }
@@ -629,32 +629,34 @@ export const api = {
   searchLibrary: (
     params: { q: string; scope?: string; bookKey?: string; limit?: number; offset?: number; semanticModel?: string; exact?: boolean },
     signal?: AbortSignal,
-  ) => {
-    const sp = new URLSearchParams();
-    sp.set('q', params.q);
-    if (params.offset) sp.set('offset', String(params.offset));
-    if (params.scope) sp.set('scope', params.scope);
-    if (params.semanticModel) sp.set('semanticModel', params.semanticModel);
-    if (params.exact) sp.set('exact', '1');
-    if (params.bookKey) sp.set('bookKey', params.bookKey);
-    if (params.limit) sp.set('limit', String(params.limit));
-    return requestJson<{
+  ) =>
+    requestJson<{
       query: string;
       scope: string;
       count: number;
+      total?: number;
+      matchedBooks?: number;
+      nextOffset?: number | null;
       hasMore?: boolean;
       hits: SearchHit[];
       status: SearchIndexStatus;
-    }>(`/api/search?${sp.toString()}`, { signal });
-  },
+    }>('/api/search', { method: 'POST', signal, body: JSON.stringify(params) }),
 
-  previewSearchEpub: (hit: SearchHit, query: string, signal?: AbortSignal) =>
+  previewSearchEpub: (
+    hit: SearchHit, query: string, signal?: AbortSignal,
+    offsets?: { beforeOffset?: number; afterOffset?: number },
+  ) =>
     requestJson<{
       cfi: string | null;
       before: string;
       after: string;
       hasEarlier: boolean;
       hasLater: boolean;
+      nextBeforeOffset?: number | null;
+      nextAfterOffset?: number | null;
+      quote?: string;
+      occurrence?: number;
+      totalOccurrences?: number;
     }>('/api/search/epub', {
       method: 'POST',
       signal,
@@ -662,7 +664,10 @@ export const api = {
         bookKey: hit.bookKey,
         fileSha256: hit.fileSha256,
         entityKey: hit.entityKey,
+        anchor: hit.anchor,
+        match: hit.snippet.match,
         query,
+        ...offsets,
       }),
     }),
 
@@ -809,9 +814,11 @@ export const api = {
       chapterTitle?: string;
       chapterHref?: string;
       chapterText?: string;
+      fromSearch?: boolean;
       selectedText?: string;
       selectedCfi?: string;
       selectedChapter?: string;
+      selections?: ChatSelection[];
       thought?: { operationId: string; cfi: string };
       roleId?: string;
       useSkills?: boolean;
@@ -867,6 +874,7 @@ export const api = {
         text: string;
         citations: AiCitation[];
         selection?: ChatSelection;
+        selections?: ChatSelection[];
         legacySelectionText?: string;
         model?: string;
       }) => void;
@@ -1010,6 +1018,7 @@ export const api = {
                 ...(parsed.selection && typeof parsed.selection === 'object'
                   ? { selection: parsed.selection as ChatSelection }
                   : {}),
+                ...(Array.isArray(parsed.selections) ? { selections: parsed.selections as ChatSelection[] } : {}),
                 ...(typeof parsed.legacySelectionText === 'string'
                   ? { legacySelectionText: parsed.legacySelectionText }
                   : {}),

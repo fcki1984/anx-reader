@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anx_sync_core/chat_transcript.dart';
 
 import 'chat_references.dart';
+import 'chat_selection.dart';
 import 'conversation_codec.dart';
 
 /// The follow-up model sees only the visible pair that just finished.
@@ -46,7 +47,7 @@ class TurnAssistance {
     final instruction =
         chatInstruction((q['content'] as String).replaceAll('\r\n', '\n'))
             .trimLeft();
-    final selection = q['selection']?['text'] ?? a['legacySelectionText'];
+    final selection = ChatSelection.quotedText(q) ?? a['legacySelectionText'];
     final quote =
         selection is String ? '「${selection.replaceAll('\r\n', '\n')}」' : null;
     if (instruction == quote) return null;

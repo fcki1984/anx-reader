@@ -1,3 +1,5 @@
+import type { SearchHit } from '../api/types';
+import { encodePdfPageCfi, encodePdfSelectionAnchor } from './locators';
 import type { OcrPage } from './PdfOcr';
 
 export const ocrText = (page?: OcrPage) => page?.lines.map((line) => line.text).join('\n') ?? '';
@@ -35,6 +37,49 @@ export function* pdfMatches(text: string, query: string) {
   if (!query) return;
   const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const match of text.matchAll(new RegExp(literal, 'giu'))) yield match.index!;
+}
+
+// The server offset belongs to an indexed chunk, not to the PDF.js page.
+// Preserve both sides of the selected occurrence in navigation state only.
+export function pdfSearchTarget(hit: Pick<SearchHit, 'preview' | 'matchOffset' | 'snippet'>) {
+  const { preview, matchOffset, snippet } = hit;
+  const text = snippet.match || preview;
+  if (!text?.trim()) return;
+  if (!snippet.match) return { text, before: '', after: '' };
+  const at = matchOffset != null && preview?.startsWith(text, matchOffset) ? matchOffset : undefined;
+  const before = snippet.pre.replace(/^…/, '');
+  const after = snippet.post.replace(/…$/, '');
+  // A chunk can begin or end inside a sentence. Prefer the larger window
+  // if the extractor supplied its neighbors in the hit snippet.
+  return {
+    text,
+    before: at != null && at > before.length ? preview!.slice(0, at) : before,
+    after: at != null && preview!.length - at - text.length > after.length
+      ? preview!.slice(at + text.length) : after,
+  };
+}
+
+export type PdfSearchTarget = NonNullable<ReturnType<typeof pdfSearchTarget>>;
+
+// Different text engines can insert line breaks between glyphs. Recheck
+// against the current reading layer and project back to its UTF-16 offsets.
+// Ambiguous or changed text leaves the reader on the page without guessing.
+export function locatePdfHit(page: string, target: PdfSearchTarget) {
+  const compact = (value: string) => value.replace(/\s+/gu, '');
+  const text = compact(target.text);
+  if (!text) return;
+  const before = compact(target.before);
+  const context = before + text + compact(target.after);
+  const source = compact(page);
+  const at = source.indexOf(context);
+  if (at < 0 || source.indexOf(context, at + 1) !== -1) return;
+  const from = at + before.length;
+  let start = 0, index = 0;
+  for (let i = 0; i < page.length; i++) {
+    if (/\s/u.test(page[i])) continue;
+    if (index === from) start = i;
+    if (++index === from + text.length) return { start, end: i + 1 };
+  }
 }
 
 export async function scanPdf(
@@ -80,4 +125,32 @@ export async function scanPdf(
     }
     if (capped) return;
   }
+}
+
+// Literal hits have offsets in the current reading layer. Expand to the
+// complete matching line(s) instead of sending the ellipses in the snippet.
+export function pdfSearchLines(text: string, hit: Hit, length: number) {
+  const index = hit.matchIndex;
+  if (length <= 0 || text.slice(index, index + length) !==
+      hit.snippet.slice(hit.snippetOffset, hit.snippetOffset + length)) return;
+  const from = text.lastIndexOf('\n', index - 1) + 1;
+  const to = text.indexOf('\n', index + length);
+  const line = text.slice(from, to < 0 ? text.length : to);
+  const start = from + line.length - line.trimStart().length;
+  return { start, end: start + line.trim().length, text: line.trim() };
+}
+
+// Index text may be repeated on the page or come from a corrected OCR layer.
+// An exact native PDF selection is only valid for a unique text range.
+export function pdfPassage(
+  page: number, layer: Pick<ReturnType<typeof pdfPageLayers>, 'search' | 'native'>,
+  text: string, range = locatePdfHit(layer.search, { text, before: '', after: '' }),
+) {
+  if (!text.trim() || (!range && !layer.search.replace(/\s+/gu, '').includes(text.replace(/\s+/gu, '')))) return;
+  const exact = layer.native && range;
+  return {
+    text, fromSearch: true, chapter: '第 ' + page + ' 页' + (exact ? '' : '（仅定位到页）'),
+    cfi: exact ? encodePdfSelectionAnchor({ startPage: page, startOffset: exact.start, endOffset: exact.end })
+      : encodePdfPageCfi(page),
+  };
 }

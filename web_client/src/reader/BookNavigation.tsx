@@ -31,18 +31,18 @@ export function SearchPreview({
   title: string;
   children: ReactNode;
   onClose: () => void;
-  onRead: () => void;
+  onRead?: () => void;
 }) {
   return (
     <ReferenceDialog title="原文预览" onClose={onClose} guardReaderTouch>
       <div className="overflow-y-auto overscroll-contain py-3">
         <h4 className="mb-2 font-semibold">{title}</h4>
-        <p className="whitespace-pre-wrap break-words leading-relaxed">{children}</p>
+        <div className="whitespace-pre-wrap break-words leading-relaxed">{children}</div>
       </div>
-      <button type="button" className="rounded-xl bg-[var(--anx-primary)] p-3 text-[var(--anx-on-primary)]"
+      {onRead && <button type="button" className="rounded-xl bg-[var(--anx-primary)] p-3 text-[var(--anx-on-primary)]"
         onClick={() => { onClose(); onRead(); }}>
         从此处阅读
-      </button>
+      </button>}
     </ReferenceDialog>
   );
 }

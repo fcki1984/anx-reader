@@ -1,3 +1,5 @@
+import { highlightedExcerpt, useSearchSource, isTextEdition } from './SearchSource';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AiCitation } from '../api/types';
@@ -21,21 +23,53 @@ export function canOpenCitation(c: AiCitation) {
   );
 }
 
-export function CitationPreview({
-  citation: provided,
-  currentBook,
-  sourceSha,
-  currentSha,
-  onClose,
-  onContinue,
-}: {
+interface CitationProps {
   citation: AiCitation;
   onClose: () => void;
   currentBook?: string;
   sourceSha?: string;
   currentSha?: string | null;
   onContinue?: (item: AiCitation) => void;
-}) {
+}
+
+export function CitationPreview(props: CitationProps) {
+  const { citation, currentBook, currentSha } = props;
+  const sourceSha = props.sourceSha ?? citation.fileSha256;
+  if (citation.anchor && citation.entityKey && citation.fileSha256 && !citation.nativeRef &&
+      (citation.format === 'epub' || isTextEdition(citation.format)) &&
+      !(currentBook === citation.bookKey && sourceSha !== currentSha))
+    return <IndexedCitation {...props} sourceSha={sourceSha} />;
+  return <CitationDialog {...props} sourceSha={sourceSha} />;
+}
+
+function IndexedCitation(props: CitationProps) {
+  const c = props.citation;
+  const navigate = useNavigate();
+  const source = useSearchSource({
+    ...c, entityType: 'passage', entityKey: c.entityKey!, title: c.bookTitle, preview: c.excerpt,
+    sectionIndex: c.sectionIndex ?? 0, sectionTotal: c.sectionTotal ?? 0, rank: 0,
+    snippet: { pre: '', match: c.match ?? '', post: '' },
+  }, c.match || c.excerpt, true);
+  // A raw source already has a verified original-reader pane. Reuse its
+  // position when leaving a different book instead of opening a second copy.
+  const cross = isTextEdition(c.format) && !!props.currentBook && props.currentBook !== c.bookKey;
+  return <CitationDialog {...props} source={source}
+    currentBook={cross ? undefined : props.currentBook}
+    onContinue={cross ? (item) => {
+      const params = new URLSearchParams({ cfi: item.locator, sha: c.fileSha256! });
+      navigate('/read/' + encodeURIComponent(c.bookKey) + '?' + params, { replace: !!history.state?.anxReaderLayer });
+    } : props.onContinue} />;
+}
+
+function CitationDialog({
+  citation: provided,
+  currentBook,
+  sourceSha,
+  currentSha,
+  onClose,
+  onContinue,
+  source,
+}: CitationProps & { source?: ReturnType<typeof useSearchSource> }) {
   const [lookup, setLookup] = useState<{ source: AiCitation; resolved?: AiCitation; error?: string }>();
   const { resolved, error } = lookup?.source === provided ? lookup : {};
 
@@ -54,7 +88,7 @@ export function CitationPreview({
       active = false;
     };
   }, [provided]);
-  const citation = resolved ?? provided;
+  const citation = source ? { ...provided, locator: source.locator ?? '' } : resolved ?? provided;
   const [original, setOriginal] = useState<AiCitation>();
   const differentEdition = currentBook === citation.bookKey && !!sourceSha && currentSha !== sourceSha;
   const crossBook =
@@ -62,7 +96,7 @@ export function CitationPreview({
     citation.bookKey !== currentBook &&
     (!provided.nativeRef || resolved) &&
     canOpenCitation(citation);
-  const open = crossBook && original === citation;
+  const open = crossBook && original?.bookKey === citation.bookKey && original?.locator === citation.locator;
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -84,15 +118,17 @@ export function CitationPreview({
         <h3 className="font-semibold">
           {citation.bookTitle} · {citation.chapter || '出处'}
         </h3>
+        {source?.before}
         <blockquote
           className={`my-4 select-text overflow-auto whitespace-pre-wrap break-words rounded-xl p-4 leading-relaxed ${open ? 'max-h-[15dvh]' : 'max-h-[50dvh]'}`}
           style={{ background: 'var(--anx-surface-container)' }}
         >
-          {error || citation.excerpt || (provided.nativeRef ? '正在核对原文…' : '这条引文没有保存原文片段。')}
+          {error || highlightedExcerpt(citation.excerpt, citation.match, citation.matchOffset) || (provided.nativeRef ? '正在核对原文…' : '这条引文没有保存原文片段。')}
         </blockquote>
+        {source?.after}
         {differentEdition && <p className="text-sm">这条出处来自另一版本，无法在当前书中定位。</p>}
         {open && (
-          <CitationBook citation={citation} sha={sourceSha} />
+          <CitationBook citation={original!} sha={sourceSha} />
         )}
         <footer className="flex flex-wrap justify-end gap-4">
           {crossBook && !open && (

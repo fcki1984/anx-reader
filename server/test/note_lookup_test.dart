@@ -201,6 +201,104 @@ void main() {
         ordinary.lookup({}), throwsA(isA<ConversationConflict>()));
   });
 
+  test(
+      'library targets an active edition and accounts for every long AI reply and bookmark',
+      () async {
+    final other = comicKey(2);
+    final title = '${'同名书' * 200}末';
+    await app.db.writeTxn(() {
+      app.db.db.execute('UPDATE books SET title=?', [title]);
+      for (final (index, book) in [key, other].indexed) {
+        add('parent-$index',
+            book: book, type: 'thought:v1:user:parent', text: '楼主$index');
+        add('child-$index',
+            book: book,
+            type: 'thought:v1:ai:child:parent',
+            text: '回复$index${'海🌊' * 1500}末字');
+        add('child-extra-$index',
+            book: book,
+            type: 'thought:v1:ai:extra:parent',
+            text: '再答$index 末字');
+        add('bookmark-$index',
+            book: book, type: 'bookmark', text: '书签$index${'远' * 1400}末字');
+      }
+    });
+    final lookup = NoteLookup.library(app.db, [], check: () {});
+    final all = await lookup.lookup({'query': '末字'});
+    expect(all['total'], 6);
+    expect(all['notes'].map((m) => m['bookKey']).toSet(), {key, other});
+    expect(all['notes'].every((m) => m['bookTitle'] == title), true);
+    for (final kind in ['bookmarks', 'aiReplies']) {
+      final filters = {'bookKey': other, 'query': '末字', 'kind': kind};
+      var page = await lookup.lookup(filters);
+      expect(page['complete'], false);
+      expect(page['total'], kind == 'bookmarks' ? 1 : 2);
+      final returned = StringBuffer();
+      var calls = 0;
+      while (true) {
+        for (final row in page['notes']) {
+          expect(row['bookKey'], other);
+          expect(row['author'], kind == 'bookmarks' ? '书签' : 'AI 回复');
+          returned.write(row['excerpt']);
+        }
+        if (page['hasMore'] == false) break;
+        expect(++calls, lessThan(5));
+        page = await lookup.lookup({
+          ...filters,
+          'offset': page['resumeOffset'],
+          'part': page['resumePart'] ?? 0,
+        });
+      }
+      expect(page['complete'], true);
+      expect(page['covered'], page['total']);
+      expect('末字'.allMatches(returned.toString()), hasLength(page['total']));
+    }
+    final thread = await lookup.lookup({'thread': 'child-1', 'bookKey': other});
+    expect(thread['total'], 3);
+    expect(thread['notes'].every((row) => row['bookKey'] == other), true);
+    await expectLater(lookup.lookup({'thread': 'child-1', 'bookKey': key}),
+        throwsFormatException);
+    await expectLater(
+        lookup.lookup({'bookKey': 'missing'}), throwsFormatException);
+    await expectLater(
+        ordinary.lookup({'kind': 'aiReplies'}), throwsFormatException);
+    await expectLater(
+        mine.lookup({'kind': 'aiReplies'}), throwsFormatException);
+    await expectLater(
+        discussion.lookup({'bookKey': other}), throwsFormatException);
+    app.db.db
+        .execute('UPDATE books SET is_deleted=1 WHERE book_key=?', [other]);
+    await expectLater(lookup.lookup({'bookKey': other}), throwsFormatException);
+    expect((await lookup.lookup({'query': '末字'}))['total'], 3);
+    expect((await lookup.lookup({'query': '未出现'}))['complete'], true);
+  });
+
+  test('1400, 1401 and 1402 code points retain exact terminal matches',
+      () async {
+    for (final length in [1400, 1401, 1402]) {
+      final id = 'boundary-$length';
+      final suffix = '\n摘录：摘录 $id';
+      const prefix = '读者笔记：';
+      final body = '🌊' * (length - prefix.length - suffix.length);
+      await app.db.writeTxn(() => add(id, text: body));
+      final result = await ordinary.lookup({'query': id});
+      final excerpt = result['notes'].single['excerpt'] as String;
+      expect(result['complete'], length == 1400);
+      expect(result['hasMore'], length > 1400);
+      if (length == 1400) {
+        expect(excerpt, prefix + body + suffix);
+      } else {
+        final tail =
+            await ordinary.lookup({'query': id, 'part': result['resumePart']});
+        expect(tail['complete'], true);
+        expect(
+            excerpt.substring(0, excerpt.length - 1) +
+                tail['notes'].single['excerpt'],
+            prefix + body + suffix);
+      }
+    }
+  });
+
   test('one hidden character is partial and can be retrieved exactly',
       () async {
     const id = 'boundary';

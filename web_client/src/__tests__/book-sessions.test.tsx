@@ -293,3 +293,22 @@ it.each(['two', '', 'outside', 'archived', 'deleted'])('opens only the exact act
     await app.close();
   }
 });
+
+it('opens a matching historical answer locally without publishing that branch or losing the draft', async () => {
+  const app = await view();
+  try {
+    await app.write(app.input, '未发送草稿');
+    await app.click(app.label('管理本书会话'));
+    await app.write(app.target.querySelector<HTMLInputElement>('[aria-label="搜索本书对话"]')!, '第一份');
+    const result = app.row().querySelector<HTMLButtonElement>('[data-chat-match="a"]')!;
+    expect(result.textContent).toContain('第 1 轮 · 回答 v1');
+    await app.click(result);
+    await app.until(() => !!app.target.querySelector('[data-chat-row="a"]'));
+    expect(app.target.querySelector('[data-chat-row="b"]')).toBeNull();
+    expect(app.input.value).toBe('未发送草稿');
+    expect(app.save).not.toHaveBeenCalled();
+    expect(app.stream).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});

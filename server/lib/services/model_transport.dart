@@ -43,6 +43,7 @@ const readOnlyQueryTools = {
   'list_chapter_rules',
   'list_cleanup_rules',
   'search_chat_metadata',
+  'search_chat_messages',
   'search_book',
   'search_notes',
   'search_web',
@@ -92,10 +93,13 @@ class ReaderTool {
     final properties = schema['properties'] as Map?;
     if (name == 'search_book' || name == 'search_notes') {
       final key = args['bookKey'];
-      final keys = properties?['bookKey']?['enum'];
-      return key is String &&
-          key.trim().isNotEmpty &&
-          (keys is! List || !keys.contains(key));
+      if (key == null || (key is String && key.trim().isEmpty)) return false;
+      final property = properties?['bookKey'];
+      if (key is! String || property is! Map) return true;
+      // A library grant accepts a narrower target. Only a declared set
+      // restricts it to the explicitly selected books.
+      final keys = property['enum'];
+      return keys != null && (keys is! List || !keys.contains(key));
     }
     if (name == 'query_tags') {
       // Omitting bookKeys means requesting the separate dictionary grant.

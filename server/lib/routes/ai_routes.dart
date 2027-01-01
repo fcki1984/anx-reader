@@ -1,4 +1,4 @@
-import 'package:anx_sync_core/chat_transcript.dart' show estimateChatTokens;
+import 'package:anx_sync_core/chat_transcript.dart' show estimateChatTokens, chatRuneUnits;
 import 'package:anx_sync_core/reading_roles.dart';
 import '../services/automatic_memory.dart';
 import '../services/reading_agents.dart';
@@ -10,6 +10,7 @@ import '../services/reading_visualization.dart';
 import '../services/library_tools.dart';
 import '../services/tool_receipts.dart';
 import '../storage/pdf_tools.dart';
+import '../storage/pdf_corrections.dart';
 import '../services/other_book_tools.dart';
 import '../services/web_lookup.dart';
 import '../services/ai_failure.dart';
@@ -42,6 +43,7 @@ import '../search/fts_service.dart';
 import '../services/cloud_services_config.dart';
 import 'api_helpers.dart';
 import 'personal_memory.dart';
+import 'passage_discussions.dart';
 import 'notes_routes.dart';
 import '../services/ai_turn.dart';
 
@@ -49,6 +51,13 @@ part 'ai_turns.dart';
 part 'auto_compaction.dart';
 part 'memory_maintenance.dart';
 part 'reply_assistance.dart';
+
+class _SelectionChanged implements Exception {
+  const _SelectionChanged();
+  static const code = 'search_selection_changed';
+  static const message = '所选段落或书籍版本已变化，请回到搜索结果重新选择。';
+  Response get response => jsonError(409, code, message);
+}
 
 class _ProposalGrantChanged implements Exception {
   const _ProposalGrantChanged();
@@ -151,6 +160,7 @@ class AiAndServicesRoutes {
     r.delete('/api/ai/sessions/<id>', _deleteSession);
 
     // Streaming AI chat proxy + context compression
+    r.get('/api/ai/passage-discussions', (Request req) => passageDiscussions(req, db, fts));
     r.post('/api/ai/citation', _citation);
     r.get('/api/ai/attachment', _attachment);
     r.get('/api/ai/turns', _listTurns);
@@ -1234,10 +1244,14 @@ class AiAndServicesRoutes {
     }
 
     if (_closing) return jsonError(503, 'server_stopping', '服务正在停止，未发送本轮问题。');
-    if (const ['submissionId','sessionWrite','thoughtWrite','initialTools','submittedDraft','retryReadOnlyOf'].any(body.containsKey)) {
-      return _submitTurn(req, body);
+    try {
+      if (const ['submissionId','sessionWrite','thoughtWrite','initialTools','submittedDraft','retryReadOnlyOf'].any(body.containsKey)) {
+        return await _submitTurn(req, body);
+      }
+      return await _generateChat(req,body);
+    } on _SelectionChanged catch (e) {
+      return e.response;
     }
-    return _generateChat(req,body);
   }
 
   Document? _submittedReadingOrigin(Document body, String bookKey,
@@ -1247,6 +1261,7 @@ class AiAndServicesRoutes {
       throw const ConversationConflict();
     }
     if (editedQuestion != null) {
+      _checkSearchQuestion(body, editedQuestion);
       // The old PDF confirmation was for one model request only.
       if (body['pdfImagePage'] != null) throw const ConversationConflict();
       final source = ReadingOrigin.restore(
@@ -1256,7 +1271,108 @@ class AiAndServicesRoutes {
       if (source == null) return null;
       return ReadingOrigin.read({...source, 'scope': body['scope']}, bookKey);
     }
+    if (body['selections'] == null && body['selectedText'] == null) {
+      body.remove('fromSearch');
+    }
     return ReadingOrigin.read(body, bookKey);
+  }
+
+  // Resolve the exact indexed blocks before taking a write lock. Reading
+  // an EPUB range may be asynchronous. Recheck the editions when committing.
+  Future<List<Document>> _resolveSearchPassages(Object? raw) async {
+    if (raw is! List || raw.isEmpty) throw const _SelectionChanged();
+    final sources = <Document>[];
+    for (final row in raw) {
+      if (row is! Map ||
+          row['bookKey'] is! String ||
+          row['fileSha256'] is! String ||
+          row['entityKey'] is! String ||
+          row['anchor'] is! String ||
+          row['locator'] is! String) throw const _SelectionChanged();
+      final hit = fts.selectedPassage(
+          row['bookKey'], row['fileSha256'], row['entityKey'], row['anchor'],
+          paragraph: true);
+      if (hit == null ||
+          hit.preview != row['text'] ||
+          hit.chapter != row['chapter'] ||
+          hit.pdfRevision != row['pdfRevision']) {
+        throw const _SelectionChanged();
+      }
+      final locator = await fts.selectedLocator(hit);
+      if (row['locator'] != hit.locator && row['locator'] != locator) {
+        throw const _SelectionChanged();
+      }
+      final source = passageCitation(hit);
+      source['text'] = source.remove('excerpt');
+      if (locator != null) source['locator'] = locator;
+      sources.add(source);
+    }
+    return sources;
+  }
+
+  bool _searchEditionsCurrent(List sources) {
+    final checked = <(String, String, String?)>{};
+    for (final item in sources) {
+      final key = item['bookKey'] as String;
+      final sha = item['fileSha256'] as String;
+      final pdf = item['pdfRevision'] as String?;
+      if (!checked.add((key, sha, pdf))) continue;
+      final book = db.getBook(key);
+      if (book == null || book.record.isDeleted || book.fileSha256 != sha) {
+        return false;
+      }
+      if (pdf != null) {
+        // A saved question depends on this reading layer, not the presence
+        // or generation of a keyword index when the reader retries it.
+        final md5 = book.record.fileMd5;
+        final layer = PdfReadingText(
+            id: PdfCorrections.bookId(md5 ?? ''), revision: pdf);
+        if (!layer.current(db, key, sha, md5)) return false;
+      }
+    }
+    return true;
+  }
+
+  void _checkSearchQuestion(Document body, Map question) {
+    if (question['selectionUnavailable'] == true) throw const _SelectionChanged();
+    final origin = question['readingOrigin'];
+    if (origin is Map && origin['fromSearch'] == true) {
+      if (body['bookKey'] != origin['bookKey'] ||
+          body['fileSha256'] != origin['fileSha256'] ||
+          !_searchEditionsCurrent([origin])) throw const _SelectionChanged();
+      return;
+    }
+    final sources = question['selections'];
+    if (sources is! List || sources.isEmpty || sources.first['entityKey'] == null) return;
+    // An explicit library range still goes through the normal permission
+    // checks. Selection sources never become a search range or tool grant.
+    if (!const {'general', 'library'}.contains(body['scope'] ?? 'general') ||
+        body['fileSha256'] != null ||
+        !_searchEditionsCurrent(sources)) throw const _SelectionChanged();
+  }
+
+  List<Document> _selectedPassages(
+      Document body, String bookKey, Object? question,
+      {Document? edited, List<Document>? search}) {
+    if (bookKey.isEmpty) {
+      final items = ChatSelection.verifyMany(
+          edited == null ? search : body['selections'], question, '', '',
+          edited: edited);
+      if (body['selectedText'] != null || items == null) {
+        throw const _SelectionChanged();
+      }
+      _checkSearchQuestion(body, {'selections': items});
+      return items;
+    }
+    final book = db.getBook(bookKey);
+    if (body['selectedText'] != null || book?.fileSha256 == null ||
+        !matchesReadingEdition(book, body) || body['fileSha256'] != book!.fileSha256) {
+      throw const ConversationConflict();
+    }
+    final items = ChatSelection.verifyMany(
+        body['selections'], question, bookKey, book.fileSha256!, edited: edited);
+    if (items == null) throw const ConversationConflict();
+    return items;
   }
 
   Document? _selectedPassage(Document body, String bookKey) {
@@ -1358,23 +1474,31 @@ class AiAndServicesRoutes {
     final scope = (body['scope']?.toString().trim() ?? 'general').toLowerCase();
     // A retry is tied to its original question. Never borrow a passage
     // selected in a newer draft, even when both share the same location.
-    final originalSelection = questionIndex == null
+    final savedQuestion = questionIndex == null
         ? null
-        : committed!['messages'][questionIndex]['selection'] as Document?;
+        : committed!['messages'][questionIndex] as Document;
+    if (savedQuestion != null) _checkSearchQuestion(body, savedQuestion);
+    final originalSelection = savedQuestion?['selection'] as Document?;
+    final savedSelections = savedQuestion?['selections'] as List?;
+    final selections = savedSelections?.cast<Document>() ??
+        (retry == null && body['selections'] != null && originalSelection == null
+            ? _selectedPassages(body, bookKey,
+                savedQuestion?['content'] ?? rawMessages.last['content'],
+                search: bookKey.isEmpty ? await _resolveSearchPassages(body['selections']) : null)
+            : const <Document>[]);
+    final searchQuotes = bookKey.isEmpty && selections.isNotEmpty;
     final selection = originalSelection ??
-        (retry == null ? _selectedPassage(body, bookKey) : null);
+        (selections.isEmpty && retry == null ? _selectedPassage(body, bookKey) : null);
     final legacySelection =
-        selection == null && retry is String && questionIndex != null
+        selections.isEmpty && selection == null && retry is String && questionIndex != null
             ? ChatSelection.legacyRetry(
                 committed!['messages'], retry, questionIndex, bookKey)
             : null;
     final passage = selection ?? legacySelection;
-    final selectedText = passage?['text'] as String? ??
-        (retry == null ? body['selectedText']?.toString().trim() ?? '' : '');
-    final selectedCfi = passage?['locator'] as String? ??
-        (retry == null ? body['selectedCfi']?.toString().trim() ?? '' : '');
-    final selectedChapter = passage?['chapter'] as String? ??
-        (retry == null ? body['selectedChapter']?.toString().trim() ?? '' : '');
+    final selectedText = selections.isNotEmpty
+        ? ChatSelection.joined(selections)
+        : passage?['text'] as String? ??
+            (retry == null ? body['selectedText']?.toString().trim() ?? '' : '');
     final roleId = body['roleId']?.toString() ?? '';
     String? readItem(String kind, String id, String key) {
       final v = _loadReadingVersions(kind, id);
@@ -1648,11 +1772,9 @@ class AiAndServicesRoutes {
     // Only consult the active index for an authorized, book-bound request.
     // No query text or vector is sent until the model actually calls a tool.
     final selectedModel = searchBook ? fts.semantics.selected?.key : null;
-    final encoder = selectedModel != null &&
-            (library || bookKey.isNotEmpty) &&
-            await fts.semantics.ready(library ? null : bookKey, selectedModel)
-        ? selectedModel
-        : null;
+    // The page resolver reports coverage for both indexes and can still
+    // use keyword results when a model has only indexed some books.
+    final encoder = library || bookKey.isNotEmpty ? selectedModel : null;
 
     final modelOverride = body['model']?.toString().trim();
     if (modelOverride != null &&
@@ -1807,6 +1929,9 @@ class AiAndServicesRoutes {
         if (cfi != null) body['currentCfi'] = cfi;
       }
     }
+    final fromSearch = originalOrigin?['fromSearch'] == true ||
+        (originalOrigin == null && body['fromSearch'] == true && selectedText.isNotEmpty);
+    if (fromSearch) body.remove('chapterText');
     final chapterTitle = body['chapterTitle']?.toString().trim() ?? '';
     final chapterText = body['chapterText']?.toString().trim() ?? '';
     if (bookKey.isNotEmpty) {
@@ -1827,33 +1952,53 @@ class AiAndServicesRoutes {
     }
 
     if (selectedText.isNotEmpty) {
-      citations.add({
-        'index': citations.length + 1,
-        'bookKey': bookKey,
-        'bookTitle': bookRow?['title'] ?? '',
-        'chapter': selectedChapter.isNotEmpty ? selectedChapter : '选中段落',
-        'locator': selection != null &&
-                selection['fileSha256'] != bookRow?['fileSha256']
-            ? ''
-            : selectedCfi,
-        'excerpt': legacySelection?['excerpt'] ?? ChatSelection.preview(selectedText),
-      });
-      // The Web question already carries the complete passage. Do not spend
-      // its context budget a second time on the same quoted text.
+      final sources = selections.isNotEmpty ? selections : [
+        passage ?? {
+          'text': selectedText,
+          'locator': body['selectedCfi']?.toString().trim() ?? '',
+          'chapter': body['selectedChapter']?.toString().trim() ?? '',
+        }
+      ];
+      // The exact passages are already in the Web question. Preserve each
+      // source number, including identical quotes at different locations.
       final hasQuote = ChatSelection.containsPassage(lastUserText, selectedText);
-      final chapter = selectedChapter.isEmpty ? '' : '（$selectedChapter）';
-      turnBuf.writeln(hasQuote
-          ? '\n[1] 读者本轮问题开头标出的选文$chapter。'
-          : '\n[1] 读者当前选中的原句$chapter：\n「$selectedText」');
-    }
-
-    if (imagePage == null &&
-        chapterText.isNotEmpty &&
-        scope == 'current_chapter') {
-      final clipped = chapterText.length > 6000
-          ? chapterText.substring(0, 6000)
-          : chapterText;
-      turnBuf.writeln('\n【当前章节正文（$chapterTitle）】\n$clipped');
+      for (final item in sources) {
+        final chapter = item['chapter'] as String;
+        final label = chapter.isEmpty ? '' : '（$chapter）';
+        final text = item['text'] as String;
+        final index = citations.length + 1;
+        final file = item['fileSha256'];
+        if (searchQuotes) {
+          citations.add({
+            'index': index,
+            ...(Document.of(item)..remove('text')),
+            'excerpt': text,
+          });
+          final location = item['format'] == 'pdf'
+              ? '，第 ${item['sectionIndex'] + 1} 页'
+              : '';
+          turnBuf.writeln('\n[$index] 问题开头第 $index 段选文出自《${item['bookTitle']}》$label$location。');
+          continue;
+        }
+        citations.add({
+          'index': index,
+          'bookKey': bookKey,
+          'bookTitle': bookRow?['title'] ?? '',
+          'chapter': chapter.isNotEmpty ? chapter : '选中段落',
+          'locator': file != null && file != bookRow?['fileSha256']
+              ? ''
+              : item['locator'],
+          if (file != null) 'fileSha256': file,
+          'excerpt': item['excerpt'] ?? ChatSelection.preview(text),
+        });
+        if (hasQuote && sources.length > 1) {
+          turnBuf.writeln('\n[$index] 读者本轮问题开头标出的第 $index 段选文$label。');
+        } else {
+          turnBuf.writeln(hasQuote
+              ? '\n[$index] 读者本轮问题开头标出的选文$label。'
+              : '\n[$index] 读者当前选中的原句$label：\n「$text」');
+        }
+      }
     }
 
     final stop = turn?.stop ?? Completer<void>();
@@ -2033,7 +2178,7 @@ class AiAndServicesRoutes {
         Future<List<Document>> Function(String term) lookup,
         {void Function()? verify,
         bool oneTurn = false,
-        AdjacentReadingSource? adjacent}) async {
+        PassageLookup? passages}) async {
       String branchScope() {
         if (committed == null || questionIndex == null) return '';
         final messages = committed['messages'] as List? ?? const [];
@@ -2107,7 +2252,8 @@ class AiAndServicesRoutes {
           query: query,
           lookup: lookup,
           check: check,
-          adjacent: adjacent,
+          passages: passages,
+          adjacent: passages?.adjacent,
           decide: (input) async {
             final call = ModelUsage();
             try {
@@ -2224,7 +2370,7 @@ class AiAndServicesRoutes {
               ? null
               : (query, lookup, verify) => selectSources(
                   bookAgent, childId, 'library', query, lookup,
-                  verify: verify, oneTurn: true));
+                  verify: verify, passages: lookup, oneTurn: true));
     } else if (searchBook && bookKey.isNotEmpty) {
       tools['search_book'] = passageTool(
           fts: fts,
@@ -2249,40 +2395,7 @@ class AiAndServicesRoutes {
                       'book:$bookKey:${bookRow?['fileSha256']}:${encoder ?? 'keyword'}',
                       query,
                       lookup,
-                      verify: verify, adjacent: (source, direction) async {
-                    final key = bookKey;
-                    final model = encoder;
-                    final expected =
-                        fts.currentPassageSource(key, semantic: model != null);
-                    verify();
-                    if (expected == null ||
-                        source['bookKey'] != key ||
-                        source['locator'] is! String ||
-                        expected !=
-                            fts.currentPassageSource(key,
-                                semantic: model != null)) {
-                      throw const ConversationConflict();
-                    }
-                    final hit = fts.adjacentPassage(
-                        key, source['locator'] as String, direction,
-                        model: model);
-                    verify();
-                    if (expected !=
-                        fts.currentPassageSource(key,
-                            semantic: model != null)) {
-                      throw const ConversationConflict();
-                    }
-                    if (hit == null) return null;
-                    return {
-                      'bookKey': key,
-                      'bookTitle': hit.title,
-                      'chapter': hit.chapter,
-                      'locator': hit.locator,
-                      'excerpt':
-                          '${hit.snippetPre}${hit.snippetMatch}${hit.snippetPost}'
-                              .trim(),
-                    };
-                  }));
+                      verify: verify, passages: lookup));
     }
     if (selectedBooks.isNotEmpty) {
       final selected = <Document>[];
@@ -2293,13 +2406,11 @@ class AiAndServicesRoutes {
             entry['fileSha256'] is! String) {
           return jsonError(400, 'bad_book_selection', '请重新选择本轮要查的书。');
         }
-        final key = entry['bookKey'] as String;
         selected.add({
           ...Map<String, dynamic>.from(entry),
           'passages': searchBook,
           'annotations': searchNotes,
-          if (selectedModel != null &&
-              await fts.semantics.ready(key, selectedModel))
+          if (selectedModel != null)
             'semanticModel': selectedModel,
         });
       }
@@ -2316,7 +2427,7 @@ class AiAndServicesRoutes {
                 ? null
                 : (query, lookup, verify) => selectSources(
                     bookAgent, childId, 'additional', query, lookup,
-                    verify: verify, oneTurn: true));
+                    verify: verify, passages: lookup, oneTurn: true));
       } on ConversationConflict {
         return jsonError(
             409, 'book_selection_changed', '另选书籍已删除、换版或缺少原件，请重新选择。');
@@ -2445,7 +2556,6 @@ class AiAndServicesRoutes {
         ? _AutomaticSummary.read(this, sessionId, principal.deviceId,
             effectiveProvider, authorized)
         : null;
-    final transientInputTokens = estimateChatTokens(turnBuf.toString().trim());
     final limit = effectiveProvider['contextLimit'] as int? ?? 256000;
     final int output;
     try {
@@ -2460,11 +2570,17 @@ class AiAndServicesRoutes {
         [name, tools[name]!.description, tools[name]!.schema],
     ];
     final framing = estimateChatTokens(jsonEncode(framingData)) + 256 + 48 * tools.length;
+    final attachChapter = imagePage == null && scope == 'current_chapter' &&
+        body.containsKey('chapterText');
+    final chapterCharacters = attachChapter ? chapterText.runes.length : 0;
+    var attachedCharacters = 0;
     Document? appliedSummary;
     if (autoSummary != null && committed != null && retry == null) {
       final current = committed['messages'][questionIndex!] as Map;
       final pending = estimateChatTokens(current['content'] as String) +
-          transientInputTokens + 1536 * images.length + 8;
+          estimateChatTokens(turnBuf.toString().trim()) +
+          (attachChapter ? estimateChatTokens(chapterText) : 0) +
+          1536 * images.length + 8;
       appliedSummary = await autoSummary.before(
           committed, questionIndex, pending, memoryPlan.tokens, stop, overhead: framing,
           prefix: jsonEncode([framingData, memoryPlan.ordered]));
@@ -2480,6 +2596,42 @@ class AiAndServicesRoutes {
             memoryAnchors, questionPositions, rawMessages.length - 1);
       }
     }
+    if (attachChapter) {
+      // An automatic excerpt is disposable. Never make room for it by
+      // sacrificing the question, pins, memory or the retained conversation.
+      if (chapterCharacters > 0) {
+        final heading = '【当前章节正文（$chapterTitle）】';
+        final suffix = tools.containsKey('read_chapter')
+            ? '仅自动附上开头，未包含全部正文。需要更多内容时可用 read_chapter 核对原文并按返回位置续读。'
+            : '仅自动附上开头，未包含全部正文。';
+        final room = limit - output - 1536 * images.length - framing -
+            memoryPlan.tokens - estimateChatTokens(jsonEncode([
+              ...rawMessages, turnBuf.toString(), heading,
+            ]));
+        final serialized = estimateChatTokens(jsonEncode(chapterText));
+        if (serialized <= room) {
+          attachedCharacters = chapterCharacters;
+          turnBuf.writeln('\n$heading\n$chapterText');
+        } else {
+          final note = '$suffix 原文共 $chapterCharacters 字。';
+          var available = (room - estimateChatTokens(jsonEncode(note))) * 3;
+          var end = 0;
+          for (final rune in chapterText.runes) {
+            // Include the JSON escapes that will be sent over the wire.
+            available -= rune < 32 ? 6 : (rune == 34 || rune == 92) ? 2 : chatRuneUnits(rune);
+            if (available < 0) break;
+            end += rune > 0xffff ? 2 : 1;
+            attachedCharacters++;
+          }
+          final label = end == 0 ? '本轮窗口不足，未自动附上正文。' : note;
+          turnBuf.writeln('\n$heading\n$label');
+          if (end > 0) turnBuf.writeln(chapterText.substring(0, end));
+        }
+      } else {
+        turnBuf.writeln('\n未能自动附上章节正文，不要据此推断原书没有相应内容。');
+      }
+    }
+    final transientInputTokens = estimateChatTokens(turnBuf.toString().trim());
     final persistedRawMessages = [
       for (final message in rawMessages) Map<String, String>.from(message)
     ];
@@ -2588,6 +2740,11 @@ class AiAndServicesRoutes {
           if (reason == 'model_context_limit') 'contextLimited': true,
           ...usage.totals,
           if (trimmed > 0) 'trimmedMessages': trimmed,
+          if (attachChapter && chapterCharacters == 0) 'chapterUnavailable': true,
+          if (chapterCharacters > 0) ...{
+            'chapterCharacters': chapterCharacters,
+            'attachedCharacters': attachedCharacters,
+          },
           if (autoSummary?.receipt case final receipt?) 'compaction': receipt,
           if (memoryPlan.tokens > 0) 'memoryInputTokens': memoryPlan.tokens,
           if (searchUsage.isNotEmpty) 'searchRequests': searchUsage,
@@ -2633,6 +2790,8 @@ class AiAndServicesRoutes {
                 authorized() &&
                 permission.current() &&
                 memoryCurrent() &&
+                (!searchQuotes || _searchEditionsCurrent(selections)) &&
+                (!fromSearch || originalOrigin == null || _searchEditionsCurrent([originalOrigin])) &&
                 (pageStillCurrent?.call() ?? true),
             affinity: sessionId.isEmpty
                 ? null
@@ -2830,7 +2989,8 @@ class AiAndServicesRoutes {
             'role': 'assistant',
             'content': finalText,
             if (interruption != null) 'interruption': interruption,
-            'citations': citations,
+            'citations': await retainDiscussionRanges(fts, finalText, citations,
+                interruption == null ? visualization : null),
             'model': effectiveProvider['model'],
             'timestampMs': nowMs,
           });
@@ -2849,11 +3009,13 @@ class AiAndServicesRoutes {
             sessionPayload['_readingOrigin'] = submittedOrigin;
           }
           if (steps.isNotEmpty) sessionPayload['_toolSteps'] = steps;
-          if (selection != null || legacySelection?['marked'] == true) {
+          if (selections.isNotEmpty || selection != null || legacySelection?['marked'] == true) {
             sessionPayload['_quotedSelection'] = true;
           }
           if (selection != null && originalSelection == null) {
             sessionPayload['_selection'] = selection;
+          } else if (selections.isNotEmpty && savedSelections == null) {
+            sessionPayload['_selection'] = selections;
           }
           if (usage.totals.isNotEmpty) {
             // Count what was sent before a later checkpoint changes how much
@@ -3003,6 +3165,7 @@ class AiAndServicesRoutes {
           'text': finalText,
           'citations': target == null ? citations : const [],
           if (selection != null) 'selection': selection,
+          if (selections.isNotEmpty) 'selections': selections,
           if (legacySelection != null)
             'legacySelectionText': legacySelection['text'],
           'model': effectiveProvider['model'],

@@ -16,8 +16,11 @@ export function keywordGap(status?: SearchIndexStatus) {
   if (status.emptyBooks) parts.push(`${status.emptyBooks} 本未提取到正文`);
   if (!parts.length && !status.limitedBooks && status.indexedBooks < status.totalBooks)
     parts.push(`${status.totalBooks - status.indexedBooks} 本正文尚不可查`);
+  if (status.boundaryGapBooks) parts.push(`${status.boundaryGapBooks} 本旧版索引可能漏掉长文或跨段内容，请更新关键词索引`);
   if (status.limitedBooks) parts.push(`${status.limitedBooks} 本正文提取不完整`);
   if (status.pdfGapPages) parts.push(`${status.pdfGapPages} 页 PDF 文字缺失或较少，可能漏搜`);
+  if (status.unsupportedBooks) parts.push(`另有 ${status.unsupportedBooks} 本格式不支持正文索引`);
+  if (parts.length) parts.unshift(`关键词可查 ${status.indexedBooks} / ${status.totalBooks} 本${status.limitedBooks ? '（含部分收录）' : ''}`);
   return parts.join('，');
 }
 
@@ -32,7 +35,7 @@ export function useSemanticGap(semantic: ReturnType<typeof useSemanticIndex>, en
   }, [changed, refresh]);
   if (query.isError) return '未能核对语义索引';
   if (!status) return '';
-  if (!status.books) return '没有可查相关段落的 EPUB 或 PDF 原件';
+  if (!status.books) return '没有支持语义检索的书籍';
   if (encoder !== (model?.key ?? '')) return '模型或索引已变化，请重新选择语义';
   if (changed) return '语义索引已变化，请重试';
   if (error instanceof ApiError && error.code === 'semantic_unavailable') return '语义检索暂不可用';
@@ -40,8 +43,16 @@ export function useSemanticGap(semantic: ReturnType<typeof useSemanticIndex>, en
   const parts: string[] = [];
   if (model.staleBooks) parts.push(`${model.staleBooks} 本语义索引已过期`);
   if (model.partialBooks) parts.push(`${model.partialBooks} 本语义索引未完成`);
-  const missing = model.unindexedBooks ?? (status.books - model.readyBooks - (model.staleBooks ?? 0) - (model.partialBooks ?? 0));
+  if (model.unavailableBooks) parts.push(`${model.unavailableBooks} 本语义索引缺原件`);
+  if (model.emptyBooks) parts.push(`${model.emptyBooks} 本没有可编码的正文`);
+  if (model.limitedBooks) parts.push(`${model.limitedBooks} 本正文提取不完整，未参加语义检索`);
+  if (model.failedBooks) parts.push(`${model.failedBooks} 本语义索引失败`);
+  const classified = [model.staleBooks, model.partialBooks, model.unavailableBooks,
+    model.emptyBooks, model.limitedBooks, model.failedBooks];
+  const missing = model.unindexedBooks ??
+    classified.reduce<number>((left, count) => left - (count ?? 0), status.books - model.readyBooks);
   if (missing > 0) parts.push(`${missing} 本未建语义索引`);
+  if (parts.length) parts.unshift(`语义可查 ${model.readyBooks} / ${status.books} 本`);
   return parts.join('，');
 }
 

@@ -49,6 +49,30 @@ it('uses only numbered references in the answer, never links, images or inline c
   expect(citationNumbers('![1](image) [2](link) [3]: ref `[4]` \\[5] [0] [6a]')).toEqual([]);
 });
 
+it('resolves a sparse seven-digit citation under a long title without rounding unsafe IDs', async () => {
+  const marker = '[来源：1000001（' + '卷一'.repeat(300) + '），9007199254740991、9007199254740993、' +
+    '9'.repeat(100000) + '、7]';
+  expect(citationNumbers(marker)).toEqual([1000001, Number.MAX_SAFE_INTEGER, 7]);
+  const source = { index: 1000001, bookKey: 'book', bookTitle: '标题', chapter: '卷一', locator: '', excerpt: '原文' };
+  const message = { id: 'm', role: 'assistant' as const, citations: [
+    { ...source, index: 1 }, { ...source, index: 9007199254740992 }, source,
+  ], content: '```compare\n- [来源：1000001（' + '卷一'.repeat(300) + '），9007199254740993]\n```' };
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const target = document.createElement('main');
+  const root = createRoot(target);
+  const onCite = vi.fn();
+  try {
+    await act(async () => root.render(<InteractiveReply message={message} onCite={onCite} />));
+    const links = [...target.querySelectorAll('button')].filter(b => b.textContent?.startsWith('【'));
+    expect(links.map(b => b.textContent)).toEqual(['【1000001】']);
+    await act(async () => links[0].click());
+    expect(onCite).toHaveBeenCalledExactlyOnceWith(source);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it('preserves the full study deck in the same Markdown and Anki CSV formats as native', () => {
   const deck = replyBlocks('```cards\n# Quick Quiz\n- "A"? => B, C\n- D? => E\n```')[0] as ListBlock;
   expect(cardExport(deck, false)).toBe(

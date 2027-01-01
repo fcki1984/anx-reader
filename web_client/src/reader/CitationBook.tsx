@@ -39,7 +39,8 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
           (source.bookKey.startsWith('md5:') &&
             source.fileMd5 &&
             source.bookKey !== 'md5:' + source.fileMd5.toLowerCase()) ||
-          (format === 'pdf' ? !extractPdfPageNumber(citation.locator) : format !== 'epub')
+          (format === 'pdf' ? !extractPdfPageNumber(citation.locator) : format !== 'epub' &&
+            (!['mobi', 'azw3', 'fb2', 'fb2.zip', 'txt', 'md', 'markdown'].includes(format) || !citation.locator.startsWith('epubcfi(')))
         ) {
           setError(missing);
         } else setBook(source);
@@ -112,14 +113,16 @@ export default function CitationBook({ citation, sha }: { citation: AiCitation; 
   );
 }
 
-function EpubCitation({
+export function EpubCitation({
   book,
   locator,
+  source,
   onTarget,
   onError,
 }: {
   book: CloudBook;
   locator: string;
+  source?: { quote?: string; occurrence?: number; totalOccurrences?: number };
   onTarget: (cfi: string) => void;
   onError: (message: string) => void;
 }) {
@@ -155,6 +158,18 @@ function EpubCitation({
     const reader = new FoliateBridge(() => frame.current?.contentWindow ?? null, token, {
       onOpenBookFile: () => opening.take(book),
       onLoadEnd: ({ initialTarget }) => {
+        if (source) {
+          void reader.call<string | null>('resolveSearchPassage', {
+            quote: source.quote, occurrence: source.occurrence, totalOccurrences: source.totalOccurrences,
+          }).then((cfi) => {
+            if (bridge.current !== reader) return;
+            if (!cfi) return onError('未能核对这处文字在原书中的位置，仍可查看摘录。');
+            verified = true;
+            onTarget(cfi);
+            setReady(true);
+          }).catch(() => { if (bridge.current === reader) onError(missing); });
+          return;
+        }
         if (!initialTarget?.resolved || !initialTarget.cfi) {
           onError('未能打开引文章节，请核对原件版本。');
           return;
@@ -180,10 +195,10 @@ function EpubCitation({
       reader.dispose();
       bridge.current = null;
     };
-  }, [opening, locator, onError, onTarget, token, turn]);
+  }, [opening, locator, source, onError, onTarget, token, turn]);
   return (
     <>
-      <iframe ref={frame} src={url} title="引文原书" className="h-[44dvh] w-full border-0"
+      <iframe ref={frame} src={url} title="引文原书" className={'h-[44dvh] w-full border-0' + (!ready && source ? ' invisible absolute pointer-events-none' : '')}
         onLoad={(event) => { if (!frameStarted(event.currentTarget)) onError(missing); }} />
       <div className="flex items-center justify-between text-sm">
         <button type="button" className="shrink-0 p-2" disabled={!ready} onClick={() => turn(false)}>

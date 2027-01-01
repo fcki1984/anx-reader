@@ -116,7 +116,7 @@ export function ScanImportPanel() {
     <section className="anx-panel space-y-3 p-4 text-sm [overflow-wrap:anywhere]">
       <p>将文件放入云库部署目录下的 import 文件夹，传完后再扫描。仅扫描顶层，书籍和漫画按格式归架。</p>
       <p className="text-xs opacity-75">
-        支持 EPUB、PDF、MOBI、AZW3、FB2、FB2.ZIP、TXT 和 CBZ。每本最大 2 GiB，TXT 最大 32
+        支持 EPUB、PDF、MOBI、AZW3、FB2、FB2.ZIP、TXT、Markdown（.md 或 .markdown）和 CBZ。Markdown 按 UTF-8 纯文本阅读。每本最大 2 GiB，TXT 最大 32
         MiB。导入会另存一份，原文件仍占空间，核对后可自行清理。
       </p>
       <div className="flex flex-wrap gap-2">

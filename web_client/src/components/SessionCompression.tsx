@@ -1,3 +1,4 @@
+import { updateSessionLists } from '../api/sessionCache';
 import { cloudState } from '../api/cloudState';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -186,16 +187,7 @@ function Panel({
             });
       if (libraryStorageKey('chat') !== scope) return;
       if (result) {
-        client.setQueriesData<{ sessions: AiSession[] }>(
-          { queryKey: ['aiSessions'] },
-          (old) =>
-            old && {
-              ...old,
-              sessions: old.sessions.map((s) =>
-                s.id === session.id && s.revision === session.revision ? result.session : s,
-              ),
-            },
-        );
+        updateSessionLists(client, session, result.session);
         void client.invalidateQueries({ queryKey: ['aiSessions'] });
       }
       if (!working.current) return;

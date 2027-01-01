@@ -48,9 +48,20 @@ class BookImporter {
   // leave neither a book nor an unregistered copy of the rejected file.
   static Future<void> validateDocument(File file, String ext,
           {bool edition = false}) =>
-      Isolate.run(() {
+      Isolate.run(() async {
         try {
           switch (ext) {
+            case '.md':
+            case '.markdown':
+              // Foliate and the index both read the original UTF-8 bytes.
+              // Validate the entire stream without holding a second copy.
+              var hasText = false;
+              await for (final part
+                  in file.openRead().transform(utf8.decoder)) {
+                if (part.contains('\x00')) throw const FormatException();
+                hasText = hasText || part.trim().isNotEmpty;
+              }
+              if (!hasText) throw const FormatException();
             case '.mobi':
             case '.azw3':
               BookTextExtractor.validateMobi(file);
@@ -184,7 +195,7 @@ class BookImporter {
   }
 
   static bool supported(String name) =>
-      RegExp(r'\.(?:epub|pdf|cbz|mobi|azw3|fb2(?:\.zip)?|txt)$',
+      RegExp(r'\.(?:epub|pdf|cbz|mobi|azw3|fb2(?:\.zip)?|txt|md|markdown)$',
               caseSensitive: false)
           .hasMatch(name);
 
@@ -211,9 +222,12 @@ class BookImporter {
     }
     if (upload == null && (bytes?.isEmpty ?? (await source!.length() == 0)))
       throw const FormatException('Empty book');
-    final plain = name.toLowerCase().endsWith('.txt');
-    final format = plain ? 'epub' : CloudDatabase.inferFormat(name);
     final repair = repairKey == null ? null : db.getBook(repairKey);
+    // New TXT imports still convert to EPUB. An explicitly requested repair
+    // of a raw TXT edition must keep its original bytes and positions.
+    final plain =
+        name.toLowerCase().endsWith('.txt') && repair?.format != 'txt';
+    final format = plain ? 'epub' : CloudDatabase.inferFormat(name);
     if (repair?.record.isDeleted == true) {
       throw const ImportTargetChanged.book();
     }

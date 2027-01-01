@@ -16,9 +16,14 @@ const _resourceLimit = 8 << 20;
 
 /// Reads only the package and text resources, off the UI isolate.
 Future<List<BookPassage>> extractEpub(String path,
-        {String? onlyLocator, int? spineIndex, bool bounded = false}) =>
-    Isolate.run(() =>
-        _extract(path, onlyLocator, spineIndex: spineIndex, bounded: bounded));
+        {String? onlyLocator,
+        int? spineIndex,
+        bool bounded = false,
+        bool splitPassages = true}) =>
+    Isolate.run(() => _extract(path, onlyLocator,
+        spineIndex: spineIndex,
+        bounded: bounded,
+        splitPassages: splitPassages));
 
 /// Navigation order and hierarchy are independent of chapter text. Map each
 /// local target to the same DOM steps as [extractEpub], including duplicate
@@ -87,8 +92,6 @@ Future<({List<EpubOutlineItem> items, bool fallback})> extractEpubOutline(
                       : p.posix.basenameWithoutExtension(file),
                   find: (raw, _, __) {
                 if (raw.trim().isEmpty) return;
-                if (headings.length >= 10000)
-                  throw const FormatException('EPUB outline too large');
                 headings[section.chapterId] =
                     (title: section.chapter, offset: offsets[file]!);
               });
@@ -179,8 +182,7 @@ List<_NavItem> _navigation(
         if (nav
             ? !{'li', 'a', 'span'}.contains(node.name.local)
             : node.name.local != 'navPoint') continue;
-        if (level > 32 || rows.length >= 10000)
-          throw const FormatException('EPUB outline too large');
+        if (level > 32) throw const FormatException('EPUB outline too large');
         final link = !nav
             ? _child(node, 'navLabel')
             : node.name.local == 'li'
@@ -311,6 +313,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
         {int? spineIndex,
         String? expectedHref,
         _MatchSection? find,
+        bool splitPassages = true,
         bool bounded = false}) =>
     _withSpine(path, (archive, opf, package, spine, items) {
       // Even quote lookup needs these boundaries. Joining text across
@@ -327,13 +330,20 @@ List<BookPassage> _extract(String path, String? onlyLocator,
           continue;
         final item = items[ref.getAttribute('idref')];
         final href = item?.getAttribute('href');
-        if (item == null || href == null || _isNav(item)) continue;
+        if (item == null || href == null || href.isEmpty) {
+          if (bounded) throw const FormatException('Incomplete EPUB section');
+          continue;
+        }
+        if (_isNav(item)) continue;
         final type = item.getAttribute('media-type');
         if (type != null && !type.contains('html')) continue;
         final file = _resolve(opf, href);
         if (expectedHref != null && expectedHref != file) continue;
         final entry = archive.findFile(file);
-        if (entry == null) continue;
+        if (entry == null) {
+          if (bounded) throw const FormatException('Incomplete EPUB section');
+          continue;
+        }
         if (bounded && (decoded += entry.size) > 256 << 20) {
           throw const FormatException('EPUB sections too large');
         }
@@ -342,7 +352,10 @@ List<BookPassage> _extract(String path, String? onlyLocator,
                 limit: spineIndex == null && !bounded ? null : _resourceLimit),
             type);
         final body = _child(root, 'body');
-        if (body == null) continue;
+        if (body == null) {
+          if (bounded) throw const FormatException('Incomplete EPUB section');
+          continue;
+        }
         final title = _child(_child(root, 'head'), 'title')?.innerText.trim();
         final labels = titles[file] ?? const <String, String>{};
         final hasOutline = labels.containsKey('') ||
@@ -360,6 +373,7 @@ List<BookPassage> _extract(String path, String? onlyLocator,
                   ? title
                   : p.posix.basenameWithoutExtension(file)),
           find: find,
+          splitPassages: splitPassages,
         );
         section.visit(body, '/${_step(root, body)}');
         section.flush();
@@ -490,8 +504,9 @@ final _sentence = RegExp(r'[。！？.!?]');
 
 class _Section {
   _Section(this.passages, this.packagePath, this.labels, this.chapter,
-      {this.find});
+      {this.find, this.splitPassages = true});
   final _MatchSection? find;
+  final bool splitPassages;
 
   final List<BookPassage> passages;
   final String packagePath;
@@ -576,7 +591,8 @@ class _Section {
         start++;
       }
       if (start == raw.length) break;
-      var end = _split(raw, start);
+      // Reading a section must not introduce a newline at each search chunk.
+      var end = splitPassages ? _split(raw, start) : raw.length;
       while (end > start && _space.hasMatch(raw[end - 1])) {
         end--;
       }

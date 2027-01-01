@@ -172,6 +172,46 @@ void main() {
     await upload('book.epub', Uint8List.fromList(ZipEncoder().encode(epub)));
   });
 
+  test(
+      'the complete automatic chapter follows the model window and is not saved in history',
+      () async {
+    final text = '前文🌙' * 4800 + '完整末字';
+    expect(
+        await send(initial()..['chapterText'] = text), contains('event: done'));
+    final usage = (await session())['messages'].last['usage'];
+    expect(usage['chapterCharacters'], text.runes.length);
+    expect(usage['attachedCharacters'], text.runes.length);
+    expect(jsonEncode(calls.single), contains('完整末字'));
+    expect(jsonEncode(stored()), isNot(contains('完整末字')));
+  });
+
+  test(
+      'automatic material over the available window reports actual Unicode coverage',
+      () async {
+    final text = '长文本🌙' * 71000 + '窗口外的章节末尾';
+    expect(
+        await send(initial()..['chapterText'] = text), contains('event: done'));
+    final usage = (await session())['messages'].last['usage'];
+    expect(usage['chapterCharacters'], text.runes.length);
+    final count = usage['attachedCharacters'] as int;
+    expect(count, inInclusiveRange(6001, text.runes.length - 1));
+    final input = (calls.single['messages'] as List).last['content'] as String;
+    expect(input, contains('仅自动附上开头'));
+    expect(
+        input.endsWith(String.fromCharCodes(text.runes.take(count))), isTrue);
+    expect(input, isNot(contains('窗口外的章节末尾')));
+  });
+
+  test(
+      'automatic extraction failure is distinct from a short or missing passage',
+      () async {
+    expect(
+        await send(initial()..['chapterText'] = ''), contains('event: done'));
+    final usage = (await session())['messages'].last['usage'];
+    expect(usage['chapterUnavailable'], isTrue);
+    expect(jsonEncode(calls.single), contains('未能自动附上章节正文'));
+  });
+
   test('only a verified book, file and position yield small question metadata',
       () {
     for (final patch in [

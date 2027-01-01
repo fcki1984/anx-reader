@@ -442,16 +442,24 @@ abstract final class ConversationCodec {
       meta.remove('readingOrigin');
       final savedSelection = meta.remove('_selection');
       meta.remove('selection');
+      meta.remove('selections');
+      meta.remove('selectionUnavailable');
       meta.remove('legacySelectionText');
       if (human) {
         final origin = ReadingOrigin.read(savedOrigin, data['bookKey']);
         if (origin != null) meta['readingOrigin'] = origin;
         final source =
             ChatSelection.read(savedSelection, text, data['bookKey']);
-        if (source != null) {
-          meta['selection'] = source;
-          meta['quotedSelection'] = true;
+        final sources =
+            ChatSelection.readMany(savedSelection, text, data['bookKey']);
+        if (source != null) meta['selection'] = source;
+        if (sources != null) meta['selections'] = sources;
+        if ((data['bookKey'] ?? '') == '' && savedSelection is List && sources == null) {
+          // A damaged search snapshot must not be retried as an unbound
+          // question, bypassing its edition and PDF revision checks.
+          meta['selectionUnavailable'] = true;
         }
+        if (source != null || sources != null) meta['quotedSelection'] = true;
       } else if (m['type'] == 'ai' && !toolStep) {
         final parent = parents['$i'] ?? i - 1;
         if (parent is int && parent >= 0 && parent < displayed.length) {
@@ -460,6 +468,9 @@ abstract final class ConversationCodec {
             if (meta['quotedSelection'] == true &&
                 question['selection'] != null) {
               meta['selection'] = question['selection'];
+            } else if (meta['quotedSelection'] == true &&
+                question['selections'] != null) {
+              meta['selections'] = question['selections'];
             } else if (parent < extra.length &&
                 extra[parent] is Map &&
                 extra[parent]['_selection'] != null) {
@@ -952,7 +963,7 @@ abstract final class ConversationCodec {
       };
     }
     if (added &&
-        (next['_selection'] is Document ||
+        (next['_selection'] is Document || next['_selection'] is List ||
             next['_readingOrigin'] is Document)) {
       // Atomic Web submissions pin this when the question commits, even if
       // the model subsequently fails. Older clients commit in two requests.
@@ -965,9 +976,12 @@ abstract final class ConversationCodec {
           combined[question]['role'] != 'user') {
         throw const ConversationConflict();
       }
-      if (next['_selection'] is Document) {
-        meta[question]['_selection'] ??= ChatSelection.store(
-            next['_selection'], combined[question]['content'] as String);
+      final selected = next['_selection'];
+      final text = combined[question]['content'] as String;
+      if (selected is Document) {
+        meta[question]['_selection'] ??= ChatSelection.store(selected, text);
+      } else if (selected is List) {
+        meta[question]['_selection'] ??= ChatSelection.storeMany(selected, text);
       }
       final origin = ReadingOrigin.read(
           next['_readingOrigin'], next['bookKey'] ?? base['bookKey']);

@@ -1,9 +1,10 @@
 import { notify } from './Notifications';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, libraryStorageKey, outbox } from '../api/client';
 import { cloudAvailable, connectionEpoch } from '../api/cloudConnection';
-import type { AiChatMessage, AiCitation, CloudNote } from '../api/types';
+import { messageSelections } from '../api/selectionSource';
+import type { AiChatMessage, AiCitation, ChatSelection, CloudNote } from '../api/types';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { markColors, useReadingMarks } from '../reader/useReadingMarks';
 
@@ -44,6 +45,39 @@ export function quotedMark(bookKey: string, quote: Quote | undefined, notes: Clo
 
 type Book = { bookKey: string; title: string; isDeleted?: boolean; fileSha256?: string | null };
 
+// A thought or an annotation has exactly one anchor. Never pick the first
+// citation (or the current page) on behalf of a multi-passage question.
+export function SavePassageAction({ message, disabled, children, save }: {
+  message: AiChatMessage;
+  disabled?: boolean;
+  children: ReactNode;
+  save: (source?: ChatSelection) => void;
+}) {
+  const [choosing, choose] = useState(false);
+  const sources = messageSelections(message);
+  return (
+    <>
+      <button type="button" className="flex items-center gap-1 py-1 text-[var(--anx-primary)] disabled:opacity-50"
+        disabled={disabled} onClick={() => sources.length > 1 ? choose(true) : save(sources[0])}>
+        {children}
+      </button>
+      {choosing && (
+        <ReferenceDialog title="选择要保存到的原文" guardReaderTouch onClose={() => choose(false)}>
+          <div className="grid gap-2 overflow-auto">
+            {sources.map((source, i) => (
+              <button type="button" key={i} className="rounded-lg border p-2 text-left"
+                disabled={disabled} onClick={() => { choose(false); save(source); }}>
+                <strong>选文 {i + 1}{source.chapter && ' · ' + source.chapter}</strong>
+                <span className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{source.text}</span>
+              </button>
+            ))}
+          </div>
+        </ReferenceDialog>
+      )}
+    </>
+  );
+}
+
 export function SaveReplyNote({
   message,
   book,
@@ -53,28 +87,23 @@ export function SaveReplyNote({
   book?: Book;
   disabled: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<{ selection?: ChatSelection }>();
   if (!book || book.isDeleted || message.role !== 'assistant' || !message.content.trim() || message.internal)
     return null;
   return (
     <>
-      <button
-        type="button"
-        className="py-1 text-[var(--anx-primary)] disabled:opacity-50"
-        disabled={disabled}
-        onClick={() => setOpen(true)}
-      >
+      <SavePassageAction message={message} disabled={disabled} save={selection => setOpen({ selection })}>
         存为笔记
-      </button>
+      </SavePassageAction>
       {open && (
         <Editor
           key={JSON.stringify([book.bookKey, message.id])}
-          message={message}
+          message={{ ...message, selection: open.selection }}
           book={book}
           disabled={disabled}
           close={(result) => {
             if (result) notify(result);
-            setOpen(false);
+            setOpen(undefined);
           }}
         />
       )}

@@ -1,3 +1,4 @@
+import type { DraftQuote } from '../api/chatDraftParts';
 import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
 import { notify } from '../components/Notifications';
@@ -5,6 +6,7 @@ import { useThoughtActions } from './useThoughtActions';
 import { outbox } from '../api/client';
 import { useReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
+import { highlightedExcerpt } from '../components/SearchSource';
 import { SemanticBookSearch } from '../components/SemanticBookSearch';
 import { BookNotesPanel, useBookNotesView } from './BookNotesPanel';
 import { useReaderExit } from './readerReturn';
@@ -36,7 +38,7 @@ import { PdfTtsControl } from './PdfTtsControl';
 import { PdfRegionThumbnail } from './PdfRegionThumbnail';
 import { endpoint, selectPdfWord, pdfText, locateQuote, rotateBox, type PdfSpeechRange } from './pdfText';
 import { PdfOcr, usePdfCorrections, type OcrPage } from './PdfOcr';
-import { scanPdf, emptySearch, pdfMatches, pdfPageLayers, readPdfPage, wholeOcr } from './pdfSearch';
+import { scanPdf, pdfPassage, pdfSearchLines, emptySearch, pdfMatches, locatePdfHit, pdfSearchTarget, type PdfSearchTarget, pdfPageLayers, readPdfPage, wholeOcr } from './pdfSearch';
 import { formatPages, useOcrBatch } from './pdfOcrBatch';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { useBookPreferences } from './useBookPreferences';
@@ -240,7 +242,7 @@ async function parseOutlineTree(
   return out;
 }
 
-type PdfFind = { page: number; text: string; offset?: number };
+type PdfFind = { page: number; text: string; offset?: number; source?: PdfSearchTarget };
 type PdfStop = { page: number; match: PdfFind | null };
 type PdfLink = { url?: string; dest?: unknown; left: number; top: number; width: number; height: number };
 
@@ -312,6 +314,7 @@ export function PdfPageCanvas({
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [links, setLinks] = useState<PdfLink[]>([]);
   const lastFocused = useRef<PdfFind | undefined>(undefined);
+  const lastAnchor = useRef<string | null>(null);
   const [missingQuote, setMissingQuote] = useState(false);
   const [pageText, setPageText] = useState<{ full: string; spans: HTMLElement[] }>();
   const [error, setError] = useState(false);
@@ -526,6 +529,34 @@ export function PdfPageCanvas({
         note.type === 'underline',
       );
     }
+    // Draft passages and chat citations have a real PDF range or rectangle
+    // even when the reader never made a permanent annotation there.
+    if (!highlightedCfi) lastAnchor.current = null;
+    if (highlightedCfi && !preview && !focusedMatch) {
+      const first = layer.childElementCount;
+      const selection = decodePdfSelectionAnchor(highlightedCfi);
+      const region = decodePdfRegionAnchor(highlightedCfi);
+      if (selection && pageNumber >= selection.startPage && pageNumber <= selection.endPage) {
+        const start = pageNumber === selection.startPage ? selection.startOffset : 0;
+        const end = pageNumber === selection.endPage ? selection.endOffset : full.length;
+        paint(start, end, '#facc1570', true);
+      } else if (region?.pageNumber === pageNumber) {
+        const rect = rotateBox(region, rotation);
+        const mark = document.createElement('div');
+        mark.className = 'anx-pdf-mark';
+        Object.assign(mark.style, {
+          left: rect.left * 100 + '%', top: rect.top * 100 + '%',
+          width: (rect.right - rect.left) * 100 + '%', height: (rect.bottom - rect.top) * 100 + '%',
+          outline: '2px solid var(--anx-primary)', background: '#facc1570',
+        });
+        layer.append(mark);
+      }
+      const target = layer.children[first];
+      if (target && lastAnchor.current !== highlightedCfi && pageNumber === (selection?.startPage ?? region?.pageNumber)) {
+        lastAnchor.current = highlightedCfi;
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    }
     const anchor = preview && decodePdfSelectionAnchor(preview.cfi);
     if (preview && anchor && pageNumber >= anchor.startPage && pageNumber <= anchor.endPage) {
       const start = pageNumber === anchor.startPage ? anchor.startOffset : 0;
@@ -538,10 +569,9 @@ export function PdfPageCanvas({
       if (found) paint(loc.start, loc.end, '#facc1570', true);
     }
     const query = searchHighlightQuery.trim();
-    // Cloud results carry a quote and a physical page, without trusting
-    // offsets from another PDF engine. Locate it again in the chosen layer.
-    const offset = focusedMatch?.offset ?? (focusedMatch
-      ? pdfMatches(layers.text, query).next().value : undefined);
+    const verified = focusedMatch?.source && locatePdfHit(layers.text, focusedMatch.source);
+    const offset = focusedMatch?.source ? verified?.start : focusedMatch?.offset ??
+      (focusedMatch ? pdfMatches(layers.text, query).next().value : undefined);
     let count = 0;
     for (const pos of pdfMatches(layers.full || pendingOcr ? '' : full, query)) {
       paint(pos, pos + query.length, '#facc1570');
@@ -549,9 +579,9 @@ export function PdfPageCanvas({
     }
     if (focusedMatch && offset != null && query) {
       const start = offset;
-      const end = start + focusedMatch.text.length;
+      const end = verified?.end ?? start + focusedMatch.text.length;
       const first = layer.childElementCount;
-      if (!pendingOcr && pdfMatches(layers.text.slice(start, end), query).next().value === 0) {
+      if (!pendingOcr && (verified || pdfMatches(layers.text.slice(start, end), query).next().value === 0)) {
         if (layers.full) {
           for (const glyph of glyphs(pageNumber, layers.full)) {
             if (glyph.start >= end) break;
@@ -577,7 +607,7 @@ export function PdfPageCanvas({
       }
     } else {
       lastFocused.current = undefined;
-      if (!preview) setMissingQuote(false);
+      if (!preview) setMissingQuote(!!focusedMatch?.source && !pendingOcr);
     }
     if (nativeSelection && speech?.page === pageNumber) paint(speech.start, speech.end, '#60a5fa77', true);
   }, [pageText, pageNumber, pageTextNotes, highlightedCfi, searchHighlightQuery, speech, preview, focusedMatch, layers, pendingOcr, nativeSelection, rotation]);
@@ -627,6 +657,7 @@ export function PdfPageCanvas({
       x: rect.left + rect.width / 2,
       y: rect.top,
       bottom: rect.bottom,
+      nativePage: start.page === end.page && pageNumber === start.page ? pageText?.full : undefined,
       contextText: start.page === end.page
         ? pageText?.full.slice(Math.max(0, start.offset - 120), end.offset + 120).replace(/\s+/g, ' ').trim()
         : undefined,
@@ -903,12 +934,17 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
   const exit = useReaderExit();
   const [params] = useSearchParams();
   const { tokens, prefs: appearance } = useAnxTheme();
+  const [searchQuotes, setSearchQuotes] = useState<DraftQuote[]>();
   const [aiQuote, setAiQuote] = useState<Pick<PdfTextSelectionPopup, 'text' | 'cfi' | 'pageNumber'> | null>(null);
   const selectionBack = useRef<() => boolean>(null);
   const [reflow, setReflow] = useState(false);
   const routeQuote = useLocation().state?.pdfSearchQuote;
   const [find, setFind] = useState<PdfFind | null>(() => {
-    const quote = params.get('quote') || (typeof routeQuote === 'string' ? routeQuote.slice(0, 100) : '');
+    if (initialCfiParam && typeof routeQuote?.text === 'string' && typeof routeQuote.before === 'string' &&
+        typeof routeQuote.after === 'string') {
+      return { page: extractPdfPageNumber(initialCfiParam) ?? 1, text: routeQuote.text, source: routeQuote };
+    }
+    const quote = params.get('quote') || (typeof routeQuote === 'string' ? routeQuote : '');
     return quote && initialCfiParam
       ? { page: extractPdfPageNumber(initialCfiParam) ?? 1, text: quote }
       : null;
@@ -1998,6 +2034,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
             {textSelection && (
               <PdfSelectionMenu
                 key={JSON.stringify([textSelection.cfi, textSelection.text])}
+                fileSha256={book.fileSha256}
                 bookKey={bookKey}
                 selection={textSelection}
                 marks={marks}
@@ -2166,18 +2203,22 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                 bookTitle={book.title}
                 chapterTitle={`第 ${currentPage} 页`}
                 currentCfi={encodePdfPageCfi(currentPage)}
+                initialQuotes={searchQuotes}
                 initialQuote={aiQuote?.text}
                 initialQuoteCfi={aiQuote?.cfi}
                 initialQuoteChapter={aiQuote ? `第 ${aiQuote.pageNumber} 页` : undefined}
                 initialQuotePosition={aiQuote ? encodePdfPageCfi(aiQuote.pageNumber) : undefined}
-                onQuoteReady={() => setAiQuote(null)}
+                onQuoteReady={() => { setAiQuote(null); setSearchQuotes(undefined); }}
                 getChapterText={async (_, origin) => {
                   const page = origin ? extractPdfPageNumber(origin.currentCfi ?? '') : currentPage;
                   return page && page <= numPages ? (await readPage(page)).text : '';
                 }}
                 onJumpToLocator={(locator) => {
                   const target = extractPdfPageNumber(locator, numPages || undefined);
-                  if (target) jumpToPage(target);
+                  if (target) {
+                    setHighlightedCfi(locator);
+                    jumpToPage(target);
+                  }
                 }}
                 onSaveAsThought={async (p) => {
                   await api.createNote(bookKey, {
@@ -2472,6 +2513,7 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
 
                   {sidePanel === 'search' && (
                     <SemanticBookSearch
+                      key={JSON.stringify([bookKey, book.fileSha256])}
                       bookKey={bookKey}
                       sha={book.fileSha256}
                       query={searchQuery}
@@ -2485,14 +2527,27 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                         setSearchQuery(text);
                       }}
                       search={() => void runSearch()}
+                      ask={allowCopy ? (quotes) => {
+                        setAiQuote(null);
+                        setSearchQuotes(quotes);
+                        setSidePanel('ai');
+                      } : undefined}
+                      resolve={async (hit) => {
+                        const page = extractPdfPageNumber(hit.locator, numPages);
+                        const text = hit.searchText ?? hit.preview;
+                        if (!page || !text || !allowCopy) return;
+                        const layer = await readPage(page);
+                        return pdfPassage(page, layer, text);
+                      }}
                       matchCount={searchHits.length}
                       disabled={corrections.isPending}
                       open={(hit) => {
                         const page = extractPdfPageNumber(hit.locator, numPages);
-                        if (page) jumpToPage(page);
+                        const source = pdfSearchTarget(hit);
+                        if (page) jumpToPage(page, source ? { page, text: source.text, source } : null);
                       }}
                     >
-                      {(compact) => <>
+                      {(compact, checkbox) => <>
                         {searching && (
                           <div className="text-[12px] opacity-70">
                             正在搜索，已查 {scanned} / {numPages} 页…
@@ -2528,8 +2583,18 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                         )}
                         <div className="space-y-2">
                           {searchHits.slice(0, compact ? 2 : undefined).map((hit, idx) => (
+                            <div key={`${hit.pageNumber}-${hit.matchIndex}-${idx}`} className="flex min-w-0 items-stretch">
+                            {allowCopy && fileSha256 && checkbox({
+                              id: JSON.stringify([hit.pageNumber, hit.matchIndex, hit.snippet]),
+                              label: '第 ' + hit.pageNumber + ' 页',
+                              read: async () => {
+                                const page = hit.pageNumber;
+                                const layer = await readPage(page);
+                                const line = pdfSearchLines(layer.search, hit, searchQuery.trim().length);
+                                return line && pdfPassage(page, layer, line.text, line);
+                              },
+                            })}
                             <button
-                              key={`${hit.pageNumber}-${hit.matchIndex}-${idx}`}
                               type="button"
                               onClick={() => setPreviewHit(hit)}
                               className="block w-full rounded-xl border p-2.5 text-left text-[13px] hover:opacity-85"
@@ -2544,8 +2609,13 @@ export function PdfReaderView({ book, initialCfiParam }: PdfReaderViewProps) {
                               >
                                 第 {hit.pageNumber} 页
                               </div>
-                              <div className="leading-relaxed opacity-90">{hit.snippet}</div>
+                              <div className="leading-relaxed opacity-90">
+                                {highlightedExcerpt(hit.snippet,
+                                  hit.snippet.slice(hit.snippetOffset, hit.snippetOffset + searchQuery.trim().length),
+                                  hit.snippetOffset)}
+                              </div>
                             </button>
+                            </div>
                           ))}
                         </div>
                         {previewHit && (

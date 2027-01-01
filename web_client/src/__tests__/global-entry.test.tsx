@@ -9,6 +9,8 @@ import { forgetChatParts, useChatParts } from '../api/chatDraftParts';
 import { aiTabChoice, rememberAiTab } from '../api/sessionChoice';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { AiPage } from '../pages/AiPage';
+import { GlobalSearchModal } from '../components/GlobalSearchModal';
+import { selectionPayload } from '../api/selectionSource';
 import { ReaderRoutes } from '../reader/ReaderRoutes';
 import { useReaderExit } from '../reader/readerReturn';
 import * as theme from '../theme/ThemeContext';
@@ -56,6 +58,7 @@ function Page() {
   // next keystroke, as can happen on a slow render.
   if (pendingRoute && location.key !== pendingRoute.from) throw pendingRoute.ready;
   current = location;
+  if (current.pathname === '/search') return <GlobalSearchModal open initialQuery="海" onClose={() => {}} />;
   return current.pathname === '/ai' ? <AiPage /> : <Reader />;
 }
 function Reader() {
@@ -219,6 +222,24 @@ it('rechecks the main entry when another browser selected a free session missing
   await until(() => !!row('free-a') && !input().disabled);
   expect(aiTabChoice().id).toBe('free');
   expect(api.upsertAiSession).not.toHaveBeenCalled();
+});
+
+it('retains the return to the original passage after consuming the discussion link', async () => {
+  history = [alternate(free)];
+  await open('/ai?session=free');
+  const original = '/read/book?sha=edition&cfi=epubcfi%28%2F6%2F2%29';
+  await go(original);
+  await act(async () => {
+    await navigate('/ai?session=free&message=free-q&answer=free-a', { state: { fromPassage: true } });
+  });
+  await until(() => !!row('free-a') && !current.search.includes('message='));
+  expect(row('alternate')).toBeNull();
+  const back = [...host.querySelectorAll('button')].find(b => b.textContent === '返回原文');
+  expect(back).toBeTruthy();
+  await act(async () => back!.click());
+  await until(() => current.pathname + current.search === original);
+  expect(current.state?.fromPassage).toBeFalsy();
+  expect(stream).not.toHaveBeenCalled();
 });
 
 it('reads a just-arrived notification branch before consuming the deep link on this page', async () => {
@@ -1073,5 +1094,210 @@ it.each(['legacy', 'wrong book', 'replaced edition', 'PDF on another page'])(
     expect(request.sendImage).toBe(false);
     expect(input().value).toBe('留给下一问');
     expect(get('[aria-label="本轮选文"]').textContent).toContain(pendingQuote.chapter);
+  },
+);
+
+it('opens a matching answer from the current session list and keeps only the historical branch in the URL', async () => {
+  history = [alternate(free)];
+  await open('/ai?session=free');
+  expect(row('alternate')).toBeTruthy();
+  const search = get<HTMLInputElement>('[aria-label="搜索对话记录"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '回答 free');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(get('[data-chat-match="free-a"]'));
+  await until(() => !!row('free-a') && current.search === '?session=free&answer=free-a');
+  expect(row('alternate')).toBeNull();
+  expect(api.upsertAiSession).not.toHaveBeenCalled();
+  expect(stream).not.toHaveBeenCalled();
+});
+
+it.each(['send', 'retry', 'edit', 'change quote'])('keeps multi-passage provenance on the correct global chat branch for %s', async mode => {
+  const selections = ['旧选文甲', '旧选文乙'].map((text, i) => ({
+    bookKey: 'book', fileSha256: 'edition', text, locator: 'old-' + i, chapter: '第' + i + '章',
+  }));
+  const prefix = '> 【固定引用】\n> 参考资料\n\n「旧选文甲」\n「旧选文乙」\n';
+  const drafts = [pendingQuote, { ...pendingQuote, text: '新选文第二段', cfi: 'next-2' }];
+  function SeedGroup() {
+    const parts = useChatParts(draftKey(linked.id), undefined, book.fileSha256);
+    useLayoutEffect(() => { parts.update({ quote: drafts }); }, []);
+    return null;
+  }
+  history = [{ ...linked, messages: [
+    { ...linked.messages[0], content: prefix + '原问题', selections },
+    { ...linked.messages[1], selections },
+  ] }, free];
+  await act(async () => root.render(<SeedGroup />));
+  await open('/ai?session=linked');
+  await type('下一问的内容');
+  if (mode === 'send') await click(send());
+  else if (mode === 'retry') {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await click(get('[title="保留原回答，再生成一份"]'));
+  } else {
+    await click(get('[aria-label="编辑并重发"]'));
+    await type((mode === 'change quote' ? prefix.replace('旧选文乙', '修改选文') : prefix) + '换问法',
+      get<HTMLTextAreaElement>('dialog textarea'));
+    await click([...host.querySelectorAll('dialog button')].find(item => item.textContent === '发送到新分支') as HTMLElement);
+  }
+  await until(() => stream.mock.calls.length === 1);
+  const request = stream.mock.calls[0][0];
+  expect(request.selectedText).toBeUndefined();
+  if (mode === 'send') {
+    expect(request.selections?.map(q => q.locator)).toEqual(drafts.map(q => q.cfi));
+    expect(request.messages.at(-1)?.content).toBe('「下一问的原文」\n「新选文第二段」\n下一问的内容');
+  } else {
+    expect(request.selections).toEqual(mode === 'edit' ? selections : undefined);
+    expect(request.messages.at(-1)?.content).not.toContain('下一问');
+    expect(input().value).toBe('下一问的内容');
+    expect([...host.querySelectorAll('.anx-selection-text')].map(e => e.textContent)).toEqual(drafts.map(q => q.text));
+  }
+});
+
+it.each([1, 2])('opens an independent free draft with %i selected search passages, preserves prior copies and waits for send', async count => {
+  const sources = ['甲', '乙', '丙'].map((name, i) => ({
+    bookKey: 'book-' + name, fileSha256: 'sha-' + name, title: '海边' + name, entityKey: 'chunk-' + i,
+    format: i === 1 ? 'pdf' : i === 2 ? 'mobi' : 'epub', entityType: 'passage' as const, chapter: '章节' + i,
+    locator: i === 1 ? 'epubcfi(/6/6)' : i === 2 ? '' : 'chapter-' + i + '.xhtml', anchor: 'original-' + i,
+    snippet: { pre: '', match: '海', post: '' }, matchOffset: 4, searchOffset: 0,
+    searchText: '海' + name + '的原文'.repeat(140) + '末字', preview: '绝不发送海' + name + '原文所在整块',
+    sectionIndex: i, sectionTotal: 7, rank: 0, pdfRevision: i === 1 ? 'ocr-v4' : undefined,
+  }));
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue({
+    runtime: false, selected: 'off', books: 0, failed: 0, paused: false, running: false, models: [],
+  });
+  vi.spyOn(api, 'searchLibrary').mockResolvedValue({ query: '海', scope: 'all', count: 4,
+    hits: [...sources, { ...sources[0], entityType: 'note', entityKey: 'note' }],
+    status: { totalBooks: 3, indexedBooks: 3, totalPassages: 3, lastIndexedAtMs: 1 } });
+  vi.spyOn(api, 'previewSearchEpub').mockResolvedValue({
+    cfi: 'epubcfi(/6/2!/4/2:5)', before: '', after: '', hasEarlier: false, hasLater: false,
+  });
+  await open('/ai?session=');
+  await type('自由会话的旧稿');
+  await go('/search');
+  const boxes = () => [...host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+  await until(() => boxes().length === 3);
+  for (const box of boxes()) await click(box);
+  const together = [...host.querySelectorAll('button')].find(b => b.textContent === '一起问 AI · 3')!;
+  expect(host.querySelector('details blockquote')?.textContent).toBe(sources[0].searchText);
+  await click(together);
+  await until(() => !!input() && !input().disabled && !client.isFetching());
+  expect(current.search).toBe('?session=');
+  expect(JSON.stringify(current.state)).not.toContain('末字');
+  expect(input().value).toBe('');
+  expect(host.textContent).toContain('自由会话的旧稿');
+  expect(host.textContent).toContain('《海边甲》');
+  expect(scope().value).toBe('general');
+  if (count === 2) {
+    await change(scope(), 'library');
+    expect(scope().value).toBe('library');
+    expect(host.querySelectorAll('.anx-composer-selection')).toHaveLength(3);
+    await change(scope(), 'general');
+    expect(scope().value).toBe('general');
+    expect(input().value).toBe('');
+  }
+  await click(get('[aria-label="返回选文 1/3原文"]'));
+  expect(host.querySelector('dialog blockquote')?.textContent).toBe(sources[0].searchText);
+  await click([...host.querySelectorAll<HTMLButtonElement>('dialog button')].find(b => b.textContent === '关闭')!);
+  await click(get('[aria-label="移除选文 3/3"]'));
+  if (count === 1) await click(get('[aria-label="移除选文 2/2"]'));
+  expect(stream).not.toHaveBeenCalled();
+  await type('对照分析');
+  await click(send());
+  await until(() => !!stream.mock.calls.length);
+  const sent = stream.mock.calls[0][0];
+  expect(sent.bookKey).toBeUndefined();
+  expect(sent.fileSha256).toBeUndefined();
+  expect(sent.scope).toBe('general');
+  expect(sent.otherBooks).toBeUndefined();
+  expect(sent.searchBook).toBeFalsy();
+  expect(sent.searchNotes).toBeFalsy();
+  expect(sent.chapterText).toBeUndefined();
+  expect(sent.selectedText).toBeUndefined();
+  expect(sent.selections).toHaveLength(count);
+  const content = sources.slice(0, count).map(s => '「' + s.searchText + '」').join('\n') + '\n对照分析';
+  expect(sent.messages.at(-1)?.content).toBe(content);
+  expect(JSON.stringify(sent)).not.toContain('绝不发送');
+  for (const [i, source] of sources.slice(0, count).entries()) expect(sent.selections?.[i]).toMatchObject({
+    bookKey: source.bookKey, bookTitle: source.title, fileSha256: source.fileSha256,
+    text: source.searchText, chapter: source.chapter, locator: source.locator,
+    match: '海', matchOffset: 0, entityKey: source.entityKey, anchor: source.anchor,
+    pdfRevision: source.pdfRevision,
+  });
+  const historical = { id: 'answered', role: 'user' as const, content, selections: sent.selections };
+  expect(selectionPayload([], '', undefined, { source: historical, content: content + '？' }))
+    .toEqual({ selections: sent.selections });
+  expect(selectionPayload([], '', undefined, { source: historical, content: content.slice(1) })).toEqual({});
+  expect(cloudState.getItem(draftKey(''))).toBe('自由会话的旧稿');
+});
+
+it.each(['return', 'cancel', 'deleted', 'changed URL'])(
+  'inspects an archived tool match without disturbing the current branch or draft on %s', async mode => {
+    vi.spyOn(theme, 'useAnxTheme').mockReturnValue({
+      prefs: {}, tokens: {}, reduceMotion: true,
+    } as ReturnType<typeof theme.useAnxTheme>);
+    const hit = {
+      kind: 'chat' as const, title: '旧书讨论', archived: true, sessionId: 'linked', bookKey: 'book', revision: 1,
+      messageId: 'linked-a', answerId: 'linked-a', role: 'assistant' as const, turn: 1, version: 1,
+      start: 5, end: 7,
+    };
+    const source: AiSession = { ...free, messages: [free.messages[0], {
+      ...free.messages[1], toolSteps: [{ name: 'search_chat_messages', status: 'success', total: 1, returned: 1, details: [hit] }],
+    }] };
+    const archived = alternate({ ...linked, archived: true, revision: 3, messages: [
+      linked.messages[0], { ...linked.messages[1], content: '原文、再看原文' },
+    ] });
+    history = mode === 'deleted' ? [source] : [source, archived];
+    const restore = draftKey('linked');
+    cloudState.setItem(restore, '目标对话的草稿');
+    window.history.replaceState({ key: 'origin', idx: 0, usr: null }, '', '/ai?session=free');
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <BrowserRouter><ReaderRoutes><Route path="/ai" element={<Page />} /></ReaderRoutes></BrowserRouter>
+      </QueryClientProvider>,
+    ));
+    const disclosure = () => get<HTMLDetailsElement>('details[aria-label="工具过程"]');
+    await until(() => !!disclosure() && !!input() && !input().disabled && !client.isFetching());
+    const original = input();
+    await type('留在原对话');
+    expect(disclosure().open).toBe(false);
+    expect(disclosure().querySelector('summary')?.textContent).toContain('已查对话正文');
+    expect(current.search).toBe('?session=free');
+    await click(disclosure().querySelector('summary')!);
+    const link = disclosure().querySelector('a')!;
+    expect(link.textContent).toContain('旧书讨论 · 已归档 · 第 1 轮 · 回答 v1');
+    expect(link.search).toBe('?session=linked&message=linked-a&answer=linked-a&hitStart=5&hitEnd=7');
+    await click(link);
+    const page = () => get<HTMLDialogElement>('dialog[aria-label="历史对话"]');
+    await until(() => !!page() && !client.isFetching() && !page().textContent?.includes('正在核对'));
+    expect(input()).toBe(original);
+    expect(JSON.stringify(window.history.state)).not.toMatch(/旧书讨论|原文、再看|留在原对话/);
+    if (mode === 'changed URL') {
+      await act(async () => {
+        window.history.replaceState(window.history.state, '', '/ai?session=linked&message=alternate');
+        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+      });
+    }
+    if (mode === 'deleted' || mode === 'changed URL') {
+      expect(page().textContent).toContain('未能核对这条消息的位置');
+      expect(page().textContent).not.toContain('另一版');
+      expect(page().querySelector('[data-chat-row]')).toBeNull();
+    } else {
+      expect(page().querySelector('[aria-current=true]')?.getAttribute('data-chat-row')).toBe('linked-a');
+      expect(page().textContent).toContain('原文、再看原文');
+      expect(page().textContent).not.toContain('另一版');
+    }
+    expect(page().querySelector('textarea')).toBeNull();
+    if (mode === 'cancel') {
+      await act(async () => { page().dispatchEvent(new Event('cancel', { cancelable: true })); });
+    } else await click(page().querySelector('button')!);
+    await until(() => !page() && window.location.search === '?session=free');
+    expect(disclosure().open).toBe(true);
+    expect(input()).toBe(original);
+    expect(input().value).toBe('留在原对话');
+    expect(cloudState.getItem(restore)).toBe('目标对话的草稿');
+    expect(stream).not.toHaveBeenCalled();
+    expect(api.upsertAiSession).not.toHaveBeenCalled();
   },
 );

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
+import { ChatToolResult } from '../components/ChatToolResult';
 import { ReadingPausedContext } from './useReadingClock';
 
 // Keep the outgoing reader in place until the browser has captured it.
@@ -10,11 +11,11 @@ export function ReaderRoutes({ children, chatSettings }: { children: ReactNode; 
   const { reduceMotion, prefs, tokens } = useAnxTheme();
   const destination = useLocation();
   const [shown, show] = useState(destination);
-  const configure =
-    !!chatSettings &&
-    destination.pathname === '/settings' &&
-    destination.state?.chatReturn === shown.key &&
+  const fromChat = destination.state?.chatReturn === shown.key &&
     (shown.pathname === '/ai' || shown.pathname.startsWith('/read/'));
+  const configure = fromChat && !!chatSettings && destination.pathname === '/settings';
+  const inspect = fromChat && destination.pathname === '/ai' && !!destination.state?.chatHit;
+  const paused = configure || inspect;
   const host = useRef<HTMLDivElement>(null);
   const returning =
     shown.pathname.startsWith('/read/') &&
@@ -25,7 +26,7 @@ export function ReaderRoutes({ children, chatSettings }: { children: ReactNode; 
     prefs.openBookAnimation;
 
   useLayoutEffect(() => {
-    if (configure) return;
+    if (paused) return;
     const node = host.current!;
     const paper = returning
       ? node.querySelector<HTMLElement>('[data-reader-paper]')?.dataset.readerPaper
@@ -67,21 +68,24 @@ export function ReaderRoutes({ children, chatSettings }: { children: ReactNode; 
       window.clearTimeout(timer);
       clear();
     };
-  }, [destination, configure]);
+  }, [destination, paused]);
 
   return (
     <div ref={host} className="relative min-h-0 flex-1">
-      <ReadingPausedContext.Provider value={configure}>
-        <Routes location={returning || configure ? shown : destination}>{children}</Routes>
+      <ReadingPausedContext.Provider value={paused}>
+        <Routes location={returning || paused ? shown : destination}>{children}</Routes>
       </ReadingPausedContext.Provider>
-      {configure && <ChatSettingsDialog>{chatSettings}</ChatSettingsDialog>}
+      {configure && <ChatDestination label="对话所需设置">{chatSettings}</ChatDestination>}
+      {inspect && <ChatDestination label="历史对话">
+        <ChatToolResult target={destination.state.chatHit} />
+      </ChatDestination>}
     </div>
   );
 }
 
 // Keep the same mounted composer, branch and reader while the user
-// configures a missing service. Browser Back and the settings arrow agree.
-function ChatSettingsDialog({ children }: { children: ReactNode }) {
+// configures a service or checks a message. Browser Back and Escape agree.
+function ChatDestination({ label, children }: { label: string; children: ReactNode }) {
   const navigate = useNavigate();
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -92,7 +96,7 @@ function ChatSettingsDialog({ children }: { children: ReactNode }) {
   return (
     <dialog
       ref={dialog}
-      aria-label="对话所需设置"
+      aria-label={label}
       className="anx-surface fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden p-0"
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {

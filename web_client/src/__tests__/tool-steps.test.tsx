@@ -445,3 +445,20 @@ it('does not count public text as tool access, or display text attached to an un
   expect(details()?.textContent).toContain('229 = 229');
   expect(details()?.textContent).not.toContain('不显示的字段');
 });
+
+it('distinguishes message searches from title lookups and reports incomplete history', () => {
+  act(() => root.render(<ToolSteps live steps={[{ name: 'search_chat_messages', status: 'pending' }]} />));
+  expect(summary()).toBe('正在查对话正文…');
+  act(() => root.render(<ToolSteps steps={[
+    { name: 'search_chat_messages', status: 'success', returned: 0, unreadableSessions: 2 },
+  ]} />));
+  expect(summary()).toContain('部分对话无法读取');
+  expect(container.textContent).toContain('跳过 2 个无法读取的会话');
+  expect(container.textContent).not.toContain('未找到结果');
+  act(() => root.render(<ToolSteps steps={[book, notes, { name: 'search_chat_messages', status: 'success', returned: 1 }]} />));
+  expect(summary()).toContain('正文、笔记和对话正文');
+  expect(summary()).not.toContain('网页');
+  act(() => root.render(<ToolSteps steps={[{ name: 'search_chat_metadata', status: 'success', returned: 2 }]} />));
+  expect(summary()).toContain('对话标题和标签');
+  expect(summary()).not.toContain('对话正文');
+});

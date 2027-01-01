@@ -7,6 +7,21 @@ import 'ai_failure.dart';
 typedef AdjacentReadingSource = Future<Json?> Function(
     Json source, int direction);
 
+typedef PassageResult = ({List<Json> hits, Json info});
+
+/// Bound to the current grant. The initial result was fetched before the
+/// worker call so that a missing index never requires a model request.
+class PassageLookup {
+  const PassageLookup(this.initial, this.search, this.adjacent);
+  final PassageResult initial;
+  final Future<PassageResult> Function(Json request) search;
+  final AdjacentReadingSource adjacent;
+
+  Future<List<Json>> call(String term) async => term == initial.info['query']
+      ? initial.hits
+      : (await search({'query': term})).hits;
+}
+
 /// No source text, tool history, memory or parent messages persist here.
 /// A source reference is only a locator/title/url used to verify a fresh read.
 /// Each trail is scoped to one library, branch, backend, permission and model.
@@ -64,6 +79,7 @@ class ReadingAgents {
     required Future<String> Function(String input) decide,
     required void Function() check,
     AdjacentReadingSource? adjacent,
+    PassageLookup? passages,
   }) async {
     final old = scope.isEmpty ? null : _trails[scope];
     void ensure() {
@@ -89,18 +105,23 @@ class ReadingAgents {
     int add(Json hit) => indexes.putIfAbsent((
           hit['bookKey'],
           hit['url'],
-          hit['locator'],
+          hit['anchor'] ?? hit['locator'],
           hit['excerpt'] ?? hit['snippet']
         ), () {
           candidates.add(hit);
           return candidates.length;
         });
 
-    Future<Json> search(String term) async {
-      final hits = await guarded(() => lookup(term));
+    Future<Json> search(String term, {Json? request}) async {
+      final page = passages == null
+          ? null
+          : request == null
+              ? passages.initial
+              : await guarded(() => passages.search(request));
+      final hits = page?.hits ?? await guarded<List<Json>>(() => lookup(term));
       final ids = hits.map(add).toSet();
       terms.putIfAbsent(term, () => <int>{}).addAll(ids);
-      return {'query': term, 'ids': ids.toList()};
+      return {'query': term, ...?page?.info, 'ids': ids.toList()};
     }
 
     final initial = query.trim();
@@ -128,6 +149,7 @@ class ReadingAgents {
             'lastResult': lastResult,
             'moreAllowed': moreAllowed,
             'adjacentAllowed': adjacentAllowed,
+            if (passages != null) 'passageSearch': true,
             'candidates': [
               for (final (j, hit) in candidates.indexed)
                 {
@@ -136,6 +158,15 @@ class ReadingAgents {
                   if (hit['bookKey'] is String) 'bookKey': hit['bookKey'],
                   if (hit['bookTitle'] is String) 'bookTitle': hit['bookTitle'],
                   if (hit['locator'] is String) 'locator': hit['locator'],
+                  for (final field in const [
+                    'anchor',
+                    'matchOffset',
+                    'match',
+                    'sectionIndex',
+                    'sectionTotal',
+                    'format'
+                  ])
+                    if (hit[field] != null) field: hit[field],
                   if (hit['url'] is String) 'url': hit['url'],
                   'text': hit['excerpt'] ?? hit['snippet']
                 }
@@ -152,7 +183,10 @@ class ReadingAgents {
         int? direction
       }) choice;
       try {
-        choice = _parseDecision(decision, candidates, old?.sources ?? const [],
+        final action = passages != null && decision.containsKey('query')
+            ? <String, dynamic>{'query': decision['query']}
+            : decision;
+        choice = _parseDecision(action, candidates, old?.sources ?? const [],
             adjacentAllowed: adjacentAllowed);
       } on FormatException {
         if (!moreAllowed) throw AiFailure('agent_format');
@@ -167,7 +201,7 @@ class ReadingAgents {
       if (choice.query != null || choice.source != null) {
         try {
           if (choice.query case final next?) {
-            lastResult = await search(next);
+            lastResult = await search(next, request: decision);
           } else {
             final hit = await guarded(
                 () => adjacent!(choice.source!, choice.direction!));
@@ -176,6 +210,8 @@ class ReadingAgents {
             };
           }
           lookupFailure = null;
+        } on ToolInputError catch (error) {
+          lastResult = {'error': error.message};
         } on AiFailure catch (failure) {
           if (!failure.code.startsWith('search_')) rethrow;
           lookupFailure = failure;
@@ -211,7 +247,8 @@ class ReadingAgents {
     final unique = <Object, Json>{};
     for (final source in [...?previous?.sources, ...sources]) {
       if (source['url'] == null && source['locator'] == null) continue;
-      final key = source['url'] ?? (source['bookKey'], source['locator']);
+      final key = source['url'] ??
+          (source['bookKey'], source['anchor'] ?? source['locator']);
       unique.putIfAbsent(key, () => source);
     }
     _trails[scope] = (
@@ -231,6 +268,7 @@ class ReadingAgents {
             hit['title'] is String)
           'title': hit['title'],
         if (hit['locator'] is String) 'locator': hit['locator'],
+        if (hit['anchor'] is String) 'anchor': hit['anchor'],
         if (hit['url'] is String) 'url': hit['url'],
       };
 
@@ -317,6 +355,10 @@ class ReadingAgents {
       'Return a JSON object. Use {"select":[1,2]} with the distinct candidate IDs that support the task, '
       'or {"select":[]} when no candidate supports it. If moreAllowed is false, only select. '
       'Otherwise you may search further with {"query":"alternative search terms"}. '
+      'For passageSearch, query also accepts offset, limit, exact and, within a library, bookKey. '
+      'Use {"query":"same terms","offset":5,"limit":5,"exact":true} with the same filters and '
+      'lastResult.nextOffset to continue. Exact finds literal occurrences. Other searches rank passages. '
+      'Inspect total, hasMore and per-book coverage before deciding whether the evidence is sufficient. '
       'If adjacentAllowed, request fresh book evidence with {"adjacent":{"candidate":1,"direction":"next"}} '
       'using a current candidate ID, or {"adjacent":{"source":2,"direction":"previous"}} using a '
       'previousSources ID. Either direction can be previous or next. Previous sources contain provenance '

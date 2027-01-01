@@ -513,6 +513,7 @@ function ReferenceReader({
           reference
           backRef={selectionBack}
           original={selection}
+          fileSha256={book.fileSha256}
           bookKey={book.bookKey}
           bridge={bridge.current}
           rules={rules}

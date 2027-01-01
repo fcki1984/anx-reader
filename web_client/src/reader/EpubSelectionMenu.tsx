@@ -1,3 +1,4 @@
+import { PassageDiscussions } from './PassageDiscussions';
 import { useImperativeHandle, useState, type Ref } from 'react';
 import {
   ArrowUpToLine,
@@ -35,6 +36,7 @@ interface Props {
   original: SelectionPayload;
   bridge: FoliateBridge | null;
   bookKey: string;
+  fileSha256?: string | null;
   rules: () => Promise<ReadingDataItem<DisplayRule>[]>;
   labels?: boolean;
   marks: ReturnType<typeof useReadingMarks>;
@@ -69,6 +71,7 @@ export function EpubSelectionMenu({
   bridge,
   rules,
   bookKey,
+  fileSha256,
   labels = true,
   marks,
   backRef,
@@ -230,6 +233,8 @@ export function EpubSelectionMenu({
             </div>
           )}
         </div>
+        {anchored && <PassageDiscussions bookKey={bookKey} fileSha256={fileSha256}
+          passages={[{ locator: value.cfi ?? '', text: value.text }]} />}
       </fieldset>
     </div>
   );

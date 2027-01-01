@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:anx_cloud_server/import/book_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/library_gc.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf.dart' show Request;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -249,6 +251,102 @@ void main() {
 
   Future<Map> scan() async =>
       {for (final x in data(await post('import/scan'))['items']) x['name']: x};
+
+  test(
+      'direct upload and selected scan retain Markdown bytes, extension, source and safe MIME',
+      () async {
+    for (final scanned in [false, true]) {
+      for (final ext in ['MD', 'MarkDown']) {
+        final title = '合成书-$scanned-$ext';
+        final name = '$title.$ext';
+        final bytes =
+            utf8.encode('\uFEFF# $title\r\n<script>literal</script>\r\n末字🌕');
+        final hash = sha256.convert(bytes).toString();
+        final key = 'md5:${md5.convert(bytes)}';
+        Future<http.Response> upload() async {
+          if (scanned) return post('import/selected', (await scan())[name]);
+          return http.post(url('books/import'),
+              headers: {
+                ...headers,
+                'x-filename': Uri.encodeComponent(name),
+                'content-type': 'text/html',
+              },
+              body: bytes);
+        }
+
+        if (scanned) await ready(name, bytes);
+        final response = await upload();
+        expect(response.statusCode, 201, reason: response.body);
+        final saved = data(response);
+        expect(saved['bookKey'], key);
+        expect(saved['title'], title);
+        expect(saved['format'], ext.toLowerCase());
+        expect(saved['filePath'], 'file/$hash.${ext.toLowerCase()}');
+        expect(saved['fileSha256'], hash);
+        expect(app.db.getBlobBySha256(hash)!['mime_type'],
+            'text/plain; charset=utf-8');
+        expect(data(await upload())['alreadyExists'], isTrue);
+        final prefs = await http.get(url('books/$key/preferences?sha=$hash'),
+            headers: headers);
+        expect(data(prefs)['verified'], isTrue);
+        // A previous client might have recorded an active content type.
+        app.db.db.execute(
+            'UPDATE blobs SET mime_type=? WHERE sha256=?', ['text/html', hash]);
+        if (scanned) {
+          // Unrecognized extensions previously fell back to the EPUB label.
+          app.db.db.execute(
+              "UPDATE books SET format='epub' WHERE book_key=?", [key]);
+        }
+        for (final route in ['file/$hash.$ext?v=$hash', 'original']) {
+          final served =
+              await http.get(url('books/$key/$route'), headers: headers);
+          expect(served.statusCode, 200);
+          expect(served.headers['content-type'], 'text/plain; charset=utf-8');
+          expect(served.headers['x-content-type-options'], 'nosniff');
+          expect(served.headers['etag'], '"$hash"');
+          expect(served.bodyBytes, bytes);
+        }
+        if (scanned)
+          expect(File('${inbox.path}/$name').readAsBytesSync(), bytes);
+      }
+    }
+    expect(app.db.listBooks(), hasLength(4));
+    expect(app.db.db.select('SELECT * FROM book_sources'), isEmpty);
+  });
+
+  test('replacing a missing legacy raw TXT keeps its hash and original format',
+      () async {
+    final bytes = utf8.encode('原始 TXT 旧书');
+    final key = 'md5:${md5.convert(bytes)}';
+    final sha = sha256.convert(bytes).toString();
+    await seedShelf(app, count: 1);
+    final old = SyncBookRecord.fromJson({
+      ...app.db.getBook(comicKey(1))!.record.toJson(),
+      'bookKey': key,
+      'fileMd5': md5.convert(bytes).toString(),
+      'filePath': 'file/old.txt',
+      'lastReadPosition': 'epubcfi(/6/4)',
+      'groupKey': 'group:root',
+    });
+    await app.db.writeTxn(() {
+      app.db.upsertMergedBookInTxn(old, sourceDevice: 'fixture');
+    });
+    final mismatch = await http.post(url('books/import?repairKey=$key'),
+        headers: {...headers, 'x-filename': 'old.TXT'},
+        body: utf8.encode('其他原文'));
+    expect(mismatch.statusCode, 400);
+    expect(app.db.getBook(key)!.fileSha256, isNull);
+    final restored = await http.post(url('books/import?repairKey=$key'),
+        headers: {...headers, 'x-filename': 'old.TXT'}, body: bytes);
+    expect(restored.statusCode, 201, reason: restored.body);
+    expect(data(restored)['format'], 'txt');
+    expect(data(restored)['lastReadPosition'], 'epubcfi(/6/4)');
+    expect(data(restored)['fileSha256'], sha);
+    expect(data(restored)['filePath'], 'file/$sha.txt');
+    expect((await http.get(url('books/$key/file'), headers: headers)).bodyBytes,
+        bytes);
+    expect(app.db.db.select('SELECT * FROM book_sources'), isEmpty);
+  });
 
   test(
       'manual scan skips hidden, nested, temporary and linked files, checks versions, session, and sizes',

@@ -18,6 +18,7 @@ class SearchRoutes {
   Router get router {
     final r = Router();
     r.get('/api/search', _search);
+    r.post('/api/search', _search);
     r.get('/api/search/status', _status);
     r.get('/api/search/catalog', (Request request) => jsonOk(fts.catalog()));
     r.get('/api/search/pending',
@@ -38,154 +39,120 @@ class SearchRoutes {
   }
 
   Future<Response> _search(Request req) async {
-    final q = (req.url.queryParameters['q'] ?? '').trim();
-    final scope =
-        (req.url.queryParameters['scope'] ?? 'all').trim().toLowerCase();
-    final bookKey = req.url.queryParameters['bookKey']?.trim();
-    final limit = (int.tryParse(req.url.queryParameters['limit'] ?? '40') ?? 40)
+    final params = req.method == 'POST'
+        ? await readJsonBody(req)
+        : req.url.queryParameters;
+    final q = (params['q'] ?? '').toString().trim();
+    final scope = (params['scope'] ?? 'all').toString().trim().toLowerCase();
+    final bookKey = params['bookKey']?.toString().trim();
+    final limit = (int.tryParse('${params['limit']}') ??
+            (params['semanticModel'] == null ? 40 : 20))
         .clamp(1, 100);
-    final offset = (int.tryParse(req.url.queryParameters['offset'] ?? '0') ?? 0)
-        .clamp(0, 0x7fffffff);
-    if (q.length > 256 ||
-        !const {'all', 'books', 'notes', 'ai', 'passages'}.contains(scope)) {
-      return jsonError(400, 'invalid_search', '请检查范围或缩短关键词。');
+    final offset = int.tryParse('${params['offset'] ?? 0}');
+    final model = params['semanticModel']?.toString();
+    final exact = params['exact'] == true ||
+        params['exact'] == '1' ||
+        params['exact'] == 1;
+    if (!const {'all', 'books', 'notes', 'ai', 'passages'}.contains(scope) ||
+        offset == null ||
+        offset < 0 ||
+        bookKey == '' ||
+        exact && (scope != 'passages' || model != null) ||
+        model != null && (scope != 'passages' || q.isEmpty || model.isEmpty)) {
+      return jsonError(400, 'invalid_search', '请检查检索范围或翻页位置。');
     }
-
-    final model = req.url.queryParameters['semanticModel'];
-    final exact = req.url.queryParameters['exact'] == '1';
-    if (exact && (scope != 'passages' || model != null)) {
-      return jsonError(400, 'invalid_search', '精确匹配仅支持正文关键词。');
-    }
+    late PassagePage page;
     if (model != null) {
-      if (scope != 'passages' ||
-          q.isEmpty ||
-          offset != 0 ||
-          model.isEmpty ||
-          bookKey == '') {
-        return jsonError(400, 'invalid_search', '语义检索仅支持正文，请输入问题。');
-      }
       try {
-        final hits = await fts.searchSemantic(q, model,
-            book: bookKey, limit: limit.clamp(1, 20));
-        return jsonOk({
-          'query': q,
-          'scope': scope,
-          'count': hits.length,
-          'hasMore': false,
-          'hits': hits.map((h) => h.toJson()).toList(),
-          'status': fts.getStatus(bookKey: bookKey),
-          'semanticModel': model
-        });
+        page = await fts.semanticPage(q, model,
+            book: bookKey, offset: offset, limit: limit);
       } on SemanticUnavailable catch (e) {
         return jsonError(409, 'semantic_changed', e.message);
       } catch (_) {
         return jsonError(
             503, 'semantic_unavailable', '本地语义模型暂不可用，请检查模型和运行环境或改用关键词。');
       }
-    }
-
-    if (q.isEmpty) {
-      return jsonOk({
-        'query': '',
-        'scope': scope,
-        'hits': const <dynamic>[],
-        'status': fts.getStatus(bookKey: bookKey),
-      });
-    }
-
-    // A deletion or a file change can commit while the read-only isolate
-    // is ranking a common word. Discard its old snapshot in that case.
-    late List<SearchHit> hits;
-    for (var attempt = 0;; attempt++) {
-      final seq = fts.db.latestSeq;
-      hits = await FtsSearchService.searchPage(fts.db.dbPath,
-          offset: offset,
-          query: q,
-          scope: scope,
-          exact: exact,
-          bookKey: bookKey,
-          limit: limit);
-      if (fts.db.latestSeq == seq && fts.pdfHitsCurrent(hits)) break;
-      if (attempt == 1) return jsonError(409, 'search_changed', '书库正在更新，请重试。');
+    } else {
+      for (var attempt = 0;; attempt++) {
+        final seq = fts.db.latestSeq;
+        page = await FtsSearchService.page(fts.db.dbPath,
+            offset: offset,
+            query: q,
+            scope: scope,
+            exact: exact,
+            bookKey: bookKey,
+            limit: limit);
+        if (fts.db.latestSeq == seq && fts.pdfHitsCurrent(page.hits)) break;
+        if (attempt == 1)
+          return jsonError(409, 'search_changed', '书库正在更新，请重试。');
+      }
     }
     return jsonOk({
       'query': q,
       'scope': scope,
-      'count': hits.length.clamp(0, limit),
-      'hasMore': hits.length > limit,
-      'hits': hits.take(limit).map((h) => h.toJson()).toList(),
+      'count': page.hits.length,
+      'total': page.total,
+      'offset': offset,
+      'hasMore': page.hasMore,
+      'nextOffset': page.nextOffset,
+      if (scope == 'passages') 'matchedBooks': page.matchedBooks,
+      'hits': page.hits.map((h) => h.toJson()).toList(),
       'status': fts.getStatus(bookKey: bookKey),
+      if (model != null) 'semanticModel': model,
     });
   }
 
-  // Reading this context must never open the reader or write progress.
   Future<Response> _epubPreview(Request req) async {
     final body = await readJsonBody(req);
     final key = body['bookKey'],
         sha = body['fileSha256'],
         id = body['entityKey'],
-        query = body['query'];
+        query = body['query'],
+        anchor = body['anchor'],
+        left = body['beforeOffset'] ?? 0,
+        right = body['afterOffset'] ?? 0;
     if (key is! String ||
         sha is! String ||
         id is! String ||
         query is! String ||
         query.isEmpty ||
-        query.length > 256) {
+        anchor != null && anchor is! String ||
+        left is! int ||
+        left < 0 ||
+        right is! int ||
+        right < 0) {
       return jsonError(400, 'invalid_search', '缺少检索信息。');
     }
-    final db = fts.db.db;
-    final row = db.select('''
-      SELECT p.section_index,p.locator,p.body_raw,bl.rel_path,s.first_row,s.last_row
-      FROM fts_current s JOIN books b ON s.book_key=b.book_key
-        JOIN blobs bl ON bl.sha256=s.file_sha256
-        JOIN fts_passages p ON p.rowid BETWEEN s.first_row AND s.last_row
-      WHERE s.book_key=? AND s.file_sha256=? AND lower(b.format)='epub'
-        AND p.book_key=s.book_key AND p.entity_type='passage' AND p.entity_key=?
-    ''', [key, sha, id]).firstOrNull;
     Response changed() => jsonError(409, 'source_changed', '原件或索引已更新，请重新选择。');
-    if (row == null) return changed();
-    final rows = db.select('''
-      SELECT entity_key,body_raw FROM fts_passages WHERE rowid BETWEEN ? AND ?
-        AND entity_type='passage' AND book_key=? AND section_index=? ORDER BY rowid
-    ''', [row['first_row'], row['last_row'], key, row['section_index']]);
-    final at = rows.indexWhere((r) => r['entity_key'] == id);
-    if (at < 0) return changed();
-    final match = FtsSearchService.extractSnippet(row['body_raw'], query).match;
-    String? cfi;
-    if (match.isNotEmpty) {
-      final pattern = RegExp(
-          match.split(RegExp(r'\s+')).map(RegExp.escape).join(r'\s+'),
-          caseSensitive: false);
-      var total = 0, occurrence = 0;
-      for (final (index, chunk) in rows.indexed) {
-        if (index == at) occurrence = total;
-        total += pattern.allMatches(chunk['body_raw']).length;
-      }
+    final preview = fts.preview(
+        key: key,
+        sha: sha,
+        id: id,
+        query: query,
+        anchor: anchor,
+        beforeOffset: left,
+        afterOffset: right);
+    if (preview == null) return changed();
+    final path = preview.remove('path'),
+        spineIndex = preview.remove('spineIndex'),
+        href = preview.remove('href'),
+        stamp = preview.remove('stamp');
+    if (path != null && preview['occurrence'] != null) {
       try {
-        cfi = await locateEpubQuote(fts.blobStore.absolutePath(row['rel_path']),
-            spineIndex: row['section_index'],
-            href: row['locator'],
-            text: match,
-            occurrence: occurrence,
-            totalOccurrences: total);
+        preview['cfi'] = await locateEpubQuote(path,
+            spineIndex: spineIndex,
+            href: href,
+            text: preview['quote'],
+            occurrence: preview['occurrence'],
+            totalOccurrences: preview['totalOccurrences']);
       } catch (_) {
         // Keep the text preview when this edition cannot be anchored safely.
       }
+      if (fts.db.db.select(
+          'SELECT 1 FROM fts_current WHERE book_key=? AND file_sha256=? AND indexed_at_ms=?',
+          [key, sha, stamp]).isEmpty) return changed();
     }
-    if (db.select(
-        'SELECT 1 FROM fts_current WHERE book_key=? AND file_sha256=?',
-        [key, sha]).isEmpty) return changed();
-    return jsonOk({
-      'cfi': cfi,
-      'before': rows
-          .take(at)
-          .skip(at > 3 ? at - 3 : 0)
-          .map((r) => r['body_raw'])
-          .join('\n'),
-      'after': rows.skip(at + 1).take(3).map((r) => r['body_raw']).join('\n'),
-      'hasEarlier': at > 3,
-      'hasLater': at + 4 < rows.length,
-    });
+    return jsonOk(preview);
   }
 
   Future<Response> _importModel(Request req, String id) async {

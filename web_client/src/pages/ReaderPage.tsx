@@ -1,3 +1,5 @@
+import type { DraftQuote } from '../api/chatDraftParts';
+import { resolveTextHit, textChoice } from '../components/SearchPassages';
 import { ReplyBadge } from '../components/BackgroundReply';
 import { useReaderTurns } from '../reader/useReaderTurns';
 import { nativeExternalLink } from '../nativeHost';
@@ -342,6 +344,7 @@ function EpubReaderView({
   const { current: translationRef, setStacked, reset: resetTranslation } = bilingual;
   const [showTtsBar, setShowTtsBar] = useState(false);
   const renderSpeechBar = useSpeechBar(showTtsBar, 840);
+  const [searchQuotes, setSearchQuotes] = useState<DraftQuote[]>();
   const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string; chapter?: string; href?: string; currentCfi?: string } | null>(null);
   const ttsBack = useRef<() => void>(null);
   const narrating = useRef(false);
@@ -1257,6 +1260,7 @@ function EpubReaderView({
             <EpubSelectionMenu
               key={JSON.stringify([selection.cfi, selection.text, selection.footnote])}
               original={selection}
+              fileSha256={book.fileSha256}
               bookKey={bookKey}
               bridge={bridgeRef.current}
               rules={rules}
@@ -1483,6 +1487,7 @@ function EpubReaderView({
                 </button>
               </div>
               <SemanticBookSearch
+                key={JSON.stringify([bookKey, book.fileSha256])}
                 bookKey={bookKey}
                 sha={book.fileSha256}
                 query={searchQuery}
@@ -1497,13 +1502,19 @@ function EpubReaderView({
                   setSearchQuery(text);
                 }}
                 search={handleRunSearch}
+                ask={(quotes) => {
+                  setAiQuote(null);
+                  setSearchQuotes(quotes);
+                  setSidePanel('ai');
+                }}
+                resolve={(hit, term) => resolveTextHit(bridgeRef.current, hit, term)}
                 matchCount={searchResults.reduce((count, group) => count + (group.subitems?.length ?? 0), 0)}
                 open={(hit) => {
                   if (reference || window.innerWidth < 840) setSidePanel('none');
                   void bridgeRef.current?.goToCfi(hit.locator);
                 }}
               >
-                {(compact) => <>
+                {(compact, checkbox) => <>
                   {searchFailed && <p role="alert">原文搜索未完成，请重试。</p>}
                   {!searchFailed && searchTerm.current && searchProgress === 1 && !searchResults.length && (
                     <p className="text-center text-sm opacity-75">未找到匹配文字。</p>
@@ -1525,8 +1536,10 @@ function EpubReaderView({
                           </div>
                         )}
                         {group.subitems?.slice(0, compact ? 2 : undefined).map((item, si) => (
+                          <div key={si} className="flex min-w-0 items-stretch">
+                          {fileSha256 && checkbox(textChoice(bridgeRef.current, group.label || book.title,
+                            item.cfi, item.excerpt?.match))}
                           <button
-                            key={si}
                             type="button"
                             onClick={() => setSearchPreview({ label: group.label, hit: item })}
                             className="mb-1.5 w-full rounded-xl border p-2.5 text-left text-[13px] leading-relaxed hover:opacity-90"
@@ -1541,6 +1554,7 @@ function EpubReaderView({
                             </mark>
                             <span>{item.excerpt?.post}</span>
                           </button>
+                          </div>
                         ))}
                       </div>
                     ))}
@@ -1613,13 +1627,14 @@ function EpubReaderView({
               bookTitle={book.title}
               chapterTitle={location?.chapterTitle ?? ''}
               currentCfi={location?.cfi ?? book.lastReadPosition ?? ''}
+              initialQuotes={searchQuotes}
               initialQuote={aiQuote?.text}
               initialQuoteCfi={aiQuote?.cfi}
               chapterHref={location?.chapterHref}
               initialQuoteChapter={aiQuote?.chapter}
               initialQuoteHref={aiQuote?.href}
               initialQuotePosition={aiQuote?.currentCfi}
-              onQuoteReady={() => setAiQuote(null)}
+              onQuoteReady={() => { setAiQuote(null); setSearchQuotes(undefined); }}
               getChapterText={async (limit, origin) => {
                 if (origin?.chapterHref && bridgeRef.current) {
                   return (await epubChapter(bridgeRef.current, origin.chapterHref, alternateToc ?? toc, limit))?.text ?? '';

@@ -87,8 +87,6 @@ class BookOutline {
         if (child.name.local == 'outline') {
           visit(child, depth + 1);
         } else if (child.name.local == 'item') {
-          if (items.length >= 10000)
-            throw const FormatException('PDF outline too large');
           final dest = int.tryParse(child.getAttribute('page') ?? '');
           final page = dest != null && dest > 0 && dest <= pages ? dest : null;
           // Poppler 26 emits a zero-width space for an empty PDF title.

@@ -3,6 +3,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
+import { makePlainBook, readSearchPassage, resolveSearchPassage } from './search-passage.js'
 import { scanEpubOutline, readChapter, resolveTocLocation } from './epub-outline.js'
 import { selectionText as getSelectionText, isAdjustedSelection } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
@@ -627,6 +628,7 @@ const getView = async file => {
     book = await new EPUB(loader).init()
   }
   else if (!file.size) throw new Error('File not found')
+  else if (/\.(txt|md|markdown)$/i.test(file.name)) book = await makePlainBook(file)
   else if (await isZip(file)) {
     const loader = await makeZipLoader(file)
     if (isCBZ(file)) {
@@ -1905,6 +1907,8 @@ const getMetadata = async () => {
 }
 
 window.refreshToc = () => onSetToc()
+window.resolveSearchPassage = (source, reveal = true) => resolveSearchPassage(reader.view, source, reveal)
+window.readSearchPassage = (cfi, match) => readSearchPassage(reader.view, cfi, match)
 window.scanEpubOutline = async rule => JSON.stringify(await scanEpubOutline(reader.view, rule))
 window.resolveTocLocation = href => resolveTocLocation(reader.view, href)
 

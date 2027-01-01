@@ -25,6 +25,7 @@ export interface IndexBook {
   total?: number;
   reason?: string;
   gapPages?: number;
+  boundaryGaps?: boolean;
   ranges?: PdfTextGaps['ranges'];
 }
 export interface Catalog {

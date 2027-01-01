@@ -152,6 +152,22 @@ void main() {
   });
 
   test(
+      'saving a Markdown edition keeps literal UTF-8 bytes and does not inherit EPUB positions',
+      () async {
+    await prepare();
+    final bytes = utf8.encode('# 合成书\n<section>原始文本</section>');
+    final preview = data(await inspect(bytes, name: '原件.MD'));
+    expect(preview['relation'], 'new');
+    expect(preview['compatible'], false);
+    final saved = await finish(preview);
+    expect(saved.statusCode, 201);
+    expect(data(saved)['format'], 'md');
+    expect(data(saved)['fileSha256'], sha256.convert(bytes).toString());
+    expect(data(saved)['lastReadPosition'], '');
+    expect(app.db.getBook(key)!.format, 'epub');
+  });
+
+  test(
       'same missing file uses the original repair API, preserving metadata and notes',
       () async {
     await prepare(missing: true);

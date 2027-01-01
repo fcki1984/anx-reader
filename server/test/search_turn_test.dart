@@ -9,6 +9,7 @@ import 'package:anx_cloud_server/services/note_lookup.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:archive/archive.dart';
 import 'package:shelf/shelf.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 typedef _Map = Map<String, dynamic>;
@@ -18,6 +19,7 @@ void main() {
   late Handler handle;
   late Map<String, String> browser, peer;
   late String endpoint;
+  late String finalReply;
   late List<_Map> web, main;
   late List<String?> searchCredentials;
   late int webStatus, agentStatus;
@@ -163,6 +165,7 @@ void main() {
     unexpectedAgentTool = false;
     decisions = [];
     script = [];
+    finalReply = '合成回答';
     changes = [];
     beforeTool = () {};
     rejectTemperature = null;
@@ -222,7 +225,7 @@ void main() {
             ]
           };
         } else {
-          delta = {'content': '合成回答'};
+          delta = {'content': finalReply};
         }
         result.write('data: ${jsonEncode({
               'choices': [
@@ -892,6 +895,7 @@ void main() {
       'calculator',
       'bookshelf_lookup',
       'search_chat_metadata',
+      'search_chat_messages',
       'manage_chats',
     ];
     await choice({'search_web': true, for (final id in grants) id: true});
@@ -945,6 +949,90 @@ void main() {
     expect(await send(body), contains('event: done'));
     expect((main.single['tools'] as List).map((t) => t['function']['name']),
         unorderedEquals(grants));
+  });
+
+  test('chat metadata never implies messages, which are a separate paged read',
+      () async {
+    const read = 'search_chat_messages';
+    const meta = 'search_chat_metadata';
+    const term = '舟行水上';
+    const content = '书目与内文各查其一。$term，此条在正文中。';
+    await question('old-message', text: content);
+    await choice({meta: true, 'manage_chats': true});
+    final blocked = await question('old-grants', text: '查阅旧对话');
+    await send({
+      ...blocked,
+      'grants': [read],
+    }, status: 409);
+    expect(main, isEmpty);
+    script.add((read, {'query': term}));
+    final no = await send({
+      ...blocked,
+      'grants': [meta],
+    });
+    expect(no, contains('event: done'), reason: no);
+    expect(main, hasLength(2));
+    expect(jsonEncode(main), isNot(contains(content)));
+    expect(jsonEncode(main.first['tools']), isNot(contains(read)));
+    main.clear();
+    final requested = await question('message-only', text: '回到原来的回答');
+    await choice({read: true}, chat: 'message-only');
+    script.addAll([
+      (read, {'query': term}),
+      (read, {'sessionId': 'old-message', 'messageId': 'q'}),
+    ]);
+    final yes = await send({
+      ...requested,
+      'grants': [read],
+    });
+    expect(yes, contains('event: done'), reason: yes);
+    expect(main, hasLength(3));
+    for (final request in main) {
+      expect(request['tools'].single['function']['name'], read);
+    }
+    expect(jsonEncode(main.first), isNot(contains(content)));
+    final hit = jsonDecode(main[1]['messages'].last['content']);
+    expect(hit['totalEntries'], 1);
+    expect(hit['items'].single, containsPair('sessionId', 'old-message'));
+    expect(hit['items'].single['match'], term);
+    expect(hit['items'].single.containsKey('text'), isFalse);
+    final full = jsonDecode(main.last['messages'].last['content']);
+    expect(full['items'].single['text'], content);
+    final visible =
+        (jsonDecode(await call('GET', 'ai/sessions', {}))['sessions'] as List)
+            .singleWhere((s) => s['id'] == 'message-only')['messages']
+            .last;
+    expect(visible['content'], '合成回答');
+    expect(visible['toolSteps'], hasLength(2));
+    for (final step in visible['toolSteps']) {
+      final original = step['details'].single;
+      expect(original['kind'], 'chat');
+      expect(original['sessionId'], 'old-message');
+      expect(original['messageId'], 'q');
+      expect(original['role'], 'user');
+      expect(original, isNot(contains('text')));
+      expect(original, isNot(contains('match')));
+    }
+    expect(visible['toolSteps'][0]['details'].single['start'],
+        content.indexOf(term));
+    expect(jsonEncode(visible), isNot(contains(content)));
+  });
+
+  test('another browser can disable a history read before it starts', () async {
+    const read = 'search_chat_messages';
+    const content = 'another session must remain private';
+    await question('private', text: content);
+    await choice({read: true});
+    script.add((read, {'sessionId': 'private'}));
+    beforeTool = () => choice({read: false});
+    final response = await send({
+      ...await question('withdrawn'),
+      'grants': [read],
+    });
+    expect(response, contains('event: error'));
+    expect(response, isNot(contains(content)));
+    expect(main, hasLength(1));
+    expect(jsonEncode(main.single), isNot(contains(content)));
   });
 
   test('a regenerated answer uses the current tool set on the original branch',
@@ -1461,6 +1549,191 @@ void main() {
     expect(prompt, contains('reader-A'));
     expect(prompt, isNot(matches(RegExp('search_book|reader-old'))));
   });
+  test('only cited library blocks retain discussion ranges after clearing the index',
+      () async {
+    await edition('A', '只是候选的渡船。');
+    await edition('B', '实际引用的灯塔。');
+    await app.fts.reindexLibrary();
+    await choice({'search_book': true});
+    script.addAll([
+      ('search_book', {'bookKey': 'A', 'query': '渡船', 'exact': true}),
+      ('search_book', {'bookKey': 'B', 'query': '灯塔', 'exact': true}),
+    ]);
+    finalReply = '依据 [2]。示例代码 `[1]`。';
+    final answer = await send({
+      ...await question('actual-discussion', scope: 'library'),
+      'searchBook': true,
+    });
+    expect(answer, contains('event: done'), reason: answer);
+    final session = jsonDecode(await call('GET', 'ai/sessions', {}))['sessions'].single;
+    final reply = session['messages'].last;
+    final refs = reply['citations'];
+    expect(refs, hasLength(2));
+    expect(refs.first['discussionLocator'], isNull);
+    final range = refs.last['discussionLocator'];
+    expect(range, startsWith('epubcfi('));
+    expect(range, contains(','));
+    app.db.db.execute("DELETE FROM fts_sources WHERE kind='passage'");
+    Future<List> related(String book) async {
+      final sha = app.db.getBook(book)!.fileSha256;
+      return jsonDecode(await call('GET',
+          'ai/passage-discussions?bookKey=$book&fileSha256=$sha', {}))['questions'];
+    }
+    expect(await related('A'), isEmpty);
+    final row = (await related('B')).single;
+    expect(row['sessionId'], session['id']);
+    expect(row['messageId'], session['messages'].first['id']);
+    expect(row['answers'].single['answerId'], reply['id']);
+    expect(row['answers'].single['locators'], [range]);
+  });
+
+  test('a library search can page and then narrow to one active book',
+      () async {
+    await edition('A', '渡船。' * 8);
+    await edition('B', '最后一艘渡船。');
+    await edition('old', '已删的渡船。');
+    await app.fts.reindexLibrary();
+    await choice({'search_book': true});
+    const exact = {'query': '渡船', 'exact': true};
+    script.addAll([
+      ('search_book', exact),
+      ('search_book', {...exact, 'offset': 5}),
+      ('search_book', {...exact, 'bookKey': 'B'}),
+    ]);
+    final response = await send({
+      ...await question('library-pages', scope: 'library'),
+      'searchBook': true,
+    });
+    expect(response, contains('event: done'), reason: response);
+    expect(jsonEncode(main), isNot(contains('已删的渡船')));
+    final results = [
+      for (final m in main.last['messages'])
+        if (m['role'] == 'tool') jsonDecode(m['content'])
+    ];
+    expect(results, hasLength(3));
+    expect(results.first['matchedBooks'], 2);
+    expect(results.first['nextOffset'], 5);
+    expect(results.first['complete'], false);
+    expect(results[1]['covered'], 9);
+    expect(results[1]['complete'], true);
+    expect(results.last['coverage'].single['bookKey'], 'B');
+    expect(results.last['passages'].single['excerpt'], contains('最后一艘渡船。'));
+    expect(results.last['passages'].single['index'], 10);
+  });
+
+  for (final mode in ['whole_book', 'library', 'additional']) {
+    test(
+        'a delegated $mode search pages, reads a neighbor, and returns only selected evidence',
+        () async {
+      final prompt = '渡船${'远' * 520}到岸';
+      await edition('A', '$prompt</p><p>$prompt</p><p>${'水' * 900}航海日记。');
+      await edition('B', '未授权书籍中的渡船。');
+      await app.fts.reindexLibrary();
+      final url = await configureSearchAgent(book: true);
+      final library = mode == 'library', additional = mode == 'additional';
+      final request = {'query': prompt, 'exact': true, 'limit': 1};
+      script.add(('search_book', {...request, if (additional) 'bookKey': 'A'}));
+      decisions = [
+        jsonEncode({...request, 'offset': 1}),
+        '{"adjacent":{"candidate":2,"direction":"next"}}',
+        '{"select":[2,3]}',
+      ];
+      final response = await send({
+        ...await question('agent-$mode',
+            scope: additional ? 'general' : mode,
+            book: additional || library ? null : 'A'),
+        if (additional)
+          'otherBooks': [
+            {'bookKey': 'A', 'fileSha256': app.db.getBook('A')!.fileSha256}
+          ],
+        'searchBook': true,
+        'bookAgent': jsonEncode(['main', 'worker']),
+        'bookTarget': jsonEncode([url, 'openai']),
+        'bookDefault': true,
+      });
+      expect(response, contains('event: done'), reason: response);
+      final worker = [
+        for (final m in main)
+          if (m['model'] == 'worker') jsonDecode(m['messages'].last['content'])
+      ];
+      expect(worker, hasLength(3), reason: response);
+      expect(worker.first['task'], prompt);
+      expect(worker.first['lastResult']['hasMore'], true);
+      expect(
+          worker.first['lastResult']['coverage'], hasLength(library ? 2 : 1));
+      expect(worker[1]['lastResult']['offset'], 1);
+      expect(worker[1]['candidates'], hasLength(2));
+      expect(worker.last['candidates'].last['text'], endsWith('航海日记。'));
+      expect(jsonEncode([main, response]), isNot(contains('未授权书籍中的渡船')));
+      final result = jsonDecode(main.last['messages'].last['content']);
+      expect(result['executor'], 'agent');
+      expect(result['covered'], 1);
+      expect(result['complete'], false);
+      expect(result['agentSearches'].single['offset'], 1);
+      expect(result['passages'].first['anchor'],
+          worker[1]['candidates'].last['anchor']);
+      expect(result['passages'].last['excerpt'], endsWith('航海日记。'));
+      expect(result['passages'].map((h) => h['index']), [1, 2]);
+    });
+  }
+
+  test(
+      'missing and partial vectors preserve keyword evidence for the attached book and a mixed library',
+      () async {
+    await edition('A', '下雨出门带一把伞防止淋湿。');
+    await edition('B', '梅雨季节也要带一把伞。');
+    await app.fts.reindexLibrary();
+    final model = SemanticModel.bge.key;
+    await app.fts.semantics.change('select', model);
+    await choice({'search_book': true});
+    Future<_Map> search(String id,
+        {bool library = false, bool exact = false}) async {
+      final q = await question(id,
+          book: library ? null : 'B',
+          scope: library ? 'library' : 'whole_book');
+      script.add(('search_book', {'query': '一把伞', 'exact': exact}));
+      final answer = await send({...q, 'searchBook': true});
+      expect(answer, contains('event: done'), reason: answer);
+      final result = jsonDecode(main.last['messages'].last['content']);
+      expect(
+          result['passages']
+              .any((h) => h['bookKey'] == 'B' && h['excerpt'].contains('梅雨季节')),
+          isTrue);
+      return result;
+    }
+
+    final missing = await search('missing-vectors');
+    expect(missing['coverage'].single['semantic'], 'missing');
+    expect(missing['retrieval'], 'keyword');
+    expect(missing['complete'], false);
+    await app.fts.semantics.change('build', model);
+    await app.fts.semantics.idle;
+    expect(await app.fts.semantics.ready('B', model), true);
+    final cache = sqlite3.open('${app.db.dbPath}.semantic');
+    try {
+      cache.execute("UPDATE editions SET done=0 WHERE book='B'");
+    } finally {
+      cache.dispose();
+    }
+    final partial = await search('partial-vectors');
+    expect(partial['retrieval'], 'keyword');
+    expect(partial['coverage'].single['semantic'], 'partial');
+    expect(partial['complete'], false);
+    final mixed = await search('mixed-vectors', library: true);
+    expect(mixed['retrieval'], 'hybrid');
+    expect(mixed['complete'], false);
+    expect(
+        {for (final row in mixed['coverage']) row['bookKey']: row['semantic']},
+        {'A': 'current', 'B': 'partial'});
+    final literal = await search('literal-only', exact: true);
+    expect(literal['retrieval'], 'keyword');
+    expect(literal['coverage'].single, isNot(contains('semantic')));
+    expect(literal['complete'], true);
+    expect(await app.fts.semantics.ready('B', model), false);
+  },
+      skip: Platform.environment['ANX_LOCAL_MODELS_DIR'] == null
+          ? 'Use the offline semantic fixture.'
+          : false);
   test(
       'an enabled model automatically supplies semantic-only and combined book results',
       () async {
@@ -1483,7 +1756,12 @@ void main() {
       final tool = jsonDecode(main.last['messages'].last['content']);
       expect(tool['retrieval'], library ? 'hybrid' : mode,
           reason: '$mode: $tool');
-      expect(tool['indexStatus'], 'ready');
+      final complete = mode != 'semantic';
+      expect(tool['indexStatus'], complete ? 'ready' : 'limited');
+      expect(tool['indexComplete'], complete);
+      expect(tool['coverage'].single['keywords'],
+          complete ? 'current' : 'missing');
+      expect(tool['coverage'].single['semantic'], 'current');
       expect(tool['passages'].first['excerpt'], contains('防止淋湿'));
     }
   },

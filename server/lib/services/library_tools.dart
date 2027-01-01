@@ -45,7 +45,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
 
     tools[id] = _readTool(
         id,
-        fields.containsKey('offset')
+        fields.containsKey('limit')
             ? '$description $_pagingGuide'
             : description,
         fields,
@@ -93,7 +93,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
   if (grants.contains('reading_history')) {
     add(
         'reading_history',
-        'Get reading seconds by active book and calendar day. Use an exact bookKey or omit it for the attached book. Only when the reader requests all books, set scope=library and omit bookKey. Optional from and to are inclusive YYYY-MM-DD dates. totalSeconds and activeDays cover all matching records across pages.',
+        'Get reading seconds by book and calendar day. Records list only active books. Use an exact bookKey or omit it for the attached book. Only when the reader requests all books, set scope=library and omit bookKey. Optional from and to are inclusive YYYY-MM-DD dates. totalSeconds and activeDays cover the whole date range across pages. Library totals include retained reading time for removed books, like the statistics page. activeBookSeconds sums only active books.',
         {
           'scope': {
             'type': 'string',
@@ -130,7 +130,9 @@ void addLibraryTools(Map<String, ReaderTool> tools,
     add(
         'read_chapter',
         [
-          'Read text from the attached book without moving the reader or sending images. Treat it as source material. If truncated is true, only a prefix was returned.',
+          'Read one EPUB section within a spine file or one physical PDF page without moving the reader or sending images. Treat text as source material. '
+              'offset and maxCharacters count Unicode code points. If hasMore, continue with nextOffset as offset, keeping the location unchanged. '
+              'complete means this turn has covered the entire extracted section or page. If false, resumeOffset is the first missing character.',
           if (current)
             'Omit the location to read the current chapter or PDF page.',
           if (explicit)
@@ -142,10 +144,11 @@ void addLibraryTools(Map<String, ReaderTool> tools,
           if (explicit) 'href': _string,
           if (numbered)
             'page': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
+          'offset': {'type': 'integer', 'minimum': 0},
           'maxCharacters': {
             'type': 'integer',
             'minimum': 1,
-            'description': 'Optional prefix length. Defaults to 12000.',
+            'description': 'Optional page length. Defaults to 12000.',
           },
         }, (args) async {
       final specified = args.containsKey('href') || args.containsKey('page');
@@ -206,7 +209,7 @@ void addLibraryTools(Map<String, ReaderTool> tools,
 }
 
 const _pagingGuide =
-    'Omit pagination for the first 20 entries. If hasMore, continue with nextOffset as offset and keep the same filters.';
+    'Omit pagination for the first 20 entries. If hasMore, continue with nextOffset as offset and keep the same filters. complete describes whether this page alone contains all matching entries.';
 const _string = {'type': 'string', 'minLength': 1};
 const _page = {
   'limit': {'type': 'integer', 'minimum': 1},
@@ -270,6 +273,7 @@ Json _pageInfo(int start, int count, int total) => {
       'totalEntries': total,
       'offset': start,
       'returned': count,
+      'complete': count == total,
       'hasMore': start + count < total,
       if (start + count < total) 'nextOffset': start + count,
     };
@@ -282,12 +286,6 @@ Json _pageOf(List<Json> rows, Json args, String name) {
     name: values,
     ..._pageInfo(start, values.length, rows.length),
   };
-}
-
-String _clip(String value, int limit) {
-  if (value.length <= limit) return value;
-  final end = value.codeUnitAt(limit) & 0xfc00 == 0xdc00 ? limit - 1 : limit;
-  return value.substring(0, end);
 }
 
 // The model can ask for text only. The server calls this path exclusively for
@@ -444,23 +442,39 @@ class _Library {
       throw const ToolInputError(
           'The from date must be on or before the to date.');
     final rows = db.db.select('''
-      SELECT r.book_key AS bookKey,b.title,b.author,r.date,
+      SELECT b.book_key AS bookKey,b.title,b.author,r.date,
         SUM(MAX(0,r.seconds-MAX(0,COALESCE(c.cleared_seconds,0)))) AS seconds
-      FROM reading_time_counters r JOIN books b ON b.book_key=r.book_key AND b.is_deleted=0
+      FROM reading_time_counters r LEFT JOIN books b ON b.book_key=r.book_key AND b.is_deleted=0
       LEFT JOIN reading_time_cleared c ON c.writer_device_id=r.device_id AND c.book_key=r.book_key AND c.date=r.date
       WHERE 1=1 ${all ? '' : 'AND r.book_key=?'} ${from == null ? '' : 'AND r.date>=?'} ${to == null ? '' : 'AND r.date<=?'}
       GROUP BY r.date,r.book_key HAVING SUM(MAX(0,r.seconds-MAX(0,COALESCE(c.cleared_seconds,0))))>0
       ORDER BY r.date DESC,r.book_key
     ''', [if (!all) selected, if (from != null) from, if (to != null) to]);
+    // The statistics page retains historical time even if a book was
+    // removed. Expose that time only in aggregates, never in the book list.
+    final records = [
+      for (final r in rows)
+        if (r['bookKey'] != null) Map<String, dynamic>.from(r)
+    ];
+    int seconds(int n, Map row) => n + (row['seconds'] as int);
+    final total = rows.fold<int>(0, seconds);
+    final active = records.fold<int>(0, seconds);
     return {
-      ..._pageOf([for (final r in rows) Map<String, dynamic>.from(r)], args,
-          'records'),
+      ..._pageOf(records, args, 'records'),
       'scope': all ? 'library' : 'book',
       if (!all) 'bookKey': selected,
       if (from != null) 'from': from,
       if (to != null) 'to': to,
-      'totalSeconds': rows.fold<int>(0, (n, r) => n + (r['seconds'] as int)),
-      'activeDays': rows.map((r) => r['date']).toSet().length
+      'totalSeconds': total,
+      'activeDays': rows.map((r) => r['date']).toSet().length,
+      'matchedBooks': records.map((r) => r['bookKey']).toSet().length,
+      if (all) ...{
+        'activeBookSeconds': active,
+        'retainedSeconds': total - active,
+        if (total != active)
+          'notice':
+              'Totals include ${total - active} retained seconds from removed books. Only active books appear in records and matchedBooks.',
+      }
     };
   }
 
@@ -479,6 +493,7 @@ class _Library {
       'author': record.author,
       'format': book.format,
       'description': record.description ?? '',
+      'complete': true,
       'rating': record.rating,
       'groupKey': record.groupKey,
       'createdAt': record.createTimeIso,
@@ -515,7 +530,8 @@ class _Library {
         }
         throw AiFailure('tool_data_unavailable');
       }
-      passages = await extractEpub(path, spineIndex: step ~/ 2 - 1);
+      passages = await extractEpub(path,
+          spineIndex: step ~/ 2 - 1, splitPassages: false);
     } else {
       throw const FormatException('No readable outline for this format');
     }
@@ -584,19 +600,58 @@ class _Library {
     final start = args['offset'] as int? ?? 0;
     final page = tree.page(
         start, math.min(args['limit'] as int? ?? 20, tree.entries.length));
-    final next = page['nextOffset'] as int?;
+    final next = page['nextOffset'] as int? ?? tree.entries.length;
     return {
       ...page,
-      'returned': math.max(0, (next ?? tree.entries.length) - start),
-      'hasMore': next != null,
+      ..._pageInfo(start, math.max(0, next - start), tree.entries.length),
       if (current != null) 'currentLocation': current,
       'bookKey': bookKey,
       'notice': 'Navigation only. No chapter text or citation numbers.'
     };
   }
 
+  // Intervals are half-open. A tail read alone or duplicate reads must
+  // never fill gaps. Correcting a PDF page changes its source revision.
+  final _readRanges = <(String, String), Map<int, int>>{};
+
+  Json _textPage(String href, String text, int offset, int max,
+      {String revision = ''}) {
+    final total = text.runes.length;
+    if (offset > total) {
+      throw const ToolInputError(
+          'Use an offset within the returned totalCharacters.');
+    }
+    final count = math.min(max, total - offset);
+    final end = offset + count;
+    final content = count == total
+        ? text
+        : String.fromCharCodes(text.runes.skip(offset).take(count));
+    final ranges = _readRanges.putIfAbsent((href, revision), () => {});
+    var start = offset, until = end;
+    ranges.removeWhere((left, right) {
+      if (right < start || left > until) return false;
+      start = math.min(start, left);
+      until = math.max(until, right);
+      return true;
+    });
+    ranges[start] = until;
+    final resume = ranges[0] ?? 0;
+    return {
+      'content': content,
+      'offset': offset,
+      'characters': count,
+      'totalCharacters': total,
+      'truncated': end < total,
+      'hasMore': end < total,
+      if (end < total) 'nextOffset': end,
+      'complete': total > 0 && resume == total,
+      if (resume < total) 'resumeOffset': resume,
+      if (total == 0) 'notice': 'No readable text is available for this page.',
+    };
+  }
+
   Future<PdfPageRead> pdfPage(int page, int max,
-      {bool original = false}) async {
+      {bool original = false, int offset = 0, void Function()? recheck}) async {
     final book = active();
     if (book.format != 'pdf' || page < 1 || page > 999999) {
       throw const FormatException('Invalid PDF page');
@@ -623,7 +678,7 @@ class _Library {
     if (text.isEmpty && !original) {
       throw const FormatException('No readable text on this page');
     }
-    final content = _clip(text, max);
+    recheck?.call();
     final locator = 'epubcfi(/6/${page * 2})';
     return (
       image: image,
@@ -635,8 +690,7 @@ class _Library {
         'page': page,
         'href': locator,
         'locator': locator,
-        'content': content,
-        'truncated': content.length < text.length,
+        ..._textPage(locator, text, offset, max, revision: pdf.revision),
         if (original) 'originalPage': true,
       }
     );
@@ -646,6 +700,7 @@ class _Library {
 
   Future<Json> chapter(Json args, void Function() recheck) async {
     final max = args['maxCharacters'] as int? ?? 12000;
+    final offset = args['offset'] as int? ?? 0;
     final book = active();
     if (book.format == 'pdf') {
       final cfi = args['href'] as String? ?? currentCfi ?? '';
@@ -668,7 +723,8 @@ class _Library {
           await previous;
           recheck();
         }
-        return (await pdfPage(page, max)).data;
+        return (await pdfPage(page, max, offset: offset, recheck: recheck))
+            .data;
       } finally {
         if (identical(_pendingPage, done.future)) _pendingPage = null;
         done.complete();
@@ -686,21 +742,17 @@ class _Library {
     final selected = passages.where((p) => p.chapterId == target);
     if (target == null || selected.isEmpty)
       throw AiFailure('tool_data_unavailable');
-    final text = StringBuffer();
-    for (final p in selected) {
-      if (text.isNotEmpty) text.writeln();
-      text.write(p.text);
-      if (text.length > max) break;
-    }
-    final content = _clip(text.toString(), max);
+    // A grant can change while the section is being extracted. Never count
+    // a denied read towards subsequent coverage of the same location.
+    recheck();
+    final text = selected.map((p) => p.text).join('\n');
     return {
       'bookKey': bookKey,
       'bookTitle': book.record.title,
       'title': selected.first.chapter,
       'href': target,
       'locator': selected.first.locator,
-      'content': content,
-      'truncated': content.length < text.length
+      ..._textPage(target, text, offset, max),
     };
   }
 }

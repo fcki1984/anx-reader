@@ -11,9 +11,12 @@ export function citationNumbers(text: string) {
   const pattern =
     /(?<![!\\])\[\s*(?:(sources?|来源|來源|出处|出處)(?:\s*[:：]\s*|\s+))?([1-9][^\[\]\n]*)\](?!\(|:)/gi;
   for (const [, label, raw] of plain.matchAll(pattern)) {
-    const ids = (label ? raw.replace(/[（(][^()（）]{1,128}[）)]/g, ' ') : raw).trim();
-    if (/^[1-9]\d{0,5}(?:\s*[,，、]\s*[1-9]\d{0,5})*$/.test(ids)) {
-      for (const value of ids.split(/[,，、]/)) result.add(Number(value));
+    const group = label ? raw.replace(/[（(][^()（）]+[）)]/g, ' ') : raw;
+    const values = group.split(/[,，、]/).map(value => value.trim());
+    if (!values.every(value => /^[1-9]\d*$/.test(value))) continue;
+    for (const value of values) {
+      const id = Number(value);
+      if (Number.isSafeInteger(id)) result.add(id);
     }
   }
   return [...result];

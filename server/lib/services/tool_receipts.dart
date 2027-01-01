@@ -12,7 +12,8 @@ const _known = {
   'bookshelf_lookup', 'reading_history', 'current_reading_metadata',
   'current_book_toc', 'read_chapter', 'list_chapter_rules',
   'list_cleanup_rules',
-  'search_chat_metadata', 'manage_chats', 'bookshelf_organize',
+  'search_chat_metadata', 'search_chat_messages', 'manage_chats',
+  'bookshelf_organize',
   'apply_book_tags', 'create_book_note', 'companion_catalog', 'personal_memory',
   'chapter_rule', 'cleanup_rule', 'render_visualization', 'load_reading_skill',
   'search_book', 'search_notes', 'search_web',
@@ -78,8 +79,8 @@ _Map? assistantProgress(Object? text) {
 }
 
 Uri? _publicLink(Object? value) {
-  if (value is! String ||
-      RegExp(r'[\x00-\x1f\x7f\s\\]').hasMatch(value)) return null;
+  if (value is! String || RegExp(r'[\x00-\x1f\x7f\s\\]').hasMatch(value))
+    return null;
   try {
     final link = Uri.tryParse(value);
     if (link == null ||
@@ -96,6 +97,47 @@ Uri? _publicLink(Object? value) {
     // Invalid percent escapes throw ArgumentError in Uri.decodeComponent.
     return null;
   }
+}
+
+/// An address in the visible transcript, never a copy of the message.
+/// Do not rewrite an identifier during redaction: it could target another
+/// conversation. Revalidate stored addresses every time a card is reopened.
+_Map? chatMessageReference(Map row) {
+  bool validId(Object? value) =>
+      value is String && value.isNotEmpty && safeToolText(value) == value;
+  final session = row['sessionId'], message = row['messageId'];
+  final role = row['role'], answer = row['answerId'], book = row['bookKey'];
+  final start = row['start'], end = row['end'];
+  if (!validId(session) ||
+      !validId(message) ||
+      (book != null && !validId(book)) ||
+      (role != 'user' && role != 'assistant') ||
+      (answer != null && (role != 'assistant' || answer != message)) ||
+      (start != null || end != null) &&
+          (start is! int || start < 0 || end is! int || end <= start)) {
+    return null;
+  }
+  return {
+    'kind': 'chat',
+    'sessionId': session,
+    'messageId': message,
+    if (role == 'assistant') 'answerId': message,
+    if (book != null) 'bookKey': book,
+    'title': safeToolText(row['title']) ?? '未命名会话',
+    'role': role,
+    if (row['archived'] is bool) 'archived': row['archived'],
+    if (row['revision'] case final int value when value >= 0) 'revision': value,
+    for (final key in ['turn', 'version'])
+      if (row[key] case final int value when value > 0) key: value,
+    if (start != null) ...{
+      'start': start,
+      'end': end
+    } else ...{
+      for (final key in ['textOffset', 'nextTextOffset'])
+        if (row[key] case final int value when value >= 0) key: value,
+      if (row['textComplete'] is bool) 'textComplete': row['textComplete'],
+    },
+  };
 }
 
 _Map? _source(String name, Map row, {required bool saved}) {
@@ -156,6 +198,20 @@ List<_Map> rankedWebEvidence(List<List<_Map>> searches) {
 }
 
 void _details(_Map step, String name, Map result, {required bool saved}) {
+  if (name == 'search_chat_messages') {
+    if (result['unreadableSessions'] case final int count when count > 0) {
+      step['unreadableSessions'] = count;
+    }
+    final rows = result[saved ? 'details' : 'items'];
+    if (rows is! List) return;
+    final details = [
+      for (final row in rows.whereType<Map>())
+        if (!saved || row['kind'] == 'chat')
+          if (chatMessageReference(row) case final source?) source,
+    ];
+    if (details.isNotEmpty) step['details'] = details;
+    return;
+  }
   if (!_searches.contains(name) && name != 'read_chapter') return;
   if (_searches.contains(name) &&
       const {'main', 'agent'}.contains(result['executor'])) {
@@ -262,13 +318,22 @@ _Map _receipt(String name, String status, Map? result,
     'offset',
     'count',
     'unchangedCount',
-    'characters'
+    'characters',
+    'totalCharacters',
+    'matchedBooks',
+    'nextOffset',
+    'resumeOffset',
+    'resumePart',
+    'unavailable',
+    'remaining',
   ]) {
     final n = result[field];
     if (n is int && n >= 0 && n <= 0x7fffffff) step[field] = n;
   }
   for (final field in [
     'complete',
+    'indexComplete',
+    'exact',
     'truncated',
     'requiresConfirmation',
     'unchanged',
@@ -294,7 +359,7 @@ _Map _receipt(String name, String status, Map? result,
     }
   }
   if (name == 'read_chapter' && result['content'] is String) {
-    step['characters'] = (result['content'] as String).length;
+    step['characters'] = (result['content'] as String).runes.length;
   }
   if (name == 'read_chapter' && result['page'] is int) {
     final page = result['page'] as int;

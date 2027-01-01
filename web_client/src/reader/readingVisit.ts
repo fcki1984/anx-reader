@@ -26,9 +26,10 @@ export function useReadingSlot(me: AuthMe | null | undefined, changed: boolean) 
   // React may start a navigation and then abandon it. Only a committed
   // change can retire the active reader's conversation and pending receipt.
   const previous = committed.current;
-  const configuring = pathname === '/settings' && state?.chatReturn && state.chatReturn === previous?.key;
+  const visiting = (pathname === '/settings' || (pathname === '/ai' && state?.chatHit)) &&
+    state?.chatReturn && state.chatReturn === previous?.key;
   let next = previous;
-  if (changed || me === null || (!book && !configuring) || (owner && previous?.owner !== owner))
+  if (changed || me === null || (!book && !visiting) || (owner && previous?.owner !== owner))
     next = undefined;
   if (book && owner && !changed)
     next = { owner, book, key, value: next?.book === book ? next.value : {} };

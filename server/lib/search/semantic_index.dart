@@ -7,11 +7,13 @@ import 'dart:typed_data';
 
 import 'package:anx_sync_core/book_passage.dart';
 import 'package:anx_sync_core/epub_extractor.dart';
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../db/cloud_database.dart';
 import '../storage/blob_store.dart';
+import '../storage/book_text_extractor.dart';
 import 'index_task.dart';
 import 'local_semantic.dart';
 import 'semantic_model.dart';
@@ -27,7 +29,8 @@ typedef _Source = ({
   String title,
   String format,
   String path,
-  String revision
+  String revision,
+  String? issue
 });
 typedef SemanticBookState = ({String state, int done, int total});
 
@@ -41,7 +44,26 @@ typedef SemanticHit = ({
   String chapter,
   String locator,
   String text,
+  String? entityKey,
+  int sectionIndex,
+  int sectionTotal,
+  int start,
+  int length,
   double score
+});
+
+typedef SemanticPage = ({
+  List<SemanticHit> hits,
+  int total,
+  Map<String, int> byBook
+});
+typedef _Match = ({String id, int n, double score});
+typedef _Chunk = ({
+  BookPassage passage,
+  String? entityKey,
+  int sectionIndex,
+  int sectionTotal,
+  int start,
 });
 
 /// Disposable cache only. Not a sync table, backup payload or a client vector archive.
@@ -100,6 +122,12 @@ class SemanticIndex {
         body TEXT NOT NULL, vector BLOB NOT NULL,
         PRIMARY KEY(id,n)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS segment_sources (
+        id TEXT NOT NULL, n INTEGER NOT NULL, entity_key TEXT,
+        section_index INTEGER NOT NULL, section_total INTEGER NOT NULL,
+        start INTEGER NOT NULL, length INTEGER NOT NULL, PRIMARY KEY(id,n),
+        FOREIGN KEY(id,n) REFERENCES segments(id,n) ON DELETE CASCADE
+      ) WITHOUT ROWID;
     ''');
     c.execute('DELETE FROM editions WHERE scope<>?', [_scope]);
     c.execute('DELETE FROM extraction_issues WHERE scope<>?', [_scope]);
@@ -130,28 +158,44 @@ class SemanticIndex {
       ])))
       .toString();
 
+  // Keep the catalogue denominator identical to keyword search, even if a
+  // supported book has no original. Native EPUB ranges are independent of
+  // the keyword rows. For other formats the rows are the source of truth.
   List<_Source> _sources(String? book) => [
         for (final r in db.db.select('''
       SELECT b.book_key,b.title,b.file_sha256,lower(b.format) AS format,
-             bl.rel_path,CASE WHEN lower(b.format)='pdf' AND s.limited=0 AND s.passage_count>0
-               THEN s.revision END AS revision FROM books b
-      JOIN blobs bl ON bl.sha256=b.file_sha256
+             bl.rel_path,
+             CASE WHEN lower(b.format)='epub' THEN ''
+                  WHEN z.book_key IS NULL AND (s.passage_count=0 OR s.limited!=0 OR lower(b.format)!='pdf') THEN NULL
+                  WHEN lower(b.format)='pdf' THEN s.revision
+                  ELSE CAST(s.indexed_at_ms AS TEXT) END AS revision,
+             CASE WHEN bl.sha256 IS NULL OR e.reason='unavailable' THEN 'unavailable'
+                  WHEN lower(b.format)='epub' OR z.book_key IS NULL THEN NULL
+                  WHEN s.limited!=0 THEN 'limited'
+                  WHEN e.reason IS NOT NULL THEN 'failed'
+                  WHEN s.passage_count=0 THEN 'empty' END AS issue
+      FROM books b LEFT JOIN blobs bl ON bl.sha256=b.file_sha256
       LEFT JOIN fts_current s ON s.book_key=b.book_key
-      WHERE b.is_deleted=0 AND lower(b.format) IN ('epub','pdf')
+      LEFT JOIN fts_boundaries z ON z.book_key=s.book_key
+      LEFT JOIN fts_extraction_errors e ON e.book_key=s.book_key
+      WHERE b.is_deleted=0 AND ${BookTextExtractor.formatsSql}
       ${book == null ? '' : 'AND b.book_key=?'}
       ORDER BY b.book_key
     ''', [if (book != null) book]))
           (
             book: r['book_key'] as String,
             title: r['title'] as String,
-            sha: r['file_sha256'] as String,
-            path: blobs.absolutePath(r['rel_path']),
+            sha: r['file_sha256'] as String? ?? '',
+            path:
+                r['rel_path'] == null ? '' : blobs.absolutePath(r['rel_path']),
             format: r['format'] as String,
-            revision: r['revision'] as String? ?? ''
+            revision: r['revision'] as String? ?? '',
+            issue: r['issue'] as String?
           )
       ];
 
-  bool _valid(_Source s) => s.format != 'pdf' || s.revision.isNotEmpty;
+  bool _valid(_Source s) =>
+      s.issue == null && (s.format == 'epub' || s.revision.isNotEmpty);
 
   Map<String, _Source> _ready(SemanticModel model, String? book) {
     if (!_opened && !File(_path).existsSync()) return {};
@@ -204,6 +248,11 @@ class SemanticIndex {
         books[key] = (state: r['state'] as String, done: 0, total: 0);
       }
     }
+    for (final source in sources) {
+      if (source.issue case final issue?) {
+        books[source.book] = (state: issue, done: 0, total: 0);
+      }
+    }
     return (books: books, stored: stored);
   }
 
@@ -211,20 +260,15 @@ class SemanticIndex {
           [String? book]) =>
       _stats(model, _sources(book), book).books;
 
-  // Empty or truncated PDFs need a change of text. Re-reading them on each
-  // scheduled run would not make their vectors usable.
+  // Do not repeatedly schedule a book whose current source is empty,
+  // incomplete or unreadable. A new edition is eligible automatically.
   Map<String, String> pending(SemanticModel model) {
     final sources = _sources(null);
     final states = _stats(model, sources, null).books;
-    final empty = db.db.select('''
-      SELECT b.book_key FROM books b JOIN fts_current s ON s.book_key=b.book_key
-      WHERE lower(b.format)='pdf' AND (s.passage_count=0 OR s.limited!=0)
-    ''').map((r) => r['book_key']).toSet();
     return {
       for (final s in sources)
-        if (!empty.contains(s.book) &&
-            const {'missing', 'stale', 'partial'}
-                .contains(states[s.book]?.state))
+        if (const {'missing', 'stale', 'partial'}
+            .contains(states[s.book]?.state))
           s.book: s.sha
     };
   }
@@ -287,6 +331,10 @@ class SemanticIndex {
         'staleBooks': count('stale'),
         'unindexedBooks': count('missing'),
         'partialBooks': count('partial'),
+        'emptyBooks': count('empty'),
+        'limitedBooks': count('limited'),
+        'failedBooks': count('failed'),
+        'unavailableBooks': count('unavailable'),
         'done': states.fold<int>(0, (n, s) => n + s.done),
         'total': states.fold<int>(0, (n, s) => n + s.total),
         'stored': stats.stored
@@ -399,14 +447,14 @@ class SemanticIndex {
     // The local model check above yields. A keyword job can start while
     // the model files are being checked.
     if (keywordBusy()) throw const SemanticUnavailable('请等待当前关键词索引完成。');
-    final sources = _sources(book);
+    final sources = _sources(book)
+      ..removeWhere((s) => s.issue == 'unavailable');
     if (selection != null) {
       sources.removeWhere((s) => selection[s.book] != s.sha);
       if (sources.length != selection.length)
         throw const SemanticUnavailable('所选书籍或版本已变化，请刷新后重新选择。');
     }
-    if (sources.isEmpty)
-      throw const SemanticUnavailable('未找到可建索引的 EPUB 或 PDF 原件。');
+    if (sources.isEmpty) throw const SemanticUnavailable('未找到可建立语义索引的原件。');
     _epoch++;
     _reset();
     _lastTask = IndexTask(db, m.key)..start();
@@ -449,7 +497,7 @@ class SemanticIndex {
           fail('原件或页文字已变化，请刷新后重试。');
           continue;
         }
-        if (original.format == 'pdf' && !_valid(original)) {
+        if (original.format != 'epub' && !_valid(original)) {
           await prepareBook(original.book);
         }
         if (_closed || _pause) return;
@@ -461,42 +509,59 @@ class SemanticIndex {
           continue;
         }
         if (!_valid(source)) {
-          fail('PDF 缺少完整的可用正文，请检查关键词索引和页文字。');
+          fail('缺少完整的可用正文，请检查原件、关键词索引和页文字。');
           continue;
         }
         final id = _id(source, model);
         final old = _cache.select(
             'SELECT done,total FROM editions WHERE id=?', [id]).firstOrNull;
         if (!force && old != null && old['done'] == old['total']) continue;
-        final chunks = source.format == 'epub'
-            ? await extractEpub(source.path, bounded: true)
-            : _pdf(source.book);
+        final Iterable<_Chunk> chunks = source.format == 'epub'
+            ? [
+                for (final p in await extractEpub(source.path, bounded: true))
+                  (
+                    passage: p,
+                    entityKey: null,
+                    sectionIndex: 0,
+                    sectionTotal: 1,
+                    start: 0
+                  )
+              ]
+            : _indexedPassages(source.book);
+        final total = await _countChunks(chunks);
         if (_closed || _pause) return;
         if (!_same(source)) {
           fail('提取期间原件或页文字已变化，请刷新后重试。');
           continue;
         }
-        if (chunks.isEmpty) {
+        if (total == 0) {
           fail('没有提取到可用正文。', state: 'empty');
           continue;
         }
         _cache.execute('DELETE FROM extraction_issues WHERE book=? AND model=?',
             [source.book, model.key]);
         encoding = true;
-        var offset = !force && old != null && old['total'] == chunks.length
+        var offset = !force && old != null && old['total'] == total
             ? old['done'] as int
             : 0;
         if (offset == 0) {
           _cache.execute(
               'INSERT OR REPLACE INTO editions(id,scope,book,model,total,done) VALUES(?,?,?,?,?,0)',
-              [id, _scope, source.book, model.key, chunks.length]);
+              [id, _scope, source.book, model.key, total]);
         }
-        while (offset < chunks.length) {
+        final iterator = chunks.skip(offset).iterator;
+        while (offset < total) {
           if (_closed || _pause) return;
-          final batch = chunks.sublist(
-              offset, math.min(offset + batchLimit, chunks.length));
+          final batch = <_Chunk>[];
+          while (batch.length < batchLimit && iterator.moveNext()) {
+            batch.add(iterator.current);
+          }
+          if (batch.isEmpty) {
+            fail('原文分段已变化，请重新建立索引。');
+            break;
+          }
           final vectors = await (_encoder ??= files.worker(model))
-              .encode([for (final p in batch) p.text]);
+              .encode([for (final p in batch) p.passage.text]);
           if (_closed) return;
           if (!_same(source)) {
             fail('编码期间原件或页文字已变化，请刷新后重试。');
@@ -504,9 +569,22 @@ class SemanticIndex {
           }
           _cache.execute('BEGIN IMMEDIATE');
           try {
-            for (final (i, p) in batch.indexed) {
+            for (final (i, chunk) in batch.indexed) {
+              final p = chunk.passage;
               _cache.execute('INSERT INTO segments VALUES(?,?,?,?,?,?)',
-                  [id, offset++, p.chapter, p.locator, p.text, vectors[i]]);
+                  [id, offset, p.chapter, p.locator, p.text, vectors[i]]);
+              _cache.execute(
+                  'INSERT OR REPLACE INTO segment_sources VALUES(?,?,?,?,?,?,?)',
+                  [
+                    id,
+                    offset,
+                    chunk.entityKey,
+                    chunk.sectionIndex,
+                    chunk.sectionTotal,
+                    chunk.start,
+                    p.text.length
+                  ]);
+              offset++;
             }
             _cache
                 .execute('UPDATE editions SET done=? WHERE id=?', [offset, id]);
@@ -519,6 +597,8 @@ class SemanticIndex {
       } on FormatException catch (error) {
         if (encoding) {
           fail('模型返回的向量无效，请检查模型后继续。');
+        } else if (error.message == 'Incomplete EPUB section') {
+          fail('EPUB 正文有章节缺失，请核对原件。', state: 'limited');
         } else if (error.message.contains('too large')) {
           fail('超出本地语义提取上限。', state: 'limited');
         } else {
@@ -538,35 +618,64 @@ class SemanticIndex {
     return current != null &&
         current.sha == source.sha &&
         current.format == source.format &&
-        current.revision == source.revision;
+        current.revision == source.revision &&
+        current.issue == source.issue;
   }
 
-  List<BookPassage> _pdf(String book) {
-    final rows = db.db.select("""
-      SELECT p.chapter_raw,p.locator,p.body_raw FROM fts_current s
-      JOIN fts_passages p ON p.rowid BETWEEN s.first_row AND s.last_row
-      WHERE s.book_key=? AND p.book_key=s.book_key AND p.entity_type='passage' ORDER BY p.rowid
-    """, [book]);
-    final chunks = <BookPassage>[];
-    for (final row in rows) {
-      final text = row['body_raw'] as String;
-      for (var start = 0; start < text.length;) {
-        var end = math.min(start + 600, text.length);
-        if (end < text.length) {
-          final boundary = text.lastIndexOf(RegExp(r'[。！？.!?\n]'), end - 1);
-          if (boundary >= start + 300) end = boundary + 1;
-          if (text.codeUnitAt(end - 1) >> 10 == 0x36) end--;
-        }
-        final chunk = text.substring(start, end);
-        if (chunk.trim().isNotEmpty)
-          chunks.add(BookPassage(
-              text: chunk,
-              chapter: row['chapter_raw'],
-              locator: row['locator']));
-        start = end;
+  // Count with the same splitter used for encoding. Paginate SQLite reads
+  // so large originals do not need a second in-memory copy, and never hold
+  // a cursor on the shared library connection while waiting for the model.
+  Future<int> _countChunks(Iterable<_Chunk> chunks) async {
+    if (chunks is List<_Chunk>) return chunks.length;
+    var total = 0;
+    for (final _ in chunks) {
+      if (++total % 48 == 0) {
+        await Future<void>.delayed(Duration.zero);
+        if (_closed || _pause) break;
       }
     }
-    return chunks;
+    return total;
+  }
+
+  Iterable<_Chunk> _indexedPassages(String book) sync* {
+    var last = 0;
+    while (true) {
+      final rows = db.db.select("""
+        SELECT p.rowid,p.entity_key,p.section_index,p.section_total,p.chapter_raw,p.locator,p.body_raw FROM fts_current s
+        JOIN fts_passages p ON p.rowid BETWEEN s.first_row AND s.last_row
+        WHERE s.book_key=? AND p.book_key=s.book_key AND p.entity_type='passage'
+        AND p.rowid>? ORDER BY p.rowid LIMIT 48
+      """, [book, last]);
+      if (rows.isEmpty) return;
+      for (final row in rows) {
+        last = row['rowid'] as int;
+        final text = row['body_raw'] as String;
+        for (var start = 0; start < text.length;) {
+          var end = math.min(start + 600, text.length);
+          if (end < text.length) {
+            final boundary = text.lastIndexOf(RegExp(r'[。！？.!?\n]'), end - 1);
+            if (boundary >= start + 300) end = boundary + 1;
+            if (text.codeUnitAt(end - 1) >> 10 == 0x36) end--;
+          }
+          // Search normalizes whitespace at the ends of a quotation. Keep
+          // its exact row offset so even a split after a newline can reopen.
+          final raw = text.substring(start, end);
+          final chunk = raw.trim();
+          if (chunk.isNotEmpty)
+            yield (
+              entityKey: row['entity_key'] as String,
+              sectionIndex: row['section_index'] as int,
+              sectionTotal: row['section_total'] as int,
+              start: start + raw.indexOf(chunk),
+              passage: BookPassage(
+                  text: chunk,
+                  chapter: row['chapter_raw'],
+                  locator: row['locator'])
+            );
+          start = end;
+        }
+      }
+    }
   }
 
   /// Follow the unique range CFI from this book's completed EPUB edition.
@@ -584,27 +693,92 @@ class SemanticIndex {
         [edition.key, locator]);
     if (anchors.length != 1) return null;
     final n = (anchors.single['n'] as int) + direction;
-    final row = _cache.select(
-        'SELECT chapter,locator,body FROM segments WHERE id=? AND n=?',
-        [edition.key, n]).firstOrNull;
+    return _hit(_cache, edition.value, edition.key, n);
+  }
+
+  /// Resolve only a real anchor in the selected model's current edition. A
+  /// caller may read neighbouring chunks but cannot change the source book.
+  SemanticHit? passage(String book, String entityKey, {int offset = 0}) {
+    final m = selected;
+    if (_closed || m == null) return null;
+    final key = entityKey.split(':');
+    if (key.length != 3 || key.first != 'semantic') return null;
+    final n = int.tryParse(key.last);
+    if (n == null || n < 0 || '$n' != key.last) return null;
+    final source = _ready(m, book)[key[1]];
+    if (source == null) return null;
+    if (offset != 0 &&
+        _cache.select(
+            'SELECT 1 FROM segments WHERE id=? AND n=?', [key[1], n]).isEmpty) {
+      return null;
+    }
+    return _hit(_cache, source, key[1], n + offset);
+  }
+
+  List<SemanticHit> hydrate(List<SemanticHit> hits) {
+    if (hits.isEmpty) return [];
+    final m = selected;
+    if (_closed || m == null) throw const SemanticUnavailable('索引已变化，请重试。');
+    final ready = _ready(m, null);
+    return [
+      for (final h in hits)
+        if (ready[h.id] case final source?
+            when source.book == h.book && source.sha == h.sha)
+          _hit(_cache, source, h.id, h.n, score: h.score) ??
+              (throw const SemanticUnavailable('索引已变化，请重试。'))
+        else
+          throw const SemanticUnavailable('索引已变化，请重试。')
+    ];
+  }
+
+  static const _hitSql = '''
+      SELECT s.chapter,s.locator,CASE WHEN ? OR a.length IS NULL THEN s.body END AS body,
+             a.entity_key,a.section_index,a.section_total,a.start,a.length
+      FROM segments s LEFT JOIN segment_sources a ON a.id=s.id AND a.n=s.n
+      WHERE s.id=? AND s.n=?
+    ''';
+
+  static SemanticHit? _hit(Database db, _Source source, String id, int n,
+      {double score = 0,
+      bool metadataOnly = false,
+      PreparedStatement? statement}) {
+    final params = [metadataOnly ? 0 : 1, id, n];
+    final row =
+        (statement?.select(params) ?? db.select(_hitSql, params)).firstOrNull;
     if (row == null) return null;
-    final source = edition.value;
     return (
-      id: edition.key,
+      id: id,
       n: n,
-      book: book,
+      book: source.book,
       sha: source.sha,
       title: source.title,
       format: source.format,
       chapter: row['chapter'] as String,
       locator: row['locator'] as String,
-      text: row['body'] as String,
-      score: 0.0
+      text: metadataOnly ? '' : row['body'] as String,
+      length: row['length'] as int? ?? (row['body'] as String).length,
+      entityKey: row['entity_key'] as String?,
+      start: row['start'] as int? ?? 0,
+      sectionIndex: row['section_index'] as int? ?? 0,
+      sectionTotal: row['section_total'] as int? ?? 1,
+      score: score
     );
   }
 
   Future<List<SemanticHit>> search(String query, String key,
-      {String? book, int limit = 20, Future<void>? abort}) async {
+          {String? book, int limit = 20, Future<void>? abort}) async =>
+      (await searchPage(query, key, book: book, limit: limit, abort: abort))
+          .hits;
+
+  Future<SemanticPage> searchPage(String query, String key,
+      {String? book,
+      int offset = 0,
+      int? limit,
+      bool metadataOnly = false,
+      Future<void>? abort}) async {
+    if (offset < 0 || limit != null && limit < 1) {
+      throw ArgumentError('Invalid semantic page');
+    }
     final epoch = _epoch;
     final m = selected;
     if (m == null ||
@@ -620,70 +794,83 @@ class SemanticIndex {
     final probe = (await (_encoder ??= files.worker(m))
             .encode([query], query: true, abort: abort))
         .single;
-    final result = await _rank(_path, eligible, probe, limit);
-    if (_closed || epoch != _epoch || selected != m)
+    final result =
+        await _rank(_path, eligible, probe, offset, limit, metadataOnly);
+    if (_closed ||
+        epoch != _epoch ||
+        selected != m ||
+        !const MapEquality<String, _Source>()
+            .equals(eligible, _ready(m, book))) {
       throw const SemanticUnavailable('索引已变化，请重试。');
-    final current = _ready(m, book);
-    return [
-      for (final h in result)
-        if (current[h.id]?.book == h.book) h
-    ];
+    }
+    return result;
   }
 
-  static Future<List<SemanticHit>> _rank(String path,
-          Map<String, _Source> eligible, Uint8List vector, int limit) =>
+  static Future<SemanticPage> _rank(String path, Map<String, _Source> eligible,
+          Uint8List vector, int offset, int? limit, bool metadataOnly) =>
       Isolate.run(() {
         final db = sqlite3.open(path, mode: OpenMode.readOnly);
         try {
+          db.execute('BEGIN');
           final q = Float32List.sublistView(vector);
-          final scores = <({String id, int n, double score})>[];
+          // Keep the weakest retained candidate at the top. Ties use a stable
+          // book key and chunk ordinal so page boundaries never lose ties.
+          int compare(_Match a, _Match b) {
+            final score = a.score.compareTo(b.score);
+            if (score != 0) return score;
+            final book = eligible[b.id]!.book.compareTo(eligible[a.id]!.book);
+            return book != 0 ? book : b.n.compareTo(a.n);
+          }
+
+          final scores = HeapPriorityQueue<_Match>(compare);
+          final byBook = <String, int>{};
+          var total = 0;
           final stmt =
               db.prepare('SELECT n,vector FROM segments WHERE id=? ORDER BY n');
           try {
-            for (final id in eligible.keys) {
-              final rows = stmt.selectCursor([id]);
+            for (final entry in eligible.entries) {
+              final book = entry.value.book;
+              final rows = stmt.selectCursor([entry.key]);
               while (rows.moveNext()) {
                 final row = rows.current;
                 final v = Float32List.sublistView(row['vector'] as Uint8List);
-                if (v.length != q.length) continue;
+                if (v.length != q.length)
+                  throw const FormatException('Invalid vector width');
                 var score = 0.0;
                 for (var i = 0; i < q.length; i++) {
                   score += v[i] * q[i];
                 }
-                if (!score.isFinite ||
-                    score <= 0 ||
-                    scores.length == limit && score <= scores.last.score)
-                  continue;
-                final at = scores.indexWhere((s) => s.score < score);
-                scores.insert(at < 0 ? scores.length : at,
-                    (id: id, n: row['n'] as int, score: score));
-                if (scores.length > limit) scores.removeLast();
+                if (!score.isFinite)
+                  throw const FormatException('Invalid vector');
+                if (score <= 0) continue;
+                total++;
+                byBook[book] = (byBook[book] ?? 0) + 1;
+                final match = (id: entry.key, n: row['n'] as int, score: score);
+                if (limit != null && scores.length - offset >= limit) {
+                  if (compare(match, scores.first) <= 0) continue;
+                  scores.removeFirst();
+                }
+                scores.add(match);
               }
             }
           } finally {
             stmt.dispose();
           }
           final hits = <SemanticHit>[];
-          for (final match in scores) {
-            final s = eligible[match.id]!;
-            final r = db.select(
-                'SELECT chapter,locator,body FROM segments WHERE id=? AND n=?',
-                [match.id, match.n]).firstOrNull;
-            if (r != null)
-              hits.add((
-                id: match.id,
-                n: match.n,
-                book: s.book,
-                sha: s.sha,
-                title: s.title,
-                format: s.format,
-                chapter: r['chapter'] as String,
-                locator: r['locator'] as String,
-                text: r['body'] as String,
-                score: match.score
-              ));
+          final read = db.prepare(_hitSql);
+          try {
+            for (final match in scores.toList().reversed.skip(offset)) {
+              final hit = _hit(db, eligible[match.id]!, match.id, match.n,
+                  score: match.score,
+                  metadataOnly: metadataOnly,
+                  statement: read);
+              if (hit == null) throw const SemanticUnavailable('索引已变化，请重试。');
+              hits.add(hit);
+            }
+          } finally {
+            read.dispose();
           }
-          return hits;
+          return (hits: hits, total: total, byBook: byBook);
         } finally {
           db.dispose();
         }

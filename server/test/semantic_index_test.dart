@@ -235,6 +235,24 @@ void main() {
           hit['preview']);
     }
     expect(hits.length, 20);
+    final remaining = await http.get(
+        url('search').replace(queryParameters: {
+          'q': '野外辨认方向',
+          'scope': 'passages',
+          'bookKey': key,
+          'semanticModel': bge,
+          'offset': '20',
+          'limit': '100',
+        }),
+        headers: headers);
+    expect(remaining.statusCode, 200);
+    final last = jsonDecode(remaining.body);
+    expect(last['total'], greaterThan(20));
+    expect(last['hasMore'], isFalse);
+    expect(last['nextOffset'], isNull);
+    final joined = [...hits, ...last['hits']];
+    expect(joined, hasLength(last['total']));
+    expect(joined.map((h) => h['entityKey']).toSet(), hasLength(joined.length));
     expect((await search('野外辨认方向', model: bge)).first['entityKey'],
         hits.first['entityKey']);
     print(

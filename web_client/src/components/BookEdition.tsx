@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, checkUploadSize } from '../api/client';
 import { availableUploads, UploadTask, type Transfer, type UploadRecord } from '../api/uploadTasks';
 import type { CloudBook } from '../api/types';
-import { shelfPercent } from '../utils/shelf';
+import { shelfAccept, shelfPercent } from '../utils/shelf';
 import { pill, primary, ShelfDialog, shelfError } from './ShelfDialogs';
 
 type Preview =
@@ -15,9 +15,9 @@ function size(bytes?: number | null) {
   return bytes == null ? '大小未知' : bytes.toLocaleString() + ' 字节';
 }
 
-function format(name: string) {
+function format(name: string, importing = false) {
   const lower = name.toLowerCase();
-  if (lower.endsWith('.txt')) return 'TXT 转 EPUB';
+  if (importing && lower.endsWith('.txt')) return 'TXT 转 EPUB';
   if (lower.endsWith('.fb2.zip')) return 'FB2.ZIP';
   return lower.split('.').pop()?.toUpperCase();
 }
@@ -256,7 +256,7 @@ export function BookEdition({
             className="sr-only"
             aria-label="选择新版文件"
             disabled={confirming}
-            accept=".epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt"
+            accept={shelfAccept.book}
             onChange={(e) => {
               const selected = e.target.files?.[0];
               e.target.value = '';
@@ -266,7 +266,7 @@ export function BookEdition({
         </label>
         {file && (
           <p>
-            所选文件《{file.name}》 · {format(file.name)} · {size(file.size)}
+            所选文件《{file.name}》 · {format(file.name, true)} · {size(file.size)}
           </p>
         )}
         {busy && (

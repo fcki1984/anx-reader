@@ -1,6 +1,8 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { chatParams } from './conversationSearch';
 import { ChevronRight } from 'lucide-react';
-import type { ToolReceipt, ToolSource } from '../api/types';
+import type { ChatToolSource, ToolReceipt, ToolSource } from '../api/types';
 import { nativeExternalLink } from '../nativeHost';
 import { toolName } from './ReadingTools';
 import { skillLabel } from './SkillChoices';
@@ -11,6 +13,7 @@ const searchKinds = new Map([
   ['book_content_search', '正文'],
   ['search_notes', '笔记'],
   ['notes_search', '笔记'],
+  ['search_chat_messages', '对话正文'],
   ['search_web', '网页'],
   ['web_search', '网页'],
 ]);
@@ -37,6 +40,7 @@ function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
   if (s.name === 'search_web' && s.selectionIssue === 'agent_format') return '已保留候选网页';
   if (s.requiresConfirmation) return '等待确认';
+  if (s.unreadableSessions) return '部分对话无法读取';
   if (s.unchanged) return '无需修改';
   if (s.indexStatus === 'limited') return s.returned === 0 ? '可查范围内未找到结果' : '仅检索了部分正文';
   return (
@@ -59,7 +63,7 @@ function progress(steps: ToolReceipt[]) {
   const searches = steps.map((s) => searchKinds.get(s.name));
   if (searches.every(Boolean) && !failures && !skipped && !unfinished) {
     const kinds = [...new Set(searches)];
-    const what = kinds.length === 3 ? '正文、笔记和网页' : kinds.join('和');
+    const what = kinds.length > 2 ? kinds.slice(0, -1).join('、') + '和' + kinds.at(-1) : kinds.join('和');
     return (
       '已查' +
       what +
@@ -147,6 +151,7 @@ function toolSummary(s: ToolReceipt) {
     !!shortened && '省略或截短 ' + shortened + ' 条',
     (s.complete === false || s.hasMore) && '仅部分结果',
     s.thoughtsDenied && '未获准读取想法',
+    !!s.unreadableSessions && '跳过 ' + s.unreadableSessions + ' 个无法读取的会话',
     s.name === 'read_chapter' && s.page && '第 ' + s.page + ' 页' + (s.originalPage ? ' · 本轮已附原图' : ''),
     s.characters != null && '读取 ' + s.characters + ' 字',
     s.truncated && '已截短',
@@ -190,7 +195,27 @@ const sourceLabels = {
   passage: '原文',
 };
 
+function ChatLink({ source }: { source: ChatToolSource }) {
+  const location = useLocation();
+  const { title, archived, sessionId, messageId, answerId, role, turn, version, revision,
+    bookKey, start, end, textOffset } = source;
+  const target = { sessionId, messageId, answerId, role, turn, version, revision, bookKey, start, end, textOffset };
+  const label = [
+    title || '未命名会话', archived && '已归档', turn && '第 ' + turn + ' 轮',
+    (role === 'assistant' ? '回答' : '提问') + (version ? ' v' + version : ''),
+    start != null && '命中位置 ' + (start + 1), !!textOffset && '续读位置 ' + (textOffset + 1),
+    source.textComplete === false && '本次只读取了部分正文',
+  ].filter(Boolean).join(' · ');
+  if (!source.sessionId || !source.messageId) return <p>{label} · 无法定位原消息</p>;
+  return <Link className="block min-h-9 py-2 text-[var(--anx-primary)] underline"
+    to={'/ai?' + chatParams({ id: source.sessionId }, target)}
+    state={{ chatReturn: location.key, chatHit: target }}>
+    {label}
+  </Link>;
+}
+
 function Source({ source, bookTitle }: { source: ToolSource; bookTitle?: string }) {
+  if (source.kind === 'chat') return <ChatLink source={source} />;
   if (source.kind === 'web') {
     const link = publicLink(source.url);
     return link ? (

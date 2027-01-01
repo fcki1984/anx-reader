@@ -307,7 +307,7 @@ class BlobStore {
       '.cbz' => 'application/vnd.comicbook+zip',
       '.mobi' || '.azw3' => 'application/x-mobipocket-ebook',
       '.fb2' => 'application/x-fictionbook+xml',
-      '.txt' => 'text/plain; charset=utf-8',
+      '.txt' || '.md' || '.markdown' => 'text/plain; charset=utf-8',
       '.ttf' => 'font/ttf',
       '.otf' => 'font/otf',
       '.woff2' => 'font/woff2',

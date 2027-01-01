@@ -152,6 +152,9 @@ void main() {
       ..setUint16(96, 1234);
     for (final (name, bytes) in [
       ('invalid.EpUb', payload),
+      ('invalid.md', [...utf8.encode('# 标题\n'), 0xff]),
+      ('binary.markdown', [65, 0, 66]),
+      ('empty.MD', utf8.encode('\uFEFF \r\n ')),
       ('invalid.PDF', payload),
       ('invalid.Cbz', payload),
       ('invalid.mobi', payload),

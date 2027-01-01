@@ -474,7 +474,7 @@ class SharedPreferences {
     return switch (row.format) {
       'pdf' => 'pdf',
       'cbz' => 'comic',
-      'epub' || 'mobi' || 'fb2' => 'epub',
+      'epub' || 'mobi' || 'fb2' || 'txt' || 'md' || 'markdown' => 'epub',
       _ => null
     };
   }

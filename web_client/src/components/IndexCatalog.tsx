@@ -36,16 +36,27 @@ const primary =
 const link = 'py-1 text-[var(--anx-primary)] underline underline-offset-2 disabled:opacity-45';
 const indexLabels = { keywords: '关键词', semantic: '语义' };
 
+// The previous index can still find text inside a block. It needs a manual
+// update to distinguish wrapped lines from real paragraph boundaries.
+function indexState(book: IndexBook, kind: IndexKind) {
+  return kind === 'keywords' && book.keywords === 'current' && book.boundaryGaps ? 'partial' : book[kind];
+}
+
+function updateAction(book: IndexBook, kind: IndexKind) {
+  const state = indexState(book, kind);
+  if (kind === 'keywords' && book.boundaryGaps && state === 'limited') return '更新';
+  return state && actions[state];
+}
+
 function canUpdate(book: IndexBook, kind: IndexKind) {
-  const state = book[kind];
-  if (!book.fileSha256 || !state || !actions[state]) return false;
-  return !(kind === 'semantic' && book.format === 'pdf' && book.keywords === 'failed');
+  if (!book.fileSha256 || !updateAction(book, kind)) return false;
+  return !(kind === 'semantic' && book.format !== 'epub' && book.keywords === 'failed');
 }
 
 function matches(book: IndexBook, filter: Filter) {
   if (filter === 'pdf') return !!book.gapPages;
   if (filter === 'all') return true;
-  return [book.keywords, book.semantic].some((s) =>
+  return [indexState(book, 'keywords'), book.semantic].some((s) =>
     filter === 'pending' ? !!s && s !== 'current' && s !== 'unsupported' : s === filter,
   );
 }
@@ -56,7 +67,7 @@ function counted(state?: IndexState) {
 
 function summary(books: IndexBook[], kind: IndexKind) {
   const available = books.filter((b) => counted(b[kind]));
-  return `${indexLabels[kind]} ${available.filter((b) => b[kind] === 'current').length} / ${available.length} 本`;
+  return `${indexLabels[kind]} ${available.filter((b) => indexState(b, kind) === 'current').length} / ${available.length} 本`;
 }
 
 function ScopeNote({
@@ -94,26 +105,28 @@ function ScopeNote({
 }
 
 function explanation(book: IndexBook, kind: IndexKind) {
-  const state = book[kind];
-  if (kind === 'semantic' && book.format === 'pdf' && book.keywords === 'failed')
+  const state = indexState(book, kind);
+  if (kind === 'semantic' && book.format !== 'epub' && book.keywords === 'failed')
     return '请先重试关键词提取。';
   switch (state) {
     case 'empty':
       return book.format === 'pdf' ? '请核对 PDF 页文字。' : '请检查原件中的正文。';
     case 'unavailable':
       return '补齐原件后再建立。';
-    case 'limited':
-      return kind === 'semantic' && book.format === 'pdf'
-        ? '需要完整的页文字。'
-        : book.passages && kind === 'keywords'
-          ? `仅收录 ${book.passages} 段。部分内容无法读取或超出上限。`
-          : '内容无法完整提取或超出上限。';
+    case 'limited': {
+      const reason = book.reason || '部分内容无法读取或超出上限。';
+      const count = kind === 'keywords'
+        ? `已收录 ${book.passages} 段正文。`
+        : `已编码 ${book.done ?? 0} 段，未参加语义检索。`;
+      return count + reason;
+    }
     case 'failed':
       return kind === 'keywords' && book.reason ? book.reason : '检查原件和模型后重试。';
     case 'partial':
+      if (kind === 'keywords' && book.boundaryGaps) return `已收录 ${book.passages} 段正文。`;
       return book.total ? `${book.done ?? 0} / ${book.total} 段` : '';
     case 'unsupported':
-      return kind === 'semantic' ? '仅支持 EPUB 和 PDF。' : '此格式不支持正文索引。';
+      return kind === 'semantic' ? '当前索引不支持此格式。' : '此格式不支持正文索引。';
     case 'current':
       return kind === 'keywords' ? `${book.passages} 段` : book.total ? `${book.total} 段` : '';
     default:
@@ -171,7 +184,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
   const allows = (b: IndexBook, kind: IndexKind) =>
     (kind === 'keywords' || modelReady) &&
     canUpdate(b, kind) &&
-    (filter === 'pending' || filter === 'all' || b[kind] === filter);
+    (filter === 'pending' || filter === 'all' || indexState(b, kind) === filter);
   const selectable = visible.filter((b) => kinds.some((kind) => allows(b, kind)));
   const selection = picked.size
     ? selectable.filter((b) => picked.get(b.bookKey) === b.fileSha256)
@@ -198,9 +211,12 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
         {!!missing && <span>另有 {missing} 本缺原件</span>}
         {!!pages && <span>PDF 待核对 {pages} 页</span>}
       </div>
+      <p className="text-xs leading-relaxed opacity-80">
+        上方只统计有原件且支持该索引的书，显示完整就绪数和适用总数。搜索统计还包括缺原件的书，关键词可查数也包括部分收录的书。
+      </p>
       {!!(keywordOnly.length || unsupported.length || pages) && (
         <div className="space-y-1 text-[13px] leading-relaxed text-[var(--anx-on-surface-variant)]">
-          <ScopeNote books={keywordOnly} names={names} reason="仅计入关键词。语义索引仅支持 EPUB 和 PDF。" />
+          <ScopeNote books={keywordOnly} names={names} reason="仅计入关键词，当前语义索引不支持此格式。" />
           <ScopeNote books={unsupported} names={names} reason="不支持正文索引，未计入统计。" />
           {!!pages && <p>PDF 待核对表示页面文字较少或为空，不代表整本书未建索引。</p>}
         </div>
@@ -288,7 +304,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
           </div>
           <p className="text-xs leading-relaxed opacity-75">
             未勾选时只更新筛选范围内的缺项，已就绪的书会跳过。
-            {semantic && 'PDF 语义索引会先更新所需的页文字，EPUB 可只建语义索引。'}
+            {semantic && 'EPUB 可只建语义索引，其他格式会先更新所需的关键词索引。'}
           </p>
         </>
       )}
@@ -356,7 +372,8 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
                   ))}
               </div>
               {kinds.map((kind) => {
-                const state = book[kind]!;
+                const state = indexState(book, kind)!;
+                const action = updateAction(book, kind);
                 return (
                   <div key={kind} className={`min-w-0 ${!semantic ? 'col-span-full sm:col-span-1' : ''}`}>
                     <p className="mb-1 text-xs opacity-75 sm:hidden">
@@ -380,14 +397,17 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
                         className={link + ' ml-2'}
                         disabled={busy}
                         aria-label={
-                          actions[state] + '《' + names.get(book.bookKey) + '》' + indexLabels[kind] + '索引'
+                          action + '《' + names.get(book.bookKey) + '》' + indexLabels[kind] + '索引'
                         }
                         onClick={() => update(kind, [book])}
                       >
-                        {actions[state]}
+                        {action}
                       </button>
                     )}
                     <small className="block opacity-75">{explanation(book, kind)}</small>
+                    {kind === 'keywords' && book.boundaryGaps && (
+                      <small className="block">旧版索引可能漏掉长文或跨段内容，请更新。</small>
+                    )}
                     {kind === 'semantic' &&
                       filter !== 'pdf' &&
                       model?.key === data.selected &&

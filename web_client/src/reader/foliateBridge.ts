@@ -300,7 +300,7 @@ export class FoliateBridge {
           this.pending.delete(id);
           reject(new Error(`Foliate call timeout: ${method}`));
         },
-        method === 'scanEpubOutline' || method === 'search' ? 120000 : 15000,
+        method === 'scanEpubOutline' || method === 'search' || method === 'resolveSearchPassage' ? 120000 : 15000,
       );
       this.pending.set(id, {
         resolve: (v) => {

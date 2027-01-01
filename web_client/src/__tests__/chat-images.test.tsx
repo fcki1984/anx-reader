@@ -1826,7 +1826,11 @@ for (const where of ['reader', 'library'] as const) {
       await view.open(where, undefined, target);
       await view.until(() => !!view.target.querySelector('[data-chat-row="phone-a"]'));
       expect(view.target.querySelector('[data-chat-row="alternate"]')).toBeNull();
+      // The row may render from the session cache before the independent
+      // unread-turn query finishes. Only the refreshed branch can be marked.
+      await view.until(() => read.mock.calls.length > 0);
       expect(read).toHaveBeenCalledWith('original-branch', 5);
+      expect(read).toHaveBeenCalledTimes(1);
       expect(view.save).not.toHaveBeenCalled();
       expect(view.stream).not.toHaveBeenCalled();
     } finally { await view.close(); }

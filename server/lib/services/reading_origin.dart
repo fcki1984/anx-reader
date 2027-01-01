@@ -14,7 +14,8 @@ abstract final class ReadingOrigin {
     final cfi = _text(value['currentCfi']);
     final page = value['pdfImagePage'];
     final hasPage = page is int && page > 0;
-    if (cfi == null && !hasPage) return null;
+    final fromSearch = value['fromSearch'] == true;
+    if (cfi == null && !hasPage && !fromSearch) return null;
     return {
       'bookKey': bookKey,
       'fileSha256': value['fileSha256'],
@@ -23,6 +24,7 @@ abstract final class ReadingOrigin {
       for (final key in ['chapterTitle', 'chapterHref'])
         if (_text(value[key]) case final text?) key: text,
       if (hasPage) 'pdfImagePage': page,
+      if (fromSearch) 'fromSearch': true,
     };
   }
 
@@ -44,7 +46,8 @@ abstract final class ReadingOrigin {
         // A confirmed PDF image can be a different page from the one
         // displayed while asking. The latter is not a text replacement.
         (page == null || origin['currentCfi'] == 'epubcfi(/6/${page * 2})');
-    if (!sameChapter) body.remove('chapterText');
+    if (!sameChapter || origin['fromSearch'] == true)
+      body.remove('chapterText');
     for (final key in ['currentCfi', 'chapterHref', 'chapterTitle']) {
       if (sameEdition && origin[key] != null) {
         body[key] = origin[key];

@@ -19,7 +19,7 @@ export function confirmRetry(question: AiChatMessage, steps?: AiChatMessage['too
   // Older transcripts mark a short selection only on the saved answer.
   // Unanswered questions still retain the quoted passage in their body.
   const pdfPage = question.readingOrigin?.pdfImagePage;
-  const quoted = question.selection || question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
+  const quoted = question.selections?.length || question.selection || question.quotedSelection || (question.content.startsWith('「') && question.content.includes('」\n'));
   if (!originalRange && !image && !quoted && !pdfPage && !steps?.some(step => step.name !== 'assistant_progress')) return true;
   return confirm('将按当前模型和工具权限重新请求。' +
     (originalRange ? '将用原查询重查' + originalRange + '。' : '') +

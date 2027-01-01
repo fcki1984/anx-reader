@@ -41,7 +41,7 @@ function fixture(): Props {
     disabled: false,
     streaming: false,
     send: vi.fn(),
-    quote: passage,
+    quotes: [{ text: passage }],
     removeQuote: vi.fn(),
     bookTitle: title,
     refs: {
@@ -72,7 +72,7 @@ it.each([
   { book: true, source: '第七章 · 渡口' },
   { book: false, source: '第 382 页' },
 ])('keeps book, source and the complete unmodified selection together (reader=$book)', async ({ book, source }) => {
-  const props = { ...fixture(), book, quoteSource: source, openBook: book ? undefined : vi.fn() };
+  const props = { ...fixture(), book, quotes: [{ text: passage, chapter: source }], openBook: book ? undefined : vi.fn() };
   await render(props);
   const materials = target.querySelector('.anx-composer-references')!;
   const heading = materials.querySelector<HTMLElement>('.anx-composer-book')!;
@@ -105,13 +105,12 @@ it.each([
 
 it('dismisses the old preview on a scope change and removes only the currently shown passage', async () => {
   const first = fixture();
-  await render({ ...first, quoteSource: '原章节' });
+  await render({ ...first, quotes: [{ text: passage, chapter: '原章节' }] });
   await click(button('展开选文'));
   const next = fixture();
   next.refs.scope = 'other-branch';
   next.input = { ...next.input, scope: 'other-branch', value: '第二份草稿' };
-  next.quote = '另一段选文';
-  next.quoteSource = '另一章';
+  next.quotes = [{ text: '另一段选文', chapter: '另一章' }];
   await render(next);
   expect(target.querySelector('dialog')).toBeNull();
   expect(target.textContent).not.toContain('原章节');
@@ -125,7 +124,7 @@ it('dismisses the old preview on a scope change and removes only the currently s
   await click(button('移除选文'));
   expect(first.removeQuote).not.toHaveBeenCalled();
   expect(next.removeQuote).toHaveBeenCalledOnce();
-  await render({ ...next, quote: undefined });
+  await render({ ...next, quotes: [] });
   expect(target.querySelector('.anx-composer-selection')).toBeNull();
   expect(target.textContent).not.toContain('另一章');
   expect(input().value).toBe('第二份草稿');
@@ -139,10 +138,10 @@ it('reveals a newly selected passage without resetting the materials scroll whil
   materials.scrollTop = 120;
   await render({ ...props, input: { ...props.input, value: draft + '再想想。' } });
   expect(materials.scrollTop).toBe(120);
-  await render({ ...props, quote: '刚刚选中的另一段话' });
+  await render({ ...props, quotes: [{ text: '刚刚选中的另一段话' }] });
   expect(materials.scrollTop).toBe(0);
   materials.scrollTop = 70;
-  await render({ ...props, quote: '刚刚选中的另一段话', quoteSource: '另一页' });
+  await render({ ...props, quotes: [{ text: '刚刚选中的另一段话', chapter: '另一页' }] });
   expect(materials.scrollTop).toBe(0);
 });
 
@@ -175,7 +174,7 @@ it('other books, images and pinned references keep separate actions alongside a 
 });
 
 it('does not invent a source for an old quote or hide its book in library mode', async () => {
-  const props = { ...fixture(), quote: '旧选文', library: true, leaveLibrary: vi.fn() };
+  const props = { ...fixture(), quotes: [{ text: '旧选文' }], library: true, leaveLibrary: vi.fn() };
   await render(props);
   expect(target.querySelector('.anx-selection-heading > span')?.textContent).toBe('选文');
   expect(target.querySelector('.anx-composer-book')?.textContent).toContain(title);
@@ -192,7 +191,7 @@ it('does not invent a source for an old quote or hide its book in library mode',
 
 it('keeps the quoted page distinct from an attached PDF original that needs review', async () => {
   const props = fixture();
-  props.quoteSource = '第 8 页';
+  props.quotes[0].chapter = '第 8 页';
   const issue = '接收原图的模型已变化，请重新选择原页或移除。';
   props.pdf = {
     scope: 'pdf-draft',

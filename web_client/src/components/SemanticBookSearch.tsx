@@ -1,6 +1,8 @@
+import type { DraftQuote } from '../api/chatDraftParts';
+import { indexedPassage, useSearchPassages } from './SearchPassages';
 import { useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { api } from '../api/client';
+import { MoreSemanticResults, resultId, useSemanticResults } from './SemanticResults';
+import { useSearchSource } from './SearchSource';
 import type { SearchHit } from '../api/types';
 import { SearchPreview } from '../reader/BookNavigation';
 import { useSemanticIndex } from './SemanticIndex';
@@ -19,14 +21,17 @@ type Props = {
   autoFocus?: boolean;
   open: (hit: SearchHit) => void;
   matchCount: number;
-  children: (compact: boolean) => ReactNode;
+  ask?: (quotes: DraftQuote[]) => void;
+  resolve?: (hit: SearchHit, term: string) => Promise<DraftQuote | undefined>;
+  children: (compact: boolean, checkbox: ReturnType<typeof useSearchPassages>['checkbox']) => ReactNode;
 };
 
 // Search the open edition directly in Foliate or PDF.js, even if the cloud
 // index is missing. A semantic query only supplements those literal results.
 export function SemanticBookSearch({
-  bookKey, sha, query, change, search, disabled, placeholder, autoFocus, open, matchCount, children,
+  bookKey, sha, query, change, search, disabled, placeholder, autoFocus, open, matchCount, children, ask, resolve,
 }: Props) {
+  const selection = useSearchPassages((quotes) => ask?.(quotes));
   const semantic = useSemanticIndex(bookKey);
   const [encoder, setEncoder] = useState<string>();
   const [term, setTerm] = useState('');
@@ -35,33 +40,23 @@ export function SemanticBookSearch({
   const byMeaning = encoder !== undefined;
   const text = query.trim();
   const submitted = !!term && term === text;
-  const enabled = submitted && term.length <= 256 && !!encoder && encoder === semantic.ready?.key && !!sha;
+  const enabled = submitted && !!encoder && encoder === semantic.ready?.key && !!sha;
   const submit = (meaning: boolean) => {
     setExpanded(false);
     setPreview(undefined);
     if (meaning) setEncoder(semantic.model?.key ?? '');
-    if (disabled || !text || (meaning && text.length > 256)) return;
+    if (disabled || !text) return;
     setTerm(text);
     search();
   };
-  const results = useQuery({
-    queryKey: ['globalSearch', 'semanticResults', bookKey, sha, encoder, term],
-    queryFn: ({ signal }) =>
-      api.searchLibrary({ scope: 'passages', bookKey, q: term, semanticModel: encoder, limit: 20 }, signal),
-    enabled,
-    retry: false,
-    gcTime: 0,
-  });
+  const results = useSemanticResults(term, encoder, enabled, bookKey, sha);
   const gap = useSemanticGap(semantic, encoder ?? '', results.error);
-  const related = enabled && !results.isError
-    ? results.data?.hits.filter((hit) => hit.entityType === 'passage' &&
-        hit.fileSha256 === sha && hit.bookKey === bookKey)
-    : undefined;
+  const related = results.hits;
   // Some frequent phrases have thousands of exact matches. Keep the
   // supplementary results within reach without discarding the full list.
   const fold = !!related?.length && matchCount > 2;
-  const current = related?.find((hit) =>
-    hit.entityKey === preview?.entityKey && hit.locator === preview.locator && hit.preview === preview.preview);
+  const current = preview && related.find((hit) => resultId(hit) === resultId(preview));
+  const source = useSearchSource(current, term);
   return (
     <>
       {(semantic.status?.books !== 0 || byMeaning) && (
@@ -107,12 +102,10 @@ export function SemanticBookSearch({
           }}
         />
         <button type="submit" className="shrink-0 rounded-xl bg-[var(--anx-primary)] px-3 text-sm text-[var(--anx-on-primary)] disabled:opacity-45"
-          disabled={disabled || !text || (byMeaning && text.length > 256)}>
+          disabled={disabled || !text}>
           搜索
         </button>
       </form>
-      {byMeaning && text.length > 256 &&
-        <p role="alert" className="px-2 text-xs">语义问题请缩短至 256 个字符以内。</p>}
       <div className="min-h-0 flex-1 space-y-2 overflow-auto px-2 pb-3 text-sm [overflow-wrap:anywhere]">
         {byMeaning && submitted && (
           <>
@@ -120,7 +113,7 @@ export function SemanticBookSearch({
             <h3 className="font-semibold">精确匹配</h3>
           </>
         )}
-        {children(fold && !expanded)}
+        {children(fold && !expanded, selection.checkbox)}
         {fold && (
           <button type="button" className="py-2 text-xs text-[var(--anx-primary)] underline"
             aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -130,31 +123,38 @@ export function SemanticBookSearch({
         {enabled && (
           <>
             <h3 className="font-semibold">相关段落</h3>
-            {results.isFetching && <p>正在查找相关段落…</p>}
-            {results.isError && <p role="alert">无法查找相关段落。
+            {results.isLoading && <p>正在查找相关段落…</p>}
+            {results.isError && !results.isFetchNextPageError && <p role="alert">无法查找相关段落。
               <button type="button" className="p-2 underline" onClick={() => void results.refetch()}>重试</button>
             </p>}
-            {related?.length === 0 && <p>未找到当前版本的相关段落。</p>}
-            {related?.map((hit) => (
+            {results.isSuccess && !related.length && <p>未找到当前版本的相关段落。</p>}
+            {related.map((hit) => {
+              const choice = ask && resolve && indexedPassage(hit);
+              return <div key={resultId(hit)} className="flex min-w-0 items-stretch">
+              {choice && resolve && selection.checkbox({ ...choice, read: () => resolve(hit, term) })}
               <button
                 type="button"
-                key={hit.entityKey}
                 className="block w-full rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2.5 text-left text-[13px]"
                 onClick={() => setPreview(hit)}
               >
                 <strong className="mb-1 block text-xs text-[var(--anx-primary)]">{hit.chapter}</strong>
                 {hit.preview}
               </button>
-            ))}
+              </div>;
+            })}
+            <MoreSemanticResults results={results} />
             {current && (
               <SearchPreview title={current.chapter || current.title} onClose={() => setPreview(undefined)}
-                onRead={() => open(current)}>
+                onRead={source.locator ? () => open({ ...current, locator: source.locator! }) : undefined}>
+                {source.before}
                 {current.preview}
+                {source.after}
               </SearchPreview>
             )}
           </>
         )}
       </div>
+      {selection.bar}
     </>
   );
 }

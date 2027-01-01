@@ -6,6 +6,7 @@ import { ChatReferences } from './ChatReferences';
 import { ChatAdd } from './ChatMenu';
 import { MessageInput } from './MessageInput';
 import type { useToolPermissions } from './ToolPermissions';
+import type { DraftQuote } from '../api/chatDraftParts';
 import type { usePdfOriginal } from '../api/pdfOriginal';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import './composer.css';
@@ -18,9 +19,11 @@ interface ComposerProps {
   stop?: () => Promise<void>;
   send: () => void;
   permissions: ReturnType<typeof useToolPermissions>;
-  quote?: string;
-  quoteSource?: string;
-  removeQuote: () => void;
+  quotes: DraftQuote[];
+  removeQuote: (index: number) => void;
+  jumpToQuote?: (locator: string) => void;
+  previewSource?: (quote: DraftQuote, index: number) => void;
+  continueSelecting?: () => void;
   refs: ComponentProps<typeof ChatReferences>['refs'];
   referencesDisabled: boolean;
   image: ComponentProps<typeof ChatImage>;
@@ -46,8 +49,10 @@ export function Composer({
   stop,
   send,
   permissions,
-  quote,
-  quoteSource,
+  quotes,
+  jumpToQuote,
+  previewSource,
+  continueSelecting,
   removeQuote,
   refs,
   referencesDisabled,
@@ -65,10 +70,11 @@ export function Composer({
 }: ComposerProps) {
   const [bookPicker, setBookPicker] = useState<string>();
   const { options, change } = permissions;
+  const hasQuotes = quotes.length > 0;
   const bookLabel = (
     <>
       <BookOpen size={15} className="shrink-0" aria-hidden="true" />
-      <strong className={quote ? 'truncate' : 'min-w-0'}>本书《{bookTitle}》</strong>
+      <strong className={hasQuotes ? 'truncate' : 'min-w-0'}>本书《{bookTitle}》</strong>
     </>
   );
   const selected = library ? [] : (options.otherBooks ?? []);
@@ -84,7 +90,7 @@ export function Composer({
         disabled={referencesDisabled}
         attachments={
           <>
-            {bookTitle && (!library || quote) && (
+            {bookTitle && (!library || hasQuotes) && (
               openBook ? (
                 <button
                   type="button"
@@ -98,12 +104,27 @@ export function Composer({
               ) : (
                 <span className="anx-composer-book" title={bookTitle}>
                   {bookLabel}
+                  {hasQuotes && continueSelecting && (
+                    <button type="button" className="shrink-0 underline" onClick={continueSelecting}
+                      title="回到书中，选中另一段再点「问 AI」即可一起提问">
+                      继续选文
+                    </button>
+                  )}
                 </span>
               )
             )}
-            {quote && (
-              <SelectedPassage title={bookTitle} source={quoteSource} text={quote} remove={removeQuote} />
-            )}
+            {quotes.map(({ text, cfi, chapter, source }, index) => (
+              <SelectedPassage key={JSON.stringify([index, cfi])}
+                title={source ? undefined : bookTitle}
+                source={source ? ['《' + source.bookTitle + '》', chapter].filter(Boolean).join(' · ') : chapter}
+                text={text}
+                position={quotes.length > 1 ? `${index + 1}/${quotes.length}` : undefined}
+                jump={source && previewSource ? () => previewSource(quotes[index], index)
+                  : cfi && jumpToQuote ? () => jumpToQuote(cfi) : undefined}
+                remove={() => removeQuote(index)}
+                busy={streaming}
+              />
+            ))}
             <AttachedImage draft={image.draft} disabled={imageBusy} />
             {pdf?.page && (
               <div className="anx-composer-quote" data-pdf-original="">
@@ -155,7 +176,7 @@ export function Composer({
           </>
         }
         add={(picker, attached) => (
-          <ChatAdd attached={attached || !!image.draft.image || !!quote || !!associated || !!selected.length}>
+          <ChatAdd attached={attached || !!image.draft.image || hasQuotes || !!associated || !!selected.length}>
             <button
               type="button"
               className="flex items-center gap-1 py-1.5 text-[var(--anx-primary)] disabled:opacity-60"
@@ -238,36 +259,44 @@ function SelectedPassage({
   title,
   source,
   text,
+  position,
+  jump,
+  busy,
   remove,
 }: {
   title?: string;
   source?: string;
   text: string;
+  position?: string;
+  jump?: () => void;
+  busy: boolean;
   remove: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const passage = useRef<HTMLElement>(null);
+  const label = position ? '选文 ' + position : '选文';
   useLayoutEffect(() => {
     // A previous attachment may have been scrolled into view in this draft.
     const materials = passage.current?.closest('.anx-composer-references');
     if (materials) materials.scrollTop = 0;
   }, [text, source]);
   return (
-    <section ref={passage} className="anx-composer-selection" aria-label="本轮选文">
+    <section ref={passage} className="anx-composer-selection" aria-label={'本轮' + label}>
       <div className="anx-selection-heading">
         <Quote size={14} aria-hidden="true" />
         <span className="truncate" title={source}>
-          选文{source && ' · ' + source}
+          {label}{source && ' · ' + source}
         </span>
         <button
           type="button"
-          aria-label="展开选文"
+          aria-label={'展开' + label}
           aria-haspopup="dialog"
           onClick={() => setExpanded(true)}
         >
           <Maximize2 size={13} aria-hidden="true" />展开
         </button>
-        <button type="button" aria-label="移除选文" onClick={remove}>
+        {jump && <button type="button" aria-label={'返回' + label + '原文'} onClick={jump}>原文</button>}
+        <button type="button" aria-label={'移除' + label} onClick={remove} disabled={busy}>
           <X size={15} aria-hidden="true" />移除
         </button>
       </div>

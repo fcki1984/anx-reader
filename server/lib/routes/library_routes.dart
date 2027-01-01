@@ -721,16 +721,23 @@ class LibraryRoutes {
       return jsonError(404, 'blob_not_found', 'Book blob missing on server.');
     }
     final file = File(blobStore.absolutePath(blob['rel_path'] as String));
+    // Older blobs can have a MIME inferred by a previous client. Always
+    // serve raw text as inert source, including the original download.
+    const textFormats = {'txt', 'md', 'markdown'};
+    final text = textFormats.contains(book.format.toLowerCase()) ||
+        textFormats.contains(CloudDatabase.inferFormat(book.record.filePath));
     return serveFileWithRange(
       req,
       file,
-      mimeType: blob['mime_type'] as String,
+      mimeType:
+          text ? 'text/plain; charset=utf-8' : blob['mime_type'] as String,
       etag: blob['sha256'] as String,
       // Reuse individual PDF blocks and comic pages, never a download of
       // the entire PDF or comic archive.
-      cacheControl: const {'epub', 'mobi', 'azw3', 'fb2'}.contains(book.format)
-          ? browserFileCache(req)
-          : 'private, no-store',
+      cacheControl:
+          text || const {'epub', 'mobi', 'azw3', 'fb2'}.contains(book.format)
+              ? browserFileCache(req)
+              : 'private, no-store',
     );
   }
 

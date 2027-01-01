@@ -318,3 +318,16 @@ it('resumes an older small chunked import, keeping a mismatched selection out of
   expect(direct).not.toHaveBeenCalled();
   expect(chunks).not.toHaveBeenCalled();
 });
+
+it('accepts UTF-8 Markdown and TXT through the same file queue without rewriting their contents', async () => {
+  const post = vi.spyOn(api, 'importBookFile').mockImplementation(async (item, group) =>
+    outcome(item.name, { groupKey: group }));
+  const files = ['长篇.MD', '续篇.MarkDown', '第三篇.txt'].map(name =>
+    new File(['# 标题\r\n<script>字面内容</script>'], name));
+  const queue = createQueue();
+  queue.add(files, destination, []);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+  expect(post).toHaveBeenCalledTimes(3);
+  files.forEach(item => expect(post.mock.calls.some(([file]) => file === item)).toBe(true));
+  expect(queue.getSnapshot().rows.every(row => row.phase === 'imported')).toBe(true);
+});

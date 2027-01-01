@@ -64,6 +64,10 @@ it('keeps direct book search independent and adds only current-edition semantic 
   document.body.append(el);
   const open = vi.fn();
   const literal = vi.fn();
+  const ask = vi.fn();
+  const resolve = vi.fn(async (item: SearchHit) => ({
+    text: item.preview!, cfi: item.locator, chapter: item.chapter, fromSearch: true,
+  }));
   const apiStatus = vi.spyOn(api, 'semanticStatus').mockResolvedValue(status(0));
   const search = vi.spyOn(api, 'searchLibrary').mockResolvedValue({
     query: '野外定位', scope: 'passages', count: 3,
@@ -79,7 +83,7 @@ it('keeps direct book search independent and adds only current-edition semantic 
   function Reader() {
     const [query, change] = useState('野外定位');
     const [text, setText] = useState('');
-    return <SemanticBookSearch bookKey="id" sha="current" open={open} query={query}
+    return <SemanticBookSearch bookKey="id" sha="current" open={open} ask={ask} resolve={resolve} query={query}
       placeholder="原有关键词" matchCount={text ? 700 : 0} change={change} search={() => { literal(query); setText(query); }}>
       {(compact) => text && <p>原句 {text}{!compact && ' 更多原句'}</p>}
     </SemanticBookSearch>;
@@ -118,6 +122,12 @@ it('keeps direct book search independent and adds only current-edition semantic 
     await click('收起原句');
     expect(el.textContent).not.toContain('更多原句');
     expect(el.textContent).not.toMatch(/obsolete|wrong book|去设置|模型|管理语义/);
+    await act(async () => el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    expect(resolve).toHaveBeenCalledWith(hit, '野外定位');
+    expect(ask).not.toHaveBeenCalled();
+    await click('一起问 AI · 1');
+    expect(ask).toHaveBeenCalledWith([{ text: hit.preview, cfi: hit.locator, chapter: hit.chapter, fromSearch: true }]);
+    await click('取消选择');
     await click('山间用指南针辨别方向');
     expect(open).not.toHaveBeenCalled();
     await click('从此处阅读');
@@ -145,12 +155,28 @@ it('keeps direct book search independent and adds only current-edition semantic 
       q: '如何确定方向', bookKey: 'id', scope: 'passages', semanticModel: 'other-version',
     });
     await click('关键词');
+    const page = { query: '原'.repeat(257), scope: 'passages', count: 1, total: 2,
+      status: { totalBooks: 1, indexedBooks: 1, totalPassages: 2, lastIndexedAtMs: 1 } };
+    search.mockResolvedValueOnce({ ...page, hits: [hit], nextOffset: 1, hasMore: true })
+      .mockResolvedValueOnce({ ...page, hits: [{ ...hit, chapter: '末段', anchor: 'new', entityKey: 'semantic:abc:2' }] });
     await type('原'.repeat(257));
     await click('搜索');
     expect(literal).toHaveBeenLastCalledWith('原'.repeat(257));
     await click('语义');
-    expect(el.textContent).toContain('请缩短至 256 个字符以内');
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls.at(-1)?.[0].q).toBe('原'.repeat(257));
+    expect(search).toHaveBeenCalledTimes(3);
+    await click('加载更多相关段落');
+    expect(search.mock.calls.at(-1)?.[0]).toMatchObject({ q: page.query, offset: 1, bookKey: 'id' });
+    expect(el.textContent).toContain('末段');
+    expect(el.textContent).toContain('山间');
+    expect(button('加载更多相关段落')).toBeUndefined();
+    const source = vi.spyOn(api, 'previewSearchEpub').mockResolvedValue({
+      cfi: 'epubcfi(/6/4!/4/2/1:8)', before: '上一段', after: '', hasEarlier: false, hasLater: false,
+    });
+    await click('末段用指南针辨别方向');
+    expect(source.mock.calls[0][0].anchor).toBe('new');
+    await click('从此处阅读');
+    expect(open.mock.calls.at(-1)?.[0].locator).toBe('epubcfi(/6/4!/4/2/1:8)');
   } finally {
     await act(async () => root.unmount());
     el.remove();

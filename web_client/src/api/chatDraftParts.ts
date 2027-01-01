@@ -1,9 +1,11 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { cloudState } from './cloudState';
-import type { AiChatMessage, AiTurn, CloudServicesConfig } from './types';
+import type { AiChatMessage, AiTurn, ChatSelection, CloudServicesConfig } from './types';
 
 export type DraftReference = { label: string; text: string; pin?: string };
 export type DraftQuote = {
+  source?: ChatSelection;
+  fromSearch?: boolean;
   text: string;
   cfi?: string;
   chapter?: string;
@@ -13,7 +15,7 @@ export type DraftQuote = {
 type DraftParts = {
   image?: string;
   references?: DraftReference[];
-  quote?: DraftQuote;
+  quote?: DraftQuote | DraftQuote[];
 };
 
 // Paper clips, excerpts and page captures are private to this tab. The slot
@@ -32,7 +34,10 @@ type Entry = { slot: string; value: DraftParts; text: string; origin?: DraftOrig
 const pending = new Map<string, Entry>();
 // Only an explicit “Ask AI” selection belongs to this reading visit. Keep
 // that association out of cloud drafts, references and outgoing messages.
-const selectedIn = new WeakMap<DraftQuote, object>();
+const selectedIn = new WeakMap<DraftQuote | DraftQuote[], object>();
+function passages(quote: DraftParts['quote']): DraftQuote[] {
+  return Array.isArray(quote) ? quote : quote ? [quote] : [];
+}
 const empty: DraftParts = {};
 const subscribers = new Set<() => void>();
 let generation = 0;
@@ -173,7 +178,10 @@ export function chatPartSlots(base: string) {
 
 export function chatPartLabel(slot: string, visit: object) {
   for (const { slot: key, value: { quote } } of pending.values()) {
-    if (key === slot && quote && selectedIn.get(quote) === visit) return '选文 · ' + quote.text.slice(0, 40);
+    if (key === slot && quote && selectedIn.get(quote) === visit) {
+      const items = passages(quote);
+      return (items.length > 1 ? items.length + ' 段选文 · ' : '选文 · ') + items[0].text.slice(0, 40);
+    }
   }
   return '附图或引用';
 }
@@ -194,12 +202,24 @@ export function moveChatParts(from: string, to: string) {
   publish();
 }
 
+// Never put the selected passages in a URL or history.state. A new search
+// opens its own private copy even when the previous free draft is still busy.
+export function stageSearchQuotes(slot: string, quotes: DraftQuote[]) {
+  const key = JSON.stringify([slot, undefined, undefined]);
+  if (!quotes.length || pending.has(key) || cloudState.getItem(slot)) return false;
+  pending.set(key, { slot, value: { quote: quotes }, text: '' });
+  publish();
+  return true;
+}
+
 export function useChatParts(slot: string, tip?: string, edition?: string | null) {
   const key = JSON.stringify([slot, tip, edition]);
   const version = generation;
   const read = () => pending.get(key)?.value ?? empty;
   const value = useSyncExternalStore(watchChatParts, read);
   const submitted = pending.get(key);
+  const quotes = passages(value.quote);
+  const selectedVisit = value.quote && selectedIn.get(value.quote);
   function put(next: DraftParts) {
     if (!current(slot, version)) return;
     const previous = read().quote;
@@ -209,9 +229,41 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
     else pending.delete(key);
     publish();
   }
+  // The quote (or group) is the identity checked by dispatch, recovery
+  // and late receipts. Never mutate the group used by an earlier request.
+  function canEditQuotes() {
+    return current(slot, version) && !!value.quote && pending.get(key) === submitted &&
+      !wasDispatched(value) && !wasDispatched(value.quote);
+  }
+  function replaceQuotes(items: DraftQuote[]) {
+    if (!canEditQuotes()) return false;
+    const owner = value.quote && selectedIn.get(value.quote);
+    const quote = items.length > 1 ? items : items[0];
+    if (owner && quote) selectedIn.set(quote, owner);
+    put({ ...value, quote });
+    return true;
+  }
   return {
     key,
     value,
+    quotes,
+    appendSelection(visit: object, incoming: DraftQuote | DraftQuote[]) {
+      if (!value.quote || selectedIn.get(value.quote) !== visit) return false;
+      const next = [...quotes];
+      for (const item of passages(incoming)) {
+        if (!item.text.trim()) return false;
+        if (!item.cfi || !next.some(q => q.cfi === item.cfi && q.text === item.text)) next.push({ ...item });
+      }
+      return next.length === quotes.length ? canEditQuotes() : replaceQuotes(next);
+    },
+    resumeSelection(visit: object) {
+      if (!value.quote || !canEditQuotes()) return false;
+      selectedIn.set(value.quote, visit);
+      return true;
+    },
+    removeQuote(index: number) {
+      return replaceQuotes(quotes.filter((_, i) => i !== index));
+    },
     privateDraft: value === empty ? undefined : value,
     rememberOrigin(origin?: DraftOrigin) {
       if (submitted && submitted === pending.get(key)) submitted.origin = origin;
@@ -240,12 +292,13 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
     update: (patch: Partial<DraftParts>) => put({ ...read(), ...patch }),
     // Start in an empty slot, or move just this selection to a different
     // conversation. Images and citations added later remain at the source.
-    placeSelection(visit: object, target: string, branch?: string, incoming?: DraftQuote) {
+    placeSelection(visit: object, target: string, branch?: string, incoming?: DraftQuote | DraftQuote[]) {
       if (!current(slot, version) || !current(target, version)) return false;
       const destination = JSON.stringify([target, branch, edition]);
       if (pending.has(destination)) return false;
-      const quote = incoming ? { ...incoming } : submitted?.value.quote;
-      if (!quote || !quote.text.trim()) return false;
+      const quote = incoming ? (Array.isArray(incoming) ? incoming.map(q => ({ ...q })) : { ...incoming })
+        : submitted?.value.quote;
+      if (!quote || !passages(quote).length || passages(quote).some(q => !q.text.trim())) return false;
       if (!incoming) {
         if (!submitted || pending.get(key) !== submitted || selectedIn.get(quote) !== visit ||
             wasDispatched(submitted.value) || wasDispatched(quote)) return false;
@@ -289,7 +342,11 @@ export function useChatParts(slot: string, tip?: string, edition?: string | null
       const destination = JSON.stringify([target, tip, edition]);
       if (!current(slot, version) || !current(target, version) || !value.image || pending.has(destination))
         return false;
-      pending.set(destination, { slot: target, value, text: cloudState.getItem(target) ?? '' });
+      // Restoration after a rejected image starts a new editable draft.
+      // Keep the original group's dispatch marker on the submitted request.
+      const quote = Array.isArray(value.quote) ? [...value.quote] : value.quote && { ...value.quote };
+      if (quote && selectedVisit) selectedIn.set(quote, selectedVisit);
+      pending.set(destination, { slot: target, value: { ...value, quote }, text: cloudState.getItem(target) ?? '' });
       publish();
       return true;
     },

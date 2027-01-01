@@ -9,6 +9,7 @@ import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/other_book_tools.dart';
 import 'package:anx_cloud_server/services/tool_receipts.dart';
+import 'package:anx_cloud_server/storage/pdf_corrections.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:anx_sync_core/epub_extractor.dart';
 import 'package:archive/archive.dart';
@@ -341,6 +342,44 @@ void main() {
         throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
   });
 
+  test(
+      'same-title editions, long descriptions and tag assignments remain distinct',
+      () async {
+    final title = '${'标题' * 550}末';
+    final description = '${'简介' * 900}💡尾';
+    app.db.db.execute(
+        'UPDATE books SET title=?, description=?', [title, description]);
+    final tools = grant(
+        {'bookshelf_lookup', 'current_reading_metadata', 'books_tags_list'});
+    final shelf = tools['bookshelf_lookup']!;
+    final first = await shelf.invoke({'query': '末', 'limit': 1});
+    final second =
+        await shelf.invoke({'query': '末', 'offset': first['nextOffset']});
+    expect(first['totalEntries'], 2);
+    expect(first['complete'], false);
+    expect(first['results'].single['description'], description);
+    expect(second['results'].single['bookKey'], 'two');
+    expect(second['results'].single['title'], title);
+    expect(second['hasMore'], false);
+    final all = await shelf.invoke({'query': title});
+    expect(all['complete'], true);
+    final metadata = await tools['current_reading_metadata']!.invoke({});
+    expect(metadata['description'], description);
+    expect(metadata['complete'], true);
+    final tags = tools['query_tags']!;
+    final a = await tags.invoke({
+      'bookKeys': ['one', 'two'],
+      'limit': 1
+    });
+    final b = await tags.invoke({
+      'bookKeys': ['one', 'two'],
+      'offset': a['nextOffset']
+    });
+    expect(a['assignments'].single['bookKey'], 'one');
+    expect(b['assignments'].single['bookKey'], 'two');
+    expect(b['hasMore'], false);
+  });
+
   test('shelf filtering and pagination report complete and empty result sets',
       () async {
     final tools = grant({'tags_list', 'bookshelf_lookup'});
@@ -463,13 +502,53 @@ void main() {
     expect((await tool.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
     final all = await tool.invoke({'scope': 'library'});
     expect(all['scope'], 'library');
-    expect(all['totalSeconds'], 69);
+    final dashboard = app.db.getReadingStatistics();
+    expect(all['totalSeconds'], dashboard['totalSeconds']);
+    expect(all['totalSeconds'], 269);
+    expect(all['activeDays'], dashboard['activeDays']);
+    expect(all['activeBookSeconds'], 69);
+    expect(all['matchedBooks'], 2);
+    expect(all['retainedSeconds'], 200);
+    expect(jsonEncode(all), isNot(contains('deleted')));
     expect(all['totalEntries'], 3);
     expect(all['hasMore'], isFalse);
     final global = grant({'reading_history'}, key: null)['reading_history']!;
     await expectLater(global.invoke({}), throwsA(isA<ToolInputError>()));
     expect((await global.invoke({'bookKey': 'two'}))['totalSeconds'], 4);
-    expect((await global.invoke({'scope': 'library'}))['totalSeconds'], 69);
+    expect((await global.invoke({'scope': 'library'}))['totalSeconds'], 269);
+  });
+
+  test('retained days affect library totals without disclosing removed books',
+      () async {
+    app.db.db.execute('''
+      INSERT INTO reading_time_counters VALUES
+        ('A','deleted','2025-03-03',700,1),
+        ('B','missing-book','2025-03-03',32,1),
+        ('C','one','2025-03-03',20,1);
+      INSERT INTO reading_time_cleared VALUES
+        ('A','deleted','2025-03-03',600,1),
+        ('C','one','2025-03-03',200,1);
+    ''');
+    final tool = grant({'reading_history'})['reading_history']!;
+    final result = await tool.invoke({'scope': 'library', 'limit': 1});
+    final dashboard = app.db.getReadingStatistics();
+    expect(result['totalSeconds'], dashboard['totalSeconds']);
+    expect(result['activeDays'], dashboard['activeDays']);
+    expect(result['activeDays'], 3);
+    expect(result['activeBookSeconds'], 69);
+    expect(result['retainedSeconds'], 332);
+    expect(result['totalEntries'], 3);
+    expect(result['complete'], false);
+    final retained = await tool
+        .invoke({'scope': 'library', 'from': '2025-03-03', 'to': '2025-03-03'});
+    expect(retained['totalSeconds'], 132);
+    expect(retained['activeDays'], 1);
+    expect(retained['records'], isEmpty);
+    expect(retained['matchedBooks'], 0);
+    expect(retained['complete'], true);
+    expect(retained['notice'], contains('132'));
+    expect(
+        jsonEncode(retained), isNot(matches(RegExp('deleted|missing-book'))));
   });
   test(
       'passage receipts distinguish a skipped search from empty and selected hits',
@@ -671,6 +750,14 @@ void main() {
     Future<Json> current(int page) => grant({'current_chapter_content'},
             cfi: 'epubcfi(/6/${page * 2})')['read_chapter']!
         .invoke({});
+    final paged = grant({'current_chapter_content'},
+        cfi: 'epubcfi(/6/4)')['read_chapter']!;
+    final firstPart = await paged.invoke({'maxCharacters': 2});
+    expect(firstPart['nextOffset'], 2);
+    expect(firstPart['complete'], false);
+    final lastPart = await paged.invoke({'offset': firstPart['nextOffset']});
+    expect(lastPart['complete'], true);
+    expect(firstPart['content'] + lastPart['content'], selected['content']);
     final second = await current(2);
     expect(second['content'], contains('中文检索第三节'));
     expect(second['content'], isNot(contains('READ THIS PAGE')));
@@ -853,6 +940,72 @@ void main() {
     expect(full['truncated'], isFalse);
     expect(full['content'], endsWith('尾句'));
     expect(full['content'], isNot(contains('第二段正文')));
+  });
+
+  test('a chapter cursor preserves Unicode, real text and holes in coverage',
+      () async {
+    final text = '${'风' * 599}💡${'昼' * 12001}🌊尾';
+    await epubWithOutline(
+        nav:
+            '<li><a href="../a.xhtml#one">同名</a></li><li><a href="../a.xhtml#二">同名</a></li>',
+        first: text);
+    final tool =
+        grant({'chapter_content_by_href'}, format: 'epub')['read_chapter']!;
+    const href = 'epubcfi(/6/2!/4/2)';
+    Future<Json> read(int start, int count) => tool.invoke({
+          'href': href,
+          'offset': start,
+          'maxCharacters': count,
+        });
+    final tail = await read(601, 20000);
+    expect(tail['hasMore'], false);
+    expect(tail['complete'], false);
+    expect(tail['resumeOffset'], 0);
+    expect(tail['content'], endsWith('🌊尾'));
+    final head = await read(0, 600);
+    expect(head['content'], endsWith('💡'));
+    expect(head['totalCharacters'], text.runes.length);
+    expect(head['characters'], 600);
+    expect(toolReceipt('read_chapter', 'success', head)['characters'], 600);
+    expect(head['nextOffset'], 600);
+    expect(head['resumeOffset'], 600);
+    expect((await read(400, 200))['complete'], false);
+    final gap = await read(head['nextOffset'], 1);
+    expect(gap['complete'], true);
+    expect(gap['resumeOffset'], isNull);
+    expect(head['content'] + gap['content'] + tail['content'], text);
+    await expectLater(read(-1, 1), throwsFormatException);
+    await expectLater(
+        read(text.runes.length + 1, 1), throwsA(isA<ToolInputError>()));
+    final current =
+        grant({'current_chapter_content'}, cfi: href)['read_chapter']!;
+    final preview = await current.invoke({});
+    expect(preview['nextOffset'], 12000);
+    final end = await current.invoke({'offset': preview['nextOffset']});
+    expect(preview['content'] + end['content'], text);
+    expect(end['complete'], true);
+    await expectLater(
+        current.invoke({'offset': 1, 'href': href}), throwsFormatException);
+  });
+
+  test(
+      'a large outline keeps same-name entries and late titles after 10000 nodes',
+      () async {
+    final title = '${'长' * 500}🌊尾';
+    await epubWithOutline(
+        nav: '<li><a href="../a.xhtml#one">同名</a></li>' * 10000 +
+            '<li><a href="../a.xhtml#二">$title</a></li>');
+    final tool = grant({'current_book_toc'}, cfi: null)['current_book_toc']!;
+    final page = await tool.invoke({'limit': 1, 'offset': 9999});
+    expect(page['nextOffset'], 10000);
+    expect(page['complete'], false);
+    final last = await tool.invoke({'offset': page['nextOffset']});
+    expect(last['totalEntries'], 10001);
+    expect(last['hasMore'], false);
+    expect(last['toc'].single['title'], title);
+    expect(last['toc'].single['id'], '10000');
+    expect(last['toc'].single['href'], 'epubcfi(/6/2!/4/4)');
+    expect(last.toString(), isNot(contains('第二段正文')));
   });
 
   test('quote matching does not join text across TOC anchors', () async {
@@ -1063,6 +1216,60 @@ void main() {
     }
   }, skip: _hasPoppler() ? false : 'Install poppler-utils');
 
+  test(
+      'a corrected PDF page cannot inherit coverage from a previous text layer',
+      () async {
+    await replaceCurrent(pdfFixture(), 'pdf');
+    final tool = grant({'current_chapter_content'},
+        format: 'pdf', cfi: 'epubcfi(/6/4)')['read_chapter']!;
+    final old = await tool.invoke({'maxCharacters': 2});
+    expect(old['complete'], false);
+    final md5 = app.db.getBook('one')!.record.fileMd5!;
+    final corrected = '${'🌊' * 12001}尾';
+    await app.db.writeTxn(() {
+      final revision = app.db.nextServerHlc(nodeId: 'test');
+      final item = ThoughtVersions.initial(
+          revision,
+          jsonEncode({
+            'lines': [
+              {
+                'text': corrected,
+                'box': [0.0, 0.0, 1.0, 1.0]
+              }
+            ],
+          }));
+      app.db.putReadingDataRecordsInTxn(
+          kind: 'corrections',
+          incomingRecords: {
+            '${PdfCorrections.bookId(md5)}/2': item.toJson(),
+          },
+          sourceDevice: 'test');
+    });
+    final tail = await tool.invoke({'offset': old['nextOffset']});
+    expect(tail['totalCharacters'], 12002);
+    expect(tail['content'], endsWith('尾'));
+    expect(tail['complete'], false);
+    expect(tail['resumeOffset'], 0);
+    final head = await tool.invoke({'maxCharacters': 2});
+    expect(head['complete'], true);
+    expect(head['content'] + tail['content'], corrected);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
+
+  test('a denied in-flight prefix leaves an actual gap for a subsequent read',
+      () async {
+    final grants = {'current_chapter_content'};
+    final tool = grant(grants)['read_chapter']!;
+    final denied = tool.invoke({'maxCharacters': 2});
+    grants.clear();
+    await expectLater(denied,
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'tool_scope')));
+    grants.add('current_chapter_content');
+    final tail = await tool.invoke({'offset': 2});
+    expect(tail['complete'], false);
+    expect(tail['resumeOffset'], 0);
+    expect((await tool.invoke({'maxCharacters': 2}))['complete'], true);
+  });
+
   test('queued PDF reads recheck their own grant before parsing', () async {
     await replaceCurrent(pdfFixture(), 'pdf');
     final grants = {'chapter_content_by_href', 'current_chapter_content'};
@@ -1077,6 +1284,17 @@ void main() {
     expect((await current)['page'], 2);
     expect((await another)['page'], 2);
   }, skip: _hasPoppler() ? false : 'Install poppler-utils and poppler-data');
+
+  test('the last native PDF bookmark after 10000 entries stays addressable',
+      () async {
+    await replaceCurrent(_outlinePdf(siblings: 10001), 'pdf');
+    final toc = grant({'current_book_toc'}, cfi: null)['current_book_toc']!;
+    final result = await toc.invoke({'offset': 10000, 'limit': 1});
+    expect(result['totalEntries'], 10001);
+    expect(result['toc'].single['title'], 'Bookmark 10001');
+    expect(result['toc'].single['href'], 'epubcfi(/6/4)');
+    expect(result['hasMore'], false);
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
 
   test('parallel PDF outline pages share a single pending extraction',
       () async {
@@ -1182,13 +1400,20 @@ bool _hasPoppler() {
   }
 }
 
-Uint8List _outlinePdf({bool empty = false, String second = '()'}) {
+Uint8List _outlinePdf(
+    {bool empty = false, String second = '()', int siblings = 0}) {
   final objects = [
     '<< /Type /Catalog /Pages 2 0 R ${empty ? "" : "/Outlines 5 0 R"} >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>',
     '<< /Type /Page /Parent 2 0 R >>',
     '<< /Type /Page /Parent 2 0 R >>',
-    if (!empty) ...[
+    if (siblings > 0) ...[
+      '<< /Type /Outlines /First 6 0 R /Last ${5 + siblings} 0 R /Count $siblings >>',
+      for (var i = 1; i <= siblings; i++)
+        '<< /Title (Bookmark $i) /Parent 5 0 R /Dest [4 0 R /Fit] '
+            '${i > 1 ? "/Prev ${i + 4} 0 R" : ""} '
+            '${i < siblings ? "/Next ${i + 6} 0 R" : ""} >>'
+    ] else if (!empty) ...[
       '<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>',
       '<< /Title (Volume) /Parent 5 0 R /First 7 0 R /Last 8 0 R /Count 2 /Next 9 0 R >>',
       '<< /Title <FEFF540C540D> /Parent 6 0 R /Dest [3 0 R /Fit] /Next 8 0 R >>',

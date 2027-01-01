@@ -1,5 +1,5 @@
 import {
-  chatPartLabel, chatPartSlots, draftBranch, forgetChatParts, moveChatParts, pausedDrafts,
+  chatPartLabel, chatPartSlots, draftBranch, forgetChatParts, moveChatParts, pausedDrafts, stageSearchQuotes,
   updateChatPartText, watchChatParts, type DraftQuote, type useConversationParts,
 } from './chatDraftParts';
 import type { AiSession } from './types';
@@ -82,7 +82,12 @@ function vacantSlot(base: string) {
 
 // Never overwrite another editor's draft. A new reading selection also owns
 // a separate copy when there is already a question, image or reference here.
-export function useChatDraft(session: string, book: string, readingVisit?: object) {
+export function newSearchDraft(quotes: DraftQuote[]) {
+  const slot = vacantSlot(chatKey('', ''));
+  if (stageSearchQuotes(slot, quotes)) return slot;
+}
+
+export function useChatDraft(session: string, book: string, readingVisit?: object, searchSlot?: string) {
   const visit = useMemo(() => readingVisit ?? {}, [readingVisit]);
   const selected = useMemo(() => {
     const choices = selectedCopies.get(visit) ?? new Map<string, string>();
@@ -99,7 +104,7 @@ export function useChatDraft(session: string, book: string, readingVisit?: objec
   const editor = useMemo(() => {
     const keys = copies(base);
     const suffix = cloudState.getItem(choice);
-    const local = selected.get(base);
+    const local = searchSlot && keys.includes(searchSlot) ? searchSlot : selected.get(base);
     // A verified, private-only copy can have no text row. Open the empty
     // slot first. useChatRecovery still checks its edition, branch and model.
     const paused = local && pausedDrafts(local).some((item) =>
@@ -108,9 +113,12 @@ export function useChatDraft(session: string, book: string, readingVisit?: objec
       suffix && keys.includes(base + suffix) ? base + suffix : (keys[0] ?? base);
     const text = chatPartSlots(base).get(key) ?? read(key);
     return { key, keys, text, edited: false, revision: 0, stale: false, followUpFrom: '', open: false };
-  }, [base, epoch, available, selected]);
+  }, [base, epoch, available, selected, searchSlot]);
   useLayoutEffect(() => {
     editor.open = true;
+    // Keep an explicit search draft when changing the free conversation's
+    // scope rewrites the route. Switching draft copies still takes priority.
+    if (searchSlot && editor.key === searchSlot) selected.set(base, searchSlot);
     // Another copy can recover an image without changing this slot's
     // value or producing a cloud event. Refresh the draft picker as well.
     const stop = watchChatParts(() => { if (active()) refresh(); });
@@ -207,7 +215,21 @@ export function useChatDraft(session: string, book: string, readingVisit?: objec
     return editor.open && active() && !!book && parts.book === book && parts.slot === slot &&
       parts.selectionActive() && parts.current();
   }
-  function startSelection(parts: ConversationParts, quote: DraftQuote) {
+  function canAdd(parts: ConversationParts) {
+    return here(parts) && editor.key === slot && !editor.stale && read(slot) === editor.text &&
+      sending.get(slot)?.epoch !== epoch && sending.get(editor.followUpFrom)?.epoch !== epoch;
+  }
+  function appendSelection(parts: ConversationParts, quote: DraftQuote | DraftQuote[]) {
+    return canAdd(parts) && parts.appendSelection(visit, quote);
+  }
+  // An old selection stays private to its visit until the reader explicitly
+  // chooses this draft and asks to continue collecting passages in it.
+  function resumeSelection(parts: ConversationParts) {
+    if (!canAdd(parts) || !parts.resumeSelection(visit)) return false;
+    selected.set(base, slot);
+    return true;
+  }
+  function startSelection(parts: ConversationParts, quote: DraftQuote | DraftQuote[]) {
     if (!here(parts)) return false;
     const target = vacantSlot(base);
     if (!parts.placeSelection(visit, target, parts.branch, quote)) return false;
@@ -386,6 +408,6 @@ export function useChatDraft(session: string, book: string, readingVisit?: objec
   }
   return {
     draft, setDraft, submittedDraft, beginSubmission, clearSubmitted, restoreRejected,
-    startSelection, moveSelection, alternatives, stale: editor.stale, slot,
+    startSelection, appendSelection, resumeSelection, moveSelection, alternatives, stale: editor.stale, slot,
   };
 }

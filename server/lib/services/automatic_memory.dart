@@ -556,7 +556,7 @@ class AutomaticMemory {
           m['role'] == 'user' &&
           m['id'] == source['messageId'] &&
           MemoryEvidence.sentences(m['content'] as String,
-                  selectedText: m['selection']?['text'])
+                  selectedText: ChatSelection.quotedText(m))
               .contains(row.text));
     } on Object {
       return false;

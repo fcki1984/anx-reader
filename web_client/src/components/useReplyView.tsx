@@ -28,6 +28,7 @@ type Pending = {
     revision?: number;
     citations: AiChatMessage['citations'];
     selection?: AiChatMessage['selection'];
+    selections?: AiChatMessage['selections'];
     legacySelectionText?: string;
     interruption?: AiChatMessage['interruption'];
     model?: string;
@@ -152,6 +153,7 @@ export function useReplyView() {
       content: final?.text || pending?.partial || (final?.interruption ? '' : stream.content),
       citations: final?.citations?.length ? final.citations : stream.citations,
       selection: final?.selection ?? accepted?.selection ?? question?.selection ?? stream.selection,
+      selections: final?.selections ?? accepted?.selections ?? question?.selections ?? stream.selections,
       legacySelectionText: final?.legacySelectionText,
       model: final?.model ?? stream.model,
       usage: final?.usage ?? stream.usage,

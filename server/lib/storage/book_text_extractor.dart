@@ -20,6 +20,7 @@ class ExtractedPassage {
     required this.body,
     required this.sectionIndex,
     required this.sectionTotal,
+    this.continuesPrevious = false,
   });
 
   final String chapter;
@@ -27,20 +28,22 @@ class ExtractedPassage {
   final String body;
   final int sectionIndex;
   final int sectionTotal;
+
+  /// Only a hard split of one line. A new paragraph still needs a separator.
+  final bool continuesPrevious;
 }
 
 /// Full-text passage extractor for EPUB, FB2, unprotected Kindle, PDF and TXT/Markdown,
 /// feeding SQLite FTS5 indexing and spoiler-safe AI context retrieval.
 abstract final class BookTextExtractor {
-  static const int maxFileBytes = 128 * 1024 * 1024;
-  static const int maxTotalChars = 2500000;
+  static const formatsSql =
+      "lower(b.format) IN ('pdf','epub','fb2','fb2.zip','mobi','azw3','txt','md','markdown')";
   static const int chunkChars = 1200;
 
   // Only ZIP metadata and a single spine document are resident. The archive's
   // image/font bytes do not count against the text budget or get decompressed.
   static const _maxResource = 8 << 20;
   static const _maxSpineBytes = 256 << 20;
-  static const _maxEpubChars = 32 * 1000 * 1000;
 
   static Future<List<ExtractedPassage>> extractFile({
     required String filePath,
@@ -70,26 +73,37 @@ abstract final class BookTextExtractor {
     if (stat.size <= 0) return;
     final fmt = format.toLowerCase().trim();
     if (fmt == 'pdf') {
-      for (final p
-          in _extractPdf(await PdfTools.text(filePath), pdfText, onPdfGap)) {
-        yield p;
+      try {
+        await for (final batch in PdfTools.textBatches(filePath)) {
+          for (final p in _extractPdf(
+              batch.pages, batch.first, batch.total, pdfText, onPdfGap)) {
+            yield p;
+          }
+        }
+      } on FormatException catch (error) {
+        if (error.message != 'PDF tool output limit exceeded') rethrow;
+        onLimit?.call();
+        onError?.call('pdfLimit');
       }
       return;
     }
     final fb2 = fmt == 'fb2' || fmt == 'fb2.zip';
-    if (!fb2 && fmt != 'epub' && stat.size > maxFileBytes) {
+    final mobi = fmt == 'mobi' || fmt == 'azw3';
+    var limited = false;
+    void limit() {
+      limited = true;
       onLimit?.call();
-      return;
+      onError?.call(fb2 ? 'fb2Limit' : 'epubLimit');
     }
+
     Directory? converted;
     try {
       if (fb2) {
-        for (final passage in _fb2(file, onLimit)) {
+        for (final passage in _fb2(file, limit)) {
           yield passage;
         }
         return;
       }
-      final mobi = fmt == 'mobi' || fmt == 'azw3';
       if (mobi || fmt == 'epub') {
         if (mobi) {
           converted = await Directory.systemTemp.createTemp('anx-mobi-');
@@ -98,22 +112,23 @@ abstract final class BookTextExtractor {
         final input = InputFileStream(filePath);
         try {
           for (final passage
-              in _epub(input, onLimit: onLimit, onError: onError, mobi: mobi)) {
+              in _epub(input, onLimit: limit, onError: onError, mobi: mobi)) {
             yield passage;
           }
         } finally {
           input.closeSync();
         }
       } else if (fmt == 'txt' || fmt == 'md' || fmt == 'markdown') {
-        final raw = utf8.decode(await file.readAsBytes(), allowMalformed: true);
-        for (final passage in extractPlainText(raw)) {
-          yield passage;
+        final total = await _plainFile(file).length;
+        var index = 0;
+        await for (final chunk in _plainFile(file)) {
+          yield _plainPassage(chunk, index++, total);
         }
       }
     } on FileSystemException {
       onError?.call('read');
     } on Exception {
-      onError?.call('format');
+      if (!limited) onError?.call(mobi ? 'kindle' : 'format');
     } finally {
       if (converted != null) await converted.delete(recursive: true);
     }
@@ -321,7 +336,7 @@ abstract final class BookTextExtractor {
     final sections = <(String, String)>[];
     final titles = [''];
     final text = StringBuffer(), heading = StringBuffer();
-    var depth = 0, skip = 0, events = 0, chars = 0;
+    var depth = 0, skip = 0, events = 0;
     var active = false, seen = false, inTitle = false;
 
     void flush() {
@@ -398,14 +413,7 @@ abstract final class BookTextExtractor {
             heading.write(value.substring(
                 0, math.min(value.length, 256 - heading.length)));
         } else {
-          if (chars + value.length > maxTotalChars) {
-            text.write(value.substring(0, maxTotalChars - chars));
-            flush();
-            onLimit?.call();
-            break;
-          }
           text.write(value);
-          chars += value.length;
         }
       }
     }
@@ -417,7 +425,8 @@ abstract final class BookTextExtractor {
             // The reader constructs section XHTML in memory. An XML offset
             // is not a CFI into that generated document.
             locator: '',
-            body: chunk,
+            body: chunk.body,
+            continuesPrevious: chunk.continuesPrevious,
             sectionIndex: i,
             sectionTotal: sections.length);
       }
@@ -514,7 +523,6 @@ abstract final class BookTextExtractor {
           item.getAttribute('id')!: item,
     };
     final refs = spine.childElements.toList();
-    var totalChars = 0;
     for (final (index, ref) in refs.indexed) {
       if (ref.name.local != 'itemref') continue;
       final item = items[ref.getAttribute('idref')];
@@ -545,16 +553,12 @@ abstract final class BookTextExtractor {
             extracted.title.isEmpty ? '第 ${index + 1} 节' : extracted.title;
         if (extracted.body.isEmpty) continue;
         for (final chunk in _splitChunks(extracted.body, chunkChars)) {
-          totalChars += chunk.length;
-          if (totalChars > _maxEpubChars) {
-            onLimit?.call();
-            return;
-          }
           yield ExtractedPassage(
             chapter: title.length > 256 ? title.substring(0, 256) : title,
             // A converted EPUB path is not a locator in the original MOBI.
             locator: mobi ? '' : name,
-            body: chunk,
+            body: chunk.body,
+            continuesPrevious: chunk.continuesPrevious,
             sectionIndex: index,
             sectionTotal: refs.length,
           );
@@ -568,16 +572,14 @@ abstract final class BookTextExtractor {
 
   static final _letterOrNumber = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
-  static List<ExtractedPassage> _extractPdf(
+  static Iterable<ExtractedPassage> _extractPdf(
       List<String> pagesText,
+      int firstPage,
+      int totalPages,
       PdfReadingText pdfText,
-      void Function(int page, int total, String reason)? onGap) {
-    final out = <ExtractedPassage>[];
-    final totalPages = pagesText.length;
-    var totalChars = 0;
-
+      void Function(int page, int total, String reason)? onGap) sync* {
     for (var i = 0; i < pagesText.length; i++) {
-      final pageNum = i + 1;
+      final pageNum = firstPage + i;
       final locator = 'epubcfi(/6/${pageNum * 2})';
       final text = pdfText.page(pageNum, pagesText[i]);
       final chars = _letterOrNumber.allMatches(text).take(10).length;
@@ -594,45 +596,45 @@ abstract final class BookTextExtractor {
         // have readable content such as math symbols for literal search.
         if (text.isEmpty) continue;
       }
-      if (totalChars >= maxTotalChars) continue;
       for (final chunk in _splitChunks(text, chunkChars)) {
-        if (totalChars >= maxTotalChars) break;
-        totalChars += chunk.length;
-        out.add(
-          ExtractedPassage(
+        yield ExtractedPassage(
             chapter: '第 $pageNum 页',
             locator: locator,
-            body: chunk,
-            sectionIndex: i,
-            sectionTotal: totalPages,
-          ),
-        );
+            body: chunk.body,
+            continuesPrevious: chunk.continuesPrevious,
+            sectionIndex: pageNum - 1,
+            sectionTotal: totalPages);
       }
     }
-    return out;
   }
 
-  static List<ExtractedPassage> extractPlainText(String raw) {
-    final normalized = raw.replaceAll('\r\n', '\n').trim();
-    if (normalized.isEmpty) return const [];
-    final chunks = _splitChunks(normalized, chunkChars);
-    final total = chunks.length;
-    final out = <ExtractedPassage>[];
-    var totalChars = 0;
-    for (var i = 0; i < chunks.length; i++) {
-      if (totalChars >= maxTotalChars) break;
-      totalChars += chunks[i].length;
-      out.add(
-        ExtractedPassage(
-          chapter: '段落 ${i + 1}',
-          locator: 'txt:section:$i',
-          body: chunks[i],
-          sectionIndex: i,
-          sectionTotal: total,
-        ),
-      );
+  // Count without retaining text, then stream again so each published row has
+  // its true total. Both reads use the same immutable blob in the worker.
+  static Stream<_TextChunk> _plainFile(File file) async* {
+    final chunks = _PlainChunks();
+    await for (final part in file.openRead().transform(utf8.decoder)) {
+      yield* Stream.fromIterable(chunks.add(part));
     }
-    return out;
+    yield* Stream.fromIterable(chunks.finish());
+  }
+
+  static ExtractedPassage _plainPassage(
+          _TextChunk chunk, int index, int total) =>
+      ExtractedPassage(
+        chapter: '段落 ${index + 1}',
+        locator: 'txt:section:$index',
+        body: chunk.body,
+        continuesPrevious: chunk.continuesPrevious,
+        sectionIndex: index,
+        sectionTotal: total,
+      );
+
+  static List<ExtractedPassage> extractPlainText(String raw) {
+    final chunks = _PlainChunks();
+    final rows = [...chunks.add(raw), ...chunks.finish()];
+    return [
+      for (final (i, row) in rows.indexed) _plainPassage(row, i, rows.length)
+    ];
   }
 
   static ({String title, String body}) _extractHtmlTextAndTitle(String html) {
@@ -708,30 +710,70 @@ abstract final class BookTextExtractor {
         .trim();
   }
 
-  static List<String> _splitChunks(String text, int maxLen) {
-    if (text.length <= maxLen) return [text];
-    final out = <String>[];
+  static List<_TextChunk> _splitChunks(String text, int maxLen) {
+    if (text.length <= maxLen) return [(body: text, continuesPrevious: false)];
+    final out = <_TextChunk>[];
     final lines = text.split('\n');
     final cur = StringBuffer();
     for (final line in lines) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
       if (cur.length + trimmed.length + 1 > maxLen && cur.isNotEmpty) {
-        out.add(cur.toString().trim());
+        out.add((body: cur.toString().trim(), continuesPrevious: false));
         cur.clear();
       }
       if (trimmed.length > maxLen) {
-        for (var i = 0; i < trimmed.length; i += maxLen) {
-          final end =
-              (i + maxLen < trimmed.length) ? i + maxLen : trimmed.length;
-          out.add(trimmed.substring(i, end));
+        for (var i = 0; i < trimmed.length;) {
+          var end = math.min(i + maxLen, trimmed.length);
+          if (end < trimmed.length &&
+              trimmed.codeUnitAt(end) & 0xfc00 == 0xdc00) end--;
+          out.add((body: trimmed.substring(i, end), continuesPrevious: i > 0));
+          i = end;
         }
       } else {
         if (cur.isNotEmpty) cur.write('\n');
         cur.write(trimmed);
       }
     }
-    if (cur.isNotEmpty) out.add(cur.toString().trim());
+    if (cur.isNotEmpty)
+      out.add((body: cur.toString().trim(), continuesPrevious: false));
     return out;
+  }
+}
+
+typedef _TextChunk = ({String body, bool continuesPrevious});
+
+/// Retain at most one unfinished chunk between UTF-8 reads, even when a
+/// chapter consists of a single line. Prefer a real paragraph boundary.
+class _PlainChunks {
+  String _pending = '';
+  bool _continued = false;
+  bool _cr = false;
+
+  Iterable<_TextChunk> add(String raw) sync* {
+    if (_cr) raw = '\r$raw';
+    _cr = raw.endsWith('\r');
+    if (_cr) raw = raw.substring(0, raw.length - 1);
+    final text = _pending + raw.replaceAll('\r\n', '\n');
+    const size = BookTextExtractor.chunkChars;
+    var start = 0;
+    while (text.length - start > size) {
+      final window = text.substring(start, start + size + 1);
+      final newline = window.lastIndexOf('\n');
+      var end = newline == -1 ? size : newline;
+      if (window.codeUnitAt(end) & 0xfc00 == 0xdc00) end--;
+      final body = window.substring(0, end);
+      if (body.trim().isNotEmpty)
+        yield (body: body, continuesPrevious: _continued);
+      _continued = newline == -1;
+      start += end + (newline == -1 ? 0 : 1);
+    }
+    _pending = text.substring(start);
+  }
+
+  Iterable<_TextChunk> finish() sync* {
+    if (_pending.trim().isNotEmpty) {
+      yield (body: _pending, continuesPrevious: _continued);
+    }
   }
 }
